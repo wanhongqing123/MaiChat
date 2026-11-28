@@ -2394,6 +2394,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         // 本地 onSend 的即时反馈仍可保留，startPendingThinking 本身去重。
         refreshCompactionNotice(nullptr);
         setRunning(true);
+        refreshTurnFailureNotice();
         startPendingThinking();
         scrollToBottom();
     });
@@ -2512,6 +2513,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         }
         clearPendingThinking();
         setRunning(false);
+        refreshTurnFailureNotice();
         emit sessionListChanged();
         flushAnswers();
         MaiSession current;
@@ -2538,7 +2540,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         clearPendingThinking();
         setRunning(false);
         flushAnswers();
-        appendNotice(message, true);
+        refreshTurnFailureNotice(&message);
     });
     connect(&controller, &AgentController::sessionTitleChanged, this, [this](const QString&, const QString&) {
         // 列表展示所有会话。后台会话改名也要刷新，不能因用户已经切走而遗漏；
@@ -3020,6 +3022,7 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
 void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleActivity) {
     const bool sessionBusy = runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId));
     setRunning(sessionBusy);
+    refreshTurnFailureNotice();
     // Approval state belongs to Core, never to a retained button. A previously
     // approved card may already say Running when this page is saved, so refresh
     // every recorded owner before restoring authoritative pending permissions.
@@ -3530,6 +3533,28 @@ void AgentChatPanel::appendNotice(const QString& text, bool isError) {
                             isError ? MarkdownView::Style::Error : MarkdownView::Style::Notice, text);
     updateWelcomeVisibility();
     scrollToBottom();
+}
+
+void AgentChatPanel::refreshTurnFailureNotice(const QString* liveError) {
+    const QString id = QStringLiteral("session-turn-failure");
+    QString text;
+    if (liveError) {
+        // SessionError precedes finishOutcome. The live event is authoritative
+        // even while Core is finishing; an older/Running outcome cannot replace it.
+        text = liveError->isEmpty() ? QStringLiteral("请求失败") : *liveError;
+    } else if (!runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId))) {
+        const auto outcome = runtime_->controller->agent().getTurnOutcome(toUtf8(runtime_->sessionId));
+        if (outcome && outcome.value().status == MaiTurnStatus::Failed && outcome.value().error) {
+            text = fromUtf8(outcome.value().error.message());
+            if (text.isEmpty()) text = QStringLiteral("请求失败");
+        }
+    }
+    // A new active/queued turn, success, interruption or unknown old history
+    // must not resurrect a previous failure. Stable IDs also deduplicate replay.
+    if (text.isEmpty()) runtime_->view->removeItem(id);
+    else runtime_->view->addItem(id, MarkdownView::Style::Error, text);
+    updateWelcomeVisibility();
+    if (liveError) scrollToBottom();
 }
 
 void AgentChatPanel::startPendingThinking() {

@@ -686,6 +686,10 @@ private slots:
     void localSessionMenuOffersDelete();
     void answerFromAnotherSessionDoesNotLeakIn();
     void anotherSessionFailingDoesNotShowAnError();
+    void failedTurnNoticeSurvivesColdReplay_data();
+    void failedTurnNoticeSurvivesColdReplay();
+    void previousFailureIsClearedByNewTurn_data();
+    void previousFailureIsClearedByNewTurn();
     void anotherSessionTitleDoesNotRenameTheHeader();
     void currentSessionTitleStaysInTheSessionList();
     void subAgentCardsKeepTaskAndStreamedLatestLineVisible();
@@ -2021,6 +2025,174 @@ void AgentPanelSessionTest::firstModelSelectionPreservesTheBlankPageDraft() {
     MaiSession session;
     QVERIFY(controller.agent().getSession(panel.sessionId().toStdString(), session));
     QCOMPARE(QString::fromStdString(session.model), QStringLiteral("glm-5.3-flash"));
+}
+
+void AgentPanelSessionTest::failedTurnNoticeSurvivesColdReplay_data() {
+    QTest::addColumn<int>("errorCode");
+    QTest::addColumn<bool>("reopenStore");
+    QTest::addColumn<bool>("emptyMessage");
+    for (const auto code : {MaiErrorCode::Network, MaiErrorCode::RateLimited, MaiErrorCode::Protocol}) {
+        for (const bool reopen : {false, true}) {
+            const auto name = QByteArray(code == MaiErrorCode::Network ? "network"
+                                         : code == MaiErrorCode::RateLimited ? "quota" : "protocol") +
+                              (reopen ? "-store-reopen" : "-panel-rebuild");
+            QTest::newRow(name.constData()) << int(code) << reopen << false;
+        }
+    }
+    QTest::newRow("empty-quota-panel-rebuild") << int(MaiErrorCode::RateLimited) << false << true;
+    QTest::newRow("empty-quota-store-reopen") << int(MaiErrorCode::RateLimited) << true << true;
+}
+
+void AgentPanelSessionTest::failedTurnNoticeSurvivesColdReplay() {
+    QFETCH(int, errorCode);
+    QFETCH(bool, reopenStore);
+    QFETCH(bool, emptyMessage);
+    const auto expected = emptyMessage ? QStringLiteral("请求失败")
+                                       : QStringLiteral("OWNED_PROVIDER_QUOTA_REFUSAL");
+    class RefusedModel final : public MaiModelClient {
+    public:
+        RefusedModel(MaiErrorCode value, bool empty) : code(value), emptyMessage(empty) {}
+        std::atomic<int> calls{0};
+        MaiErrorCode code;
+        bool emptyMessage;
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink&,
+                        const std::atomic<bool>&) override {
+            ++calls;
+            return {code, emptyMessage ? "" : "OWNED_PROVIDER_QUOTA_REFUSAL"};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto database = reopenStore ? directory.filePath(QStringLiteral("owned.sqlite")) : QString();
+    auto model = std::make_unique<RefusedModel>(MaiErrorCode(errorCode), emptyMessage);
+    auto* observed = model.get();
+    auto controller = std::make_unique<AgentController>(std::move(model), database);
+    QVERIFY2(controller->openError().isEmpty(), qPrintable(controller->openError()));
+    QVERIFY(controller->setDefaultModel(QStringLiteral("gpt-6.1-sol")));
+    const auto session = controller->createSession(directory.path(), QStringLiteral("Owned failed turn"));
+    const auto other = controller->createSession(directory.path(), QStringLiteral("Owned other session"));
+    auto panel = std::make_unique<AgentChatPanel>(*controller);
+    panel->resize(760, 540);
+    panel->show();
+    panel->openSession(session);
+    QSignalSpy failed(controller.get(), &AgentController::turnFailed);
+    QSignalSpy idle(controller.get(), &AgentController::turnFinished);
+    QString liveSnapshot;
+    connect(controller.get(), &AgentController::turnFailed, panel.get(),
+            [&](const QString& failedSession, const QString&) {
+                if (failedSession == session)
+                    liveSnapshot = selectedDocumentText(*panel->findChild<MarkdownView*>());
+            });
+    QVERIFY(controller->sendPrompt(session, QStringLiteral("Owned quota fixture only.")));
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+    QCOMPARE(liveSnapshot.count(expected), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller->agent().isBusy(session.toStdString()), 5000);
+    QCOMPARE(observed->calls.load(), 1);
+    QCOMPARE(selectedDocumentText(*panel->findChild<MarkdownView*>()).count(
+                 expected), 1);
+    // A new QWidget must use the recorded outcome, not the old transient page.
+    panel.reset();
+    if (reopenStore) {
+        controller.reset();
+        auto replacement = std::make_unique<RefusedModel>(MaiErrorCode(errorCode), emptyMessage);
+        observed = replacement.get();
+        controller = std::make_unique<AgentController>(std::move(replacement), database);
+        QVERIFY2(controller->openError().isEmpty(), qPrintable(controller->openError()));
+    }
+    panel = std::make_unique<AgentChatPanel>(*controller);
+    panel->resize(760, 540);
+    panel->show();
+    panel->openSession(session);
+    auto* view = panel->findChild<MarkdownView*>();
+    QVERIFY(view);
+    QCOMPARE(selectedDocumentText(*view).count(expected), 1);
+    panel->openSession(session);
+    QCOMPARE(selectedDocumentText(*view).count(expected), 1);
+    panel->openSession(other);
+    QVERIFY(!selectedDocumentText(*view).contains(expected));
+    panel->openSession(session);
+    QCOMPARE(selectedDocumentText(*view).count(expected), 1);
+    QCOMPARE(observed->calls.load(), reopenStore ? 0 : 1);
+    QVERIFY(captureAgentFixture(*panel, QStringLiteral("restored-quota-error")));
+}
+
+void AgentPanelSessionTest::previousFailureIsClearedByNewTurn_data() {
+    QTest::addColumn<bool>("cancelSecond");
+    QTest::newRow("successful-next-turn") << false;
+    QTest::newRow("interrupted-next-turn") << true;
+}
+
+void AgentPanelSessionTest::previousFailureIsClearedByNewTurn() {
+    QFETCH(bool, cancelSecond);
+    struct State {
+        std::atomic<int> calls{0};
+        std::atomic<bool> release{false};
+    };
+    class RecoveringModel final : public MaiModelClient {
+    public:
+        explicit RecoveringModel(std::shared_ptr<State> value) : state(std::move(value)) {}
+        std::shared_ptr<State> state;
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink& sink,
+                        const std::atomic<bool>& cancel) override {
+            if (++state->calls == 1) return {MaiErrorCode::RateLimited, "OWNED_PREVIOUS_QUOTA_ERROR"};
+            while (!state->release && !cancel) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (cancel) return {MaiErrorCode::Canceled, "Owned second turn canceled."};
+            if (sink.onText) sink.onText("Owned recovery completed.");
+            return {};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<State>();
+    AgentController controller(std::make_unique<RecoveringModel>(state), QString());
+    QVERIFY(controller.setDefaultModel(QStringLiteral("gpt-6.1-sol")));
+    const auto session = controller.createSession(directory.path(), QStringLiteral("Owned recovery"));
+    AgentChatPanel panel(controller);
+    panel.resize(760, 540);
+    panel.show();
+    panel.openSession(session);
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QSignalSpy failed(&controller, &AgentController::turnFailed);
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned initial rejection.")));
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned subsequent request.")));
+    QTRY_COMPARE_WITH_TIMEOUT(state->calls.load(), 2, 5000);
+    QTRY_VERIFY(!selectedDocumentText(*view).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+    AgentChatPanel fresh(controller);
+    fresh.openSession(session);
+    auto* freshView = fresh.findChild<MarkdownView*>();
+    QVERIFY(freshView);
+    QVERIFY(!selectedDocumentText(*freshView).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+    // Exercise the actual UI event boundary while the latest stored outcome is
+    // still Running. A live error cannot wait for finishOutcome persistence.
+    MaiEvent early;
+    early.type = MaiEventType::SessionError;
+    early.sessionId = session.toStdString();
+    early.turnId = controller.agent().activeTurnId(early.sessionId);
+    early.detail = "OWNED_LIVE_ERROR_BEFORE_OUTCOME";
+    QVERIFY(QMetaObject::invokeMethod(&controller, "onEventQueued", Qt::DirectConnection,
+                                      Q_ARG(MaiEvent, early)));
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_LIVE_ERROR_BEFORE_OUTCOME")));
+    if (cancelSecond) QVERIFY(controller.interrupt(session));
+    else state->release = true;
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
+    const auto outcome = controller.agent().getTurnOutcome(session.toStdString());
+    QVERIFY(outcome);
+    QCOMPARE(outcome.value().status, cancelSecond ? MaiTurnStatus::Interrupted : MaiTurnStatus::Completed);
+    panel.openSession(session);
+    fresh.openSession(session);
+    for (auto* target : {view, freshView}) {
+        const auto rendered = selectedDocumentText(*target);
+        QVERIFY(!rendered.contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+        QVERIFY(!rendered.contains(QStringLiteral("OWNED_LIVE_ERROR_BEFORE_OUTCOME")));
+    }
+    QCOMPARE(state->calls.load(), 2);
 }
 
 void AgentPanelSessionTest::anotherSessionFailingDoesNotShowAnError() {

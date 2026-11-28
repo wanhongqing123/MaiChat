@@ -115,6 +115,10 @@ private:
     void saveConversationPage();
     void refreshConversationFromStore(const MaiSession& session);
     void restoreConversationControls(bool activeAssistantHasVisibleActivity);
+    // Live failure detail can arrive before its outcome is persisted. Otherwise
+    // restore only the latest recorded failure while idle; one page-local item
+    // is shared by live updates and replay, without repeating a model request.
+    void refreshTurnFailureNotice(const QString* liveError = nullptr);
     void loadEarlierMessages();
     bool appendStoredMessage(const MaiMessage& message, const MaiSession& session);
     void appendStoredUserMessage(const MaiMessage& message, const MaiSession& session);
