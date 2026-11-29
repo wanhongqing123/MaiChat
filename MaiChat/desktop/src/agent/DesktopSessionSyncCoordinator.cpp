@@ -22,6 +22,7 @@
 #include "MaiQuestionTranscript.h"
 #include "agent/DesktopSessionAttachments.h"
 #include "MaiCloudDriveClient.h"
+#include "MaiSessionTaskManagement.h"
 
 namespace {
 
@@ -106,6 +107,7 @@ void DesktopSessionSyncCoordinator::connectionReady() {
 }
 
 void DesktopSessionSyncCoordinator::connectionLost() {
+    pendingTaskEnvelopeIds_.clear();
     cancelImageWork();
     if (host_) host_->setImagePublicationScope({}, {}, {});
     // A prior successful callback must not be projected into a fresh viewer read
@@ -385,6 +387,7 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     inputCommands_.clear();
     preparingInputSessions_.clear();
     pendingInputEnvelopeIds_.clear();
+    pendingTaskEnvelopeIds_.clear();
     if (agent_) disconnect(agent_, nullptr, this, nullptr);
     snapshotTimer_.stop();
     backfillTimer_.stop();
@@ -563,6 +566,50 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     if (kind == QStringLiteral("command")) {
         const QJsonObject payload = envelope.value(QStringLiteral("payload")).toObject();
         const QString action = payload.value(QStringLiteral("action")).toString();
+        if (maiIsSessionTaskManagementOperation(action.toStdString())) {
+            if (pendingTaskEnvelopeIds_.contains(id)) return;
+            if (pendingTaskEnvelopeIds_.size() >= 256) {
+                const auto binding = [](const QJsonValue& value) {
+                    return value.isString() && maiIsSessionTaskManagementIdentity(value.toString().toStdString())
+                               ? value.toString()
+                               : QString();
+                };
+                const auto requestId = binding(payload.value(QStringLiteral("requestId")));
+                const auto sessionId = binding(envelope.value(QStringLiteral("session_id")));
+                // This rejection precedes the ordinary adapter. Bind both the
+                // result and the outer envelope without echoing malformed IDs.
+                auto reply = envelope;
+                auto replyPayload = payload;
+                replyPayload.insert(QStringLiteral("requestId"), requestId);
+                reply.insert(QStringLiteral("payload"), replyPayload);
+                reply.insert(QStringLiteral("session_id"), sessionId);
+                reply.insert(QStringLiteral("client_message_id"),
+                             binding(envelope.value(QStringLiteral("client_message_id"))));
+                respondToCommand(reply, {{"ok", false},
+                                         {"requestId", requestId},
+                                         {"session_id", sessionId},
+                                         {"errorCode", "busy"},
+                                         {"error", "The owner task management queue is full."}});
+                return;
+            }
+            pendingTaskEnvelopeIds_.insert(id);
+            const quint64 generation = inputCommandGeneration_;
+            const quint64 epoch = publishEpoch_;
+            const QString login = localLoginSession_;
+            const QPointer<AgentController> owner(agent_);
+            const QString account = attachmentAccessProvider_ ? attachmentAccessProvider_().accountId : QString();
+            current->applyCommandAsync(
+                session, payload, this,
+                [this, envelope, id, generation, epoch, login, owner, account](const QJsonObject& result) {
+                    if (generation != inputCommandGeneration_ || epoch != publishEpoch_ ||
+                        login != localLoginSession_ || !owner || agentProvider_() != owner ||
+                        (attachmentAccessProvider_ && attachmentAccessProvider_().accountId != account))
+                        return;
+                    pendingTaskEnvelopeIds_.remove(id);
+                    respondToCommand(envelope, result);
+                });
+            return;
+        }
         if (action == QStringLiteral("prepare_image")) {
             startPrepareImageCommand(envelope);
             return;

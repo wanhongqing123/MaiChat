@@ -18,6 +18,8 @@
 namespace {
 using Json = nlohmann::json;
 constexpr const char* kModeKey = "model-tool-catalog-mode-v1";
+constexpr const char* kCatalogScopePrefix = "model-tools-v6-";
+constexpr int kCatalogVersion = 6;
 constexpr std::size_t kMaxAppendRecords = 1024;
 constexpr std::size_t kSummaryBytes = 8192;
 constexpr std::array<const char*, 8> kBootstrapTools = {
@@ -28,7 +30,8 @@ bool missing(const MaiError& error) {
     return error.code() == MaiErrorCode::NotFound || error.code() == MaiErrorCode::NotSupported;
 }
 
-MaiResult<std::string> scopeKey(const std::string& model, const char* prefix = "model-tools-v5-") {
+MaiResult<std::string> scopeKey(const std::string& model,
+                                const char* prefix = kCatalogScopePrefix) {
     if (model.empty())
         return {MaiErrorCode::InvalidInput, "A model is required for tool discovery."};
     std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
@@ -36,7 +39,7 @@ MaiResult<std::string> scopeKey(const std::string& model, const char* prefix = "
     if (EVP_Digest(model.data(), model.size(), digest.data(), &length, EVP_sha256(), nullptr) != 1)
         return {MaiErrorCode::Internal, "Cannot identify the model tool catalog."};
     constexpr char hex[] = "0123456789abcdef";
-    // v5 对齐桌面文件注册范围；旧快照不能继续声明宿主已经移除的 file_*。
+    // v6 使用新命名空间提供重复任务的可选字段；v5 已发送的同名声明和追加记录保持原字节。
     std::string key = prefix;
     for (unsigned int index = 0; index < length; ++index) {
         key += hex[digest[index] >> 4];
@@ -279,9 +282,9 @@ struct MaiModelToolCatalog::Impl {
         // 稳定原生 ID 由联合存储去重；先写事实再发布快照，写失败时下次重试同一记录。
         std::string previousKey;
         int previousVersion = 0;
-        for (const int version : {4, 3, 2, 1}) {
+        for (const int version : {5, 4, 3, 2, 1}) {
             const auto candidate = "model-tools-v" + std::to_string(version) + "-" +
-                                   key.substr(std::string("model-tools-v5-").size());
+                                   key.substr(std::string(kCatalogScopePrefix).size());
             const auto previous = store.getSessionContext(context.sessionId, candidate);
             if (const auto error = store.lastReadError()) return error;
             if (previous) {
@@ -299,10 +302,10 @@ struct MaiModelToolCatalog::Impl {
                                                {"configuration", "model_tool_catalog"},
                                                {"model", context.model},
                                                {"previous_version", previousVersion},
-                                               {"version", 5},
+                                               {"version", kCatalogVersion},
                                                {"previous_snapshot_key", previousKey},
                                                {"snapshot_key", key},
-                                               {"reason", "desktop_native_file_tool_scope"}}
+                                               {"reason", "recurring_session_task_schema"}}
                                               .dump());
             if (error && error.code() != MaiErrorCode::NotSupported) return error;
         }

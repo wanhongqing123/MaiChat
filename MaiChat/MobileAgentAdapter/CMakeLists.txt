@@ -270,6 +270,7 @@ add_library(maichat_mobile STATIC
   ../MaiChatTools/MaiQuestionTranscript.cpp
   ../MaiChatTools/MaiSessionSchedule.cpp
   ../MaiChatTools/MaiSessionScheduleTools.cpp
+  ../MaiChatTools/MaiSessionTaskManagement.cpp
   ../MaiChatTools/MaiScheduleTime.cpp
   ../MaiChatTools/MaiCalendarTools.cpp
   ../third_party/qrcodegen/qrcodegen.c

@@ -90,6 +90,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final AIAssistantArtifactThumbnail artifactThumbnails = new AIAssistantArtifactThumbnail();
     private int artifactPreviewGeneration;
     private AIAssistantController.State state;
+    private AIAssistantTaskDialog taskDialog;
+    private long taskDialogAccountGeneration;
     private String selected = "", pendingSignature = "";
     private String renderedMessagesSession = "", pendingLatestSession = "";
     private int renderedMessageHash, renderedMessageLength;
@@ -625,6 +627,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     void setForeground(boolean value) {
         visibleToUser = value;
+        if (!value) dismissTaskDialog();
         if (browser != null) browser.setVisible(value);
         if (!value && sessionDrawerHost != null) {
             cancelSessionDrawerAnimation();
@@ -652,6 +655,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         if (browser != null) browser.sessionChanged(next.selected, next.remoteSession != null);
         if (next.remoteSession != null) remoteAttachmentTargets.add(next.selected);
         boolean changedSession = !messageOwner(state).equals(messageOwner(next));
+        if (taskDialog != null && (changedSession
+                || taskDialogAccountGeneration != MaiChatAuthClient.shared(activity).accountSessionGeneration()))
+            dismissTaskDialog();
         if (actionPopup != null && (changedSession || actionRemote != (next.remoteSession != null)
                 || actionAccountGeneration != MaiChatAuthClient.shared(activity).accountSessionGeneration()))
             dismissActionMenu();
@@ -2489,6 +2495,21 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             }
         }, this::resizeActionMenu, actionRemote);
         content.addView(actionMenu, matchWrap());
+        // Bind the explicit entry to this owner snapshot; opening alone starts the first read.
+        final AIAssistantController.State taskOwner = state;
+        View taskEntry = actionPanelRow("定时任务", taskOwner.selected.isEmpty() ? "请先选择或新建会话" : "查看与管理",
+            MaiChatTheme.TEXT, v -> {
+                if (actionPopup != popup || !popup.isShowing() || !ownsActionMenu()) return;
+                dismissActionMenu();
+                dismissTaskDialog();
+                taskDialogAccountGeneration = MaiChatAuthClient.shared(activity).accountSessionGeneration();
+                taskDialog = new AIAssistantTaskDialog(activity, controller, taskOwner);
+                taskDialog.show();
+            });
+        taskEntry.setEnabled(!taskOwner.selected.isEmpty());
+        taskEntry.setContentDescription(taskOwner.selected.isEmpty()
+            ? "定时任务，请先选择或新建会话" : "定时任务，查看与管理当前会话的定时任务");
+        content.addView(taskEntry, matchWrap());
         if (actionRemote) content.addView(actionPanelRow("所属设备",
             state.remoteSession.optString("device_name"), MaiChatTheme.TEXT,
             v -> popup.dismiss()), matchWrap());
@@ -2595,6 +2616,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private void dismissActionMenu() {
         if (actionPopup != null) actionPopup.dismiss();
+    }
+    private void dismissTaskDialog() {
+        if (taskDialog != null) taskDialog.dismiss();
+        taskDialog = null;
     }
     private void confirmClearConversation() {
         if (state == null || state.busy() || selected.isEmpty()) return;

@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <json.hpp>
 #include <openssl/evp.h>
@@ -149,6 +151,8 @@ public:
     }
     std::string parametersSchema() const override {
         if (mSchemaCalls) ++*mSchemaCalls;
+        if (mDetail == "RECURRING")
+            return R"({"type":"object","properties":{"repeat_interval_seconds":{"type":"integer","minimum":0,"maximum":31622400}}})";
         if (mDetail == "CHANGED" || mDetail == "MODIFIED")
             return R"({"type":"object","properties":{"changed":{"type":"integer"}}})";
         return R"({"type":"object","properties":{"schema_secret":{"type":"string"}}})";
@@ -638,17 +642,20 @@ void testExplicitProtocolUpgradeKeepsOldSnapshot(int previousVersion) {
         CHECK(upgraded && !has(upgraded.value(), "desktop_computer"));
         CHECK(upgraded && !has(upgraded.value(), "alpha"));
         CHECK(upgraded && !has(upgraded.value(), "file_read"));
-        CHECK(store->getSessionContext("upgrade", oldKey).value() == old);
-        const auto current = store->getSessionContext("upgrade", "model-tools-v5-" + suffix);
+        const auto retained = store->getSessionContext("upgrade", oldKey);
+        CHECK(retained && retained.value() == old);
+        if (!retained) return;
+        const auto current = store->getSessionContext("upgrade", "model-tools-v6-" + suffix);
         CHECK(current && current.value().find("input_grammar") != std::string::npos);
+        if (!current) return;
         MaiToolCatalogQuery computerQuery;
         computerQuery.select = {"computer"};
         CHECK(catalog.search(context, computerQuery));
         const auto withComputer = catalog.exposedSpecs(context);
         CHECK(withComputer && has(withComputer.value(), "computer") &&
               !has(withComputer.value(), "desktop_computer"));
-        CHECK(withComputer &&
-              findSpec(withComputer.value(), "computer")->description == "SKY-WINDOW2");
+        const auto* computer = withComputer ? findSpec(withComputer.value(), "computer") : nullptr;
+        CHECK(computer && computer->description == "SKY-WINDOW2");
         registry.add(std::make_unique<MaiCatalogTestTool>("apply_patch", "CHANGED"));
         MaiModelToolCatalog restarted(*store, registry);
         const auto pinned = restarted.exposedSpecs(context);
@@ -662,9 +669,9 @@ void testExplicitProtocolUpgradeKeepsOldSnapshot(int previousVersion) {
             CHECK(record.value("type", "") == "configuration_update" &&
                   record.value("configuration", "") == "model_tool_catalog" &&
                   record.value("previous_version", 0) == previousVersion &&
-                  record.value("version", 0) == 5 &&
+                  record.value("version", 0) == 6 &&
                   record.value("previous_snapshot_key", "") == oldKey &&
-                  record.value("snapshot_key", "") == "model-tools-v5-" + suffix);
+                  record.value("snapshot_key", "") == "model-tools-v6-" + suffix);
         }
     }
     std::size_t upgrades = 0;
@@ -689,6 +696,156 @@ void testExplicitProtocolUpgradeKeepsOldSnapshot(int previousVersion) {
         },
         [&](const MaiFilePath&, const MaiError&) { CHECK(false); });
     CHECK(upgrades == 1);
+    MaiFileSystem::removeRecursively(directory);
+}
+
+void testRecurringSchemaUpgradePreservesV5AndSummary() {
+    const auto directory = MaiFileSystem::temporaryDirectory().append(MaiFilePath::fromUtf8(
+        "mai-recurring-catalog-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())));
+    CHECK(!MaiFileSystem::createDirectories(directory));
+    const auto database = directory.append(MaiFilePath::fromUtf8("sessions.db"));
+    const std::string suffix = "9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4";
+    const std::string oldKey = "model-tools-v5-" + suffix;
+    const std::string newKey = "model-tools-v6-" + suffix;
+    const std::string summaryKey = "model-tool-summary-v1-" + suffix;
+    // 旧声明及追加记录刻意保留不同空白，验证保留源字节，而非解码后重新生成相同 JSON。
+    const std::string oldBase =
+        R"({ "model":"model", "specs":[{"name":"maichat_session_task_create","description":"one future task","parameters":"{\"type\":\"object\",\"properties\":{\"execute_at\":{\"type\":\"string\"}}}","input_grammar":""}] })";
+    const std::string oldAppend =
+        R"({"model":"model", "specs":[ {"name":"maichat_session_task_update","description":"edit one future task","parameters":"{\"type\":\"object\",\"properties\":{\"expected_revision\":{\"type\":\"integer\"}}}","input_grammar":""}]})";
+    const std::string summary = "Frozen summary v1: maichat_session_task_create once.\n";
+    const std::string oldInput = "{ \"execute_at\": \"2026-11-30T09:00:00Z\" }";
+    const MaiTurnContext owner{"upgrade-recurrence", {}, "model", {}, {}};
+    std::string newBase;
+    std::string newAppend;
+    {
+        auto opened = makeMaiSqliteStore(database.toUtf8());
+        CHECK(opened);
+        if (!opened) return;
+        auto& store = *opened.value();
+        create(store, owner.sessionId);
+        CHECK(store.saveSessionContext(owner.sessionId, "model-tool-catalog-mode-v1", "bounded"));
+        CHECK(store.saveSessionContext(owner.sessionId, oldKey, oldBase));
+        CHECK(store.saveSessionContext(owner.sessionId, oldKey + "-0", oldAppend));
+        CHECK(store.saveSessionContext(owner.sessionId, summaryKey, summary));
+        MaiMessage history;
+        history.id = "old-assistant";
+        history.role = MaiRole::Assistant;
+        MaiToolPart prior;
+        prior.callId = "old-call";
+        prior.tool = "maichat_session_task_create";
+        prior.input = oldInput;
+        prior.output = "old task receipt";
+        prior.state = MaiToolState::Completed;
+        history.parts.push_back({"old-tool-part", prior, 100});
+        store.putMessage(owner.sessionId, history);
+
+        MaiToolRegistry registry;
+        registry.add(std::make_unique<MaiCatalogTestTool>("tool_search"));
+        registry.add(
+            std::make_unique<MaiCatalogTestTool>("maichat_session_task_create", "RECURRING"));
+        registry.add(
+            std::make_unique<MaiCatalogTestTool>("maichat_session_task_update", "RECURRING"));
+        MaiModelToolCatalog catalog(store, registry);
+        const auto initial = catalog.exposedSpecs(owner);
+        CHECK(initial);
+        if (!initial) return;
+        // 缺少新命名空间就是预期 RED；先报告它，不能继续索引旧 Schema 的不存在字段。
+        const auto currentScope = store.getSessionContext(owner.sessionId, newKey);
+        CHECK(currentScope);
+        if (!currentScope) return;
+        CHECK(initial && initial.value().size() == 1 && has(initial.value(), "tool_search"));
+        CHECK(initial && !has(initial.value(), "maichat_session_task_create"));
+        const auto frozenSummary = catalog.capabilitySummary(owner);
+        CHECK(frozenSummary && frozenSummary.value() == summary);
+        if (!frozenSummary) return;
+        MaiToolCatalogQuery query;
+        query.select = {"maichat_session_task_create", "maichat_session_task_update"};
+        const auto selection = catalog.search(owner, query);
+        CHECK(selection);
+        if (!selection) return;
+        const auto selected = catalog.exposedSpecs(owner);
+        CHECK(selected && selected.value().size() == 3);
+        if (!selected) return;
+        for (const auto& name : query.select) {
+            const auto* spec = findSpec(selected.value(), name);
+            CHECK(spec &&
+                  spec->parametersJson.find("repeat_interval_seconds") != std::string::npos);
+            if (!spec) return;
+            const auto schema = nlohmann::json::parse(spec->parametersJson, nullptr, false);
+            CHECK(schema.is_object());
+            if (!schema.is_object()) return;
+            const auto properties = schema.find("properties");
+            CHECK(properties != schema.end() && properties->is_object());
+            if (properties == schema.end() || !properties->is_object()) return;
+            const auto interval = properties->find("repeat_interval_seconds");
+            CHECK(interval != properties->end() && interval->is_object());
+            if (interval == properties->end() || !interval->is_object()) return;
+            const auto maximum = interval->find("maximum");
+            CHECK(maximum != interval->end() && maximum->is_number_integer() &&
+                  maximum->get<std::int64_t>() == 31'622'400);
+            CHECK(!schema.contains("required"));
+        }
+        const auto base = store.getSessionContext(owner.sessionId, newKey);
+        const auto append = store.getSessionContext(owner.sessionId, newKey + "-0");
+        CHECK(base && append);
+        if (!base || !append) return;
+        newBase = base.value();
+        newAppend = append.value();
+        CHECK(catalog.search(owner, query));
+        CHECK(!store.getSessionContext(owner.sessionId, newKey + "-1"));
+        const auto configuration = store.readLatestSessionRecord(owner.sessionId, "response_item");
+        CHECK(configuration && !configuration.value().empty());
+        if (configuration && !configuration.value().empty()) {
+            const auto record = nlohmann::json::parse(configuration.value());
+            CHECK(record.value("previous_version", 0) == 5 && record.value("version", 0) == 6);
+            CHECK(record.value("reason", "") == "recurring_session_task_schema");
+        }
+    }
+    {
+        auto opened = makeMaiSqliteStore(database.toUtf8());
+        CHECK(opened);
+        if (!opened) return;
+        auto& store = *opened.value();
+        MaiToolRegistry registry;
+        registry.add(std::make_unique<MaiCatalogTestTool>("tool_search", "MODIFIED"));
+        registry.add(
+            std::make_unique<MaiCatalogTestTool>("maichat_session_task_create", "MODIFIED"));
+        registry.add(
+            std::make_unique<MaiCatalogTestTool>("maichat_session_task_update", "MODIFIED"));
+        MaiModelToolCatalog reopened(store, registry);
+        const auto restored = reopened.exposedSpecs(owner);
+        CHECK(restored && restored.value().size() == 3);
+        if (restored) {
+            const auto* createSpec = findSpec(restored.value(), "maichat_session_task_create");
+            CHECK(createSpec && createSpec->description == "RECURRING");
+            CHECK(createSpec &&
+                  createSpec->parametersJson.find("repeat_interval_seconds") != std::string::npos);
+        }
+        for (const auto& expected : std::vector<std::pair<std::string, std::string>>{
+                 {oldKey, oldBase},
+                 {oldKey + "-0", oldAppend},
+                 {newKey, newBase},
+                 {newKey + "-0", newAppend},
+                 {"model-tool-catalog-mode-v1", "bounded"},
+                 {summaryKey, summary}}) {
+            const auto stored = store.getSessionContext(owner.sessionId, expected.first);
+            CHECK(stored && stored.value() == expected.second);
+            if (!stored) return;
+        }
+        const auto frozenSummary = reopened.capabilitySummary(owner);
+        CHECK(frozenSummary && frozenSummary.value() == summary);
+        if (!frozenSummary) return;
+        MaiMessage history;
+        CHECK(store.getMessage(owner.sessionId, "old-assistant", history));
+        CHECK(history.parts.size() == 1);
+        if (history.parts.size() == 1) {
+            const auto* part = std::get_if<MaiToolPart>(&history.parts.front().body);
+            CHECK(part && part->input == oldInput && part->output == "old task receipt" &&
+                  part->callId == "old-call");
+        }
+    }
     MaiFileSystem::removeRecursively(directory);
 }
 
@@ -727,7 +884,12 @@ void testNativePatchEstimationUsesVisibleGrammarAndInput() {
     CHECK(request.messages.front().invocations.front().arguments == unchanged);
 }
 }  // namespace
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--recurring-schema-upgrade-only") {
+        testRecurringSchemaUpgradePreservesV5AndSummary();
+        std::printf("MaiModelToolCatalogTests recurring schema upgrade: %d failures\n", failures);
+        return failures ? 1 : 0;
+    }
     run();
     testNewSessionMarkerBeforePendingInputs();
     testPersistentReopenAndToolAdapter();
@@ -744,6 +906,8 @@ int main() {
     testExplicitProtocolUpgradeKeepsOldSnapshot(2);
     testExplicitProtocolUpgradeKeepsOldSnapshot(3);
     testExplicitProtocolUpgradeKeepsOldSnapshot(4);
+    testExplicitProtocolUpgradeKeepsOldSnapshot(5);
+    testRecurringSchemaUpgradePreservesV5AndSummary();
     testNativePatchEstimationUsesVisibleGrammarAndInput();
     std::printf("MaiModelToolCatalogTests: %d failures\n", failures);
     return failures ? 1 : 0;

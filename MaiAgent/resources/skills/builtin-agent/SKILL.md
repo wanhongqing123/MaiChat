@@ -33,6 +33,34 @@ check the final diff, run relevant verification and state which platforms or
 runtime paths remain unverified. No workflow Skill changes tool permissions,
 approval rules or the user's authority to stop or redirect the work.
 
+## Session scheduled tasks
+
+When MaiChat's maichat_session_task_create/list/update/cancel tools are registered,
+they manage only the current Session's owner-device tasks. Read current_time and
+resolve the user's timezone before setting execute_at as ISO8601 with an explicit
+UTC offset. repeat_interval_seconds=0 creates one occurrence;60..31622400 uses a
+fixed interval, not a calendar rule or DST adjustment. A system calendar reminder
+is separate: use maichat_calendar_create_event only when available and requested.
+
+Show the full instruction, first execution time, interval and owner device when
+requesting creation/update approval. Later model/tool permission policy still
+applies; creating a task grants no additional tool access. The owner App must
+stay running and the device awake/online. Mobile suspension or force-quit cannot
+guarantee execution. Missed tasks catch up once within24h; older recurring slots
+skip forward. After success or failure the next recurrence stays anchored to
+the interval, skipping elapsed slots without overlap or backlog. Busy sessions
+defer rather than run a second turn concurrently. An uncertain startup receipt
+does not automatically replay.
+
+List actual tasks before editing, using task_id/expected_revision from the result;
+omitted update fields stay unchanged. A scheduled task can be canceled, while a
+running turn uses normal Session stop controls. A last failure can coexist with
+a future scheduled occurrence; distinguish current status from last_outcome and
+last_finished_at_utc_ms. Do not claim all historical occurrences are retained or
+that a cloud service/OS alarm will wake a closed App. The ordinary creation-center
+management UI uses this same store and runner; do not invoke model tools to fill
+its task list.
+
 ## Terminal sessions and retained output
 
 Native exec_command uses the selected shell syntax and authorized session cwd.

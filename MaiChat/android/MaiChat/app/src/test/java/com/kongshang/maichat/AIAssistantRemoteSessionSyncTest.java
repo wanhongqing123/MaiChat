@@ -5,8 +5,12 @@ package com.kongshang.maichat;
 import static org.junit.Assert.*;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
+import android.os.SystemClock;
 import androidx.test.core.app.ApplicationProvider;
 import java.lang.reflect.Field;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +33,127 @@ public final class AIAssistantRemoteSessionSyncTest {
     private AIAssistantController controller;
 
     @After public void close() { if (controller != null) controller.close(); }
+
+    @Test public void taskFingerprintIncludesEveryManagementField() throws Exception {
+        JSONObject owner = owner("owned-login");
+        JSONObject action = new JSONObject().put("action", "session_task_update").put("requestId", "task-one");
+        String baseline = AndroidSessionSyncCoordinator.fingerprint(owner, action);
+        for (String field : new String[] {"task_id", "expected_revision", "title", "instruction",
+            "execute_at_utc_ms", "repeat_interval_seconds", "offset", "limit",
+            "instruction_offset_bytes", "instruction_limit_bytes"}) {
+            JSONObject changed = new JSONObject(action.toString()).put(field, "changed");
+            assertNotEquals(field, baseline, AndroidSessionSyncCoordinator.fingerprint(owner, changed));
+        }
+    }
+
+    @Test public void taskReadWaitsForBoundOwnerReceiptAndPreservesItsFields() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        controller.acceptRemoteCatalog(new JSONArray().put(owner("owned-login")), new JSONArray(), "android_phone");
+        controller.selectRemote(owner("owned-login"), accepted -> {});
+        assertTrue(reads.started.await(3, TimeUnit.SECONDS));
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+        CompletableFuture<JSONObject> completed = new CompletableFuture<>();
+        JSONObject request = new JSONObject().put("action", "session_task_list");
+        controller.manageSessionTasks(controller.state, request, completed::complete);
+        drainWorker(); drainWorker();
+        assertNotNull(reads.taskRequest);
+        assertFalse("Transport forwarding is not a task result", completed.isDone());
+        JSONObject result = new JSONObject().put("ok", true).put("session_id", "owned-session")
+            .put("requestId", request.getString("requestId"))
+            .put("tasks", new JSONArray().put(new JSONObject().put("task_id", "task-owned")
+                .put("repeat_interval_seconds", 60))).put("has_more", false).put("next_offset", 0);
+        JSONObject receipt = new JSONObject().put("type", "command_result")
+            .put("command_id", request.getString("requestId")).put("result", result);
+        reads.taskReceived.accept(envelope("old-login"), receipt);
+        drainWorker();
+        assertFalse(completed.isDone());
+        JSONObject wrongResult = new JSONObject(result.toString()).put("requestId", "wrong-request");
+        reads.taskReceived.accept(envelope("owned-login"), new JSONObject(receipt.toString()).put("result", wrongResult));
+        drainWorker();
+        assertFalse("A mismatched result must not consume the pending task read", completed.isDone());
+        reads.taskReceived.accept(envelope("owned-login"), receipt);
+        drainWorker(); drainWorker();
+        assertTrue(completed.isDone());
+        assertEquals(60, completed.get().getJSONArray("tasks").getJSONObject(0).getInt("repeat_interval_seconds"));
+        assertEquals(0, completed.get().getInt("next_offset"));
+    }
+
+    @Test public void taskRetryIgnoresPriorAttemptTimeoutAndLateTransportFailure() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        controller.acceptRemoteCatalog(new JSONArray().put(owner("owned-login")), new JSONArray(), "android_phone");
+        controller.selectRemote(owner("owned-login"), accepted -> {});
+        assertTrue(reads.started.await(3, TimeUnit.SECONDS));
+        reads.complete.accept(page(false, true), "");
+        drainWorker(); drainWorker();
+
+        Field workerField = AIAssistantController.class.getDeclaredField("worker");
+        workerField.setAccessible(true);
+        Handler originalWorker = (Handler) workerField.get(controller);
+        List<Runnable> deadlines = new CopyOnWriteArrayList<>();
+        // Keep actual worker-thread dispatch. Capture only its delayed callbacks
+        // so the exact old timeout can be replayed without waiting thirty seconds.
+        Handler recordingWorker = new Handler(originalWorker.getLooper()) {
+            @Override public boolean sendMessageAtTime(Message message, long when) {
+                if (message.getCallback() != null && when > SystemClock.uptimeMillis() + 1000) {
+                    deadlines.add(message.getCallback());
+                    return true;
+                }
+                return super.sendMessageAtTime(message, when);
+            }
+        };
+        workerField.set(controller, recordingWorker);
+
+        JSONObject request = new JSONObject().put("action", "session_task_list");
+        CompletableFuture<JSONObject> first = new CompletableFuture<>();
+        AtomicInteger firstCalls = new AtomicInteger();
+        controller.manageSessionTasks(controller.state, request, result -> {
+            firstCalls.incrementAndGet(); first.complete(result);
+        });
+        drainWorker(); drainWorker();
+        assertEquals(1, deadlines.size());
+        assertEquals(1, reads.taskSent.size());
+        String command = request.getString("requestId");
+        reads.taskSent.get(0).accept(command, "First attempt transport failure");
+        drainWorker(); drainWorker();
+        assertTrue(first.isDone());
+        assertEquals("unavailable", first.get().getString("errorCode"));
+        assertEquals(1, firstCalls.get());
+
+        CompletableFuture<JSONObject> retry = new CompletableFuture<>();
+        AtomicInteger retryCalls = new AtomicInteger();
+        controller.manageSessionTasks(controller.state, request, result -> {
+            retryCalls.incrementAndGet(); retry.complete(result);
+        });
+        drainWorker(); drainWorker();
+        assertEquals(command, reads.taskRequest.getString("requestId"));
+        assertEquals(2, reads.taskSent.size());
+        assertEquals(2, deadlines.size());
+        assertFalse(retry.isDone());
+        recordingWorker.post(deadlines.get(0));
+        reads.taskSent.get(0).accept(command, "Late failure from first attempt");
+        drainWorker(); drainWorker();
+        assertFalse("An old timeout/failure cannot consume the same-ID retry", retry.isDone());
+        assertEquals(1, firstCalls.get());
+        assertEquals(0, retryCalls.get());
+
+        JSONObject result = new JSONObject().put("ok", true).put("requestId", command)
+            .put("session_id", "owned-session").put("tasks", new JSONArray())
+            .put("next_offset", 0).put("has_more", false);
+        reads.taskReceived.accept(envelope("owned-login"), new JSONObject().put("type", "command_result")
+            .put("command_id", command).put("result", result));
+        drainWorker(); drainWorker();
+        assertTrue(retry.isDone());
+        assertTrue(retry.get().getBoolean("ok"));
+        assertEquals(1, retryCalls.get());
+        recordingWorker.post(deadlines.get(0));
+        recordingWorker.post(deadlines.get(1));
+        reads.taskSent.get(1).accept(command, "Late failure after final owner receipt");
+        drainWorker(); drainWorker();
+        assertEquals(1, retryCalls.get());
+    }
 
     @Test public void completedBroadcastSurvivesDelayedInitialHistory() throws Exception {
         Reads reads = new Reads();
@@ -585,12 +710,21 @@ public final class AIAssistantRemoteSessionSyncTest {
         final CountDownLatch started = new CountDownLatch(1);
         final AtomicInteger requests = new AtomicInteger();
         volatile BiConsumer<JSONObject, String> complete;
+        volatile JSONObject taskRequest;
+        volatile BiConsumer<JSONObject, JSONObject> taskReceived;
+        final List<BiConsumer<String, String>> taskSent = new CopyOnWriteArrayList<>();
         @Override public void history(JSONObject owner, String before, int limit,
                 BiConsumer<JSONObject, String> completion) {
             complete = completion; requests.incrementAndGet(); started.countDown();
         }
         @Override public String command(JSONObject owner, JSONObject request,
                 BiConsumer<String, String> sent, BiConsumer<JSONObject, JSONObject> received) {
+            if (AIAssistantController.isSessionTaskOperation(request.optString("action"))) {
+                taskRequest = request; taskReceived = received;
+                taskSent.add(sent);
+                sent.accept(request.optString("requestId"), "");
+                return request.optString("requestId");
+            }
             // A metadata read can be initiated after the initial history page.
             // Keep it pending; no task or mutable command is executed by this seam.
             sent.accept("owned-metadata-read", "");

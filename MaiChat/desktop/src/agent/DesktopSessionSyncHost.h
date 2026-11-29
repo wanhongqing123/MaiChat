@@ -10,6 +10,7 @@
 #include <functional>
 
 class AgentController;
+class QObject;
 struct DesktopSessionAttachmentResult;
 
 class DesktopSessionSyncHost final {
@@ -44,6 +45,10 @@ public:
     // get_session/set_model return the owner's persisted session/model/effort/wire.
     // Model mutations use the same Controller API as ordinary local calls.
     QJsonObject applyCommand(const QString& sessionId, const QJsonObject& payload);
+    // Task persistence runs on Controller's serial scheduling worker. The
+    // callback is GUI-thread and suppressed when context has been destroyed.
+    void applyCommandAsync(const QString& sessionId, const QJsonObject& payload, QObject* context,
+                           std::function<void(const QJsonObject&)> completion);
 
 private:
     AgentController& controller_;

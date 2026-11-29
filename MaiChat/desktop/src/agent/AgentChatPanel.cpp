@@ -2,6 +2,7 @@
 // 主要入口：isCurrentSession、sessionId、setModelLabel、setOpenVideoCallback。
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "agent/AgentChatPanel.h"
+#include "agent/AgentSessionTaskDialog.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/DesktopRasterImage.h"
 
@@ -1638,6 +1639,8 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
 
     QLabel* contextSize = nullptr;
     QLabel* modelProvider = nullptr;
+    QPushButton* tasksButton = nullptr;
+    QPointer<AgentSessionTaskDialog> taskDialog;
     QProgressBar* contextUsageBar = nullptr;
     QLabel* compactionNotice = nullptr;
     QTimer* compactionNoticeTimer = nullptr;
@@ -1808,8 +1811,40 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     rightActions->setFixedWidth(UiZoom::s(76));
     auto* rightRow = new QHBoxLayout(rightActions);
     rightRow->setContentsMargins(0, 0, 0, 0);
-    rightRow->setSpacing(0);
+    rightRow->setSpacing(UiZoom::s(2));
     rightRow->addStretch(1);
+    auto* tasksButton = new QPushButton(QStringLiteral("任务"), rightActions);
+    runtime_->tasksButton = tasksButton;
+    tasksButton->setObjectName(QStringLiteral("agentTasksButton"));
+    tasksButton->setAccessibleName(QStringLiteral("查看和管理会话定时任务"));
+    tasksButton->setToolTip(QStringLiteral("请先选择或创建一个会话"));
+    tasksButton->setFixedSize(UiZoom::s(40), UiZoom::s(34));
+    tasksButton->setEnabled(false);
+    tasksButton->setCursor(Qt::PointingHandCursor);
+    UiZoom::setStyle(tasksButton, QStringLiteral("QPushButton{background:#eef6fd;border:0;border-radius:8px;"
+                                                 "color:#0b67b7;font-size:@metadata;}"
+                                                 "QPushButton:disabled{color:#98a2b3;background:#f5f7fa;}"));
+    rightRow->addWidget(tasksButton);
+    connect(tasksButton, &QPushButton::clicked, this, [this] {
+        const auto ownerSession = runtime_->sessionId;
+        if (ownerSession.isEmpty()) return;
+        if (runtime_->taskDialog) {
+            runtime_->taskDialog->raise();
+            return;
+        }
+        QPointer<AgentController> controller(runtime_->controller);
+        QPointer<AgentChatPanel> guard(this);
+        auto* dialog = new AgentSessionTaskDialog(
+            QStringLiteral("当前会话"),
+            [controller, guard, ownerSession](const QJsonObject& request, AgentSessionTaskDialog::Completion done) {
+                if (!controller || !guard) return;
+                controller->manageSessionTasks(ownerSession, request, guard.data(), std::move(done));
+            },
+            this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        runtime_->taskDialog = dialog;
+        dialog->open();
+    });
     rightRow->addWidget(moreButton);
     headRow->addWidget(rightActions);
     root->addWidget(head);
@@ -2868,6 +2903,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
     ++runtime_->historyGeneration;
     std::shared_ptr<ConversationState> retained;
     if (runtime_->sessionId != nextSession) {
+        if (runtime_->taskDialog) runtime_->taskDialog->close();
         // Remove the destination before saving the current page: at capacity,
         // the requested page must not be evicted while making room for this one.
         retained = runtime_->savedConversations.take(nextSession);
@@ -5362,6 +5398,12 @@ void AgentChatPanel::setRunning(bool running) {
     runtime_->hint->setEnabled(!running);
     runtime_->modelChip->setEnabled(!running && runtime_->modelConfigured);
     if (runtime_->moreButton) runtime_->moreButton->setEnabled(!running);
+    if (runtime_->tasksButton) {
+        runtime_->tasksButton->setEnabled(!runtime_->sessionId.isEmpty());
+        runtime_->tasksButton->setToolTip(runtime_->sessionId.isEmpty()
+                                              ? QStringLiteral("请先选择或创建一个会话")
+                                              : QStringLiteral("查看和管理当前会话的定时任务"));
+    }
     if (running && runtime_->actionPanel) runtime_->actionPanel->hide();
     if (running) {
         runtime_->hint->setText(QStringLiteral("正在执行"));

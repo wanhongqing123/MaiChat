@@ -151,6 +151,9 @@ private:
     QHash<QString, QQueue<QJsonObject>> inputCommands_;
     QSet<QString> preparingInputSessions_;
     QSet<int> pendingInputEnvelopeIds_;
+    // Mailbox duplicates are retained until the asynchronous store operation
+    // produces its final result; transport delivery is not a business receipt.
+    QSet<int> pendingTaskEnvelopeIds_;
     quint64 inputCommandGeneration_ = 0;
     QHash<QString, QString> retryIdByFingerprint_;
     QHash<QString, QString> fingerprintByCommandId_;

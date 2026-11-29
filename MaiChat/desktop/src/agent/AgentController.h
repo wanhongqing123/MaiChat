@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QObject>
+#include <QJsonObject>
 #include <QPair>
 #include <QString>
 #include <QStringList>
@@ -157,6 +158,12 @@ public:
     bool setModel(const QString& sessionId, const QString& model);
     // 只影响后续 createSession，绝不改已有会话或旧空值的解析结果。
     bool setDefaultModel(const QString& model);
+    using SessionTaskCompletion = std::function<void(const QJsonObject&)>;
+    // GUI caller; persistence and scheduler work share an owned serial worker.
+    // Completion returns on the GUI thread only while context is alive. The
+    // request uses action/requestId and never supplies a second target Session.
+    void manageSessionTasks(const QString& sessionId, const QJsonObject& request, QObject* context,
+                            SessionTaskCompletion completion);
     bool interrupt(const QString& sessionId);
     // Reject stale owner-turn controls; empty expectedTurn preserves the ordinary API.
     bool interrupt(const QString& sessionId, const QString& expectedTurn);

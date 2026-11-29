@@ -19,6 +19,7 @@
 #include "MaiSystemResourcesTool.h"
 #include "MaiQrCode.h"
 #include "MaiSessionSchedule.h"
+#include "MaiSessionTaskManagement.h"
 #include "MaiCalendarTools.h"
 #include "MaiCloudModelCatalog.h"
 #include "MaiGlmWebTools.h"
@@ -59,10 +60,16 @@
 #include <QHash>
 #include <QMetaType>
 #include <QMimeDatabase>
+#include <QJsonDocument>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QTimer>
 #include <cstddef>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <variant>
 
@@ -257,7 +264,20 @@ struct AgentController::Runtime {
     bool ordinaryConfigured = false;
     std::shared_ptr<MaiSessionScheduleStore> scheduleStore;
     std::unique_ptr<MaiSessionScheduleRunner> scheduleRunner;
-    QTimer scheduleTimer;
+    // Only this worker touches the runner. Store model tools are independently
+    // synchronized by the shared store; GUI callbacks never wait on its mutex.
+    std::thread scheduleThread;
+    std::mutex scheduleMutex;
+    std::condition_variable scheduleWake;
+    std::deque<std::function<void()>> scheduleWork;
+    bool scheduleStopping = false;
+
+    void enqueueSchedule(std::function<void()> work) {
+        std::lock_guard<std::mutex> lock(scheduleMutex);
+        if (scheduleStopping || !scheduleStore) return;
+        scheduleWork.push_back(std::move(work));
+        scheduleWake.notify_one();
+    }
     MaiEventBus::Token token = 0;
     QString openError;
     QHash<QString, std::optional<MaiContextStatus>> contextStatuses;
@@ -616,7 +636,6 @@ AgentController::AgentController(const ModelConfig& model, const QString& databa
 
 void AgentController::startScheduledTasks() {
     if (!runtime_->scheduleStore) return;
-    runtime_->scheduleStore->markInterruptedUncertain();
     runtime_->scheduleRunner = std::make_unique<MaiSessionScheduleRunner>(
         runtime_->scheduleStore,
         [this](const std::string& id) {
@@ -627,11 +646,90 @@ void AgentController::startScheduledTasks() {
         [this](const std::string& id, const std::string& instruction) -> MaiResult<std::string> {
             return runtime_->agent->submit(MaiSendPrompt{id, instruction});
         });
-    runtime_->scheduleTimer.setInterval(1000);
-    connect(&runtime_->scheduleTimer, &QTimer::timeout, this, [this] {
-        if (runtime_->scheduleRunner) runtime_->scheduleRunner->poll(MaiTime::getCurrentTime());
+    runtime_->scheduleThread = std::thread([this] {
+        runtime_->scheduleStore->markInterruptedUncertain();
+        auto nextPoll = std::chrono::steady_clock::now();
+        std::unique_lock<std::mutex> lock(runtime_->scheduleMutex);
+        while (!runtime_->scheduleStopping) {
+            if (!runtime_->scheduleWork.empty()) {
+                auto work = std::move(runtime_->scheduleWork.front());
+                runtime_->scheduleWork.pop_front();
+                lock.unlock();
+                work();
+                lock.lock();
+                continue;
+            }
+            if (std::chrono::steady_clock::now() >= nextPoll) {
+                lock.unlock();
+                runtime_->scheduleRunner->poll(MaiTime::getCurrentTime());
+                nextPoll = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                lock.lock();
+                continue;
+            }
+            runtime_->scheduleWake.wait_until(
+                lock, nextPoll, [this] { return runtime_->scheduleStopping || !runtime_->scheduleWork.empty(); });
+        }
     });
-    runtime_->scheduleTimer.start();
+}
+
+void AgentController::manageSessionTasks(const QString& sessionId, const QJsonObject& request, QObject* context,
+                                         SessionTaskCompletion completion) {
+    if (!context || !completion) return;
+    const QPointer<QObject> recipient(context);
+    const auto deliver = [this, recipient, completion = std::move(completion)](QJsonObject result) {
+        // Posting targets this Controller, which owns and joins the worker.
+        // Context validity is inspected only back on the GUI thread.
+        QMetaObject::invokeMethod(
+            this,
+            [recipient, completion, result = std::move(result)] {
+                if (recipient) completion(result);
+            },
+            Qt::QueuedConnection);
+    };
+    const std::string id = toUtf8(sessionId);
+    const auto requestValue = request.value("requestId");
+    const std::string requestId = requestValue.isString() ? toUtf8(requestValue.toString()) : std::string{};
+    const QString boundSession = maiIsSessionTaskManagementIdentity(id) ? sessionId : QString();
+    const QString boundRequest = maiIsSessionTaskManagementIdentity(requestId) ? requestValue.toString() : QString();
+    const auto reject = [deliver, boundSession, boundRequest](const QString& code, const QString& error) {
+        deliver({{"ok", false},
+                 {"requestId", boundRequest},
+                 {"session_id", boundSession},
+                 {"errorCode", code},
+                 {"error", error}});
+    };
+    if (boundSession.isEmpty() || boundRequest.isEmpty() || !request.value("action").isString() ||
+        !maiIsSessionTaskManagementOperation(toUtf8(request.value("action").toString()))) {
+        reject(QStringLiteral("invalid_input"),
+               QStringLiteral("A valid Session, request ID and task action are required."));
+        return;
+    }
+    const std::string json = QJsonDocument(request).toJson(QJsonDocument::Compact).toStdString();
+    if (json.size() >= 64 * 1024) {
+        reject(QStringLiteral("invalid_input"), QStringLiteral("Task request exceeds the byte budget."));
+        return;
+    }
+    if (!runtime_->scheduleStore) {
+        reject(QStringLiteral("not_configured"), QStringLiteral("Scheduled tasks are unavailable on this device."));
+        return;
+    }
+    const auto store = runtime_->scheduleStore;
+    runtime_->enqueueSchedule([this, store, id, json, reject, deliver] {
+        MaiSession session;
+        if (!runtime_->agent->getSession(id, session) || !session.isRoot()) {
+            reject(QStringLiteral("not_found"), QStringLiteral("Task Session was not found."));
+            return;
+        }
+        const auto response = maiManageSessionTasks(store, id, json, MaiTime::getCurrentTime());
+        // Deletion may race the persistence operation. Cancel its scheduled rows
+        // before the next poll, and never publish a successful orphan creation.
+        if (!runtime_->agent->getSession(id, session) || !session.isRoot()) {
+            store->cancelSession(id);
+            reject(QStringLiteral("not_found"), QStringLiteral("Task Session was deleted during this operation."));
+            return;
+        }
+        deliver(QJsonDocument::fromJson(QByteArray::fromStdString(response)).object());
+    });
 }
 
 AgentController::~AgentController() {
@@ -645,7 +743,15 @@ AgentController::~AgentController() {
     //
     // 反过来写（先 reset 再退订）也能跑，
     // 但析构过程中发出的最后几条事件会打到一个正在销毁的 QObject 上。
-    runtime_->scheduleTimer.stop();
+    {
+        std::lock_guard<std::mutex> lock(runtime_->scheduleMutex);
+        runtime_->scheduleStopping = true;
+        runtime_->scheduleWork.clear();
+    }
+    runtime_->scheduleWake.notify_all();
+    // Runner callbacks borrow the Agent. Join before destroying it, and before
+    // QObject destruction can remove queued management result deliveries.
+    if (runtime_->scheduleThread.joinable()) runtime_->scheduleThread.join();
     runtime_->agent->eventBus().unsubscribe(runtime_->token);
     runtime_->tools = nullptr;
     runtime_->agent.reset();
@@ -970,7 +1076,8 @@ bool AgentController::interrupt(const QString& sessionId, const QString& expecte
     }
     emit turnInterrupted(sessionId, fromUtf8(turn));
     runtime_->computer->releaseInput(toUtf8(sessionId), turn);
-    if (runtime_->scheduleRunner) runtime_->scheduleRunner->finish(toUtf8(sessionId), "Interrupted by user");
+    runtime_->enqueueSchedule(
+        [this, id = toUtf8(sessionId)] { runtime_->scheduleRunner->finish(id, "Interrupted by user"); });
     return true;
 }
 
@@ -1076,8 +1183,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             runtime_->contextStatuses.remove(sessionId);
             runtime_->contextStatusTurns.remove(sessionId);
         }
-        if (event.type == MaiEventType::SessionDeleted && runtime_->scheduleStore)
-            runtime_->scheduleStore->cancelSession(event.sessionId);
+        if (event.type == MaiEventType::SessionDeleted)
+            runtime_->enqueueSchedule([this, id = event.sessionId] { runtime_->scheduleStore->cancelSession(id); });
         emit sessionStructureChanged();
         return;
     }
@@ -1195,7 +1302,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             closeContextPresentation(MaiContextPhase::Interrupted);
             // 一轮结束，这一轮的片段表可以丢了。不丢的话长会话会一直涨。
             runtime_->partKindsBySession.remove(sessionId);
-            if (runtime_->scheduleRunner) runtime_->scheduleRunner->finish(event.sessionId);
+            runtime_->enqueueSchedule([this, id = event.sessionId] { runtime_->scheduleRunner->finish(id); });
             emit turnFinished(sessionId);
             runtime_->livePartTextBySession.remove(sessionId);
             return;
@@ -1209,7 +1316,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
                 if (!observed.isEmpty() && observed != fromUtf8(event.turnId)) return;
             }
             closeContextPresentation(MaiContextPhase::Failed);
-            if (runtime_->scheduleRunner) runtime_->scheduleRunner->finish(event.sessionId, event.detail);
+            runtime_->enqueueSchedule(
+                [this, id = event.sessionId, error = event.detail] { runtime_->scheduleRunner->finish(id, error); });
             emit turnFailed(sessionId, fromUtf8(event.detail));
             return;
 

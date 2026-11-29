@@ -2,6 +2,7 @@
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -31,6 +32,7 @@
 #include "MaiFileTools.h"
 #include "MaiScreenshotTool.h"
 #include "MaiSessionSchedule.h"
+#include "MaiSessionTaskManagement.h"
 #include "MaiSqliteStore.h"
 #include "MaiTime.h"
 #include "../../../MaiAgent/third_party/sqlite/sqlite3.h"
@@ -404,7 +406,181 @@ private slots:
 #endif
     void scheduledSessionPromptRunsOnceOnOwner();
     void scheduledSessionCatchesUpAfterOwnerRestarts();
+    void ordinaryTaskManagementKeepsOwnerRevisionAndInstructionPages();
+    void taskManagementDropsCallbacksAfterContextDestruction();
+    void taskManagementProjectionRespectsSerializedByteBudget();
+    void taskManagementMalformedTargetsHaveBoundedTypedFailures();
 };
+
+void AgentControllerTest::ordinaryTaskManagementKeepsOwnerRevisionAndInstructionPages() {
+    QTemporaryDir directory;
+    auto model = std::make_unique<ScriptedModel>(std::string(), "unused");
+    ScriptedModel* scripted = model.get();
+    AgentController controller(std::move(model), QString());
+    const QString session = controller.createSession(directory.path());
+    const QString other = controller.createSession(directory.path());
+    auto call = [&](const QString& target, QJsonObject request) {
+        bool done = false;
+        QJsonObject result;
+        controller.manageSessionTasks(target, request, this, [&](const QJsonObject& value) {
+            QCOMPARE(QThread::currentThread(), thread());
+            result = value;
+            done = true;
+        });
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!done && deadline.elapsed() < 5000) QCoreApplication::processEvents();
+        return result;
+    };
+    const QString instruction(9000, QLatin1Char('\n'));
+    const QJsonObject create{{"action", "session_task_create"},
+                             {"requestId", "ordinary-task-create"},
+                             {"title", "Periodic task"},
+                             {"instruction", instruction},
+                             {"execute_at_utc_ms", double(MaiTime::getCurrentTime() + 3600000)},
+                             {"repeat_interval_seconds", 60}};
+    const auto created = call(session, create);
+    QVERIFY(created.value("ok").toBool());
+    QCOMPARE(call(session, create).value("task"), created.value("task"));
+    const auto task = created.value("task").toObject();
+    auto changedIdentity = create;
+    changedIdentity.insert("instruction", "different");
+    QVERIFY(!call(session, changedIdentity).value("ok").toBool());
+    const auto listed = call(session, {{"action", "session_task_list"}, {"requestId", "list-one"}});
+    QCOMPARE(listed.value("tasks").toArray().size(), 1);
+    QVERIFY(!listed.value("tasks").toArray().first().toObject().contains("instruction"));
+    const auto wrongOwner =
+        call(other, {{"action", "session_task_get"}, {"requestId", "wrong-owner"}, {"task_id", task.value("task_id")}});
+    QCOMPARE(wrongOwner.value("errorCode").toString(), QStringLiteral("not_found"));
+    QByteArray bytes;
+    qint64 offset = 0;
+    do {
+        QJsonObject request{{"action", "session_task_get"},
+                            {"requestId", "read-page"},
+                            {"task_id", task.value("task_id")},
+                            {"instruction_offset_bytes", double(offset)},
+                            {"instruction_limit_bytes", 4096}};
+        if (offset) request.insert("expected_revision", task.value("revision"));
+        const auto page = call(session, request);
+        QVERIFY(page.value("ok").toBool());
+        QVERIFY(QJsonDocument(page).toJson(QJsonDocument::Compact).size() < 48 * 1024);
+        bytes += QByteArray::fromBase64(page.value("instruction_base64").toString().toLatin1());
+        offset = qint64(page.value("next_offset_bytes").toDouble());
+    } while (offset);
+    QCOMPARE(bytes, instruction.toUtf8());
+    const auto updated = call(session, {{"action", "session_task_update"},
+                                        {"requestId", "edit-one"},
+                                        {"task_id", task.value("task_id")},
+                                        {"expected_revision", task.value("revision")},
+                                        {"repeat_interval_seconds", 120}});
+    QVERIFY(updated.value("ok").toBool());
+    const auto stale = call(session, {{"action", "session_task_get"},
+                                      {"requestId", "old-page"},
+                                      {"task_id", task.value("task_id")},
+                                      {"expected_revision", task.value("revision")},
+                                      {"instruction_offset_bytes", 4096}});
+    QCOMPARE(stale.value("errorCode").toString(), QStringLiteral("busy"));
+    QVERIFY(!call(session, {{"action", "session_task_list"}, {"requestId", "bad-field"}, {"session", other}})
+                 .value("ok")
+                 .toBool());
+    QVERIFY(!call(session, {{"action", "session_task_update"},
+                            {"requestId", "fraction"},
+                            {"task_id", task.value("task_id")},
+                            {"expected_revision", 1.5},
+                            {"repeat_interval_seconds", 60}})
+                 .value("ok")
+                 .toBool());
+    QVERIFY(call(session,
+                 {{"action", "session_task_cancel"}, {"requestId", "cancel-one"}, {"task_id", task.value("task_id")}})
+                .value("ok")
+                .toBool());
+    QCOMPARE(scripted->requests(), 0);
+}
+
+void AgentControllerTest::taskManagementDropsCallbacksAfterContextDestruction() {
+    QTemporaryDir directory;
+    AgentController controller(std::make_unique<ScriptedModel>(std::string(), "unused"), QString());
+    const auto session = controller.createSession(directory.path());
+    bool called = false;
+    auto* context = new QObject;
+    controller.manageSessionTasks(session, {{"action", "session_task_list"}, {"requestId", "gone-context"}}, context,
+                                  [&](const QJsonObject&) { called = true; });
+    delete context;
+    QTest::qWait(50);
+    QVERIFY(!called);
+}
+
+void AgentControllerTest::taskManagementProjectionRespectsSerializedByteBudget() {
+    const auto opened = MaiSessionScheduleStore::open(":memory:");
+    QVERIFY(opened);
+    const auto now = MaiTime::getCurrentTime();
+    for (int i = 0; i < 10; ++i) {
+        const auto created =
+            opened.value()->create("owned_session", "Escaped error", "Complete instruction", now + 3600000 + i, now);
+        QVERIFY(created);
+    }
+    const auto claimed = opened.value()->claimDue(now + 3600010, 20);
+    QVERIFY(claimed);
+    QCOMPARE(claimed.value().size(), std::size_t(10));
+    for (const auto& task : claimed.value())
+        QVERIFY(!opened.value()->markFinished(task.id, false, std::string(1000, '\x01'), now + 3600010));
+    const auto request = [](int offset) {
+        return QJsonObject{
+            {"action", "session_task_list"}, {"requestId", "budget-list"}, {"limit", 50}, {"offset", offset}};
+    };
+    const auto json = maiManageSessionTasks(
+        opened.value(), "owned_session", QJsonDocument(request(0)).toJson(QJsonDocument::Compact).toStdString(), now);
+    QVERIFY(json.size() < 48 * 1024);
+    const auto listed = QJsonDocument::fromJson(QByteArray::fromStdString(json)).object();
+    QVERIFY(listed.value("ok").toBool());
+    const int count = listed.value("tasks").toArray().size();
+    QVERIFY(count > 0 && count < 10);
+    QVERIFY(listed.value("has_more").toBool());
+    QCOMPARE(listed.value("next_offset").toInt(), count);
+    QVERIFY(!listed.value("tasks").toArray().first().toObject().value("error_truncated").toBool());
+    const auto next =
+        maiManageSessionTasks(opened.value(), "owned_session",
+                              QJsonDocument(request(count)).toJson(QJsonDocument::Compact).toStdString(), now);
+    QVERIFY(QJsonDocument::fromJson(QByteArray::fromStdString(next)).object().value("ok").toBool());
+}
+
+void AgentControllerTest::taskManagementMalformedTargetsHaveBoundedTypedFailures() {
+    AgentController controller(std::make_unique<ScriptedModel>(std::string(), "unused"), QString());
+    const auto call = [&](const QString& target, const QJsonValue& requestId, const QJsonValue& action) {
+        QJsonObject result;
+        bool done = false;
+        controller.manageSessionTasks(target, {{"action", action}, {"requestId", requestId}}, this,
+                                      [&](const QJsonObject& value) {
+                                          result = value;
+                                          done = true;
+                                      });
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!done && deadline.elapsed() < 5000) QCoreApplication::processEvents();
+        return result;
+    };
+    const auto validUnknown = call("missing_session", "missing-request", "session_task_list");
+    QCOMPARE(validUnknown.value("errorCode").toString(), QStringLiteral("not_found"));
+    QCOMPARE(validUnknown.value("session_id").toString(), QStringLiteral("missing_session"));
+    QCOMPARE(validUnknown.value("requestId").toString(), QStringLiteral("missing-request"));
+    for (const QJsonValue request : {QJsonValue(123), QJsonValue(QJsonObject{{"unexpected", true}}),
+                                     QJsonValue(QString(70000, QLatin1Char('r')))}) {
+        const auto failed = call("missing_session", request, "session_task_list");
+        QCOMPARE(failed.value("errorCode").toString(), QStringLiteral("invalid_input"));
+        QVERIFY(failed.value("requestId").isString());
+        QVERIFY(failed.value("requestId").toString().isEmpty());
+        QCOMPARE(failed.value("session_id").toString(), QStringLiteral("missing_session"));
+        QVERIFY(QJsonDocument(failed).toJson(QJsonDocument::Compact).size() < 48 * 1024);
+    }
+    const auto longTarget = call(QString(70000, QLatin1Char('s')), "valid-request", "session_task_list");
+    QCOMPARE(longTarget.value("errorCode").toString(), QStringLiteral("invalid_input"));
+    QVERIFY(longTarget.value("session_id").isString());
+    QVERIFY(longTarget.value("session_id").toString().isEmpty());
+    QCOMPARE(longTarget.value("requestId").toString(), QStringLiteral("valid-request"));
+    QVERIFY(QJsonDocument(longTarget).toJson(QJsonDocument::Compact).size() < 48 * 1024);
+    QCOMPARE(call("missing_session", "valid-request", 123).value("errorCode").toString(),
+             QStringLiteral("invalid_input"));
+}
 
 void AgentControllerTest::scheduledSessionCatchesUpAfterOwnerRestarts() {
     QTemporaryDir directory;
@@ -433,8 +609,9 @@ void AgentControllerTest::scheduledSessionCatchesUpAfterOwnerRestarts() {
     const auto opened = MaiSessionScheduleStore::open(
         maiCurrentSessionDatabasePath(database.toStdString()).value() + ".schedule.sqlite");
     QVERIFY(opened.isOk());
-    QCOMPARE(QString::fromStdString(opened.value()->list(session.toStdString())
-        .value().front().status), QStringLiteral("completed"));
+    QTRY_COMPARE_WITH_TIMEOUT(
+        QString::fromStdString(opened.value()->list(session.toStdString()).value().front().status),
+        QStringLiteral("completed"), 5000);
 }
 
 void AgentControllerTest::scheduledSessionPromptRunsOnceOnOwner() {

@@ -927,6 +927,8 @@ add_library(maichat_agent
   ../MaiChatTools/MaiSessionSchedule.h
   ../MaiChatTools/MaiSessionSchedule.cpp
   ../MaiChatTools/MaiSessionScheduleTools.cpp
+  ../MaiChatTools/MaiSessionTaskManagement.h
+  ../MaiChatTools/MaiSessionTaskManagement.cpp
   ../MaiChatTools/MaiScheduleTime.cpp
   ../MaiChatTools/MaiCalendarTools.h
   ../MaiChatTools/MaiCalendarTools.cpp
@@ -966,6 +968,8 @@ add_library(maichat_agent
   src/MaiChatTools/DesktopPdfPasswordPrompt.cpp
   src/agent/AgentChatPanel.h
   src/agent/AgentChatPanel.cpp
+  src/agent/AgentSessionTaskDialog.h
+  src/agent/AgentSessionTaskDialog.cpp
   src/agent/StarterCatalog.h
   src/agent/StarterCatalog.cpp
   src/agent/AgentToolGroupWidget.h
@@ -1310,6 +1314,11 @@ target_compile_definitions(agent_panel_session_test PRIVATE
 # UiZoom 在 remote_im_desktop_ui 里，而 AgentChatPanel 用它做缩放，所以要一起链。
 target_link_libraries(agent_panel_session_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
   remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
+
+add_executable(agent_session_task_dialog_test tests/AgentSessionTaskDialogTest.cpp)
+target_link_libraries(agent_session_task_dialog_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
+  remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
+add_test(NAME agent_session_task_dialog_test COMMAND agent_session_task_dialog_test)
 
 add_executable(agent_document_thumbnail_test tests/AgentDocumentThumbnailTest.cpp)
 target_link_libraries(agent_document_thumbnail_test PRIVATE maichat_agent_document_thumbnail)

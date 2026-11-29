@@ -24,7 +24,7 @@ public:
 
     void setCommandHandler(CommandHandler handler);
     // The authenticated host supplies this scope; discovery JSON is not an
-    // authority for account identity. Changing it drops only read-detail state.
+    // authority for account identity. Changes invalidate owner-bound reads/tasks.
     void setToolDetailScope(const QString& accountId, quint64 generation);
     void setHistoryHandler(HistoryHandler handler);
     void setDownloadHandler(DownloadHandler handler);
@@ -35,6 +35,10 @@ public:
     QJsonObject session() const;
     // 上传完成后保留原服务器附件引用，未知回执重试不得重新导入同一内容。
     void rememberPreparedPrompt(const QString& requestId, const QJsonObject& payload);
+    // Ordinary task management bound to this authenticated owner snapshot.
+    // Completion means a matching final owner receipt, not transport forwarding.
+    // Session/account/transport replacement drops outstanding callbacks.
+    void manageSessionTasks(const QJsonObject& request, std::function<void(const QJsonObject&)> completion);
 
 private:
     struct Runtime;
@@ -46,6 +50,10 @@ private:
     void showSessionModelFailure(const QString& ownerKey, const QString& message);
     void invalidateReplacedModelOwner(const QJsonObject& owner);
     void updateSessionModelControls();
+    void openSessionTasks();
+    bool sessionTasksAvailable() const;
+    void invalidateSessionTasks();
+    bool receiveSessionTaskResult(const QJsonObject& owner, const QJsonObject& payload);
     // Display only the exact owner's typed measurement; absence stays unknown.
     void updateContextUsage(const QJsonObject& payload = {});
     void observeOwnerBusy(bool busy);

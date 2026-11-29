@@ -2,6 +2,7 @@
 #include <QJsonArray>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -35,6 +36,7 @@
 
 #include "MaiTool.h"
 #include "MaiIdGenerator.h"
+#include "agent/AgentSessionTaskDialog.h"
 #include "MaiSqliteStore.h"
 #include "MaiSessionRecordCodec.h"
 #include "MaiIMHistoryFormat.h"
@@ -154,6 +156,55 @@ public:
 };
 
 // 将原 assistant 留在一次未结束的 stream 内，使补充消息真实挤出最新二十条窗口。
+// This setup writes ordinary transcript rows into the exact in-memory store
+// supplied by the runner, only while its borrowed tool context is alive.
+class OwnedPageHistoryTool final : public MaiTool {
+public:
+    std::string name() const override {
+        return "owned_page_history_fixture";
+    }
+    std::string description() const override {
+        return "Prepare owned transcript records for the coordinator fixture";
+    }
+    std::string parametersSchema() const override {
+        return R"({"type":"object","properties":{"stage":{"type":"string","enum":["history","replan"]}},"required":["stage"],"additionalProperties":false})";
+    }
+    bool requiresApproval(const std::string&) const override {
+        return false;
+    }
+    MaiToolResult execute(const std::string& arguments, const MaiToolContext& context) override {
+        if (!context.toolOutputStore || !context.sessionAgent)
+            return MaiToolResult::failure(MaiErrorCode::Internal, "The owned fixture store is unavailable.");
+        const auto stage =
+            QJsonDocument::fromJson(QByteArray::fromStdString(arguments)).object().value("stage").toString();
+        if (stage == QStringLiteral("history")) {
+            for (int index = 0; index < 21; ++index) {
+                MaiMessage history;
+                history.id = MaiIdGenerator::newMessageId();
+                history.role = MaiRole::User;
+                history.created = history.completed = MaiTime::getCurrentTime();
+                history.parts.push_back({MaiIdGenerator::newPartId(),
+                                         MaiTextPart{"Owned transcript record " + std::to_string(index)},
+                                         history.created});
+                context.toolOutputStore->putMessage(context.sessionId, history);
+                if (const auto error = context.toolOutputStore->lastWriteError())
+                    return MaiToolResult::failure(error.code(), error.message());
+            }
+            return MaiToolResult::success("Owned transcript records are ready.");
+        }
+        if (stage == QStringLiteral("replan")) {
+            // Sampling has finished. Accept one real input at a tool boundary
+            // so the following question is canceled by ordinary replan logic.
+            const auto accepted = context.sessionAgent->submit(
+                MaiSteerPrompt{context.sessionId, context.turnId, "outside-page-question-replan",
+                               "Review the new input before asking the old question"});
+            return accepted ? MaiToolResult::success("Owned input accepted before the old question.")
+                            : MaiToolResult::failure(accepted.error().code(), accepted.error().message());
+        }
+        return MaiToolResult::failure(MaiErrorCode::InvalidInput, "Unknown owned fixture stage.");
+    }
+};
+
 class PagedAssistantQuestionModel final : public MaiModelClient {
 public:
     explicit PagedAssistantQuestionModel(bool ask) : ask_(ask) {}
@@ -161,11 +212,19 @@ public:
     std::atomic<bool> emitTail{false};
     std::atomic<bool> tailSent{false};
     std::atomic<bool> release{false};
+    std::atomic<const std::atomic_bool*> samplingSignal{nullptr};
     MaiError stream(const MaiModelRequest&, const MaiStreamSink& sink, const std::atomic<bool>& cancel) override {
-        if (calls_++ != 0) {
+        const int call = calls_++;
+        if (call == 0) {
+            if (sink.onToolCall)
+                sink.onToolCall({"owned-history-setup", "owned_page_history_fixture", R"({"stage":"history"})"});
+            return {};
+        }
+        if (call != 1) {
             if (sink.onText) sink.onText("Follow-up completed");
             return {};
         }
+        samplingSignal = &cancel;
         if (sink.onText) sink.onText(std::string(1100, 'P'));
         entered = true;
         while (!release && !cancel) {
@@ -175,8 +234,11 @@ public:
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
-        if (ask_ && !cancel && sink.onToolCall)
+        if (ask_ && !cancel && sink.onToolCall) {
+            sink.onToolCall({"owned-question-replan", "owned_page_history_fixture", R"({"stage":"replan"})"});
             sink.onToolCall({"outside-page-question", "question", R"({"question":"Keep the old result?"})"});
+        }
+        samplingSignal = nullptr;
         return {};
     }
     MaiWireApi wireApi() const override {
@@ -264,6 +326,12 @@ private slots:
     void assistantToolImagePublishesPendingWhileTheTurnIsStillRunning();
     void appliesRemotePromptToTheExistingLocalSession();
     void remoteHostReadsAndPersistsOnlyTheTargetSessionModel();
+    void remoteTaskManagementUsesOrdinaryAsyncOwnerStore();
+    void coordinatorTaskCommandAcknowledgesOnlyFinalOwnerResult();
+    void coordinatorTaskQueueFullReturnsBoundedOwnerBindings();
+    void remoteTaskEntryWaitsForOwnerAndReadsCompleteInstruction();
+    void remoteTaskReceiptsFenceOwnerScopeAndSameIdRetries();
+    void remoteTaskDialogClosesOnOwnerScopeTransportAndOfflineChanges();
     void remoteHostRejectsInvalidAndBusyModelChangesWithoutMutation();
     void coordinatorModelCommandKeepsOwnerTupleAndRejectsOldLogin();
     void remoteModelDisplayWaitsForOwnerAckAndSurvivesCatalogRefresh();
@@ -335,6 +403,427 @@ private slots:
 
 void DesktopSessionSyncHostTest::initTestCase() {
     QStandardPaths::setTestModeEnabled(true);
+}
+
+void DesktopSessionSyncHostTest::remoteTaskManagementUsesOrdinaryAsyncOwnerStore() {
+    QTemporaryDir directory;
+    AgentController controller(AgentController::ModelConfig{}, QString());
+    const auto owner = controller.createSession(directory.path());
+    const auto other = controller.createSession(directory.path());
+    DesktopSessionSyncHost host(controller);
+    const auto call = [&](const QString& session, const QJsonObject& request) {
+        QJsonObject result;
+        bool done = false;
+        host.applyCommandAsync(session, request, this, [&](const QJsonObject& value) {
+            result = value;
+            done = true;
+        });
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!done && deadline.elapsed() < 5000) QCoreApplication::processEvents();
+        return result;
+    };
+    const QJsonObject create{{"action", "session_task_create"},
+                             {"requestId", "remote-task-create"},
+                             {"title", "Remote periodic task"},
+                             {"instruction", "Keep the owner instruction"},
+                             {"execute_at_utc_ms", double(QDateTime::currentMSecsSinceEpoch() + 3600000)},
+                             {"repeat_interval_seconds", 60}};
+    const auto created = call(owner, create);
+    QVERIFY(created.value("ok").toBool());
+    const auto task = created.value("task").toObject();
+    QCOMPARE(call(owner, create).value("task"), created.value("task"));
+    QCOMPARE(
+        call(other, {{"action", "session_task_list"}, {"requestId", "other-list"}}).value("tasks").toArray().size(), 0);
+    auto injected = create;
+    injected.insert("session", other);
+    QCOMPARE(call(owner, injected).value("errorCode").toString(), QStringLiteral("invalid_input"));
+    QCOMPARE(
+        call(other,
+             {{"action", "session_task_cancel"}, {"requestId", "wrong-cancel"}, {"task_id", task.value("task_id")}})
+            .value("errorCode")
+            .toString(),
+        QStringLiteral("not_found"));
+    QVERIFY(call(owner,
+                 {{"action", "session_task_cancel"}, {"requestId", "owner-cancel"}, {"task_id", task.value("task_id")}})
+                .value("ok")
+                .toBool());
+    QVERIFY(controller.agent().listMessages(owner.toStdString()).empty());
+}
+
+void DesktopSessionSyncHostTest::coordinatorTaskCommandAcknowledgesOnlyFinalOwnerResult() {
+    QTemporaryDir directory;
+    AgentController controller(AgentController::ModelConfig{}, QString());
+    const auto owner = controller.createSession(directory.path());
+    int acknowledgements = 0;
+    QList<QJsonObject> sent;
+    DesktopSessionSyncCoordinator coordinator(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion completion) {
+            if (path == QStringLiteral("session-sync/ack")) ++acknowledgements;
+            if (path == QStringLiteral("session-sync/send")) sent.append(body);
+            QTimer::singleShot(0, &controller, [completion] { completion({}, {}); });
+        },
+        [&] { return &controller; });
+    const QJsonObject envelope{
+        {"id", 31},
+        {"kind", "command"},
+        {"session_id", owner},
+        {"from_slot", "android_phone"},
+        {"from_login_session_id", "phone-login"},
+        {"client_message_id", "task-command-one"},
+        {"payload", QJsonObject{{"action", "session_task_create"},
+                                {"requestId", "request-task-one"},
+                                {"title", "Owner task"},
+                                {"instruction", "Owner instruction"},
+                                {"execute_at_utc_ms", double(QDateTime::currentMSecsSinceEpoch() + 3600000)},
+                                {"repeat_interval_seconds", 60}}}};
+    coordinator.acceptInbox({envelope, envelope});
+    QCOMPARE(acknowledgements, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(acknowledgements, 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!sent.isEmpty(), 5000);
+    const auto outbound = sent.first();
+    QCOMPARE(outbound.value("to_slot").toString(), QStringLiteral("android_phone"));
+    QCOMPARE(outbound.value("to_login_session_id").toString(), QStringLiteral("phone-login"));
+    QCOMPARE(outbound.value("session_id").toString(), owner);
+    const auto payload = outbound.value("payload").toObject();
+    const auto receipt =
+        QJsonDocument::fromJson(QByteArray::fromBase64(payload.value("data_base64").toString().toLatin1())).object();
+    QCOMPARE(receipt.value("command_id").toString(), QStringLiteral("task-command-one"));
+    const auto result = receipt.value("result").toObject();
+    QVERIFY(result.value("ok").toBool());
+    QCOMPARE(result.value("requestId").toString(), QStringLiteral("request-task-one"));
+    QCOMPARE(result.value("session_id").toString(), owner);
+    QCOMPARE(result.value("task").toObject().value("repeat_interval_seconds").toInt(), 60);
+    QVERIFY(controller.agent().listMessages(owner.toStdString()).empty());
+}
+
+void DesktopSessionSyncHostTest::coordinatorTaskQueueFullReturnsBoundedOwnerBindings() {
+    QTemporaryDir directory;
+    AgentController controller(AgentController::ModelConfig{}, QString());
+    const auto owner = controller.createSession(directory.path());
+    QList<QJsonObject> sent;
+    int acknowledged = 0;
+    DesktopSessionSyncCoordinator coordinator(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion completion) {
+            if (path == QStringLiteral("session-sync/send")) sent.append(body);
+            if (path == QStringLiteral("session-sync/ack")) ++acknowledged;
+            completion({}, {});
+        },
+        [&] { return &controller; });
+    const auto envelope = [&](int id, const QJsonValue& request) {
+        return QJsonObject{{"id", id},
+                           {"kind", "command"},
+                           {"session_id", owner},
+                           {"from_slot", "android_phone"},
+                           {"from_login_session_id", "phone-login"},
+                           {"client_message_id", QStringLiteral("task-queue-command-%1").arg(id)},
+                           {"payload", QJsonObject{{"action", "session_task_list"}, {"requestId", request}}}};
+    };
+    QJsonArray pending;
+    for (int id = 1; id <= 256; ++id) pending.append(envelope(id, QStringLiteral("task-queue-request-%1").arg(id)));
+    // No GUI event processing: each memory-only read keeps its asynchronous
+    // result queued, filling admission slots without sleeping or model calls.
+    coordinator.acceptInbox(pending);
+    QCOMPARE(acknowledged, 0);
+    coordinator.acceptInbox({envelope(257, QStringLiteral("queue-full-request"))});
+    QCOMPARE(acknowledged, 1);
+    QCOMPARE(sent.size(), 1);
+    const auto decode = [](const QJsonObject& message) {
+        const auto chunk = message.value(QStringLiteral("payload")).toObject();
+        return QJsonDocument::fromJson(
+                   QByteArray::fromBase64(chunk.value(QStringLiteral("data_base64")).toString().toLatin1()))
+            .object();
+    };
+    const auto receipt = decode(sent.first());
+    const auto result = receipt.value(QStringLiteral("result")).toObject();
+    QCOMPARE(receipt.value(QStringLiteral("command_id")).toString(), QStringLiteral("task-queue-command-257"));
+    QCOMPARE(receipt.value(QStringLiteral("request_id")).toString(), QStringLiteral("queue-full-request"));
+    QCOMPARE(result.value(QStringLiteral("requestId")).toString(), QStringLiteral("queue-full-request"));
+    QCOMPARE(result.value(QStringLiteral("session_id")).toString(), owner);
+    QCOMPARE(result.value(QStringLiteral("errorCode")).toString(), QStringLiteral("busy"));
+    const QList<QJsonValue> malformed{QJsonValue(123),
+                                      QJsonValue(QJsonObject{{"invalid", QString(70000, QLatin1Char('x'))}}),
+                                      QJsonValue(QString(70000, QLatin1Char('r')))};
+    for (int index = 0; index < malformed.size(); ++index) {
+        coordinator.acceptInbox({envelope(258 + index, malformed[index])});
+        QCOMPARE(sent.size(), 2 + index);
+        const auto failed = decode(sent.last());
+        const auto bound = failed.value(QStringLiteral("result")).toObject();
+        QVERIFY(failed.value(QStringLiteral("request_id")).isString());
+        QVERIFY(failed.value(QStringLiteral("request_id")).toString().isEmpty());
+        QVERIFY(bound.value(QStringLiteral("requestId")).isString());
+        QVERIFY(bound.value(QStringLiteral("requestId")).toString().isEmpty());
+        QCOMPARE(bound.value(QStringLiteral("session_id")).toString(), owner);
+        QVERIFY(QJsonDocument(failed).toJson(QJsonDocument::Compact).size() < 48 * 1024);
+    }
+    auto malformedTarget = envelope(261, QStringLiteral("bounded-request"));
+    malformedTarget.insert(QStringLiteral("session_id"), QString(70000, QLatin1Char('s')));
+    malformedTarget.insert(QStringLiteral("client_message_id"),
+                           QJsonObject{{"invalid", QString(70000, QLatin1Char('c'))}});
+    coordinator.acceptInbox({malformedTarget});
+    const auto boundedTarget = decode(sent.last());
+    QVERIFY(boundedTarget.value(QStringLiteral("command_id")).isString());
+    QVERIFY(boundedTarget.value(QStringLiteral("command_id")).toString().isEmpty());
+    const auto boundedResult = boundedTarget.value(QStringLiteral("result")).toObject();
+    QVERIFY(boundedResult.value(QStringLiteral("session_id")).isString());
+    QVERIFY(boundedResult.value(QStringLiteral("session_id")).toString().isEmpty());
+    QCOMPARE(boundedResult.value(QStringLiteral("requestId")).toString(), QStringLiteral("bounded-request"));
+    QVERIFY(QJsonDocument(boundedTarget).toJson(QJsonDocument::Compact).size() < 48 * 1024);
+    QVERIFY(controller.agent().listMessages(owner.toStdString()).empty());
+}
+
+void DesktopSessionSyncHostTest::remoteTaskEntryWaitsForOwnerAndReadsCompleteInstruction() {
+    QTemporaryDir directory;
+    RemoteAgentPanel panel(nullptr, directory.filePath(QStringLiteral("remote-task-entry.json")));
+    panel.resize(960, 700);
+    panel.setToolDetailScope(QStringLiteral("owned-task-account"), 7);
+    QList<QJsonObject> commands;
+    QList<QJsonObject> owners;
+    setBusinessCommandHandler(
+        panel, [&](const QJsonObject& owner, const QJsonObject& command, RemoteAgentPanel::Completion completion) {
+            owners.append(owner);
+            commands.append(command);
+            completion({});
+        });
+    auto owner = modelOwner(QStringLiteral("ses_tasks_entry"));
+    owner.insert(QStringLiteral("busy"), true);
+    panel.openSession(owner);
+    panel.show();
+    auto* entry = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentTasksButton"));
+    QVERIFY(entry && entry->isVisible() && entry->isEnabled());
+    QTest::mouseClick(entry, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(commands.size(), 1, 5000);
+    QCOMPARE(commands.first().value("action").toString(), QStringLiteral("session_task_list"));
+    QCOMPARE(owners.first(), owner);
+    auto* dialog = panel.findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
+    QVERIFY(dialog && dialog->isVisible());
+    auto* list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 0);  // Forwarding alone must not produce a successful empty list.
+    auto* create = dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"));
+    QVERIFY(create && !create->isEnabled());
+    const QJsonObject task{{"task_id", "task_owned_entry"},
+                           {"title", "Owned periodic instruction"},
+                           {"status", "scheduled"},
+                           {"revision", 1},
+                           {"execute_at_utc_ms", double(QDateTime::currentMSecsSinceEpoch() + 3600000)},
+                           {"repeat_interval_seconds", 60},
+                           {"last_finished_at_utc_ms", 0},
+                           {"last_outcome", ""},
+                           {"error", ""},
+                           {"message_id", ""}};
+    const QJsonObject listed{{"ok", true},
+                             {"requestId", commands.first().value("requestId")},
+                             {"session_id", owner.value("id")},
+                             {"tasks", QJsonArray{task}},
+                             {"next_offset", 0},
+                             {"has_more", false}};
+    auto oldOwner = owner;
+    oldOwner.insert("login_session_id", "old-task-login");
+    deliverModelReceipt(panel, oldOwner, commands.first(), listed);
+    QCOMPARE(list->count(), 0);
+    deliverModelReceipt(panel, owner, commands.first(), listed);
+    QTRY_COMPARE(list->count(), 1);
+    list->setCurrentRow(0);
+    QPushButton* edit = nullptr;
+    for (auto* button : dialog->findChildren<QPushButton*>())
+        if (button->text() == QStringLiteral("查看 / 修改")) edit = button;
+    QVERIFY(edit && edit->isEnabled());
+    QTest::mouseClick(edit, Qt::LeftButton);
+    QTRY_COMPARE(commands.size(), 2);
+    QCOMPARE(commands.last().value("action").toString(), QStringLiteral("session_task_get"));
+    auto* instruction = dialog->findChild<QTextEdit*>(QStringLiteral("agentScheduledTaskInstruction"));
+    auto* save = dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskSave"));
+    QVERIFY(instruction && save && !save->isEnabled());
+    const QByteArray original = QByteArray(4095, 'x') + QStringLiteral("完整说明").toUtf8();
+    const QJsonObject first{{"ok", true},
+                            {"requestId", commands.last().value("requestId")},
+                            {"session_id", owner.value("id")},
+                            {"task", task},
+                            {"instruction_offset_bytes", 0},
+                            {"instruction_base64", QString::fromLatin1(original.left(4096).toBase64())},
+                            {"instruction_total_bytes", original.size()},
+                            {"next_offset_bytes", 4096},
+                            {"complete", false}};
+    auto flattened = first;
+    flattened.remove("task");
+    flattened.insert("task_id", task.value("task_id"));
+    deliverModelReceipt(panel, owner, commands.last(), flattened);
+    QVERIFY(instruction->toPlainText().isEmpty() && !save->isEnabled());
+    deliverModelReceipt(panel, owner, commands.last(), first);
+    QTRY_COMPARE(commands.size(), 3);
+    QVERIFY(!save->isEnabled());
+    QCOMPARE(commands.last().value("instruction_offset_bytes").toInt(), 4096);
+    const QJsonObject second{{"ok", true},
+                             {"requestId", commands.last().value("requestId")},
+                             {"session_id", owner.value("id")},
+                             {"task", task},
+                             {"instruction_offset_bytes", 4096},
+                             {"instruction_base64", QString::fromLatin1(original.mid(4096).toBase64())},
+                             {"instruction_total_bytes", original.size()},
+                             {"next_offset_bytes", 0},
+                             {"complete", true}};
+    deliverModelReceipt(panel, owner, commands.last(), second);
+    QTRY_VERIFY(save->isEnabled());
+    QCOMPARE(instruction->toPlainText(), QString::fromUtf8(original));
+    auto* title = dialog->findChild<QLineEdit*>(QStringLiteral("agentScheduledTaskTitle"));
+    QVERIFY(title);
+    title->setText(QStringLiteral("Updated owner task draft"));
+    QTest::mouseClick(save, Qt::LeftButton);
+    QTRY_COMPARE(commands.size(), 4);
+    QCOMPARE(commands.last().value("action").toString(), QStringLiteral("session_task_update"));
+    const auto retryIdentity = commands.last().value("requestId");
+    const QJsonObject rejected{{"ok", false},
+                               {"requestId", retryIdentity},
+                               {"session_id", owner.value("id")},
+                               {"errorCode", "busy"},
+                               {"error", "Owner task changed; draft remains"}};
+    deliverModelReceipt(panel, owner, commands.last(), rejected);
+    QTRY_VERIFY(save->isEnabled());
+    QCOMPARE(instruction->toPlainText(), QString::fromUtf8(original));
+    QCOMPARE(title->text(), QStringLiteral("Updated owner task draft"));
+    QCOMPARE(dialog->findChild<QLabel*>(QStringLiteral("agentScheduledTaskError"))->text(),
+             QStringLiteral("Owner task changed; draft remains"));
+    QTest::mouseClick(save, Qt::LeftButton);
+    QTRY_COMPARE(commands.size(), 5);
+    QCOMPARE(commands.last().value("requestId"), retryIdentity);
+}
+
+void DesktopSessionSyncHostTest::remoteTaskReceiptsFenceOwnerScopeAndSameIdRetries() {
+    QTemporaryDir directory;
+    RemoteAgentPanel panel(nullptr, directory.filePath(QStringLiteral("remote-task-receipts.json")));
+    panel.setToolDetailScope(QStringLiteral("owned-task-account"), 4);
+    QList<RemoteAgentPanel::Completion> transports;
+    setBusinessCommandHandler(panel, [&](const QJsonObject&, const QJsonObject&,
+                                         RemoteAgentPanel::Completion completion) { transports.append(completion); });
+    const auto owner = modelOwner(QStringLiteral("ses_task_receipts"));
+    panel.openSession(owner);
+    const QJsonObject request{{"action", "session_task_list"},
+                              {"requestId", QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+    int firstCalls = 0, retryCalls = 0;
+    panel.manageSessionTasks(request, [&](const QJsonObject&) { ++firstCalls; });
+    QCOMPARE(transports.size(), 1);
+    transports.first()({});
+    QCOMPARE(firstCalls, 0);
+    QJsonObject accepted;
+    panel.manageSessionTasks(request, [&](const QJsonObject& result) {
+        ++retryCalls;
+        accepted = result;
+    });
+    QCOMPARE(transports.size(), 2);
+    transports.first()(QStringLiteral("old transport attempt failed after retry"));
+    QCOMPARE(firstCalls, 0);
+    QCOMPARE(retryCalls, 0);
+    const QJsonObject result{{"ok", true},
+                             {"requestId", request.value("requestId")},
+                             {"session_id", owner.value("id")},
+                             {"tasks", QJsonArray{}},
+                             {"next_offset", 0},
+                             {"has_more", false}};
+    auto wrongOwner = owner;
+    wrongOwner.insert("login_session_id", "old-task-login");
+    deliverModelReceipt(panel, wrongOwner, request, result);
+    auto wrong = result;
+    wrong.insert("requestId", "wrong-task-request");
+    deliverModelReceipt(panel, owner, request, wrong);
+    wrong = result;
+    wrong.insert("session_id", "wrong-task-session");
+    deliverModelReceipt(panel, owner, request, wrong);
+    wrong = result;
+    wrong.insert("oversize", QString(50000, QLatin1Char('x')));
+    deliverModelReceipt(panel, owner, request, wrong);
+    panel.receivePayload(owner, QStringLiteral("event"),
+                         {{"type", "command_result"},
+                          {"command_id", request.value("requestId")},
+                          {"request_id", "wrong-command"},
+                          {"result", result}});
+    panel.receivePayload(owner, QStringLiteral("event"),
+                         {{"type", "command_result"},
+                          {"command_id", "wrong-command"},
+                          {"request_id", request.value("requestId")},
+                          {"result", result}});
+    QCOMPARE(retryCalls, 0);
+    deliverModelReceipt(panel, owner, request, result);
+    QCOMPARE(retryCalls, 1);
+    QCOMPARE(firstCalls, 0);
+    QCOMPARE(accepted, result);
+    // The same account's new login generation cannot adopt a pending old read.
+    int staleCalls = 0;
+    auto nextRequest = request;
+    nextRequest.insert("requestId", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    panel.manageSessionTasks(nextRequest, [&](const QJsonObject&) { ++staleCalls; });
+    panel.setToolDetailScope(QStringLiteral("owned-task-account"), 5);
+    auto staleResult = result;
+    staleResult.insert("requestId", nextRequest.value("requestId"));
+    deliverModelReceipt(panel, owner, nextRequest, staleResult);
+    transports.last()(QStringLiteral("late previous-generation failure"));
+    QCOMPARE(staleCalls, 0);
+}
+
+void DesktopSessionSyncHostTest::remoteTaskDialogClosesOnOwnerScopeTransportAndOfflineChanges() {
+    QTemporaryDir directory;
+    auto panel =
+        std::make_unique<RemoteAgentPanel>(nullptr, directory.filePath(QStringLiteral("remote-task-lifetime.json")));
+    panel->resize(960, 700);
+    panel->setToolDetailScope(QStringLiteral("owned-task-account"), 1);
+    QList<RemoteAgentPanel::Completion> transports;
+    const auto install = [&] {
+        setBusinessCommandHandler(*panel,
+                                  [&](const QJsonObject&, const QJsonObject&, RemoteAgentPanel::Completion completion) {
+                                      transports.append(completion);
+                                  });
+    };
+    install();
+    auto owner = modelOwner(QStringLiteral("ses_task_lifetime"));
+    panel->openSession(owner);
+    panel->show();
+    auto* entry = panel->findChild<QPushButton*>(QStringLiteral("remoteAgentTasksButton"));
+    QVERIFY(entry && entry->isEnabled());
+    const auto open = [&]() -> QPointer<AgentSessionTaskDialog> {
+        QTest::mouseClick(entry, Qt::LeftButton);
+        for (auto* candidate : panel->findChildren<QDialog*>())
+            if (candidate->objectName() == QStringLiteral("agentSessionTaskDialog") && candidate->isVisible())
+                return static_cast<AgentSessionTaskDialog*>(candidate);
+        return {};
+    };
+    auto dialog = open();
+    QVERIFY(dialog);
+    auto offline = owner;
+    offline.insert("online", false);
+    panel->updateSession(offline);
+    QVERIFY(!dialog || !dialog->isVisible());
+    QVERIFY(!entry->isEnabled());
+    panel->updateSession(owner);
+    dialog = open();
+    QVERIFY(dialog);
+    panel->setToolDetailScope(QStringLiteral("replacement-task-account"), 2);
+    QVERIFY(!dialog || !dialog->isVisible());
+    QVERIFY(!entry->isEnabled());
+    panel->openSession(owner);
+    dialog = open();
+    QVERIFY(dialog);
+    install();
+    QVERIFY(!dialog || !dialog->isVisible());
+    dialog = open();
+    QVERIFY(dialog);
+    auto replacement = owner;
+    replacement.insert("login_session_id", "replacement-task-login");
+    panel->updateSession(replacement);
+    QVERIFY(!dialog || !dialog->isVisible());
+    QVERIFY(!entry->isEnabled());
+    panel->openSession(replacement);
+    dialog = open();
+    QVERIFY(dialog);
+    panel->openSession(modelOwner(QStringLiteral("ses_task_other_owner")));
+    QVERIFY(!dialog || !dialog->isVisible());
+    dialog = open();
+    QVERIFY(dialog);
+    QCoreApplication::processEvents();
+    panel.reset();
+    QVERIFY(!dialog);
+    for (const auto& transport : transports) transport(QStringLiteral("completion after panel destruction"));
 }
 
 void DesktopSessionSyncHostTest::cleanupTestCase() {
@@ -489,7 +978,7 @@ void DesktopSessionSyncHostTest::explicitImagePreparationWaitsForPendingAckWitho
     const std::string part = "part_a";
     message.parts.push_back({part, MaiImagePart{source.toUtf8().toStdString(), "image/png"}, 1000});
     {
-        auto store = makeMaiSqliteStore(database.toUtf8().toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toUtf8().toStdString());
         QVERIFY(store);
         store.value()->putMessage(session.toUtf8().toStdString(), message);
         QVERIFY(!store.value()->lastWriteError().hasError());
@@ -708,7 +1197,7 @@ void DesktopSessionSyncHostTest::explicitImageSourceUsesOwnedCorePartAndRevokesO
     const auto part = MaiIdGenerator::newPartId();
     image.parts.push_back({part, MaiImagePart{source.toUtf8().toStdString(), "image/png"}, 1001});
     {
-        auto store = makeMaiSqliteStore(database.toUtf8().toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toUtf8().toStdString());
         QVERIFY(store);
         store.value()->putMessage(session.toUtf8().toStdString(), image);
         QVERIFY(!store.value()->lastWriteError().hasError());
@@ -1097,7 +1586,7 @@ void DesktopSessionSyncHostTest::coordinatorBoundsMessageFramesAndRestoresFullQu
     const std::string questionMessageId = MaiIdGenerator::newMessageId();
     const std::string rootMessageId = MaiIdGenerator::newMessageId();
     {
-        auto store = makeMaiSqliteStore(database.toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toStdString());
         QVERIFY(store);
         MaiSession child;
         child.id = childId;
@@ -1176,7 +1665,7 @@ void DesktopSessionSyncHostTest::coordinatorBoundsMessageFramesAndRestoresFullQu
     // 两代消息帧倒序返回，较早一代还失败；必须释放全部计数后只补最新问答状态。
     holdMessageAcks = true;
     const auto updateStoredState = [&](char textFill, char answerFill) {
-        auto store = makeMaiSqliteStore(database.toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toStdString());
         if (!store) return false;
         MaiMessage message;
         if (!store.value()->getMessage(root.toStdString(), rootMessageId, message)) return false;
@@ -1227,7 +1716,8 @@ void DesktopSessionSyncHostTest::coordinatorPublishesUpdatedAssistantOutsideLate
         QVERIFY(workspace.isValid());
         auto model = std::make_unique<PagedAssistantQuestionModel>(asksQuestion);
         auto* gate = model.get();
-        AgentController controller(std::move(model), {});
+        AgentController controller(std::move(model), {},
+                                   [](MaiToolRegistry& tools) { tools.add(std::make_unique<OwnedPageHistoryTool>()); });
         const QString root = controller.createSession(workspace.path(), QStringLiteral("Paged live owner"));
         DesktopSessionSyncHost host(controller);
         QList<QJsonObject> published;
@@ -1244,14 +1734,13 @@ void DesktopSessionSyncHostTest::coordinatorPublishesUpdatedAssistantOutsideLate
         QTRY_VERIFY(gate->entered.load());
         const std::string turn = controller.agent().activeTurnId(root.toStdString());
         QVERIFY(!turn.empty());
-        for (int index = 0; index < 21; ++index)
-            QVERIFY(controller.agent().submit(MaiSteerPrompt{root.toStdString(), turn,
-                                                             "outside-page-" + std::to_string(index),
-                                                             "Accepted supplement " + std::to_string(index)}));
         const auto recent = host.historyPage(root, {}, 20).value(QStringLiteral("messages")).toArray();
         QCOMPARE(recent.size(), 20);
         for (const auto& value : recent)
             QVERIFY(value.toObject().value(QStringLiteral("id")).toString() != QString::fromStdString(turn));
+        const auto* sampling = gate->samplingSignal.load();
+        QVERIFY(sampling);
+        QVERIFY(!sampling->load());  // History padding must not interrupt the sampling under observation.
         gate->emitTail = true;
         QTRY_VERIFY(gate->tailSent.load());
         const auto sawOldTail = [&] {
@@ -1271,7 +1760,7 @@ void DesktopSessionSyncHostTest::coordinatorPublishesUpdatedAssistantOutsideLate
         QTRY_VERIFY_WITH_TIMEOUT(sawOldTail(), 5000);
         gate->release = true;
         if (asksQuestion) {
-            // 流式期间已有补充，尚未开始的问题工具应被取消，而不是等用户回答旧计划。
+            // 流式结束后在工具边界接收补充，尚未开始的问题工具应被取消，而不是等用户回答旧计划。
             // 取消回执仍须把已挤出最新页的原 assistant 更新发布回去。
             QTRY_VERIFY(!controller.agent().isBusy(root.toStdString()));
             QCOMPARE(controller.pendingQuestions().size(), size_t(0));
@@ -1981,7 +2470,7 @@ void DesktopSessionSyncHostTest::importedHistorySnapshotExposesOnlyDisplayProjec
     live.created = live.completed = 43;
     live.parts.push_back({MaiIdGenerator::newPartId(), MaiTextPart{formatted.value().text}, 43});
     {
-        auto store = makeMaiSqliteStore(database.toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toStdString());
         QVERIFY(store);
         store.value()->putMessage(session.toStdString(), live);
         QVERIFY(!store.value()->lastWriteError().hasError());
@@ -2076,7 +2565,9 @@ void DesktopSessionSyncHostTest::remotePromptCreatesScheduledTaskOnItsOwner() {
     const QString sessionId = controller.createSession(workspace.path());
     QVERIFY(!sessionId.isEmpty());
     DesktopSessionSyncHost host(controller);
-    const auto opened = MaiSessionScheduleStore::open(database.toUtf8().toStdString() + ".schedule.sqlite");
+    const auto selected = maiCurrentSessionDatabasePath(database.toUtf8().toStdString());
+    QVERIFY(selected);
+    const auto opened = MaiSessionScheduleStore::open(selected.value() + ".schedule.sqlite");
     QVERIFY(opened.isOk());
 
     const QJsonObject sent =
@@ -2386,6 +2877,11 @@ void DesktopSessionSyncHostTest::projectsOnlySafeCurlFailureSummaries() {
     QVERIFY(workspace.isValid());
     const QString database = workspace.filePath(QStringLiteral("curl-failure-summary.sqlite"));
     AgentController controller(AgentController::ModelConfig{}, database);
+    const auto selected = maiCurrentSessionDatabasePath(database.toStdString());
+    QVERIFY(selected);
+    // The product deliberately uses a new-format index beside the configured
+    // legacy path. Fixtures must write through the same selection as Controller.
+    QVERIFY(selected.value() != database.toStdString());
     const QString session = controller.createSession(workspace.path(), QStringLiteral("Curl failure fixture"));
     QVERIFY(!session.isEmpty());
     MaiMessage message;
@@ -2413,11 +2909,13 @@ void DesktopSessionSyncHostTest::projectsOnlySafeCurlFailureSummaries() {
     message.parts.push_back({MaiIdGenerator::newPartId(), question, 1003});
     {
         // 直接写入私有持久化夹具，不启动模型、curl 或界面；两个正式历史入口读取同一条记录。
-        auto store = makeMaiSqliteStore(database.toStdString());
+        auto store = makeMaiCurrentSessionStore(database.toStdString());
         QVERIFY(store);
         store.value()->putMessage(session.toStdString(), message);
         QVERIFY(!store.value()->lastWriteError().hasError());
     }
+    MaiMessage fixtureMessage;
+    QVERIFY(controller.agent().getMessage(session.toStdString(), message.id, fixtureMessage));
     DesktopSessionSyncHost host(controller);
     const QJsonArray page = host.historyPage(session, {}, 20).value(QStringLiteral("messages")).toArray();
     QCOMPARE(page.size(), 1);
@@ -2470,7 +2968,7 @@ void DesktopSessionSyncHostTest::remoteToolDetailReadsPersistedFieldsWithoutExec
     tool.error = "Owned error detail";
     const auto part = MaiIdGenerator::newPartId();
     message.parts.push_back({part, tool, 1001});
-    auto store = makeMaiSqliteStore(database.toStdString());
+    auto store = makeMaiCurrentSessionStore(database.toStdString());
     QVERIFY(store);
     store.value()->putMessage(session.toStdString(), message);
     QVERIFY(!store.value()->lastWriteError().hasError());
@@ -2537,7 +3035,7 @@ void DesktopSessionSyncHostTest::remoteToolDetailMetadataTracksSameStateChanges(
     const auto database = workspace.filePath(QStringLiteral("owned-detail-metadata.sqlite"));
     AgentController controller(AgentController::ModelConfig{}, database);
     const auto session = controller.createSession(workspace.path(), QStringLiteral("Owned detail"));
-    auto store = makeMaiSqliteStore(database.toStdString());
+    auto store = makeMaiCurrentSessionStore(database.toStdString());
     QVERIFY(store);
     MaiMessage message;
     message.id = MaiIdGenerator::newMessageId();
@@ -2576,7 +3074,7 @@ void DesktopSessionSyncHostTest::remoteToolDetailMetadataAndInvalidEchoStayWithi
     const auto database = workspace.filePath(QStringLiteral("owned-detail-wire-budget.sqlite"));
     AgentController controller(AgentController::ModelConfig{}, database);
     const auto session = controller.createSession(workspace.path(), QStringLiteral("Owned detail budget"));
-    auto store = makeMaiSqliteStore(database.toStdString());
+    auto store = makeMaiCurrentSessionStore(database.toStdString());
     QVERIFY(store);
     MaiMessage message;
     message.id = MaiIdGenerator::newMessageId();

@@ -8,6 +8,18 @@ extern "C" {
 // 进程内 C ABI。宿主必须从同一条后台串行队列调用，包括销毁。
 // create 仅分配句柄；configure 才打开库。request 返回拥有的 UTF-8 JSON，必须
 // free。 密钥只进 configure，不从响应/事件返回。异常不能跨语言边界传播。
+// 普通任务管理 op 为 session_task_list/get/create/update/cancel；均带 session、requestId。
+// 仅真实根会话可管理本机同一任务库；不调用模型工具，不接受 action 或另一个 owner/path/key。
+// list 带 offset?=0/limit?=10（最多50），返回 tasks 摘要、next_offset/has_more，总计最多200项。
+// create 带 title/instruction/execute_at_utc_ms/repeat_interval_seconds?=0；update 带 task_id、
+// expected_revision 和上述可选更改字段。repeat 为0或60..31622400秒；时间/revision须安全整数。
+// create/update 返回 task 摘要；cancel 带 task_id，仅取消 scheduled，不中断已启动的轮次。
+// get 带 task_id/instruction_offset_bytes?=0/instruction_limit_bytes?=4096（1..4096）；后续页必带
+// expected_revision。返回 task 摘要、instruction_base64 精确源字节、instruction_total_bytes、
+// next_offset_bytes（0为结束）、complete；拼齐后再显示/编辑全文，不截断UTF-8或混合不同版本。
+// 各结果回显 requestId/session_id；失败有 errorCode/error。响应小于48KiB；列表不返回instruction。
+// task 摘要含 task_id/title/status/revision/execute_at_utc_ms/repeat_interval_seconds、
+// last_finished_at_utc_ms/last_outcome/error/error_truncated/message_id；不承诺完整执行历史。
 // request 的 steer 操作为 {op:"steer",session,turnId,requestId,text,images?,videos?,
 // quoteMessageId?}，媒体字段形状同 send。turnId 取该 session 的 snapshot.turnId，
 // 整轮稳定；requestId 由宿主生成且重试复用。成功 {ok:true,id:<已落库 user ID>}，

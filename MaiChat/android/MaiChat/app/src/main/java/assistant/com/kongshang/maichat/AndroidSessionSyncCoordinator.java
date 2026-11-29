@@ -400,6 +400,8 @@ final class AndroidSessionSyncCoordinator {
             // 所属端按 Handler 顺序导入和接收，socket 信箱不等待模型、附件或界面操作。
             // 原命令仅在落库接收/明确拒绝后 ACK；重送中的同一 envelope 不重复排入 Handler。
             final boolean detailRead = action != null && action.optString("action").equals("get_tool_detail");
+            final boolean taskRead = action != null && (action.optString("action").equals("session_task_list")
+                || action.optString("action").equals("session_task_get"));
             Consumer<JSONObject> complete = result -> outbound.execute(() -> {
                 try {
                     if (closed) return;
@@ -411,7 +413,7 @@ final class AndroidSessionSyncCoordinator {
                         requestPresenceRefresh();
                     } else {
                         sendPayload(envelope, "event", response);
-                        if (!detailRead) schedulePublish(envelope.optString("session_id"));
+                        if (!detailRead && !taskRead) schedulePublish(envelope.optString("session_id"));
                     }
                     request("ack", new JSONObject().put("ids", new JSONArray().put(envelopeId)), 15000);
                 } catch (Exception failure) {
@@ -644,6 +646,10 @@ final class AndroidSessionSyncCoordinator {
             // Read-only pages must not share a retry envelope with another call or byte range.
             action.optString("messageId"), action.optString("partId"), action.optString("field"),
             action.optString("offset"), action.optString("limit"), action.optString("detailRevision"),
+            action.optString("task_id"), action.optString("expected_revision"),
+            action.optString("instruction"), action.optString("execute_at_utc_ms"),
+            action.optString("repeat_interval_seconds"), action.optString("instruction_offset_bytes"),
+            action.optString("instruction_limit_bytes"),
             action.optJSONArray("attachments") == null ? "" :
                 action.optJSONArray("attachments").toString()})
             canonical.append(value.length()).append(':').append(value);

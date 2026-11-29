@@ -23,6 +23,7 @@
 #include "MaiSessionRecordCodec.h"
 #include "MaiCloudModelCatalog.h"
 #include "MaiToolDetail.h"
+#include "MaiSessionTaskManagement.h"
 #include "MaiFilePath.h"
 #include "MaiFileSystem.h"
 #include "MaiPathGuard.h"
@@ -520,6 +521,15 @@ QJsonObject DesktopSessionSyncHost::messageUpdate(const QString& sessionId, cons
                 if (live.size() > body->text.size()) body->text = live;
             }
     return decorateImages(serializeMessage(message, busy, session.id), sessionId);
+}
+
+void DesktopSessionSyncHost::applyCommandAsync(const QString& sessionId, const QJsonObject& payload, QObject* context,
+                                               std::function<void(const QJsonObject&)> completion) {
+    if (maiIsSessionTaskManagementOperation(payload.value(QStringLiteral("action")).toString().toStdString())) {
+        controller_.manageSessionTasks(sessionId, payload, context, std::move(completion));
+        return;
+    }
+    if (completion) completion(applyCommand(sessionId, payload));
 }
 
 QJsonObject DesktopSessionSyncHost::applyCommand(const QString& sessionId, const QJsonObject& payload) {

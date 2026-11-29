@@ -4,7 +4,9 @@
 #include "MaiCloudDriveClient.h"
 #include "MaiCloudModelCatalog.h"
 #include "MaiSessionRecordCodec.h"
+#include "MaiSessionTaskManagement.h"
 #include "agent/AgentContextUsagePresentation.h"
+#include "agent/AgentSessionTaskDialog.h"
 
 #include <QDateTime>
 #include <QCoreApplication>
@@ -49,6 +51,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
 #include "agent/AgentToolGroupWidget.h"
 #include "markdown/MarkdownView.h"
@@ -63,6 +66,24 @@ namespace {
 // Eight complete 95 KiB messages plus bounded control state fit the shared
 // 1 MiB response receiver. Requests and end-of-history detection must agree.
 constexpr int kRemoteHistoryPageSize = 8;
+
+bool taskInteger(const QJsonValue& value, qint64 minimum, qint64 maximum) {
+    if (!value.isDouble()) return false;
+    const double number = value.toDouble();
+    return std::isfinite(number) && std::floor(number) == number && number >= double(minimum) &&
+           number <= double(maximum);
+}
+
+bool taskSummary(const QJsonObject& task) {
+    return task.value(QStringLiteral("task_id")).isString() &&
+           maiIsSessionTaskManagementIdentity(task.value(QStringLiteral("task_id")).toString().toStdString()) &&
+           task.value(QStringLiteral("title")).isString() &&
+           task.value(QStringLiteral("title")).toString().toUtf8().size() <= 240 &&
+           task.value(QStringLiteral("status")).isString() &&
+           task.value(QStringLiteral("status")).toString().size() <= 32 &&
+           taskInteger(task.value(QStringLiteral("revision")), 1, 9007199254740991LL) &&
+           taskInteger(task.value(QStringLiteral("execute_at_utc_ms")), 1, 9007199254740991LL);
+}
 
 struct ImageCancellation {
     std::atomic_bool canceled{false};
@@ -569,6 +590,20 @@ protected:
 }  // namespace
 
 struct RemoteAgentPanel::Runtime {
+    struct TaskRequest {
+        QJsonObject owner;
+        QJsonObject command;
+        QString account;
+        quint64 accountGeneration = 0;
+        quint64 generation = 0;
+        quint64 attempt = 0;
+        std::function<void(const QJsonObject&)> completion;
+    };
+    QPushButton* tasks = nullptr;
+    QPointer<AgentSessionTaskDialog> taskDialog;
+    QHash<QString, TaskRequest> taskRequests;
+    quint64 taskGeneration = 0;
+    quint64 taskAttempt = 0;
     struct ToolField {
         QString text;
         QByteArray raw;
@@ -801,6 +836,17 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->contextSize->setStyleSheet(QStringLiteral("color:#667085;"));
     runtime_->contextSize->hide();
     headerLayout->addWidget(runtime_->contextSize);
+    runtime_->tasks = new QPushButton(QStringLiteral("任务"), header);
+    runtime_->tasks->setObjectName(QStringLiteral("remoteAgentTasksButton"));
+    runtime_->tasks->setAccessibleName(QStringLiteral("定时任务管理"));
+    runtime_->tasks->setCursor(Qt::PointingHandCursor);
+    runtime_->tasks->setFixedHeight(UiZoom::s(34));
+    UiZoom::setStyle(runtime_->tasks,
+                     QStringLiteral("QPushButton{background:transparent;border:0;color:#24334a;padding:0 "
+                                    "10px;border-radius:8px;font-size:@detail;}"
+                                    "QPushButton:hover{background:#f1f6fb;}QPushButton:disabled{color:#98a2b3;}"));
+    headerLayout->addWidget(runtime_->tasks);
+    connect(runtime_->tasks, &QPushButton::clicked, this, &RemoteAgentPanel::openSessionTasks);
     runtime_->more = new QPushButton(QStringLiteral("⋯"), header);
     runtime_->more->setObjectName(QStringLiteral("remoteAgentMoreActions"));
     runtime_->more->setAccessibleName(QStringLiteral("更多"));
@@ -1108,6 +1154,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
 }
 
 RemoteAgentPanel::~RemoteAgentPanel() {
+    invalidateSessionTasks();
     resetImagePreview();
     for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
     if (!runtime_->session.isEmpty()) {
@@ -1118,6 +1165,7 @@ RemoteAgentPanel::~RemoteAgentPanel() {
 }
 
 void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
+    invalidateSessionTasks();
     // A replacement transport may represent another authenticated connection.
     // Outstanding reads must not be adopted by its eventual receipts.
     invalidateToolDetailRequests(true);
@@ -1127,10 +1175,12 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     runtime_->contextRefreshPending = false;
     updateContextUsage();
     runtime_->command = std::move(handler);
+    runtime_->tasks->setEnabled(sessionTasksAvailable());
     requestSessionModel();
 }
 void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 generation) {
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
+    invalidateSessionTasks();
     runtime_->detailAccount = accountId;
     runtime_->detailAccountGeneration = generation;
     invalidateToolDetailRequests(true);
@@ -1142,6 +1192,198 @@ void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 gene
     runtime_->modelConfigurations.clear();
     runtime_->modelConfigurationOrder.clear();
     updateContextUsage();
+    runtime_->tasks->setEnabled(sessionTasksAvailable());
+}
+
+bool RemoteAgentPanel::sessionTasksAvailable() const {
+    if (!runtime_->command || runtime_->detailAccount.isEmpty() || !runtime_->contextScopeCurrent ||
+        !runtime_->session.value(QStringLiteral("online")).toBool())
+        return false;
+    for (const auto* field : {"id", "device_slot", "login_session_id"}) {
+        const auto value = runtime_->session.value(QLatin1String(field));
+        if (!value.isString() || !maiIsSessionTaskManagementIdentity(value.toString().toStdString())) return false;
+    }
+    return true;
+}
+
+void RemoteAgentPanel::invalidateSessionTasks() {
+    ++runtime_->taskGeneration;
+    runtime_->taskRequests.clear();
+    const auto dialog = runtime_->taskDialog;
+    runtime_->taskDialog.clear();
+    if (dialog) dialog->close();
+}
+
+void RemoteAgentPanel::openSessionTasks() {
+    if (!sessionTasksAvailable()) return;
+    if (runtime_->taskDialog) {
+        runtime_->taskDialog->raise();
+        runtime_->taskDialog->activateWindow();
+        return;
+    }
+    const auto owner = runtime_->session;
+    invalidateSessionTasks();
+    const auto generation = runtime_->taskGeneration;
+    const QPointer<RemoteAgentPanel> guard(this);
+    auto* dialog = new AgentSessionTaskDialog(
+        owner.value(QStringLiteral("device_name")).toString(QStringLiteral("所属设备")).left(120),
+        [guard, owner, generation](const QJsonObject& command, AgentSessionTaskDialog::Completion completion) {
+            if (!guard || generation != guard->runtime_->taskGeneration ||
+                sessionKey(owner) != sessionKey(guard->runtime_->session))
+                return;
+            guard->manageSessionTasks(command, std::move(completion));
+        },
+        this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    runtime_->taskDialog = dialog;
+    connect(dialog, &QDialog::finished, this, [this, dialog] {
+        if (runtime_->taskDialog != dialog) return;
+        runtime_->taskDialog.clear();
+        ++runtime_->taskGeneration;
+        runtime_->taskRequests.clear();
+    });
+    dialog->show();
+}
+
+void RemoteAgentPanel::manageSessionTasks(const QJsonObject& request,
+                                          std::function<void(const QJsonObject&)> completion) {
+    if (!completion) return;
+    const auto owner = runtime_->session;
+    const auto requestValue = request.value(QStringLiteral("requestId"));
+    const auto requestId = requestValue.toString();
+    const bool validRequest = requestValue.isString() && maiIsSessionTaskManagementIdentity(requestId.toStdString());
+    const auto failure = [owner, requestId, validRequest](const QString& code, const QString& error) {
+        return QJsonObject{
+            {QStringLiteral("ok"), false},
+            {QStringLiteral("requestId"), validRequest ? requestId : QString()},
+            {QStringLiteral("session_id"),
+             maiIsSessionTaskManagementIdentity(owner.value(QStringLiteral("id")).toString().toStdString())
+                 ? owner.value(QStringLiteral("id")).toString()
+                 : QString()},
+            {QStringLiteral("errorCode"), code},
+            {QStringLiteral("error"), error.left(240)}};
+    };
+    if (!validRequest || !request.value(QStringLiteral("action")).isString() ||
+        !maiIsSessionTaskManagementOperation(request.value(QStringLiteral("action")).toString().toStdString()) ||
+        request.contains(QStringLiteral("session")) || request.contains(QStringLiteral("op")) ||
+        QJsonDocument(request).toJson(QJsonDocument::Compact).size() >= 64 * 1024) {
+        completion(failure(QStringLiteral("invalid_input"), QStringLiteral("任务管理参数无效，原草稿保留")));
+        return;
+    }
+    if (!sessionTasksAvailable()) {
+        completion(failure(QStringLiteral("not_configured"), QStringLiteral("所属设备不可达或账号已改变，原草稿保留")));
+        return;
+    }
+    const auto previous = runtime_->taskRequests.constFind(requestId);
+    if (previous != runtime_->taskRequests.cend() && previous->command != request) {
+        completion(
+            failure(QStringLiteral("invalid_input"), QStringLiteral("同一任务请求编号的内容已改变，原草稿保留")));
+        return;
+    }
+    if (previous == runtime_->taskRequests.cend() && runtime_->taskRequests.size() >= 64) {
+        completion(failure(QStringLiteral("busy"), QStringLiteral("等待所属设备确认的任务操作过多，请稍后重试")));
+        return;
+    }
+    const auto attempt = ++runtime_->taskAttempt;
+    runtime_->taskRequests.insert(requestId,
+                                  {owner, request, runtime_->detailAccount, runtime_->detailAccountGeneration,
+                                   runtime_->taskGeneration, attempt, std::move(completion)});
+    const QPointer<RemoteAgentPanel> guard(this);
+    const auto fail = [guard, requestId, attempt, failure](const QString& code, const QString& message) {
+        if (!guard) return;
+        const auto found = guard->runtime_->taskRequests.find(requestId);
+        if (found == guard->runtime_->taskRequests.end() || found->attempt != attempt) return;
+        const auto pending = found.value();
+        guard->runtime_->taskRequests.erase(found);
+        // Attempts may reuse their persisted identity after an unknown outcome.
+        // An older transport failure/timeout must never clear a later retry.
+        if (pending.account == guard->runtime_->detailAccount &&
+            pending.accountGeneration == guard->runtime_->detailAccountGeneration &&
+            pending.generation == guard->runtime_->taskGeneration &&
+            sessionKey(pending.owner) == sessionKey(guard->runtime_->session) && guard->sessionTasksAvailable())
+            pending.completion(failure(code, message));
+    };
+    QTimer::singleShot(30000, this, [fail] {
+        fail(QStringLiteral("timeout"), QStringLiteral("等待所属设备确认超时，请刷新任务后重试；原草稿保留"));
+    });
+    const auto handler = runtime_->command;
+    handler(owner, request, [fail](const QString& error) {
+        if (!error.isEmpty()) fail(QStringLiteral("unavailable"), error);
+    });
+}
+
+bool RemoteAgentPanel::receiveSessionTaskResult(const QJsonObject& owner, const QJsonObject& payload) {
+    const auto idValue = payload.value(QStringLiteral("command_id"));
+    if (!idValue.isString()) return false;
+    const auto id = idValue.toString();
+    const auto found = runtime_->taskRequests.constFind(id);
+    if (found == runtime_->taskRequests.cend()) return false;
+    const auto pending = found.value();
+    const auto result = payload.value(QStringLiteral("result")).toObject();
+    if (!sessionTasksAvailable() || sessionKey(owner) != sessionKey(pending.owner) ||
+        sessionKey(runtime_->session) != sessionKey(pending.owner) || pending.account != runtime_->detailAccount ||
+        pending.accountGeneration != runtime_->detailAccountGeneration ||
+        pending.generation != runtime_->taskGeneration ||
+        (payload.contains(QStringLiteral("request_id")) && payload.value(QStringLiteral("request_id")) != idValue) ||
+        !result.value(QStringLiteral("ok")).isBool() || result.value(QStringLiteral("requestId")) != idValue ||
+        result.value(QStringLiteral("session_id")) != pending.owner.value(QStringLiteral("id")) ||
+        QJsonDocument(result).toJson(QJsonDocument::Compact).size() >= 48 * 1024)
+        return true;
+    if (result.value(QStringLiteral("ok")).toBool()) {
+        const auto action = pending.command.value(QStringLiteral("action")).toString();
+        if (action == QStringLiteral("session_task_list")) {
+            if (!result.value(QStringLiteral("tasks")).isArray() ||
+                result.value(QStringLiteral("tasks")).toArray().size() > 50 ||
+                !result.value(QStringLiteral("has_more")).isBool() ||
+                !taskInteger(result.value(QStringLiteral("next_offset")), 0, 200))
+                return true;
+            const auto next = result.value(QStringLiteral("next_offset")).toInteger();
+            if (result.value(QStringLiteral("has_more")).toBool()
+                    ? next <= pending.command.value(QStringLiteral("offset")).toInteger()
+                    : next != 0)
+                return true;
+            for (const auto& value : result.value(QStringLiteral("tasks")).toArray())
+                if (!value.isObject() || !taskSummary(value.toObject())) return true;
+        } else if (action == QStringLiteral("session_task_cancel")) {
+            if (result.value(QStringLiteral("task_id")) != pending.command.value(QStringLiteral("task_id")) ||
+                result.value(QStringLiteral("status")) != QStringLiteral("canceled"))
+                return true;
+        } else {
+            const auto task = result.value(QStringLiteral("task")).toObject();
+            if (!taskSummary(task) ||
+                (action != QStringLiteral("session_task_create") &&
+                 task.value(QStringLiteral("task_id")) != pending.command.value(QStringLiteral("task_id"))))
+                return true;
+            if (action == QStringLiteral("session_task_get")) {
+                if (!result.value(QStringLiteral("instruction_base64")).isString() ||
+                    result.value(QStringLiteral("instruction_base64")).toString().size() > 5464 ||
+                    !taskInteger(result.value(QStringLiteral("instruction_total_bytes")), 0, 16384) ||
+                    !taskInteger(result.value(QStringLiteral("next_offset_bytes")), 0, 16384) ||
+                    !result.value(QStringLiteral("complete")).isBool() ||
+                    (pending.command.contains(QStringLiteral("expected_revision")) &&
+                     pending.command.value(QStringLiteral("expected_revision")) !=
+                         task.value(QStringLiteral("revision"))))
+                    return true;
+                const auto bytes = QByteArray::fromBase64Encoding(
+                    result.value(QStringLiteral("instruction_base64")).toString().toLatin1(),
+                    QByteArray::AbortOnBase64DecodingErrors);
+                const auto offset = pending.command.value(QStringLiteral("instruction_offset_bytes")).toInteger();
+                const auto total = result.value(QStringLiteral("instruction_total_bytes")).toInteger();
+                const auto next = result.value(QStringLiteral("next_offset_bytes")).toInteger();
+                const auto limit = pending.command.value(QStringLiteral("instruction_limit_bytes")).toInteger(4096);
+                if (!bytes || bytes.decoded.size() > limit || offset + bytes.decoded.size() > total ||
+                    result.value(QStringLiteral("instruction_offset_bytes")).toInteger(-1) != offset ||
+                    (result.value(QStringLiteral("complete")).toBool()
+                         ? offset + bytes.decoded.size() != total || next != 0
+                         : bytes.decoded.isEmpty() || next != offset + bytes.decoded.size() || next >= total))
+                    return true;
+            }
+        }
+    } else if (!result.value(QStringLiteral("error")).isString())
+        return true;
+    runtime_->taskRequests.remove(id);
+    pending.completion(result);
+    return true;
 }
 
 void RemoteAgentPanel::invalidateToolDetailRequests(bool clearCache) {
@@ -1678,6 +1920,7 @@ void RemoteAgentPanel::showSessionModelFailure(const QString& ownerKey, const QS
 void RemoteAgentPanel::openSession(const QJsonObject& remote) {
     const QString previous = sessionKey(runtime_->session);
     const QString next = sessionKey(remote);
+    if (previous != next || !remote.value(QStringLiteral("online")).toBool()) invalidateSessionTasks();
     if (previous != next) {
         runtime_->contextModelChanging = false;
         runtime_->contextRefreshPending = false;
@@ -1751,6 +1994,7 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
     runtime_->owners.insert(sessionKey(remote), remote);
     if (sessionKey(remote) != sessionKey(runtime_->session)) {
         if (sameModelRoom(remote, runtime_->session)) {
+            invalidateSessionTasks();
             runtime_->contextScopeCurrent = false;
             runtime_->contextRefreshPending = false;
             updateContextUsage();
@@ -1776,6 +2020,7 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
     }
     updateThinking();
     if (!remote.value(QStringLiteral("online")).toBool()) {
+        invalidateSessionTasks();
         invalidateToolDetailRequests(false);
         runtime_->historyInFlight = false;
         runtime_->historyTimeout.stop();
@@ -2358,6 +2603,7 @@ void RemoteAgentPanel::sendPrompt(const QJsonObject&, const QString& retryId) {
 void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& kind, const QJsonObject& payload) {
     if (kind == QStringLiteral("event") &&
         payload.value(QStringLiteral("type")).toString() == QStringLiteral("command_result")) {
+        if (receiveSessionTaskResult(remote, payload)) return;
         if (receiveToolDetailResult(remote, payload)) return;
         if (receiveSessionModelResult(remote, payload)) return;
         QString id = payload.value(QStringLiteral("request_id")).toString();
@@ -3050,6 +3296,7 @@ void RemoteAgentPanel::renderRequests(const QJsonObject& payload) {
 
 void RemoteAgentPanel::updateControls() {
     updateSessionModelControls();
+    runtime_->tasks->setEnabled(sessionTasksAvailable());
     const bool online = runtime_->session.value(QStringLiteral("online")).toBool();
     const bool busy = runtime_->session.value(QStringLiteral("busy")).toBool();
     runtime_->send->setText({});

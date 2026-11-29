@@ -1828,7 +1828,115 @@ static void contextUsageSnapshotContract() {
     std::puts("PASS: Mobile usage snapshot preserves measured provenance, unknown window, totals and session ownership");
 }
 
+static void sessionTaskManagementContract() {
+    struct Fixture {
+        MaiFilePath root = MaiFileSystem::temporaryDirectory().append(
+            MaiFilePath::fromUtf8("mai-mobile-task-management-" + MaiIdGenerator::newEventId()));
+        void* agent = nullptr;
+        ~Fixture() {
+            maiMobileAgentDestroy(agent);
+            MaiFileSystem::removeRecursively(root);
+        }
+    } fixture;
+    CHECK(!MaiFileSystem::createDirectories(fixture.root));
+    const Json config{{"op", "configure"},
+                      {"model", "test"},
+                      {"apiKey", "unused-owned-fixture"},
+                      {"baseUrl", "http://127.0.0.1:9"},
+                      {"workspace", fixture.root.toUtf8()},
+                      {"database", fixture.root.toUtf8() + "/sessions.db"}};
+    fixture.agent = maiMobileAgentCreate();
+    CHECK(call(fixture.agent, config).at("ok") == true);
+    const std::string owner = call(fixture.agent, {{"op", "create"}}).at("id");
+    const std::string other = call(fixture.agent, {{"op", "create"}}).at("id");
+    // Failures before the store adapter must have the same typed, bounded
+    // bindings, even when the requested target does not exist.
+    for (const auto& bad : Json::array({Json(123), Json{{"unexpected", true}}, Json(std::string(70000, 'r'))})) {
+        const auto failed =
+            call(fixture.agent, {{"op", "session_task_list"}, {"session", "missing_session"}, {"requestId", bad}});
+        CHECK(failed.at("errorCode") == "invalid_input");
+        CHECK(failed.at("requestId").is_string() && failed.at("requestId") == "");
+        CHECK(failed.at("session_id") == "missing_session");
+        CHECK(failed.dump().size() < 48 * 1024);
+    }
+    for (const auto& bad : Json::array({Json(123), Json{{"unexpected", true}}, Json(std::string(70000, 's'))})) {
+        const auto failed =
+            call(fixture.agent, {{"op", "session_task_list"}, {"session", bad}, {"requestId", "valid-request"}});
+        CHECK(failed.at("errorCode") == "invalid_input");
+        CHECK(failed.at("session_id").is_string() && failed.at("session_id") == "");
+        CHECK(failed.at("requestId") == "valid-request");
+        CHECK(failed.dump().size() < 48 * 1024);
+    }
+    const auto unknown = call(
+        fixture.agent, {{"op", "session_task_list"}, {"session", "missing_session"}, {"requestId", "valid-request"}});
+    CHECK(unknown.at("errorCode") == "not_found");
+    CHECK(unknown.at("session_id") == "missing_session" && unknown.at("requestId") == "valid-request");
+    CHECK(call(fixture.agent, {{"op", 123}}).at("errorCode") == "invalid_input");
+    CHECK(call(fixture.agent, Json::array()).at("errorCode") == "invalid_input");
+    const Json create{
+        {"op", "session_task_create"},           {"session", owner},
+        {"requestId", "native-task-one"},        {"title", "Owned periodic task"},
+        {"instruction", std::string(9000, 'x')}, {"execute_at_utc_ms", MaiTime::getCurrentTime() + 3600000},
+        {"repeat_interval_seconds", 60}};
+    const auto created = call(fixture.agent, create);
+    CHECK(created.at("ok") == true);
+    const auto task = created.at("task");
+    CHECK(call(fixture.agent, create).at("task") == task);
+    auto changed = create;
+    changed["repeat_interval_seconds"] = 120;
+    CHECK(call(fixture.agent, changed).at("ok") == false);
+    const auto listed =
+        call(fixture.agent, {{"op", "session_task_list"}, {"session", owner}, {"requestId", "native-list"}});
+    CHECK(listed.at("tasks").size() == 1);
+    CHECK(!listed.at("tasks")[0].contains("instruction"));
+    Json get{
+        {"op", "session_task_get"}, {"session", owner}, {"requestId", "native-page"}, {"task_id", task.at("task_id")}};
+    const auto first = call(fixture.agent, get);
+    CHECK(first.at("ok") == true && first.at("next_offset_bytes") == 4096);
+    CHECK(first.at("instruction_total_bytes") == 9000);
+    CHECK(first.at("instruction_base64").get<std::string>().size() == 5464);
+    CHECK(first.dump().size() < 48 * 1024);
+    get["instruction_offset_bytes"] = 4096;
+    CHECK(call(fixture.agent, get).at("errorCode") == "invalid_input");
+    get["expected_revision"] = task.at("revision");
+    CHECK(call(fixture.agent, get).at("ok") == true);
+    get["session"] = other;
+    CHECK(call(fixture.agent, get).at("errorCode") == "not_found");
+    auto invalid = create;
+    invalid["requestId"] = "invalid-seconds";
+    invalid["repeat_interval_seconds"] = 60.5;
+    CHECK(call(fixture.agent, invalid).at("errorCode") == "invalid_input");
+    invalid["repeat_interval_seconds"] = 9007199254740992ULL;
+    CHECK(call(fixture.agent, invalid).at("errorCode") == "invalid_input");
+    invalid["repeat_interval_seconds"] = 60;
+    invalid["owner"] = other;
+    CHECK(call(fixture.agent, invalid).at("errorCode") == "invalid_input");
+    // Reopen the actual owner store without sending a prompt or executing a tool.
+    maiMobileAgentDestroy(fixture.agent);
+    fixture.agent = maiMobileAgentCreate();
+    CHECK(call(fixture.agent, config).at("ok") == true);
+    CHECK(call(fixture.agent, {{"op", "session_task_list"}, {"session", owner}, {"requestId", "native-reopen"}})
+              .at("tasks")[0]
+              .at("repeat_interval_seconds") == 60);
+    CHECK(call(fixture.agent, {{"op", "session_task_cancel"},
+                               {"session", owner},
+                               {"requestId", "native-cancel"},
+                               {"task_id", task.at("task_id")}})
+              .at("ok") == true);
+    CHECK(call(fixture.agent, {{"op", "snapshot"}, {"session", owner}}).at("messages").empty());
+}
+
 int main(int argc, char** argv) {
+    const bool tasksOnly = argc == 2 && std::strcmp(argv[1], "--session-task-management-only") == 0;
+    if (argc == 1 || tasksOnly) {
+        try {
+            sessionTaskManagementContract();
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "FAIL: Mobile Session task management: %s\n", error.what());
+            return 1;
+        }
+        if (tasksOnly) return 0;
+    }
     const bool usageOnly = argc == 2 && std::strcmp(argv[1], "--context-usage-only") == 0;
     if (argc == 1 || usageOnly) {
         try { contextUsageSnapshotContract(); }

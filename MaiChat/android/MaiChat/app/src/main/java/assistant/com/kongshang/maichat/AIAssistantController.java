@@ -296,11 +296,16 @@ public final class AIAssistantController {
         final JSONObject owner;
         final Consumer<JSONObject> completion;
         final boolean modelConfiguration;
+        final String taskRequestId;
         OutgoingReceipt(JSONObject owner, Consumer<JSONObject> completion) {
             this(owner, completion, false);
         }
         OutgoingReceipt(JSONObject owner, Consumer<JSONObject> completion, boolean modelConfiguration) {
+            this(owner, completion, modelConfiguration, "");
+        }
+        OutgoingReceipt(JSONObject owner, Consumer<JSONObject> completion, boolean modelConfiguration, String taskRequestId) {
             this.owner = owner; this.completion = completion; this.modelConfiguration = modelConfiguration;
+            this.taskRequestId = taskRequestId;
         }
     }
     private final MaiChatAuthClient accountAuth;
@@ -2168,8 +2173,107 @@ public final class AIAssistantController {
         catch (Exception ignored) { }
         return result;
     }
+    static boolean isSessionTaskOperation(String operation) {
+        return operation.equals("session_task_list") || operation.equals("session_task_get")
+            || operation.equals("session_task_create") || operation.equals("session_task_update")
+            || operation.equals("session_task_cancel");
+    }
+
+    private static JSONObject taskManagementFailure(String session, String requestId, String code, String message) {
+        JSONObject result = new JSONObject();
+        String boundSession = session != null && session.matches("[A-Za-z0-9_-]{1,128}") ? session : "";
+        String boundRequest = requestId != null && requestId.matches("[A-Za-z0-9_-]{1,128}") ? requestId : "";
+        try { result.put("ok", false).put("session_id", boundSession).put("requestId", boundRequest)
+            .put("errorCode", code).put("error", message); }
+        catch (Exception ignored) { /* Fixed fields. */ }
+        return result;
+    }
+
+    private JSONObject manageLocalSessionTasks(String session, JSONObject action) {
+        try {
+            if (!ownsModelConfiguration()) return taskManagementFailure(session, action.optString("requestId"),
+                "not_configured", "原账号已改变，操作未执行");
+            if (!hasLocalSession(session)) return taskManagementFailure(session, action.optString("requestId"),
+                "not_found", "本机会话不存在");
+            if (!isSessionTaskOperation(action.optString("action")) || action.has("op") || action.has("session"))
+                return taskManagementFailure(session, action.optString("requestId"), "invalid_input", "任务参数无效");
+            JSONObject request = new JSONObject(action.toString());
+            request.remove("action");
+            request.put("op", action.getString("action")).put("session", session);
+            return invokeNativeAgentResponse(request);
+        } catch (Exception failure) {
+            return taskManagementFailure(session, action.optString("requestId"), "internal", safeMessage(failure));
+        }
+    }
+
+    /** Ordinary task API. Capture the clicked State and retain the same requestId on retries.
+     * Native persistence stays on worker; completion is delivered on main. Remote success
+     * requires the owner's final bound receipt, never merely transport delivery. */
+    public void manageSessionTasks(State clicked, JSONObject request, Consumer<JSONObject> completion) {
+        final JSONObject captured;
+        try {
+            if (!request.has("requestId")) request.put("requestId", UUID.randomUUID().toString());
+            captured = new JSONObject(request.toString());
+        } catch (Exception failure) {
+            main.post(() -> completion.accept(taskManagementFailure("", "", "invalid_input", "任务参数无效")));
+            return;
+        }
+        worker.post(() -> {
+            final String session = clicked == null ? "" : clicked.selected;
+            final String requestId = captured.optString("requestId");
+            try {
+                if (!ownsModelConfiguration() || clicked == null || (clicked.remoteSession == null && !clicked.ready) || pendingRemoteSelection != null
+                    || !session.equals(state.selected)
+                    || (clicked.remoteSession == null ? selectedRemote != null : !sameRemote(clicked.remoteSession, selectedRemote)))
+                    throw new IOException("原会话或账号已改变，操作未执行");
+                if (!isSessionTaskOperation(captured.optString("action")) || captured.has("op") || captured.has("session"))
+                    throw new IOException("任务参数无效");
+                if (clicked.remoteSession == null) {
+                    JSONObject result = manageLocalSessionTasks(session, captured);
+                    main.post(() -> { if (!closed) completion.accept(result); });
+                    return;
+                }
+                final JSONObject owner = new JSONObject(clicked.remoteSession.toString());
+                final int selection = remoteSelectionGeneration;
+                if (!hasRemoteModelOwner(owner) || !owner.optBoolean("online"))
+                    throw new IOException("所属设备离线，草稿已保留");
+                boolean read = captured.optString("action").equals("session_task_list")
+                    || captured.optString("action").equals("session_task_get");
+                if (read ? sessionSync == null && sessionReads == null : sessionSync == null)
+                    throw new IOException("设备同步暂不可用，草稿已保留");
+                final OutgoingReceipt attempt = new OutgoingReceipt(owner, result -> {
+                    if (!ownsModelConfiguration()) return;
+                    JSONObject delivered = selection == remoteSelectionGeneration && sameRemote(selectedRemote, owner)
+                        && hasRemoteModelOwner(owner) ? result : taskManagementFailure(session, requestId,
+                            "canceled", "原会话已改变，草稿已保留");
+                    main.post(() -> { if (!closed) completion.accept(delivered); });
+                }, true, requestId);
+                // The logical request/envelope can be reused after failure.
+                // Only this attempt may report its transport failure or timeout;
+                // a matching owner business receipt still settles the current waiter.
+                java.util.function.BiConsumer<String, String> sent = (id, failure) -> worker.post(() -> {
+                    if (!failure.isEmpty() && outgoingReceipts.get(id) == attempt) completeOutgoingReceipt(id,
+                        taskManagementFailure(session, requestId, "unavailable", failure), false);
+                });
+                String command = read ? sendReadOnlyRemote(owner, captured, sent)
+                    : sessionSync.sendToRemote(owner, "command", captured, sent);
+                outgoingReceipts.put(command, attempt);
+                worker.postDelayed(() -> {
+                    if (outgoingReceipts.get(command) == attempt) completeOutgoingReceipt(command,
+                        taskManagementFailure(session, requestId, "timeout", "等待所属设备确认超时，请刷新任务后重试；草稿已保留"), false);
+                }, 30000);
+            } catch (Exception failure) {
+                JSONObject rejected = taskManagementFailure(session, requestId, "unavailable", safeMessage(failure));
+                main.post(() -> { if (!closed) completion.accept(rejected); });
+            }
+        });
+    }
+
     void commandForSync(String sessionId, JSONObject action, Consumer<JSONObject> completion) {
         worker.post(() -> {
+            if (action != null && isSessionTaskOperation(action.optString("action"))) {
+                completion.accept(manageLocalSessionTasks(sessionId, action)); return;
+            }
             // A detail read returns the persisted original call. It never enters the prompt
             // queue, prepares a model, refreshes the conversation or reruns the tool.
             if (action != null && action.optString("action").equals("get_tool_detail")) {
@@ -2267,7 +2371,8 @@ public final class AIAssistantController {
     private String sendReadOnlyRemote(JSONObject owner, JSONObject request,
                                      java.util.function.BiConsumer<String, String> sent) throws Exception {
         String action = request.optString("action");
-        if (!action.equals("get_tool_detail") && !action.equals("get_session"))
+        if (!action.equals("get_tool_detail") && !action.equals("get_session")
+            && !action.equals("session_task_list") && !action.equals("session_task_get"))
             throw new IllegalArgumentException("Only read-only session commands use this transport");
         if (sessionReads != null) return sessionReads.command(AIAssistantToolDetails.copy(owner),
             AIAssistantToolDetails.copy(request), sent, this::acceptRemotePayload);
@@ -2752,6 +2857,10 @@ public final class AIAssistantController {
                 OutgoingReceipt receipt = outgoingReceipts.get(command);
                 if (receipt != null && AIAssistantSessionModels.Remote.matchesOwner(receipt.owner, envelope)) {
                     JSONObject result = payload.optJSONObject("result");
+                    if (!receipt.taskRequestId.isEmpty() && (result == null
+                        || !receipt.taskRequestId.equals(result.optString("requestId"))
+                        || !receipt.owner.optString("id").equals(result.optString("session_id"))
+                        || result.toString().getBytes(StandardCharsets.UTF_8).length >= 48 * 1024)) return;
                     completeOutgoingReceipt(command, result == null ? new JSONObject() : result, result == null);
                     if (receipt.modelConfiguration) return;
                 }

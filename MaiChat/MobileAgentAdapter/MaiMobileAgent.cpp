@@ -7,6 +7,7 @@
 #include "MaiCloudDriveTools.h"
 #include "MaiQrCode.h"
 #include "MaiSessionSchedule.h"
+#include "MaiSessionTaskManagement.h"
 #include "MaiCalendarTools.h"
 
 #include "MaiAgent.h"
@@ -1783,12 +1784,53 @@ struct MaiMobileAgent {
     }
 
     Json request(const Json& r) {
+        if (!r.is_object() || !r.contains("op") || !r["op"].is_string())
+            throw NativeOperationFailure({MaiErrorCode::InvalidInput, "A native operation string is required."});
         const std::string op = r.at("op");
         if (op == "configure") {
             configure(r);
             return {{"ok", true}};
         }
         if (op == "tool_detail") return toolDetail(r);
+        if (maiIsSessionTaskManagementOperation(op)) {
+            const auto binding = [&](const char* field) {
+                const auto found = r.find(field);
+                if (found == r.end() || !found->is_string()) return std::string{};
+                const auto& value = found->get_ref<const std::string&>();
+                return maiIsSessionTaskManagementIdentity(value) ? value : std::string{};
+            };
+            const std::string sessionId = binding("session");
+            const std::string requestId = binding("requestId");
+            const auto failure = [&](const char* code, const char* error) -> Json {
+                return {{"ok", false},
+                        {"requestId", requestId},
+                        {"session_id", sessionId},
+                        {"errorCode", code},
+                        {"error", error}};
+            };
+            if (sessionId.empty() || requestId.empty())
+                return failure("invalid_input", "A valid Session and task request ID are required.");
+            if (r.dump().size() >= 64 * 1024) return failure("invalid_input", "Task request exceeds the byte budget.");
+            if (!agent) return failure("not_configured", "Agent is not initialized.");
+            MaiSession session;
+            if (!agent->getSession(sessionId, session) || !session.isRoot())
+                return failure("not_found", "Task Session was not found.");
+            Json request = r;
+            request.erase("op");
+            request.erase("session");
+            // The native boundary supplies the operation; a second action is
+            // rejected instead of allowing the caller to override the target.
+            if (request.contains("action"))
+                return failure("invalid_input", "Native task requests use op, not an additional action.");
+            request["action"] = op;
+            auto response =
+                Json::parse(maiManageSessionTasks(scheduleStore, sessionId, request.dump(), MaiTime::getCurrentTime()));
+            if (!agent->getSession(sessionId, session) || !session.isRoot()) {
+                if (scheduleStore) scheduleStore->cancelSession(sessionId);
+                return failure("not_found", "Task Session was deleted during this operation.");
+            }
+            return response;
+        }
         if (!agent) throw std::runtime_error("Agent is not initialized.");
         if (op == "im_session_binding") {
             const auto routing = std::atomic_load(&sessionIM);
@@ -2155,6 +2197,10 @@ char* maiMobileAgentRequest(void* handle, const char* request) {
         response = static_cast<MaiMobileAgent*>(handle)->request(Json::parse(request)).dump();
     } catch (const NativeOperationFailure& error) {
         response = Json{{"ok", false}, {"errorCode", maiErrorCodeToString(error.code)}, {"error", error.what()}}.dump();
+    } catch (const Json::exception&) {
+        // Parser/type diagnostics can embed arbitrary caller text. A malformed
+        // request is input failure; never echo its unbounded source or keys.
+        response = R"({"ok":false,"errorCode":"invalid_input","error":"Native request JSON is invalid."})";
     } catch (const std::exception& e) {
         response = Json{{"ok", false}, {"errorCode", "internal"}, {"error", e.what()}}.dump();
     } catch (...) {
