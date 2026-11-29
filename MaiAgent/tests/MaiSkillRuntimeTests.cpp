@@ -135,6 +135,54 @@ void testBundledSkillIsLoadedOnDemand(const MaiFilePath& root) {
     CHECK(!MaiFileSystem::exists(child(options.skillOptions.homeDirectory, ".agents/skills")));
 }
 
+// 创建指南只在选用时读取；新工作区产物仍按原下一用户输入刷新契约进入目录。
+void testBundledSkillCreatorAndAuthoredRefresh(const MaiFilePath& root) {
+    const auto workspace = child(root, "creator-runtime");
+    CHECK(!MaiFileSystem::createDirectories(workspace));
+    MaiAgent::Options options;
+    options.skillsEnabled = true;
+    options.skillOptions.includeBuiltinSkills = true;
+    options.skillOptions.homeDirectory = child(root, "creator-runtime-home");
+    auto model = std::make_unique<SkillModel>();
+    model->windowTokens = 24000;
+    int attempts = 0;
+    model->respond = [&](const MaiModelRequest& request, const MaiStreamSink& sink, int attempt) {
+        ++attempts;
+        if (attempt == 1) {
+            CHECK(request.baseInstructions.find("builtin-skill-creator") != std::string::npos);
+            CHECK(request.baseInstructions.find("# Create and update skills") == std::string::npos);
+            CHECK(!hasToolResult(request, "# Create and update skills"));
+            sink.onToolCall(
+                {"read_creator", "skill_read", R"({"skill":"builtin:builtin-skill-creator"})"});
+        } else if (attempt == 2) {
+            CHECK(hasToolResult(request, "# Create and update skills"));
+            CHECK(hasToolResult(request, ".agents/skills/"));
+            sink.onText("Read the bundled creation guide.");
+        } else {
+            CHECK(attempt == 3);
+            bool authoredBodySeen = false;
+            for (const auto& message : request.messages)
+                if (message.role == MaiModelRole::User &&
+                    message.content.find("OWNED AUTHORED SKILL BODY") != std::string::npos)
+                    authoredBodySeen = true;
+            CHECK(authoredBodySeen);
+            sink.onText("Used the new workspace skill on the next input.");
+        }
+        return MaiError{};
+    };
+    MaiAgent agent(makeMaiMemoryStore(), std::move(model), nullptr, options);
+    const auto session = createSession(agent, workspace);
+    prompt(agent, session, "Read the built-in guide for creating a skill.");
+    CHECK(attempts == 2);
+    CHECK(!MaiFileSystem::exists(child(workspace, ".agents/skills")));
+    CHECK(!MaiFileSystem::exists(child(options.skillOptions.homeDirectory, ".agents/skills")));
+    writeSkill(workspace, "owned-authoring", "Inspect owned fixture reports",
+               "OWNED AUTHORED SKILL BODY\n");
+    prompt(agent, session, "Use $owned-authoring for this owned report.");
+    CHECK(attempts == 3);
+    CHECK(!MaiFileSystem::exists(child(options.skillOptions.homeDirectory, ".agents/skills")));
+}
+
 void testStoreContextWinnerAndOwner() {
     auto store = makeMaiMemoryStore();
     MaiSession first;
@@ -806,6 +854,7 @@ int main() {
                   std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     CHECK(!MaiFileSystem::createDirectories(root));
     testBundledSkillIsLoadedOnDemand(root);
+    testBundledSkillCreatorAndAuthoredRefresh(root);
     testStoreContextWinnerAndOwner();
     testWorkerDiscoveryPinnedPrefixAndFreshBody(root);
     testSavedHeaderWinnerAndDisabledDefault(root);

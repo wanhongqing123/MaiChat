@@ -13,6 +13,7 @@
 #include <unistd.h>
 #endif
 
+#include "MaiApplyPatchTool.h"
 #include "MaiFileSystem.h"
 #include "MaiBuiltinSkills.h"
 #include "MaiModelClient.h"
@@ -49,7 +50,7 @@ void testBundledSkills(const MaiFilePath& root) {
     CHECK(catalog.isOk());
     if (!catalog) return;
     CHECK(catalog.value().skills().size() == maiBuiltinSkillResources().size());
-    CHECK(catalog.value().skills().size() == 5);
+    CHECK(catalog.value().skills().size() == 6);
     CHECK(catalog.value().errors().empty());
     MaiSkillManager other;
     for (const auto& resource : maiBuiltinSkillResources()) {
@@ -85,7 +86,7 @@ void testBundledSkills(const MaiFilePath& root) {
         "---\nname: builtin-media\ndescription: Personal guide\n---\nKEEP USER BODY\n";
     writeSkill(userDir, userBody);
     const auto duplicate = manager->snapshot(options);
-    CHECK(duplicate && duplicate.value().skills().size() == 6);
+    CHECK(duplicate && duplicate.value().skills().size() == 7);
     if (duplicate) {
         CHECK(!manager->read(duplicate.value(), "builtin-media"));
         CHECK(manager->read(duplicate.value(), "builtin:builtin-media").isOk());
@@ -133,6 +134,82 @@ void testBundledWorkflowReferences() {
     }
     for (const auto& resource : maiBuiltinSkillResources())
         CHECK(resource.contents.size() <= 16 * 1024);
+}
+
+// 内置创建指南走原发现/读取路径；产物由授权文件核心写入工作区，不能修改只读内置资源。
+void testBundledSkillCreator(const MaiFilePath& root) {
+    auto manager = std::make_shared<MaiSkillManager>();
+    MaiSkillManagerOptions options;
+    options.includeBuiltinSkills = true;
+    options.workspaceDirectory = child(root, "creator-workspace");
+    options.homeDirectory = child(root, "creator-home");
+    CHECK(!MaiFileSystem::createDirectories(options.workspaceDirectory));
+    const auto catalog = manager->snapshot(options);
+    CHECK(catalog.isOk());
+    if (!catalog) return;
+    const auto page = manager->discover(catalog.value(), "create");
+    CHECK(page.isOk());
+    bool foundCreator = false;
+    if (page) {
+        for (const auto& metadata : page.value().skills)
+            if (metadata.id == "builtin:builtin-skill-creator") {
+                foundCreator = true;
+                CHECK(metadata.scope == MaiSkillScope::Builtin);
+                CHECK(metadata.allowImplicitInvocation);
+            }
+    }
+    CHECK(foundCreator);
+    const auto creator = manager->read(catalog.value(), "builtin:builtin-skill-creator");
+    CHECK(creator.isOk());
+    if (!creator) return;
+    const auto selected =
+        MaiSkillManager::explicitMentions(catalog.value(), "$builtin-skill-creator");
+    CHECK(selected.size() == 1);
+    CHECK(MaiSkillManager::formatCatalog(catalog.value()).find(creator.value().contents) ==
+          std::string::npos);
+    auto tool = makeMaiSkillTool(manager, catalog.value());
+    const auto loaded = tool->execute(R"({"skill":"builtin:builtin-skill-creator"})", {});
+    CHECK(!loaded.hasError());
+    CHECK(loaded.output().find(creator.value().contents) != std::string::npos);
+    CHECK(!MaiFileSystem::exists(child(options.homeDirectory, ".agents/skills")));
+    CHECK(!MaiFileSystem::exists(child(options.workspaceDirectory, ".agents/skills")));
+
+    // 不发供应商请求；按指南的产物格式调用现有补丁核心，再用同一解析器和工具读回。
+    const std::string body =
+        "---\nname: fixture-skill\ndescription: Review owned fixture reports\n---\n"
+        "Inspect the current report; read references/checks.md for the requested checks.\n";
+    std::string patch = "*** Begin Patch\n*** Add File: .agents/skills/fixture-skill/SKILL.md\n";
+    std::size_t offset = 0;
+    while (offset < body.size()) {
+        const auto end = body.find('\n', offset);
+        patch += "+" + body.substr(offset, end - offset) + "\n";
+        offset = end + 1;
+    }
+    patch +=
+        "*** Add File: .agents/skills/fixture-skill/references/checks.md\n"
+        "+Read the report and preserve its original bytes.\n*** End Patch\n";
+    MaiPatchOptions patchOptions;
+    patchOptions.root = options.workspaceDirectory.toUtf8();
+    const auto applied = maiApplyPatch(patch, patchOptions);
+    CHECK(!applied.error);
+    CHECK(applied.appliedChanges.size() == 2);
+    const auto validated = MaiSkillManager::validateMetadata(
+        body, child(options.workspaceDirectory, ".agents/skills/fixture-skill/SKILL.md"));
+    CHECK(validated.isOk());
+    const auto refreshed = manager->snapshot(options);
+    CHECK(refreshed.isOk());
+    if (!refreshed) return;
+    auto refreshedTool = makeMaiSkillTool(manager, refreshed.value());
+    const auto authored = refreshedTool->execute(R"({"skill":"fixture-skill"})", {});
+    CHECK(!authored.hasError());
+    CHECK(authored.output().find(body) != std::string::npos);
+    std::string reference;
+    CHECK(!MaiFileSystem::readFile(
+        child(options.workspaceDirectory, ".agents/skills/fixture-skill/references/checks.md"),
+        reference));
+    CHECK(reference == "Read the report and preserve its original bytes.\n");
+    const auto unchanged = manager->read(refreshed.value(), "builtin:builtin-skill-creator");
+    CHECK(unchanged && unchanged.value().contents == creator.value().contents);
 }
 
 void testDiscoveryAndRead(const MaiFilePath& root) {
@@ -607,6 +684,7 @@ int main() {
     CHECK(!MaiFileSystem::createDirectories(root));
     testBundledSkills(root);
     testBundledWorkflowReferences();
+    testBundledSkillCreator(root);
     testDiscoveryAndRead(root);
     testMetadataCompatibilityAndBudgets(root);
     testLazyReadAndConcurrentSnapshots(root);
