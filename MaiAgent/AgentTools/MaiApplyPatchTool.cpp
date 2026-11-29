@@ -506,17 +506,10 @@ public:
     std::string description() const override {
         // 整份先解析语法，再顺序执行文件块；失败可能已经写入此前文件，不提供整体回滚。
         // @@ 文本缩小定位范围，纯新增块追加到文件尾。移动先写目标再删除源文件。
-        return "Apply a Codex-format text patch. File hunks run in order; a later failure can "
-               "leave "
-               "earlier changes applied. Inspect the reported paths and current files before "
-               "retrying. "
-               "Add File replaces existing content; Update File supports @@ or @@ context, "
-               "*** End of File, and *** Move to:. A chunk containing only additions appends at "
-               "EOF. "
-               "Format:\n*** Begin Patch\n*** Update File: path\n@@\n unchanged context\n"
-               "-removed line\n+added line\n*** Add File: new-path\n+content\n"
-               "*** Delete File: old-path\n*** End Patch\n"
-               "Prefix context with a space and copy it from the file.";
+        return "Apply a Codex patch in patch (*** Begin Patch through *** End Patch), using "
+               "exact current context. Add File replaces content; addition-only chunks append "
+               "at EOF. A later failure may leave earlier hunks applied; inspect reported "
+               "files before retrying.";
     }
 
     std::string parametersSchema() const override {

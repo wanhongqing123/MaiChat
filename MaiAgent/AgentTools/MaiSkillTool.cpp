@@ -23,10 +23,9 @@ public:
     }
     // 元数据发现与正文读取复用同一目录；模型不能选择根目录或任意文件。
     std::string description() const override {
-        return "Read complete SKILL.md using skill=id or unique name, or use mode=discover with "
-               "query/offset/limit to search catalog metadata without loading instructions. "
-               "Explicit-only skills require the user's explicit selection. Does not execute "
-               "scripts or grant permissions.";
+        return "Discover Skill metadata with mode=discover, or read a complete Skill by exact "
+               "id/unique name. Explicit-only Skills need user selection. Reading never runs "
+               "scripts or grants permission.";
     }
     // 兼容原 {skill}；发现参数与正文参数互斥，未知字段或未声明的模式明确拒绝。
     std::string parametersSchema() const override {

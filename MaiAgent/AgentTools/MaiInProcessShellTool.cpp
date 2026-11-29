@@ -29,24 +29,12 @@ public:
         return "exec_command";
     }
     std::string description() const override {
-        return "Run a bounded in-process file command script on mobile. No external shell, child "
-               "process, PTY or resumable process is started. Commands: echo [-n], pwd, cd, cat, "
-               "ls [-a], mkdir [-p], cp, mv, rm (one file), touch (ensure a file exists), "
-               "head/tail [-n N], find PATH -name GLOB, stat, rmdir (empty directory), "
-               "read-text [--encoding E] [--offset N] [--limit N] [--cursor TOKEN] PATH, "
-               "grep [-F] [-n] [-i] [-r] [-l|-c] PATTERN [PATH]. grep defaults to regex; -F is "
-               "literal. Quote glob and regex patterns to keep shell metacharacters literal. "
-               "find/grep accept --limit and --cursor for bounded pages. Each command "
-               "accepts only its documented bounded subset, "
-               "not all Unix flags. cp/mv do not overwrite. Supports quotes, variables, newline/; "
-               "sequencing, &&, ||, |, <, > and >>. Variables/cd live only for this call. "
-               "No glob expansion, command substitution, background execution, loops or here-doc. "
-               "Use find/grep for search and read-text for paged/encoded text. Copy the returned "
-               "next_cursor to continue, preserving query, path and encoding; a cursor is not a "
-               "file permission. Use apply_patch for exact text edits. Standalone file_* tools "
-               "are not exposed. curl/ffmpeg are separate tools, not commands in this interpreter. "
-               "Check exit_code and output_truncated. No session_id is returned; write_stdin is "
-               "not available. Files stay inside the host App container.";
+        return "Run an approved bounded file script in the App container: "
+               "echo/pwd/cd/cat/ls/mkdir/cp/mv/rm/touch/head/tail/find/stat/rmdir/read-text/grep. "
+               "No OS shell, process, PTY or session_id; write_stdin is unavailable. cp/mv "
+               "never overwrite; variables/cd last one call. grep defaults to bounded regex "
+               "(-F for literal). Use read-text/cursors for pages and apply_patch for exact "
+               "edits.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"cmd":{"type":"string","maxLength":65536},"workdir":{"type":"string","maxLength":4096},"max_output_tokens":{"type":"integer","minimum":256,"maximum":65536}},"required":["cmd"],"additionalProperties":false})";

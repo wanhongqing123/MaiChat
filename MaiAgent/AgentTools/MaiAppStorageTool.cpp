@@ -160,31 +160,13 @@ public:
         // 默认只读预览；工作区仅选明确的可再生中间目录，不以扩展名推断成品。
         // 默认只返回统计；显式明细按快照 ID 分页，条数和序列化字节均有界。
         // 最近文件和默认权重受保护；零年龄必须有界。执行只消费已确认预览，不补入新文件。
-        return "Inspect App storage and preview cleanup. action=scan without target reports App "
-               "temporary/cache/workspace sizes and selects no workspace files. Cleanup defaults "
-               "to "
-               "dry_run=true and returns summary counts/bytes plus age/protection exclusions, "
-               "without file paths. detail=true returns a bounded candidate page; offset defaults "
-               "to 0 and limit to 50 (clamped to 1..100), with a 65536-byte JSON page budget. "
-               "Continue using preview_id, detail=true and next_offset; pages reuse that exact "
-               "snapshot without rescanning or extending its expiry. has_more=false ends paging. "
-               "Candidate totals describe the saved execution set; eligible_totals_exact=false "
-               "means scan totals are observed lower bounds, and cleanup_candidates_complete=false "
-               "means the saved set may not cover all eligible files. target is temporary, cache, "
-               "or workspace. Workspace requires explicit "
-               "scope or bounded root-relative patterns limited to regenerable frames_<id>, "
-               "wmframes, "
-               "screenshots, search, browser, or .maiagent/model-previews. Never wipe the whole "
-               "workspace; gallery-* and recorded delivered media/attachments are protected. "
-               "Patterns "
-               "support * within one component only. min_age_hours defaults to 24; 0 requires a "
-               "bounded "
-               "scope and a preview first. Model files are protected unless explicitly scoped; "
-               "verify "
-               "ownership and inactivity before selecting QA weights. To execute send only "
-               "action=cleanup, dry_run=false and the confirmed preview_id. Only unchanged regular "
-               "files from that single-use ten-minute session/root-bound preview are removed; new "
-               "files are never added. Deletion follows the Agent approval policy.";
+        return "Inspect storage or preview bounded cleanup (dry_run=true). Never select the "
+               "whole workspace; delivered files stay protected and weights need explicit "
+               "scope. Execute only confirmed preview_id with action=cleanup,dry_run=false "
+               "under approval. The single-use ten-minute session/root-bound preview removes "
+               "unchanged files only, never new files. Zero age needs bounded scope/preview. "
+               "Detail pages reuse preview_id; honor eligible_totals_exact and "
+               "cleanup_candidates_complete.";
     }
     std::string parametersSchema() const override {
         // 保留 action 入口；detail 默认关闭，offset/limit 只用于显式明细。

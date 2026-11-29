@@ -89,6 +89,11 @@ void testRegistrationAndParity() {
     const auto empty = maiBuiltinToolHelp(registry, context.model, {});
     const auto help = maiBuiltinToolHelp(registry, context.model, {{"-h"}});
     CHECK(empty && help && empty.value().text == help.value().text);
+    // 发现搜索只看名称/说明；精简后仍须保留功能用途词，不能只剩抽象短标题。
+    const auto history = registry.findForModel("session_history", context.model);
+    const auto grep = registry.findForModel("file_grep", context.model);
+    CHECK(history && history->description().find("compression") != std::string::npos);
+    CHECK(grep && grep->description().find("Search") != std::string::npos);
     // 真实注册结果是分类完整性的依据；类外或动态 name 定义也不能被漏成未知扩展。
     for (const auto& model : {std::string{}, context.model}) {
         const auto general = maiBuiltinToolHelp(registry, model, {{"general", "-h"}});

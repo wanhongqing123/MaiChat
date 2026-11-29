@@ -128,34 +128,15 @@ public:
         return "computer";
     }
     std::string description() const override {
-        return "Operate native desktop apps using the Sky window2 methods. Call with {method,parameters}; "
-               "parameters preserves that method's arguments. Discover list_windows/list_apps, recover get_window "
-               "by id (app optional), or launch_app by returned app identity or literal executable path. "
-               "Use the returned {app,id,title?} window object, not a guessed handle. get_window_state takes "
-               "window, include_screenshot(default true), include_text(default false); at least one is true. "
-               "It returns window, accessibility(tree and available focus/selection/document facts), and "
-               "screenshots(id,image_attachment_index,width,height,originX,originY,zIndex); images are attached "
-               "automatically. The ordinary library keeps each data URL; tool text omits it to avoid duplicate "
-               "Base64 and does not expose an absolute local path as url. "
-               "No separate screenshot call or base64 printing is needed. Coordinates x/y and drag from_x/from_y/"
-               "to_x/to_y are window-relative logical pixels, not ratios or whole-screen pixels. Screenshot "
-               "metadata gives logical bounds and image_pixel_width/height. If a point (px,py) was measured in "
-               "the original attachment pixels, convert x=px*width/image_pixel_width and "
-               "y=py*height/image_pixel_height before input. Respect image_coordinates_usable_for_input; "
-               "unverified image mappings require native elements. Use screenshotId "
-               "from the current state for coordinate actions, or click/set_value/perform_secondary_action with "
-               "element_index from its current tree. Click accepts mouse_button(left/right/middle or l/r/m) and "
-               "click_count(default1, rounded positive, max127). press_key takes key (keysym aliases and chords); "
-               "type_text takes literal text into the focused editor. scroll takes x,y,scrollX,scrollY: negative "
-               "X left, positive X right, negative Y up, positive Y down; native wheel delta units, actual "
-               "distance depends on platform/settings. set_value takes element_index,value, not blind select-all. "
-               "perform_secondary_action takes element_index,action from the observed element's actions. "
-               "activate_window explicitly focuses a returned window. Inputs activate their target; verify "
-               "editor focus before typing. State/indices/screenshots expire on changes, mutations or interruption: "
-               "observe and inspect before choosing state-derived input, then act and refresh when needed. "
-               "Never repeat an uncertain input without observing the result; dispatch is not task completion. "
-               "Password/secure inputs require manual entry. Stop ends owned input. This client-executed function "
-               "does not enable Responses built-in computer_call or change native capture lifetime.";
+        return "Operate observed desktop windows with Sky {method,parameters}. Start with "
+               "list_windows/list_apps and get_window_state; use current returned "
+               "window/element/screenshot identities, not guessed handles. Coordinates are "
+               "window-logical pixels: scale attachment pixels by width/image_pixel_width and "
+               "height/image_pixel_height. Respect image_coordinates_usable_for_input; use "
+               "native elements if mapping is unverified. Use screenshotId for coordinates. "
+               "Refresh after mutations/interruption; observe results before repeating "
+               "uncertain input, and verify focus before typing. Secure/password entry is "
+               "manual. Dispatch is not task completion.";
     }
     std::string parametersSchema() const override {
         const Json window{{"type", "object"},

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -93,6 +94,45 @@ void testBundledSkills(const MaiFilePath& root) {
     std::string after;
     CHECK(!MaiFileSystem::readFile(child(userDir, "SKILL.md"), after));
     CHECK(after == userBody);
+}
+
+// 描述移出的教程必须仍能经真实模型工具读取，不能只写在未接线的源文件里。
+// 同时保持单份资源预算，避免把常驻描述膨胀转成一次不可读取的指南正文。
+void testBundledWorkflowReferences() {
+    auto manager = std::make_shared<MaiSkillManager>();
+    MaiSkillManagerOptions options;
+    options.includeBuiltinSkills = true;
+    const auto catalog = manager->snapshot(options);
+    CHECK(catalog.isOk());
+    if (!catalog) return;
+    auto tool = makeMaiSkillTool(manager, catalog.value());
+    struct MaiGuideCase {
+        const char* name;
+        std::vector<const char*> terms;
+    };
+    const std::vector<MaiGuideCase> guides{
+        {"builtin-agent",
+         {"session_history", "checkpoint_revision", "next_offset_bytes", "write_stdin",
+          "background_running", "capture_complete"}},
+        {"builtin-files",
+         {"read-text", "grep", "next_cursor", "*** Begin Patch", "preview_id",
+          "cleanup_candidates_complete"}},
+        {"builtin-media",
+         {"ark_assets", "LivenessFace", "seedance_video", "prepared_arguments", "--unload"}},
+        {"builtin-network-security",
+         {"--cookie-jar", "--max-redirs", "mobile_browser", "file_selection_required"}},
+        {"builtin-vision",
+         {"native_input_binding", "image_pixel_width", "screenshotId",
+          "image_coordinates_usable_for_input"}},
+    };
+    for (const auto& guide : guides) {
+        const auto result =
+            tool->execute(std::string("{\"skill\":\"builtin:") + guide.name + "\"}", {});
+        CHECK(!result.hasError());
+        for (const auto* term : guide.terms) CHECK(result.output().find(term) != std::string::npos);
+    }
+    for (const auto& resource : maiBuiltinSkillResources())
+        CHECK(resource.contents.size() <= 16 * 1024);
 }
 
 void testDiscoveryAndRead(const MaiFilePath& root) {
@@ -566,6 +606,7 @@ int main() {
                   std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     CHECK(!MaiFileSystem::createDirectories(root));
     testBundledSkills(root);
+    testBundledWorkflowReferences();
     testDiscoveryAndRead(root);
     testMetadataCompatibilityAndBudgets(root);
     testLazyReadAndConcurrentSnapshots(root);

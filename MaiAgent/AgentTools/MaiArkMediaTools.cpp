@@ -483,27 +483,15 @@ public:
         // 元数据发现不得读取密钥；配置状态由显式 discover 查询，使用合同保持静态。
         // prepare 是非付费素材准备，返回只含 ID 的参数；delegate 才走逐次付费确认。
         // 已完成的 Seedance 任务沿用供应商任务 ID；外部视频 URL 不作为新输入。
-        return "Generate paid Seedance videos through Ark. discover reports capabilities; prepare "
-               "registers local media; delegate starts a paid task; revise uses a completed task "
-               "in this AI session; continue checks status. Select 2.0 Mini (default), Fast or "
-               "standard 2.0 and confirm duration, ratio, resolution and audio before payment. "
-               "2.5 is disabled. Mini/Fast support 4-15 seconds at 480p/720p; standard also "
-               "supports 1080p/4k. create accepts text, up to nine reference images, or strict "
-               "first/optional last frames. Image inputs must be Active Image assets; strict "
-               "frames "
-               "cannot mix with references. reference/edit/extend requires exactly one source: "
-               "video_asset_id or a completed Seedance video_task_id. Direct video_url is "
-               "unsupported. Local image_path, last_frame_path, local_image_paths and video_path "
-               "require prepare with existing asset_group_id and asset_group_type. Each call "
-               "registers at "
-               "most one file; repeat prepare with returned prepared_arguments while processing "
-               "without reuploading. Delegate rejects local paths and submits only asset:// IDs. "
-               "AIGC groups are only for fictional subjects. Real people require their own Ark "
-               "H5-verified LivenessFace group; never infer group type from a file. Asset Active "
-               "status and Image/Video type are checked before submission. Registration failure, "
-               "cancellation or processing timeout stops before payment. The app checks tasks "
-               "automatically; continue is for diagnostics. Cancel stops only queued tasks; "
-               "delete removes only delivered ended task records. Deliver with agent_send_media.";
+        return "Generate paid Seedance 2.0 Mini/Fast/standard videos through Ark; discover "
+               "variants/modes and confirm specs with the user before each paid call. 2.5 is "
+               "disabled. Prepare local media first; delegate accepts Active typed asset IDs, "
+               "not local paths/external video URLs. Real portraits need H5-verified "
+               "LivenessFace groups; AIGC is fictional only. Strict frames cannot mix with "
+               "references. Revisions use completed tasks in this AI conversation; video "
+               "input can instead use an Active video asset. Tasks are tracked automatically; "
+               "continue diagnoses. Cancel queued tasks only; delete delivered terminal "
+               "records only. Deliver with agent_send_media.";
     }
     std::string parametersSchema() const override {
         // JSON Schema 只定义字段形状；execute 还会核对模式组合、文件存在、数量、

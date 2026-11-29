@@ -466,7 +466,7 @@ public:
     }
 
     std::string description() const override {
-        // 英文描述按以下顺序向主模型说明完整资产流程：
+        // 短描述保留授权与资产状态边界；内置媒体指南按需解释以下完整流程：
         // 1. list_groups/create_group 管理组；list_assets/get_asset 查询素材状态。
         //    同一人物或同一批相关照片优先复用合适组，不为每张图都新建组。
         // 2. create_asset 接受方舟可读取的 HTTPS 图像 URL；upload_image 和 upload_video
@@ -479,31 +479,12 @@ public:
         //    素材 ID 能以 asset://<ID> 交给 Seedance；项目必须与视频 Key 匹配。
         // 5. 平台仍可能拒绝素材；工具返回真实状态和原因，不暗示入库必定过审。
         //    AK/SK 留在服务端，模型也不应看到服务令牌或签名 URL。
-        return "Manage Seedance private avatar assets. Use list_groups, create_group, "
-               "create_asset, upload_image, upload_video, get_group, get_asset, list_assets, "
-               "begin_real_validation, "
-               "or get_real_validation. For a real portrait, begin_real_validation returns "
-               "a one-time H5 link for that person; after they finish, get_real_validation "
-               "returns the verified group ID. Each verified group belongs to one person; "
-               "multi-face media may be rejected. The token expires after 30 minutes. "
-               "Reuse a suitable group for related media. create_asset "
-               "submits an existing Ark-accessible HTTPS image URL directly. For local JPEG/PNG "
-               "files, upload_image sends the original source directly to private OSS through a "
-               "short-lived signed upload URL, then registers its signed read URL. "
-               "upload_video does the same for a local MP4/MOV up to 200 MB, registering it "
-               "as a Video asset in the supplied group. For real people, use a group obtained "
-               "through that person's verification and set expected_group_type=LivenessFace on "
-               "the upload. "
-               "For a virtual subject, set expected_group_type=AIGC. The group is checked "
-               "before upload; an AIGC group does not grant real portrait rights. The configured "
-               "asset project must match the video API key project. "
-               "Ark processes uploads asynchronously: call get_asset until Status is Active or "
-               "Failed. "
-               "Only Active asset IDs can be used as asset://<ID> in supported Seedance inputs. "
-               "Ark checks video duration, dimensions, frame rate, and face consistency "
-               "asynchronously; return its actual status and reason. "
-               "The service keeps Ark Assets AK/SK; local-file upload also requires its OSS "
-               "signer. Do not alter a real face merely to avoid provider review.";
+        return "Manage private Ark avatar/image/video assets. Real portraits require the "
+               "subject's H5-verified LivenessFace group; AIGC is fictional only. "
+               "Register/upload, then poll get_asset until Active before using typed asset:// "
+               "IDs. Reuse suitable groups; the asset project must match the video key. "
+               "Credentials/tokens/signed URLs stay private. Report provider failure; never "
+               "alter faces to evade review.";
     }
 
     std::string parametersSchema() const override {

@@ -1209,15 +1209,10 @@ public:
 
     std::string name() const override { return "file_glob"; }
     std::string description() const override {
-        return "Find files using either pattern (glob *, **, ?, [] and {a,b}) or query (ranked "
-               "fuzzy name). "
-               "Patterns without a slash match file basenames recursively by default. Set "
-               "recursive=false for only immediate ordinary files, without descending. "
-               "Dependency/vendor/build directories are excluded by default; include_ignored opts "
-               "in. "
-               "Path limits the directory. Results use a bounded path snapshot, reused up to 5 "
-               "seconds; "
-               "refresh starts a new snapshot, next_cursor continues the current one.";
+        return "Find files by one glob pattern or ranked fuzzy query. Slashless patterns "
+               "match basenames recursively; recursive=false stays in the immediate "
+               "directory. Default scope excludes dependency/build trees. next_cursor "
+               "continues a bounded snapshot; refresh starts another.";
     }
     std::string parametersSchema() const override {
         // 当前 Qwen XML 模板只从 object 根提取参数；根 union 会抹掉 properties。
@@ -1273,17 +1268,12 @@ public:
 
     std::string name() const override { return "file_grep"; }
     std::string description() const override {
-        return "Search full text lines before clipping previews. Prefer mode=literal for exact "
-               "text; "
-               "default regex is a bounded nonbacktracking subset (no lookarounds/backreferences). "
-               "Path may be one file. Pages disclose skipped/partial coverage and next_cursor; "
-               "read clipped lines with file_read. summary_only scans for totals without detail "
-               "rows; "
-               "count is page rows, total_matches is null until exact. Default scope excludes "
-               "dependency/vendor/build directories and nested repositories; include_ignored opts "
-               "in. not_searched distinguishes enumeration-only results from cached content "
-               "results. Scan budgets: 5 seconds, "
-               "50000 entries, 32 MiB total, 2 MiB per file.";
+        return "Search full text lines before clipping, with literal mode or bounded regex "
+               "(no lookarounds/backreferences). Default scope excludes "
+               "dependency/vendor/build/nested repos unless include_ignored. Continue "
+               "next_cursor; read clipped lines with file_read. Honor "
+               "skipped/partial/not_searched coverage. count is page rows; total_matches is "
+               "null until exact.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"mode":{"type":"string","enum":["literal","regex"]},"encoding":{"type":"string"},"glob":{"type":"string"},"exclude":{"type":"array","items":{"type":"string"},"maxItems":32},"case_sensitive":{"type":"boolean"},"output_mode":{"type":"string","enum":["lines","files","count"]},"context_before":{"type":"integer","minimum":0,"maximum":10},"context_after":{"type":"integer","minimum":0,"maximum":10},"include_hidden":{"type":"boolean"},"include_ignored":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":1000},"cursor":{"type":"string"},"refresh":{"type":"boolean"},"summary_only":{"type":"boolean","description":"Scan within budgets for totals without returning detail rows"}},"required":["pattern"],"additionalProperties":false})";

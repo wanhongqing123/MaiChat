@@ -430,30 +430,21 @@ public:
         // cmd 是解释器命令；workdir 仍过会话路径策略，shell/login 不改变批准边界。
         // tty=false 关闭标准输入，true 才允许交互；yield 仅限制本次等待，不限制进程寿命。
         // 输出按 token 近似预算保留头尾；原文补读不重跑命令，退出码不代表整条管线均成功。
-        return "Run a command, returning output or a numeric session_id for continued interaction. "
-               "cmd uses the selected shell syntax; workdir defaults to the authorized session "
-               "cwd. "
 #if defined(_WIN32)
-               "Windows defaults to the first available pwsh, Windows PowerShell or cmd. Use "
-               "that interpreter's syntax and discover executables through PATH or explicit "
-               "paths. Use -LiteralPath for PowerShell paths with spaces or wildcards. "
-#endif
-               "tty=false closes stdin; tty=true allocates a native PTY for interaction. "
-               "yield_time_ms limits this wait, not process lifetime; "
-#if defined(_WIN32)
-               "effective range 10000..30000 on Windows. "
+        return "Run a shell command under session cwd/approval policy; return output or an "
+               "owned session_id. Resume with write_stdin; use output_id/tool_output_read "
+               "without rerunning. stdin needs tty=true; yield_time_ms limits waiting, not "
+               "lifetime. exit_code covers the shell, not every pipeline stage. Windows waits "
+               "use 10000..30000ms. Use the selected interpreter and PowerShell -LiteralPath "
+               "for literal paths. background_running marks live owned services; manage them "
+               "instead of relaunching the exited launcher.";
 #else
-               "effective range 250..30000. "
+        return "Run a shell command under session cwd/approval policy; return output or an "
+               "owned session_id. Resume with write_stdin; use output_id/tool_output_read "
+               "without rerunning. stdin needs tty=true; yield_time_ms limits waiting, not "
+               "lifetime. exit_code covers the shell, not every pipeline stage. Waits use "
+               "250..30000ms.";
 #endif
-               "Continue with write_stdin; do not restart a running command to obtain its output. "
-               "Output is policy-bounded with beginning/end retention. output_id permits "
-               "tool_output_read without "
-               "re-execution. Approval and workspace policies apply; exit_code belongs to the "
-               "shell process and does not establish every pipeline stage succeeded. "
-               "On Windows, background_running=true means owned services outlive the completed "
-               "launcher and still count toward process limits. Close them using their own "
-               "commands; cancellation/owner cleanup terminate them. Do not relaunch a service "
-               "just because its launcher exited.";
     }
 
     std::string parametersSchema() const override {
@@ -575,13 +566,10 @@ public:
     std::string description() const override {
         // 仅续接当前 Agent 所拥有的数字进程会话。空 chars 轮询，普通输入要求启动时已选 PTY。
         // Ctrl-C 中断原进程；非空输入仍走审批。预算只覆盖新输出，不把旧块重复塞回上下文。
-        return "Write to or poll an owned exec_command session_id, returning only new output. "
-               "Empty chars polls without writing; normal input "
-               "requires tty=true at launch. chars=\"\\u0003\" interrupts the process. "
-               "Nonempty writes default to 250ms (250..30000); empty polls use 5000..300000ms. "
-               "Nonempty input follows the approval policy; empty polls require no approval. "
-               "Output is policy-bounded. Use output_id with "
-               "tool_output_read for retained output; never relaunch solely to recover output.";
+        return "Write to or poll an owned exec_command session_id; return only new output. "
+               "Empty chars polls (5000..300000ms); normal input needs the original tty=true "
+               "and approval (250..30000ms, default250). Ctrl-C interrupts. Read retained "
+               "output_id with tool_output_read instead of restarting.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"session_id":{"type":"integer","minimum":1,"maximum":2147483647},)"

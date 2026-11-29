@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- 缩短终端、历史、电脑操作与媒体等工具说明，完整流程可经现有 skill_read 按需读取；参数 Schema、执行和审批代码保持原样。
+
 ## [4.0.4] - 2026-11-29
 
 ### Changed

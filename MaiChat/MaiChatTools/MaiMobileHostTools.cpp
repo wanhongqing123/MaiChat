@@ -663,29 +663,21 @@ public:
         // 普通网页正文优先使用 curl 的 text_only；浏览器用于脚本渲染、页面交互和截图。
         // 网页属于当前会话，由宿主控制任务入口与展示。操作前读取快照，操作后再次读取验证，
         // 密码由用户手动输入；不能控制 MaiChat 外的浏览器。
-        return "Control one browser page owned by the current MaiChat Agent Session. "
-               "Pass a request object, for example {\"request\":{\"action\":\"observe\"}}. "
-               "Prefer curl with text_only=true for ordinary web reading. Use this browser "
-               "when JavaScript rendering, page interaction or screenshots are needed. "
-               "open starts an in-app page; the host controls its presentation. "
-               "observe returns bounded page text and "
-               "interactive elements, screenshot returns the current page image, and close "
-               "ends the page. To click or type, first observe and use its snapshot_id, "
-               "element_id, exact label and URL. Screenshot also needs that observed URL. "
 #if defined(MAICHAT_MOBILE_IOS)
-               "On iOS, observe waits up to wait_ms (default 5000, maximum 10000) for usable DOM, "
-               "then returns ready or loading with partial content. Snapshot and element IDs remain "
-               "usable for unchanged controls in the same document, including independent form "
-               "inputs; navigation or changed targets need a new observe. Target errors include "
-               "a specific reason such as snapshot_expired, element_detached or label_mismatch. "
-               "A file control returns file_selection_required; ask the user to open the page "
-               "and select the upload through the system picker, then observe again. "
+        return "Control this session in-App browser via request for JavaScript, interaction "
+               "or screenshots; prefer curl/text_only for simple reading. Observe first; use "
+               "its current snapshot/element/label/URL identities, then observe to verify "
+               "actions. Passwords need manual entry. No external-App control or "
+               "login/captcha bypass. On iOS observe may return loading/partial content; "
+               "unchanged same-document controls retain identities. file_selection_required "
+               "needs user selection through the system picker, then another observe.";
+#else
+        return "Control this session in-App browser via request for JavaScript, interaction "
+               "or screenshots; prefer curl/text_only for simple reading. Observe first; use "
+               "its current snapshot/element/label/URL identities, then observe to verify "
+               "actions. Passwords need manual entry. No external-App control or "
+               "login/captcha bypass.";
 #endif
-               "Password fields require manual user input. "
-               "Opening a URL, screenshots, clicks and typing follow the Agent approval policy. "
-               "A dispatched click or typing action does not prove the intended outcome; "
-               "call observe again to verify it. This tool cannot control Safari, Chrome or "
-               "other apps outside MaiChat.";
     }
     std::string parametersSchema() const override {
         // Root-level oneOf loses parameters in XML tool grammars. The request

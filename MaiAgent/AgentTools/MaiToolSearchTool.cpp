@@ -18,10 +18,9 @@ public:
     // 查询只返回公开名称/描述；选择至多 5 项后，下次请求才追加完整声明。
     // 不执行所选工具，也不改变权限；来源历史和输出补读工具已自举，无需先搜索。
     std::string description() const override {
-        return "Find tools by name or description using query/offset/limit (metadata only). "
-               "Use select with up to 5 exact names to load their schemas for the NEXT model "
-               "request before calling them. Empty query browses names; limit is at most 10. "
-               "Selection does not execute tools or grant permissions.";
+        return "Find public, model-compatible tools by name/purpose. Use select with up to "
+               "five exact names to load schemas on the next request. Metadata only; "
+               "selection neither runs tools nor grants permission.";
     }
     // 未知字段拒绝；query 最多 4096 字节、offset 非负、limit 1..10、select 至多 5 项。
     std::string parametersSchema() const override {

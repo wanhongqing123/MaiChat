@@ -163,8 +163,9 @@ public:
     virtual std::string name() const = 0;
     virtual MaiToolExecutionMode executionMode() const;
 
-    // 给模型看的说明。它靠这个决定什么时候用这个工具。写得含糊模型会用错，
-    // 写得啰嗦白烧 token（每次请求都原样发过去）。
+    // 给模型看的简短用途和必要使用边界；参数形状由 schema 提供，长教程按需读取指南。
+    // 默认 specForModel 复用它；模型专用覆盖和会话目录快照决定本次实际发送的文本。
+    // 仅已加载的声明随请求发送，旧会话冻结的说明不会因 getter 文案更新而被改写。
     virtual std::string description() const = 0;
 
     // 给模型看的 JSON Schema 原文。
@@ -172,8 +173,8 @@ public:
 
     // 带模型的工具返回当前能力快照，普通工具返回空值。该值包含本机接线状态和
     // 账号配置状态，不表示供应商已经完成付费实盘验证。
-    // 主模型每轮直接收到的是 description()/parametersSchema()；只有调用工具的
-    // discover 后，才会通过工具结果读取这里的完整能力条目。
+    // 主模型直接收到的是当前已加载 spec 的说明和 schema；只有调用工具的 discover
+    // 后，才会通过工具结果读取这里的完整能力条目，不能把静态说明当实时配置验证。
     // 必须在工作线程查询：密钥提供器可能跨越 iOS/Android/桌面宿主边界；
     // 本方法绝不能发网络请求，也不能在结果中包含密钥或用户媒体字节。
     virtual std::optional<MaiSpecialistInfo> specialistInfo() const;

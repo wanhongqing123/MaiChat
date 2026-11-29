@@ -3,6 +3,7 @@
 #include <QTemporaryDir>
 #include <json.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <mutex>
 
@@ -101,6 +102,11 @@ int main(int argc, char** argv) {
     auto* tool = registry.find("computer_input");
     CHECK(tool && !registry.find("computer") && !registry.find("desktop_computer"));
     if (!tool) return 1;
+    // 模型的延迟发现按说明搜索；窗口最小化/恢复/验证不能随教程迁移而变得不可发现。
+    auto purpose = registry.metadata().front().description;
+    std::transform(purpose.begin(), purpose.end(), purpose.begin(),
+                   [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+    for (const auto* query : {"minimize", "restore", "verify"}) CHECK(purpose.find(query) != std::string::npos);
     const auto schema = Json::parse(tool->parametersSchema());
     const auto actions = schema["properties"]["action"]["enum"];
     CHECK(actions.is_array() && actions.size() == 18);

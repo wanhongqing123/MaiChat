@@ -107,30 +107,15 @@ public:
         return controller_->releaseInput(session, turn);
     }
     std::string description() const override {
-        return "Advanced native input complement to computer's 13 Sky methods. This separate tool accepts "
-               "{action,...}. It reuses the SAME ordinary controller, observation and owned native session; "
-               "never invent a second observation or pass a Sky screenshot ID as snapshot_id. Use the exact "
-               "native_input_binding returned by computer get_window_state for advanced window input. "
-               "list_displays discovers native display IDs; observe requires target=display, display_id and "
-               "host workspace, returns actual PNG plus the shared snapshot_id. Optional element_window_id "
-               "chooses an accessibility source; execution_window_id restricts the receiver. Display input "
-               "requires an image-capable model and x_ratio/y_ratio in the SAME native display bounds. "
-               "move, mouse_down/up and key_down/up preserve native held controls; key_down/up take one "
-               "physical key, while ordinary chords and literal text use computer press_key/type_text. "
-               "input_events uses the existing typed event/options grammar and checks all native scopes. "
-               "input_capabilities reports actual backend support; feedback reports supported native feedback. "
-               "list_keys lists accepted shared names, with native support checked at dispatch. "
-               "input_state reports this caller's synthetic controls; reset_inputs neutralizes owned controls "
-               "and retains configuration, release_all tears down this caller's session. Release/reset/up "
-               "operations remain available without a current snapshot/focus and cannot release another turn's "
-               "controls. "
-               "One session/task/target owns held input at a time. Release before changing target. "
-               "minimize/restore consume a current WINDOW binding and report verified native state; "
-               "verify compares expected_text with actual focused nonsecure text. clear retires observation "
-               "and owned input without changing editor text. dry_run validates without input. Refresh the "
-               "shared observation after mutation, partial dispatch, target changes or interruption. "
-               "Basic discovery, activation, click, type, key, drag, scroll and element actions belong only "
-               "to computer; this extension provides no aliases for those Sky methods.";
+        return "Use advanced held-input/display controls with computer's current "
+               "native_input_binding, never a Sky screenshot ID as snapshot_id. observe is "
+               "display-only; display input needs an image-capable model and x_ratio/y_ratio "
+               "in the observed display. One turn/target owns controls: release before "
+               "retargeting; refresh after mutation/partial dispatch/interruption. "
+               "Cleanup/up/reset releases only owned input without needing fresh "
+               "focus/observation. clear retires input/state, not editor text. "
+               "Minimize/restore windows and verify focused text here; basic "
+               "click/type/key/drag/scroll stay on computer.";
     }
     std::string parametersSchema() const override {
         Json base{{"type", "object"},

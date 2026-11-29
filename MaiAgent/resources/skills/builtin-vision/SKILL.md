@@ -53,3 +53,69 @@ threshold method and output_path rules, then inspect its new binary PNG before
 passing it to another operation. It is a threshold mask, not a learned semantic
 segmentation. Similarly, cv_detect_edges produces a new edge map; contours are
 geometric regions and do not establish object or person identities.
+
+## Desktop computer coordinates and observations
+
+When computer is registered, load its actual {method,parameters} schema. Discover
+list_windows/list_apps, recover get_window by id (app optional), or launch_app
+using a returned app identity/literal executable path. Use the returned
+{app,id,title?} window rather than guessing handles. get_window_state accepts
+include_screenshot(default true)/include_text(default false), with at least one
+true. Its accessibility tree supplies current element/focus/selection/document
+facts; images are attached automatically without printing duplicate Base64.
+
+Window x/y and drag coordinates are window-relative logical pixels, not ratios
+or whole-display pixels. State width/height are logical bounds; image_pixel_width
+and image_pixel_height describe attachment pixels. For measured original pixel
+(px,py), convert x=px*width/image_pixel_width and y=py*height/image_pixel_height.
+Respect image_coordinates_usable_for_input: unverified mappings require native
+elements. Use the current screenshotId for coordinate actions, or element_index
+from its current tree. Do not reuse old indices/images after mutations, target
+changes or interruption; observe and inspect again. Never repeat uncertain input
+before observing its result.
+
+Click uses mouse_button(left/right/middle or l/r/m) and click_count(default1,
+rounded positive, max127). press_key supports keysyms/chords; type_text is
+literal text into the focused editor. Inputs activate the target; check focus.
+Scroll uses native wheel delta units: negativeX left, positiveX right, negativeY
+up, positiveY down, with distance depending on platform/settings. set_value uses
+element_index/value instead of blind select-all; perform_secondary_action uses
+an action actually returned for that element. Secure/password fields require
+manual entry. Dispatch is not task completion; inspect the result.
+
+## Advanced owned input
+
+computer_input complements computer instead of aliasing its basic methods.
+Use computer get_window_state's exact native_input_binding for window input;
+a Sky screenshot ID is not a native snapshot_id. list_displays gives native
+display IDs. observe is display-only and needs display_id plus a host workspace;
+it returns a PNG and shared snapshot_id. element_window_id chooses an optional
+accessibility source; execution_window_id narrows the receiver. Display input
+needs an image-capable model and x_ratio/y_ratio in the same native display bounds.
+
+move/mouse_down/up/key_down/up preserve held controls; key_down/up use one physical
+key. Ordinary chords/text stay on computer press_key/type_text. Load the actual
+input_events typed event/options grammar before batching, and query
+input_capabilities/list_keys for real backend support rather than assuming all
+native methods work. input_state reports only this caller's synthetic controls.
+
+One session/turn/target owns held input. Release before retargeting and refresh
+after mutation, partial dispatch or interruption. reset_inputs neutralizes owned
+controls but keeps configuration; release_all tears down this caller's session.
+Cleanup/up/reset/release remain usable without new focus/current observation and
+cannot release another owner's controls. clear retires observation/input rather
+than clearing editor text. minimize/restore need a current window binding;
+verify compares expected_text with focused nonsecure text. dry_run validates
+without input. Basic click/type/key/drag/scroll/activation stay on computer.
+
+## Standalone display capture
+
+screenshot captures the complete display containing the pointer, with per-call
+capture approval. stop ends its capture worker/session without needing workspace
+or screenshot approval; it does not release held keys/buttons. Its returned
+image_path/type/dimensions/frame_sequence/frame_received_at_ms are observation
+data, with native receipt time rather than proof of an earlier source event.
+The image supplies no computer display_id/snapshot_id/input token. Observe the
+actual input target through computer/computer_input instead of mixing whole-screen,
+window, preview and original-pixel coordinates. Deliver that same image file via
+the registered presentation tool rather than recapturing through shell scripts.

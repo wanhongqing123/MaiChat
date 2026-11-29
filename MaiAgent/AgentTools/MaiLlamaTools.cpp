@@ -1272,17 +1272,11 @@ public:
         // 协议说明：有限参数只映射到普通 CPU API；--status/--unload 是互斥的独立模式。
         // unload 不取消别人的请求；先拒绝已观察到的 busy，检查后的竞态仍可能需要等待。
         // 不接上游 CLI 的下载、网络、标准输入、视频和输出文件能力，避免隐式外部副作用。
-        return "Generate bounded local text or analyze one local image using an existing GGUF "
-               "model. "
-               "Arguments support -m/--model, -p/--prompt, -n/--n-predict, -c/--ctx-size, "
-               "-t/--threads, --temp, --seed, --mmproj, --image and --no-conversation. "
-               "An image needs a matching local projector. Use [\"--status\"] to inspect "
-               "residency, or [\"--unload\"] to release it. Unload rejects an observed busy "
-               "runtime; a concurrent request starting just after the check can make it wait. "
-               "It never cancels or preempts another request. "
-               "This is a supported library-API subset, not the complete upstream CLI. CPU only; "
-               "no downloads, networking, stdin, video paths or output files. Input paths must be "
-               "accessible.";
+        return "Run bounded CPU-only text or one-image inference with accessible existing "
+               "GGUF files; an image needs a matching projector. --status inspects residency; "
+               "--unload releases idle residency without canceling another request "
+               "(concurrent work can make it wait). Supported library subset only: no "
+               "downloads, network, stdin, video or output files.";
     }
     std::string parametersSchema() const override {
         // arguments 必填且仅含字符串；执行层同时拒绝未知根字段、参数、重复别名及越界数值。
