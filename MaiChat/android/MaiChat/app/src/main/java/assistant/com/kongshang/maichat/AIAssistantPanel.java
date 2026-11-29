@@ -2787,6 +2787,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         TextView status;
         final Map<String, TextView> toolSummaries = new HashMap<>();
         final Map<String, LinearLayout> toolGroups = new HashMap<>();
+        final Set<String> toolCardIds = new HashSet<>();
         final Map<String, Button> toolDetailActions = new HashMap<>();
         final Map<String, Button> toolDetailRestarts = new HashMap<>();
         final Map<String, String> requestedToolDetails = new HashMap<>();
@@ -2813,6 +2814,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     status = null;
                     toolSummaries.clear();
                     toolGroups.clear();
+                    toolCardIds.clear();
                     toolDetailActions.clear(); toolDetailRestarts.clear(); requestedToolDetails.clear();
                     setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
                     addView(welcomeContent(), matchWrap());
@@ -2895,6 +2897,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 status = null;
                 toolSummaries.clear();
                 toolGroups.clear();
+                toolCardIds.clear();
                 toolDetailActions.clear(); toolDetailRestarts.clear(); requestedToolDetails.clear();
                 if (outgoing) {
                     LinearLayout bubble = column();
@@ -3003,7 +3006,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         if (kind.equals("tool") && !deliveredMedia && !toolGroups.containsKey(toolGroupId)) {
                             TextView toolSummary = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
                             toolSummary.setSingleLine(true);
-                            toolSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                            toolSummary.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                            toolSummary.setMinHeight(dp(44));
                             toolSummary.setContentDescription(toolGroupTitle(groupParts.get(toolGroupId)));
                             toolSummary.setPadding(0, dp(4), 0, dp(4));
                             toolSummary.setOnClickListener(v -> {
@@ -3014,7 +3018,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             summaryLayout.bottomMargin = dp(4);
                             addView(toolSummary, summaryLayout);
                             toolDetails = column();
-                            toolDetails.setPadding(dp(12), 0, 0, 0);
+                            toolDetails.setPadding(0, 0, 0, 0);
                             toolDetails.setVisibility(expanded.contains(toolGroupId) ? VISIBLE : GONE);
                             addView(toolDetails, matchWrap());
                             toolSummaries.put(toolGroupId, toolSummary);
@@ -3041,11 +3045,32 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             addView(content, contentLayout);
                             continue;
                         }
-                        TextView view = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+                        // 每次工具调用保留原摘要/详情及监听器，只增加外层卡片；
+                        // 交付媒体和普通消息不进入工具卡片样式。
+                        LinearLayout toolCardHost = toolDetails;
+                        boolean toolCard = kind.equals("tool") && !deliveredMedia;
+                        if (toolCard) {
+                            toolCardIds.add(id);
+                            toolCardHost = column();
+                            toolCardHost.setPadding(dp(12), dp(6), dp(12), dp(10));
+                            toolCardHost.setBackground(MaiChatTheme.bordered(
+                                MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, activity));
+                            LayoutParams cardLayout = matchWrap();
+                            cardLayout.bottomMargin = dp(8);
+                            toolDetails.addView(toolCardHost, cardLayout);
+                        }
+                        TextView view = text("", toolCard ? MaiChatTypographyTokens.Role.DETAIL
+                            : MaiChatTypographyTokens.Role.METADATA, toolCard ? MaiChatTheme.TEXT : MaiChatTheme.SECONDARY);
+                        if (toolCard) {
+                            view.setMinHeight(dp(44));
+                            view.setGravity(Gravity.CENTER_VERTICAL);
+                            view.setSingleLine(true);
+                            view.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                        }
                         parts.put(id, view);
                         LayoutParams lp = matchWrap();
                         lp.bottomMargin = kind.equals("tool") && !deliveredMedia ? dp(4) : dp(12);
-                        if (kind.equals("tool") && !deliveredMedia) toolDetails.addView(view, lp);
+                        if (toolCard) toolCardHost.addView(view, lp);
                         else addView(view, lp);
                         if (!kind.equals("text"))
                             view.setOnClickListener(v -> {
@@ -3057,8 +3082,17 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             TextView detail = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
                             detail.setTextIsSelectable(true);
                             detail.setTypeface(android.graphics.Typeface.MONOSPACE);
+                            if (toolCard) {
+                                MaiChatTypography.apply(detail, MaiChatTypographyTokens.Role.DETAIL);
+                                detail.setTypeface(android.graphics.Typeface.MONOSPACE);
+                                detail.setTextColor(MaiChatTheme.TEXT);
+                                detail.setPadding(dp(12), dp(10), dp(12), dp(10));
+                                detail.setBackground(MaiChatTheme.bordered(
+                                    MaiChatTheme.isDark() ? Color.rgb(25, 37, 55) : Color.rgb(244, 248, 255),
+                                    MaiChatTheme.BORDER, 10, activity));
+                            }
                             parts.put(id + ":detail", detail);
-                            if (kind.equals("tool") && !deliveredMedia) toolDetails.addView(detail, lp);
+                            if (toolCard) toolCardHost.addView(detail, lp);
                             else addView(detail, lp);
                             if (kind.equals("tool") && part.optBoolean("detailsAvailable")
                                 && !AIAssistantToolDetails.hasInlineDetails(part)) {
@@ -3068,7 +3102,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                                         if (current != null) controller.loadToolDetail(state, message.optString("id"), current, field, true, true);
                                     });
                                     toolDetailActions.put(id + ":" + field, load);
-                                    if (!deliveredMedia) toolDetails.addView(load, matchWrap());
+                                    if (!deliveredMedia) toolCardHost.addView(load, matchWrap());
                                     else addView(load, matchWrap());
                                     Button restart = button("从头读取" + AIAssistantToolDetails.fieldTitle(field),
                                         "从头读取工具" + AIAssistantToolDetails.fieldTitle(field), clicked -> {
@@ -3077,7 +3111,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                                         });
                                     restart.setVisibility(GONE);
                                     toolDetailRestarts.put(id + ":" + field, restart);
-                                    if (!deliveredMedia) toolDetails.addView(restart, matchWrap());
+                                    if (!deliveredMedia) toolCardHost.addView(restart, matchWrap());
                                     else addView(restart, matchWrap());
                                 }
                             }
@@ -3189,7 +3223,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 TextView toolSummary = toolSummaries.get(toolGroupId);
                 if (toolSummary == null) continue;
                 String title = toolGroupTitle(group.getValue());
-                toolSummary.setText("⌘  " + title + (expanded.contains(toolGroupId) ? "  ⌄" : "  ›"));
+                toolSummary.setText(toolDisclosureText("⌘  " + title + (expanded.contains(toolGroupId) ? "  ⌄" : "  ›")));
                 toolSummary.setContentDescription(title);
             }
             if (outgoing) {
@@ -3251,8 +3285,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         TextView view = parts.get(id);
                         if (view == null) continue;
                         String stage = seedanceToolStage(part);
-                        view.setText(stage == null ? toolStatus(part.optString("state")) + " "
-                            + part.optString("tool") + "  ›" : stage + "  ›");
+                        String statusText = toolStatus(part.optString("state"));
+                        String caption = statusText + " " + (stage == null ? part.optString("tool") : stage)
+                            + (expanded.contains(id) ? "  ⌄" : "  ›");
+                        view.setText(toolCardIds.contains(id)
+                            ? toolCardText(caption, statusText, part.optString("state"))
+                            : stage == null ? statusText + " " + part.optString("tool") + "  ›" : stage + "  ›");
                         TextView detail = parts.get(id + ":detail");
                         if (detail != null) {
                             JSONObject allDetails = state.data.optJSONObject("toolDetails");
@@ -3469,6 +3507,53 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     ? "正在思考 · " + Math.max(0, (System.currentTimeMillis() - start) / 1000) + " 秒"
                     : done == 0 ? "已中断 · 复制"
                                 : "用时 " + Math.max(0, (done - start) / 1000) + " 秒 · 复制");
+        }
+    }
+    // 只改变绘制样式；底层文字和可访问描述仍保留原状态/工具名，不影响复制或分组。
+    private CharSequence toolDisclosureText(String value) {
+        android.text.SpannableString styled = new android.text.SpannableString(value);
+        if (!value.isEmpty()) styled.setSpan(new android.text.style.RelativeSizeSpan(1.8f),
+            value.length() - 1, value.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
+    }
+    private CharSequence toolCardText(String value, String status, String state) {
+        android.text.SpannableString styled = new android.text.SpannableString(toolDisclosureText(value));
+        boolean failed = state.equals("error"), completed = state.equals("completed");
+        int fill = failed ? MaiChatTheme.isDark() ? Color.rgb(66, 29, 43) : Color.rgb(255, 240, 245)
+            : completed ? MaiChatTheme.GREEN_SOFT : MaiChatTheme.BLUE_SOFT;
+        int ink = failed ? MaiChatTheme.isDark() ? Color.rgb(255, 153, 173) : Color.rgb(196, 51, 82)
+            : completed ? MaiChatTheme.isDark() ? Color.rgb(109, 220, 171) : Color.rgb(5, 135, 97)
+            : MaiChatTheme.BLUE_DARK;
+        styled.setSpan(new ToolStatusBadge(fill, ink, dp(8), dp(3), dp(8)), 0, status.length(),
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
+    }
+    private static final class ToolStatusBadge extends android.text.style.ReplacementSpan {
+        private final int fill, ink, horizontal, vertical, radius;
+        ToolStatusBadge(int fill, int ink, int horizontal, int vertical, int radius) {
+            this.fill = fill; this.ink = ink; this.horizontal = horizontal;
+            this.vertical = vertical; this.radius = radius;
+        }
+        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end,
+                                     android.graphics.Paint.FontMetricsInt metrics) {
+            if (metrics != null) {
+                paint.getFontMetricsInt(metrics);
+                metrics.ascent -= vertical; metrics.top -= vertical;
+                metrics.descent += vertical; metrics.bottom += vertical;
+            }
+            return (int) Math.ceil(paint.measureText(text, start, end)) + horizontal * 2;
+        }
+        @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end,
+                                    float x, int top, int y, int bottom, android.graphics.Paint paint) {
+            int oldColor = paint.getColor();
+            android.graphics.Paint.FontMetrics metrics = paint.getFontMetrics();
+            float width = paint.measureText(text, start, end) + horizontal * 2;
+            paint.setColor(fill);
+            canvas.drawRoundRect(x, y + metrics.ascent - vertical, x + width,
+                y + metrics.descent + vertical, radius, radius, paint);
+            paint.setColor(ink);
+            canvas.drawText(text, start, end, x + horizontal, y, paint);
+            paint.setColor(oldColor);
         }
     }
     private String toolStatus(String state) {
