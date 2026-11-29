@@ -1840,41 +1840,64 @@ struct AIMessageRow: View, Equatable {
                         in: RoundedRectangle(cornerRadius: 12))
         }
         AIExpandableBlock(title: toolDisclosureTitle(for: displayTools),
-                          identifier: "agent-tool-group-" + (toolParts.first?.id ?? "")) {
+                          identifier: "agent-tool-group-" + (toolParts.first?.id ?? ""),
+                          toolStyle: true) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(toolParts) { tool in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(tool.tool ?? "工具") · \(toolStatus(remoteToolStates[tool.id] ?? tool.state))")
-                            .font(AssistantMessageFont.detail.weight(.semibold))
-                        if let owner = remoteImageOwner, tool.usesRemoteToolDetails {
-                            if toolParts.count == 1 {
-                                AIRemoteToolDetailPane(owner: owner, messageID: message.id, part: tool)
-                            } else {
-                                // Opening a large group does not read every tool. Only the
-                                // selected item's disclosure mounts its three first pages.
-                                AIExpandableBlock(title: "参数、输出和错误",
-                                                  identifier: "agent-tool-detail-" + tool.id) {
+                    let state = remoteToolStates[tool.id] ?? tool.state
+                    VStack(alignment: .leading, spacing: 10) {
+                        // 状态仍使用原文；只分开呈现工具名和色标，不改变执行或审批状态。
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(tool.tool ?? "工具")
+                                .font(AssistantMessageFont.detail.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 8)
+                            Text(toolStatus(state))
+                                .font(AssistantMessageFont.metadata.weight(.medium))
+                                .foregroundStyle(toolBadgeColor(state))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(toolBadgeColor(state).opacity(0.10), in: Capsule())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let owner = remoteImageOwner, tool.usesRemoteToolDetails {
+                                if toolParts.count == 1 {
                                     AIRemoteToolDetailPane(owner: owner, messageID: message.id, part: tool)
+                                } else {
+                                    // Opening a large group does not read every tool. Only the
+                                    // selected item's disclosure mounts its three first pages.
+                                    AIExpandableBlock(title: "参数、输出和错误",
+                                                      identifier: "agent-tool-detail-" + tool.id,
+                                                      toolStyle: true) {
+                                        AIRemoteToolDetailPane(owner: owner, messageID: message.id, part: tool)
+                                    }
+                                }
+                            } else {
+                                Text(tool.input ?? "")
+                                    .font(AssistantMessageFont.detailMonospaced)
+                                if let output = tool.output, !output.isEmpty {
+                                    Text(output).font(AssistantMessageFont.detailMonospaced)
+                                }
+                                if let error = tool.error, !error.isEmpty {
+                                    Text(error).font(AssistantMessageFont.detail).foregroundStyle(.red)
                                 }
                             }
-                        } else {
-                            Text(tool.input ?? "")
-                                .font(AssistantMessageFont.detailMonospaced)
-                            if let output = tool.output, !output.isEmpty {
-                                Text(output).font(AssistantMessageFont.detailMonospaced)
-                            }
-                            if let error = tool.error, !error.isEmpty {
-                                Text(error).font(AssistantMessageFont.detail).foregroundStyle(.red)
-                            }
                         }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppAppearance.color(0xF3F8FE, 0x152336),
+                                    in: RoundedRectangle(cornerRadius: 10))
                     }
-                    if tool.id != toolParts.last?.id { Divider() }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(AppAppearance.border, lineWidth: 1))
                 }
             }
-            .textSelection(.enabled).padding(10)
+            .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 8))
         }
         ForEach(toolParts) { tool in
             if let file = AIAssistantFileArtifactPolicy.artifact(tool: tool.tool, state: tool.state,
@@ -2509,6 +2532,16 @@ struct AIMessageRow: View, Equatable {
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return type.conforms(to: .image)
     }
+    // 色标只辅助区分原状态；未知状态保留中性色，不把它渲染成成功。
+    private func toolBadgeColor(_ state: String?) -> Color {
+        switch state {
+        case "completed": return AppAppearance.color(0x18794E, 0x73D5A4)
+        case "error": return AppAppearance.color(0xB42318, 0xFF9B91)
+        case "pending": return AppAppearance.color(0x946200, 0xF7CC73)
+        case "running": return AppAppearance.link
+        default: return AppAppearance.secondary
+        }
+    }
     private func toolStatus(_ state: String?) -> String {
         switch state {
         case "completed": return "已完成";
@@ -3020,29 +3053,50 @@ private struct AIRemoteToolDetailPane: View {
 private struct AIExpandableBlock<Content: View>: View {
     let title: String
     let identifier: String
+    let toolStyle: Bool
     let content: Content
     @State private var expanded = false
 
-    init(title: String, identifier: String = "", @ViewBuilder content: () -> Content) {
+    init(title: String, identifier: String = "", toolStyle: Bool = false,
+         @ViewBuilder content: () -> Content) {
         self.title = title
         self.identifier = identifier
+        self.toolStyle = toolStyle
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Text(title).font(AssistantMessageFont.detail).lineLimit(1)
-                    Spacer()
-                    Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
+                if toolStyle {
+                    disclosureLabel.contentShape(Rectangle())
+                } else {
+                    disclosureLabel
                 }
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 32)
             }.buttonStyle(.plain).accessibilityIdentifier(identifier)
             if expanded { content }
         }
     }
+
+    private var disclosureLabel: some View {
+        HStack(spacing: 8) {
+            Text(title).font(AssistantMessageFont.detail).lineLimit(1)
+            Spacer()
+            // 仅工具披露放大指示器和命中区域；Base64 等披露保留默认外观与命中。
+            if toolStyle {
+                Image(systemName: "chevron.right")
+                    .font(AppTypography.symbol(size: 22, weight: .semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
+            }
+        }
+        .foregroundStyle(.secondary)
+        .frame(minHeight: toolStyle ? 44 : 32)
+    }
+
 }
 
 @MainActor
