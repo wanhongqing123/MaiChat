@@ -6,8 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "4.0.3"
-    CURRENT_PROJECT_VERSION: "237"
+    # Match the checked-in Xcode project; this device delivery changes version metadata only.
+    MARKETING_VERSION: "4.0.4"
+    CURRENT_PROJECT_VERSION: "238"
 targets:
   MaiChat:
     type: application
