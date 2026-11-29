@@ -88,7 +88,7 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     // different object name without losing the shared metadata typography.
     UiZoom::setStyle(summary_, QStringLiteral("QPushButton{background:transparent;border:none;"
                                               "color:#667085;font-size: @metadata;text-align:left;"
-                                              "min-height:26px;padding:3px 34px 3px 0;}"
+                                              "min-height:26px;padding:3px 22px 3px 0;}"
                                               "QPushButton:hover{color:#0b67b7;}"));
     // 独立字号放大箭头，保留摘要文字的密度；指示器不截获原按钮的点击。
     auto* summaryRow = new QHBoxLayout(summary_);
@@ -101,7 +101,8 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     arrow_->setFixedWidth(UiZoom::s(28));
     UiZoom::setStyle(arrow_, QStringLiteral("QLabel{color:#667085;font-size:22px;font-weight:600;}"));
     summaryRow->addWidget(arrow_);
-    column->addWidget(summary_);
+    // 详情可能很宽；摘要按钮按自身内容布局，避免把箭头推到整张卡片的右边。
+    column->addWidget(summary_, 0, Qt::AlignLeft);
     details_ = new QWidget(this);
     detailsLayout_ = new QVBoxLayout(details_);
     detailsLayout_->setContentsMargins(UiZoom::s(12), 0, 0, 0);

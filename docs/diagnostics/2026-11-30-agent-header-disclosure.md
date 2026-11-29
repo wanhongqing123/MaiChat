@@ -65,10 +65,58 @@ wrapper's Qt -o output was separately copied before later slots could replace it
 the missing-label RED was rerun against the retained original UI binary for that
 reason. This is an evidence-capture repeat, not an additional failure type.
 
-## Remaining platform boundary
+## Mac verification and terminal fixture readiness
 
-Mac final UI consumers await the exact committed source at this checkpoint.
-Its already-passing creator-only App/three Core tests/iOS compile receipts are
-not claimed to validate this later UI. No App installation, Release, provider
-request, real user data or old fullscreen/media probe was performed. Version
-remains4.0.4 in this source-only build; published4.0.4 assets are unchanged.
+Mac consumed exact58b8d3c6 and built normal App plus three UI targets in32.478s.
+The two new slots and the other context/model/group/receipt checks passed. Its
+first selected local run was13 passes/one failure: the existing cross-turn
+terminal fixture received a valid running session capability with empty first
+output after about1.014s, then immediately asserted a PID was already present.
+No product contract promises first-yield bytes. This does not prove why startup
+took longer in that original run; no non-timing cause was established.
+
+Only the test fixture changed: bounded empty write_stdin polls on the same
+capability collect readiness bytes, then the original VT/PID/liveness assertions
+run on the combined stream. It does not restart the command, change production
+timeouts or remove later same-task-ID/approval/write/cancel/receipt assertions.
+The first group's count includes actual readiness polls. Canonical final TU
+SHA256 is6fdc0cb68ade1eebe6c524fb2d142448eb4ebde3857c94d5097defd7a5ff7811.
+Windows rebuilt the target in14.536s and the same slot passed (wrapper13.122s).
+Mac rebuilt only that target in20.189s and its single slot passed in10.456s
+(init/slot/cleanup3/0). Original failure logs, raw first result and binaries remain.
+
+Mac's original independent remote detail CTest passed in5.506s, the two Sync
+slots passed in3.173s and private App smoke passed in2.750s. These results were
+not rerun for the test-only readiness edit. Root verified all40 members of the
+1045172-byte safe archive SHA256
+61dc41168ced064ba1a5dd469c08609b9e83bf37083414b829a43bb3a8ce63c9,
+the14 canonical source bindings, original logs and updated TU. Large binaries
+were not transferred; Mac artifact hashes remain sender-side observations.
+
+## Follow-up: compact arrow spacing
+
+The user then circled the gap between summary text and the new arrow. The final
+shared widget aligns the summary button to its content instead of stretching it
+to the detail column, reserving22px trailing padding for the existing large glyph.
+Arrow size/click height and detail ownership stay unchanged. Padding-only8px and
+content-aligned8px attempts are retained as superseded visual candidates; the
+latter crowding of the final character was corrected before acceptance.
+Final Group source SHA256 is
+ac30e9bdbfe3deb71a6c7d3fad790b26ec5684d8f2862b2c3ca9026a10b9f40a.
+
+Windows normal App/target rebuilt in17.891s and the arrow-click/group-category
+slots passed. Actual final compact PNG was viewed. New private-stage smoke
+exited0 in1.776s, PID43400, App SHA256
+48408d5469565dc28a47619880f93efa0827bcf48f5b4a5342fed51ef6dd7ea9.
+Mac rebuilt App/target in4.600s and the same two slots passed in3.887s; actual
+compact PNG was viewed and matches the requested tighter spacing. Its actual
+App SHA256 is05cdab2c2c7ff41e057c94b78fdf9ee0635c0116c7ef294b670ccbcf1277cdc4.
+Root verified the12-member82720-byte safe archive SHA256
+d3e173508d76016710afd91f73a451294a96b6d53b99e9d5d41b178f2ecdb203
+and exact final widget/TU bytes. Mac's earlier independent checks remain separately
+reported, not rewritten as a fresh full run on the compact build.
+
+No installed user App, Release, provider request, real user data or old fullscreen/
+media probe was changed by this desktop work. Source version remains4.0.4 and
+published4.0.4 assets are unchanged. The later separately authorized mobile card
+style work has its own isolated simulator and native-view verification records.

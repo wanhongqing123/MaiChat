@@ -5443,12 +5443,41 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
     QVERIFY(QFileInfo(executable).isFile());
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
+    const auto terminalMarkerText = [](const std::string& output) {
+        // Same test-only VT scanner as MaiShellToolTests: ConPTY may insert
+        // CSI/OSC between letters of the owned marker. Only PID lookup uses
+        // this projection; model JSON and captured terminal bytes stay exact.
+        std::string text;
+        for (std::size_t offset = 0; offset < output.size();) {
+            if (output[offset] != '\x1b') {
+                text.push_back(output[offset++]);
+                continue;
+            }
+            if (++offset == output.size()) break;
+            const char kind = output[offset++];
+            if (kind == '[') {
+                while (offset < output.size()) {
+                    const auto byte = static_cast<unsigned char>(output[offset++]);
+                    if (byte >= 0x40 && byte <= 0x7e) break;
+                }
+            } else if (kind == ']') {
+                while (offset < output.size()) {
+                    if (output[offset++] == '\x07') break;
+                    if (offset >= 2 && output[offset - 2] == '\x1b' && output[offset - 1] == '\\') break;
+                }
+            }
+        }
+        return text;
+    };
     class ExecSessionModel final : public MaiModelClient {
     public:
-        explicit ExecSessionModel(QString executable) : executable_(std::move(executable)) {}
+        ExecSessionModel(QString executable, std::function<std::string(const std::string&)> markerText)
+            : executable_(std::move(executable)), markerText_(std::move(markerText)) {}
+        std::atomic<int> readinessPolls{0};
         std::atomic<int> polls{0};
         MaiError stream(const MaiModelRequest& request, const MaiStreamSink& sink, const std::atomic<bool>&) override {
-            const int call = calls_++;
+            const int call = calls_;
+            if (call != 1) ++calls_;
             QJsonObject input;
             QString tool;
             QString id;
@@ -5465,12 +5494,33 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
                 input.insert(QStringLiteral("shell"), QStringLiteral("cmd"));
 #endif
             } else if (call == 1) {
+                std::string readyOutput;
                 for (const auto& message : request.messages) {
-                    if (message.role != MaiModelRole::ToolResult || message.toolCallId != "owned-exec-start") continue;
+                    if (message.role != MaiModelRole::ToolResult ||
+                        (message.toolCallId != "owned-exec-start" &&
+                         message.toolCallId.find("owned-exec-ready-poll-") != 0))
+                        continue;
                     const auto snapshot = QJsonDocument::fromJson(QByteArray::fromStdString(message.content)).object();
-                    session_ = snapshot.value(QStringLiteral("session_id")).toInteger();
+                    const auto capability = snapshot.value(QStringLiteral("session_id")).toInteger();
+                    if (session_ > 0 && capability != session_)
+                        return {MaiErrorCode::Protocol, "Owned exec readiness lost its session capability."};
+                    session_ = capability;
+                    readyOutput += snapshot.value(QStringLiteral("output")).toString().toStdString();
                 }
                 if (session_ <= 0) return MaiError::make(MaiErrorCode::Protocol, "Owned exec returned no integer session ID");
+                // A running response need not contain bytes yet. Poll the same
+                // capability for readiness instead of assuming first-yield timing.
+                if (markerText_(readyOutput).find("native-ready") == std::string::npos) {
+                    if (readinessPolls.load() >= 8)
+                        return {MaiErrorCode::Protocol, "Owned exec child did not become ready."};
+                    const QJsonObject poll{{QStringLiteral("session_id"), session_},
+                                           {QStringLiteral("yield_time_ms"), 1000}};
+                    if (sink.onToolCall)
+                        sink.onToolCall({"owned-exec-ready-poll-" + std::to_string(readinessPolls++), "write_stdin",
+                                         QJsonDocument(poll).toJson(QJsonDocument::Compact).toStdString()});
+                    return {};
+                }
+                ++calls_;
                 if (sink.onText) sink.onText("Owned exec session is ready for the next Agent turn.");
                 return {};
             } else if (call == 2 || call == 3) {
@@ -5515,10 +5565,11 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
         MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
     private:
         QString executable_;
+        std::function<std::string(const std::string&)> markerText_;
         qint64 session_ = 0;
         int calls_ = 0;
     };
-    auto model = std::make_unique<ExecSessionModel>(executable);
+    auto model = std::make_unique<ExecSessionModel>(executable, terminalMarkerText);
     auto* observed = model.get();
     AgentController controller(std::move(model), QString());
     AgentChatPanel panel(controller);
@@ -5554,33 +5605,6 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
         return pid && ::kill(pid_t(pid), 0) == 0;
 #endif
     };
-    const auto terminalMarkerText = [](const std::string& output) {
-        // Same test-only VT scanner as MaiShellToolTests: ConPTY may insert
-        // CSI/OSC between letters of the owned marker. Only PID lookup uses
-        // this projection; model JSON and captured terminal bytes stay exact.
-        std::string text;
-        for (std::size_t offset = 0; offset < output.size();) {
-            if (output[offset] != '\x1b') {
-                text.push_back(output[offset++]);
-                continue;
-            }
-            if (++offset == output.size()) break;
-            const char kind = output[offset++];
-            if (kind == '[') {
-                while (offset < output.size()) {
-                    const auto byte = static_cast<unsigned char>(output[offset++]);
-                    if (byte >= 0x40 && byte <= 0x7e) break;
-                }
-            } else if (kind == ']') {
-                while (offset < output.size()) {
-                    if (output[offset++] == '\x07') break;
-                    if (offset >= 2 && output[offset - 2] == '\x1b' && output[offset - 1] == '\\')
-                        break;
-                }
-            }
-        }
-        return text;
-    };
     QCOMPARE(terminalMarkerText("\x1b[Hn\x1b]0;cmd.exe\x07\x1b[?25hative-pid=36860\r\n"),
              std::string("native-pid=36860\r\n"));
     QCOMPARE(terminalMarkerText("n\x1b]0;owned\x1b\\ative-pid=36860\r\n"),
@@ -5604,7 +5628,18 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
     QCOMPARE(start.execution->status, MaiToolExecutionStatus::Running);
     QVERIFY(!start.execution->taskId.empty());
     QCOMPARE(start.execution->recoveryTool, std::string("write_stdin"));
-    const auto bytes = started.value(QStringLiteral("output")).toString().toUtf8();
+    auto bytes = started.value(QStringLiteral("output")).toString().toUtf8();
+    for (int index = 0; index < observed->readinessPolls.load(); ++index) {
+        const auto ready = toolPart("owned-exec-ready-poll-" + std::to_string(index));
+        QCOMPARE(ready.state, MaiToolState::Completed);
+        QCOMPARE(ready.tool, std::string("write_stdin"));
+        QVERIFY(ready.execution);
+        QCOMPARE(ready.execution->taskId, start.execution->taskId);
+        const auto input = QJsonDocument::fromJson(QByteArray::fromStdString(ready.input)).object();
+        QCOMPARE(input.value(QStringLiteral("session_id")).toInteger(), processSession);
+        QVERIFY(!input.contains(QStringLiteral("chars")));
+        bytes += snapshot(ready).value(QStringLiteral("output")).toString().toUtf8();
+    }
     const auto pidMatch = QRegularExpression(QStringLiteral("native-pid=(\\d+)")).match(
         QString::fromStdString(terminalMarkerText(bytes.toStdString())));
     const quint64 pid = pidMatch.captured(1).toULongLong();
@@ -5618,7 +5653,8 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
     QVERIFY(childRunning);
     auto* first = panel.findChild<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(first);
-    QTRY_COMPARE(first->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成"));
+    QTRY_COMPARE(first->text(),
+                 QStringLiteral("⌘  shell 调用 %1 次 · 已完成").arg(1 + observed->readinessPolls.load()));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("exec-session-turn-one-owned")));
 
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Write to the same child, then stop it.")));
@@ -5681,7 +5717,7 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
         QVERIFY2(count.hasMatch(), qPrintable(button->text()));
         calls += count.captured(1).toInt();
     }
-    QCOMPARE(calls, 3 + observed->polls.load());
+    QCOMPARE(calls, 3 + observed->readinessPolls.load() + observed->polls.load());
     QVERIFY(captureAgentFixture(panel, QStringLiteral("exec-session-turn-two-owned")));
 }
 
