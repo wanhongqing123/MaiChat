@@ -110,7 +110,7 @@ specific short-contract facts before shortening further:
 - [x] Keep every actual request under its existing4k/8k reserve guard. If the
   small fixture progresses further because headings are cheaper, report that
   observed boundary without forcing an old failure step or claiming all fit.
-- [ ] Review final text/contract diff, then commit/push a single coherent source
+- [x] Review final text/contract diff, then commit/push a single coherent source
   change. Give Mac that exact source for normal consumer and guide-byte checks;
   no new install, public package or provider request follows automatically.
 
@@ -130,5 +130,10 @@ unchanged schema/grammar/name/order and only description wire changes. Guide
 reachability is RED25 missing references to GREEN. Exact4k/8k owned loops
 completed within guards. Standalone-only source suites not present in this
 normal desktop catalog were not run; their execution/schema code is unchanged.
-Mac consumer/embedded resource checks await the exact source commit; no install
-or public package is triggered by this source-only work.
+Source change b97af047 was committed/pushed and consumed by Mac. Normal Mac App,
+iOS Simulator compile and five-guide resource/skill_read checks passed. Initial
+Mac suites were13/14, exposing a pre-existing Windows-only screenshot-coordinate
+assumption in desktop_computer_sky. The test-only platform correction preserves
+product guards; its targeted Windows and Mac reruns both passed.
+The original failure evidence is retained. No install or public package is
+triggered by this source-only work.

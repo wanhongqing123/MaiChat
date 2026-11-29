@@ -119,8 +119,57 @@ Source/body receipts, original requests, RED/GREEN, tests and budget observation
 are private under .cache/tool-description-refine-20261129. Preparation-only
 patch/encoding errors were corrected before acceptance and are not product REDs.
 
-Mac normal consumers remain pending the exact source commit at this stage; final
-results are appended separately. No installed App/device, public Release, backend
+No installed App/device, public Release, backend
 or live model-provider window is opened by this source-only change. The completed
 iOS238 update remains pinned to its own fb0f source. No skill_create tool or new
 execution core was added in response to the separate factual question.
+
+## Mac consumers and the pre-existing Sky fixture mismatch
+
+The exact description source is b97af047740014a73d0b57231353f7bda3c871a7
+(Core tree15fc6cc8c4eb2269aed80802ab4fc3aacd8b47d3, MaiChat tree
+d360c08cb25e04714d754da7a59979f392c5ac73). Mac normal App plus14 test
+targets built in79.923s. Private-profile App smoke exited0 in2.569s. The
+existing iOS Simulator27.1/min16.0 maichat_mobile consumer compiled in53.666s;
+this was compilation only, without signing, installation or device execution.
+The five guide bodies were found byte-for-byte in actual Mac App/Core/SkillTests
+and iOS Simulator Core, and the real skill_read tests passed.
+
+The first Mac CTest run passed13/14 suites. desktop_computer_sky alone failed
+13 CHECKs. Its preserved original binary SHA256 is
+72f6ff2b496b63b99c7830ccdf92847e0675713dd75cb5b4e7fcfc0a2a5bbc47;
+original test source SHA256 is
+b16b290cce1cb98ad32d7cba2e77686ec3cf0f21c9418cf7c6f1418db027e88d.
+The original log and binary binding are retained, not replaced by later results.
+
+The failing test attached x/y even to key/text actions and assumed that window
+screenshots permit coordinate dispatch on every platform. DesktopComputerTools
+publishes verified window-image/native alignment only under Q_OS_WIN. On Mac,
+performSky correctly rejects coordinate actions from that unverified observation
+before activation. Tools.cpp, Backend.h and the original Sky test are identical
+before and after the description change; no description or execution regression
+was inferred from this fixture mismatch.
+
+The follow-up changes only DesktopComputerSkyTest.cpp. Windows keeps its exact
+screenshot-coordinate dispatch assertions. Other platforms assert NotSupported
+with no activation/input effects. Key/text positive cases omit irrelevant x/y,
+and the native-element positive case remains. The reentrant activation test uses
+a native element so it actually reaches its replacement callback on both platforms.
+The two-axis wheel transport test uses fresh native/text-only window state,
+without claiming a screenshot transform is calibrated. Product guards are unchanged.
+Canonical updated test SHA256 is
+a520d4efa620c72ef87b86892129d811b55dc6a3121885bbfd18c4d872a2bf34.
+Windows rebuilt this target normally in6.751s and passed the single official-wrapper
+CTest (0.23s; wrapper1.072s). Mac rebuilt only this target in4.991s and passed
+the single case in0.97s (CTest0.98s; wall1.038s), with actual binary SHA256
+3892903acb442e739c91c2f468d344dcbae46f91bcd423a3f34971900dcbb71b.
+The other13 suites, App smoke and iOS compilation were not repeated for a test-only
+edit. These are13 original passes plus one targeted corrected-test pass, not a
+rewritten original14/14 run. Root verified the58-entry evidence manifest,32 canonical
+b97 Git inputs, exact updated test bytes and original logs. Mac binary hashes and
+guide-byte observations are collaborator receipts; the large binaries were not
+transferred for independent Root rehash.
+
+Mac owned estimator observations were3 requests/max2964 for4096/128/0,
+3/max3148 for4096/512/550 and4/max4135 for8192/512/550, all Completed.
+These platform-specific measurements do not replace the Windows values above.

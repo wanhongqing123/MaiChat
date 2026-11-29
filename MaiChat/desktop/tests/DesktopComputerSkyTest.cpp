@@ -397,8 +397,11 @@ void verifyLogicalCoordinatesAndInputMethods() {
         CHECK(observed);
         if (!observed || observed.value().screenshots.empty()) continue;
         auto action = f.action(method);
-        action.x = 25;
-        action.y = 30;
+        const bool positioned = action.method == "click" || action.method == "drag" || action.method == "scroll";
+        if (positioned) {
+            action.x = 25;
+            action.y = 30;
+        }
         action.toX = 125;
         action.toY = 80;
         action.scrollY = 120;
@@ -406,6 +409,17 @@ void verifyLogicalCoordinatesAndInputMethods() {
         action.text = "Fixture typed text";
         action.screenshotId = observed.value().screenshots.front().id;
         const auto result = f.controller->performSky("owner", action);
+#if !defined(Q_OS_WIN)
+        // This synthetic capture publishes no verified image/native mapping on
+        // these platforms. Refusal must precede activation or input dispatch;
+        // keyboard/text and the native-element click below remain positive cases.
+        if (positioned) {
+            CHECK(!result && result.error().code() == MaiErrorCode::NotSupported);
+            CHECK(f.backend->activations == 0);
+            CHECK(f.backend->inputs.empty() && f.backend->batches.empty());
+            continue;
+        }
+#endif
         if (!result) printError(action.method, result.error());
         CHECK(result && result.value().dispatched);
         if (action.method == "scroll") {
@@ -636,8 +650,9 @@ void verifyActivationCannotDispatchReplacedObservation() {
         replacement.emplace(f.controller->getWindowState("owner", second, f.root(), true, false));
     };
     auto click = f.action("click");
-    click.x = 25;
-    click.y = 30;
+    // Reach activation through a native element on every platform, rather than
+    // letting an unverified screenshot transform reject before the race occurs.
+    click.elementIndex = 0;
     click.screenshotId = observed.value().screenshots.front().id;
     DesktopComputerActionProgress progress;
     const auto result = f.controller->performSky("owner", click, &progress);
@@ -782,7 +797,9 @@ void verifySkyKeyNamesAndRawScrollDeltas() {
         if (!f.backend->inputs.empty()) CHECK(f.backend->inputs.front().kind == DesktopNativeInputKind::Key);
     }
     Fixture f;
-    CHECK(f.state());
+    // Native window geometry supplies these logical coordinates. No screenshot
+    // is captured or interpreted as a calibrated source for this transport test.
+    CHECK(f.state(false, true));
     auto scroll = f.action("scroll");
     scroll.x = 25;
     scroll.y = 30;
