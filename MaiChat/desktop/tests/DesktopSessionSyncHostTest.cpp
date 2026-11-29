@@ -4496,8 +4496,8 @@ void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText
     QVERIFY(first && second);
     // Remote snapshots use the same built-in/shell counts as local groups;
     // classification changes metadata only, not the selectable answer text.
-    QCOMPARE(first->text(), QStringLiteral("⌘  内置工具调用 1 次 · shell 调用 1 次 · 运行中  ›"));
-    QCOMPARE(second->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成  ›"));
+    QCOMPARE(first->text(), QStringLiteral("⌘  内置工具调用 1 次 · shell 调用 1 次 · 运行中"));
+    QCOMPARE(second->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成"));
     QCOMPARE(first->font().pixelSize(), UiZoom::textPixels(UiZoom::TextRole::Metadata));
     QVERIFY(first->font().pixelSize() < UiZoom::textPixels(UiZoom::TextRole::Body));
     QTRY_VERIFY(first->palette().color(QPalette::ButtonText).lightness() > 100);

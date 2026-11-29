@@ -3,6 +3,8 @@
 #include "agent/AgentToolGroupWidget.h"
 
 #include <QPushButton>
+#include <QLabel>
+#include <QHBoxLayout>
 #include <QSet>
 #include <QVBoxLayout>
 
@@ -84,10 +86,21 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     summary_->setCursor(Qt::PointingHandCursor);
     // This style belongs to the button itself. Remote panels may give it a
     // different object name without losing the shared metadata typography.
-    UiZoom::setStyle(summary_,
-                     QStringLiteral("QPushButton{background:transparent;border:none;"
-                                    "color:#667085;font-size: @metadata;text-align:left;padding:3px 0;}"
-                                    "QPushButton:hover{color:#0b67b7;}"));
+    UiZoom::setStyle(summary_, QStringLiteral("QPushButton{background:transparent;border:none;"
+                                              "color:#667085;font-size: @metadata;text-align:left;"
+                                              "min-height:26px;padding:3px 34px 3px 0;}"
+                                              "QPushButton:hover{color:#0b67b7;}"));
+    // 独立字号放大箭头，保留摘要文字的密度；指示器不截获原按钮的点击。
+    auto* summaryRow = new QHBoxLayout(summary_);
+    summaryRow->setContentsMargins(0, 0, UiZoom::s(2), 0);
+    summaryRow->addStretch(1);
+    arrow_ = new QLabel(summary_);
+    arrow_->setObjectName(QStringLiteral("agentToolGroupChevron"));
+    arrow_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    arrow_->setAlignment(Qt::AlignCenter);
+    arrow_->setFixedWidth(UiZoom::s(28));
+    UiZoom::setStyle(arrow_, QStringLiteral("QLabel{color:#667085;font-size:22px;font-weight:600;}"));
+    summaryRow->addWidget(arrow_);
     column->addWidget(summary_);
     details_ = new QWidget(this);
     detailsLayout_ = new QVBoxLayout(details_);
@@ -143,5 +156,6 @@ QPushButton* AgentToolGroupWidget::disclosureButton() const {
 void AgentToolGroupWidget::disclosureClicked() {}
 
 void AgentToolGroupWidget::refreshTitle() {
-    summary_->setText(QStringLiteral("⌘  %1  %2").arg(title_, expanded_ ? QStringLiteral("⌄") : QStringLiteral("›")));
+    summary_->setText(QStringLiteral("⌘  %1").arg(title_));
+    arrow_->setText(expanded_ ? QStringLiteral("⌄") : QStringLiteral("›"));
 }

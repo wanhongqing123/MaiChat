@@ -74,6 +74,7 @@
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
+#include "agent/AgentToolGroupWidget.h"
 #include "agent/DesktopSessionSyncHost.h"
 #include "MaiChatTools/DesktopMediaTools.h"
 #include "markdown/MarkdownView.h"
@@ -661,6 +662,8 @@ class AgentPanelSessionTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void headerProviderFollowsEffectiveSessionModel();
+    void toolGroupArrowIsLargerAndKeepsItsClickTarget();
     void contextPercentageUsesProviderUsageAndNotEstimator();
     void injectedContextStatusLifecycleIsVisibleAndIsolated_data();
     void injectedContextStatusLifecycleIsVisibleAndIsolated();
@@ -1001,6 +1004,63 @@ void AgentPanelSessionTest::welcomeToolRowsHideInternalGenerationAndCoverPublicR
         }
         QVERIFY(captureAgentFixture(panel,
                     QStringLiteral("welcome-cloud-tools-%1-%2").arg(configuration.model).arg(width)));
+    }
+}
+
+void AgentPanelSessionTest::headerProviderFollowsEffectiveSessionModel() {
+    Harness harness;
+    auto* provider = harness.panel->findChild<QLabel*>(QStringLiteral("agentModelProvider"));
+    QVERIFY(provider);
+    QVERIFY(!provider->wordWrap());
+    const QList<QPair<QString, QString>> cases{
+        {QStringLiteral("gpt-6.1-sol"), QStringLiteral("OpenAI")},
+        {QStringLiteral("deepseek-flash"), QStringLiteral("DeepSeek")},
+        {QStringLiteral("glm-5.4"), QStringLiteral("智谱 GLM")},
+        {QStringLiteral("anthropic/claude-opus-5.5"), QStringLiteral("OpenRouter")},
+        {QStringLiteral("owned-custom-model"), QStringLiteral("提供商未确认")}};
+    for (const auto& item : cases) {
+        QVERIFY(harness.controller->setModel(harness.mine, item.first));
+        harness.panel->refreshModelConfiguration();
+        QCOMPARE(provider->text(), item.second);
+        QVERIFY(provider->isVisibleTo(harness.panel.get()));
+        QVERIFY(provider->toolTip().contains(item.first));
+    }
+    QVERIFY(harness.controller->setModel(harness.other, QStringLiteral("gpt-6.1-sol")));
+    harness.panel->openSession(harness.other);
+    QCOMPARE(provider->text(), QStringLiteral("OpenAI"));
+    harness.panel->setModelLabel(QStringLiteral("正在连接模型"), false);
+    QCOMPARE(provider->text(), QStringLiteral("OpenAI"));
+    harness.panel->openSession(harness.mine);
+    QCOMPARE(provider->text(), QStringLiteral("提供商未确认"));
+    harness.panel->openSession(harness.other);
+    const QString evidence = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+    if (!evidence.isEmpty()) {
+        QDir().mkpath(evidence);
+        QVERIFY(harness.panel->grab().save(QDir(evidence).filePath(QStringLiteral("model-provider-header.png"))));
+    }
+}
+
+void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget() {
+    AgentToolGroupWidget group(QStringLiteral("owned-disclosure"));
+    group.setTitle(QStringLiteral("shell 调用 1 次 · 已完成"));
+    group.addDetail(new QLabel(QStringLiteral("Owned tool output")));
+    group.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&group));
+    auto* button = group.disclosureButton();
+    auto* arrow = group.findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
+    QVERIFY(arrow);
+    QVERIFY(arrow->font().pixelSize() >= UiZoom::s(20));
+    QVERIFY(arrow->testAttribute(Qt::WA_TransparentForMouseEvents));
+    QVERIFY(button->height() >= UiZoom::s(30));
+    QVERIFY(!group.isExpanded());
+    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, arrow->mapTo(button, arrow->rect().center()));
+    QVERIFY(group.isExpanded());
+    QTest::mouseClick(button, Qt::LeftButton);
+    QVERIFY(!group.isExpanded());
+    const QString evidence = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+    if (!evidence.isEmpty()) {
+        QDir().mkpath(evidence);
+        QVERIFY(group.grab().save(QDir(evidence).filePath(QStringLiteral("larger-tool-disclosure.png"))));
     }
 }
 
@@ -5558,7 +5618,7 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
     QVERIFY(childRunning);
     auto* first = panel.findChild<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(first);
-    QTRY_COMPARE(first->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成  ›"));
+    QTRY_COMPARE(first->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成"));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("exec-session-turn-one-owned")));
 
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Write to the same child, then stop it.")));
@@ -5678,9 +5738,13 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
                                QStringLiteral("shell 调用 2 次 · 已完成")};
     const auto buttons = panel.findChildren<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     for (int i = 0; i < buttons.size(); ++i) {
-        QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1  ›").arg(expected[i]));
+        QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1").arg(expected[i]));
+        auto* arrow = buttons[i]->findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
+        QVERIFY(arrow);
+        QCOMPARE(arrow->text(), QStringLiteral("›"));
         buttons[i]->click();
-        QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1  ⌄").arg(expected[i]));
+        QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1").arg(expected[i]));
+        QCOMPARE(arrow->text(), QStringLiteral("⌄"));
         buttons[i]->click();
     }
     QVERIFY(captureAgentFixture(panel, QStringLiteral("tool-categories-local-owned")));

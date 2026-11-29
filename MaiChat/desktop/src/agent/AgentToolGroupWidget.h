@@ -7,6 +7,7 @@
 #include <QStringList>
 
 class QPushButton;
+class QLabel;
 class QVBoxLayout;
 
 QString agentToolStateText(const QString& state);
@@ -40,6 +41,7 @@ private:
     QString id_;
     QString title_;
     QPushButton* summary_ = nullptr;
+    QLabel* arrow_ = nullptr;
     QWidget* details_ = nullptr;
     QVBoxLayout* detailsLayout_ = nullptr;
     bool expanded_ = false;

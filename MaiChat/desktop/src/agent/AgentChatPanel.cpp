@@ -1637,6 +1637,7 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     QStringList savedConversationLru;
 
     QLabel* contextSize = nullptr;
+    QLabel* modelProvider = nullptr;
     QProgressBar* contextUsageBar = nullptr;
     QLabel* compactionNotice = nullptr;
     QTimer* compactionNoticeTimer = nullptr;
@@ -1723,7 +1724,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // 顶栏居中展示整组上下文信息；模型与权限仍在右侧更多面板内原位展开。
+    // 顶栏居中展示当前提供商与上下文；型号选择和权限仍在右侧更多面板内展开。
     auto* head = new QWidget(this);
     head->setObjectName(QStringLiteral("agentHeader"));
     UiZoom::setStyle(head,
@@ -1755,10 +1756,21 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     leftRow->addStretch(1);
     auto* contextSummary = new QWidget(head);
     contextSummary->setObjectName(QStringLiteral("agentContextSummary"));
-    auto* contextRow = new QHBoxLayout(contextSummary);
+    auto* contextColumn = new QVBoxLayout(contextSummary);
+    contextColumn->setContentsMargins(0, 0, 0, 0);
+    contextColumn->setSpacing(UiZoom::s(2));
+    contextColumn->setSizeConstraint(QLayout::SetFixedSize);
+    runtime_->modelProvider = makeLabel(QString(), UiZoom::TextRole::Metadata, "#475467");
+    runtime_->modelProvider->setObjectName(QStringLiteral("agentModelProvider"));
+    runtime_->modelProvider->setTextFormat(Qt::PlainText);
+    runtime_->modelProvider->setWordWrap(false);
+    runtime_->modelProvider->setAlignment(Qt::AlignCenter);
+    runtime_->modelProvider->hide();
+    contextColumn->addWidget(runtime_->modelProvider);
+    auto* contextRow = new QHBoxLayout;
+    contextColumn->addLayout(contextRow);
     contextRow->setContentsMargins(0, 0, 0, 0);
     contextRow->setSpacing(UiZoom::s(8));
-    contextRow->setSizeConstraint(QLayout::SetFixedSize);
     headRow->addStretch(1);
     headRow->addWidget(contextSummary, 0, Qt::AlignCenter);
     headRow->addStretch(1);
@@ -2659,7 +2671,7 @@ void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
         option->setChecked(option->property("model").toString() == label);
         option->setAutoExclusive(true);
     }
-    if (runtime_->welcomeView) {
+    {
         // Host labels can describe connection state rather than identify a model.
         // An existing session's effective configuration is authoritative, even
         // while credentials are pending or the displayed label names another
@@ -2675,8 +2687,25 @@ void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
             const QString candidate = label.trimmed();
             if (maiCloudModelInfo(toUtf8(candidate))) actualModel = candidate;
         }
-        static_cast<WelcomeView*>(runtime_->welcomeView)->setTools(
-            runtime_->controller->availableToolSpecs(actualModel));
+        const auto info = maiCloudModelInfo(toUtf8(actualModel));
+        QString provider;
+        if (info) {
+            if (info->provider == "openai")
+                provider = QStringLiteral("OpenAI");
+            else if (info->provider == "glm")
+                provider = QStringLiteral("智谱 GLM");
+            else if (info->provider == "deepseek")
+                provider = QStringLiteral("DeepSeek");
+            else if (info->provider == "openrouter")
+                provider = QStringLiteral("OpenRouter");
+        }
+        if (provider.isEmpty() && !actualModel.isEmpty()) provider = QStringLiteral("提供商未确认");
+        runtime_->modelProvider->setText(provider);
+        runtime_->modelProvider->setToolTip(QStringLiteral("模型提供商：%1\n当前模型：%2").arg(provider, actualModel));
+        runtime_->modelProvider->setVisible(!provider.isEmpty());
+        if (runtime_->welcomeView)
+            static_cast<WelcomeView*>(runtime_->welcomeView)
+                ->setTools(runtime_->controller->availableToolSpecs(actualModel));
     }
 }
 
