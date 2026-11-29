@@ -31,6 +31,7 @@
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -847,7 +848,24 @@ class PromptEdit final : public ComposerTextEdit {
 public:
     explicit PromptEdit(QWidget* parent = nullptr) : ComposerTextEdit(parent) {}
     std::function<void()> onSubmit;
+    std::function<void()> onUserTextInput;
     std::function<void(const QString&)> onOpenVideo;
+
+    void setMimeHandler(std::function<bool(const QMimeData*)> handler) {
+        if (!handler) {
+            ComposerTextEdit::setMimeHandler({});
+            return;
+        }
+        // Observe the existing handler's result, not advertised MIME formats:
+        // invalid image data may legitimately fall back to ordinary text.
+        ComposerTextEdit::setMimeHandler([this, handler = std::move(handler)](const QMimeData* source) {
+            mimeHandled_ = handler(source);
+            return mimeHandled_;
+        });
+    }
+
+private:
+    bool mimeHandled_ = false;
 
 protected:
     bool event(QEvent* event) override {
@@ -927,7 +945,35 @@ protected:
             if (onSubmit) onSubmit();
             return;
         }
+        const auto modifiers = event->modifiers();
+        const bool shortcut = (modifiers & Qt::MetaModifier) ||
+                              ((modifiers & Qt::ControlModifier) && !(modifiers & Qt::AltModifier));
+        const QString keyText = event->text();
+        const bool textInput = !shortcut && (isEnter ||
+            std::any_of(keyText.cbegin(), keyText.cend(), [](QChar value) { return value.isPrint(); }));
+        const int revision = document()->revision();
         QTextEdit::keyPressEvent(event);
+        if (textInput && document()->revision() != revision && onUserTextInput) onUserTextInput();
+    }
+    void inputMethodEvent(QInputMethodEvent* event) override {
+        const bool committed = !event->commitString().isEmpty();
+        const int revision = document()->revision();
+        QTextEdit::inputMethodEvent(event);
+        if (committed && document()->revision() != revision && onUserTextInput) onUserTextInput();
+    }
+    void insertFromMimeData(const QMimeData* source) override {
+        // Observe the same plain-text path as paste/drop, not textChanged:
+        // restored drafts and delayed media markers must not acknowledge errors.
+        const bool textInput = source && !hasLocalUrls(source) &&
+            !isReadOnly() && canInsertFromMimeData(source) &&
+            (source->hasText() ? !source->text().isEmpty()
+                              : source->hasFormat("text/markdown") && !source->data("text/markdown").isEmpty());
+        // QTextControl wraps drops in an outer edit block, so revision may not
+        // advance until after this call returns. An accepted nonempty text MIME
+        // insertion is the user action, including equal-length replacements.
+        mimeHandled_ = false;
+        ComposerTextEdit::insertFromMimeData(source);
+        if (textInput && !mimeHandled_ && onUserTextInput) onUserTextInput();
     }
 };
 
@@ -1572,6 +1618,8 @@ struct AgentChatPanel::ConversationState {
     QHash<QString, QStringList> messageShapes;
     QSet<QString> unfinishedMessages;
     bool questionHistoryDirty = true;
+    // Moves with the rendered page; the live event can precede outcome storage.
+    QString visibleFailureTurn;
     QSet<QString> questionPartIds;
     QSet<QString> questionTimelineParts;
     QHash<QString, QString> questionMessageIds;
@@ -1648,6 +1696,8 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
 
     // Composer drafts outlive eviction of an inactive rendered page.
     QHash<QString, QTextDocumentFragment> composerDrafts;
+    // UI acknowledgement survives page eviction, but never changes Core history.
+    QHash<QString, QString> dismissedFailureTurns;
     // 每来一个 delta 就重排一次是 O(n^2)：一段 3000 字的回答会重排几百次。
     // 攒一小会儿再刷，肉眼看不出延迟，CPU 差一个数量级。
     // **定时器只有一个**，不是每条回答一个——原来那版是每个 AnswerView 自带一个。
@@ -1885,6 +1935,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     editorFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     UiZoom::setFont(runtime_->editor, UiZoom::TextRole::Body, editorFont);
     runtime_->editor->onSubmit = [this] { onSend(); };
+    runtime_->editor->onUserTextInput = [this] { dismissTurnFailureForInput(); };
     runtime_->editor->setMimeHandler([this](const QMimeData* mime) { return insertComposerMimeData(mime); });
     connect(runtime_->editor, &QTextEdit::textChanged, this, &AgentChatPanel::refreshComposerMediaTray);
     runtime_->editor->onOpenVideo = [this](const QString& path) {
@@ -3538,23 +3589,43 @@ void AgentChatPanel::appendNotice(const QString& text, bool isError) {
 void AgentChatPanel::refreshTurnFailureNotice(const QString* liveError) {
     const QString id = QStringLiteral("session-turn-failure");
     QString text;
+    QString turn;
     if (liveError) {
         // SessionError precedes finishOutcome. The live event is authoritative
         // even while Core is finishing; an older/Running outcome cannot replace it.
         text = liveError->isEmpty() ? QStringLiteral("请求失败") : *liveError;
+        turn = fromUtf8(runtime_->controller->agent().activeTurnId(toUtf8(runtime_->sessionId)));
+        if (turn.isEmpty()) {
+            const auto outcome = runtime_->controller->agent().getTurnOutcome(toUtf8(runtime_->sessionId));
+            if (outcome) turn = fromUtf8(outcome.value().turnId);
+        }
     } else if (!runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId))) {
         const auto outcome = runtime_->controller->agent().getTurnOutcome(toUtf8(runtime_->sessionId));
         if (outcome && outcome.value().status == MaiTurnStatus::Failed && outcome.value().error) {
+            turn = fromUtf8(outcome.value().turnId);
             text = fromUtf8(outcome.value().error.message());
             if (text.isEmpty()) text = QStringLiteral("请求失败");
         }
     }
+    if (!turn.isEmpty() && runtime_->dismissedFailureTurns.value(runtime_->sessionId) == turn)
+        text.clear();
+    runtime_->visibleFailureTurn = text.isEmpty() ? QString() : turn;
     // A new active/queued turn, success, interruption or unknown old history
     // must not resurrect a previous failure. Stable IDs also deduplicate replay.
     if (text.isEmpty()) runtime_->view->removeItem(id);
     else runtime_->view->addItem(id, MarkdownView::Style::Error, text);
     updateWelcomeVisibility();
     if (liveError) scrollToBottom();
+}
+
+void AgentChatPanel::dismissTurnFailureForInput() {
+    const QString id = QStringLiteral("session-turn-failure");
+    if (!runtime_->view || runtime_->editor->document()->isEmpty() || !runtime_->view->contains(id)) return;
+    if (!runtime_->visibleFailureTurn.isEmpty())
+        runtime_->dismissedFailureTurns.insert(runtime_->sessionId, runtime_->visibleFailureTurn);
+    runtime_->visibleFailureTurn.clear();
+    runtime_->view->removeItem(id);
+    updateWelcomeVisibility();
 }
 
 void AgentChatPanel::startPendingThinking() {

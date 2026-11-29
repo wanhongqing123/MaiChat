@@ -4,6 +4,8 @@
 
 Report: sending with gpt-6.1-sol after the reported balance exhaustion showed no error. A failed request must show its recorded reason in the same conversation. Reconstructing the page or reopening the session store must preserve that reason without submitting another model request. Starting a new turn, completing it or interrupting it must clear the previous failure notice; another session must not inherit it.
 
+The later requested input acknowledgement is documented in [error-dismiss-on-input](2026-11-29-error-dismiss-on-input.md): accepted new text hides that turn's error within the same Panel, including later page restoration, while leaving the persisted outcome unchanged. The initial visibility investigation below predates that follow-up rule.
+
 The investigation and UI change start from main 8eb09fbffaf5e37a8c9ae542c4a8bdbf05e1078a (the same product inputs as released 4.0.3 source 2b02dfe0). The currently running user Mac App was independently identified as installed 4.0.2, PID64161, started Nov28 02:31, executable SHA256 0e6b30cbe9771081776034ae0c2e387430a508cc11c181e5a09f7b27136a7d33. It was not stopped or replaced. A safe scan of the current AppLog found no matching HTTP/provider error metadata. The original screenshot request and whether its page was reconstructed remain unconfirmed.
 
 ## Transport and event evidence

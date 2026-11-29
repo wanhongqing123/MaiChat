@@ -119,6 +119,9 @@ private:
     // restore only the latest recorded failure while idle; one page-local item
     // is shared by live updates and replay, without repeating a model request.
     void refreshTurnFailureNotice(const QString* liveError = nullptr);
+    // Only an accepted user text insertion acknowledges the visible failure;
+    // draft restoration and asynchronous document changes do not dismiss it.
+    void dismissTurnFailureForInput();
     void loadEarlierMessages();
     bool appendStoredMessage(const MaiMessage& message, const MaiSession& session);
     void appendStoredUserMessage(const MaiMessage& message, const MaiSession& session);

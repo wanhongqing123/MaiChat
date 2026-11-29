@@ -16,6 +16,7 @@
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QImage>
+#include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -690,6 +691,11 @@ private slots:
     void failedTurnNoticeSurvivesColdReplay();
     void previousFailureIsClearedByNewTurn_data();
     void previousFailureIsClearedByNewTurn();
+    void newInputDismissesOnlyItsFailure_data();
+    void newInputDismissesOnlyItsFailure();
+    void restoringDraftDoesNotDismissFailure_data();
+    void restoringDraftDoesNotDismissFailure();
+    void inputDismissalBeforeOutcomeCommitSurvivesIdle();
     void anotherSessionTitleDoesNotRenameTheHeader();
     void currentSessionTitleStaysInTheSessionList();
     void subAgentCardsKeepTaskAndStreamedLatestLineVisible();
@@ -2193,6 +2199,227 @@ void AgentPanelSessionTest::previousFailureIsClearedByNewTurn() {
         QVERIFY(!rendered.contains(QStringLiteral("OWNED_LIVE_ERROR_BEFORE_OUTCOME")));
     }
     QCOMPARE(state->calls.load(), 2);
+}
+
+void AgentPanelSessionTest::newInputDismissesOnlyItsFailure_data() {
+    QTest::addColumn<QString>("inputMode");
+    QTest::newRow("typing") << QStringLiteral("typing");
+    QTest::newRow("mime-text") << QStringLiteral("mime");
+    QTest::newRow("mime-remote-url") << QStringLiteral("url");
+    QTest::newRow("mime-null-image") << QStringLiteral("null-image");
+    QTest::newRow("ime-commit") << QStringLiteral("ime");
+}
+
+void AgentPanelSessionTest::newInputDismissesOnlyItsFailure() {
+    QFETCH(QString, inputMode);
+    class RefusedModel final : public MaiModelClient {
+    public:
+        std::atomic<int> calls{0};
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink&,
+                        const std::atomic<bool>&) override {
+            ++calls;
+            return {MaiErrorCode::Protocol, "OWNED_DISMISSIBLE_FAILURE"};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto model = std::make_unique<RefusedModel>();
+    auto* observed = model.get();
+    AgentController controller(std::move(model), QString());
+    const auto session = controller.createSession(directory.path(), QStringLiteral("Owned first session"));
+    const auto other = controller.createSession(directory.path(), QStringLiteral("Owned second session"));
+    AgentChatPanel panel(controller);
+    panel.resize(760, 540);
+    panel.show();
+    panel.openSession(session);
+    auto* view = panel.findChild<MarkdownView*>();
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    QVERIFY(view && editor);
+    QSignalSpy idle(&controller, &AgentController::turnFinished);
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned initial rejection.")));
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 1, 5000);
+    const auto firstOutcome = controller.agent().getTurnOutcome(session.toStdString());
+    QVERIFY(firstOutcome && firstOutcome.value().status == MaiTurnStatus::Failed);
+    const auto visible = [&] { return selectedDocumentText(*view).contains(QStringLiteral("OWNED_DISMISSIBLE_FAILURE")); };
+    QVERIFY(visible());
+    // Programmatic document changes and formatting are not a new user input.
+    editor->setPlainText(QStringLiteral("Owned programmatic draft"));
+    QTextCursor cursor = editor->textCursor();
+    cursor.select(QTextCursor::Document);
+    QTextCharFormat format;
+    format.setFontWeight(QFont::Bold);
+    cursor.mergeCharFormat(format);
+    QVERIFY(visible());
+    editor->selectAll();
+    QTest::keyClick(editor, Qt::Key_Backspace);
+    QVERIFY(editor->document()->isEmpty());
+    QVERIFY(visible());
+    QInputMethodEvent preedit(QStringLiteral("owned"), {});
+    QApplication::sendEvent(editor, &preedit);
+    QVERIFY(visible());
+    QInputMethodEvent clearPreedit;
+    QApplication::sendEvent(editor, &clearPreedit);
+    const auto draft = inputMode == QStringLiteral("url")
+                           ? QStringLiteral("https://example.invalid/owned-input")
+                           : QStringLiteral("Owned next input");
+    if (inputMode == QStringLiteral("typing")) QTest::keyClicks(editor, draft);
+    else if (inputMode == QStringLiteral("mime") || inputMode == QStringLiteral("url") ||
+             inputMode == QStringLiteral("null-image")) {
+        QMimeData mime;
+        mime.setText(draft);
+        if (inputMode == QStringLiteral("url")) mime.setUrls({QUrl(draft)});
+        if (inputMode == QStringLiteral("null-image")) mime.setImageData(QImage());
+        dropOwnedComposerMime(*editor, mime);
+    } else {
+        QInputMethodEvent commit;
+        commit.setCommitString(draft);
+        QApplication::sendEvent(editor, &commit);
+    }
+    QCOMPARE(editor->toPlainText(), draft);
+    QVERIFY(!visible());
+    QCOMPARE(observed->calls.load(), 1); // Editing does not submit or retry.
+    panel.openSession(session);
+    QVERIFY(!visible());
+    QVERIFY(controller.sendPrompt(other, QStringLiteral("Owned independent rejection.")));
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 2, 5000);
+    QVERIFY(!visible());
+    panel.openSession(other);
+    QVERIFY(visible());
+    panel.openSession(session);
+    QCOMPARE(editor->toPlainText(), draft);
+    QVERIFY(!visible());
+    const auto unchanged = controller.agent().getTurnOutcome(session.toStdString());
+    QVERIFY(unchanged);
+    QCOMPARE(unchanged.value().turnId, firstOutcome.value().turnId);
+    QCOMPARE(unchanged.value().status, MaiTurnStatus::Failed);
+    QVERIFY(captureAgentFixture(panel, QStringLiteral("failure-dismissed-by-input")));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    QVERIFY(send);
+    send->click();
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 3, 5000);
+    QVERIFY(visible()); // A later failed turn must be shown again.
+    QCOMPARE(selectedDocumentText(*view).count(QStringLiteral("OWNED_DISMISSIBLE_FAILURE")), 1);
+    const auto latest = controller.agent().getTurnOutcome(session.toStdString());
+    QVERIFY(latest && latest.value().turnId != firstOutcome.value().turnId);
+    QCOMPARE(observed->calls.load(), 3);
+}
+
+void AgentPanelSessionTest::restoringDraftDoesNotDismissFailure_data() {
+    QTest::addColumn<bool>("evictPage");
+    QTest::newRow("warm-draft-restore") << false;
+    QTest::newRow("evicted-page-draft-restore") << true;
+}
+
+void AgentPanelSessionTest::restoringDraftDoesNotDismissFailure() {
+    QFETCH(bool, evictPage);
+    class RefusedModel final : public MaiModelClient {
+    public:
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink&,
+                        const std::atomic<bool>&) override {
+            return {MaiErrorCode::Protocol, "OWNED_UNDISMISSED_FAILURE"};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    AgentController controller(std::make_unique<RefusedModel>(), QString());
+    const auto session = controller.createSession(directory.path());
+    AgentChatPanel panel(controller);
+    panel.openSession(session);
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(editor && view);
+    const auto draft = QStringLiteral("Owned draft written before the failure");
+    editor->setPlainText(draft);
+    QSignalSpy idle(&controller, &AgentController::turnFinished);
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned request outside composer.")));
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 1, 5000);
+    for (int index = 0; index < (evictPage ? 3 : 1); ++index)
+        panel.openSession(controller.createSession(directory.path()));
+    panel.openSession(session);
+    QCOMPARE(editor->toPlainText(), draft);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_UNDISMISSED_FAILURE")));
+    // The completion of old asynchronous document work is not new typing.
+    QTimer::singleShot(0, editor, [editor] { editor->insertPlainText(QStringLiteral(" old import completion")); });
+    QTest::qWait(30);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_UNDISMISSED_FAILURE")));
+    // Invalid image data can force the plain-text branch. Empty plain text
+    // still wins over Markdown, so this combination inserts no new text.
+    const auto beforeMixed = editor->toPlainText();
+    QMimeData mixed;
+    mixed.setText(QString());
+    mixed.setData("text/markdown", "OWNED_IGNORED_MARKDOWN");
+    mixed.setImageData(QImage());
+    dropOwnedComposerMime(*editor, mixed);
+    QCOMPARE(editor->toPlainText(), beforeMixed);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_UNDISMISSED_FAILURE")));
+    QImage image(8, 8, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::blue);
+    QMimeData validImage;
+    validImage.setText(QStringLiteral("Ignored caption for a valid image payload"));
+    validImage.setImageData(image);
+    dropOwnedComposerMime(*editor, validImage);
+    QTRY_VERIFY_WITH_TIMEOUT(editor->toPlainText().contains(QChar(0xFFFC)), 5000);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_UNDISMISSED_FAILURE")));
+    const auto filePath = directory.filePath(QStringLiteral("owned-file-reference.txt"));
+    QFile file(filePath);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("Owned file reference only."), qint64(26));
+    file.close();
+    QMimeData localFile;
+    localFile.setUrls({QUrl::fromLocalFile(filePath)});
+    dropOwnedComposerMime(*editor, localFile);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_UNDISMISSED_FAILURE")));
+}
+
+void AgentPanelSessionTest::inputDismissalBeforeOutcomeCommitSurvivesIdle() {
+    struct State { std::atomic<bool> release{false}; std::atomic<int> calls{0}; };
+    class DelayedFailure final : public MaiModelClient {
+    public:
+        explicit DelayedFailure(std::shared_ptr<State> value) : state(std::move(value)) {}
+        std::shared_ptr<State> state;
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink&,
+                        const std::atomic<bool>& cancel) override {
+            ++state->calls;
+            while (!state->release && !cancel) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if (cancel) return {MaiErrorCode::Canceled, "Owned fixture canceled."};
+            return {MaiErrorCode::Protocol, "OWNED_EARLY_DISMISSAL_FAILURE"};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto state = std::make_shared<State>();
+    AgentController controller(std::make_unique<DelayedFailure>(state), QString());
+    const auto session = controller.createSession(directory.path());
+    AgentChatPanel panel(controller);
+    panel.openSession(session);
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(editor && view);
+    QSignalSpy idle(&controller, &AgentController::turnFinished);
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned early-event request.")));
+    QTRY_COMPARE_WITH_TIMEOUT(state->calls.load(), 1, 5000);
+    const auto turn = controller.agent().activeTurnId(session.toStdString());
+    QVERIFY(!turn.empty());
+    MaiEvent event;
+    event.type = MaiEventType::SessionError;
+    event.sessionId = session.toStdString();
+    event.turnId = turn;
+    event.detail = "OWNED_EARLY_DISMISSAL_FAILURE";
+    QVERIFY(QMetaObject::invokeMethod(&controller, "onEventQueued", Qt::DirectConnection, Q_ARG(MaiEvent, event)));
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_EARLY_DISMISSAL_FAILURE")));
+    QTest::keyClicks(editor, QStringLiteral("Owned next draft before persistence"));
+    QVERIFY(!selectedDocumentText(*view).contains(QStringLiteral("OWNED_EARLY_DISMISSAL_FAILURE")));
+    state->release = true;
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 1, 5000);
+    QVERIFY(!selectedDocumentText(*view).contains(QStringLiteral("OWNED_EARLY_DISMISSAL_FAILURE")));
+    panel.openSession(session);
+    QVERIFY(!selectedDocumentText(*view).contains(QStringLiteral("OWNED_EARLY_DISMISSAL_FAILURE")));
+    QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned later failed turn.")));
+    QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 2, 5000);
+    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_EARLY_DISMISSAL_FAILURE")));
 }
 
 void AgentPanelSessionTest::anotherSessionFailingDoesNotShowAnError() {
