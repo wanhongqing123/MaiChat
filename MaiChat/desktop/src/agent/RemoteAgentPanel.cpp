@@ -1,5 +1,6 @@
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "agent/RemoteAgentPanel.h"
+#include "agent/AgentHistoryButton.h"
 
 #include "MaiCloudDriveClient.h"
 #include "MaiCloudModelCatalog.h"
@@ -985,10 +986,9 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     divider->setStyleSheet(QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#e2e8f0;}"));
     layout->addWidget(divider);
 
-    runtime_->older = new QPushButton(QStringLiteral("查看更早消息"), this);
-    runtime_->older->setFlat(true);
+    runtime_->older = new AgentHistoryButton(QStringLiteral("查看更早消息"), this, true);
     runtime_->older->hide();
-    layout->addWidget(runtime_->older);
+    layout->addWidget(runtime_->older, 0, Qt::AlignHCenter);
     runtime_->view = new MarkdownView(this);
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);

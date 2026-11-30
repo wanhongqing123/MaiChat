@@ -2,6 +2,7 @@
 // 主要入口：isCurrentSession、sessionId、setModelLabel、setOpenVideoCallback。
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "agent/AgentChatPanel.h"
+#include "agent/AgentHistoryButton.h"
 #include "agent/AgentSessionTaskDialog.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/DesktopRasterImage.h"
@@ -1866,12 +1867,11 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     conversationColumn->setContentsMargins(0, 0, 0, 0);
     conversationColumn->setSpacing(0);
     runtime_->olderMessages =
-        new QPushButton(QStringLiteral("\u52a0\u8f7d\u66f4\u65e9\u6d88\u606f"), conversationContent);
+        new AgentHistoryButton(QStringLiteral("\u52a0\u8f7d\u66f4\u65e9\u6d88\u606f"), conversationContent);
     runtime_->olderMessages->setObjectName(QStringLiteral("agentLoadEarlierButton"));
-    runtime_->olderMessages->setFlat(true);
     runtime_->olderMessages->hide();
     connect(runtime_->olderMessages, &QPushButton::clicked, this, &AgentChatPanel::loadEarlierMessages);
-    conversationColumn->addWidget(runtime_->olderMessages);
+    conversationColumn->addWidget(runtime_->olderMessages, 0, Qt::AlignHCenter);
     conversationColumn->addWidget(runtime_->view, 1);
     // 明确的实时提示固定在对话区底部，不插入用户历史，也不重建 Markdown 页面。
     runtime_->compactionNotice = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkSoft);
