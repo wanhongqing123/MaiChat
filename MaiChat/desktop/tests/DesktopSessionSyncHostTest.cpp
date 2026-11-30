@@ -627,11 +627,9 @@ void DesktopSessionSyncHostTest::remoteTaskEntryWaitsForOwnerAndReadsCompleteIns
     deliverModelReceipt(panel, owner, commands.first(), listed);
     QTRY_COMPARE(list->count(), 1);
     list->setCurrentRow(0);
-    QPushButton* edit = nullptr;
-    for (auto* button : dialog->findChildren<QPushButton*>())
-        if (button->text() == QStringLiteral("查看 / 修改")) edit = button;
-    QVERIFY(edit && edit->isEnabled());
-    QTest::mouseClick(edit, Qt::LeftButton);
+    // The compact panel opens details from the task row itself.
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      list->visualItemRect(list->item(0)).center());
     QTRY_COMPARE(commands.size(), 2);
     QCOMPARE(commands.last().value("action").toString(), QStringLiteral("session_task_get"));
     auto* instruction = dialog->findChild<QTextEdit*>(QStringLiteral("agentScheduledTaskInstruction"));

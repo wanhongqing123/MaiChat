@@ -1,6 +1,16 @@
 #include "agent/AgentSessionTaskDialog.h"
 
 #include <QDateTimeEdit>
+#include <QApplication>
+#include <QFrame>
+#include <QGuiApplication>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QPainter>
+#include <QScreen>
+#include <QScrollArea>
+#include <QStyledItemDelegate>
+#include <QStyleOption>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -45,6 +55,122 @@ QString repeatText(qint64 seconds) {
     if (seconds % 60 == 0) return QStringLiteral("每 %1 分钟").arg(seconds / 60);
     return QStringLiteral("每 %1 秒").arg(seconds);
 }
+
+// Keep the ordinary Qt input behavior while drawing clear, platform-independent
+// dropdown/spin cues. Styling the button borders alone otherwise exposes native
+// boxed corners, or removes the glyph entirely on some widget styles.
+void paintInputCue(QWidget& widget, bool up, qreal verticalFraction) {
+    QPainter painter(&widget);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(QColor(widget.isEnabled() ? QStringLiteral("#667085") : QStringLiteral("#98a2b3")),
+                        qMax(qreal(1), UiZoom::factor() * 1.3), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const qreal x = widget.width() - UiZoom::s(12);
+    const qreal y = widget.height() * verticalFraction;
+    const qreal half = UiZoom::s(3);
+    const qreal direction = up ? -1 : 1;
+    painter.drawLine(QPointF(x - half, y - direction * half / 2), QPointF(x, y + direction * half / 2));
+    painter.drawLine(QPointF(x, y + direction * half / 2), QPointF(x + half, y - direction * half / 2));
+}
+
+class TaskDateEdit final : public QDateTimeEdit {
+public:
+    using QDateTimeEdit::QDateTimeEdit;
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QDateTimeEdit::paintEvent(event);
+        paintInputCue(*this, false, 0.5);
+    }
+};
+
+class TaskRepeatBox final : public QComboBox {
+public:
+    using QComboBox::QComboBox;
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QComboBox::paintEvent(event);
+        paintInputCue(*this, false, 0.5);
+    }
+};
+
+class TaskIntervalSpin final : public QSpinBox {
+public:
+    using QSpinBox::QSpinBox;
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        QSpinBox::paintEvent(event);
+        paintInputCue(*this, true, 0.25);
+        paintInputCue(*this, false, 0.75);
+    }
+};
+
+class TaskList final : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && currentIndex().isValid()) {
+            // Qt's platform list behavior may ignore Return, including after
+            // activation. Consume it here so the newly shown editor's default
+            // Save (or the list's New button on macOS) cannot receive it too.
+            event->accept();
+            emit activated(currentIndex());
+            return;
+        }
+        QListWidget::keyPressEvent(event);
+    }
+};
+
+// Rows are a compact projection of the same typed metadata retained in
+// UserRole. Editing and cancellation still use the original complete object.
+class TaskRowDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
+        return QSize(UiZoom::s(320), UiZoom::s(78));
+    }
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        const auto task = index.data(Qt::UserRole).toJsonObject();
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        const QRect row = option.rect.adjusted(UiZoom::s(2), UiZoom::s(2), -UiZoom::s(2), -UiZoom::s(3));
+        if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(QStringLiteral("#f3f6fa")));
+            painter->drawRoundedRect(row, UiZoom::s(10), UiZoom::s(10));
+        }
+        const QRect body = row.adjusted(UiZoom::s(12), UiZoom::s(12), -UiZoom::s(12), -UiZoom::s(10));
+        const QString state = task.value(QStringLiteral("status")).toString();
+        const QString status = taskStatus(state);
+        QFont metadata = option.font;
+        metadata.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
+        painter->setFont(metadata);
+        const int statusWidth = painter->fontMetrics().horizontalAdvance(status) + UiZoom::s(12);
+        painter->setPen(QColor(state == QStringLiteral("failed") ? QStringLiteral("#b42318")
+                             : state == QStringLiteral("scheduled") ? QStringLiteral("#175cd3")
+                                                                     : QStringLiteral("#667085")));
+        painter->drawText(body, Qt::AlignRight | Qt::AlignTop, status);
+        QFont title = option.font;
+        title.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
+        title.setWeight(QFont::DemiBold);
+        painter->setFont(title);
+        painter->setPen(QColor(QStringLiteral("#24334a")));
+        const QRect titleRect = body.adjusted(0, 0, -statusWidth, 0);
+        painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignTop,
+                         painter->fontMetrics().elidedText(task.value(QStringLiteral("title")).toString(),
+                                                          Qt::ElideRight, titleRect.width()));
+        painter->setFont(metadata);
+        painter->setPen(QColor(QStringLiteral("#667085")));
+        const qint64 due = task.value(QStringLiteral("execute_at_utc_ms")).toInteger();
+        QString next = due > 0 ? QDateTime::fromMSecsSinceEpoch(due).toLocalTime()
+                                    .toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("时间待确认");
+        if (state == QStringLiteral("scheduled")) next.prepend(QStringLiteral("下次 "));
+        const qint64 interval = task.value(QStringLiteral("repeat_interval_seconds")).toInteger();
+        if (interval > 0) next += QStringLiteral(" · ") + repeatText(interval);
+        painter->drawText(body, Qt::AlignLeft | Qt::AlignBottom,
+                         painter->fontMetrics().elidedText(next, Qt::ElideRight, body.width()));
+        painter->restore();
+    }
+};
 }  // namespace
 
 struct AgentSessionTaskDialog::Runtime {
@@ -53,7 +179,6 @@ struct AgentSessionTaskDialog::Runtime {
     QListWidget* list = nullptr;
     QLabel* error = nullptr;
     QLabel* listInfo = nullptr;
-    QPushButton* edit = nullptr;
     QPushButton* cancel = nullptr;
     QPushButton* more = nullptr;
     QPushButton* create = nullptr;
@@ -65,6 +190,13 @@ struct AgentSessionTaskDialog::Runtime {
     QSpinBox* interval = nullptr;
     QPushButton* save = nullptr;
     QLabel* readState = nullptr;
+    QLabel* heading = nullptr;
+    QLabel* detailInfo = nullptr;
+    QPushButton* back = nullptr;
+    QWidget* editorActions = nullptr;
+    QWidget* cancelConfirmation = nullptr;
+    QPointer<QWidget> anchor;
+    QJsonObject cancelCandidate;
     QJsonObject editing;
     QJsonObject retryRequest;
     QByteArray instructionBytes;
@@ -79,119 +211,324 @@ struct AgentSessionTaskDialog::Runtime {
 };
 
 AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Request request, QWidget* parent)
-    : QDialog(parent), runtime_(std::make_unique<Runtime>()) {
+    : QDialog(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint),
+      runtime_(std::make_unique<Runtime>()) {
     runtime_->request = std::move(request);
     setObjectName(QStringLiteral("agentSessionTaskDialog"));
     setWindowTitle(QStringLiteral("定时任务 · %1").arg(ownerTitle));
-    resize(UiZoom::s(640), UiZoom::s(560));
+    setAttribute(Qt::WA_TranslucentBackground);
+    setWindowModality(Qt::NonModal);
+    UiZoom::setFont(this, UiZoom::TextRole::Detail, font());
+    UiZoom::setStyle(this, QStringLiteral(R"(
+        QDialog#agentSessionTaskDialog {background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;}
+        QLabel {background:transparent;border:0;color:#667085;font-family:@font;font-size:@metadata;}
+        QLabel#agentScheduledTaskHeading {color:#24334a;font-size:@heading3;font-weight:600;}
+        QListWidget,QScrollArea {background:transparent;border:0;outline:0;}
+        QWidget#agentScheduledTaskFields {background:#ffffff;border:0;}
+        QPushButton {background:#f5f7fa;border:1px solid transparent;border-radius:8px;
+                     color:#344054;padding:7px 12px;font-family:@font;font-size:@detail;}
+        QPushButton:hover {background:#edf2f7;}
+        QPushButton:focus {border-color:#93b4d8;}
+        QPushButton:disabled {color:#98a2b3;}
+        QPushButton[compactIcon="true"] {padding:0;}
+        QPushButton#agentScheduledTaskNew,QPushButton#agentScheduledTaskSave {background:#24334a;color:#ffffff;}
+        QPushButton#agentScheduledTaskNew:hover,QPushButton#agentScheduledTaskSave:hover {background:#344c63;}
+        QPushButton#agentScheduledTaskCancel,QPushButton#agentScheduledTaskConfirmCancel {color:#b42318;background:#fff5f3;}
+        QLineEdit,QTextEdit,QDateTimeEdit,QSpinBox,QComboBox {background:#ffffff;color:#24334a;
+            border:1px solid #d8e1ec;border-radius:8px;padding:6px;font-family:@font;font-size:@detail;}
+        QLineEdit:focus,QTextEdit:focus,QDateTimeEdit:focus {border-color:#93b4d8;}
+        QComboBox::drop-down,QDateTimeEdit::drop-down {border:0;background:transparent;width:24px;}
+        QSpinBox::up-button,QSpinBox::down-button {border:0;background:transparent;width:24px;}
+        QComboBox::down-arrow,QDateTimeEdit::down-arrow,QSpinBox::up-arrow,QSpinBox::down-arrow {image:none;}
+        QFrame#agentScheduledTaskCancelConfirmation {background:#fff8f6;border:1px solid #f7d5ce;border-radius:10px;}
+        QScrollBar:vertical {background:transparent;width:8px;margin:0;}
+        QScrollBar::handle:vertical {background:#d3dae4;min-height:24px;border-radius:4px;}
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;border:0;}
+        QScrollBar::up-arrow:vertical,QScrollBar::down-arrow:vertical {image:none;}
+        QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
+    )"));
     auto* root = new QVBoxLayout(this);
-    auto* boundary = new QLabel(
-        QStringLiteral("任务在会话所属设备执行，沿用该会话的模型与审批策略，可能消耗模型额度。"
-                       "需 MaiChat 保持运行、设备唤醒且在线；关闭或系统挂起时不能保证准时执行。时间按本机时区显示。"),
-        this);
-    boundary->setWordWrap(true);
-    root->addWidget(boundary);
+    root->setContentsMargins(UiZoom::s(16), UiZoom::s(14), UiZoom::s(16), UiZoom::s(12));
+    root->setSpacing(UiZoom::s(10));
+    auto* header = new QHBoxLayout;
+    runtime_->back = new QPushButton(QStringLiteral("‹"), this);
+    runtime_->back->setAccessibleName(QStringLiteral("返回任务列表"));
+    runtime_->back->setProperty("compactIcon", true);
+    runtime_->back->setFixedSize(UiZoom::s(30), UiZoom::s(30));
+    runtime_->back->hide();
+    header->addWidget(runtime_->back);
+    runtime_->heading = new QLabel(QStringLiteral("定时任务"), this);
+    runtime_->heading->setObjectName(QStringLiteral("agentScheduledTaskHeading"));
+    runtime_->heading->setToolTip(QStringLiteral("<p>%1</p>").arg(ownerTitle.toHtmlEscaped()));
+    header->addWidget(runtime_->heading, 1);
+    runtime_->refresh = new QPushButton(QStringLiteral("↻"), this);
+    runtime_->refresh->setObjectName(QStringLiteral("agentScheduledTaskRefresh"));
+    runtime_->refresh->setAccessibleName(QStringLiteral("刷新任务"));
+    runtime_->refresh->setToolTip(QStringLiteral("刷新任务"));
+    runtime_->refresh->setProperty("compactIcon", true);
+    runtime_->refresh->setFixedSize(UiZoom::s(30), UiZoom::s(30));
+    header->addWidget(runtime_->refresh);
+    runtime_->create = new QPushButton(QStringLiteral("＋ 新建"), this);
+    runtime_->create->setObjectName(QStringLiteral("agentScheduledTaskNew"));
+    header->addWidget(runtime_->create);
+    auto* close = new QPushButton(QStringLiteral("×"), this);
+    close->setObjectName(QStringLiteral("agentScheduledTaskClose"));
+    close->setAccessibleName(QStringLiteral("关闭任务面板"));
+    close->setProperty("compactIcon", true);
+    close->setFixedSize(UiZoom::s(30), UiZoom::s(30));
+    connect(close, &QPushButton::clicked, this, &QDialog::reject);
+    header->addWidget(close);
+    root->addLayout(header);
     runtime_->pages = new QStackedWidget(this);
     root->addWidget(runtime_->pages, 1);
     auto* listPage = new QWidget(this);
     auto* column = new QVBoxLayout(listPage);
     column->setContentsMargins(0, 0, 0, 0);
-    runtime_->listInfo = new QLabel(QStringLiteral("打开后读取所属会话的任务。"), listPage);
-    runtime_->listInfo->setWordWrap(true);
+    column->setSpacing(UiZoom::s(4));
+    runtime_->listInfo = new QLabel(QStringLiteral("正在读取任务…"), listPage);
+    runtime_->listInfo->setAlignment(Qt::AlignCenter);
     column->addWidget(runtime_->listInfo);
-    runtime_->list = new QListWidget(listPage);
+    runtime_->list = new TaskList(listPage);
     runtime_->list->setObjectName(QStringLiteral("agentScheduledTaskList"));
-    runtime_->list->setWordWrap(true);
+    runtime_->list->setItemDelegate(new TaskRowDelegate(runtime_->list));
+    runtime_->list->setMouseTracking(true);
+    runtime_->list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     column->addWidget(runtime_->list, 1);
-    auto* actions = new QHBoxLayout;
-    auto* create = new QPushButton(QStringLiteral("新建任务"), listPage);
-    runtime_->create = create;
-    create->setObjectName(QStringLiteral("agentScheduledTaskNew"));
-    runtime_->edit = new QPushButton(QStringLiteral("查看 / 修改"), listPage);
-    runtime_->cancel = new QPushButton(QStringLiteral("取消任务"), listPage);
-    auto* refresh = new QPushButton(QStringLiteral("刷新"), listPage);
-    runtime_->refresh = refresh;
     runtime_->more = new QPushButton(QStringLiteral("加载更多"), listPage);
-    for (auto* button : {create, runtime_->edit, runtime_->cancel, refresh, runtime_->more}) actions->addWidget(button);
-    column->addLayout(actions);
+    column->addWidget(runtime_->more, 0, Qt::AlignHCenter);
     runtime_->pages->addWidget(listPage);
 
     auto* editor = new QWidget(this);
     auto* editorColumn = new QVBoxLayout(editor);
     editorColumn->setContentsMargins(0, 0, 0, 0);
+    auto* scroll = new QScrollArea(editor);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* fields = new QWidget(scroll);
+    fields->setObjectName(QStringLiteral("agentScheduledTaskFields"));
+    auto* fieldsColumn = new QVBoxLayout(fields);
+    fieldsColumn->setContentsMargins(0, 0, UiZoom::s(4), 0);
+    fieldsColumn->setSpacing(UiZoom::s(10));
+    runtime_->detailInfo = new QLabel(fields);
+    runtime_->detailInfo->setTextFormat(Qt::PlainText);
+    runtime_->detailInfo->setWordWrap(true);
+    fieldsColumn->addWidget(runtime_->detailInfo);
     auto* form = new QFormLayout;
-    runtime_->title = new QLineEdit(editor);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setVerticalSpacing(UiZoom::s(12));
+    runtime_->title = new QLineEdit(fields);
     runtime_->title->setObjectName(QStringLiteral("agentScheduledTaskTitle"));
-    // 存储允许 240 个 UTF-8 字节。先完整显示合法长标题，保存时再做字节检查，
-    // 否则仅改间隔也会把控件自动截断误判为用户编辑，覆盖原题目。
+    // The byte limit is checked at save; never truncate an existing legal title
+    // while editing only its schedule or content.
     runtime_->title->setMaxLength(240);
-    form->addRow(QStringLiteral("任务标题"), runtime_->title);
-    runtime_->due = new QDateTimeEdit(editor);
+    runtime_->title->setPlaceholderText(QStringLiteral("给任务起个名字"));
+    form->addRow(QStringLiteral("名称"), runtime_->title);
+    runtime_->due = new TaskDateEdit(fields);
     runtime_->due->setObjectName(QStringLiteral("agentScheduledTaskTime"));
     runtime_->due->setCalendarPopup(true);
     runtime_->due->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    form->addRow(QStringLiteral("下次执行"), runtime_->due);
+    form->addRow(QStringLiteral("执行时间"), runtime_->due);
     auto* repeat = new QHBoxLayout;
-    runtime_->interval = new QSpinBox(editor);
+    runtime_->interval = new TaskIntervalSpin(fields);
     runtime_->interval->setObjectName(QStringLiteral("agentScheduledTaskInterval"));
     runtime_->interval->setRange(1, 31'622'400);
-    runtime_->unit = new QComboBox(editor);
+    runtime_->unit = new TaskRepeatBox(fields);
     runtime_->unit->setObjectName(QStringLiteral("agentScheduledTaskRepeatUnit"));
     runtime_->unit->addItem(QStringLiteral("不重复"), 0);
     runtime_->unit->addItem(QStringLiteral("秒"), 1);
     runtime_->unit->addItem(QStringLiteral("分钟"), 60);
     runtime_->unit->addItem(QStringLiteral("小时"), 3600);
     runtime_->unit->addItem(QStringLiteral("天"), 86400);
-    repeat->addWidget(runtime_->interval);
-    repeat->addWidget(runtime_->unit);
-    form->addRow(QStringLiteral("固定重复间隔"), repeat);
-    editorColumn->addLayout(form);
-    runtime_->readState = new QLabel(editor);
-    runtime_->readState->setWordWrap(true);
-    editorColumn->addWidget(runtime_->readState);
-    runtime_->instruction = new QTextEdit(editor);
+    runtime_->unit->setToolTip(QStringLiteral("按固定间隔重复，最少1分钟、最多366天；不是日历或夏令时规则。"));
+    repeat->addWidget(runtime_->interval, 1);
+    repeat->addWidget(runtime_->unit, 1);
+    form->addRow(QStringLiteral("重复"), repeat);
+    fieldsColumn->addLayout(form);
+    fieldsColumn->addWidget(new QLabel(QStringLiteral("任务内容"), fields));
+    runtime_->instruction = new QTextEdit(fields);
     runtime_->instruction->setObjectName(QStringLiteral("agentScheduledTaskInstruction"));
     runtime_->instruction->setAcceptRichText(false);
-    runtime_->instruction->setPlaceholderText(QStringLiteral("到期后交给 Agent 执行的完整任务说明"));
-    editorColumn->addWidget(runtime_->instruction, 1);
-    auto* editorActions = new QHBoxLayout;
-    auto* back = new QPushButton(QStringLiteral("返回列表"), editor);
-    runtime_->save = new QPushButton(QStringLiteral("保存任务"), editor);
+    runtime_->instruction->setMinimumHeight(UiZoom::s(130));
+    runtime_->instruction->setPlaceholderText(QStringLiteral("描述到时需要做的事…"));
+    fieldsColumn->addWidget(runtime_->instruction, 1);
+    runtime_->readState = new QLabel(fields);
+    runtime_->readState->setWordWrap(true);
+    fieldsColumn->addWidget(runtime_->readState);
+    scroll->setWidget(fields);
+    editorColumn->addWidget(scroll, 1);
+    runtime_->editorActions = new QWidget(editor);
+    auto* actions = new QHBoxLayout(runtime_->editorActions);
+    actions->setContentsMargins(0, 0, 0, 0);
+    runtime_->cancel = new QPushButton(QStringLiteral("取消任务"), runtime_->editorActions);
+    runtime_->cancel->setObjectName(QStringLiteral("agentScheduledTaskCancel"));
+    actions->addWidget(runtime_->cancel);
+    actions->addStretch(1);
+    runtime_->save = new QPushButton(QStringLiteral("保存更改"), runtime_->editorActions);
     runtime_->save->setObjectName(QStringLiteral("agentScheduledTaskSave"));
-    editorActions->addWidget(back);
-    editorActions->addStretch(1);
-    editorActions->addWidget(runtime_->save);
-    editorColumn->addLayout(editorActions);
+    actions->addWidget(runtime_->save);
+    editorColumn->addWidget(runtime_->editorActions);
+    runtime_->cancelConfirmation = new QFrame(editor);
+    runtime_->cancelConfirmation->setObjectName(QStringLiteral("agentScheduledTaskCancelConfirmation"));
+    auto* confirmation = new QVBoxLayout(runtime_->cancelConfirmation);
+    confirmation->addWidget(new QLabel(QStringLiteral("取消这个任务？"), runtime_->cancelConfirmation));
+    auto* confirmationActions = new QHBoxLayout;
+    auto* keep = new QPushButton(QStringLiteral("保留任务"), runtime_->cancelConfirmation);
+    keep->setObjectName(QStringLiteral("agentScheduledTaskKeep"));
+    auto* confirm = new QPushButton(QStringLiteral("确认取消"), runtime_->cancelConfirmation);
+    confirm->setObjectName(QStringLiteral("agentScheduledTaskConfirmCancel"));
+    confirmationActions->addStretch(1);
+    confirmationActions->addWidget(keep);
+    confirmationActions->addWidget(confirm);
+    confirmation->addLayout(confirmationActions);
+    runtime_->cancelConfirmation->hide();
+    editorColumn->addWidget(runtime_->cancelConfirmation);
     runtime_->pages->addWidget(editor);
+
     runtime_->error = new QLabel(this);
     runtime_->error->setObjectName(QStringLiteral("agentScheduledTaskError"));
     runtime_->error->setTextFormat(Qt::PlainText);
     runtime_->error->setWordWrap(true);
     runtime_->error->setStyleSheet(QStringLiteral("color:#b42318;"));
+    runtime_->error->hide();
     root->addWidget(runtime_->error);
-    auto* close = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    close->button(QDialogButtonBox::Close)->setText(QStringLiteral("关闭"));
-    connect(close, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    root->addWidget(close);
-    connect(create, &QPushButton::clicked, this, [this] { showEditor(); });
-    connect(runtime_->edit, &QPushButton::clicked, this, [this] {
-        if (auto* item = runtime_->list->currentItem()) showEditor(item->data(Qt::UserRole).toJsonObject());
-    });
+    auto* boundary = new QLabel(QStringLiteral("需设备运行、唤醒且在线 · 可能消耗额度"), this);
+    boundary->setToolTip(QStringLiteral("任务在会话所属设备执行，沿用该会话的模型与审批策略。关闭应用或系统挂起时不能保证准时执行。时间按本机时区显示；固定间隔重复不是日历规则。"));
+    root->addWidget(boundary);
+    connect(runtime_->create, &QPushButton::clicked, this, [this] { showEditor(); });
+    const auto openItem = [this](QListWidgetItem* item) {
+        if (item && runtime_->pages->currentIndex() == 0) showEditor(item->data(Qt::UserRole).toJsonObject());
+    };
+    connect(runtime_->list, &QListWidget::itemClicked, this, openItem);
+    connect(runtime_->list, &QListWidget::itemActivated, this, openItem);
     connect(runtime_->list, &QListWidget::currentRowChanged, this, [this] { updateSelection(); });
-    connect(runtime_->cancel, &QPushButton::clicked, this, &AgentSessionTaskDialog::cancelTask);
-    connect(refresh, &QPushButton::clicked, this, [this] { loadList(); });
+    connect(runtime_->cancel, &QPushButton::clicked, this, &AgentSessionTaskDialog::requestCancellation);
+    connect(keep, &QPushButton::clicked, this, [this] {
+        runtime_->cancelCandidate = {};
+        runtime_->cancelConfirmation->hide();
+        runtime_->editorActions->show();
+    });
+    connect(confirm, &QPushButton::clicked, this, &AgentSessionTaskDialog::cancelTask);
+    connect(runtime_->refresh, &QPushButton::clicked, this, [this] { loadList(); });
     connect(runtime_->more, &QPushButton::clicked, this, [this] { loadList(true); });
-    connect(back, &QPushButton::clicked, this, [this] { loadList(); });
+    connect(runtime_->back, &QPushButton::clicked, this, [this] { loadList(); });
     connect(runtime_->save, &QPushButton::clicked, this, &AgentSessionTaskDialog::saveTask);
-    connect(runtime_->unit, &QComboBox::currentIndexChanged, this,
-            [this] { runtime_->interval->setEnabled(!runtime_->busy && runtime_->unit->currentData().toInt() != 0); });
-    updateSelection();
+    connect(runtime_->unit, &QComboBox::currentIndexChanged, this, [this] {
+        const bool repeating = runtime_->unit->currentData().toInt() != 0;
+        runtime_->interval->setVisible(repeating);
+        runtime_->interval->setEnabled(!runtime_->busy && repeating);
+    });
     runtime_->create->setEnabled(false);
     runtime_->refresh->setEnabled(false);
     runtime_->more->hide();
+    updatePagePresentation();
+    updateSelection();
+    qApp->installEventFilter(this);
 }
 
-AgentSessionTaskDialog::~AgentSessionTaskDialog() = default;
+AgentSessionTaskDialog::~AgentSessionTaskDialog() {
+    if (qApp) qApp->removeEventFilter(this);
+}
+
+void AgentSessionTaskDialog::openAnchored(QWidget* anchor) {
+    if (isVisible() && runtime_->pages->currentIndex() == 0) {
+        close();
+        return;
+    }
+    runtime_->anchor = anchor;
+    positionForAnchor();
+    show();
+    raise();
+    activateWindow();
+}
+
+void AgentSessionTaskDialog::positionForAnchor() {
+    if (!runtime_->anchor) return;
+    const QRect anchor(runtime_->anchor->mapToGlobal(QPoint()), runtime_->anchor->size());
+    QPoint position(anchor.right() - width() + 1, anchor.bottom() + UiZoom::s(8));
+    if (auto* screen = QGuiApplication::screenAt(anchor.center())) {
+        const QRect available = screen->availableGeometry().adjusted(8, 8, -8, -8);
+        position.setX(qBound(available.left(), position.x(), qMax(available.left(), available.right() - width() + 1)));
+        position.setY(qBound(available.top(), position.y(), qMax(available.top(), available.bottom() - height() + 1)));
+    }
+    move(position);
+}
+
+void AgentSessionTaskDialog::paintEvent(QPaintEvent*) {
+    QStyleOption option;
+    option.initFrom(this);
+    QPainter painter(this);
+    style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
+}
+
+bool AgentSessionTaskDialog::eventFilter(QObject* watched, QEvent* event) {
+    // Tool windows allow a date picker's own popup to receive focus normally.
+    // Only the list dismisses on an outside press; editing never loses drafts
+    // merely because the calendar or another application was activated.
+    if (isVisible() && runtime_->pages->currentIndex() == 0 && event->type() == QEvent::MouseButtonPress) {
+        const QPoint point = static_cast<QMouseEvent*>(event)->globalPosition().toPoint();
+        const bool onAnchor = runtime_->anchor &&
+            QRect(runtime_->anchor->mapToGlobal(QPoint()), runtime_->anchor->size()).contains(point);
+        if (!frameGeometry().contains(point) && !onAnchor) close();
+    }
+    if (watched == this && isVisible() && runtime_->pages->currentIndex() == 0 &&
+        event->type() == QEvent::WindowDeactivate) {
+        // Defer until Qt has installed the new active window. Returning to the
+        // owner is handled by the outside-press/toggle path; closing early on
+        // its activation would reopen the list on the same toolbar click.
+        QMetaObject::invokeMethod(this, [this] {
+            const auto* active = QApplication::activeWindow();
+            if (isVisible() && runtime_->pages->currentIndex() == 0 &&
+                !QApplication::activePopupWidget() && active != this &&
+                (!parentWidget() || active != parentWidget()->window())) close();
+        }, Qt::QueuedConnection);
+    }
+    if (isVisible() && runtime_->anchor &&
+        (watched == runtime_->anchor || watched == runtime_->anchor->window()) &&
+        (event->type() == QEvent::Move || event->type() == QEvent::Resize)) positionForAnchor();
+    return QDialog::eventFilter(watched, event);
+}
+
+void AgentSessionTaskDialog::updatePagePresentation() {
+    const bool editing = runtime_->pages->currentIndex() == 1;
+    runtime_->heading->setText(!editing ? QStringLiteral("定时任务")
+        : runtime_->editing.isEmpty() ? QStringLiteral("新建任务") : QStringLiteral("任务详情"));
+    runtime_->back->setVisible(editing);
+    runtime_->create->setVisible(!editing);
+    runtime_->refresh->setVisible(!editing);
+    runtime_->cancelCandidate = {};
+    runtime_->cancelConfirmation->hide();
+    runtime_->editorActions->show();
+    runtime_->save->setText(runtime_->editing.isEmpty() ? QStringLiteral("创建任务") : QStringLiteral("保存更改"));
+    const bool writable = runtime_->editing.isEmpty() ||
+                          runtime_->editing.value(QStringLiteral("status")) == QStringLiteral("scheduled");
+    runtime_->save->setVisible(editing && writable);
+    runtime_->save->setDefault(editing && writable);
+    runtime_->create->setDefault(!editing);
+    QString info;
+    if (editing && !runtime_->editing.isEmpty()) {
+        info = taskStatus(runtime_->editing.value(QStringLiteral("status")).toString());
+        const QString outcome = runtime_->editing.value(QStringLiteral("last_outcome")).toString();
+        if (!outcome.isEmpty()) info += QStringLiteral(" · 上次%1").arg(taskStatus(outcome));
+        const QString error = runtime_->editing.value(QStringLiteral("error")).toString();
+        if (!error.isEmpty()) info += QStringLiteral("\n") + error;
+    }
+    runtime_->detailInfo->setText(info);
+    runtime_->detailInfo->setVisible(!info.isEmpty());
+    runtime_->interval->setVisible(runtime_->unit->currentData().toInt() != 0);
+    const int available = screen() ? screen()->availableGeometry().height() - 16 : UiZoom::s(640);
+    runtime_->readState->setVisible(!runtime_->readState->text().isEmpty());
+    const int listHeight = 140 + qBound(1, runtime_->list->count(), 4) * 78;
+    resize(UiZoom::s(440), qMin(UiZoom::s(editing ? 560 : listHeight), available));
+    positionForAnchor();
+}
+
+void AgentSessionTaskDialog::requestCancellation() {
+    if (runtime_->busy || !runtime_->loaded ||
+        runtime_->editing.value(QStringLiteral("status")) != QStringLiteral("scheduled")) return;
+    runtime_->cancelCandidate = runtime_->editing;
+    runtime_->editorActions->hide();
+    runtime_->cancelConfirmation->show();
+}
 
 void AgentSessionTaskDialog::showEvent(QShowEvent* event) {
     QDialog::showEvent(event);
@@ -210,6 +547,11 @@ void AgentSessionTaskDialog::showEvent(QShowEvent* event) {
 
 void AgentSessionTaskDialog::setError(const QString& error) {
     runtime_->error->setText(error);
+    runtime_->error->setVisible(!error.isEmpty());
+    if (!error.isEmpty() && runtime_->pages->currentIndex() == 1 && !runtime_->loaded) {
+        runtime_->readState->setText(QStringLiteral("任务内容未读取完整"));
+        runtime_->readState->show();
+    }
 }
 
 void AgentSessionTaskDialog::send(QJsonObject request, Completion completion) {
@@ -229,9 +571,11 @@ void AgentSessionTaskDialog::loadList(bool append) {
     if (runtime_->busy) return;
     const auto generation = ++runtime_->generation;
     runtime_->pages->setCurrentIndex(0);
+    updatePagePresentation();
     setError({});
     runtime_->busy = true;
     runtime_->listInfo->setText(QStringLiteral("正在读取任务…"));
+    runtime_->listInfo->show();
     updateSelection();
     send(
         {{QStringLiteral("action"), QStringLiteral("session_task_list")},
@@ -281,10 +625,9 @@ void AgentSessionTaskDialog::loadList(bool append) {
             }
             runtime_->nextOffset = result.value(QStringLiteral("next_offset")).toInteger();
             runtime_->more->setVisible(result.value(QStringLiteral("has_more")).toBool());
-            runtime_->listInfo->setText(runtime_->list->count() == 0
-                                            ? QStringLiteral("此会话尚无定时任务。点击“新建任务”添加。")
-                                            : QStringLiteral("已显示 %1 项。可查看完整说明；仅待执行任务可修改或取消。")
-                                                  .arg(runtime_->list->count()));
+            runtime_->listInfo->setText(QStringLiteral("暂无定时任务"));
+            runtime_->listInfo->setVisible(runtime_->list->count() == 0);
+            updatePagePresentation();
             updateSelection();
         });
 }
@@ -293,11 +636,11 @@ void AgentSessionTaskDialog::updateSelection() {
     runtime_->create->setEnabled(!runtime_->busy);
     runtime_->refresh->setEnabled(!runtime_->busy);
     runtime_->more->setEnabled(!runtime_->busy);
-    auto* item = runtime_->list->currentItem();
-    runtime_->edit->setEnabled(item && !runtime_->busy);
-    runtime_->cancel->setEnabled(item && !runtime_->busy &&
-                                 item->data(Qt::UserRole).toJsonObject().value(QStringLiteral("status")).toString() ==
-                                     QStringLiteral("scheduled"));
+    const bool scheduled = runtime_->editing.value(QStringLiteral("status")) == QStringLiteral("scheduled");
+    runtime_->cancel->setVisible(runtime_->pages->currentIndex() == 1 && scheduled);
+    runtime_->cancel->setEnabled(!runtime_->busy && runtime_->loaded && scheduled);
+    runtime_->save->setEnabled(!runtime_->busy && runtime_->loaded &&
+                              (runtime_->editing.isEmpty() || scheduled));
 }
 
 void AgentSessionTaskDialog::showEditor(const QJsonObject& task) {
@@ -337,10 +680,10 @@ void AgentSessionTaskDialog::showEditor(const QJsonObject& task) {
     runtime_->interval->setEnabled(writable && unit != 0);
     runtime_->instruction->setReadOnly(!writable || !runtime_->loaded);
     runtime_->save->setEnabled(writable && runtime_->loaded);
-    runtime_->readState->setText(task.isEmpty()
-                                     ? QStringLiteral("至少间隔60秒，最多366天；固定间隔不会因本次运行较长而顺延。")
-                                     : QStringLiteral("正在完整读取任务说明…"));
+    runtime_->readState->setText(task.isEmpty() ? QString() : QStringLiteral("正在读取任务内容…"));
     runtime_->pages->setCurrentIndex(1);
+    updatePagePresentation();
+    updateSelection();
     setError({});
     if (!task.isEmpty())
         loadInstruction(task.value(QStringLiteral("task_id")).toString(), runtime_->revision, 0, generation);
@@ -404,9 +747,9 @@ void AgentSessionTaskDialog::loadInstruction(const QString& taskId, qint64 revis
             runtime_->interval->setEnabled(writable && runtime_->unit->currentData().toInt() != 0);
             runtime_->instruction->setReadOnly(!writable);
             runtime_->save->setEnabled(writable);
-            runtime_->readState->setText(writable
-                                             ? QStringLiteral("说明已完整读取；若任务被其他操作修改，保存时会提示。")
-                                             : QStringLiteral("此任务已开始或结束，仅供查看。"));
+            runtime_->readState->setText(writable ? QString() : QStringLiteral("此任务仅供查看"));
+            updatePagePresentation();
+            updateSelection();
         });
 }
 
@@ -484,11 +827,15 @@ void AgentSessionTaskDialog::saveTask() {
 }
 
 void AgentSessionTaskDialog::cancelTask() {
-    auto* item = runtime_->list->currentItem();
-    if (!item || runtime_->busy) return;
-    const auto task = item->data(Qt::UserRole).toJsonObject();
+    if (runtime_->busy || runtime_->cancelCandidate.isEmpty()) return;
+    // Confirmation captures the task itself, never a later list selection.
+    const auto task = runtime_->cancelCandidate;
     if (task.value(QStringLiteral("status")) != QStringLiteral("scheduled")) return;
     runtime_->busy = true;
+    runtime_->cancelCandidate = {};
+    runtime_->cancelConfirmation->hide();
+    runtime_->editorActions->show();
+    updateSelection();
     send({{QStringLiteral("action"), QStringLiteral("session_task_cancel")},
           {QStringLiteral("task_id"), task.value(QStringLiteral("task_id"))}},
          [this](const QJsonObject& result) {

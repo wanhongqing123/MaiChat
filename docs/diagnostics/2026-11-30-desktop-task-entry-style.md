@@ -31,6 +31,8 @@ All six raw built-in Skill bodies were checked in that executable. An isolated
 full staging directory passed --smoke with exit0, PID65392, matching actual
 executable/AppLog/loaded package Qt paths and a System32-only PATH. This was not
 an update to the installed desktop App. Source-only delivery to Mac contains
-three inputs with raw and LF manifest fingerprints; Mac consumption is pending
-until the separate creation-center Reply follow-up is ready for one combined
-normal consumer build.
+three inputs with raw and LF manifest fingerprints. Before Mac application, the
+user supplied a new list-icon/compact-panel reference, superseding this clock
+candidate. Its source package and Windows proof remain intermediate evidence;
+the final presentation and combined Mac verification are recorded in
+[the compact-panel record](2026-11-30-desktop-compact-task-panel.md).

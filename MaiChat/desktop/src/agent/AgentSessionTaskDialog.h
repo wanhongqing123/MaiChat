@@ -16,9 +16,14 @@ public:
 
     explicit AgentSessionTaskDialog(const QString& ownerTitle, Request request, QWidget* parent = nullptr);
     ~AgentSessionTaskDialog() override;
+    // Anchor the lightweight list to its toolbar entry. Re-click toggles the
+    // list; an editor stays open so a calendar/other window cannot lose drafts.
+    void openAnchored(QWidget* anchor);
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct Runtime;
@@ -29,6 +34,9 @@ private:
     void saveTask();
     void cancelTask();
     void updateSelection();
+    void updatePagePresentation();
+    void positionForAnchor();
+    void requestCancellation();
     void setError(const QString& error);
     void send(QJsonObject request, Completion completion);
 };

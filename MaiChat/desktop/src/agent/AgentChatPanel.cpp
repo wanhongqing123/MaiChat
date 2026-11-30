@@ -1839,8 +1839,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     connect(tasksButton, &QPushButton::clicked, this, [this] {
         const auto ownerSession = runtime_->sessionId;
         if (ownerSession.isEmpty()) return;
-        if (runtime_->taskDialog) {
-            runtime_->taskDialog->raise();
+        if (runtime_->taskDialog && runtime_->taskDialog->isVisible()) {
+            runtime_->taskDialog->openAnchored(runtime_->tasksButton);
             return;
         }
         QPointer<AgentController> controller(runtime_->controller);
@@ -1854,7 +1854,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         runtime_->taskDialog = dialog;
-        dialog->open();
+        dialog->openAnchored(runtime_->tasksButton);
     });
     rightRow->addWidget(moreButton);
     headRow->addWidget(rightActions);

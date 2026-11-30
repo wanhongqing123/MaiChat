@@ -1266,9 +1266,8 @@ void RemoteAgentPanel::invalidateSessionTasks() {
 
 void RemoteAgentPanel::openSessionTasks() {
     if (!sessionTasksAvailable()) return;
-    if (runtime_->taskDialog) {
-        runtime_->taskDialog->raise();
-        runtime_->taskDialog->activateWindow();
+    if (runtime_->taskDialog && runtime_->taskDialog->isVisible()) {
+        runtime_->taskDialog->openAnchored(runtime_->tasks);
         return;
     }
     const auto owner = runtime_->session;
@@ -1292,7 +1291,7 @@ void RemoteAgentPanel::openSessionTasks() {
         ++runtime_->taskGeneration;
         runtime_->taskRequests.clear();
     });
-    dialog->show();
+    dialog->openAnchored(runtime_->tasks);
 }
 
 void RemoteAgentPanel::manageSessionTasks(const QJsonObject& request,
