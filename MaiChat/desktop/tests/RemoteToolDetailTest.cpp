@@ -2,6 +2,7 @@
 // No command is executed: captured reads are answered through receivePayload.
 #include <QAbstractButton>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDir>
 #include <QFile>
 #include <QFrame>
@@ -11,6 +12,10 @@
 #include <QPushButton>
 #include <QProgressBar>
 #include <QTemporaryDir>
+#include <QTextEdit>
+#include <QTimer>
+#include <QToolButton>
+#include <QScrollBar>
 #include <QtTest>
 
 #include "agent/RemoteAgentPanel.h"
@@ -21,6 +26,44 @@
 #include "markdown/MarkdownView.h"
 
 namespace {
+bool captureReplyFixture(QWidget& widget, const QString& name) {
+    const QString output = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+    if (output.isEmpty()) return true;
+    return QDir().mkpath(output) && widget.grab().save(QDir(output).filePath(name + QStringLiteral(".png")));
+}
+
+bool chooseReply(MarkdownView& view, const QString& id, const std::function<void()>& beforeClick = {}) {
+    bool offered = false;
+    bool captured = true;
+    QTimer driver;
+    driver.setSingleShot(true);
+    QObject::connect(&driver, &QTimer::timeout, [&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        for (auto* button : popup->findChildren<QToolButton*>()) {
+            if (button->text() != QStringLiteral("回复")) continue;
+            offered = true;
+            captured = captureReplyFixture(*popup, QStringLiteral("reply-menu-remote"));
+            if (beforeClick) beforeClick();
+            button->click();
+            return;
+        }
+        popup->close();
+    });
+    driver.start(80);
+    const QPoint point = view.itemRect(id).center().toPoint() - QPoint(0, view.verticalScrollBar()->value());
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, view.viewport()->mapToGlobal(point));
+    QApplication::sendEvent(view.viewport(), &event);
+    return offered && captured;
+}
+
+QJsonObject replyMessage(const QString& id, int created) {
+    return {{QStringLiteral("id"), id}, {QStringLiteral("role"), QStringLiteral("assistant")},
+            {QStringLiteral("created"), created}, {QStringLiteral("parts"), QJsonArray{QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("text")},
+                {QStringLiteral("text"), QStringLiteral("Owned original ") + id}}}}};
+}
+
 const QString kRevision(64, QLatin1Char('a'));
 const QString kNewRevision(64, QLatin1Char('b'));
 
@@ -152,6 +195,9 @@ void deliver(RemoteAgentPanel& panel, const Read& read, const QJsonObject& resul
 class RemoteToolDetailTest final : public QObject {
     Q_OBJECT
 private slots:
+    void replyUsesClickedMessageAndPersistsOwnerCommand();
+    void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference_data();
+    void replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference();
     void actualContextUsesOwnerSamplingAndPreservesUnknown();
     void contextClearsAcrossSessionLoginAndAccount();
     void terminalPresenceRequestsOwnerContextOnce();
@@ -175,6 +221,83 @@ private slots:
     void offlineCacheAndLegacyInlineRemainReadable();
     void busyAndInvalidUtf8PagesRemainExplicit();
 };
+
+void RemoteToolDetailTest::replyUsesClickedMessageAndPersistsOwnerCommand() {
+    Fixture f(false);
+    QList<QJsonObject> prompts;
+    f.panel.setCommandHandler([&](const QJsonObject&, const QJsonObject& command, RemoteAgentPanel::Completion done) {
+        if (command.value(QStringLiteral("action")) == QStringLiteral("prompt")) prompts.append(command);
+        done({});
+    });
+    f.panel.receivePayload(f.current, QStringLiteral("history_page"),
+        {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{
+            replyMessage(QStringLiteral("msg_owned_first"), 1), replyMessage(QStringLiteral("msg_owned_second"), 2)}}});
+    auto* view = f.panel.findChild<MarkdownView*>();
+    auto* editor = f.panel.findChild<QTextEdit*>(QStringLiteral("remoteAgentComposer"));
+    auto* send = f.panel.findChild<QPushButton*>(QStringLiteral("remoteAgentSendButton"));
+    QVERIFY(view && editor && send);
+    QVERIFY(view->contains(QStringLiteral("msg_owned_second")));
+    editor->setPlainText(QStringLiteral("Owned retained draft"));
+    view->selectAll();
+    QVERIFY(chooseReply(*view, QStringLiteral("msg_owned_second")));
+    auto* strip = f.panel.findChild<QWidget*>(QStringLiteral("remoteAgentQuoteStrip"));
+    QVERIFY(strip && strip->isVisible());
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned retained draft"));
+    QVERIFY(captureReplyFixture(f.panel, QStringLiteral("reply-composer-remote")));
+    send->click();
+    QTRY_COMPARE(prompts.size(), 1);
+    QCOMPARE(prompts.first().value(QStringLiteral("quoteMessageId")).toString(), QStringLiteral("msg_owned_second"));
+    QCOMPARE(prompts.first().value(QStringLiteral("text")).toString(), QStringLiteral("Owned retained draft"));
+    QVERIFY(!strip->isVisible());
+    QFile queued(f.directory.filePath(QStringLiteral("outbox.json")));
+    QVERIFY(queued.open(QIODevice::ReadOnly));
+    const auto outbox = QJsonDocument::fromJson(queued.readAll()).object().value(QStringLiteral("outbox")).toArray();
+    QCOMPARE(outbox.size(), 1);
+    QCOMPARE(outbox.first().toObject().value(QStringLiteral("action")).toObject()
+                 .value(QStringLiteral("quoteMessageId")).toString(), QStringLiteral("msg_owned_second"));
+}
+
+void RemoteToolDetailTest::replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference_data() {
+    QTest::addColumn<QString>("replacement");
+    QTest::newRow("owner") << QStringLiteral("owner");
+    QTest::newRow("account") << QStringLiteral("account");
+    QTest::newRow("transport") << QStringLiteral("transport");
+}
+
+void RemoteToolDetailTest::replyCancelAndOwnerChangeKeepDraftWithoutLeakingReference() {
+    QFETCH(QString, replacement);
+    Fixture f(false);
+    f.panel.receivePayload(f.current, QStringLiteral("history_page"),
+        {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{
+            replyMessage(QStringLiteral("msg_owned_reply"), 1)}}});
+    auto* view = f.panel.findChild<MarkdownView*>();
+    auto* editor = f.panel.findChild<QTextEdit*>(QStringLiteral("remoteAgentComposer"));
+    QVERIFY(view && editor);
+    editor->setPlainText(QStringLiteral("Keep this draft"));
+    QVERIFY(chooseReply(*view, QStringLiteral("msg_owned_reply")));
+    auto* strip = f.panel.findChild<QWidget*>(QStringLiteral("remoteAgentQuoteStrip"));
+    auto* cancel = f.panel.findChild<QPushButton*>(QStringLiteral("remoteAgentQuoteCancel"));
+    QVERIFY(strip && strip->isVisible() && cancel);
+    cancel->click();
+    QVERIFY(!strip->isVisible());
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Keep this draft"));
+    // The old popup remains open during a source/login replacement. Its Reply
+    // command must retain the old owner fence instead of binding the new page.
+    QVERIFY(chooseReply(*view, QStringLiteral("msg_owned_reply"), [&] {
+        if (replacement == QStringLiteral("owner"))
+            f.panel.openSession(owner(QStringLiteral("other-session"), QStringLiteral("other-login")));
+        else if (replacement == QStringLiteral("account"))
+            f.panel.setToolDetailScope(QStringLiteral("other-account"), 8);
+        else
+            f.panel.setCommandHandler([](const QJsonObject&, const QJsonObject&, RemoteAgentPanel::Completion done) {
+                done({});
+            });
+    }));
+    QVERIFY(!strip->isVisible());
+    f.panel.openSession(f.current);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Keep this draft"));
+    QVERIFY(!strip->isVisible());
+}
 
 void RemoteToolDetailTest::actualContextUsesOwnerSamplingAndPreservesUnknown() {
     Fixture fixture(false);

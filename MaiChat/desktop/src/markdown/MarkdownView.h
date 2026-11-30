@@ -66,8 +66,15 @@ public:
     // exec; the menu/actions are borrowed only for this call. Do not change
     // action ownership or handlers. An empty callback keeps the default menu.
     using ContextMenuPresentation =
-        std::function<void(ActionPopup&, QAction& copy, QAction& selectAll, QAction* copySource)>;
+        std::function<void(ActionPopup&, QAction& copy, QAction& selectAll, QAction* copySource, QAction* reply)>;
     void setContextMenuPresentation(ContextMenuPresentation presentation);
+
+    // The owning conversation resolves rendered item IDs to real messages.
+    // Empty means no reply command (notices, tool controls, passive history).
+    // A returned command captures its owner/session identity at menu opening.
+    using ReplyAction = std::function<void()>;
+    using ReplyResolver = std::function<ReplyAction(const QString& itemId)>;
+    void setContextMenuReplyResolver(ReplyResolver resolver);
 
     // 阅读列的最大宽度。窗口拉到 2000px 宽时正文不该跟着拉那么宽——
     // 一行太长，眼睛回扫的时候会丢行。超出的部分留白，内容**居中**。

@@ -97,6 +97,7 @@ int widgetSlotHeight(const QWidget* widget, int width) {
 
 struct MarkdownView::Runtime {
     ContextMenuPresentation contextMenuPresentation;
+    ReplyResolver replyResolver;
     MarkdownTheme theme = MarkdownTheme::standard(1.0);
     quint64 themeRevision = 1;
     std::vector<std::unique_ptr<Item>> items;
@@ -233,6 +234,10 @@ const MarkdownTheme& MarkdownView::theme() const {
 
 void MarkdownView::setContextMenuPresentation(ContextMenuPresentation presentation) {
     runtime_->contextMenuPresentation = std::move(presentation);
+}
+
+void MarkdownView::setContextMenuReplyResolver(ReplyResolver resolver) {
+    runtime_->replyResolver = std::move(resolver);
 }
 
 void MarkdownView::setMaxContentWidth(int width) {
@@ -837,14 +842,20 @@ void MarkdownView::keyPressEvent(QKeyEvent* event) {
 
 void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
     ActionPopup menu(this);
-    QAction* copy = menu.addAction(QStringLiteral("复制"));
-    copy->setEnabled(!selectedText().isEmpty());
-
     QPointF local;
     const Item* item = itemAt(event->pos(), &local);
     // Streaming or switching a page can replace the clicked item while the
     // popup waits. Retain its source, never its borrowed item pointer, for copy.
     const QString source = item != nullptr ? item->source : QString();
+    const ReplyAction replyHandler = item != nullptr && runtime_->replyResolver
+                                         ? runtime_->replyResolver(item->id) : ReplyAction{};
+    QAction* reply = nullptr;
+    if (replyHandler) {
+        reply = menu.addAction(QStringLiteral("回复"));
+        menu.addSeparator();
+    }
+    QAction* copy = menu.addAction(QStringLiteral("复制"));
+    copy->setEnabled(!selectedText().isEmpty());
     QAction* copySource = nullptr;
     if (!source.isEmpty()) {
         // 渲染是有损的：标题、代码围栏、链接目标都还原不回来，
@@ -856,14 +867,16 @@ void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
     menu.addSeparator();
     QAction* all = menu.addAction(QStringLiteral("全选"));
     if (runtime_->contextMenuPresentation) {
-        runtime_->contextMenuPresentation(menu, *copy, *all, copySource);
+        runtime_->contextMenuPresentation(menu, *copy, *all, copySource, reply);
     }
 
     const QPointer<MarkdownView> guard(this);
     QAction* chosen = menu.exec(event->globalPos());
     if (!guard) return;
     if (chosen == nullptr) return;
-    if (chosen == copy) {
+    if (reply != nullptr && chosen == reply) {
+        replyHandler();
+    } else if (chosen == copy) {
         copySelection();
     } else if (chosen == all) {
         selectAll();

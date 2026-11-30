@@ -72,6 +72,8 @@ private:
     void sendPrompt(const QJsonObject& action, const QString& retryId = {});
     void removeOptimisticMessage(const QString& id);
     void renderMessages();
+    void beginReply(const QString& messageId, const QString& preview);
+    void clearReply();
     void syncToolDetailMetadata(const QJsonObject& tool);
     void activateToolDetail(const QJsonObject& tool, const QString& field);
     void requestToolDetailPage(const QString& key, const QString& field);

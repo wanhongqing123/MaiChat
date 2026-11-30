@@ -1381,7 +1381,8 @@ void MarkdownMessageView::contextMenuEvent(QContextMenuEvent *event) {
   ActionPopup menu(this);
   const QString anchor = linkAt(event->pos());
   QAction *replyAction =
-      replyHandler_ ? menu.addAction(QStringLiteral("回复")) : nullptr;
+      replyHandler_ ? menu.addAction(MessageContextMenu::icon(MessageContextMenu::Icon::Reply),
+                                     QStringLiteral("回复")) : nullptr;
   QAction *forwardAction =
       forwardHandler_
           ? menu.addAction(makeLineIcon(LineIconKind::Forward, kMenuIconColor),

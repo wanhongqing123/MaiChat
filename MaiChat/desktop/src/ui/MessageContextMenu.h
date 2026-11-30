@@ -13,7 +13,7 @@
 
 namespace MessageContextMenu {
 
-enum class Icon { Copy, SelectAll };
+enum class Icon { Copy, SelectAll, Reply };
 
 // Keep the same 48px source geometry as the existing IM line icons.
 inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#4c5866"))) {
@@ -27,11 +27,16 @@ inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#4c586
         painter.drawRoundedRect(QRectF(16, 9, 22, 22), 5, 5);
         painter.setBrush(Qt::white);
         painter.drawRoundedRect(QRectF(10, 16, 22, 22), 5, 5);
-    } else {
+    } else if (kind == Icon::SelectAll) {
         QPen pen(color, 4, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
         pen.setDashPattern({2.4, 2.4});
         painter.setPen(pen);
         painter.drawRoundedRect(QRectF(11, 11, 26, 26), 6, 6);
+    } else {
+        painter.drawLine(QPointF(20, 12), QPointF(10, 22));
+        painter.drawLine(QPointF(10, 22), QPointF(20, 32));
+        painter.drawLine(QPointF(10, 22), QPointF(30, 22));
+        painter.drawArc(QRectF(22, 22, 16, 20), 0, 90 * 16);
     }
     painter.end();
     return QIcon(pixmap);
@@ -124,10 +129,11 @@ inline void applyStyle(ActionPopup& menu) {
 }
 
 // Borrow the renderer's actions; never change its enabled state or callbacks.
-inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selectAll, QAction* copySource) {
+inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selectAll, QAction* copySource, QAction* reply) {
     copy.setIcon(icon(Icon::Copy));
     selectAll.setIcon(icon(Icon::SelectAll));
     if (copySource != nullptr) copySource->setIcon(icon(Icon::Copy));
+    if (reply != nullptr) reply->setIcon(icon(Icon::Reply));
     applyStyle(menu);
 }
 

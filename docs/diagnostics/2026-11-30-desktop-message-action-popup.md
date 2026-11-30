@@ -82,9 +82,26 @@ This was a private validation directory, not a user installation or release ZIP.
 
 ## Cross-platform boundary
 
-Mac reports the same v3 normal App/Markdown/MainWindow/file-preview targets
-built with exit0/29.488s, full offscreen Markdown run exit0/1.350s and the original
-IM raw-copy case exit0/2.368s. The source ZIP and all nine raw/LF manifest entries
-were checked before canonical-LF application. Actual Cocoa popup captures and
-the final safe receipt are pending; they will be recorded before completion.
+Mac normally built the same v3 App/Markdown/MainWindow/file-preview targets
+with exit0/29.488s. Full offscreen Markdown passed34/0/1.350s, the original IM
+raw-copy case3/0/2.368s and two original Markdown file-preview cases4/0. The
+source ZIP and all nine raw/LF manifest entries were checked before canonical-LF
+application. Actual Cocoa contextMenuEvent captures show QFrame/Qt::Popup for
+local/remote selected/unselected cases and local150% zoom. Root viewed the three
+received previews, without assuming image-channel bytes equal original PNGs.
+
+Root verified the22926B safe ZIP, SHA256
+`2927e35178d029daf954753c51e9dc9bb3b090733d4eb33022cba9b541a70586`,
+all23 manifest members and all nine consumed LF fingerprints against b3bfdc2f
+Git blobs. Mac normal sandboxed App smoke passed0/11.531s, PID91487, actual App
+SHA`39ac542217fca3e1e789e1a0f45efb117fe39e17208d91ff557d115055249cc2`,
+minimum macOS14.4 and all six raw Skill bodies recorded in the actual artifact.
+Large binaries were not transferred for Root rehash. An initial exit12 was an
+owned fixture's incorrect remote segment ID, fixed to the actual message ID;
+it was retained as preparation evidence. Two pre-existing hidden local QMenu
+objects are not evidence of a presented native menu: the observed popup object
+and implemented path are QFrame. Probe modelStreams and copy invocations were0.
+
+The user later requested creation-center Reply and lighter task presentation;
+those are separate changes layered on this verified popup baseline.
 No iOS/Android source or installed build is part of this desktop menu change.

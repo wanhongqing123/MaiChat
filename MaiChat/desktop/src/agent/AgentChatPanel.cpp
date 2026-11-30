@@ -1865,6 +1865,19 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     // 48px 给正文和宽表格留出明确的页面边界，同时仍使用窗口剩余宽度。
     runtime_->view = new MarkdownView(this);
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
+    runtime_->view->setContextMenuReplyResolver([this](const QString& itemId) -> MarkdownView::ReplyAction {
+        for (auto it = runtime_->messageItems.cbegin(); it != runtime_->messageItems.cend(); ++it) {
+            if (!it.value().contains(itemId) ||
+                !runtime_->view->contains(it.key() + QStringLiteral("-quote-action"))) continue;
+            const QString owner = runtime_->sessionId;
+            const QString message = it.key();
+            QPointer<AgentChatPanel> guard(this);
+            return [guard, owner, message] {
+                if (guard && guard->runtime_->sessionId == owner) guard->beginQuote(message);
+            };
+        }
+        return {};
+    });
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);
     runtime_->view->setTheme(conversationTheme);

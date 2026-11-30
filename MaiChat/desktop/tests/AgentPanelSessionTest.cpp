@@ -1,3 +1,5 @@
+#include <QContextMenuEvent>
+#include <QToolButton>
 // 文件作用：验证桌面端创作中心会话切换、工作区选择及跨会话状态隔离。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <QApplication>
@@ -785,6 +787,7 @@ private slots:
     void audioArtifactUsesCompactPlaybackCard();
     void inlineAudioPausesWhenSwitchingSessions();
     void quotedMessageIsSentAndShownInTheComposer();
+    void messageMenuReplyUsesExistingQuoteAndPreservesDraft();
     void importedHistoryShowsPassiveOriginalTextAcrossRestore();
     void importedHistoryUnavailableNeverShowsInternalEnvelope();
     void ordinaryHistoryLookalikeRemainsLiveUserText();
@@ -1582,6 +1585,65 @@ void AgentPanelSessionTest::quotedMessageIsSentAndShownInTheComposer() {
                 if (const auto* quoted = std::get_if<MaiQuotePart>(&part.body))
                     saved |= QString::fromStdString(quoted->messageId) == quotedId;
     QVERIFY(saved);
+}
+
+void AgentPanelSessionTest::messageMenuReplyUsesExistingQuoteAndPreservesDraft() {
+    AgentController controller(std::make_unique<CapturingModel>(), QString());
+    AgentChatPanel panel(controller);
+    panel.resize(800, 650);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const QString session = controller.createSession(QDir::currentPath());
+    panel.openSession(session);
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(editor && send && view);
+    editor->setPlainText(QStringLiteral("Owned original message"));
+    send->click();
+    controller.agent().waitIdle();
+    QTRY_COMPARE(send->toolTip(), QStringLiteral("发送消息"));
+    QTRY_VERIFY(!panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).isEmpty());
+    const QString id = panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).first()
+                           ->property("messageId").toString();
+    QVERIFY(!view->itemRect(id).isEmpty());
+    editor->setPlainText(QStringLiteral("Owned retained draft"));
+    bool offered = false;
+    bool captured = true;
+    QTimer driver;
+    driver.setSingleShot(true);
+    connect(&driver, &QTimer::timeout, [&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        for (auto* button : popup->findChildren<QToolButton*>()) {
+            if (button->text() != QStringLiteral("回复")) continue;
+            offered = true;
+            captured = captureAgentFixture(*popup, QStringLiteral("reply-menu-local"));
+            button->click();
+            return;
+        }
+        popup->close();
+    });
+    driver.start(80);
+    const QPoint point = view->itemRect(id).center().toPoint() - QPoint(0, view->verticalScrollBar()->value());
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, view->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(view->viewport(), &event);
+    QVERIFY(offered);
+    QVERIFY(captured);
+    auto* strip = panel.findChild<QWidget*>(QStringLiteral("agentQuoteStrip"));
+    QVERIFY(strip && strip->isVisible());
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned retained draft"));
+    QVERIFY(captureAgentFixture(panel, QStringLiteral("reply-composer-local")));
+    send->click();
+    controller.agent().waitIdle();
+    QTRY_VERIFY(!strip->isVisible());
+    bool referenced = false;
+    for (const auto& message : controller.agent().listMessages(session.toStdString()))
+        if (message.role == MaiRole::User)
+            for (const auto& part : message.parts)
+                if (const auto* quote = std::get_if<MaiQuotePart>(&part.body))
+                    referenced |= QString::fromStdString(quote->messageId) == id;
+    QVERIFY(referenced);
 }
 
 void AgentPanelSessionTest::importedHistoryShowsPassiveOriginalTextAcrossRestore() {
