@@ -43,7 +43,7 @@ iOS SwiftUI/C ABI and SessionSync command transport. No new service or executor.
   wire local and remote owners, complete UTF-8 paging, no-op/partial edits, retained
   drafts and idempotent retries. Test long existing titles without truncation.
 - [x] Add Android ordinary dialog/menu/lifecycle handling and deterministic tests.
-- [ ] Consume the exact shared backend on Mac/iOS, then add iOS ordinary model
+- [x] Consume the exact shared backend on Mac/iOS, then add iOS ordinary model
   bridge, owner routing and management sheet/entry with equivalent safeguards.
 
 ## Verification and delivery
@@ -59,5 +59,10 @@ iOS SwiftUI/C ABI and SessionSync command transport. No new service or executor.
   after final UI text/fixes. Retain original failures and all platform limits.
 - [x] Record tests, runtime/app-alive constraints, no live tasks/provider calls,
   scope upgrade cost and unchanged installed/released builds in diagnostics.
-- [ ] Commit/push reviewed Windows/Android/backend checkpoint, supply exact inputs for downstream
-  consumers and bind their results. Root remains the only committer/publisher.
+- [x] Commit/push reviewed Windows/Android/backend checkpoint4c051ba2 and supply
+  exact inputs for downstream consumers. Root remains the only committer/publisher.
+- [x] Bind Mac native/iOS results to the final twelve canonical source inputs.
+  Native C ABI, eight ordinary Swift unit cases and real owned Simulator entry,
+  periodic CRUD/owner receipts and cancel regressions passed. Retain the original
+  missing-entry/cancel REDs and driver preparation failures. Normal unsigned
+  Simulator Release compiles/links; no real-device or installed-user acceptance.

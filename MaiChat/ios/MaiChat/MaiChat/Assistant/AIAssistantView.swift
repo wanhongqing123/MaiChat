@@ -84,6 +84,7 @@ struct AIAssistantView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSessions = false
     @State private var showActions = false
+    @State private var sessionTaskOwner: AISessionTaskOwner?
     @State private var confirmClear = false
     @State private var imageSources = AIImageSourceFrameStore()
     @State private var confirmRemoteDelete = false
@@ -203,6 +204,9 @@ struct AIAssistantView: View {
                             isAttachmentPanelPresented = false
                             showActions = false
                             openSessionDrawer(wideLayout: wideLayout)
+                        },
+                        openTasks: model.sessionTaskOwner.map { owner in
+                            { sessionTaskOwner = owner }
                         },
                         openActions: {
                             #if DEBUG
@@ -380,6 +384,12 @@ struct AIAssistantView: View {
             set: { if !$0 { browser.dismissPage() } }
         )) {
             AIAssistantBrowserScreen(browser: browser)
+        }
+        .sheet(item: $sessionTaskOwner) { owner in
+            AISessionTaskManagementView(model: model, owner: owner)
+        }
+        .onChange(of: model.sessionTaskOwner?.id) { identity in
+            if sessionTaskOwner?.id != identity { sessionTaskOwner = nil }
         }
         .simultaneousGesture(sessionDrawerGesture(wideLayout: wideLayout, width: width))
         .onChange(of: sessionDrawerGestureActive) { active in
@@ -1311,12 +1321,17 @@ private struct AIAssistantMessageList: View {
 
 private struct AIHeader: View {
     let openSessions: () -> Void
+    let openTasks: (() -> Void)?
     let openActions: () -> Void
     let openVideoCircle: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
             AIHeaderButton(systemImage: "sidebar.left", label: "对话列表", action: openSessions)
+            if let openTasks {
+                AIHeaderButton(systemImage: "clock", label: "定时任务", action: openTasks)
+                    .accessibilityIdentifier("ai-session-tasks-entry")
+            }
             Spacer()
             if let openVideoCircle {
                 AIHeaderButton(systemImage: "play.rectangle.on.rectangle",

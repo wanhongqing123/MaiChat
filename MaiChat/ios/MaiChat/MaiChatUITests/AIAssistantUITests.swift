@@ -403,6 +403,140 @@ final class AIAssistantUITests: XCTestCase {
         screenshot.name = "remote-tool-details-state-contract"; screenshot.lifetime = .keepAlways; add(screenshot)
     }
 
+    /// The owned tool-order conversation skips model/bootstrap I/O. Opening and
+    /// closing ordinary management must leave its existing transcript intact.
+    /// An unavailable task backend must produce an error in that sheet, never a
+    /// synthetic empty list or a model request to discover the current tasks.
+    @MainActor func testSessionTaskCancelDoesNotOpenTheEditor() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--app-bars-layout-ui-test", "--tool-order-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_SESSION_TASK_UI_FIXTURE"] = "1"
+        app.launch(); defer { app.terminate() }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "任务样本已准备"),
+            object: app.staticTexts["ai-session-tasks-fixture-status"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed)
+        app.buttons["创作中心"].tap(); app.buttons["ai-session-tasks-entry"].tap()
+        let seed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "自有周期任务")).firstMatch
+        XCTAssertTrue(seed.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["ai-task-title"].exists)
+        let id = String(seed.identifier.dropFirst("ai-session-task-".count))
+        app.buttons["ai-session-task-cancel-" + id].tap()
+        let visible = XCTAttachment(screenshot: app.screenshot())
+        visible.name = "ordinary-task-cancel-control"; visible.lifetime = .keepAlways; add(visible)
+        XCTAssertFalse(app.textFields["ai-task-title"].exists, "取消动作不能同时打开编辑器")
+        let confirm = app.alerts.buttons["取消任务"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.alerts.buttons["保留"].tap()
+    }
+
+    @MainActor func testSessionTasksOrdinaryCreateEditCancelAndOwnerReceipts() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--app-bars-layout-ui-test", "--tool-order-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_SESSION_TASK_UI_FIXTURE"] = "1"
+        app.launchEnvironment["MAICHAT_SESSION_TASK_RPC_CHECKS"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let prepared = app.staticTexts["ai-session-tasks-fixture-status"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "任务样本已准备"), object: prepared)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 20), .completed, prepared.label)
+        app.buttons["创作中心"].tap()
+        app.buttons["ai-session-tasks-entry"].tap()
+        let seed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "自有周期任务")).firstMatch
+        XCTAssertTrue(seed.waitForExistence(timeout: 10))
+        let first = XCTAttachment(screenshot: app.screenshot())
+        first.name = "ordinary-task-list"; first.lifetime = .keepAlways; add(first)
+        seed.tap()
+        let seedBody = app.textViews["ai-task-instruction"]
+        XCTAssertTrue(seedBody.waitForExistence(timeout: 5))
+        XCTAssertTrue((seedBody.value as? String ?? "").contains("中🙂"), "跨4096字节的UTF8必须先完整拼接")
+        app.buttons["返回"].firstMatch.tap()
+        app.buttons["ai-session-tasks-create"].tap()
+        let title = app.textFields["ai-task-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap(); title.typeText("Owned repeating task")
+        let body = app.textViews["ai-task-instruction"]
+        body.tap(); body.typeText("Owned UI task instruction.")
+        let repeatSwitch = app.switches["ai-task-repeating"]
+        XCTAssertTrue(repeatSwitch.exists)
+        XCTAssertEqual(repeatSwitch.value as? String, "0")
+        let form = app.collectionViews.containing(.switch, identifier: "ai-task-repeating").firstMatch
+        XCTAssertTrue(form.exists)
+        // Coordinate taps do not auto-scroll. Scroll the Form's outside margin,
+        // not its nested TextEditor, until the toggle is above the keyboard.
+        for _ in 0..<3 {
+            let bottom = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : app.windows.firstMatch.frame.maxY
+            if repeatSwitch.frame.maxY < bottom - 12 { break }
+            form.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)).press(forDuration: 0.05,
+                thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.15)))
+        }
+        let visibleBottom = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : app.windows.firstMatch.frame.maxY
+        XCTAssertLessThan(repeatSwitch.frame.maxY, visibleBottom - 12)
+        XCTAssertGreaterThan(repeatSwitch.frame.minY, 140)
+        XCTAssertEqual(body.value as? String, "Owned UI task instruction.")
+        // SwiftUI exposes the whole Form row as the switch element. Its center
+        // is the label, so tap the visible trailing toggle rather than that row.
+        repeatSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: repeatSwitch)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        XCTAssertTrue(app.textFields["ai-task-repeat-seconds"].exists)
+        let repeatingEditor = XCTAttachment(screenshot: app.screenshot())
+        repeatingEditor.name = "ordinary-task-repeating-enabled"; repeatingEditor.lifetime = .keepAlways; add(repeatingEditor)
+        app.buttons["ai-task-save"].tap()
+        let created = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Owned repeating task")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 10))
+        let taskRowID = created.identifier
+        created.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Owned repeating task".count))
+        title.typeText("Owned edited task")
+        app.buttons["ai-task-save"].tap()
+        let edited = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Owned edited task")).firstMatch
+        XCTAssertTrue(edited.waitForExistence(timeout: 10))
+        XCTAssertTrue(edited.label.contains("每 1 小时"))
+        let taskID = String(taskRowID.dropFirst("ai-session-task-".count))
+        let cancel = app.buttons["ai-session-task-cancel-" + taskID]
+        XCTAssertTrue(cancel.exists)
+        cancel.tap()
+        let confirm = app.alerts.buttons["取消任务"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
+        let canceled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "已取消"), object: edited)
+        XCTAssertEqual(XCTWaiter.wait(for: [canceled], timeout: 10), .completed)
+        let end = XCTAttachment(screenshot: app.screenshot())
+        end.name = "ordinary-task-created-edited-canceled"; end.lifetime = .keepAlways; add(end)
+        app.buttons["ai-session-tasks-close"].tap()
+        XCTAssertTrue(app.staticTexts["先检查文件，再执行处理。"].exists)
+    }
+
+    @MainActor func testSessionTasksHaveAnOrdinaryConversationEntry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test",
+                               "--app-bars-layout-ui-test", "--tool-order-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
+        app.buttons["创作中心"].tap()
+        XCTAssertTrue(app.staticTexts["先检查文件，再执行处理。"].waitForExistence(timeout: 10))
+        let entry = app.buttons["ai-session-tasks-entry"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "当前会话必须有普通任务管理入口")
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+        let close = app.buttons["ai-session-tasks-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ai-session-tasks-runtime-notice"].exists)
+        XCTAssertTrue(app.staticTexts["ai-session-tasks-error"].waitForExistence(timeout: 5),
+                      "自有未配置后端必须显式报错，不得伪造空任务列表")
+        close.tap()
+        XCTAssertFalse(close.exists)
+        XCTAssertTrue(app.staticTexts["先检查文件，再执行处理。"].exists)
+    }
+
     @MainActor func testToolRunsStayBetweenTheirOwnTextDuringStreaming() {
         continueAfterFailure = false
         let app = XCUIApplication()

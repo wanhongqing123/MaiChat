@@ -348,6 +348,7 @@ private struct AppBarsLayoutUITestRoot: View {
     @StateObject private var appState = RemoteIMAppState(loadedSettings: .empty)
     @State private var prepared = false
     @State private var toolOrderStage = 0
+    @State private var sessionTaskFixtureStatus = "正在准备任务样本"
 
     var body: some View {
         RootView()
@@ -363,6 +364,11 @@ private struct AppBarsLayoutUITestRoot: View {
                             fromUserID: "bars-peer-34", now: Date(timeIntervalSince1970: 2000))
                     }
                     .accessibilityIdentifier("fixture-append-group-message")
+                }
+                if ProcessInfo.processInfo.arguments.contains("--tool-order-ui-test"),
+                   ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_UI_FIXTURE"] == "1" {
+                    Text(sessionTaskFixtureStatus).font(AppTypography.metadata)
+                        .accessibilityIdentifier("ai-session-tasks-fixture-status")
                 }
                 if ProcessInfo.processInfo.arguments.contains("--tool-order-ui-test") {
                     Button("追加下一段工具") {
@@ -417,6 +423,34 @@ private struct AppBarsLayoutUITestRoot: View {
                         text: markdown, direction: .incoming, status: .sent,
                         createdAt: Date(timeIntervalSince1970: 1000)))
                 }
+                // Only this isolated Simulator scenario adds owned image/history
+                // samples; production message loading and actions stay unchanged.
+                if ProcessInfo.processInfo.arguments.contains("--im-message-menu-position-ui-test"),
+                   ProcessInfo.processInfo.arguments.contains("--my-settings-ui-test"),
+                   ProcessInfo.processInfo.arguments.contains("--app-bars-layout-ui-test"),
+                   let testID = ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"],
+                   UUID(uuidString: testID) != nil {
+                    let image = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 320)).image { context in
+                        UIColor.systemBlue.setFill()
+                        context.fill(CGRect(x: 0, y: 0, width: 240, height: 320))
+                    }
+                    let imageURL = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("owned-message-menu-\(testID).png")
+                    if let bytes = image.pngData(), (try? bytes.write(to: imageURL)) != nil {
+                        messages.append(RemoteIMMessage(fromUserID: "bars-peer-34", toUserID: owner,
+                            text: Array(repeating: "Owned long message before the image.", count: 30).joined(separator: "\n"),
+                            direction: .incoming, status: .sent,
+                            createdAt: Date(timeIntervalSince1970: 1001)))
+                        messages.append(RemoteIMMessage(fromUserID: owner, toUserID: "bars-peer-34",
+                            text: "", imageAttachment: RemoteIMImageAttachment(localFilePath: imageURL.path,
+                                width: 240, height: 320, sizeBytes: bytes.count),
+                            direction: .outgoing, status: .sent,
+                            createdAt: Date(timeIntervalSince1970: 1002)))
+                        messages.append(RemoteIMMessage(fromUserID: "bars-peer-34", toUserID: owner,
+                            text: "Owned message after the image.", direction: .incoming, status: .sent,
+                            createdAt: Date(timeIntervalSince1970: 1003)))
+                    }
+                }
                 appState.masterUserID = owner
                 appState.chatState = MasterChatState(ownerUserID: owner,
                                                      contacts: contacts, messages: messages)
@@ -431,6 +465,13 @@ private struct AppBarsLayoutUITestRoot: View {
                 AIAssistantModel.shared.installHistoryUITestFixture(markdown: markdown)
                 if ProcessInfo.processInfo.arguments.contains("--tool-order-ui-test") {
                     AIAssistantModel.shared.installToolOrderUITestFixture(stage: 0)
+                    if ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_UI_FIXTURE"] == "1",
+                       let id = ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"],
+                       UUID(uuidString: id) != nil {
+                        Task { @MainActor in
+                            sessionTaskFixtureStatus = await AIAssistantModel.shared.installOwnedSessionTaskFixture(testID: id)
+                        }
+                    }
                 }
                 if ProcessInfo.processInfo.arguments.contains("--drawer-font-ui-test") {
                     AIAssistantModel.shared.installDrawerFontUITestFixture()

@@ -61,6 +61,8 @@ targets:
           -framework CFNetwork -framework SystemConfiguration
           -framework Foundation -framework Metal -framework MetalKit -framework Accelerate
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+  # Shared task DTO/paging contracts live in MaiChatCore/Assistant and are compiled
+  # by the ordinary framework consumed by both the App and MaiChatTests.
   MaiChatCore:
     type: framework
     platform: iOS

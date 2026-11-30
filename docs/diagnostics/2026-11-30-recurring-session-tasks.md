@@ -139,3 +139,99 @@ with source overlays, not a new public package or installed-user App acceptance.
 Thirty-seven changed product/build/test inputs were recorded; Windows-consuming
 inputs match the normal lane by canonical LF bytes, while Android uses the main
 source directly. Raw CRLF hashes are not conflated with Git blob hashes.
+
+## Historical iOS continuation checkpoint
+
+Checkpoint4c051ba27c984ec9473e542b8a11a796798f051a is pushed; its37 recorded
+product inputs match the committed Git blobs. The ordinary iOS task sheet and
+owner command integration are still pending. A focused XCTest entry case is
+prepared using the existing owned tool-order conversation and app-bars launch
+flag, with no live model/bootstrap operation. It requires a visible, hittable
+ordinary entry, runtime notice, explicit unavailable-backend error, and closing
+without losing the original transcript. This case has not run on Windows and
+must not be reported as RED/GREEN before a Mac consumer actually executes it.
+
+Read-only integration inspection identified an important adapter prerequisite:
+AIBackend.requestAgentData currently adds force to ordinary operations except
+tool_detail and im_session_binding. The strict session_task_* C ABI forwards
+unknown fields to the shared allowlist, so the new Swift task bridge must omit
+force as well. Existing string-only request/AIResponse projections also cannot
+substitute for the typed task JSON and byte-page receipts. This is an integration
+requirement, not an observed failure of a finished iOS task UI.
+
+## Final iOS ordinary management consumer
+
+The iOS implementation now uses the ordinary typed C ABI on its backend actor,
+with the five task actions excluded from the common implicit force field. A
+captured account/session/local-or-remote owner and selection/submission generation
+bind the sheet. Remote management uses the authenticated owner command path and
+waits for typed business receipts; ACK alone cannot finish it. Attempt tokens
+fence stale timeout/send failures while a matching same-ID business result can
+settle a retry. Owned transport self-checks replace only the authenticated I/O/ACK
+boundary, not the production pending/receipt handlers or owner native store.
+No real account/server cross-device transport test is claimed.
+
+The visible clock entry opens an ordinary task sheet with summaries, next time,
+status and latest result. Full instruction pages are joined as original Data
+before strict UTF-8 decoding. Editor saves omit unchanged fields, preserve CRLF
+bytes and unchanged overdue time, and retain drafts/retry identity on failure.
+Equal/newer duplicate task summaries update existing paged rows instead of
+discarding a newly observed revision. Cancel has an explicit borderless style:
+the default List row action previously also opened details when cancel was hit.
+
+Normal Mac/iOS observations retained in the final safe proof:
+
+- Native MaiMobileAgentTests task-only build0/23.231s and actual owned iOS26.5
+  Simulator arm64 execution0/0.708s.
+- Normal old App plus final entry test build0/50.277s; actual missing-entry
+  assertion RED65/29.336s, followed by ordinary entry GREEN.
+- Eight ordinary Foundation contract tests passed, zero failures,1.743s.
+- Independent cancel case, with no editor visible before the tap, RED11.355s;
+  only the cancel button style changed, then the same case GREEN11.831s.
+- Full ordinary native create-hourly/edit-title/retain-interval/cancel/result-row
+  and owner receipt checks GREEN37.829s, normal build0/22.264s. Close preserves
+  the original conversation transcript. A separate exit0/40.835s replay was for
+  retained video review, not replacement of earlier observations.
+
+Preparation failures remain separate. Synthetic Envelope.id initially used a
+UUID string instead of the actual Int protocol; the fixture was corrected without
+changing business assertions. XCTest taps initially hit a whole-row switch label
+or an offscreen point, leaving the actual toggle off and creating a genuine
+one-shot task. The driver now scrolls the containing Form, checks visible bounds
+and unchanged instruction, verifies switch0-to1 and the interval field, then
+retains the original hourly/canceled-state assertions. No Core interval behavior
+was changed to turn these preparation failures green.
+
+Final source is base866a7e9bfaf2532026c102dc44a6873c08c39252 plus twelve verified
+iOS inputs (nine Task and three separately documented popup inputs). Root checked
+the source-only package497754B/SHA256
+12d193cadab2a326b64f56680040e209f87dacd76568be1ad44a2aa08224ab93,
+all17 members and six Git-before blobs. The runtime safe-proof package548180B,
+SHA256 c6a1dc51dc565de3ad2a385cf015af89a63628b54e0f1b5ee0a4fd2d3996ffad,
+has49 rehashed members; all twelve final canonical source inputs match Root's
+working source. Core tree b3163b38d28a8b8f9780135644cee959a41b839c is unchanged
+by the iOS continuation.
+
+The final normal unsigned arm64 Simulator Release built/linked0/130.500s,
+SDK27.1/minimum16. It was not installed, signed for delivery or launched. Mac
+records its executable SHA256
+b7c29ca4a5f17fb288f6f24dd1fb20a3693aaf1c06a89b453e4047ff6038b093.
+Mac checked all six complete Skill source byte sequences in the actual Debug
+dylib, Release executable and C++ archive. Root checked those eighteen reported
+fingerprints against its source, including builtin-agent7066B/SHA5fb2c1fd…;
+large binaries/video were not attached, so Root does not claim independent binary
+rehashing. Task replay had the same nine Task inputs with earlier Chat DEBUG
+probes; final probe-free Chat had its own same-case run and final Release build.
+
+Mac watched retained workflow frames and terminal stills. Root viewed the three
+received list/editor/canceled image-channel PNGs. Their1290x2796 dimensions and
+visible content were checked, but received raw bytes differ from the original
+PNG fingerprints in the external visual manifest; no raw equality or cause of
+the difference is asserted. Mac retains the original PNGs/video privately.
+
+The existing owned custom Simulator was shut down successfully. Default device
+set plist hashes before/after match. No user App/iPhone installation, live user
+schedule, provider/model/backend request, SDK download, signing/profile change,
+Release upload or publish occurred. Windows/Android earlier checks retain their
+original platform bounds; Android physical/emulator and iOS real-device behavior
+for this new feature are not inferred from JVM, Simulator or compile results.

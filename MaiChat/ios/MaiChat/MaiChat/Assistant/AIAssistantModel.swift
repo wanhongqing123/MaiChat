@@ -628,13 +628,19 @@ private actor AIRemoteSessionTransport {
         let commandID: String?
         let result: LifecycleResult?
         let toolDetailInputsAreTyped: Bool
+        let sessionTaskRequest: AISessionTaskRequest?
+        let sessionTaskResponse: AISessionTaskResponse?
 
         // Detail failures still need a small legal binding when an untrusted peer
         // sends an object/string instead of a byte cursor. Other command decoders
         // retain their original strict behavior.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            let detail = (try? c.decode(String.self, forKey: .action)) == "get_tool_detail"
+            let actionName = try? c.decode(String.self, forKey: .action)
+            let taskAction = actionName.flatMap(AISessionTaskAction.init(rawValue:))
+            let detail = actionName == "get_tool_detail" || taskAction != nil
+            sessionTaskRequest = taskAction == nil ? nil : try? AISessionTaskRequest.decodePayload(from: decoder)
+            sessionTaskResponse = try? c.decodeIfPresent(AISessionTaskResponse.self, forKey: .result)
             func read<T: Decodable>(_ type: T.Type, _ key: CodingKeys) throws -> T? {
                 if detail { return try? c.decodeIfPresent(type, forKey: key) }
                 return try c.decodeIfPresent(type, forKey: key)
@@ -1832,7 +1838,8 @@ actor AIAssistantBackend {
         request["op"] = operation
         // tool_detail has a strict read-only allowlist; snapshot's force flag
         // is not part of that operation and must not leak through the common ABI.
-        if operation != "tool_detail" && operation != "im_session_binding" { request["force"] = force }
+        if operation != "tool_detail" && operation != "im_session_binding" &&
+            AISessionTaskAction(rawValue: operation) == nil { request["force"] = force }
         let data = try JSONSerialization.data(withJSONObject: request)
         guard let text = String(data: data, encoding: .utf8),
             let response = text.withCString({ maiMobileAgentRequest(UnsafeMutableRawPointer(bitPattern: address), $0) })
@@ -1843,6 +1850,56 @@ actor AIAssistantBackend {
         defer { maiMobileAgentFree(response) }
         return Data(String(cString: response).utf8)
     }
+
+    // 普通任务数据保留类型和完整 Base64 页，避免 AIResponse/String-only 适配丢失字段。
+    func manageSessionTasks(_ request: AISessionTaskRequest, session: String) throws -> Data {
+        try checkLifecycle()
+        guard initialized else {
+            throw AIBackendError(message: "本机会话尚未准备好，请重新打开创作中心", code: "not_configured")
+        }
+        let encoded = try request.nativeData(sessionID: session)
+        guard var fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            throw AIBackendError(message: "任务参数无效")
+        }
+        fields.removeValue(forKey: "op")
+        return try requestAgentData(request.action.rawValue, values: fields)
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    // 复用既有 tool-order 宿主；只配置自有 tmp 数据库，任务到期两小时后，绝不发起模型请求。
+    func prepareOwnedSessionTaskFixture(testID: String) throws -> [String] {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--ai-ui-test"), args.contains("--tool-order-ui-test"),
+              args.contains("--app-bars-layout-ui-test"), UUID(uuidString: testID) != nil,
+              ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_UI_FIXTURE"] == "1", !initialized else {
+            throw AIBackendError(message: "自有任务夹具未授权")
+        }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OwnedSessionTasks-" + testID, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // This owned fixture exercises ordinary local tasks, not account publication.
+        // Register before configure, as required by the existing callback ABI.
+        guard maiMobileAgentSetChangeHandler(UnsafeMutableRawPointer(bitPattern: address), nil) == 1 else {
+            throw AIBackendError(message: "自有任务夹具的通知隔离失败")
+        }
+        _ = try requestAgentOperation("configure", values: ["model": "test", "apiKey": "unused-owned-fixture",
+            "baseUrl": "http://127.0.0.1:9", "workspace": directory.path,
+            "appRoot": directory.path, "database": directory.appendingPathComponent("sessions.db").path])
+        initialized = true; root = directory
+        guard let first = try requestAgentOperation("create").id,
+              let other = try requestAgentOperation("create").id else {
+            throw AIBackendError(message: "自有任务会话创建失败")
+        }
+        let body = String(repeating: "a", count: 4095) + "中🙂\r\n" + String(repeating: "tail\r\n", count: 800)
+        let fields: [String: AISessionTaskValue] = ["title": .string("自有周期任务"),
+            "instruction": .string(body), "repeat_interval_seconds": .integer(3600),
+            "execute_at_utc_ms": .integer(Int64(Date().addingTimeInterval(7200).timeIntervalSince1970 * 1000))]
+        let request = try AISessionTaskRequest(action: .create, requestID: "owned_seed", fields: fields)
+        let bytes = try manageSessionTasks(request, session: first)
+        _ = try AISessionTaskResponse.decode(bytes, request: request, sessionID: first)
+        return [first, other]
+    }
+    #endif
 
     /// 准备当前账号的工作区、模型凭证和 C++ Agent，返回界面可使用的设置与路径。
     /// 已初始化时复用同一后端，避免页面反复进入时重建数据库连接和任务状态。
@@ -2506,6 +2563,17 @@ final class AIAssistantModel: ObservableObject {
         var timeout: Task<Void, Never>?
     }
     private var pendingToolDetails: [String: PendingToolDetail] = [:]
+    private struct PendingSessionTaskOperation {
+        let fence: AISessionTaskAttemptFence
+        let request: AISessionTaskRequest
+        let requesterLogin: String
+        let continuation: CheckedContinuation<AISessionTaskResponse, Error>
+        var timeout: Task<Void, Never>?
+    }
+    private var pendingSessionTaskOperations: [String: PendingSessionTaskOperation] = [:]
+    private var sessionTaskPayloadByID: [String: Data] = [:]
+    private var sessionTaskPayloadOrder: [String] = []
+
     private var nextToolDetailCacheOrder: UInt64 = 0
     private var remoteFilesByCommandID: [String: (key: String, files: [AIImportedFile])] = [:]
     private var remoteDeliveryPendingIDs: Set<String> = []
@@ -2524,8 +2592,8 @@ final class AIAssistantModel: ObservableObject {
     private var appearingTask: Task<Void, Never>?
     private var pendingInitialPage: (session: String, newestID: String)?
     private var loadingOlderMessages = false
-    private var selectionGeneration = 0
-    private var submissionGeneration = 0
+    private var selectionGeneration = 0 { didSet { cancelSessionTaskOperations() } }
+    private var submissionGeneration = 0 { didSet { cancelSessionTaskOperations() } }
     private struct RemoteSteeringConfirmation {
         let remote: AIRemoteSession
         let questionID: String?
@@ -3506,6 +3574,13 @@ final class AIAssistantModel: ObservableObject {
             await applyRemoteCommand(envelope)
             return
         }
+        if envelope.kind == "event", envelope.payload.type == "command_result",
+           let id = envelope.payload.commandID, (id.hasPrefix("ios-task-") || pendingSessionTaskOperations[id] != nil) {
+            if let response = envelope.payload.sessionTaskResponse {
+                await applySessionTaskReceipt(response, commandID: id, envelope: envelope)
+            }
+            return
+        }
         guard envelope.kind == "event",
               let transferID = envelope.payload.transferID,
               let index = envelope.payload.chunkIndex,
@@ -3543,6 +3618,15 @@ final class AIAssistantModel: ObservableObject {
 
     private func applyRemotePayload(_ data: Data,
                                     envelope: AIRemoteSessionTransport.Envelope) async {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["type"] as? String == "command_result", let id = object["command_id"] as? String,
+           (id.hasPrefix("ios-task-") || pendingSessionTaskOperations[id] != nil) {
+            if let raw = object["result"], let bytes = try? JSONSerialization.data(withJSONObject: raw),
+               let response = try? JSONDecoder().decode(AISessionTaskResponse.self, from: bytes) {
+                await applySessionTaskReceipt(response, commandID: id, envelope: envelope)
+            }
+            return
+        }
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String,
@@ -3796,6 +3880,298 @@ final class AIAssistantModel: ObservableObject {
         reconcileQuestionAnswerEchoes()
         reconcileRemoteToolDetailRevisions()
         Task { @MainActor [weak self] in await self?.outgoingPump?.publish() }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private var taskTestRequesterLogin: String?
+    private var taskTestSend: ((AIRemoteSession, String, Data) async throws -> Void)?
+    private var taskTestReply: ((AIRemoteSessionTransport.Envelope, [String: Any]) -> Void)?
+    private var sessionTaskFixtureEnabled: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--ai-ui-test") && args.contains("--tool-order-ui-test") &&
+            args.contains("--app-bars-layout-ui-test") &&
+            ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_UI_FIXTURE"] == "1"
+    }
+    func installOwnedSessionTaskFixture(testID: String) async -> String {
+        guard sessionTaskFixtureEnabled else { return "未启用任务样本" }
+        do {
+            let ids = try await backend.prepareOwnedSessionTaskFixture(testID: testID)
+            sessions = [AISession(id: ids[0], title: "自有任务会话", busy: false),
+                        AISession(id: ids[1], title: "另一自有会话", busy: false)]
+            selectedRemote = nil; selected = ids[0]; selectionGeneration &+= 1
+            configured = true; ready = true; historyLoaded = true
+            if ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_RPC_CHECKS"] == "1" {
+                try await runOwnedSessionTaskReceiptChecks()
+            }
+            return "任务样本已准备"
+        } catch { return "任务样本失败：" + error.localizedDescription }
+    }
+    // 测真实 production pending/receipt 分支；只替换既有认证传输边界，不连接服务端。
+    private func runOwnedSessionTaskReceiptChecks() async throws {
+        func require(_ value: Bool, _ text: String) throws {
+            if !value { throw AISessionTaskError.invalid("任务路由校验失败：" + text) }
+        }
+        let priorRemote = selectedRemote, priorCatalog = remoteSessions
+        let remote = AIRemoteSession(sessionID: "owned_remote_session", title: "Owned remote", updatedAt: 0,
+            busy: false, deviceSlot: "mac", deviceName: "Owned Mac", deviceID: "owned_device",
+            loginSessionID: "owner_login", online: true)
+        taskTestRequesterLogin = "owned_requester_login"
+        taskTestSend = { _, _, _ in } // transport ACK alone deliberately emits no business receipt
+        defer {
+            cancelSessionTaskOperations()
+            taskTestSend = nil; taskTestReply = nil; taskTestRequesterLogin = nil
+            selectedRemote = priorRemote; remoteSessions = priorCatalog; selectionGeneration &+= 1
+        }
+        selectedRemote = remote; remoteSessions = [remote]; selectionGeneration &+= 1
+        let owner = try { () throws -> AISessionTaskOwner in
+            guard let value = sessionTaskOwner else { throw AISessionTaskError.invalid("owner missing") }
+            return value
+        }()
+        let request = try AISessionTaskRequest(action: .list, requestID: "ios-task-owned-retry")
+        func waitPending(_ id: String) async throws -> UUID {
+            for _ in 0..<200 {
+                if let value = pendingSessionTaskOperations[id] { return value.fence.attempt }
+                await Task.yield()
+            }
+            throw AISessionTaskError.invalid("pending missing")
+        }
+        var ownedEnvelopeID = 1
+        func event(_ requestID: String, slot: String = "mac", login: String = "owner_login",
+                   session: String = "owned_remote_session", resultRequest: String? = nil)
+            throws -> AIRemoteSessionTransport.Envelope {
+            let result: [String: Any] = ["ok": true, "session_id": session,
+                "requestId": resultRequest ?? requestID, "tasks": [], "has_more": false, "next_offset": 0]
+            defer { ownedEnvelopeID += 1 }
+            let raw: [String: Any] = ["id": ownedEnvelopeID, "kind": "event", "session_id": session,
+                "client_message_id": requestID, "from_slot": slot, "from_login_session_id": login,
+                "payload": ["type": "command_result", "command_id": requestID, "result": result]]
+            return try JSONDecoder().decode(AIRemoteSessionTransport.Envelope.self,
+                from: JSONSerialization.data(withJSONObject: raw))
+        }
+        func deliver(_ envelope: AIRemoteSessionTransport.Envelope) async throws {
+            guard let response = envelope.payload.sessionTaskResponse else {
+                throw AISessionTaskError.invalid("owned typed receipt missing")
+            }
+            let result = try JSONSerialization.jsonObject(with: JSONEncoder().encode(response))
+            let data = try JSONSerialization.data(withJSONObject: ["type": "command_result",
+                "command_id": envelope.clientMessageID, "result": result])
+            // Test the decoded business-payload path. The authenticated inbox/ACK boundary is mocked.
+            await applyRemotePayload(data, envelope: envelope)
+        }
+        let first = Task { @MainActor in
+            do { _ = try await manageSessionTasks(owner: owner, request: request); return false }
+            catch { return true }
+        }
+        let oldAttempt = try await waitPending(request.requestID)
+        finishSessionTaskOperation(request.requestID, attempt: oldAttempt,
+            result: .failure(AISessionTaskError.invalid("owned timeout")))
+        let timedOut = await first.value
+        try require(timedOut, "first timeout")
+        let latest = Task { @MainActor in try await manageSessionTasks(owner: owner, request: request) }
+        let newAttempt = try await waitPending(request.requestID)
+        try require(newAttempt != oldAttempt, "attempt identity")
+        finishSessionTaskOperation(request.requestID, attempt: oldAttempt,
+            result: .failure(AISessionTaskError.invalid("late old send error")))
+        try require(pendingSessionTaskOperations[request.requestID]?.fence.attempt == newAttempt,
+                    "old error consumed retry")
+        try await deliver(event(request.requestID, slot: "other_device"))
+        try await deliver(event(request.requestID, login: "stale_login"))
+        try await deliver(event(request.requestID, session: "wrong_room"))
+        try await deliver(event(request.requestID, resultRequest: "wrong_request"))
+        try require(pendingSessionTaskOperations[request.requestID]?.fence.attempt == newAttempt,
+                    "mismatched business receipt")
+        try await deliver(event(request.requestID))
+        let accepted = try await latest.value
+        try require(accepted.ok && accepted.tasks?.isEmpty == true, "same-ID business receipt")
+        let canceledRequest = try AISessionTaskRequest(action: .list, requestID: "ios-task-owned-selection")
+        let canceled = Task { @MainActor in
+            do { _ = try await manageSessionTasks(owner: owner, request: canceledRequest); return false }
+            catch is CancellationError { return true }
+            catch { return false }
+        }
+        _ = try await waitPending(canceledRequest.requestID)
+        selectionGeneration &+= 1
+        let selectionCanceled = await canceled.value
+        try require(selectionCanceled, "selection did not cancel")
+
+        // Owner side uses actual ordinary native store; unknown force must be rejected, not silently dropped.
+        selectedRemote = nil; remoteSessions = priorCatalog; selectionGeneration &+= 1
+        var reply: [String: Any]?
+        taskTestReply = { _, value in reply = value }
+        func command(_ fields: [String: Any]) throws -> AIRemoteSessionTransport.Envelope {
+            defer { ownedEnvelopeID += 1 }
+            let raw: [String: Any] = ["id": ownedEnvelopeID, "kind": "command", "session_id": selected,
+                "client_message_id": "owned_command", "from_slot": "mac", "from_login_session_id": "peer_login",
+                "payload": fields]
+            return try JSONDecoder().decode(AIRemoteSessionTransport.Envelope.self,
+                from: JSONSerialization.data(withJSONObject: raw))
+        }
+        await performSessionTaskCommand(try command(["action": "session_task_list", "requestId": "owner_read"]))
+        try require(reply?["ok"] as? Bool == true && reply?["session_id"] as? String == selected,
+                    "owner native ordinary read")
+        await performSessionTaskCommand(try command([
+            "action": "session_task_list", "requestId": "owner_bad_force", "force": false]))
+        try require(reply?["ok"] as? Bool == false && reply?["errorCode"] as? String == "invalid_input",
+                    "owner force allowlist")
+        await performSessionTaskCommand(try command([
+            "action": "session_task_list", "requestId": "owner_bad_session", "session": "other_session"]))
+        try require(reply?["ok"] as? Bool == false && reply?["session_id"] as? String == selected,
+                    "owner session override")
+    }
+    #endif
+
+    private func currentSessionTaskRequesterLogin() async -> String? {
+        #if DEBUG && targetEnvironment(simulator)
+        if sessionTaskFixtureEnabled, let login = taskTestRequesterLogin { return login }
+        #endif
+        return await remoteTransport.currentLoginSessionID()
+    }
+
+    private func sendSessionTaskRequest(to remote: AIRemoteSession, payload: Data, id: String) async throws {
+        #if DEBUG && targetEnvironment(simulator)
+        if sessionTaskFixtureEnabled, let handler = taskTestSend { try await handler(remote, id, payload); return }
+        #endif
+        try await remoteTransport.sendCommand(to: remote, encodedPayload: payload, messageID: id)
+    }
+
+    // 页面只持有一次点击时的不可变归属；远端房间绝不回退到本机任务数据库。
+    var sessionTaskOwner: AISessionTaskOwner? {
+        guard pendingRemoteSelection == nil else { return nil }
+        if let remote = selectedRemote {
+            guard remoteSessions.contains(where: { $0.id == remote.id &&
+                $0.loginSessionID == remote.loginSessionID }) else { return nil }
+            return AISessionTaskOwner(accountID: screenFrameCurrentAccountID, sessionID: remote.sessionID,
+                slot: remote.deviceSlot, loginSessionID: remote.loginSessionID,
+                selectionGeneration: selectionGeneration, submissionGeneration: submissionGeneration,
+                displayName: remote.deviceName)
+        }
+        guard !selected.isEmpty, sessions.contains(where: { $0.id == selected }) else { return nil }
+        return AISessionTaskOwner(accountID: screenFrameCurrentAccountID, sessionID: selected, slot: "",
+            loginSessionID: "", selectionGeneration: selectionGeneration,
+            submissionGeneration: submissionGeneration, displayName: UIDevice.current.model)
+    }
+
+    func isCurrentSessionTaskOwner(_ owner: AISessionTaskOwner) -> Bool { sessionTaskOwner?.id == owner.id }
+
+    private func finishSessionTaskOperation(_ id: String, attempt: UUID? = nil,
+                                            result: Result<AISessionTaskResponse, Error>) {
+        guard let value = pendingSessionTaskOperations[id] else { return }
+        if let attempt, !value.fence.acceptsFailure(attempt: attempt) { return }
+        pendingSessionTaskOperations.removeValue(forKey: id)
+        value.timeout?.cancel(); value.continuation.resume(with: result)
+    }
+
+    private func cancelSessionTaskOperations() {
+        for id in Array(pendingSessionTaskOperations.keys) {
+            finishSessionTaskOperation(id, result: .failure(CancellationError()))
+        }
+    }
+
+    func manageSessionTasks(owner: AISessionTaskOwner,
+                            request: AISessionTaskRequest) async throws -> AISessionTaskResponse {
+        try Task.checkCancellation()
+        guard isCurrentSessionTaskOwner(owner) else { throw CancellationError() }
+        let payload = try request.payloadData()
+        let key = owner.id + "|" + request.requestID
+        if let previous = sessionTaskPayloadByID[key], previous != payload {
+            throw AISessionTaskError.invalid("原请求编号不能用于不同任务参数")
+        }
+        if sessionTaskPayloadByID[key] == nil {
+            sessionTaskPayloadOrder.append(key)
+            if sessionTaskPayloadOrder.count > 256 {
+                sessionTaskPayloadByID.removeValue(forKey: sessionTaskPayloadOrder.removeFirst())
+            }
+            sessionTaskPayloadByID[key] = payload
+        }
+        if !owner.isRemote {
+            let bytes = try await backend.manageSessionTasks(request, session: owner.sessionID)
+            try Task.checkCancellation()
+            guard isCurrentSessionTaskOwner(owner) else { throw CancellationError() }
+            return try AISessionTaskResponse.decode(bytes, request: request, sessionID: owner.sessionID)
+        }
+        guard let remote = selectedRemote, remoteIsOnline(remote),
+              let login = await currentSessionTaskRequesterLogin(), !login.isEmpty else {
+            throw AISessionTaskError.invalid("所属设备离线或设备同步未准备好，请上线后重试")
+        }
+        guard isCurrentSessionTaskOwner(owner), pendingSessionTaskOperations.count < 32 else {
+            throw CancellationError()
+        }
+        let id = request.requestID
+        let fence = AISessionTaskAttemptFence(owner: owner, requestID: id)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                // 同 ID 复用时，旧 timeout/send error 只能作用于自己的 attempt。
+                finishSessionTaskOperation(id, result: .failure(CancellationError()))
+                pendingSessionTaskOperations[id] = PendingSessionTaskOperation(fence: fence,
+                    request: request, requesterLogin: login, continuation: continuation)
+                pendingSessionTaskOperations[id]?.timeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    self?.finishSessionTaskOperation(id, attempt: fence.attempt,
+                        result: .failure(AISessionTaskError.invalid("所属设备任务回执超时，草稿与请求编号已保留，请重试")))
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCurrentSessionTaskOwner(owner) else { return }
+                    do {
+                        try await self.sendSessionTaskRequest(to: remote, payload: payload, id: id)
+                        // 这里只是 transport ACK；成功必须由绑定的 command_result 结算。
+                    } catch {
+                        self.finishSessionTaskOperation(id, attempt: fence.attempt, result: .failure(error))
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finishSessionTaskOperation(id, attempt: fence.attempt, result: .failure(CancellationError()))
+            }
+        }
+    }
+
+    private func applySessionTaskReceipt(_ response: AISessionTaskResponse, commandID: String,
+                                         envelope: AIRemoteSessionTransport.Envelope) async {
+        let login = await currentSessionTaskRequesterLogin()
+        guard let pending = pendingSessionTaskOperations[commandID], login == pending.requesterLogin,
+              pending.fence.acceptsReceipt(currentOwner: sessionTaskOwner,
+                slot: envelope.fromSlot, login: envelope.fromLoginSessionID,
+                session: envelope.sessionID, requestID: response.requestID),
+              response.sessionID == envelope.sessionID else { return }
+        do {
+            let value = try response.validated(request: pending.request, sessionID: envelope.sessionID)
+            finishSessionTaskOperation(commandID, result: .success(value))
+        } catch { finishSessionTaskOperation(commandID, result: .failure(error)) }
+    }
+
+    private func performSessionTaskCommand(_ envelope: AIRemoteSessionTransport.Envelope) async {
+        let generation = submissionGeneration, account = screenFrameCurrentAccountID
+        let ownerLogin = await currentSessionTaskRequesterLogin()
+        let rawID = envelope.payload.steeringRequestId ?? ""
+        let id = AISessionTaskRequest.validIdentity(rawID) ? rawID : ""
+        var result: [String: Any] = ["ok": false, "requestId": id, "session_id": envelope.sessionID,
+            "errorCode": "invalid_input", "error": "任务参数或会话无效"]
+        if let request = envelope.payload.sessionTaskRequest, ownerLogin?.isEmpty == false,
+           sessions.contains(where: { $0.id == envelope.sessionID }) {
+            do {
+                let bytes = try await backend.manageSessionTasks(request, session: envelope.sessionID)
+                guard bytes.count < 48 * 1024,
+                      let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      value["requestId"] as? String == request.requestID,
+                      value["session_id"] as? String == envelope.sessionID else {
+                    throw AISessionTaskError.invalid("任务回执归属无效")
+                }
+                result = value
+            } catch {
+                result["errorCode"] = (error as? AIBackendError)?.code ?? "internal"
+                result["error"] = String(error.localizedDescription.prefix(256))
+            }
+        }
+        let currentLogin = await currentSessionTaskRequesterLogin()
+        guard generation == submissionGeneration, account == screenFrameCurrentAccountID,
+              ownerLogin == currentLogin else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if sessionTaskFixtureEnabled, let handler = taskTestReply { handler(envelope, result); return }
+        #endif
+        try? await remoteTransport.sendPayload(to: envelope, kind: "event",
+            value: ["type": "command_result", "command_id": envelope.clientMessageID, "result": result])
     }
 
     private func toolDetailKey(_ owner: AIRemoteImageOwner, messageID: String, partID: String) -> String {
@@ -4239,6 +4615,10 @@ final class AIAssistantModel: ObservableObject {
         }
         if envelope.payload.action == "get_tool_detail" {
             await performToolDetailRead(envelope)
+            return
+        }
+        if let action = envelope.payload.action, AISessionTaskAction(rawValue: action) != nil {
+            await performSessionTaskCommand(envelope)
             return
         }
         guard sessions.contains(where: { $0.id == envelope.sessionID }) else { return }
