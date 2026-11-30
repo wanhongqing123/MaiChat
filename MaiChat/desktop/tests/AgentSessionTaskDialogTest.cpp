@@ -10,6 +10,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QPainter>
+#include <QScreen>
 #include <QSpinBox>
 #include <QComboBox>
 #include <QTextEdit>
@@ -61,7 +63,91 @@ private slots:
     void clickingTaskOpensDetailsAndCancellationRequiresConfirmation();
     void listDismissesOutsideButEditorAndCalendarKeepDraft();
     void enterOpensSelectedTaskWithoutTriggeringDialogDefault();
+    void centeredEditorShadeAndAdvancedKeepDraftAndReleaseOwner();
 };
+
+void AgentSessionTaskDialogTest::centeredEditorShadeAndAdvancedKeepDraftAndReleaseOwner() {
+    QWidget owner;
+    owner.setWindowFlags(Qt::FramelessWindowHint);
+    // Centering against an owner wholly on screen is the premise. Offscreen's
+    // default virtual desktop can be narrower than a fixed 900px fixture;
+    // requiring that off-screen owner's center would contradict screen clamp.
+    QVERIFY(QGuiApplication::primaryScreen());
+    const QRect available = QGuiApplication::primaryScreen()->availableGeometry().adjusted(20, 20, -20, -20);
+    owner.resize(qMin(900, available.width()), qMin(660, available.height()));
+    owner.move(available.center() - QPoint(owner.width() / 2, owner.height() / 2));
+    auto* background = new QPushButton(QStringLiteral("Owned background action"), &owner);
+    background->setGeometry(8, 8, 170, 34);
+    int backgroundClicks = 0;
+    connect(background, &QPushButton::clicked, [&] { ++backgroundClicks; });
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    int mutations = 0;
+    AgentSessionTaskDialog dialog(QStringLiteral("Owned session"),
+        [&](const QJsonObject& request, AgentSessionTaskDialog::Completion done) {
+            if (request.value(QStringLiteral("action")) != QStringLiteral("session_task_list")) ++mutations;
+            done(listed());
+        }, &owner);
+    dialog.show();
+    auto* create = dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"));
+    QTRY_VERIFY(create->isEnabled());
+    const int listWidth = dialog.width();
+    create->click();
+    auto* title = dialog.findChild<QLineEdit*>(QStringLiteral("agentScheduledTaskTitle"));
+    auto* content = dialog.findChild<QTextEdit*>(QStringLiteral("agentScheduledTaskInstruction"));
+    title->setText(QStringLiteral("Owned retained title"));
+    content->setPlainText(QStringLiteral("Owned retained complete instruction"));
+    auto* shade = owner.findChild<QWidget*>(QStringLiteral("agentTaskEditorShade"));
+    QTRY_VERIFY(shade && shade->isVisible());
+    QVERIFY(dialog.width() > listWidth);
+    const QPoint expected = owner.mapToGlobal(owner.rect().center());
+    qInfo() << "CENTERED_EDITOR_GEOMETRY" << QGuiApplication::primaryScreen()->availableGeometry()
+            << QRect(owner.mapToGlobal(QPoint()), owner.size()) << dialog.frameGeometry();
+    QVERIFY((dialog.frameGeometry().center() - expected).manhattanLength() < 60);
+    auto* advanced = dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskAdvanced"));
+    auto* details = dialog.findChild<QWidget*>(QStringLiteral("agentScheduledTaskAdvancedPanel"));
+    QVERIFY(advanced && details && !advanced->isChecked() && !details->isVisible());
+    advanced->click();
+    QVERIFY(details->isVisible());
+    QVERIFY(captureTaskFixture(dialog, QStringLiteral("centered-editor-advanced")));
+    advanced->click();
+    QVERIFY(!details->isVisible());
+    QCOMPARE(title->text(), QStringLiteral("Owned retained title"));
+    QCOMPARE(content->toPlainText(), QStringLiteral("Owned retained complete instruction"));
+    QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, background->geometry().center());
+    QCoreApplication::processEvents();
+    QCOMPARE(backgroundClicks, 0);
+    QVERIFY(dialog.isVisible());
+    QVERIFY(title->isVisible());
+    QVERIFY(shade->isVisible());
+    QCOMPARE(title->text(), QStringLiteral("Owned retained title"));
+    QCOMPARE(mutations, 0);
+    QVERIFY(captureTaskFixture(owner, QStringLiteral("centered-editor-owner-shade")));
+    QVERIFY(captureTaskFixture(dialog, QStringLiteral("centered-editor-card")));
+    const QString output = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+    if (!output.isEmpty()) {
+        // Compose only owned widget captures at their actual global offsets;
+        // never capture the desktop or another application's pixels.
+        QPixmap composed = owner.grab();
+        QPainter painter(&composed);
+        painter.drawPixmap(dialog.mapToGlobal(QPoint()) - owner.mapToGlobal(QPoint()), dialog.grab());
+        painter.end();
+        QVERIFY(composed.save(QDir(output).filePath(QStringLiteral("centered-editor-owned-composite.png"))));
+    }
+    dialog.hide();
+    QVERIFY(!shade->isVisible());
+    dialog.show();
+    QTRY_VERIFY(shade->isVisible());
+    QVERIFY(title->isVisible());
+    QCOMPARE(content->toPlainText(), QStringLiteral("Owned retained complete instruction"));
+    QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, background->geometry().center());
+    QCoreApplication::processEvents();
+    QCOMPARE(backgroundClicks, 0);
+    dialog.close();
+    QVERIFY(!shade->isVisible());
+    QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, background->geometry().center());
+    QTRY_COMPARE(backgroundClicks, 1);
+}
 
 void AgentSessionTaskDialogTest::enterOpensSelectedTaskWithoutTriggeringDialogDefault() {
     const auto task = metadata();
@@ -176,6 +262,7 @@ void AgentSessionTaskDialogTest::noFetchUntilVisible() {
         });
     QCoreApplication::processEvents();
     QCOMPARE(calls, 0);
+    QVERIFY(!dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
     dialog.show();
     QTRY_COMPARE(calls, 1);
     QVERIFY(dialog.findChild<QLabel*>(QStringLiteral("agentScheduledTaskError"))->text().isEmpty());

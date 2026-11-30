@@ -22,6 +22,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -36,6 +37,8 @@ private:
     void updateSelection();
     void updatePagePresentation();
     void positionForAnchor();
+    QWidget* editorOwner() const;
+    void updateEditorShade();
     void requestCancellation();
     void setError(const QString& error);
     void send(QJsonObject request, Completion completion);
