@@ -136,6 +136,9 @@ Prefer rg and rg --files when available; use platform-native alternatives when t
 Use apply_patch for text edits, following its declared input format and Codex patch markers.
 Do not assume an apply_patch executable, Python, or Unix utilities exist on PATH.
 On Windows PowerShell, use -LiteralPath for literal file names and -Encoding UTF8 when reading UTF-8 text.
+Windows exec_command already selects PowerShell when available; cmd is the script text, not cmd.exe.
+Submit PowerShell script text directly. Do not wrap it in powershell/pwsh -Command "...": the outer PowerShell expands $_ and other $variables inside that double-quoted string before the child receives it.
+Use the shell parameter to select another interpreter, or use a script file when a child interpreter is actually required.
 PowerShell does not use backslash to escape quotes. For complex scripts, create the script with apply_patch and run it instead of nesting shell, JSON, and language quoting.
 Standalone file_* tools are not registered by this desktop host; use exec_command and apply_patch.
 When the user asks to install a skill from a repository URL, discover/select skill_install and inspect

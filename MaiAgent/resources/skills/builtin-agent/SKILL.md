@@ -71,6 +71,12 @@ deleting data. tty=false closes stdin; tty=true at launch permits interactive
 input. yield_time_ms limits the wait, not process lifetime: Windows clamps to
 10000..30000ms, other native hosts to250..30000ms.
 
+The cmd field contains script text; its name does not select cmd.exe. In the
+default Windows PowerShell, submit the PowerShell pipeline directly. Wrapping it
+in powershell/pwsh -Command "..." expands $_ and other $variables in the outer
+PowerShell before the child receives them. Select another interpreter with shell;
+use a script file when a separate child interpreter is actually needed.
+
 Continue the numeric session_id with write_stdin instead of restarting. Empty
 chars polls; nonempty input needs the original PTY and approval. "\u0003"
 interrupts. Input waits default to250ms (250..30000); polls use5000..300000ms.
