@@ -12,5 +12,6 @@
 - [x] Bind Qt sent-receipt color, preserve glyph/status logic, run normal App and existing sent-message rendering slot.
 - [x] Consume iOS four-file source with before/post manifest; review caller-specific icon tiles, unchanged handlers, flat row semantics and dynamic button contrast.
 - [x] Build normal iOS App and relevant existing cloud/contact/IM regressions. Inspect owned light Cloud/status and ordinary light/dark contact/profile evidence; record dark Cloud progress and IM icon-tile captures as unverified after the private driver failed, without expanding fixtures or relaxing assertions.
-- [ ] Preserve signed841 device package as direct rollback in addition to old239. Before update, establish a safe real-upload window; do not pause/cancel user transfers or read user databases to manufacture that state.
-- [ ] Commit/push exact source independently, prepare signed candidate, then update/launch under the ongoing trial authorization when the upload window is clear. Record source/artifact/process and physical interaction limits accurately.
+- [x] Preserve signed841 device package as direct rollback in addition to old239; Mac rechecked strict0 and executable SHA6338cb66.
+- [x] Commit/push exact source independently: df86ccb3bc733a0a2414b5b04ac6bbb4e56218fb. Mac matched all nine consumed Git blobs and started an ordinary same-source device Release build.
+- [ ] Finish signed candidate; before updating establish a safe real-upload window. Do not pause/cancel transfers or read user databases to manufacture that state. Update/launch under ongoing trial authorization, then record source/artifact/process and physical interaction limits accurately.
