@@ -21,6 +21,11 @@ enum MarkdownInlineStyling {
     static func apply(to source: AttributedString, scale: CGFloat = 1) -> AttributedString {
         var styled = source
         // 写入富文本属性会改变片段边界；修改前先保存字符范围，不能遍历正在变化的片段视图。
+        let linkRanges = styled.runs.filter { $0.link != nil }.map(\.range)
+        for range in linkRanges {
+            styled[range].foregroundColor = AppAppearance.link
+            styled[range].underlineStyle = .single
+        }
         let codeRanges = styled.runs
             .filter { $0.inlinePresentationIntent?.contains(.code) == true }
             .map(\.range)

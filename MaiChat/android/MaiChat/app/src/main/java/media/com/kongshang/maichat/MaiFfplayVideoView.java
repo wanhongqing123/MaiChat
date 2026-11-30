@@ -129,7 +129,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
         controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(Gravity.CENTER_VERTICAL);
         controls.setPadding(dp(12), dp(4), dp(12), dp(4));
-        controls.setBackground(MaiChatTheme.rounded(Color.argb(190, 9, 15, 25), 16, context));
+        controls.setBackground(MaiChatTheme.rounded(Color.argb(190, 17, 17, 17), 16, context));
         playButton = new ImageButton(context);
         playButton.setImageResource(android.R.drawable.ic_media_pause);
         playButton.setImageTintList(ColorStateList.valueOf(Color.WHITE));
@@ -176,7 +176,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
         speedButton.setPadding(0, 0, 0, 0);
         speedButton.setBackground(new RippleDrawable(
             ColorStateList.valueOf(Color.argb(35, 255, 255, 255)), null,
-            MaiChatTheme.rounded(Color.WHITE, 8, context)));
+            MaiChatTheme.rounded(MaiChatTheme.PANEL, 8, context)));
         speedButton.setContentDescription("播放倍速");
         controls.addView(speedButton, new LinearLayout.LayoutParams(dp(56), dp(44)));
         orientationButton = new ImageButton(context);
@@ -201,8 +201,9 @@ public final class MaiFfplayVideoView extends FrameLayout {
             speedChoices.getVisibility() == VISIBLE ? GONE : VISIBLE));
         speedChoices.setGravity(Gravity.CENTER_VERTICAL);
         speedChoices.setPadding(dp(6), dp(5), dp(6), dp(5));
-        speedChoices.setBackground(MaiChatTheme.rounded(
-            Color.argb(220, 9, 15, 25), 16, context));
+        // This floating selector needs an opaque surface and visible edge over dark video.
+        speedChoices.setBackground(MaiChatTheme.bordered(
+            Color.rgb(17, 17, 17), MaiChatTheme.POPUP_BORDER, 16, context));
         final double[] rates = {0.25, 0.5, 1.0, 1.5, 2.0};
         for (double rate : rates) {
             Button choice = MaiChatTypography.button(context);

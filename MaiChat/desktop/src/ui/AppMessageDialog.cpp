@@ -53,6 +53,7 @@ void AppMessageDialog::buildUi(const Options& options) {
 
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("appMessagePanel"));
+    panel->setProperty("maichatPopupSurface", true);
     rootLayout->addWidget(panel);
 
     auto* layout = new QVBoxLayout(panel);
@@ -128,13 +129,13 @@ void AppMessageDialog::applyStyle() {
             font-weight: 700;
         }
         #appMessageTitle {
-            color: #0f172a;
+            color: #171717;
         }
         #appMessageTitleWarning {
-            color: #b42318;
+            color: #c62828;
         }
         #appMessageBody {
-            color: #334155;
+            color: #404040;
             font-size: @detail;
             line-height: 22px;
         }
@@ -145,29 +146,29 @@ void AppMessageDialog::applyStyle() {
             padding: 10px 22px;
         }
         #appMessageCancel {
-            background: #f1f5f9;
-            border: 1px solid #d9e1ec;
-            color: #334155;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
+            color: #404040;
         }
         #appMessageCancel:hover {
-            background: #e2e8f0;
+            background: #dedede;
         }
         #appMessageConfirm {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                        stop:0 #5b9bff, stop:1 #1e40af);
+                                        stop:0 #404040, stop:1 #171717);
             border: 0;
             color: #ffffff;
         }
         #appMessageConfirm:hover {
-            background: #1e40af;
+            background: #171717;
         }
         #appMessageDanger {
-            background: #b42318;
+            background: #c62828;
             border: 0;
             color: #ffffff;
         }
         #appMessageDanger:hover {
-            background: #912018;
+            background: #c62828;
         }
     )"));
 }

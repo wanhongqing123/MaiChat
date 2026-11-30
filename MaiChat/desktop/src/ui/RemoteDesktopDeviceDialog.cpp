@@ -1,3 +1,4 @@
+#include "ui/UiZoom.h"
 // 发现与刷新均由远控控制器通过 IM 完成；选择器只管理本次选择，不修改共享权限。
 #include "ui/RemoteDesktopDeviceDialog.h"
 
@@ -15,6 +16,8 @@ RemoteDesktopDeviceDialog::RemoteDesktopDeviceDialog(RemoteDesktopController &co
                                                      QString peerId, QWidget *parent)
     : QDialog(parent), controller_(&controller), peerId_(std::move(peerId)) {
     setObjectName(QStringLiteral("remoteDesktopDeviceDialog"));
+    setProperty("maichatPopupSurface", true);
+    UiZoom::setStyle(this, QStringLiteral("QWidget#remoteDesktopDeviceDialog{background:#ffffff;}"));
     setWindowTitle(QStringLiteral("选择远程电脑"));
     setModal(true);
     resize(440, 360);

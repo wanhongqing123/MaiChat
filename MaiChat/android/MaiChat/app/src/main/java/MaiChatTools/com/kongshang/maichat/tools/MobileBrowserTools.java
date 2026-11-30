@@ -279,7 +279,7 @@ public final class MobileBrowserTools {
         bar.setPadding(dp(12), dp(5), dp(10), dp(5));
         heading = com.kongshang.maichat.MaiChatTypography.text(activity);
         heading.setText(allowedHost);
-        heading.setTextColor(Color.rgb(30, 41, 59));
+        heading.setTextColor(com.kongshang.maichat.MaiChatTheme.TEXT);
         heading.setSingleLine(true);
         bar.addView(heading, new LinearLayout.LayoutParams(0, dp(38), 1));
         Button closeButton = com.kongshang.maichat.MaiChatTypography.button(activity);

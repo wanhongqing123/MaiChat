@@ -95,7 +95,7 @@ void AgentDocumentThumbnailView::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.fillRect(rect(), Qt::white);
     if (image_.isNull()) {
-        painter.setPen(QColor(QStringLiteral("#667085")));
+        painter.setPen(QColor(QStringLiteral("#737373")));
         painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("正在生成缩略图…"));
     } else {
         painter.setRenderHint(QPainter::SmoothPixmapTransform);

@@ -101,11 +101,11 @@ public final class MaiChatStoragePanel extends LinearLayout implements AutoClose
     // 复用产品主题的圆角和边框，避免系统 Button 的默认灰底与阴影混入设置卡片。
     private Button action(String title, boolean primary, boolean enabled) {
         Button button = MaiChatTypography.button(activity); button.setText(title); button.setAllCaps(false);
-        MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.DETAIL); button.setTextColor(primary ? android.graphics.Color.WHITE : MaiChatTheme.TEXT);
+        MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.DETAIL); button.setTextColor(primary ? MaiChatTheme.ON_ACCENT : MaiChatTheme.TEXT);
         button.setPadding(dp(16), 0, dp(16), 0);
         button.setMinWidth(0); button.setMinimumWidth(0); button.setMinHeight(0); button.setMinimumHeight(0);
         button.setBackgroundTintList(null); button.setStateListAnimator(null); button.setElevation(0);
-        button.setBackground(primary ? MaiChatTheme.rounded(MaiChatTheme.BLUE, 12, activity)
+        button.setBackground(primary ? MaiChatTheme.rounded(MaiChatTheme.ACCENT, 12, activity)
             : MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 12, activity));
         button.setEnabled(enabled); button.setAlpha(enabled ? 1f : 0.4f);
         return button;

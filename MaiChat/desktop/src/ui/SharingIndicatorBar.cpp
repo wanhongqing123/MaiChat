@@ -76,7 +76,7 @@ void SharingIndicatorBar::applyStyle() {
     // 红底白字：与应用其余部分的蓝色体系形成强对比，避免被当成普通提示忽略。
     UiZoom::setStyle(this, QStringLiteral(R"(
         #sharingIndicatorBar {
-            background: #b42318;
+            background: #c62828;
         }
         #sharingIndicatorText {
             color: #ffffff;

@@ -457,21 +457,21 @@ enum RemoteIMStyle {
     static let border = AppAppearance.border
     static let textPrimary = AppAppearance.text
     static let textSecondary = AppAppearance.secondary
-    static let blue = Color(red: 0.059, green: 0.553, blue: 0.867)
+    static let blue = AppAppearance.accent
     static let blueSoft = AppAppearance.color(AppTypographyTokens.blueSoftColor, AppTypographyTokens.blueSoftDarkColor)
-    static let green = Color(red: 0.063, green: 0.596, blue: 0.325)
+    static let green = AppAppearance.success
     static let greenSoft = AppAppearance.color(AppTypographyTokens.greenSoftColor, AppTypographyTokens.greenSoftDarkColor)
     static let incomingBubbleBorder = AppAppearance.border
     static let incomingBubbleBackground = AppAppearance.color(AppTypographyTokens.incomingBubbleColor, AppTypographyTokens.incomingBubbleDarkColor)
     static let outgoingBubbleBackground = AppAppearance.color(AppTypographyTokens.outgoingBubbleColor, AppTypographyTokens.outgoingBubbleDarkColor)
-    static let navMessages = Color(red: 20 / 255.0, green: 135 / 255.0, blue: 212 / 255.0)
+    static let navMessages = AppAppearance.accent
     static let navMessagesSoft = blueSoft
-    static let navAssistant = Color(red: 111 / 255.0, green: 98 / 255.0, blue: 199 / 255.0)
+    static let navAssistant = AppAppearance.accent
     static let navAssistantSoft = AppAppearance.color(AppTypographyTokens.purpleSoftColor, AppTypographyTokens.purpleSoftDarkColor)
-    static let navContacts = Color(red: 25 / 255.0, green: 140 / 255.0, blue: 115 / 255.0)
+    static let navContacts = AppAppearance.accent
     static let navContactsSoft = AppAppearance.color(AppTypographyTokens.contactSoftColor, AppTypographyTokens.contactSoftDarkColor)
-    // “我的”选中态沿用品牌蓝，避免灰蓝色看起来仍像未选中的图标。
-    static let navProfile = blue
+    // 选中导航以中性明暗对比区分，不使用各页面独立品牌色。
+    static let navProfile = AppAppearance.accent
     static let navProfileSoft = AppAppearance.color(AppTypographyTokens.profileSoftColor, AppTypographyTokens.profileSoftDarkColor)
 }
 
@@ -538,7 +538,7 @@ struct ChatView: View {
         }
         // Keep the navigation canvas stable; only headers and composers use
         // translucent color. Message surfaces do not extend into safe areas.
-        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [.top, .bottom])
+        .background(AppAppearance.page, ignoresSafeAreaEdges: [.top, .bottom])
         .task(id: activeContact?.userID) {
             guard let contact = activeContact else {
                 preparedContactID = nil
@@ -680,19 +680,19 @@ private struct RemoteIMUserAvatar: View {
                     )
                     .stroke(
                         presenceStatus.isOnline
-                            ? Color(red: 0.118, green: 0.737, blue: 0.408)
+                            ? AppAppearance.accent
                             : Color.clear,
                         lineWidth: presenceStatus.isOnline ? 2 : 0
                     )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: size >= 40 ? 10 : 8, style: .continuous)
-                        .stroke(selected ? RemoteIMStyle.blue : Color.clear, lineWidth: selected ? 1 : 0)
+                        .stroke(selected ? AppAppearance.accent : Color.clear, lineWidth: selected ? 1 : 0)
                 )
 
             if presenceStatus.isOnline {
                 Circle()
-                    .fill(Color(red: 0.118, green: 0.737, blue: 0.408))
+                    .fill(AppAppearance.accent)
                     .frame(width: 11, height: 11)
                     .overlay(Circle().stroke(Color.white, lineWidth: 2))
                     .offset(x: 2, y: 2)
@@ -820,10 +820,10 @@ struct RemoteIMPresenceBadge: View {
         case .online:
             Text("在线")
                 .font(AppTypography.metadata.weight(.semibold))
-                .foregroundStyle(Color(red: 0.047, green: 0.518, blue: 0.29))
+                .foregroundStyle(AppAppearance.accent)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(RemoteIMStyle.greenSoft, in: Capsule())
+                .background(AppAppearance.accentSoft, in: Capsule())
         case .offline:
             Text("离线")
                 .font(AppTypography.metadata.weight(.semibold))
@@ -843,7 +843,7 @@ private struct HeaderView: View {
     var body: some View {
         ZStack {
             AppPageTitle("消息")
-                .foregroundStyle(.primary)
+                .foregroundStyle(AppAppearance.text)
 
             HStack(spacing: 14) {
                 Spacer(minLength: 0)
@@ -854,7 +854,7 @@ private struct HeaderView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(AppTypography.symbol(size: 20, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AppAppearance.text)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -904,6 +904,7 @@ private struct MessageActionsPopover: View {
                 .frame(width: 14, height: 8)
                 .offset(x: -20, y: -7)
         }
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .accessibilityIdentifier("im-message-actions-popover")
     }
@@ -1042,7 +1043,7 @@ struct GroupCreationView: View {
                                                       ? "checkmark.circle.fill" : "circle")
                                                     .font(AppTypography.markdownHeading(1))
                                                     .foregroundStyle(selectedMemberIDs.contains(friend.userID)
-                                                                     ? RemoteIMStyle.blue
+                                                                     ? AppAppearance.accent
                                                                      : RemoteIMStyle.textSecondary)
                                             }
                                             .frame(height: 58)
@@ -1080,28 +1081,28 @@ struct GroupCreationView: View {
                     .foregroundStyle(RemoteIMStyle.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .background(RemoteIMStyle.blueSoft,
+                    .background(AppAppearance.accentSoft,
                                 in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                 } else if let creationError {
                     Text(creationError)
                         .font(AppTypography.detail)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(AppAppearance.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
                 }
                 Button(action: createGroup) {
                     HStack(spacing: 8) {
-                        if isCreating { ProgressView().tint(.white) }
+                        if isCreating { ProgressView().tint(AppAppearance.onAccent) }
                         Text(isCreating ? "创建中" : "创建群聊")
                     }
                     .font(AppTypography.body.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppAppearance.onAccent)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
-                    .background(canCreate ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary,
+                    .background(canCreate ? AppAppearance.accent : RemoteIMStyle.textSecondary,
                                 in: RoundedRectangle(cornerRadius: 12))
                 }
                 .disabled(!canCreate)
@@ -1158,21 +1159,26 @@ private struct ConversationListView: View {
         ZStack {
             VStack(spacing: 0) {
                 List {
-                    if sortedConversations.isEmpty {
-                        EmptyConversationListView()
-                            .padding(.top, 96)
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(RemoteIMStyle.panelBackground)
-                    } else {
-                        ForEach(sortedConversations) { item in
-                            switch item {
-                            case let .contact(contact): conversationButton(contact)
-                            case let .group(group): groupConversationButton(group)
+                    Group {
+                        if sortedConversations.isEmpty {
+                            EmptyConversationListView()
+                                .padding(.top, 96)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(RemoteIMStyle.panelBackground)
+                        } else {
+                            ForEach(sortedConversations) { item in
+                                switch item {
+                                case let .contact(contact): conversationButton(contact)
+                                case let .group(group): groupConversationButton(group)
+                                }
                             }
                         }
                     }
+                    .listRowBackground(AppAppearance.panel)
                 }
+                .scrollContentBackground(.hidden)
+                .background(AppAppearance.groupedPage)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .scrollDismissesKeyboard(.immediately)
@@ -1226,7 +1232,7 @@ private struct ConversationListView: View {
             } label: {
                 Label("清空消息", systemImage: "eraser")
             }
-            .tint(.orange)
+            .tint(AppAppearance.danger)
         }
     }
 
@@ -1292,9 +1298,9 @@ private struct GroupConversationRow: View {
         HStack(spacing: 12) {
             Image(systemName: "person.3.fill")
                 .font(AppTypography.symbol(size: 19, weight: .medium))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: 42, height: 42)
-                .background(RemoteIMStyle.blueSoft,
+                .background(AppAppearance.accentSoft,
                             in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -1413,7 +1419,7 @@ private struct GroupChatDetailView: View {
                         } label: {
                             Image(systemName: "arrow.down")
                                 .font(AppTypography.symbol(size: 16, weight: .semibold))
-                                .foregroundStyle(RemoteIMStyle.blue)
+                                .foregroundStyle(AppAppearance.accent)
                                 .frame(width: 42, height: 42)
                                 .background(.white, in: Circle())
                         }
@@ -1462,11 +1468,11 @@ private struct GroupChatDetailView: View {
                     .lineLimit(1)
                 Text("\(currentGroup.memberCount) 位成员")
                     .font(AppTypography.metadata)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
             }
             Spacer()
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(AppAppearance.text)
         .padding(.horizontal, 10)
         .frame(height: 58)
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
@@ -1481,20 +1487,20 @@ private struct GroupChatDetailView: View {
                 .font(AppTypography.body)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemBackground),
+                .background(AppAppearance.panel,
                             in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityIdentifier("im-group-draft")
                 .onSubmit(send)
             Button(action: send) {
-                if isSending { ProgressView().tint(.white) }
+                if isSending { ProgressView().tint(AppAppearance.onAccent) }
                 else {
                     Image(systemName: "arrow.up")
                         .font(AppTypography.symbol(size: 18, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                 }
             }
             .frame(width: 42, height: 42)
-            .background(canSend ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary,
+            .background(canSend ? AppAppearance.accent : RemoteIMStyle.textSecondary,
                         in: Circle())
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -1503,7 +1509,7 @@ private struct GroupChatDetailView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .foregroundStyle(.primary)
+        .foregroundStyle(AppAppearance.text)
         .remoteIMBarBackground(edges: .bottom, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .top) { RemoteIMBarSeparator() }
     }
@@ -1551,7 +1557,7 @@ private struct GroupChatMessageRow: View {
                 HStack(spacing: 5) {
                     Text(RemoteIMTimestampTextPolicy.displayText(for: message.createdAt))
                     if message.status == .pending { Text("发送中") }
-                    if message.status == .failed { Text("发送失败").foregroundStyle(.red) }
+                    if message.status == .failed { Text("发送失败").foregroundStyle(AppAppearance.danger) }
                 }
                 .font(AppTypography.metadata)
                 .foregroundStyle(RemoteIMStyle.textSecondary)
@@ -1586,7 +1592,7 @@ private struct ClearHistoryDialog: View {
 
                 HStack(spacing: 12) {
                     dialogButton(title: "取消", color: RemoteIMStyle.textPrimary, action: cancel)
-                    dialogButton(title: "清空", color: .red, action: clear)
+                    dialogButton(title: "清空", color: AppAppearance.danger, action: clear)
                 }
             }
             .padding(20)
@@ -1597,9 +1603,9 @@ private struct ClearHistoryDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -1703,10 +1709,10 @@ struct RemoteIMUnreadBadge: View {
         if count > 0 {
             Text(count > 99 ? "99+" : String(count))
                 .font(AppTypography.metadata.weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(AppAppearance.onAccent)
                 .padding(.horizontal, 5)
                 .frame(minWidth: 18, minHeight: 18)
-                .background(Color(red: 0.961, green: 0.247, blue: 0.247), in: Capsule())
+                .background(AppAppearance.danger, in: Capsule())
                 .accessibilityLabel("\(count) 条未读消息")
         }
     }
@@ -1717,7 +1723,7 @@ private struct EmptyConversationListView: View {
         VStack(spacing: 12) {
             Image(systemName: "bubble.left")
                 .font(AppTypography.symbol(size: 28))
-                .foregroundStyle(Color(red: 0.56, green: 0.59, blue: 0.64))
+                .foregroundStyle(AppAppearance.secondary)
             Text("暂无会话")
                 .font(AppTypography.body.weight(.bold))
                 .foregroundStyle(RemoteIMStyle.textPrimary)
@@ -2214,12 +2220,14 @@ private struct ChatDetailView: View {
                                           close: closeImagePreview)
         }
         .sheet(item: $reportingMessage) { message in
-            NavigationStack {
-                SafetyReportView(
-                    targetIMUserID: contact.userID,
-                    messageID: message.remoteID ?? message.id.uuidString,
-                    excerpt: message.text.isEmpty ? nil : message.text
-                )
+            AppSheetSurface {
+                NavigationStack {
+                    SafetyReportView(
+                        targetIMUserID: contact.userID,
+                        messageID: message.remoteID ?? message.id.uuidString,
+                        excerpt: message.text.isEmpty ? nil : message.text
+                    )
+                }
             }
         }
         .animation(.easeOut(duration: 0.18), value: messageActionTarget?.id)
@@ -2572,10 +2580,10 @@ private struct VoiceTranscriptionHighlight: View {
                         Text(statusText)
                     }
                     .font(AppTypography.detail.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.84))
+                    .foregroundStyle(AppAppearance.onAccent.opacity(0.84))
                     Text(transcript.isEmpty ? "正在听，请说话…" : String(transcript.suffix(180)))
                         .font(AppTypography.markdownHeading(1).weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
                                alignment: .topLeading)
                         .lineLimit(8)
@@ -2587,8 +2595,11 @@ private struct VoiceTranscriptionHighlight: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(RemoteIMStyle.blue)
+                        .fill(AppAppearance.accent)
                 )
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                    .allowsHitTesting(false))
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                 .animation(.easeInOut(duration: 0.2), value: transcript)
 
@@ -2597,13 +2608,13 @@ private struct VoiceTranscriptionHighlight: View {
                         title: "取消",
                         systemImage: "xmark",
                         selected: target == .cancel,
-                        selectedColor: .red
+                        selectedColor: AppAppearance.danger
                     )
                     voiceActionButton(
                         title: "编辑",
                         systemImage: "pencil",
                         selected: target == .edit || target == .finishingEdit,
-                        selectedColor: RemoteIMStyle.blue
+                        selectedColor: AppAppearance.accent
                     )
                 }
                 .frame(width: cardWidth, height: 52)
@@ -2630,7 +2641,7 @@ private struct VoiceTranscriptionHighlight: View {
                 .overlay(
                     Circle().stroke(Color.white.opacity(selected ? 0.9 : 0.3), lineWidth: 1.5)
                 )
-            .foregroundStyle(.white)
+            .foregroundStyle(selected ? AppAppearance.onAccent : Color.white)
             .background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: VoiceActionFramesKey.self,
@@ -2683,12 +2694,12 @@ private struct ChatDetailHeader: View {
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.primary)
+            .foregroundStyle(AppAppearance.text)
             .accessibilityLabel("返回会话列表")
 
             Text(contact.displayName)
                 .font(AppTypography.heading.weight(.bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(AppAppearance.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -2738,56 +2749,65 @@ private struct ChatDetailHeader: View {
             RemoteIMBarSeparator()
         }
         .sheet(isPresented: $showRemoteDevices, onDismiss: { session.cancelDeviceDiscovery() }) {
-            NavigationStack {
-                List {
-                    Picker("电脑所属账号", selection: $remoteOwnDevices) {
-                        Text("对方的电脑").tag(false)
-                        Text("我的电脑").tag(true)
-                    }.pickerStyle(.segmented)
-                    .onChange(of: remoteOwnDevices) { _ in
-                        Task { await session.discoverDevices(peerUserID: remoteOwnDevices
-                            ? appState.chatState.ownerUserID : contact.userID) }
-                    }
-                    if session.isDiscoveringDevices {
-                        HStack { ProgressView(); Text("正在查找在线的电脑…") }
-                    } else if session.discoveredDevices.isEmpty {
-                        Text("未找到支持的电脑。请确认电脑在线并已更新 MaiChat，再刷新。")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(session.discoveredDevices, id: \.sourceDeviceID) { device in
-                        Button {
-                            showRemoteDevices = false
-                            showRemoteDesktop()
-                            Task {
-                                await appState.requestRemoteDesktopView(of: contact,
-                                    targetDeviceID: device.sourceDeviceID, ownDevices: remoteOwnDevices)
+            AppSheetSurface {
+                NavigationStack {
+                    List {
+                        Group {
+                            Picker("电脑所属账号", selection: $remoteOwnDevices) {
+                                Text("对方的电脑").tag(false)
+                                Text("我的电脑").tag(true)
+                            }.pickerStyle(.segmented)
+                            .onChange(of: remoteOwnDevices) { _ in
+                                Task { await session.discoverDevices(peerUserID: remoteOwnDevices
+                                    ? appState.chatState.ownerUserID : contact.userID) }
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label(device.deviceName.isEmpty ? "电脑" : device.deviceName,
-                                    systemImage: "desktopcomputer")
-                                Text(device.platform + (device.available ? "" : " · 暂不可连接"))
-                                    .font(.caption).foregroundStyle(.secondary)
+                            if session.isDiscoveringDevices {
+                                HStack { ProgressView(); Text("正在查找在线的电脑…") }
+                            } else if session.discoveredDevices.isEmpty {
+                                Text("未找到支持的电脑。请确认电脑在线并已更新 MaiChat，再刷新。")
+                                    .foregroundStyle(AppAppearance.secondary)
                             }
-                        }.disabled(!device.available)
+                            ForEach(session.discoveredDevices, id: \.sourceDeviceID) { device in
+                                Button {
+                                    showRemoteDevices = false
+                                    showRemoteDesktop()
+                                    Task {
+                                        await appState.requestRemoteDesktopView(of: contact,
+                                            targetDeviceID: device.sourceDeviceID, ownDevices: remoteOwnDevices)
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Label(device.deviceName.isEmpty ? "电脑" : device.deviceName,
+                                            systemImage: "desktopcomputer")
+                                        Text(device.platform + (device.available ? "" : " · 暂不可连接"))
+                                            .font(.caption).foregroundStyle(AppAppearance.secondary)
+                                    }
+                                }.disabled(!device.available)
+                            }
+                        }
+                        .listRowBackground(AppAppearance.panel)
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(AppAppearance.groupedPage)
+                    .navigationTitle("选择远程电脑")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showRemoteDevices = false }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("刷新") { Task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) } }
+                        }
+                    }
+                    .task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) }
                 }
-                .navigationTitle("选择远程电脑")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showRemoteDevices = false }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("刷新") { Task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) } }
-                    }
-                }
-                .task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) }
             }
         }
         .sheet(isPresented: $showRemoteDiagnostics) {
-            RemoteDiagnosticsView(peer: contact, contacts: appState.chatState.contacts,
-                ownerUserID: appState.chatState.ownerUserID, connected: appState.connectionState == .connected,
-                coordinator: appState.remoteDiagnostics)
+            AppSheetSurface {
+                RemoteDiagnosticsView(peer: contact, contacts: appState.chatState.contacts,
+                    ownerUserID: appState.chatState.ownerUserID, connected: appState.connectionState == .connected,
+                    coordinator: appState.remoteDiagnostics)
+            }
         }
     }
 
@@ -2799,22 +2819,22 @@ private struct ChatDetailHeader: View {
     private var remoteButtonColor: Color {
         switch session.state {
         case .inviting, .connecting:
-            return .orange
+            return AppAppearance.danger
         case .viewing:
-            return RemoteIMStyle.blue
+            return AppAppearance.accent
         case .idle, .failed:
-            return canUseRemoteButton ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary
+            return canUseRemoteButton ? AppAppearance.accent : RemoteIMStyle.textSecondary
         }
     }
 
     private var remoteButtonBackground: Color {
         switch session.state {
         case .inviting, .connecting:
-            return Color.orange.opacity(0.12)
+            return AppAppearance.danger.opacity(0.12)
         case .viewing:
-            return RemoteIMStyle.blueSoft
+            return AppAppearance.accentSoft
         case .idle, .failed:
-            return Color(.secondarySystemBackground)
+            return AppAppearance.panel
         }
     }
 
@@ -2836,10 +2856,10 @@ struct RelationBadge: View {
     var body: some View {
         Text(text)
             .font(AppTypography.metadata.weight(.bold))
-            .foregroundStyle(Color(red: 0.706, green: 0.324, blue: 0.035))
+            .foregroundStyle(AppAppearance.accent)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Color(red: 1.0, green: 0.963, blue: 0.862), in: Capsule())
+            .background(AppAppearance.accentSoft, in: Capsule())
     }
 }
 
@@ -2978,7 +2998,7 @@ private struct MessageListView: View {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                                         .stroke(
                                             searchTargetMessageID == message.id
-                                                ? Color.orange
+                                                ? AppAppearance.danger
                                                 : Color.clear,
                                             lineWidth: 2
                                         )
@@ -3055,7 +3075,7 @@ private struct MessageListView: View {
                     Button(action: returnToLatestMessages) {
                         Image(systemName: "arrow.down")
                             .font(AppTypography.symbol(size: 17, weight: .semibold))
-                            .foregroundStyle(RemoteIMStyle.blue)
+                            .foregroundStyle(AppAppearance.accent)
                             .frame(width: 44, height: 44)
                             .background(RemoteIMStyle.panelBackground, in: Circle())
                             .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
@@ -3258,7 +3278,7 @@ private struct RemoteIMActivityBubble: View {
                     HStack(spacing: 5) {
                         ForEach(0..<3, id: \.self) { index in
                             Circle()
-                                .fill(RemoteIMStyle.blue)
+                                .fill(AppAppearance.accent)
                                 .frame(width: 7, height: 7)
                                 .opacity(index == phase ? 1 : 0.38)
                                 .scaleEffect(index == phase ? 1.12 : 0.92)
@@ -3270,11 +3290,11 @@ private struct RemoteIMActivityBubble: View {
                     HStack(spacing: 9) {
                         ProgressView()
                             .progressViewStyle(.circular)
-                            .tint(RemoteIMStyle.blue)
+                            .tint(AppAppearance.accent)
                             .scaleEffect(0.72)
                         Text(machineStatusText(at: context.date))
                             .font(AppTypography.metadata.weight(.semibold))
-                            .foregroundStyle(RemoteIMStyle.blue)
+                            .foregroundStyle(AppAppearance.accent)
                             .lineLimit(1)
                     }
                 }
@@ -3563,7 +3583,7 @@ private struct MessageBubbleView: View {
                     } label: {
                         HStack(spacing: 8) {
                             Capsule()
-                                .fill(RemoteIMStyle.blue)
+                                .fill(AppAppearance.accent)
                                 .frame(width: 3, height: 28)
                             Text(quote.senderID.isEmpty
                                 ? quote.digest
@@ -3576,7 +3596,7 @@ private struct MessageBubbleView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
-                        .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 7))
+                        .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
                     .disabled(quote.messageID.isEmpty)
@@ -3741,7 +3761,7 @@ private struct MessageBubbleView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.white)
                 .background(
-                    Color(red: 0.25, green: 0.25, blue: 0.27),
+                    Color(white: 0.25),
                     in: Capsule()
                 )
                 .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
@@ -3781,7 +3801,7 @@ private struct RemoteIMApprovalActionsView: View {
             if decisionState == .autoDeclined {
                 Label("审批已因新消息自动拒绝", systemImage: "xmark.circle.fill")
                     .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(AppAppearance.danger)
                     .accessibilityIdentifier("remote-im-approval-auto-declined")
             } else if decisionState == .resolved {
                 Label("审批已处理", systemImage: "checkmark.circle.fill")
@@ -3792,13 +3812,13 @@ private struct RemoteIMApprovalActionsView: View {
                         (decisionState == .available && submittedAction != nil) {
                 Label("审批选择已发送", systemImage: "checkmark.circle.fill")
                     .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(RemoteIMStyle.green)
+                    .foregroundStyle(AppAppearance.success)
                     .accessibilityIdentifier("remote-im-approval-sent")
             } else if decisionState == .sending ||
                         (decisionState == .available && submittingAction != nil) {
                 Label("审批选择正在发送…", systemImage: "clock.arrow.circlepath")
                     .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
                     .accessibilityIdentifier("remote-im-approval-sending")
             } else {
                 ForEach(request.actions, id: \.self) { action in
@@ -3809,7 +3829,7 @@ private struct RemoteIMApprovalActionsView: View {
                             if submittingAction == action {
                                 ProgressView()
                                     .controlSize(.small)
-                                    .tint(action == .reject ? .red : .white)
+                                    .tint(action == .reject ? AppAppearance.danger : AppAppearance.onAccent)
                             }
                             Text(action.title)
                                 .font(AppTypography.detail.weight(.semibold))
@@ -3818,7 +3838,7 @@ private struct RemoteIMApprovalActionsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, 12)
                         .frame(height: 40)
-                        .foregroundStyle(action == .reject ? Color.red : Color.white)
+                        .foregroundStyle(action == .reject ? AppAppearance.danger : AppAppearance.onAccent)
                         .background(
                             action == .reject ? Color.clear : approvalButtonColor(action),
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -3826,7 +3846,7 @@ private struct RemoteIMApprovalActionsView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .stroke(
-                                    action == .reject ? Color.red.opacity(0.72) : Color.clear,
+                                    action == .reject ? AppAppearance.danger.opacity(0.72) : Color.clear,
                                     lineWidth: 1
                                 )
                         )
@@ -3854,7 +3874,7 @@ private struct RemoteIMApprovalActionsView: View {
     }
 
     private func approvalButtonColor(_ action: RemoteIMApprovalAction) -> Color {
-        action == .approvePrefix ? RemoteIMStyle.green : RemoteIMStyle.blue
+        action == .approvePrefix ? AppAppearance.success : AppAppearance.accent
     }
 
     private func submit(_ action: RemoteIMApprovalAction) {
@@ -3933,7 +3953,7 @@ private struct MessageActionDialog: View {
                 VStack(spacing: 0) {
                     if !showAbove {
                         MessageActionPointer()
-                            .fill(Color(red: 0.25, green: 0.25, blue: 0.27))
+                            .fill(AppAppearance.panel)
                             .frame(width: 20, height: 9)
                             .rotationEffect(.degrees(180))
                     }
@@ -3969,13 +3989,16 @@ private struct MessageActionDialog: View {
                     }
                     .frame(width: panelWidth, height: 74)
                     .background(
-                        Color(red: 0.25, green: 0.25, blue: 0.27),
+                        AppAppearance.panel,
                         in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                     )
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                        .allowsHitTesting(false).accessibilityHidden(true))
 
                     if showAbove {
                         MessageActionPointer()
-                            .fill(Color(red: 0.25, green: 0.25, blue: 0.27))
+                            .fill(AppAppearance.panel)
                             .frame(width: 20, height: 9)
                     }
                 }
@@ -4000,7 +4023,7 @@ private struct MessageActionDialog: View {
                 Text(title)
                     .font(AppTypography.detail.weight(.medium))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(AppAppearance.text)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
@@ -4090,9 +4113,9 @@ private struct ForwardMessageDialog: View {
                                 HStack(spacing: 12) {
                                     Text(String(contact.displayName.prefix(1)).uppercased())
                                         .font(AppTypography.detail.weight(.bold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(AppAppearance.onAccent)
                                         .frame(width: 38, height: 38)
-                                        .background(RemoteIMStyle.blue, in: Circle())
+                                        .background(AppAppearance.accent, in: Circle())
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(contact.displayName)
                                             .font(AppTypography.detail.weight(.semibold))
@@ -4110,7 +4133,7 @@ private struct ForwardMessageDialog: View {
                                     Spacer(minLength: 0)
                                     Image(systemName: "paperplane.fill")
                                         .font(AppTypography.symbol(size: 14, weight: .semibold))
-                                        .foregroundStyle(RemoteIMStyle.blue)
+                                        .foregroundStyle(AppAppearance.accent)
                                 }
                                 .padding(.horizontal, 12)
                                 .frame(height: 58)
@@ -4141,9 +4164,9 @@ private struct ForwardMessageDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -4431,7 +4454,7 @@ struct FullScreenFilePreviewView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.shield")
                             .font(AppTypography.symbol(size: 34, weight: .semibold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppAppearance.danger)
                         Text(isGitDiff ? "Diff 校验失败" : "文件无法预览")
                             .font(AppTypography.heading)
                         Text(integrityError)
@@ -4737,8 +4760,8 @@ private struct VideoBubbleContent: View {
                 ZStack {
                     LinearGradient(
                         colors: [
-                            Color(red: 0.10, green: 0.17, blue: 0.27),
-                            Color(red: 0.18, green: 0.32, blue: 0.47),
+                            Color(white: 0.16),
+                            Color(white: 0.30),
                         ],
                         startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: "video.fill")
@@ -4866,9 +4889,9 @@ struct FileBubbleContent: View {
                 systemName: isGitDiff
                     ? "arrow.left.arrow.right.square" : attachment.mimeType == "text/html" ? "safari" : "doc.text"
             ).font(AppTypography.symbol(size: 20, weight: .semibold))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: 38, height: 38)
-                .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(attachment.fileName)
@@ -4954,11 +4977,11 @@ private struct StatusIcon: View {
     private var color: Color {
         switch status {
         case .pending:
-            return .orange
+            return AppAppearance.danger
         case .sent, .received:
-            return RemoteIMStyle.green
+            return AppAppearance.success
         case .failed:
-            return .red
+            return AppAppearance.danger
         }
     }
 
@@ -5124,10 +5147,10 @@ struct MarkdownLikeText: View {
                     MarkdownTrailingDate(timestamp: timestamp) {
                         MarkdownInlineText(text: text)
                             .font(AppTypography.metadata.weight(.semibold))
-                            .foregroundStyle(RemoteIMStyle.blue)
+                            .foregroundStyle(AppAppearance.accent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 4))
+                            .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 4))
                     }
                 case .heading(let level, let text):
                     MarkdownHeadingView(level: level, text: text, trailingTimestamp: timestamp)
@@ -5150,7 +5173,7 @@ struct MarkdownLikeText: View {
         }
         .font(bodyFont)
         .lineSpacing(AppTypography.lineSpacing * textScale)
-        .tint(RemoteIMStyle.blue)
+        .tint(AppAppearance.accent)
         .lineLimit(nil)
         .multilineTextAlignment(.leading)
         .environment(\.preparedMarkdownInline, document?.inline ?? [:])
@@ -5249,7 +5272,7 @@ private struct MarkdownInlineText: View {
         if let trailingTimestamp {
             var date = AttributedString("  · " + trailingTimestamp)
             date.font = AppTypography.resolved(AppTypography.metadata.weight(.semibold), scale: textScale)
-            date.foregroundColor = RemoteIMStyle.blue
+            date.foregroundColor = AppAppearance.accent
             rendered.append(date)
         }
         return Text(rendered)
@@ -5271,7 +5294,7 @@ private struct MarkdownQuoteView: View {
         case .important: AppAppearance.color(AppTypographyTokens.importantColor, AppTypographyTokens.importantDarkColor)
         case .warning: AppAppearance.color(AppTypographyTokens.warningColor, AppTypographyTokens.warningDarkColor)
         case .caution: AppAppearance.color(AppTypographyTokens.cautionColor, AppTypographyTokens.cautionDarkColor)
-        case nil: RemoteIMStyle.blue.opacity(0.55)
+        case nil: AppAppearance.accent.opacity(0.55)
         }
     }
 
@@ -5343,7 +5366,7 @@ private struct MarkdownListView: View {
                                 checked ? AppAppearance.color(AppTypographyTokens.tipColor, AppTypographyTokens.tipDarkColor) : RemoteIMStyle.textSecondary
                             ).accessibilityLabel(checked ? "已完成" : "未完成")
                         } else {
-                            Text(item.marker).foregroundStyle(RemoteIMStyle.blue)
+                            Text(item.marker).foregroundStyle(AppAppearance.accent)
                         }
                     }
                     .font(AppTypography.body)
@@ -5905,7 +5928,7 @@ private struct RemoteIMSlashCommandBar: View {
                         HStack(spacing: 6) {
                             Text(command.command)
                                 .font(AppTypography.detailMonospaced.weight(.semibold))
-                                .foregroundStyle(RemoteIMStyle.blue)
+                                .foregroundStyle(AppAppearance.accent)
                             Text(command.label)
                                 .font(AppTypography.metadata.weight(.medium))
                                 .foregroundStyle(RemoteIMStyle.textSecondary)
@@ -5914,10 +5937,10 @@ private struct RemoteIMSlashCommandBar: View {
                         .padding(.horizontal, 11)
                         .frame(height: rowHeight)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color(red: 0.745, green: 0.87, blue: 1.0), lineWidth: 1)
+                                .stroke(AppAppearance.accentSoft, lineWidth: 1)
                         )
                     }
                     .buttonStyle(.plain)
@@ -6094,13 +6117,13 @@ struct ComposerAttachmentPanel: View {
 
     private func actionColor(_ symbol: String) -> Color {
         switch symbol {
-        case "sparkles": return Color(red: 0.51, green: 0.36, blue: 0.88)
-        case "photo": return Color(red: 0.06, green: 0.56, blue: 0.88)
-        case "camera.fill": return Color(red: 0.08, green: 0.65, blue: 0.49)
-        case "doc.fill": return Color(red: 0.91, green: 0.56, blue: 0.23)
-        case "music.note": return Color(red: 0.66, green: 0.38, blue: 0.86)
-        case "mic.fill": return Color(red: 0.04, green: 0.63, blue: 0.72)
-        default: return RemoteIMStyle.blue
+        case "sparkles": return AppAppearance.accent
+        case "photo": return AppAppearance.accent
+        case "camera.fill": return AppAppearance.accent
+        case "doc.fill": return AppAppearance.accent
+        case "music.note": return AppAppearance.accent
+        case "mic.fill": return AppAppearance.accent
+        default: return AppAppearance.accent
         }
     }
 }
@@ -6133,7 +6156,7 @@ private struct ComposerView: View {
             VStack(spacing: 8) {
                 if let binding = appState.imSessionBinding(for: peerUserID) {
                     HStack(spacing: 8) {
-                        Image(systemName: "sparkles").foregroundStyle(Color(red: 0.51, green: 0.36, blue: 0.88))
+                        Image(systemName: "sparkles").foregroundStyle(AppAppearance.accent)
                         Text(binding.isHistoryReady ? "已绑定：\(binding.displayTitle)" : "正在导入历史：\(binding.displayTitle)")
                             .lineLimit(1)
                             .accessibilityIdentifier("im-session-binding-status")
@@ -6143,11 +6166,11 @@ private struct ComposerView: View {
                     }
                     .font(AppTypography.metadata)
                     .padding(10)
-                    .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 10))
+                    .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 10))
                 }
                 if appState.imSessionBinding(for: peerUserID) != nil,
                    let error = appState.imSessionBindingError {
-                    Text(error).font(AppTypography.metadata).foregroundStyle(.red)
+                    Text(error).font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("im-session-binding-local-error")
                 }
@@ -6205,8 +6228,10 @@ private struct ComposerView: View {
             }
         }
         .sheet(isPresented: $isSessionBindingPresented) {
-            IMSessionBindingPicker(peerID: peerUserID)
-                .environmentObject(appState)
+            AppSheetSurface {
+                IMSessionBindingPicker(peerID: peerUserID)
+                    .environmentObject(appState)
+            }
         }
         .onChange(of: peerUserID) { _ in isSessionBindingPresented = false }
         .remoteIMBarBackground(edges: .bottom, opacity: RemoteIMStyle.conversationBarOpacity)
@@ -6296,11 +6321,11 @@ private struct ComposerView: View {
         if let quote = draft.quote {
             HStack(spacing: 8) {
                 Capsule()
-                    .fill(RemoteIMStyle.blue)
+                    .fill(AppAppearance.accent)
                     .frame(width: 3, height: 26)
                 Text(replyQuoteTitle(quote))
                     .font(AppTypography.metadata)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Button {
@@ -6311,13 +6336,13 @@ private struct ComposerView: View {
                         .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppAppearance.secondary)
                 .accessibilityLabel("取消引用回复")
             }
             .padding(.leading, 9)
             .padding(.trailing, 4)
             .frame(height: 40)
-            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+            .background(AppAppearance.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
         }
     }
 
@@ -6364,11 +6389,11 @@ private struct ComposerView: View {
             Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2.fill")
                 .font(AppTypography.symbol(size: 18, weight: .bold))
                 .frame(width: 44, height: 44)
-                .background(RemoteIMStyle.blueSoft, in: Circle())
+                .background(AppAppearance.accentSoft, in: Circle())
                 .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(RemoteIMStyle.blue)
+        .foregroundStyle(AppAppearance.accent)
     }
 
     private var attachmentButton: some View {
@@ -6384,12 +6409,12 @@ private struct ComposerView: View {
             Image(systemName: "plus")
                 .font(AppTypography.symbol(size: 20, weight: .semibold))
                 .frame(width: 44, height: 44)
-                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                .background(AppAppearance.panel, in: Circle())
                 .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .foregroundStyle(
-            canOpenAttachmentPanel ? Color.primary : Color.secondary
+            canOpenAttachmentPanel ? AppAppearance.text : AppAppearance.secondary
         )
         .disabled(!canOpenAttachmentPanel)
         .accessibilityLabel(isAttachmentPanelPresented ? "收起更多功能" : "展开更多功能")
@@ -6444,12 +6469,12 @@ private struct ComposerView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(
-                    appState.canSend ? RemoteIMStyle.blue : RemoteIMStyle.border,
+                    appState.canSend ? AppAppearance.focus : AppAppearance.controlBorder,
                     lineWidth: appState.canSend ? 1.5 : 1
                 )
         )
@@ -6522,8 +6547,8 @@ private struct ComposerView: View {
     }
 
     private var textComposerPromptColor: Color {
-        if isCancellingVoice { return .red }
-        return isPressingVoice ? RemoteIMStyle.blue : Color.secondary
+        if isCancellingVoice { return AppAppearance.danger }
+        return isPressingVoice ? AppAppearance.accent : AppAppearance.secondary
     }
 
     private func openPhotoPicker() async {
@@ -7139,7 +7164,7 @@ struct ComposerEditActionBar: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(RemoteIMStyle.border.opacity(0.72), lineWidth: 0.5)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
 
             MessageActionPointer()
@@ -7260,8 +7285,8 @@ struct ComposerTextView: UIViewRepresentable {
         textView.delegate = context.coordinator
         textView.backgroundColor = .clear
         textView.font = AppTypography.uiFont(.body, scale: textScale, family: fontFamily)
-        textView.textColor = .label
-        textView.tintColor = UIColor(RemoteIMStyle.blue)
+        textView.textColor = UIColor(AppAppearance.text)
+        textView.tintColor = UIColor(AppAppearance.accent)
         textView.autocapitalizationType = .none
         textView.autocorrectionType = .no
         textView.spellCheckingType = .no
@@ -7731,7 +7756,7 @@ private struct PressToTalkButton: View {
     var body: some View {
         Text(title)
             .font(AppTypography.detail.weight(.semibold))
-            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .foregroundStyle(isEnabled ? AppAppearance.text : AppAppearance.secondary)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(backgroundColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -7758,13 +7783,13 @@ private struct PressToTalkButton: View {
     }
 
     private var backgroundColor: Color {
-        if !isEnabled { return Color(.secondarySystemBackground) }
-        if isCancelling { return Color.red.opacity(0.08) }
-        return isPressing ? Color.blue.opacity(0.16) : Color(uiColor: .secondarySystemBackground)
+        if !isEnabled { return AppAppearance.panel }
+        if isCancelling { return AppAppearance.danger.opacity(0.08) }
+        return isPressing ? AppAppearance.accent.opacity(0.16) : AppAppearance.panel
     }
 
     private var borderColor: Color {
-        if isCancelling { return .red }
-        return isPressing ? RemoteIMStyle.blue : RemoteIMStyle.border
+        if isCancelling { return AppAppearance.danger }
+        return isPressing ? AppAppearance.accent : RemoteIMStyle.border
     }
 }

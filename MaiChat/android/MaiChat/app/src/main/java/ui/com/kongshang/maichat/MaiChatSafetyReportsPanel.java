@@ -46,7 +46,7 @@ public final class MaiChatSafetyReportsPanel extends LinearLayout {
         header.addView(status, new LayoutParams(0, -2, 1));
         refresh = MaiChatTypography.button(activity);
         refresh.setText("刷新");
-        refresh.setTextColor(MaiChatTheme.BLUE);
+        refresh.setTextColor(MaiChatTheme.ACCENT);
         refresh.setOnClickListener(view -> load());
         header.addView(refresh, new LayoutParams(-2, dp(44)));
         addView(header, new LayoutParams(-1, -2));
@@ -94,7 +94,7 @@ public final class MaiChatSafetyReportsPanel extends LinearLayout {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(VERTICAL);
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 16, activity));
+        card.setBackground(MaiChatTheme.popup(16, activity));
         card.addView(MaiChatTheme.label(activity,
             "resolved".equals(report.status) ? "已处理" : "处理中", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT));
         TextView detail = MaiChatTheme.text(activity,

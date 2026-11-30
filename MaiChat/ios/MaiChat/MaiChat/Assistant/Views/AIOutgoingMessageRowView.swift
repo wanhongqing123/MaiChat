@@ -7,7 +7,7 @@ import SwiftUI
 struct AICreationSenderBubble: ViewModifier {
     func body(content: Content) -> some View {
         content.padding(14)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 18))
     }
 }
 
@@ -32,7 +32,7 @@ struct AIOutgoingMessageRowView: View {
                 .foregroundStyle(RemoteIMStyle.textPrimary)
                 .modifier(AICreationSenderBubble())
                 HStack(spacing: 8) {
-                    Text(row.status).foregroundStyle(.secondary)
+                    Text(row.status).foregroundStyle(AppAppearance.secondary)
                         .accessibilityIdentifier("outgoing-status-" + row.entry.requestID)
                     if row.allowsRetry {
                         Button("重试确认", action: retry)

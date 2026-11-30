@@ -24,7 +24,7 @@ struct PhoneAccountLoginView: View {
     @State private var refreshingDeletionStatus = false
     @State private var now = Date()
 
-    private let accent = Color(red: 42 / 255, green: 211 / 255, blue: 142 / 255)
+    private let accent = AppAppearance.accent
     private let termsURL = URL(string: "https://ichat.life/legal/terms.html")!
     private let privacyURL = URL(string: "https://ichat.life/legal/privacy.html")!
     private let childrenURL = URL(string: "https://ichat.life/legal/children.html")!
@@ -80,7 +80,7 @@ struct PhoneAccountLoginView: View {
                         }
                         Spacer()
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(AppAppearance.text)
                     .id("account-login-top")
                     if let receipt = appState.accountDeletionReceipt {
                         VStack(alignment: .leading, spacing: 8) {
@@ -107,7 +107,7 @@ struct PhoneAccountLoginView: View {
                         }
                         .frame(maxWidth: 470, alignment: .leading)
                         .padding(16)
-                        .background(Color(.secondarySystemBackground),
+                        .background(AppAppearance.panel,
                                     in: RoundedRectangle(cornerRadius: 16))
                         .padding(.horizontal, 28)
                         .accessibilityIdentifier("account-deletion-receipt")
@@ -125,7 +125,7 @@ struct PhoneAccountLoginView: View {
                             if !usesPassword {
                                 Text("+86")
                                     .font(AppTypography.heading.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(AppAppearance.secondary)
                                 Rectangle().fill(Color.black.opacity(0.08))
                                     .frame(width: 1, height: 24)
                             }
@@ -136,7 +136,7 @@ struct PhoneAccountLoginView: View {
                         }
                         .padding(.horizontal, 18)
                         .frame(height: 58)
-                        .background(Color(.systemGray6), in: Capsule())
+                        .background(AppAppearance.accentSoft, in: Capsule())
                         if challengeId != nil && !usesPassword {
                             TextField("输入验证码", text: $code)
                                 .keyboardType(.numberPad)
@@ -144,18 +144,18 @@ struct PhoneAccountLoginView: View {
                                 .accessibilityIdentifier("account-code")
                                 .padding(.horizontal, 18)
                                 .frame(height: 58)
-                                .background(Color(.systemGray6), in: Capsule())
+                                .background(AppAppearance.accentSoft, in: Capsule())
                         }
                         if usesPassword {
                             SecureField("输入登录密码", text: $password)
                                 .textContentType(.password)
                                 .padding(.horizontal, 18)
                                 .frame(height: 58)
-                                .background(Color(.systemGray6), in: Capsule())
+                                .background(AppAppearance.accentSoft, in: Capsule())
                         }
                         HStack {
                             Text(usesPassword ? "测试账号可不绑定手机号" : "目前仅支持中国大陆地区号码")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                             Spacer()
                             if challengeId != nil && !usesPassword {
                                 Button(resendTitle) { Task { await sendCode() } }
@@ -173,18 +173,18 @@ struct PhoneAccountLoginView: View {
                         }
                         .font(AppTypography.detail)
                         if let information {
-                            Text(information).font(AppTypography.detail).foregroundStyle(.secondary)
+                            Text(information).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                         }
                         if let accountError = appState.errorMessage,
                            appState.shouldShowInitialLogin {
-                            Text(accountError).font(AppTypography.detail).foregroundStyle(.red)
+                            Text(accountError).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         }
                         if let errorMessage {
-                            Text(errorMessage).font(AppTypography.detail).foregroundStyle(.red)
+                            Text(errorMessage).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         }
                         Button { Task { await submit() } } label: {
                             HStack(spacing: 8) {
-                                if isBusy { ProgressView().tint(.white) }
+                                if isBusy { ProgressView().tint(AppAppearance.onAccent) }
                                 Text(buttonTitle).font(AppTypography.heading.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -193,7 +193,7 @@ struct PhoneAccountLoginView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .disabled(!canSubmit)
                         .accessibilityIdentifier("account-submit")
                         Button { confirmedMinimumAge.toggle() } label: {
@@ -202,7 +202,7 @@ struct PhoneAccountLoginView: View {
                                     .foregroundStyle(confirmedMinimumAge ? accent : .secondary)
                                     .frame(width: 24, height: 24)
                                 Text("我已年满 14 周岁")
-                                    .foregroundStyle(Color.secondary)
+                                    .foregroundStyle(AppAppearance.secondary)
                             }
                             .font(AppTypography.metadata)
                         }
@@ -220,7 +220,7 @@ struct PhoneAccountLoginView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 0) {
                                     Text("已阅读并同意")
-                                        .foregroundStyle(Color.secondary)
+                                        .foregroundStyle(AppAppearance.secondary)
                                     Link("《用户协议》", destination: termsURL)
                                         .accessibilityIdentifier("account-terms")
                                     Link("《隐私政策》", destination: privacyURL)

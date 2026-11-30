@@ -1,6 +1,7 @@
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <httplib.h>
+#include "MaiSqliteStore.h"
 
 #include <QAbstractButton>
 #include <QBuffer>
@@ -369,8 +370,8 @@ private slots:
     void leftNavigationRailIsResizableAndWider();
     void navigationIconsSitNearTopEdge();
     void cloudDriveNavigationUsesMainPageInRequestedOrder();
-    void navigationUsesOneBlueWithHollowAndFilledStates_data();
-    void navigationUsesOneBlueWithHollowAndFilledStates();
+    void navigationUsesNeutralInkWithHollowAndFilledStates_data();
+    void navigationUsesNeutralInkWithHollowAndFilledStates();
     void cloudNavigationSelectedIconIsFilled();
     void removesRedundantChromeLabels();
     void conversationListsUseDelegateItemsForSmoothScrolling();
@@ -424,7 +425,7 @@ private slots:
     void imagePreviewZoomConvergesWhileClosing();
     void imagePreviewCloseProgressContinuesWhenGeometryStops_data();
     void imagePreviewCloseProgressContinuesWhenGeometryStops();
-    void imagePreviewUsesWhiteCanvasOnlyForActualTransparency();
+    void imagePreviewUsesLightGrayCanvasOnlyForActualTransparency();
     void maximizedImageBubbleOpensOnlyOnePreview();
     void imagePreviewKeepsTheSameVisibleWindowDuringAnimation();
     void imagePreviewKeepsConversationBackgroundStable_data();
@@ -671,7 +672,7 @@ void MainWindowLayoutTest::selectedConversationRowReachesTheListEdge() {
     const QImage painted = list->viewport()->grab().toImage();
     QVERIFY(!painted.isNull());
 
-    const QColor selected(QStringLiteral("#dff3ff"));
+    const QColor selected(QStringLiteral("#f0f0f0"));
     // grab() 返回的是物理像素图：rowRect 是逻辑坐标，取样前必须乘 dpr，
     // 否则高分屏上会取到别的行。
     const qreal dpr = painted.devicePixelRatio();
@@ -727,7 +728,7 @@ void MainWindowLayoutTest::selectedConversationRowReachesTheListEdgeWithScrollBa
     const QImage painted = list->viewport()->grab().toImage();
     QVERIFY(!painted.isNull());
 
-    const QColor selected(QStringLiteral("#dff3ff"));
+    const QColor selected(QStringLiteral("#f0f0f0"));
     const qreal dpr = painted.devicePixelRatio();
     const int y = qRound(rowRect.center().y() * dpr);
     QVERIFY2(y >= 0 && y < painted.height(),
@@ -1407,7 +1408,7 @@ void MainWindowLayoutTest::mainWindowUsesRoomierIconFreeTitleArea() {
 
     QEvent activateEvent(QEvent::WindowActivate);
     QApplication::sendEvent(&window, &activateEvent);
-    QCOMPARE(inset->palette().color(QPalette::Window), QColor(QStringLiteral("#eef4f9")));
+    QCOMPARE(inset->palette().color(QPalette::Window), QColor(QStringLiteral("#f5f5f5")));
     QCOMPARE(navRail->palette().color(QPalette::Window), inset->palette().color(QPalette::Window));
 
     QEvent deactivateEvent(QEvent::WindowDeactivate);
@@ -1461,7 +1462,7 @@ void MainWindowLayoutTest::windowsCaptionStaysInTitleBarAbovePageActions() {
     QVERIFY(mapped(chatMore).top() > mapped(titleBar).bottom());
 
     window.findChild<QPushButton*>(QStringLiteral("agentNavButton"))->click();
-    auto* title = window.findChild<QLabel*>(QStringLiteral("agentHeaderTitle"));
+    auto* title = window.findChild<QWidget*>(QStringLiteral("agentContextSummary"));
     auto* more = window.findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
     QVERIFY(title && more);
     QTRY_VERIFY(title->isVisible());
@@ -1616,7 +1617,7 @@ void MainWindowLayoutTest::conversationSidebarUsesLighterBackground() {
 
     const QColor navBackground = navRail->palette().color(QPalette::Window);
     const QColor sidebarBackground = conversationPane->palette().color(QPalette::Window);
-    QCOMPARE(sidebarBackground, QColor(QStringLiteral("#f8fafc")));
+    QCOMPARE(sidebarBackground, QColor(QStringLiteral("#fafafa")));
     QCOMPARE(contactsDirectoryPane->palette().color(QPalette::Window), sidebarBackground);
     QVERIFY2(sidebarBackground.lightness() > navBackground.lightness(),
              "The conversation sidebar should be lighter than the navigation rail");
@@ -2426,7 +2427,9 @@ void MainWindowLayoutTest::agentAccountsUseDistinctDefaultStorage() {
         QVERIFY(controller->agent().getSession(sessionA.toStdString(), session));
         QCOMPARE(QString::fromStdString(session.directory),
                  QDir(QDir(rootA).filePath(QStringLiteral("Workspace"))).canonicalPath());
-        QVERIFY(QFileInfo(QDir(rootA).filePath(QStringLiteral("agent.db"))).isFile());
+        const auto selectedStoreA = maiCurrentSessionDatabasePath(QDir(rootA).filePath(QStringLiteral("agent.db")).toUtf8().toStdString());
+    QVERIFY(selectedStoreA);
+    QVERIFY(QFileInfo(QString::fromStdString(selectedStoreA.value())).isFile());
     }
     {
         RemoteIMApplication app(ownerB, std::make_unique<FakeRemoteIMClient>());
@@ -2442,7 +2445,9 @@ void MainWindowLayoutTest::agentAccountsUseDistinctDefaultStorage() {
         QVERIFY(controller->agent().getSession(sessionB.toStdString(), session));
         QCOMPARE(QString::fromStdString(session.directory),
                  QDir(QDir(rootB).filePath(QStringLiteral("Workspace"))).canonicalPath());
-        QVERIFY(QFileInfo(QDir(rootB).filePath(QStringLiteral("agent.db"))).isFile());
+        const auto selectedStoreB = maiCurrentSessionDatabasePath(QDir(rootB).filePath(QStringLiteral("agent.db")).toUtf8().toStdString());
+    QVERIFY(selectedStoreB);
+    QVERIFY(QFileInfo(QString::fromStdString(selectedStoreB.value())).isFile());
         QVERIFY(!controller->agent().getSession(sessionA.toStdString(), session));
     }
     QVERIFY(sessionA != sessionB);
@@ -2747,7 +2752,7 @@ void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     QCOMPARE(statusLabel->alignment(), Qt::AlignCenter);
     QCOMPARE(statusLabel->minimumWidth(), 16);
     QCOMPARE(statusLabel->minimumHeight(), 16);
-    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("border: 1px solid #12a150")));
+    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("border: 1px solid #737373")));
     QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("background: transparent")));
     // 状态图标要和气泡平级挂在消息行上，不能落进气泡内部。
     // 必须从 statusLabel 反查所在行，不能用 window.findChild 直接找气泡：pending→sent
@@ -4134,7 +4139,7 @@ void MainWindowLayoutTest::cloudDriveNavigationUsesMainPageInRequestedOrder() {
     if (!capture.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(capture)));
 }
 
-void MainWindowLayoutTest::navigationUsesOneBlueWithHollowAndFilledStates_data() {
+void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates_data() {
     QTest::addColumn<QString>("buttonName");
     QTest::addColumn<QString>("pageName");
     QTest::newRow("messages") << QStringLiteral("messagesNavButton") << QStringLiteral("messagesPage");
@@ -4145,7 +4150,7 @@ void MainWindowLayoutTest::navigationUsesOneBlueWithHollowAndFilledStates_data()
     QTest::newRow("preferences") << QStringLiteral("preferencesNavButton") << QStringLiteral("settingsPage");
 }
 
-void MainWindowLayoutTest::navigationUsesOneBlueWithHollowAndFilledStates() {
+void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates() {
     QFETCH(QString, buttonName);
     QFETCH(QString, pageName);
     ScopedNotificationSettings settings;
@@ -4171,7 +4176,7 @@ void MainWindowLayoutTest::navigationUsesOneBlueWithHollowAndFilledStates() {
             // 只比较完全不透明笔画；SVG抗锯齿边缘的预乘/反预乘会产生1级RGB舍入。
             if (color.alpha() != 255) continue;
             ++opaque;
-            QCOMPARE(color.rgb(), QColor(QStringLiteral("#0879c9")).rgb());
+            QCOMPARE(color.rgb(), QColor(QStringLiteral("#171717")).rgb());
         }
         QVERIFY(opaque > 20);
     }
@@ -5748,7 +5753,7 @@ void MainWindowLayoutTest::imagePreviewCloseProgressContinuesWhenGeometryStops()
     QVERIFY(preview->isVisible());
 }
 
-void MainWindowLayoutTest::imagePreviewUsesWhiteCanvasOnlyForActualTransparency() {
+void MainWindowLayoutTest::imagePreviewUsesLightGrayCanvasOnlyForActualTransparency() {
     const QColor foreground(32, 160, 64);
     const auto check = [&](const QImage& input, const QColor& canvas) {
         const QPixmap original = QPixmap::fromImage(input, Qt::NoOpaqueDetection);
@@ -5780,10 +5785,10 @@ void MainWindowLayoutTest::imagePreviewUsesWhiteCanvasOnlyForActualTransparency(
         QPainter painter(&transparent);
         painter.fillRect(QRect(32, 24, 192, 144), foreground);
     }
-    check(transparent, Qt::white);
+    check(transparent, QColor(QStringLiteral("#ededed")));
     QImage opaque(256, 192, QImage::Format_RGBA8888);
     opaque.fill(foreground);
-    check(opaque, QColor(8, 9, 11));
+    check(opaque, QColor(10, 10, 10));
 }
 
 void MainWindowLayoutTest::imageBubbleUsesNativePixmapPreview() {

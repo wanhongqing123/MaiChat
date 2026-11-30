@@ -54,7 +54,7 @@ public final class MaiSessionIMBindingDialog {
             }
         };
         scroll.setTag("session-im-binding-scroll"); scroll.addView(options); body.addView(scroll);
-        retry = MaiChatTheme.text(context, "重试", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.BLUE);
+        retry = MaiChatTheme.text(context, "重试", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.ACCENT);
         retry.setTag("session-im-binding-retry"); retry.setPadding(0, inset / 2, 0, inset / 2);
         retry.setOnClickListener(view -> load()); body.addView(retry);
         dialog = new AlertDialog.Builder(context).setTitle("绑定会话").setView(body)

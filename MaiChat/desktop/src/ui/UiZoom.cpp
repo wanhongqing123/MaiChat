@@ -1,6 +1,7 @@
 // 文件作用：桌面端共用界面；UiZoom 负责界面缩放比例和布局协调，本文件给出其实现。
 // 实现边界：与 UiZoom 的公开声明配套，调用方通过相应接口进入。
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 
 #include <QCoreApplication>
 #include <QRegularExpression>
@@ -134,8 +135,9 @@ int textPixels(TextRole role) {
 }
 
 void setStyle(QWidget* widget, const QString& source) {
-    widget->setProperty("maichatStyleSource", source);
-    widget->setStyleSheet(scaleQss(source));
+    const QString decorated = UiPalette::decorateStyle(widget, source);
+    widget->setProperty("maichatStyleSource", decorated);
+    widget->setStyleSheet(scaleQss(decorated));
 }
 
 void setFont(QWidget* widget, TextRole role, const QFont& source) {

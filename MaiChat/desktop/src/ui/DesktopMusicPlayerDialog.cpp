@@ -60,39 +60,40 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     setWindowTitle(QStringLiteral("音乐播放器"));
     setFixedWidth(440);
     setObjectName(QStringLiteral("desktopMusicPlayer"));
-    setStyleSheet(QStringLiteral("QDialog#desktopMusicPlayer{background:#ffffff;}"));
+    setProperty("maichatPopupSurface", true);
+    UiZoom::setStyle(this, QStringLiteral("QDialog#desktopMusicPlayer{background:#ffffff;}"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(28, 22, 28, 22);
     layout->setSpacing(12);
     auto* source = new QLabel(QStringLiteral("正在播放  ·  本地文件"), this);
-    UiZoom::setStyle(source, QStringLiteral("color:#667085;font-size: @metadata;"));
+    UiZoom::setStyle(source, QStringLiteral("color:#737373;font-size: @metadata;"));
     layout->addWidget(source);
     auto* artwork = new QLabel(QStringLiteral("♫"), this);
     artwork->setAlignment(Qt::AlignCenter);
     artwork->setFixedSize(104, 104);
     artwork->setStyleSheet(
         QStringLiteral("color:#ffffff;font-size:48px;border-radius:24px;"
-                       "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #2193ee,stop:1 #6350c2);"));
+                       "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #171717,stop:1 #171717);"));
     layout->addWidget(artwork, 0, Qt::AlignHCenter);
     title_ = new QLabel(this);
     title_->setWordWrap(true);
     title_->setAlignment(Qt::AlignCenter);
-    UiZoom::setStyle(title_, QStringLiteral("color:#101828;font-size: @body;font-weight:600;"));
+    UiZoom::setStyle(title_, QStringLiteral("color:#171717;font-size: @body;font-weight:600;"));
     layout->addWidget(title_);
     progress_ = new QSlider(Qt::Horizontal, this);
     progress_->setObjectName(QStringLiteral("desktopMusicProgress"));
     progress_->setRange(0, 1000);
     progress_->setStyleSheet(
-        QStringLiteral("QSlider::groove:horizontal{height:4px;background:#d6e2ee;border-radius:2px;}"
-                       "QSlider::sub-page:horizontal{background:#168fe0;border-radius:2px;}"
-                       "QSlider::handle:horizontal{background:#168fe0;width:14px;margin:-5px 0;"
+        QStringLiteral("QSlider::groove:horizontal{height:4px;background:#dedede;border-radius:2px;}"
+                       "QSlider::sub-page:horizontal{background:#171717;border-radius:2px;}"
+                       "QSlider::handle:horizontal{background:#171717;width:14px;margin:-5px 0;"
                        "border-radius:7px;}"));
     layout->addWidget(progress_);
     time_ = new QLabel(QStringLiteral("0:00 / 0:00"), this);
-    UiZoom::setStyle(time_, QStringLiteral("color:#667085;font-size: @metadata;"));
+    UiZoom::setStyle(time_, QStringLiteral("color:#737373;font-size: @metadata;"));
     layout->addWidget(time_);
     status_ = new QLabel(this);
-    UiZoom::setStyle(status_, QStringLiteral("color:#667085;font-size: @metadata;"));
+    UiZoom::setStyle(status_, QStringLiteral("color:#737373;font-size: @metadata;"));
     layout->addWidget(status_);
     auto* controls = new QHBoxLayout;
     play_ = new QPushButton(QStringLiteral("暂停"), this);
@@ -102,10 +103,10 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     play_->setFixedSize(88, 36);
     stop->setFixedSize(88, 36);
     play_->setStyleSheet(
-        QStringLiteral("QPushButton{color:white;background:#168fe0;border:0;border-radius:10px;"
-                       "font-weight:600;}QPushButton:hover{background:#0d76bd;}"));
-    stop->setStyleSheet(QStringLiteral("QPushButton{color:#0d76bd;background:#e8f4fc;border:0;border-radius:10px;}"));
-    choose->setStyleSheet(QStringLiteral("QPushButton{color:#344054;background:transparent;border:0;padding:8px;}"));
+        QStringLiteral("QPushButton{color:white;background:#171717;border:0;border-radius:10px;"
+                       "font-weight:600;}QPushButton:hover{background:#171717;}"));
+    stop->setStyleSheet(QStringLiteral("QPushButton{color:#171717;background:#f0f0f0;border:0;border-radius:10px;}"));
+    choose->setStyleSheet(QStringLiteral("QPushButton{color:#404040;background:transparent;border:0;padding:8px;}"));
     controls->addWidget(play_);
     controls->addWidget(stop);
     controls->addStretch();

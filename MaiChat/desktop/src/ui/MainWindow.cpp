@@ -175,7 +175,7 @@
 namespace {
 
 constexpr int UserIdRole = Qt::UserRole;
-constexpr char kActiveWindowChromeBackground[] = "#eef4f9";
+constexpr char kActiveWindowChromeBackground[] = "#f5f5f5";
 constexpr char kInactiveWindowChromeBackground[] = "#f3f3f3";
 
 void setSolidWindowBackground(QWidget *widget, const char *color) {
@@ -267,7 +267,7 @@ protected:
     painter.setRenderHint(QPainter::Antialiasing);
     if (signal_.kind == RemoteIMActivityKind::HumanTyping) {
       for (int index = 0; index < 3; ++index) {
-        QColor dot(QStringLiteral("#0b8fe3"));
+        QColor dot(QStringLiteral("#171717"));
         dot.setAlpha(index == (phase_ / 4) % 3 ? 255 : 100);
         painter.setBrush(dot);
         const qreal radius =
@@ -284,7 +284,7 @@ protected:
     const int activeSpoke = phase_ % 12;
     for (int index = 0; index < 12; ++index) {
       const int trail = (index - activeSpoke + 12) % 12;
-      QColor color(QStringLiteral("#0b8fe3"));
+      QColor color(QStringLiteral("#171717"));
       color.setAlpha(255 - trail * 16);
       painter.setPen(
           QPen(color, 2.0 * UiZoom::factor(), Qt::SolidLine, Qt::RoundCap));
@@ -299,7 +299,7 @@ protected:
     font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
     font.setWeight(QFont::DemiBold);
     painter.setFont(font);
-    painter.setPen(QColor(QStringLiteral("#0b8fe3")));
+    painter.setPen(QColor(QStringLiteral("#171717")));
     painter.drawText(
         QRectF(UiZoom::s(42), 0, width() - UiZoom::s(50), height()),
         Qt::AlignVCenter | Qt::AlignLeft, statusText());
@@ -383,7 +383,7 @@ public:
     setTrailingNote(timestamp.isEmpty()
                         ? QString()
                         : QStringLiteral("  \u00b7 ") + timestamp,
-                    QColor(QStringLiteral("#0f8ddd")), UiZoom::textPixels(UiZoom::TextRole::Metadata));
+                    QColor(QStringLiteral("#171717")), UiZoom::textPixels(UiZoom::TextRole::Metadata));
     setMarkdown(markdown);
     updateContentHeight();
   }
@@ -451,8 +451,8 @@ QPixmap statusDotPixmap(bool connected, int logicalSize, int ringWidth,
   // 状态只在白色的个人资料卡片中显示。
   painter.setBrush(Qt::white);
   painter.drawEllipse(QRectF(0, 0, logicalSize, logicalSize));
-  painter.setBrush(connected ? QColor(0x12, 0xb7, 0x6a)
-                             : QColor(0x98, 0xa2, 0xb3));
+  painter.setBrush(connected ? QColor(0x52, 0x52, 0x52)
+                             : QColor(0xa3, 0xa3, 0xa3));
   painter.drawEllipse(QRectF(ringWidth, ringWidth,
                              logicalSize - 2.0 * ringWidth,
                              logicalSize - 2.0 * ringWidth));
@@ -780,7 +780,7 @@ public:
     const QRect rowRect = option.rect.adjusted(0, 2, 0, -2);
     if (option.state & QStyle::State_Selected) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#dff3ff")));
+      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
       painter->drawRoundedRect(rowRect, 0, 0);
     }
 
@@ -795,9 +795,9 @@ public:
                            UiZoom::s(40));
     if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#e5f2ff")));
+      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
       painter->drawRoundedRect(avatarRect, UiZoom::s(9), UiZoom::s(9));
-      painter->setPen(QPen(QColor(QStringLiteral("#138bd4")), UiZoom::s(2)));
+      painter->setPen(QPen(QColor(QStringLiteral("#171717")), UiZoom::s(2)));
       const QPoint center = avatarRect.center();
       painter->drawEllipse(QPoint(center.x() - UiZoom::s(8), center.y() - UiZoom::s(4)),
                            UiZoom::s(4), UiZoom::s(4));
@@ -835,13 +835,13 @@ public:
     nameFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     nameFont.setWeight(QFont::Medium);
     painter->setFont(nameFont);
-    painter->setPen(QColor(QStringLiteral("#1f2329")));
+    painter->setPen(QColor(QStringLiteral("#262626")));
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                       QFontMetrics(nameFont).elidedText(name, Qt::ElideRight,
                                                         nameRect.width()));
 
     painter->setFont(timeFont);
-    painter->setPen(QColor(QStringLiteral("#98a2b3")));
+    painter->setPen(QColor(QStringLiteral("#a3a3a3")));
     painter->drawText(timeRect, Qt::AlignRight | Qt::AlignVCenter, time);
 
     // 未读红点（钉钉/飞书风格）：预览行右侧画红色圆角计数徽标，99+ 封顶；
@@ -861,7 +861,7 @@ public:
       const QRect badgeRect(rowRect.right() - badgeWidth - UiZoom::s(10),
                             previewRect.top(), badgeWidth, badgeHeight);
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f53f3f")));
+      painter->setBrush(QColor(QStringLiteral("#c62828")));
       painter->drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
       painter->setFont(badgeFont);
       painter->setPen(Qt::white);
@@ -872,7 +872,7 @@ public:
     QFont previewFont = option.font;
     previewFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
     painter->setFont(previewFont);
-    painter->setPen(QColor(QStringLiteral("#667085")));
+    painter->setPen(QColor(QStringLiteral("#737373")));
     painter->drawText(
         clippedPreviewRect, Qt::AlignLeft | Qt::AlignVCenter,
         QFontMetrics(previewFont)
@@ -916,7 +916,7 @@ public:
     const QRect rowRect = option.rect.adjusted(0, 2, 0, -2);
     if (option.state & QStyle::State_Selected) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#dff3ff")));
+      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
       painter->drawRoundedRect(rowRect, 0, 0);
     }
 
@@ -949,7 +949,7 @@ public:
     nameFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     nameFont.setWeight(QFont::Medium);
     painter->setFont(nameFont);
-    painter->setPen(QColor(QStringLiteral("#1f2329")));
+    painter->setPen(QColor(QStringLiteral("#262626")));
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                       QFontMetrics(nameFont).elidedText(name, Qt::ElideRight,
                                                         nameRect.width()));
@@ -968,7 +968,7 @@ private:
     // 表头不画选中底色：它不是可选中的行，画了会让人以为自己"选中"了一个分组。
     if (option.state & QStyle::State_MouseOver) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f2f4f7")));
+      painter->setBrush(QColor(QStringLiteral("#f5f5f5")));
       painter->drawRoundedRect(rowRect, UiZoom::s(4), UiZoom::s(4));
     }
 
@@ -992,14 +992,14 @@ private:
             << QPointF(center.x(), center.y() + arrowSize * 2 / 3.0);
     }
     painter->setPen(Qt::NoPen);
-    painter->setBrush(QColor(QStringLiteral("#98a2b3")));
+    painter->setBrush(QColor(QStringLiteral("#a3a3a3")));
     painter->drawPolygon(arrow);
 
     QFont titleFont = option.font;
     titleFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
     titleFont.setWeight(QFont::Medium);
     painter->setFont(titleFont);
-    painter->setPen(QColor(QStringLiteral("#667085")));
+    painter->setPen(QColor(QStringLiteral("#737373")));
 
     const QString title = index.data(DisplayNameRole).toString();
     const QString count = QString::number(index.data(GroupCountRole).toInt());
@@ -1016,7 +1016,7 @@ private:
     // 人数右对齐。折叠之后这是唯一还能看出组里有没有人的线索。
     const QRect countRect(textRight, rowRect.top(), countWidth + UiZoom::s(8),
                           rowRect.height());
-    painter->setPen(QColor(QStringLiteral("#98a2b3")));
+    painter->setPen(QColor(QStringLiteral("#a3a3a3")));
     painter->drawText(countRect, Qt::AlignRight | Qt::AlignVCenter, count);
 
     painter->restore();
@@ -1303,7 +1303,7 @@ QString navIconResource(LineIconKind kind) {
 
 QColor navIconColor() {
   // 导航统一品牌蓝，选择状态只由空心/实心形态表达，不使用灰色或分类色。
-  return QColor(QStringLiteral("#0879c9"));
+  return QColor(QStringLiteral("#171717"));
 }
 
 QIcon makeNavIcon(LineIconKind kind, const QColor &color, bool filled = false) {
@@ -1358,7 +1358,7 @@ QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
   auto *button = new QPushButton(parent);
   button->setObjectName(QStringLiteral("headerIconButton"));
   button->setProperty("chatHeaderIcon", true);
-  button->setIcon(makeLineIcon(kind, QColor(QStringLiteral("#4c5866"))));
+  button->setIcon(makeLineIcon(kind, QColor(QStringLiteral("#525252"))));
   button->setIconSize(QSize(17, 17));
   button->setToolTip(tooltip);
   button->setCursor(Qt::PointingHandCursor);
@@ -1366,7 +1366,7 @@ QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
 }
 
 // 附件右键菜单统一图标色（与聊天头部图标一致）。
-const QColor kMenuIconColor(QStringLiteral("#4c5866"));
+const QColor kMenuIconColor(QStringLiteral("#525252"));
 
 // 飞书式消息右键菜单：白底圆角卡片、条目悬浮淡蓝高亮、分组分隔线。
 // QMenu 是原生弹窗，QSS 圆角需要无边框 + 透明底配合，否则圆角外露出直角底色。
@@ -1692,7 +1692,7 @@ public:
 protected:
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
-    const QColor color = active_ ? QColor(144, 154, 166) : QColor(184, 192, 202);
+    const QColor color = active_ ? QColor(163, 163, 163) : QColor(212, 212, 212);
     painter.fillRect(QRect(0, 0, width(), 1), color);
     painter.fillRect(QRect(0, height() - 1, width(), 1), color);
     painter.fillRect(QRect(0, 0, 1, height()), color);
@@ -1749,15 +1749,15 @@ protected:
     const bool pressed = isDown() || property("captionPressed").toBool();
     if (hovered || pressed) {
       painter.fillRect(rect(), action_ == Action::Close
-          ? QColor("#c42b35")
-          : QColor(pressed ? "#dce3eb" : "#edf2f7"));
+          ? QColor("#c62828")
+          : QColor(pressed ? "#dedede" : "#f0f0f0"));
     }
     painter.setRenderHint(QPainter::Antialiasing);
     const qreal glyph = UiZoom::s(10);
     const QRectF mark((width() - glyph) / 2.0, (height() - glyph) / 2.0,
                       glyph, glyph);
     painter.setPen(QPen(action_ == Action::Close && pressed
-                            ? QColor(Qt::white) : QColor("#4c5866"),
+                            ? QColor(Qt::white) : QColor("#525252"),
                         qMax(1.0, UiZoom::factor())));
     if (action_ == Action::Minimize) {
       painter.drawLine(QPointF(mark.left(), mark.center().y()),
@@ -2348,19 +2348,19 @@ void MainWindow::buildUi() {
   videoContentSplitter_->setChildrenCollapsible(false);
   videoContentSplitter_->setHandleWidth(UiZoom::s(7));
   videoContentSplitter_->setStyleSheet(QStringLiteral(
-      "QSplitter#videoContentSplitter::handle { background: #dbe4ef; }"
-      "QSplitter#videoContentSplitter::handle:hover { background: #9dc7e8; }"));
+      "QSplitter#videoContentSplitter::handle { background: #dedede; }"
+      "QSplitter#videoContentSplitter::handle:hover { background: #b3b3b3; }"));
   contentLayout->addWidget(videoContentSplitter_);
   videoDockPane_ = new QWidget(videoContentSplitter_);
   videoDockPane_->setObjectName(QStringLiteral("videoDockPane"));
-  videoDockPane_->setStyleSheet(QStringLiteral("background:#f8fafc;"));
+  videoDockPane_->setStyleSheet(QStringLiteral("background:#fafafa;"));
   videoDockPane_->installEventFilter(this);
   auto *videoPaneLayout = new QVBoxLayout(videoDockPane_);
   videoPaneLayout->setContentsMargins(0, 0, 0, 0);
   videoPaneLayout->setSpacing(0);
   videoDockSlot_ = new QWidget(videoDockPane_);
   videoDockSlot_->setObjectName(QStringLiteral("videoDockSlot"));
-  videoDockSlot_->setStyleSheet(QStringLiteral("background:#080c14;"));
+  videoDockSlot_->setStyleSheet(QStringLiteral("background:#171717;"));
   videoDockSlot_->installEventFilter(this);
   videoDockSlot_->hide();
   videoPaneLayout->addWidget(videoDockSlot_, 0, Qt::AlignTop);
@@ -2491,13 +2491,13 @@ void MainWindow::buildUi() {
   navSearchInput_->setPlaceholderText(QStringLiteral("搜索消息 (Ctrl+F)"));
   navSearchInput_->setClearButtonEnabled(true);
   navSearchInput_->addAction(
-      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#98a2b3"))),
+      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#a3a3a3"))),
       QLineEdit::LeadingPosition);
   navSearchInput_->hide();
   addContactButton_ = new QPushButton(conversationPane);
   addContactButton_->setObjectName(QStringLiteral("addConversationButton"));
   addContactButton_->setIcon(
-      makeLineIcon(LineIconKind::Add, QColor(QStringLiteral("#4c5866"))));
+      makeLineIcon(LineIconKind::Add, QColor(QStringLiteral("#525252"))));
   addContactButton_->setIconSize(QSize(kNavIconPixels, kNavIconPixels));
   addContactButton_->setToolTip(QStringLiteral("添加"));
   addContactButton_->setAccessibleName(QStringLiteral("添加会话或好友"));
@@ -2621,9 +2621,9 @@ void MainWindow::buildUi() {
   commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
   UiZoom::setStyle(commandButton_, QStringLiteral(
       "QPushButton{background:transparent;border:0;border-radius:8px;color:#"
-      "64748b;"
-      "font-size: @title;padding:0;}QPushButton:hover{background:#edf2f7;}"
-      "QPushButton:pressed{background:#e2e8f0;}"));
+      "737373;"
+      "font-size: @title;padding:0;}QPushButton:hover{background:#f0f0f0;}"
+      "QPushButton:pressed{background:#dedede;}"));
   static_cast<ComposerTextEdit *>(messageEditor_)
       ->setSecondaryLeadingAction(commandButton_);
   commandMenu_ = new QMenu(commandButton_);
@@ -2651,9 +2651,9 @@ void MainWindow::buildUi() {
   sessionBindingButton_->setCursor(Qt::PointingHandCursor);
   sessionBindingButton_->setCheckable(true);
   UiZoom::setStyle(sessionBindingButton_, QStringLiteral(
-      "QPushButton{background:rgba(130,92,224,23);border:0;border-radius:10px;padding:0;}"
-      "QPushButton:hover{background:rgba(130,92,224,38);}"
-      "QPushButton:checked{background:rgba(130,92,224,51);}"));
+      "QPushButton{background:rgba(23,23,23,23);border:0;border-radius:10px;padding:0;}"
+      "QPushButton:hover{background:rgba(23,23,23,38);}"
+      "QPushButton:checked{background:rgba(23,23,23,51);}"));
   connect(sessionBindingButton_, &QPushButton::clicked, this, &MainWindow::openSessionBindingDialog);
   static_cast<ComposerTextEdit *>(messageEditor_)->setLeadingAction(sessionBindingButton_);
   positionSessionBindingEntry();
@@ -2674,11 +2674,11 @@ void MainWindow::buildUi() {
   bindingRow->addWidget(sessionBindingName_, 1);
   bindingRow->addWidget(sessionBindingUnbind_);
   UiZoom::setStyle(sessionBindingBar_, QStringLiteral(
-      "QWidget#imSessionBindingBar{background:#f1f7fd;border:1px solid #dceaf7;border-radius:8px;}"
-      "QLabel#imSessionBindingName{background:transparent;color:#375a7f;font-size:@metadata;}"
-      "QPushButton#imSessionBindingUnbind{background:transparent;border:0;color:#0b67b7;"
+      "QWidget#imSessionBindingBar{background:#f5f5f5;border:1px solid #ededed;border-radius:8px;}"
+      "QLabel#imSessionBindingName{background:transparent;color:#171717;font-size:@metadata;}"
+      "QPushButton#imSessionBindingUnbind{background:transparent;border:0;color:#171717;"
       "font-size:@metadata;padding:4px 6px;}"
-      "QPushButton#imSessionBindingUnbind:hover{background:#e2effb;border-radius:5px;}"));
+      "QPushButton#imSessionBindingUnbind:hover{background:#ededed;border-radius:5px;}"));
   connect(sessionBindingUnbind_, &QPushButton::clicked, this, [this] {
     if (sessionImBridge_) sessionImBridge_->unbind(app_.chatState().selectedPeerId());
   });
@@ -2709,23 +2709,23 @@ void MainWindow::buildUi() {
   replyBarLayout->addWidget(cancelReplyButton);
   UiZoom::setStyle(pendingReplyBar_, QStringLiteral(R"(
         #pendingReplyBar {
-            background: #f1f5f9;
-            border: 1px solid #e2e8f0;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
             border-radius: 10px;
         }
         #pendingReplyLabel {
-            color: #475569;
+            color: #525252;
             font-size: @metadata;
             background: transparent;
         }
         QPushButton#cancelReplyButton {
             background: transparent;
             border: none;
-            color: #64748b;
+            color: #737373;
             font-size: @body;
         }
         QPushButton#cancelReplyButton:hover {
-            background: #e2e8f0;
+            background: #dedede;
             border-radius: 11px;
         }
     )"));
@@ -2779,7 +2779,7 @@ void MainWindow::buildUi() {
   UiZoom::setFont(groupTitleLabel_, UiZoom::TextRole::Body, groupTitleFont);
   groupSubtitleLabel_ = new QLabel(groupHeader);
   groupSubtitleLabel_->setObjectName(QStringLiteral("groupChatSubtitle"));
-  UiZoom::setStyle(groupSubtitleLabel_, QStringLiteral("color:#8895a7;font-size: @metadata;"));
+  UiZoom::setStyle(groupSubtitleLabel_, QStringLiteral("color:#a3a3a3;font-size: @metadata;"));
   groupHeaderLayout->addWidget(groupTitleLabel_);
   groupHeaderLayout->addWidget(groupSubtitleLabel_);
   groupLayout->addWidget(groupHeader);
@@ -2798,7 +2798,7 @@ void MainWindow::buildUi() {
   groupLoadEarlierButton_->setObjectName(QStringLiteral("groupLoadEarlierButton"));
   groupLoadEarlierButton_->setFlat(true);
   groupLoadEarlierButton_->setCursor(Qt::PointingHandCursor);
-  groupLoadEarlierButton_->setStyleSheet(QStringLiteral("color:#1688ce; padding:8px;"));
+  groupLoadEarlierButton_->setStyleSheet(QStringLiteral("color:#171717; padding:8px;"));
   groupMessageLayout_->addWidget(groupLoadEarlierButton_, 0, Qt::AlignHCenter);
   groupMessageLayout_->addStretch(1);
   groupMessageScroll_->setWidget(groupMessageContainer_);
@@ -2824,13 +2824,13 @@ void MainWindow::buildUi() {
   groupLayout->addWidget(groupComposer);
   groupConversationPane_->setStyleSheet(QStringLiteral(
       "#groupConversationPane {background:#fff;}"
-      "#groupChatHeader {background:#fff;border-bottom:1px solid #e8eef5;}"
+      "#groupChatHeader {background:#fff;border-bottom:1px solid #ededed;}"
       "#groupMessageContainer {background:#fff;}"
-      "#groupComposer {border-top:1px solid #e8eef5;background:#fff;}"
-      "#groupMessageEditor {border:1px solid #d8e1eb;border-radius:11px;"
-      "padding:9px;background:#fff;color:#1f2937;}"
-      "#groupSendButton {background:#168ee0;color:white;border:0;border-radius:11px;}"
-      "#groupSendButton:disabled {background:#bfdff2;}"));
+      "#groupComposer {border-top:1px solid #ededed;background:#fff;}"
+      "#groupMessageEditor {border:1px solid #dedede;border-radius:11px;"
+      "padding:9px;background:#fff;color:#171717;}"
+      "#groupSendButton {background:#171717;color:white;border:0;border-radius:11px;}"
+      "#groupSendButton:disabled {background:#dedede;}"));
   chatConversationStack_->addWidget(groupConversationPane_);
 
   contentSplitter->addWidget(conversationPane);
@@ -2861,7 +2861,7 @@ void MainWindow::buildUi() {
       QStringLiteral("搜索联系人 (Ctrl+F)"));
   contactsSearchInput_->setClearButtonEnabled(true);
   contactsSearchInput_->addAction(
-      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#98a2b3"))),
+      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#a3a3a3"))),
       QLineEdit::LeadingPosition);
   contactsSearchInput_->hide();
 
@@ -3370,8 +3370,8 @@ void MainWindow::buildUi() {
 void MainWindow::applyStyle() {
   QString style = QStringLiteral(R"(
         QMainWindow, #root {
-            background: #f6f9fc;
-            color: #172033;
+            background: #fafafa;
+            color: #171717;
             font-size: @detail;
         }
         #navLogoContainer {
@@ -3391,19 +3391,19 @@ void MainWindow::applyStyle() {
         }
         #globalSearchBox, #contactsSearchBox {
             min-height: 34px;
-            border: 1px solid #dbe6f3;
+            border: 1px solid #dedede;
             border-radius: 9px;
             background: #ffffff;
-            color: #172033;
+            color: #171717;
             padding: 0 8px;
             font-size: @detail;
         }
         #globalSearchBox:focus, #contactsSearchBox:focus {
-            border-color: #8ed0ff;
+            border-color: #d4d4d4;
         }
         #globalSearchResults {
             background: #ffffff;
-            border: 1px solid #dbe4ef;
+            border: 1px solid #dedede;
             border-radius: 10px;
             padding: 4px;
             font-size: @detail;
@@ -3411,11 +3411,11 @@ void MainWindow::applyStyle() {
         #globalSearchResults::item {
             border-radius: 8px;
             padding: 6px 10px;
-            color: #33415a;
+            color: #171717;
         }
         #globalSearchResults::item:selected, #globalSearchResults::item:hover {
-            background: #e6eef8;
-            color: #0b67b7;
+            background: #ededed;
+            color: #171717;
         }
         /* 纯图标：不再留文字的左内边距，图标居中，宽高一致，
            否则一列图标会因为各自的留白不同而看起来大小不一。 */
@@ -3433,7 +3433,7 @@ void MainWindow::applyStyle() {
         #messagesNavButton[selected="false"]:hover, #cloudNavButton[selected="false"]:hover,
         #agentNavButton[selected="false"]:hover, #contactsNavButton[selected="false"]:hover,
         #settingsNavButton[selected="false"]:hover, #preferencesNavButton[selected="false"]:hover {
-            background: #d9edfc;
+            background: #ededed;
         }
         #messagesNavButton[selected="true"], #cloudNavButton[selected="true"],
         #agentNavButton[selected="true"], #contactsNavButton[selected="true"],
@@ -3447,28 +3447,28 @@ void MainWindow::applyStyle() {
             padding: 0;
             background: transparent;
         }
-        #navLogoContainer:hover { background: #e9eef5; }
+        #navLogoContainer:hover { background: #ededed; }
         #conversationPane {
-            background: #f8fafc;
+            background: #fafafa;
             border: 0;
         }
         #conversationSectionTitle {
-            color: #172033;
+            color: #171717;
             font-size: @title;
             font-weight: 600;
         }
         #friendRequestsButton {
             min-height: 30px;
-            border: 1px solid #d8e5f1;
+            border: 1px solid #dedede;
             border-radius: 8px;
             background: #ffffff;
-            color: #45627f;
+            color: #171717;
             font-size: @metadata;
             padding: 0 10px;
         }
-        #friendRequestsButton:hover { background: #e9f2fb; }
+        #friendRequestsButton:hover { background: #f0f0f0; }
         #pageTitle {
-            color: #101828;
+            color: #171717;
             font-size: @title;
             font-weight: 600;
         }
@@ -3492,10 +3492,10 @@ void MainWindow::applyStyle() {
             padding: 0;
         }
         QPushButton[chatHeaderIcon="true"]:hover, #addConversationButton:hover {
-            background: #e9eef5;
+            background: #ededed;
         }
-        #addConversationButton:pressed { background: #dfe7f0; }
-        #addConversationButton:focus { border: 1px solid #b9cde1; }
+        #addConversationButton:pressed { background: #ededed; }
+        #addConversationButton:focus { border: 1px solid #d4d4d4; }
         #conversationList {
             background: transparent;
             outline: 0;
@@ -3503,43 +3503,43 @@ void MainWindow::applyStyle() {
         #conversationList::item {
             min-height: 72px;
             padding: 0;
-            color: #344054;
+            color: #404040;
         }
         #conversationList::item:selected {
-            background: #e1f5ff;
+            background: #f0f0f0;
             border: 0;
         }
         #contactsPage { background: #ffffff; }
         #profilePage, #profileContent, #profileScroll, #profileBody,
         #settingsPage, #settingsContent, #settingsScroll, #settingsBody {
-            background: #f6f8fb;
+            background: #fafafa;
         }
         #contactsDirectoryPane {
-            background: #f8fafc;
-            border-right: 1px solid #dae4f0;
+            background: #fafafa;
+            border-right: 1px solid #dedede;
         }
         #contactHintPane, #contactProfilePane, #contactProfileStack {
             background: #ffffff;
         }
         #contactProfileName {
-            color: #172033;
+            color: #171717;
             font-size: @heading1;
             font-weight: 600;
         }
         #contactProfileAccountCard {
-            background: #f8fafc;
-            border: 1px solid #dae4f0;
+            background: #fafafa;
+            border: 1px solid #dedede;
             border-radius: 12px;
         }
-        #contactProfileAccountTitle { color: #66758d; font-size: @metadata; }
-        #contactProfileAccountId { color: #172033; font-size: @detail; }
-        #contactProfileCopyButton { color: #0985d7; border: 0; background: transparent; }
+        #contactProfileAccountTitle { color: #737373; font-size: @metadata; }
+        #contactProfileAccountId { color: #171717; font-size: @detail; }
+        #contactProfileCopyButton { color: #171717; border: 0; background: transparent; }
         #contactProfileMessageButton {
-            background: #078ce3; color: #ffffff; border: 0;
+            background: #171717; color: #ffffff; border: 0;
             border-radius: 12px; min-height: 44px; font-weight: 600;
         }
         #contactProfileDeleteButton {
-            background: #ffffff; color: #dc3535; border: 1px solid #dae4f0;
+            background: #ffffff; color: #c62828; border: 1px solid #dedede;
             border-radius: 12px; min-height: 44px;
         }
         #contactsList {
@@ -3549,10 +3549,10 @@ void MainWindow::applyStyle() {
         #contactsList::item {
             min-height: 52px;
             padding: 0;
-            color: #344054;
+            color: #404040;
         }
         #contactsList::item:selected {
-            background: #e1f5ff;
+            background: #f0f0f0;
             border: 0;
         }
         /* 左侧两个列表的纵向滚动条收窄到 8px。Qt 默认那条约 17px，
@@ -3568,13 +3568,13 @@ void MainWindow::applyStyle() {
         }
         #conversationList QScrollBar::handle:vertical,
         #contactsList QScrollBar::handle:vertical {
-            background: #d3dae4;
+            background: #dedede;
             border-radius: 4px;
             min-height: 24px;
         }
         #conversationList QScrollBar::handle:vertical:hover,
         #contactsList QScrollBar::handle:vertical:hover {
-            background: #b9c3d1;
+            background: #b3b3b3;
         }
         /* 上下箭头按钮置零，否则 8px 宽度下它们会挤成两个色块。 */
         #conversationList QScrollBar::add-line:vertical,
@@ -3592,77 +3592,77 @@ void MainWindow::applyStyle() {
             background: transparent;
         }
         #contactHintTitle {
-            color: #101828;
+            color: #171717;
             font-size: @body;
             font-weight: 600;
         }
         #contactHintSubtitle {
-            color: #667085;
+            color: #737373;
             font-size: @detail;
         }
         #selfProfileCard {
             background: #ffffff;
-            border: 1px solid #e1e7f0;
+            border: 1px solid #ededed;
             border-radius: 16px;
         }
-        #selfProfileName { color: #172033; font-size: @title; font-weight: 600; }
-        #selfProfileId { color: #66758d; font-size: @detail; }
-        #selfConnectionStatus { color: #667085; font-size: @metadata; }
-        #selfConnectionStatus[connected="true"] { color: #14805b; }
+        #selfProfileName { color: #171717; font-size: @title; font-weight: 600; }
+        #selfProfileId { color: #737373; font-size: @detail; }
+        #selfConnectionStatus { color: #737373; font-size: @metadata; }
+        #selfConnectionStatus[connected="true"] { color: #737373; }
         #settingsPanel {
             background: #ffffff;
-            border: 1px solid #e1e7f0;
+            border: 1px solid #ededed;
             border-radius: 14px;
         }
         /* 左边距跟各行标题（行内边距 18px）对齐；上边距不能是 0，
            否则标题直接贴在面板上边框上，看着像挤在线上。 */
         #settingsSectionTitle {
-            color: #0f172a;
+            color: #171717;
             font-size: @body;
             font-weight: 700;
             padding: 10px 0 10px 18px;
         }
         #settingsRadio {
-            color: #334155;
+            color: #404040;
             font-size: @detail;
             spacing: 8px;
         }
         #settingsRowButton, QPushButton[settingsRowButton="true"] {
-            background: #f1f5f9;
-            border: 1px solid #d9e1ec;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
             border-radius: 8px;
-            color: #1e40af;
+            color: #171717;
             font-size: @detail;
             font-weight: 700;
             padding: 6px 16px;
         }
         #settingsRowButton:hover, QPushButton[settingsRowButton="true"]:hover {
-            background: #e2e8f0;
+            background: #dedede;
         }
         QPushButton[settingsRowButton="true"][destructive="true"] {
-            color: #c43e4d;
-            background: #fff2f3;
-            border-color: #f2dce0;
+            color: #c62828;
+            background: #f5f5f5;
+            border-color: #dedede;
         }
         QPushButton[settingsRowButton="true"]:disabled {
-            color: #98a2b3;
-            background: #f7f8fa;
-            border-color: #e7ebf0;
+            color: #a3a3a3;
+            background: #fafafa;
+            border-color: #ededed;
         }
         /* 背景必须透明：面板布局边距为 0，行控件正好铺在面板那 1px 边框上，
            行一旦有不透明背景就会把左右竖边整段盖掉（只剩标题区那一小截还在）。
            白底由 #settingsPanel 提供，行只负责底部分隔线。 */
         #settingsRow {
             background: transparent;
-            border-bottom: 1px solid #edf2f7;
+            border-bottom: 1px solid #f0f0f0;
         }
         #settingsRowTitle {
-            color: #172033;
+            color: #171717;
             font-size: @body;
             font-weight: 400;
         }
         #settingsRowHelper {
-            color: #667085;
+            color: #737373;
             font-size: @metadata;
         }
         #chatContentPane {
@@ -3670,10 +3670,10 @@ void MainWindow::applyStyle() {
         }
         #chatHeader {
             background: #ffffff;
-            border-bottom: 1px solid #f1f2f4;
+            border-bottom: 1px solid #f0f0f0;
         }
         #chatTitle {
-            color: #101828;
+            color: #171717;
             font-size: @title;
             font-weight: 600;
         }
@@ -3688,12 +3688,12 @@ void MainWindow::applyStyle() {
             margin: 0;
         }
         #messageScroll QScrollBar::handle:vertical {
-            background: #d3dae4;
+            background: #dedede;
             border-radius: 4px;
             min-height: 24px;
         }
         #messageScroll QScrollBar::handle:vertical:hover {
-            background: #b9c3d1;
+            background: #b3b3b3;
         }
         #messageScroll QScrollBar::add-line:vertical,
         #messageScroll QScrollBar::sub-line:vertical {
@@ -3710,30 +3710,30 @@ void MainWindow::applyStyle() {
             border: 0;
         }
         #messageEditor {
-            border: 1px solid #d1d5db;
+            border: 1px solid #d4d4d4;
             border-radius: 14px;
             background: #ffffff;
-            color: #172033;
+            color: #171717;
             padding: 10px 52px 46px 13px;
             font-size: @body;
         }
         #messageEditor:focus {
-            border-color: #b5bbc4;
+            border-color: #b3b3b3;
         }
         #sendButton {
             border-radius: 18px;
             border: 0;
-            background: #168eea;
+            background: #171717;
             padding: 0;
         }
         #sendButton:hover {
-            background: #087ed2;
+            background: #171717;
         }
         #sendButton:pressed {
-            background: #066db7;
+            background: #171717;
         }
         #sendButton:disabled {
-            background: #c4def0;
+            background: #dedede;
         }
         QSplitter::handle {
             background: transparent;
@@ -3762,17 +3762,17 @@ void MainWindow::applyStyle() {
             background: #e6e6e6;
         }
         #settingsDoNotDisturb::indicator:checked, #remoteControlToggle::indicator:checked {
-            background: #008bd2;
+            background: #171717;
             image: url(:/maichat/icons/settings-check.svg);
         }
         #settingsDoNotDisturb::indicator:focus, #remoteControlToggle::indicator:focus {
-            border-color: #008bd2;
+            border-color: #171717;
         }
         #settingsDoNotDisturb::indicator:disabled, #remoteControlToggle::indicator:disabled {
             background: #f0f0f0;
         }
         #settingsDoNotDisturb::indicator:checked:disabled, #remoteControlToggle::indicator:checked:disabled {
-            background: #9ebed0;
+            background: #b3b3b3;
         }
     )");
 #endif
@@ -3862,6 +3862,7 @@ void MainWindow::bindSignals() {
   connect(addContactButton_, &QPushButton::clicked, this, [this] {
     auto *menu = new QMenu(addContactButton_);
     menu->setObjectName(QStringLiteral("conversationAddMenu"));
+  menu->setProperty("maichatPopupSurface", true);
     menu->setAccessibleName(QStringLiteral("添加会话或好友"));
     applyMessageContextMenuStyle(*menu);
     menu->setMinimumWidth(UiZoom::s(192));
@@ -4138,7 +4139,7 @@ void MainWindow::refreshGroupConversation() {
     auto *empty = new QLabel(QStringLiteral("还没有消息，发一条文字开始聊天"), groupMessageContainer_);
     empty->setObjectName(QStringLiteral("groupEmptyState"));
     empty->setAlignment(Qt::AlignCenter);
-    empty->setStyleSheet(QStringLiteral("color:#9aa8ba;padding:35px;"));
+    empty->setStyleSheet(QStringLiteral("color:#a3a3a3;padding:35px;"));
     groupMessageLayout_->insertWidget(1, empty);
   }
   for (const RemoteIMGroupMessage& message : messages) {
@@ -4153,8 +4154,8 @@ void MainWindow::refreshGroupConversation() {
     bubble->setObjectName(QStringLiteral("groupMessageBubble"));
     bubble->setMaximumWidth(UiZoom::s(560));
     bubble->setStyleSheet(message.fromSelf
-        ? QStringLiteral("#groupMessageBubble {background:#e5f3ff;border-radius:12px;}")
-        : QStringLiteral("#groupMessageBubble {background:#f2f5f8;border-radius:12px;}"));
+        ? QStringLiteral("#groupMessageBubble {background:#f0f0f0;border-radius:12px;}")
+        : QStringLiteral("#groupMessageBubble {background:#f5f5f5;border-radius:12px;}"));
     auto *bubbleLayout = new QVBoxLayout(bubble);
     bubbleLayout->setContentsMargins(UiZoom::s(13), UiZoom::s(9),
                                      UiZoom::s(13), UiZoom::s(9));
@@ -4170,15 +4171,15 @@ void MainWindow::refreshGroupConversation() {
     }
     auto *senderLabel = new QLabel(sender, bubble);
     senderLabel->setObjectName(QStringLiteral("groupMessageSender"));
-    UiZoom::setStyle(senderLabel, QStringLiteral("color:#697b91;font-size: @metadata;"));
+    UiZoom::setStyle(senderLabel, QStringLiteral("color:#737373;font-size: @metadata;"));
     auto *body = new QLabel(message.text, bubble);
     body->setObjectName(QStringLiteral("groupMessageText"));
     body->setWordWrap(true);
     body->setTextFormat(Qt::PlainText);
     body->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    UiZoom::setStyle(body, QStringLiteral("color:#1d2939;font-size: @detail;"));
+    UiZoom::setStyle(body, QStringLiteral("color:#171717;font-size: @detail;"));
     auto *meta = new QLabel(bubble);
-    UiZoom::setStyle(meta, QStringLiteral("color:#92a0b1;font-size: @metadata;"));
+    UiZoom::setStyle(meta, QStringLiteral("color:#a3a3a3;font-size: @metadata;"));
     meta->setText(message.failed ? QStringLiteral("发送失败") :
         message.pending ? QStringLiteral("发送中…") :
         QDateTime::fromMSecsSinceEpoch(message.createdAtMillis).toString(QStringLiteral("HH:mm")));
@@ -5108,6 +5109,7 @@ void MainWindow::openSessionBindingDialog() {
   rootLayout->setSpacing(0);
   auto* panel = new QFrame(dialog);
   panel->setObjectName(QStringLiteral("imSessionBindingPanel"));
+  panel->setProperty("maichatPopupSurface", true);
   rootLayout->addWidget(panel);
   auto* layout = new QVBoxLayout(panel);
   layout->setContentsMargins(UiZoom::s(28), UiZoom::s(24), UiZoom::s(28), UiZoom::s(22));
@@ -5153,7 +5155,7 @@ void MainWindow::openSessionBindingDialog() {
   error->setObjectName(QStringLiteral("imSessionBindingError"));
   error->setTextFormat(Qt::PlainText);
   error->setWordWrap(true);
-  UiZoom::setStyle(error, QStringLiteral("color:#b42318;font-size:@metadata;"));
+  UiZoom::setStyle(error, QStringLiteral("color:#c62828;font-size:@metadata;"));
   error->hide();
   layout->addWidget(error);
   auto* buttons = new QHBoxLayout;
@@ -5174,30 +5176,30 @@ void MainWindow::openSessionBindingDialog() {
   layout->addLayout(buttons);
   UiZoom::setStyle(dialog, QStringLiteral(
       "QDialog#imSessionBindingDialog{background:transparent;}"
-      "QFrame#imSessionBindingPanel{background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;}"
-      "QLabel#imSessionBindingTitle{color:#0f172a;font-size:@heading3;font-weight:700;}"
-      "QLabel#imSessionBindingIntroduction{background:#eff8ff;border:1px solid #dceefb;"
-      "border-radius:10px;color:#48657d;font-size:@detail;padding:12px 14px;}"
-      "QLabel#imSessionBindingSection{color:#475569;font-size:@metadata;font-weight:600;}"
-      "QLabel#imSessionBindingNote{color:#66758c;font-size:@metadata;}"
-      "QListWidget#imSessionBindingSessions{background:#f8fafc;border:1px solid #e2e8f0;"
-      "border-radius:10px;padding:6px;color:#172033;font-size:@detail;outline:0;}"
+      "QFrame#imSessionBindingPanel{background:#ffffff;border:1px solid #dedede;border-radius:16px;}"
+      "QLabel#imSessionBindingTitle{color:#171717;font-size:@heading3;font-weight:700;}"
+      "QLabel#imSessionBindingIntroduction{background:#f5f5f5;border:1px solid #ededed;"
+      "border-radius:10px;color:#171717;font-size:@detail;padding:12px 14px;}"
+      "QLabel#imSessionBindingSection{color:#525252;font-size:@metadata;font-weight:600;}"
+      "QLabel#imSessionBindingNote{color:#737373;font-size:@metadata;}"
+      "QListWidget#imSessionBindingSessions{background:#fafafa;border:1px solid #dedede;"
+      "border-radius:10px;padding:6px;color:#171717;font-size:@detail;outline:0;}"
       "QListWidget#imSessionBindingSessions::item{background:#ffffff;border:1px solid transparent;"
       "border-radius:8px;min-height:24px;padding:10px 12px;}"
-      "QListWidget#imSessionBindingSessions::item:hover{background:#edf5fc;}"
-      "QListWidget#imSessionBindingSessions::item:selected{background:#e3f3ff;"
-      "border-color:#b8def7;color:#0b67a7;}"
-      "QListWidget#imSessionBindingSessions::item:disabled{background:transparent;color:#94a3b8;}"
+      "QListWidget#imSessionBindingSessions::item:hover{background:#f5f5f5;}"
+      "QListWidget#imSessionBindingSessions::item:selected{background:#f0f0f0;"
+      "border-color:#d4d4d4;color:#171717;}"
+      "QListWidget#imSessionBindingSessions::item:disabled{background:transparent;color:#a3a3a3;}"
       "QPushButton#imSessionBindingClose{background:transparent;border:0;border-radius:8px;"
-      "color:#64748b;font-size:@heading2;}"
-      "QPushButton#imSessionBindingClose:hover{background:#f1f5f9;color:#334155;}"
+      "color:#737373;font-size:@heading2;}"
+      "QPushButton#imSessionBindingClose:hover{background:#f0f0f0;color:#404040;}"
       "QPushButton#imSessionBindingCancel,QPushButton#imSessionBindingConfirm{"
       "border-radius:10px;font-size:@detail;font-weight:700;padding:10px 22px;}"
-      "QPushButton#imSessionBindingCancel{color:#66758c;background:#f6f9fc;border:1px solid #d8e2f0;}"
-      "QPushButton#imSessionBindingCancel:hover{background:#edf4fb;}"
-      "QPushButton#imSessionBindingConfirm{background:#0f8dde;color:#ffffff;border:0;}"
-      "QPushButton#imSessionBindingConfirm:hover{background:#087fc9;}"
-      "QPushButton#imSessionBindingConfirm:disabled{background:#acd2ea;color:#e8f4fb;}"));
+      "QPushButton#imSessionBindingCancel{color:#737373;background:#fafafa;border:1px solid #dedede;}"
+      "QPushButton#imSessionBindingCancel:hover{background:#f5f5f5;}"
+      "QPushButton#imSessionBindingConfirm{background:#171717;color:#ffffff;border:0;}"
+      "QPushButton#imSessionBindingConfirm:hover{background:#171717;}"
+      "QPushButton#imSessionBindingConfirm:disabled{background:#d4d4d4;color:#f0f0f0;}"));
   connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
   connect(list, &QListWidget::currentItemChanged, dialog, [confirm](QListWidgetItem* item) {
     confirm->setEnabled(item && (item->flags() & Qt::ItemIsEnabled));
@@ -6158,18 +6160,18 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     emptyLayout->addStretch(1);
     UiZoom::setStyle(emptyView, QStringLiteral(R"(
             #emptyMessageIcon {
-                color: #98a2b3;
+                color: #a3a3a3;
                 font-size: @display;
                 background: transparent;
             }
             #emptyMessageTitle {
-                color: #101828;
+                color: #171717;
                 font-size: @body;
                 font-weight: 700;
                 background: transparent;
             }
             #emptyMessageSubtitle {
-                color: #667085;
+                color: #737373;
                 font-size: @detail;
                 background: transparent;
             }
@@ -6185,16 +6187,16 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   loadEarlierButton_->setCursor(Qt::PointingHandCursor);
   UiZoom::setStyle(loadEarlierButton_, QStringLiteral(R"(
         QPushButton#loadEarlierButton {
-            background: #f1f5f9;
-            border: 1px solid #e2e8f0;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
             border-radius: 14px;
-            color: #475569;
+            color: #525252;
             font-size: @metadata;
             font-weight: 700;
             padding: 5px 14px;
         }
         QPushButton#loadEarlierButton:hover {
-            background: #e2e8f0;
+            background: #dedede;
         }
     )"));
   connect(loadEarlierButton_, &QPushButton::clicked, this, [this] {
@@ -6636,6 +6638,8 @@ void MainWindow::openCreateGroupDialog() {
   const QList<RemoteIMContact> friends = acceptedContacts();
   QDialog dialog(this);
   dialog.setObjectName(QStringLiteral("createGroupDialog"));
+  dialog.setProperty("maichatPopupSurface", true);
+  UiZoom::setStyle(&dialog, QString());
   dialog.setWindowTitle(QStringLiteral("发起群聊"));
   dialog.resize(UiZoom::s(410), UiZoom::s(500));
   auto *layout = new QVBoxLayout(&dialog);
@@ -6664,13 +6668,13 @@ void MainWindow::openCreateGroupDialog() {
   layout->addWidget(members, 1);
   if (friends.isEmpty()) {
     auto *empty = new QLabel(QStringLiteral("还没有可邀请的好友，请先添加朋友。"), &dialog);
-    empty->setStyleSheet(QStringLiteral("color:#7e8b9d;"));
+    empty->setStyleSheet(QStringLiteral("color:#737373;"));
     layout->addWidget(empty);
   }
   auto *status = new QLabel(&dialog);
   status->setObjectName(QStringLiteral("groupCreateStatus"));
   status->setWordWrap(true);
-  status->setStyleSheet(QStringLiteral("color:#d34d4d;"));
+  status->setStyleSheet(QStringLiteral("color:#c62828;"));
   status->hide();
   layout->addWidget(status);
   auto *buttons = new QHBoxLayout();
@@ -6750,6 +6754,8 @@ void MainWindow::openAddContactDialog() {
 void MainWindow::openFriendRequestsDialog() {
   auto* dialog = new QDialog(this);
   dialog->setObjectName(QStringLiteral("friendRequestsDialog"));
+  dialog->setProperty("maichatPopupSurface", true);
+  UiZoom::setStyle(dialog, QString());
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setWindowTitle(QStringLiteral("好友申请"));
   dialog->resize(UiZoom::s(500), UiZoom::s(420));
@@ -6941,10 +6947,10 @@ void MainWindow::insertComposerChip(const QString &localPath,
     QPainter p(&chip);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setFont(messageEditor_->font());
-    p.setPen(QPen(QColor(QStringLiteral("#d9e4ef"))));
-    p.setBrush(QColor(QStringLiteral("#f1f6fb")));
+    p.setPen(QPen(QColor(QStringLiteral("#dedede"))));
+    p.setBrush(QColor(QStringLiteral("#f5f5f5")));
     p.drawRoundedRect(QRectF(0.5, 0.5, chipW - 1.0, chipH - 1.0), 6, 6);
-    p.setPen(QColor(QStringLiteral("#33475b")));
+    p.setPen(QColor(QStringLiteral("#171717")));
     p.drawText(QRectF(11, 0, chipW - 14.0, chipH),
                Qt::AlignVCenter | Qt::AlignLeft, label);
   }
@@ -7553,15 +7559,15 @@ QWidget *MainWindow::createQuoteBlock(const RemoteIMMessage &message,
 
   UiZoom::setStyle(block, QStringLiteral(R"(
         #messageQuoteBlock {
-            background: rgba(15, 23, 42, 0.04);
+            background: rgba(23, 23, 23, 0.04);
             border-radius: 8px;
         }
         #messageQuoteBar {
-            background: #94a3b8;
+            background: #a3a3a3;
             border-radius: 2px;
         }
         #messageQuoteText {
-            color: #475569;
+            color: #525252;
             font-size: @metadata;
             background: transparent;
         }
@@ -7603,7 +7609,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
   // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
   UiZoom::setStyle(bubble,
       outgoing
-          ? QStringLiteral("#messageBubbleOutgoing{background:#eaf4ff;border:0;"
+          ? QStringLiteral("#messageBubbleOutgoing{background:#f0f0f0;border:0;"
                            "border-radius:12px;}")
           : QStringLiteral(
                 "#messageBubbleIncoming{background:transparent;border:0;}"));
@@ -7716,17 +7722,17 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     voiceButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     UiZoom::setStyle(voiceButton, QStringLiteral(R"(
             QPushButton#messageVoiceButton {
-                background: #f8fafc;
-                border: 1px solid #d9e4ef;
+                background: #fafafa;
+                border: 1px solid #dedede;
                 border-radius: 8px;
-                color: #172033;
+                color: #171717;
                 font-size: @detail;
                 padding: 10px 14px;
                 text-align: left;
             }
             QPushButton#messageVoiceButton:hover {
-                border-color: #1aa7ec;
-                background: #edf8ff;
+                border-color: #171717;
+                background: #f5f5f5;
             }
         )"));
     connect(voiceButton, &QPushButton::clicked, this,
@@ -7771,7 +7777,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     const qreal coverDpr = videoButton->devicePixelRatioF();
     QPixmap cover((QSizeF(coverWidth, coverHeight) * coverDpr).toSize());
     cover.setDevicePixelRatio(coverDpr);
-    cover.fill(QColor(0x11, 0x18, 0x27));
+    cover.fill(QColor(0x17, 0x17, 0x17));
     // 播放角标画进封面本身：QPushButton 的 icon 只有一层，叠控件在这里
     // 会被气泡的布局挤走。
     // 抽成 lambda：占位封面和随后解码回来的真封面都要画同一个角标。
@@ -7864,7 +7870,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     if (!parts.isEmpty()) {
       auto *metaLabel = new QLabel(parts.join(QStringLiteral(" · ")), bubble);
       UiZoom::setStyle(metaLabel,
-          QStringLiteral("color: #6b7a8c; font-size: @metadata;"));
+          QStringLiteral("color: #737373; font-size: @metadata;"));
       contentRow->addWidget(metaLabel);
     }
   } else if (message.hasFile) {
@@ -7908,18 +7914,18 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     fileButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     UiZoom::setStyle(fileButton, QStringLiteral(R"(
             QPushButton#messageFileButton {
-                background: #f8fafc;
-                border: 1px solid #d9e4ef;
+                background: #fafafa;
+                border: 1px solid #dedede;
                 border-radius: 8px;
-                color: #172033;
+                color: #171717;
                 font-size: @detail;
                 font-weight: 700;
                 padding: 10px 12px;
                 text-align: left;
             }
             QPushButton#messageFileButton:hover {
-                border-color: #1aa7ec;
-                background: #edf8ff;
+                border-color: #171717;
+                background: #f5f5f5;
             }
         )"));
     connect(fileButton, &QPushButton::clicked, this,
@@ -8002,10 +8008,10 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     deliveryStatusLabel->setFixedSize(UiZoom::s(16), UiZoom::s(16));
     UiZoom::setStyle(deliveryStatusLabel, QStringLiteral(R"(
             QLabel#messageStatusLabel {
-                border: 1px solid #12a150;
+                border: 1px solid #737373;
                 border-radius: 8px;
                 background: transparent;
-                color: #12a150;
+                color: #737373;
                 font-size: @metadata;
                 font-weight: 700;
                 padding: 0;
@@ -8036,15 +8042,15 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
           QStringLiteral("QLabel#approvalSentLabel{color:%1;font-size: @detail;"
                          "font-weight:700;"
                          "padding:7px 2px;background:transparent;}")
-              .arg(autoDeclined ? QStringLiteral("#d97706")
-                   : resolved   ? QStringLiteral("#64748b")
-                                : QStringLiteral("#059669")));
+              .arg(autoDeclined ? QStringLiteral("#737373")
+                   : resolved   ? QStringLiteral("#737373")
+                                : QStringLiteral("#737373")));
       bubbleLayout->addWidget(sentLabel);
     } else {
       auto *divider = new QFrame(bubble);
       divider->setFrameShape(QFrame::HLine);
       divider->setStyleSheet(
-          QStringLiteral("color:#ead99d;background:#ead99d;max-height:1px;"));
+          QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
       bubbleLayout->addWidget(divider);
 
       auto *actions = new QHBoxLayout();
@@ -8065,20 +8071,20 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         UiZoom::setStyle(button,
             reject ? QStringLiteral("QPushButton{background:transparent;border:"
-                                    "1px solid #ef4444;"
-                                    "border-radius:9px;color:#dc2626;font-size:"
+                                    "1px solid #c62828;"
+                                    "border-radius:9px;color:#c62828;font-size:"
                                     "13px;font-weight:700;padding:7px 10px;}"
-                                    "QPushButton:hover{background:#fff1f2;}")
+                                    "QPushButton:hover{background:#f5f5f5;}")
                    : QStringLiteral(
                          "QPushButton{background:%1;border:1px solid "
                          "%1;border-radius:9px;"
                          "color:white;font-size: @detail;font-weight:700;padding:"
                          "7px 10px;}"
                          "QPushButton:hover{background:%2;border-color:%2;}")
-                         .arg(persistent ? QStringLiteral("#059669")
-                                         : QStringLiteral("#0f8dde"),
-                              persistent ? QStringLiteral("#047857")
-                                         : QStringLiteral("#087abe")));
+                         .arg(persistent ? QStringLiteral("#737373")
+                                         : QStringLiteral("#171717"),
+                              persistent ? QStringLiteral("#525252")
+                                         : QStringLiteral("#171717")));
         connect(
             button, &QPushButton::clicked, this,
             [this, token, action, messageId = message.id] {
@@ -8136,16 +8142,16 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
   }
   UiZoom::setStyle(row, QStringLiteral(R"(
         #messageRowIncoming[showMessageDivider="true"], #messageRowOutgoing[showMessageDivider="true"] {
-            border-top: 1px solid #e8edf3;
+            border-top: 1px solid #ededed;
         }
         #messageTimeLabel {
-            color: #0f8ddd;
+            color: #171717;
             font-size: @metadata;
             font-weight: 500;
             background: transparent;
         }
         #messageRowOutgoing[searchHit="true"], #messageRowIncoming[searchHit="true"] {
-            background: #fff4c2;
+            background: #f5f5f5;
             border-radius: 10px;
         }
     )"));
@@ -8483,7 +8489,7 @@ void MainWindow::showToast(const QString &text, int fontPx, int durationMs) {
   toast_->setText(text);
   UiZoom::setStyle(toast_, QStringLiteral(R"(
         QLabel#toast {
-            background: rgba(17, 24, 39, 0.88);
+            background: rgba(23, 23, 23, 0.88);
             color: #ffffff;
             border-radius: 10px;
             font-size: %1px;
@@ -8513,7 +8519,7 @@ void MainWindow::updateRemoteDesktopButton() {
   // 同一个按钮承载三态：发起 / 连接中 / 断开。会话进行中时按钮即出口，
   // 观看窗被最小化也能从主界面掐断。
   LineIconKind icon = LineIconKind::Screen;
-  QColor color(QStringLiteral("#4c5866"));
+  QColor color(QStringLiteral("#525252"));
   QString tooltip;
   bool enabled = trtcReady && !peerId.isEmpty();
 
@@ -8521,13 +8527,13 @@ void MainWindow::updateRemoteDesktopButton() {
   case RemoteDesktop::ViewerState::Inviting:
   case RemoteDesktop::ViewerState::Connecting:
     icon = LineIconKind::ScreenConnecting;
-    color = QColor(QStringLiteral("#b45309"));
+    color = QColor(QStringLiteral("#525252"));
     tooltip = QStringLiteral("正在连接远程桌面…点击取消");
     enabled = true;
     break;
   case RemoteDesktop::ViewerState::Viewing:
     icon = LineIconKind::ScreenDisconnect;
-    color = QColor(QStringLiteral("#b42318"));
+    color = QColor(QStringLiteral("#c62828"));
     tooltip = QStringLiteral("远程桌面已连接 · 点击断开");
     enabled = true;
     break;

@@ -105,9 +105,9 @@ private struct RemoteDesktopContent: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(AppTypography.symbol(size: 12, weight: .bold))
-                        .foregroundStyle(Color.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .frame(width: 28, height: 28)
-                        .background(Color.red, in: Circle())
+                        .background(AppAppearance.danger, in: Circle())
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -234,10 +234,10 @@ private struct RemoteDesktopContent: View {
                 VStack {
                     Text(noticeText)
                         .font(AppTypography.detail.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(Color.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                        .background(AppAppearance.danger.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
                         .padding(12)
                         .padding(.top, 44)
                     Spacer()
@@ -355,7 +355,7 @@ private struct RemoteDesktopContent: View {
             .background(
                 keyboardDraftFocused
                     ? Color.white.opacity(0.12)
-                    : Color.orange.opacity(0.2),
+                    : AppAppearance.danger.opacity(0.2),
                 in: RoundedRectangle(cornerRadius: 12)
             )
             .overlay {
@@ -374,7 +374,7 @@ private struct RemoteDesktopContent: View {
                     .background(
                         keyboardDraft.isEmpty
                             ? Color.white.opacity(0.16)
-                            : Color.blue,
+                            : Color(white: 0.35),
                         in: Circle()
                     )
             }
@@ -437,11 +437,11 @@ private struct RemoteDesktopContent: View {
     private var connectionIndicatorColor: Color {
         switch session.state {
         case .viewing:
-            return .green
+            return AppAppearance.success
         case .inviting, .connecting:
-            return .orange
+            return AppAppearance.danger
         case .failed:
-            return .red
+            return AppAppearance.danger
         case .idle:
             return RemoteIMStyle.textSecondary
         }
@@ -480,7 +480,7 @@ private struct RemoteControlLabel: View {
             .foregroundStyle(Color.white)
             .frame(width: 32, height: 32)
             .background(
-                selected ? RemoteIMStyle.blue : Color.white.opacity(0.14),
+                selected ? Color(white: 0.35) : Color.white.opacity(0.14),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .frame(width: 44, height: 44)
@@ -1306,7 +1306,8 @@ private final class RemoteKeyboardInputTextView: UITextView, UITextViewDelegate 
         delegate = self
         backgroundColor = .clear
         textColor = .white
-        tintColor = .systemBlue
+        // Remote input is drawn over fixed-dark chrome, independently of app theme.
+        tintColor = .white
         font = AppTypography.uiFont(.body)
         adjustsFontForContentSizeCategory = true
         textContainerInset = UIEdgeInsets(top: 8, left: 7, bottom: 8, right: 7)

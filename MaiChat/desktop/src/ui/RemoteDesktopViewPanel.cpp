@@ -58,12 +58,12 @@ void RemoteDesktopViewPanel::applyStyle() {
             background: #ffffff;
         }
         #remoteIdleTitle {
-            color: #0f172a;
+            color: #171717;
             font-size: @body;
             font-weight: 700;
         }
         #remoteIdleHint {
-            color: #94a3b8;
+            color: #a3a3a3;
             font-size: @detail;
         }
     )"));

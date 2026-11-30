@@ -930,7 +930,7 @@ struct IMSessionBindingPicker: View {
     @State private var loading = true
     @State private var saving = false
     @State private var displayedLease: IMSessionBindingLease?
-    private let accent = Color(red: 0.51, green: 0.36, blue: 0.88)
+    private let accent = AppAppearance.accent
     private var preparing: Bool { loading || appState.imSessionBindingIsPreparing }
     private var selectionAvailable: Bool {
         displayedLease != nil && displayedLease == appState.imSessionBindingLease &&
@@ -949,7 +949,7 @@ struct IMSessionBindingPicker: View {
                                 .foregroundStyle(RemoteIMStyle.textSecondary)
                         }
                         if preparing {
-                            ProgressView("正在读取会话…").tint(RemoteIMStyle.blue)
+                            ProgressView("正在读取会话…").tint(AppAppearance.accent)
                                 .font(AppTypography.detail)
                         }
                         VStack(alignment: .leading, spacing: 11) {
@@ -987,17 +987,17 @@ struct IMSessionBindingPicker: View {
                                                 }
                                                 Spacer(minLength: 8)
                                                 ZStack {
-                                                    Circle().fill(selected == session.id ? RemoteIMStyle.blue : Color.clear)
-                                                    Circle().strokeBorder(selected == session.id ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary, lineWidth: 1.5)
+                                                    Circle().fill(selected == session.id ? AppAppearance.accent : Color.clear)
+                                                    Circle().strokeBorder(selected == session.id ? AppAppearance.accent : RemoteIMStyle.textSecondary, lineWidth: 1.5)
                                                     if selected == session.id {
                                                         Image(systemName: "checkmark").font(AppTypography.symbol(size: 13, weight: .bold))
-                                                            .foregroundStyle(Color.white)
+                                                            .foregroundStyle(AppAppearance.onAccent)
                                                     }
                                                 }.frame(width: 22, height: 22).id(selected == session.id).accessibilityHidden(true)
                                             }
                                             .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
                                             .padding(.horizontal, 14).padding(.vertical, 4)
-                                            .background(selected == session.id ? RemoteIMStyle.blueSoft : Color.clear)
+                                            .background(selected == session.id ? AppAppearance.accentSoft : Color.clear)
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain).disabled(saving || preparing || occupied)
@@ -1014,7 +1014,7 @@ struct IMSessionBindingPicker: View {
                     }.padding(20)
                 }
                 if let error = appState.imSessionBindingError {
-                    Text(error).font(AppTypography.detail).foregroundStyle(.red)
+                    Text(error).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20).padding(.top, 8)
                         .accessibilityIdentifier("im-session-binding-error")
@@ -1028,12 +1028,12 @@ struct IMSessionBindingPicker: View {
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        if saving { ProgressView().tint(.white) }
+                        if saving { ProgressView().tint(AppAppearance.onAccent) }
                         Text(saving ? "正在导入聊天记录…" : "导入历史并绑定")
                     }
-                    .font(AppTypography.body.weight(.semibold)).foregroundStyle(.white)
+                    .font(AppTypography.body.weight(.semibold)).foregroundStyle(AppAppearance.onAccent)
                     .frame(maxWidth: .infinity).frame(height: 48)
-                    .background(!preparing && !saving && selectionAvailable ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary,
+                    .background(!preparing && !saving && selectionAvailable ? AppAppearance.accent : RemoteIMStyle.textSecondary,
                                 in: RoundedRectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain).disabled(preparing || saving || !selectionAvailable)
@@ -1066,7 +1066,7 @@ struct IMSessionBindingPicker: View {
             }
             #endif
             .interactiveDismissDisabled(saving)
-            .tint(RemoteIMStyle.blue)
+            .tint(AppAppearance.accent)
             .task {
                 await appState.refreshIMSessionBindings()
                 displayedLease = appState.imSessionBindingLease

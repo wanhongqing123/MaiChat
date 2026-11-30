@@ -49,7 +49,7 @@ private struct MaiCloudThumbnail: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 12)
-                .fill(RemoteIMStyle.blueSoft)
+                .fill(AppAppearance.accentSoft)
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -57,7 +57,7 @@ private struct MaiCloudThumbnail: View {
             } else {
                 Image(systemName: media.isImage ? "photo" : "play.fill")
                     .font(AppTypography.symbol(size: 18, weight: .semibold))
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
             }
             if image != nil && !media.isImage {
                 Image(systemName: "play.fill")
@@ -176,10 +176,10 @@ private struct MaiCloudDriveSwipeRow<Content: View>: View {
                     Label("删除", systemImage: "trash")
                         .labelStyle(.titleAndIcon)
                         .font(AppTypography.detail.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .frame(width: actionWidth - 8)
                         .frame(maxHeight: .infinity)
-                        .background(.red, in: RoundedRectangle(cornerRadius: 14))
+                        .background(AppAppearance.danger, in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("cloud-drive-delete-\(id)")
@@ -247,7 +247,7 @@ struct MaiCloudDriveView: View {
                                 .foregroundStyle(RemoteIMStyle.textPrimary)
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RemoteIMStyle.blueSoft,
+                                .background(AppAppearance.accentSoft,
                                             in: RoundedRectangle(cornerRadius: 12))
                         }
                         if !model.localTasks.isEmpty {
@@ -271,13 +271,13 @@ struct MaiCloudDriveView: View {
                             VStack(spacing: 12) {
                                 Image(systemName: "photo.on.rectangle.angled")
                                     .font(AppTypography.symbol(size: 36, weight: .light))
-                                    .foregroundStyle(RemoteIMStyle.blue)
+                                    .foregroundStyle(AppAppearance.accent)
                                 Text(model.currentFolderID == nil ? "还没有图片或视频" : "文件夹是空的")
                                     .font(AppTypography.heading)
                                 Text(model.currentFolderID == nil
                                      ? "上传后仅当前 MaiChat 账号可见"
                                      : "可以让 AI 将云盘文件整理到这里")
-                                    .font(AppTypography.detail).foregroundStyle(.secondary)
+                                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                             }
                             .frame(maxWidth: .infinity, minHeight: 180)
                             .accessibilityIdentifier("cloud-drive-empty")
@@ -303,13 +303,13 @@ struct MaiCloudDriveView: View {
                         }
                         if !model.listError.isEmpty {
                             VStack(alignment: .leading, spacing: 9) {
-                                Text(model.listError).foregroundStyle(.red)
+                                Text(model.listError).foregroundStyle(AppAppearance.danger)
                                 Button("重试") { Task { await model.reload() } }
                             }
                             .font(AppTypography.detail)
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.07),
+                            .background(AppAppearance.danger.opacity(0.07),
                                         in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
@@ -326,7 +326,7 @@ struct MaiCloudDriveView: View {
                     "cloud-drive-directory-navigation-top", anchor: .top)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("我的云盘")
         .navigationBarTitleDisplayMode(.inline)
         // 手机端只保留浏览与已有任务控制；上传由 Agent 复用普通 model API 发起。
@@ -424,7 +424,7 @@ struct MaiCloudDriveView: View {
                     ForEach(model.folderPath, id: \.id) { folder in
                         Image(systemName: "chevron.right")
                             .font(AppTypography.metadata.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                         Button(folder.name) {
                             Task { await model.browse(folderID: folder.id) }
                         }
@@ -445,9 +445,9 @@ struct MaiCloudDriveView: View {
             HStack(spacing: 14) {
                 Image(systemName: "folder.fill")
                     .font(AppTypography.symbol(size: 28))
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
                     .frame(width: 56, height: 56)
-                    .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 12))
+                    .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 12))
                 Text(folder.name)
                     .font(AppTypography.body.weight(.medium))
                     .foregroundStyle(RemoteIMStyle.textPrimary)
@@ -455,10 +455,10 @@ struct MaiCloudDriveView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
                     .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
+            .background(AppAppearance.panel,
                         in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
@@ -480,7 +480,7 @@ struct MaiCloudDriveView: View {
             }
             ProgressView(value: Double(model.quota.usedBytes + model.quota.reservedBytes),
                          total: Double(max(model.quota.limitBytes, 1)))
-                .tint(RemoteIMStyle.blue)
+                .tint(AppAppearance.accent)
             // 只在传输占用配额时解释预留量；常驻的隐私和文件大小说明不占用卡片空间。
             if model.quota.reservedBytes > 0 {
                 Text("已预留 \(formatBytes(model.quota.reservedBytes))")
@@ -488,7 +488,7 @@ struct MaiCloudDriveView: View {
             }
         }
         .padding(17)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 16))
         .accessibilityIdentifier("cloud-drive-quota")
     }
@@ -504,15 +504,15 @@ struct MaiCloudDriveView: View {
                 Image(systemName: task.contentType.hasPrefix("image/")
                       ? "photo" : "arrow.up.doc")
                     .font(AppTypography.symbol(size: 18, weight: .medium))
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
                     .frame(width: 38, height: 38)
-                    .background(RemoteIMStyle.blueSoft,
+                    .background(AppAppearance.accentSoft,
                                 in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(task.name).font(AppTypography.detail.weight(.semibold))
                         .lineLimit(1).truncationMode(.middle)
                     Text(formatBytes(task.sizeBytes))
-                        .font(AppTypography.metadata).foregroundStyle(.secondary)
+                        .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
                 Spacer(minLength: 0)
                 Button(model.isUploading(task.id) ? "暂停" : "继续") {
@@ -536,17 +536,17 @@ struct MaiCloudDriveView: View {
                 ProgressView(value: Double(progress.uploaded),
                              total: Double(max(progress.total, 1)))
                 Text("已上传 \(formatBytes(progress.uploaded)) / \(formatBytes(progress.total))")
-                    .font(AppTypography.metadata.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(AppTypography.metadata.monospacedDigit()).foregroundStyle(AppAppearance.secondary)
             } else if let error = model.errors[task.id] {
-                Text(error).font(AppTypography.detail).foregroundStyle(.red)
+                Text(error).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
             } else {
                 Text("已暂停，稍后可继续")
-                    .font(AppTypography.detail).foregroundStyle(.secondary)
+                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 14))
         .accessibilityIdentifier("cloud-drive-upload-task-\(task.id)")
     }
@@ -575,7 +575,7 @@ struct MaiCloudDriveView: View {
                         Text(media.name).font(AppTypography.detail.weight(.semibold))
                             .lineLimit(1).truncationMode(.middle)
                         Text(formatBytes(media.sizeBytes))
-                            .font(AppTypography.metadata).foregroundStyle(.secondary)
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -602,7 +602,7 @@ struct MaiCloudDriveView: View {
             }
         }
         .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 14))
     }
 

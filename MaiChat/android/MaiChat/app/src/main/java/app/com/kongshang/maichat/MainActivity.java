@@ -1393,7 +1393,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout phoneRow = new LinearLayout(this);
         phoneRow.setGravity(Gravity.CENTER_VERTICAL);
         phoneRow.setPadding(dp(18), 0, dp(18), 0);
-        phoneRow.setBackground(MaiChatTheme.rounded(Color.rgb(247, 248, 250), 30, this));
+        phoneRow.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 30, this));
         if (!loginUsesPassword) {
             TextView prefix = MaiChatTheme.label(this, "+86", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.SECONDARY);
             phoneRow.addView(prefix, wrapWrap());
@@ -1410,7 +1410,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         account.setInputType(loginUsesPassword ? android.text.InputType.TYPE_CLASS_TEXT :
             android.text.InputType.TYPE_CLASS_PHONE);
         account.setTextColor(MaiChatTheme.TEXT);
-        account.setHintTextColor(Color.rgb(100, 116, 139));
+        account.setHintTextColor(MaiChatTheme.SECONDARY);
         account.setPadding(0, 0, 0, 0);
         account.setBackgroundColor(Color.TRANSPARENT);
         account.setImeOptions(EditorInfo.IME_ACTION_DONE);
@@ -1431,7 +1431,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 : android.text.InputType.TYPE_CLASS_NUMBER);
             challengeInput.setPadding(dp(18), 0, dp(18), 0);
             challengeInput.setBackground(MaiChatTheme.rounded(
-                Color.rgb(247, 248, 250), 30, this));
+                MaiChatTheme.ACCENT_SOFT, 30, this));
             challengeInput.setText(loginUsesPassword ? loginPasswordDraft : loginCodeDraft);
             LinearLayout.LayoutParams inputParams = match(dp(58));
             inputParams.setMargins(0, dp(16), 0, 0);
@@ -1445,7 +1445,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         hintParams.setMargins(dp(12), dp(14), 0, 0);
         form.addView(hint, hintParams);
 
-        TextView errorText = MaiChatTheme.label(this, loginError, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+        TextView errorText = MaiChatTheme.label(this, loginError, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
         errorText.setGravity(Gravity.CENTER);
         errorText.setVisibility(loginError.isEmpty() ? View.GONE : View.VISIBLE);
         LinearLayout.LayoutParams errorParams = matchWrap();
@@ -1469,7 +1469,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         MaiChatTypography.apply(minimumAge, MaiChatTypographyTokens.Role.METADATA);
         minimumAge.setTextColor(MaiChatTheme.SECONDARY);
         minimumAge.setButtonTintList(android.content.res.ColorStateList.valueOf(
-            Color.rgb(42, 211, 142)));
+            MaiChatTheme.ACCENT));
         minimumAge.setChecked(loginConfirmedAge);
         LinearLayout.LayoutParams minimumAgeParams = matchWrap();
         minimumAgeParams.setMargins(0, dp(16), 0, 0);
@@ -1480,7 +1480,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         MaiChatTypography.apply(agreement, MaiChatTypographyTokens.Role.METADATA);
         agreement.setTextColor(MaiChatTheme.SECONDARY);
         agreement.setButtonTintList(android.content.res.ColorStateList.valueOf(
-            Color.rgb(42, 211, 142)));
+            MaiChatTheme.ACCENT));
         agreement.setChecked(loginAcceptedTerms);
         LinearLayout legalRow = new LinearLayout(this);
         legalRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1489,17 +1489,20 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         form.addView(legalRow, agreementParams);
         legalRow.addView(agreement, wrapWrap());
         TextView termsLink = MaiChatTheme.text(this, "《用户协议》", MaiChatTypographyTokens.Role.METADATA,
-            Color.rgb(42, 211, 142));
+            MaiChatTheme.ACCENT);
+        termsLink.setPaintFlags(termsLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         termsLink.setContentDescription("查看用户协议");
         termsLink.setOnClickListener(view -> openLoginDocument(TERMS_URL));
         legalRow.addView(termsLink, wrapWrap());
         TextView privacyLink = MaiChatTheme.text(this, "《隐私政策》", MaiChatTypographyTokens.Role.METADATA,
-            Color.rgb(42, 211, 142));
+            MaiChatTheme.ACCENT);
+        privacyLink.setPaintFlags(privacyLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         privacyLink.setContentDescription("查看隐私政策");
         privacyLink.setOnClickListener(view -> openLoginDocument(PRIVACY_URL));
         legalRow.addView(privacyLink, wrapWrap());
         TextView childrenLink = MaiChatTheme.text(this, "《儿童隐私保护声明》", MaiChatTypographyTokens.Role.METADATA,
-            Color.rgb(42, 211, 142));
+            MaiChatTheme.ACCENT);
+        childrenLink.setPaintFlags(childrenLink.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
         childrenLink.setContentDescription("查看儿童隐私保护声明");
         childrenLink.setOnClickListener(view -> openLoginDocument(CHILDREN_URL));
         LinearLayout.LayoutParams childrenParams = matchWrap();
@@ -1511,7 +1514,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         alternate.setAllCaps(false);
         alternate.setText(loginUsesPassword ? "验证码登录" :
             loginChallengeId.isEmpty() ? "密码登录" : "重新获取");
-        alternate.setTextColor(Color.rgb(42, 211, 142));
+        alternate.setTextColor(MaiChatTheme.ACCENT);
         alternate.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout.LayoutParams alternateParams = match(dp(42));
         alternateParams.setMargins(0, dp(14), 0, 0);
@@ -1519,7 +1522,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (MaiChatAccountDeletionPanel.hasSavedReceipt(this)) {
             Button receipt = MaiChatTypography.button(this);
             receipt.setText("查看注销进度");
-            receipt.setTextColor(Color.rgb(42, 211, 142));
+            receipt.setTextColor(MaiChatTheme.ACCENT);
             receipt.setBackgroundColor(Color.TRANSPARENT);
             receipt.setOnClickListener(view -> MaiChatAccountDeletionPanel.showSavedReceipt(this, () -> {}));
             form.addView(receipt, match(dp(42)));
@@ -1534,9 +1537,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 && (!loginUsesPassword || !loginPasswordDraft.isEmpty())
                 && (loginUsesPassword || loginChallengeId.isEmpty() || loginCodeDraft.length() == 6);
             login.setEnabled(enabled);
-            login.setTextColor(Color.WHITE);
+            login.setTextColor(MaiChatTheme.ON_ACCENT);
             login.setBackground(MaiChatTheme.rounded(
-                enabled ? Color.rgb(42, 211, 142) : Color.rgb(162, 233, 207),
+                enabled ? MaiChatTheme.ACCENT : MaiChatTheme.DISABLED,
                 30,
                 this
             ));
@@ -1756,7 +1759,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
         if (socialBindingExpired()) {
             TextView expired = MaiChatTheme.label(this,
-                "授权已过期，请返回登录页重新授权。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+                "授权已过期，请返回登录页重新授权。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
             LinearLayout.LayoutParams expiredParams = matchWrap();
             expiredParams.setMargins(0, dp(24), 0, 0);
             form.addView(expired, expiredParams);
@@ -1775,7 +1778,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         phone.setHint("输入手机号");
         phone.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
         phone.setPadding(dp(16), 0, dp(16), 0);
-        phone.setBackground(MaiChatTheme.rounded(Color.rgb(247, 248, 250), 30, this));
+        phone.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 30, this));
         phone.setText(socialPhoneDraft);
         phone.setSelection(phone.length());
         LinearLayout.LayoutParams phoneParams = match(dp(56));
@@ -1791,14 +1794,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
             code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
             code.setPadding(dp(16), 0, dp(16), 0);
-            code.setBackground(MaiChatTheme.rounded(Color.rgb(247, 248, 250), 30, this));
+            code.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 30, this));
             code.setText(socialCodeDraft);
             LinearLayout.LayoutParams codeParams = match(dp(56));
             codeParams.setMargins(0, dp(14), 0, 0);
             form.addView(code, codeParams);
         }
 
-        TextView errorText = MaiChatTheme.label(this, socialBindingError, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+        TextView errorText = MaiChatTheme.label(this, socialBindingError, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
         errorText.setVisibility(socialBindingError.isEmpty() ? View.GONE : View.VISIBLE);
         LinearLayout.LayoutParams errorParams = matchWrap();
         errorParams.setMargins(0, dp(14), 0, 0);
@@ -1807,7 +1810,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         submit.setText(socialSubmitting ? "请稍候..." :
             socialChallengeId.isEmpty() ? "获取验证码" : "绑定并登录");
         MaiChatTypography.apply(submit, MaiChatTypographyTokens.Role.HEADING3);
-        submit.setTextColor(Color.WHITE);
+        submit.setTextColor(MaiChatTheme.ON_ACCENT);
         submit.setAllCaps(false);
         submit.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams submitParams = match(dp(54));
@@ -1819,7 +1822,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 && (socialChallengeId.isEmpty() || socialCodeDraft.matches("[0-9]{6}"));
             submit.setEnabled(valid);
             submit.setBackground(MaiChatTheme.rounded(
-                valid ? Color.rgb(42, 211, 142) : Color.rgb(162, 233, 207), 30, this));
+                valid ? MaiChatTheme.ACCENT : MaiChatTheme.DISABLED, 30, this));
         };
         EditText codeInput = code;
         Button[] resendButton = new Button[1];
@@ -1853,7 +1856,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             Button resend = MaiChatTypography.button(this);
             resend.setText("重新获取验证码");
             MaiChatTypography.apply(resend, MaiChatTypographyTokens.Role.DETAIL);
-            resend.setTextColor(Color.rgb(42, 211, 142));
+            resend.setTextColor(MaiChatTheme.ACCENT);
             resend.setAllCaps(false);
             resend.setBackgroundColor(Color.TRANSPARENT);
             resendButton[0] = resend;
@@ -1963,14 +1966,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(tabIconResource(tab, selected));
-        icon.setColorFilter(selected ? tabAccentColor(tab) : Color.rgb(142, 142, 147));
+        icon.setColorFilter(selected ? tabAccentColor(tab) : MaiChatTheme.SECONDARY);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
             dp(23), dp(23), Gravity.CENTER);
         button.addView(icon, iconParams);
 
         if (tab == RemoteIMTab.MESSAGES && session.totalUnreadCount() > 0) {
             View badge = new View(this);
-            badge.setBackground(MaiChatTheme.rounded(Color.rgb(245, 60, 48), 4, this));
+            badge.setBackground(MaiChatTheme.rounded(MaiChatTheme.DANGER, 4, this));
             FrameLayout.LayoutParams badgeParams =
                     new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER);
             badgeParams.leftMargin = dp(23);
@@ -2007,14 +2010,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private int tabAccentColor(RemoteIMTab tab) {
         switch (tab) {
-            case MESSAGES: return MaiChatTheme.NAV_MESSAGES;
-            case CLOUD: return MaiChatTheme.NAV_MESSAGES;
-            case ASSISTANT: return MaiChatTheme.NAV_ASSISTANT;
-            case CONTACTS: return MaiChatTheme.NAV_CONTACTS;
-            case REMOTE: return MaiChatTheme.NAV_REMOTE;
-            case ME: return MaiChatTheme.NAV_PROFILE;
+            case MESSAGES: return MaiChatTheme.ACCENT;
+            case CLOUD: return MaiChatTheme.ACCENT;
+            case ASSISTANT: return MaiChatTheme.ACCENT;
+            case CONTACTS: return MaiChatTheme.ACCENT;
+            case REMOTE: return MaiChatTheme.ACCENT;
+            case ME: return MaiChatTheme.ACCENT;
         }
-        return MaiChatTheme.NAV_MESSAGES;
+        return MaiChatTheme.ACCENT;
     }
 
     private void renderConversationList() {
@@ -2144,7 +2147,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 this,
                 rowContent,
                 "清空消息",
-                Color.rgb(245, 158, 11),
+                MaiChatTheme.DANGER,
                 () -> confirm(
                     "清空聊天记录？",
                     "将清空与 " + contact.displayName() + " 的消息，但保留该好友。",
@@ -2180,7 +2183,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             empty.setPadding(dp(24), dp(96), dp(24), dp(30));
             ImageView icon = new ImageView(this);
             icon.setImageResource(R.drawable.ic_nav_messages);
-            icon.setColorFilter(Color.rgb(142, 142, 147));
+            icon.setColorFilter(MaiChatTheme.SECONDARY);
             empty.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
             TextView heading = MaiChatTheme.label(this, title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
             heading.setGravity(Gravity.CENTER);
@@ -2255,7 +2258,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), 0, dp(16), 0);
         row.setBackgroundColor(renderedLandscapeIm && contact.userId().equals(activeChatUserId)
-            ? MaiChatTheme.NAV_MESSAGES_SOFT : MaiChatTheme.PANEL);
+            ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.PANEL);
         row.addView(avatar(contact, true, 42), new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout text = new LinearLayout(this);
@@ -2299,8 +2302,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setPadding(dp(6), dp(6), dp(6), dp(6));
-        menu.setBackground(MaiChatTheme.bordered(Color.rgb(43, 48, 55),
-            Color.rgb(65, 72, 82), 10, this));
+        menu.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL,
+            MaiChatTheme.POPUP_BORDER, 10, this));
         PopupWindow popup = new PopupWindow(menu, dp(184),
             ViewGroup.LayoutParams.WRAP_CONTENT, true);
         String[] labels = {"发起群聊", "添加朋友", "扫一扫"};
@@ -2308,7 +2311,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             () -> startActivityForResult(new Intent(this, FriendQrScanActivity.class), REQUEST_FRIEND_SCAN)};
         for (int index = 0; index < labels.length; index++) {
             int selected = index;
-            TextView row = MaiChatTheme.label(this, labels[index], MaiChatTypographyTokens.Role.DETAIL, Color.WHITE);
+            TextView row = MaiChatTheme.label(this, labels[index], MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(16), 0, dp(12), 0);
             row.setContentDescription(labels[index]);
@@ -2327,10 +2330,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), 0, dp(16), 0);
         row.setBackgroundColor(renderedLandscapeIm && group.groupId().equals(activeGroupId)
-            ? MaiChatTheme.NAV_MESSAGES_SOFT : MaiChatTheme.PANEL);
-        TextView avatar = MaiChatTheme.label(this, "群", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.BLUE_DARK);
+            ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.PANEL);
+        TextView avatar = MaiChatTheme.label(this, "群", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.LINK);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 11, this));
+        avatar.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 11, this));
         row.addView(avatar, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout text = new LinearLayout(this);
@@ -2428,7 +2431,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 String title = name.getText().toString().trim();
                 if (title.isEmpty()) { name.setError("请填写群聊名称"); return; }
                 if (selected.isEmpty()) { error.setText("至少选择一位好友");
-                    error.setTextColor(MaiChatTheme.RED); return; }
+                    error.setTextColor(MaiChatTheme.DANGER); return; }
                 creating[0] = true;
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
                 error.setText("正在创建群聊…");
@@ -2439,7 +2442,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
                     if (group == null) {
                         error.setText(failure == null ? "创建失败，请重试" : failure);
-                        error.setTextColor(MaiChatTheme.RED);
+                        error.setTextColor(MaiChatTheme.DANGER);
                     } else if (activated) {
                         dialog.dismiss(); openGroup(group.groupId());
                     } else {
@@ -2614,10 +2617,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             }
         });
         composer.addView(groupDraftInput,new LinearLayout.LayoutParams(0,dp(44),1));
-        TextView send = MaiChatTheme.symbol(this,"↑",23,Color.WHITE);
+        TextView send = MaiChatTheme.symbol(this,"↑",23,MaiChatTheme.ON_ACCENT);
         send.setGravity(Gravity.CENTER);
         send.setContentDescription("发送群消息");
-        send.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE,22,this));
+        send.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT,22,this));
         LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(dp(44),dp(44));
         sendParams.leftMargin = dp(10);
         composer.addView(send,sendParams);
@@ -2656,7 +2659,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             || session.isLoadingGroupMessages(id)
             && messages.isEmpty()) {
             TextView load = MaiChatTheme.label(this,
-                session.isLoadingGroupMessages(id) ? "正在加载…" : "加载更早消息", MaiChatTypographyTokens.Role.DETAIL,MaiChatTheme.BLUE_DARK);
+                session.isLoadingGroupMessages(id) ? "正在加载…" : "加载更早消息", MaiChatTypographyTokens.Role.DETAIL,MaiChatTheme.LINK);
             load.setGravity(Gravity.CENTER);
             load.setContentDescription("加载更早群消息");
             load.setEnabled(!session.isLoadingGroupMessages(id));
@@ -2688,8 +2691,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             }
             TextView bubble = MaiChatTheme.text(this,message.text(), MaiChatTypographyTokens.Role.DETAIL,MaiChatTheme.TEXT);
             bubble.setPadding(dp(13),dp(10),dp(13),dp(10));
-            bubble.setBackground(MaiChatTheme.rounded(outgoing ? MaiChatTheme.BLUE_SOFT
-                : Color.WHITE,14,this));
+            bubble.setBackground(MaiChatTheme.rounded(outgoing ? MaiChatTheme.ACCENT_SOFT
+                : MaiChatTheme.PANEL,14,this));
             bubble.setTextIsSelectable(true);
             LinearLayout.LayoutParams bubbleParams = wrapWrap();
             bubbleParams.topMargin = dp(4);
@@ -2702,7 +2705,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             TextView time = MaiChatTheme.text(this,
                 timestamp(message.createdAtMillis()) + delivery, MaiChatTypographyTokens.Role.METADATA,
                 message.status() == RemoteIMGroupMessage.Status.FAILED
-                    ? MaiChatTheme.RED : MaiChatTheme.SECONDARY);
+                    ? MaiChatTheme.DANGER : MaiChatTheme.SECONDARY);
             time.setGravity(outgoing ? Gravity.END : Gravity.START);
             outer.addView(time,matchWrap());
         }
@@ -2834,9 +2837,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         header.addView(remoteAction, new LinearLayout.LayoutParams(dp(44), dp(42)));
         ImageButton more = chatHeaderAction(R.drawable.ic_ai_more, "更多聊天操作");
         // iOS 的省略号为独立蓝色文字图标，只有显示器按钮保留浅色底。
-        more.setImageTintList(ColorStateList.valueOf(MaiChatTheme.BLUE));
-        more.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(25, 0, 142, 224)),
-            null, MaiChatTheme.rounded(Color.WHITE, 8, this)));
+        more.setImageTintList(ColorStateList.valueOf(MaiChatTheme.ACCENT));
+        more.setBackground(new RippleDrawable(ColorStateList.valueOf(MaiChatTheme.SELECTION),
+            null, MaiChatTheme.rounded(MaiChatTheme.PANEL, 8, this)));
         more.setOnClickListener(view -> {
             if (!contact.userId().equals(activeChatUserId)
                 || !identity.equals(session.passwordChangeIdentity())) return;
@@ -2880,10 +2883,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         boolean viewing = controller.state() == RemoteDesktopController.State.VIEWING;
         boolean enabled = controller.isActive() || (session.connectionState() == TencentIMClient.ConnectionState.CONNECTED
             && session.currentSdkAppId() > 0 && !session.currentUserSig().isEmpty());
-        int color = connecting ? Color.rgb(245, 158, 11)
-            : enabled ? MaiChatTheme.BLUE : MaiChatTheme.SECONDARY;
-        int background = connecting ? Color.rgb(255, 245, 225)
-            : viewing ? MaiChatTheme.BLUE_SOFT : MaiChatTheme.GROUPED_PAGE;
+        int color = connecting ? MaiChatTheme.DANGER
+            : enabled ? MaiChatTheme.ACCENT : MaiChatTheme.SECONDARY;
+        int background = connecting ? MaiChatTheme.DANGER_SOFT
+            : viewing ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.GROUPED_PAGE;
         chatRemoteButton.setImageTintList(ColorStateList.valueOf(color));
         chatRemoteButton.setImageAlpha(255);
         chatRemoteButton.setContentDescription(connecting ? "查看远程连接进度"
@@ -2917,7 +2920,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         bubble.setPadding(imageMessage ? 0 : dp(13), imageMessage ? 0 : dp(11),
             imageMessage ? 0 : dp(13), imageMessage ? 0 : dp(11));
         bubble.setBackground(imageMessage ? null : MaiChatTheme.rounded(
-            outgoing ? Color.rgb(234, 244, 255) : Color.TRANSPARENT, 10, this));
+            outgoing ? MaiChatTheme.ACCENT_SOFT : Color.TRANSPARENT, 10, this));
 
         if (message.quote() != null) {
             bubble.addView(quoteBlock(message.quote(), peer), matchWrap());
@@ -2937,7 +2940,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 this,
                 (message.id().equals(playingMessageId) ? "■" : "▶")
                     + "  " + message.voiceAttachment().durationSeconds() + " 秒", MaiChatTypographyTokens.Role.DETAIL,
-                MaiChatTheme.BLUE_DARK
+                MaiChatTheme.LINK
             );
             voice.setPadding(0, dp(8), dp(18), dp(4));
             voice.setOnClickListener(view -> toggleVoicePlayback(message));
@@ -2971,7 +2974,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         outer.addView(bubble, bubbleParams);
         if (!usesInlineDate(message)) {
-            TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.BLUE);
+            TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
             date.setTypeface(MaiChatTypography.semibold());
             LinearLayout.LayoutParams dateParams = wrapWrap(); dateParams.setMargins(dp(6), 0, 0, dp(11));
             outer.addView(date, dateParams);
@@ -3011,10 +3014,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         block.setOrientation(LinearLayout.HORIZONTAL);
         block.setGravity(Gravity.CENTER_VERTICAL);
         block.setPadding(dp(8), dp(7), dp(10), dp(7));
-        block.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 8, this));
+        block.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 8, this));
 
         View accent = new View(this);
-        accent.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 2, this));
+        accent.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 2, this));
         LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(3), dp(30));
         accentParams.setMargins(0, 0, dp(8), 0);
         block.addView(accent, accentParams);
@@ -3045,7 +3048,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(10), 0, dp(4), 0);
-        bar.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 9, this));
+        bar.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 9, this));
 
         String sender = quoteSenderName(quote.senderId(), contact(activeChatUserId));
         TextView text = MaiChatTheme.text(
@@ -3117,13 +3120,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         wrapper.addView(divider, dividerParams);
 
         if (state == RemoteIMApprovalDisplayPolicy.State.SENT) {
-            TextView sent = MaiChatTheme.label(this, "✓  审批选择已发送", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.GREEN);
+            TextView sent = MaiChatTheme.label(this, "✓  审批选择已发送", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SUCCESS);
             sent.setContentDescription("审批选择已发送");
             wrapper.addView(sent, match(dp(34)));
             return wrapper;
         }
         if (state == RemoteIMApprovalDisplayPolicy.State.AUTO_DECLINED) {
-            TextView resolved = MaiChatTheme.label(this, "✕  审批已因新消息自动拒绝", MaiChatTypographyTokens.Role.DETAIL, Color.rgb(217, 119, 6));
+            TextView resolved = MaiChatTheme.label(this, "✕  审批已因新消息自动拒绝", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
             resolved.setContentDescription("审批已因新消息自动拒绝");
             wrapper.addView(resolved, match(dp(34)));
             return wrapper;
@@ -3135,7 +3138,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             return wrapper;
         }
         if (state == RemoteIMApprovalDisplayPolicy.State.SENDING) {
-            TextView sending = MaiChatTheme.label(this, "◷  审批选择正在发送…", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.BLUE_DARK);
+            TextView sending = MaiChatTheme.label(this, "◷  审批选择正在发送…", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.LINK);
             sending.setContentDescription("审批选择正在发送");
             wrapper.addView(sending, match(dp(34)));
             return wrapper;
@@ -3146,18 +3149,18 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             TextView button = MaiChatTheme.label(
                 this,
                 action.title(), MaiChatTypographyTokens.Role.DETAIL,
-                action == RemoteIMApprovalAction.REJECT ? MaiChatTheme.RED : Color.WHITE
+                action == RemoteIMApprovalAction.REJECT ? MaiChatTheme.DANGER : MaiChatTheme.ON_ACCENT
             );
             button.setGravity(Gravity.CENTER_VERTICAL);
             button.setPadding(dp(12), 0, dp(12), 0);
             button.setContentDescription("审批操作：" + action.title());
             int background = action == RemoteIMApprovalAction.APPROVE_PREFIX
-                ? MaiChatTheme.GREEN
+                ? MaiChatTheme.SUCCESS
                 : action == RemoteIMApprovalAction.REJECT
                     ? Color.TRANSPARENT
-                    : MaiChatTheme.BLUE;
+                    : MaiChatTheme.ACCENT;
             int border = action == RemoteIMApprovalAction.REJECT
-                ? MaiChatTheme.RED
+                ? MaiChatTheme.DANGER
                 : background;
             button.setBackground(MaiChatTheme.bordered(background, border, 9, this));
             button.setOnClickListener(view -> sendApprovalDecision(
@@ -3188,7 +3191,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         TextView sending = MaiChatTheme.label(
             this,
             "◷  审批选择正在发送…", MaiChatTypographyTokens.Role.DETAIL,
-            MaiChatTheme.BLUE_DARK
+            MaiChatTheme.LINK
         );
         sending.setContentDescription("审批选择正在发送");
         actionsView.addView(sending, match(dp(34)));
@@ -3225,10 +3228,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             wrapper.addView(pendingQuoteBar(pendingQuote), match(dp(42)));
         }
 
-        speechPreview = MaiChatTheme.text(this, speechText, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.BLUE_DARK);
+        speechPreview = MaiChatTheme.text(this, speechText, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.LINK);
         speechPreview.setMaxLines(4);
         speechPreview.setPadding(dp(12), dp(8), dp(12), dp(8));
-        speechPreview.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 12, this));
+        speechPreview.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 12, this));
         speechPreview.setVisibility(holdingVoice ? View.VISIBLE : View.GONE);
         wrapper.addView(speechPreview, matchWrap());
 
@@ -3242,13 +3245,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
         View voiceToggle = voiceMode ? symbolButton(
             voiceMode ? MaiChatSymbolView.Symbol.KEYBOARD : MaiChatSymbolView.Symbol.SPEAKER,
-            MaiChatTheme.BLUE,
+            MaiChatTheme.ACCENT,
             28,
-            MaiChatTheme.BLUE_SOFT,
+            MaiChatTheme.ACCENT_SOFT,
             22
-        ) : composerIcon(R.drawable.ic_ai_voice, MaiChatTheme.BLUE);
+        ) : composerIcon(R.drawable.ic_ai_voice, MaiChatTheme.ACCENT);
         voiceToggle.setBackground(MaiChatTheme.bordered(
-            MaiChatTheme.BLUE_SOFT,
+            MaiChatTheme.ACCENT_SOFT,
             MaiChatTheme.BORDER,
             22,
             this
@@ -3260,7 +3263,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (voiceMode) {
             TextView press = MaiChatTheme.label(this, "按住说话", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
             press.setGravity(Gravity.CENTER);
-            press.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 14, this));
+            press.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, this));
             LinearLayout.LayoutParams pressParams = new LinearLayout.LayoutParams(0, dp(44), 1);
             pressParams.setMargins(dp(8), 0, dp(8), 0);
             bar.addView(press, pressParams);
@@ -3354,10 +3357,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         attachmentButton = plus;
         FrameLayout action = new FrameLayout(this);
         action.addView(plus, new FrameLayout.LayoutParams(-1, -1));
-        sendButton = MaiChatTheme.symbol(this, "↑", 24, Color.WHITE);
+        sendButton = MaiChatTheme.symbol(this, "↑", 24, MaiChatTheme.ON_ACCENT);
         sendButton.setGravity(Gravity.CENTER);
         sendButton.setContentDescription("发送消息");
-        sendButton.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 22, this));
+        sendButton.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 22, this));
         sendButton.setOnClickListener(view -> sendText());
         action.addView(sendButton, new FrameLayout.LayoutParams(-1, -1));
         bar.addView(action, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -3404,15 +3407,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (binding == null) { bar.setVisibility(View.GONE); return; }
         bar.setVisibility(View.VISIBLE);
         bar.setPadding(dp(10), dp(6), dp(10), dp(6));
-        bar.setBackground(MaiChatTheme.rounded(Color.argb(23, 130, 92, 224), 10, this));
+        bar.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 10, this));
         ImageView icon = new ImageView(this); icon.setImageResource(R.drawable.ic_ai_sparkles);
-        icon.setColorFilter(Color.rgb(130, 92, 224));
+        icon.setColorFilter(MaiChatTheme.ACCENT);
         bar.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
         String title = binding.optString("session_title").trim();
         String phase = binding.optString("history_state");
         String prefix = phase.equals("ready") ? "已绑定：" : phase.equals("failed") ? "历史导入未完成：" : "正在导入历史：";
         TextView label = MaiChatTheme.text(this, prefix + (title.isEmpty() ? "未命名会话" : title),
-            MaiChatTypographyTokens.Role.METADATA, Color.rgb(130, 92, 224));
+            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
         label.setSingleLine(true); label.setEllipsize(TextUtils.TruncateAt.END);
         label.setPadding(dp(8), 0, dp(8), 0); label.setOnClickListener(view -> showSessionIMBindingDialog());
         bar.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
@@ -3461,7 +3464,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             );
             row.setTypeface(Typeface.MONOSPACE);
             row.setPadding(dp(12), 0, dp(12), 0);
-            row.setBackground(MaiChatTheme.bordered(MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 9, this));
+            row.setBackground(MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 9, this));
             row.setOnClickListener(view -> {
                 draftText = command.command();
                 if (messageInput != null) {
@@ -3533,7 +3536,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             this,
             card,
             "删除",
-            MaiChatTheme.RED,
+            MaiChatTheme.DANGER,
             () -> confirm(
                 "删除好友？",
                 "将从好友列表移除 " + contact.displayName() + "，聊天记录仍会保留。",
@@ -3552,7 +3555,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         toolbar.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(12), dp(4), dp(12), dp(4));
         toolbar.setBackgroundColor(MaiChatTheme.PANEL);
-        TextView plus = iconButton("＋", 24, MaiChatTheme.BLUE_DARK);
+        TextView plus = iconButton("＋", 24, MaiChatTheme.LINK);
         plus.setContentDescription("添加好友");
         plus.setOnClickListener(view -> showAddContactDialog());
         LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(44), dp(42));
@@ -3665,8 +3668,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
         boolean selected = contact.userId().equals(session.chatState().selectedPeerId());
         row.setBackground(MaiChatTheme.bordered(
-            selected ? MaiChatTheme.BLUE_SOFT : Color.WHITE,
-            selected ? Color.rgb(55, 185, 255) : MaiChatTheme.BORDER,
+            selected ? MaiChatTheme.ACCENT_SOFT : MaiChatTheme.PANEL,
+            selected ? MaiChatTheme.ACCENT : MaiChatTheme.BORDER,
             8,
             this
         ));
@@ -3752,7 +3755,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout accountCard = new LinearLayout(this);
         accountCard.setOrientation(LinearLayout.VERTICAL);
         accountCard.setPadding(dp(18), dp(16), dp(18), dp(16));
-        accountCard.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 14, this));
+        accountCard.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, this));
         LinearLayout.LayoutParams cardParams = matchWrap();
         cardParams.topMargin = dp(28);
         details.addView(accountCard, cardParams);
@@ -3767,7 +3770,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         id.setTextIsSelectable(true);
         id.setContentDescription("MaiChat ID " + accountId);
         accountLine.addView(id, new LinearLayout.LayoutParams(0, dp(42), 1));
-        TextView copy = iconButton("复制", 15, MaiChatTheme.BLUE_DARK);
+        TextView copy = iconButton("复制", 15, MaiChatTheme.LINK);
         copy.setEnabled(!accountId.isEmpty());
         copy.setOnClickListener(view -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -3787,7 +3790,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         details.addView(message, messageParams);
 
         Button delete = secondaryButton("删除好友");
-        delete.setTextColor(MaiChatTheme.RED);
+        delete.setTextColor(MaiChatTheme.DANGER);
         delete.setOnClickListener(view -> confirm("删除好友？",
             "删除后不再显示在通讯录，已有聊天记录会保留。", "删除好友",
             () -> session.deleteContact(userId)));
@@ -3807,7 +3810,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(20), dp(20), dp(20), dp(20));
-        card.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 16, this));
+        card.setBackground(MaiChatTheme.popup(16, this));
         card.addView(MaiChatTheme.label(this, "添加好友", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT), match(dp(28)));
         TextView description = MaiChatTheme.text(this, "输入手机号或好友账号 ID", MaiChatTypographyTokens.Role.DETAIL,
             MaiChatTheme.SECONDARY);
@@ -4059,7 +4062,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         TextView help = MaiChatTheme.label(this,
             "密码须为 15–128 个字符；修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         form.addView(help, matchWrap());
-        TextView result = MaiChatTheme.label(this, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+        TextView result = MaiChatTheme.label(this, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
         form.addView(result, matchWrap());
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("登录密码")
             .setView(form).setNegativeButton("取消", (ignored, which) -> {})
@@ -4338,7 +4341,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout profile = new LinearLayout(this);
         profile.setGravity(Gravity.CENTER_VERTICAL);
         profile.setPadding(dp(18), dp(24), dp(14), dp(24));
-        profile.setBackground(MaiChatTheme.rounded(Color.WHITE, 22, this));
+        profile.setBackground(MaiChatTheme.rounded(MaiChatTheme.PANEL, 22, this));
         profile.setContentDescription("个人资料");
         profile.setOnClickListener(view -> { mePage = MePage.PROFILE; render(); });
         selfAvatarSize = 64;
@@ -4383,7 +4386,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         page.addView(preferenceGroup("",
             preferenceRow("关于 MaiChat", "", 0, () -> openMePage(MePage.ABOUT)),
             preferenceRow("当前版本", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", 0, null)), matchWrap());
-        TextView logout = MaiChatTheme.text(this, "退出登录", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.RED);
+        TextView logout = MaiChatTheme.text(this, "退出登录", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.DANGER);
         logout.setGravity(Gravity.CENTER); logout.setPadding(dp(16), dp(16), dp(16), dp(16));
         logout.setContentDescription("退出登录"); logout.setBackground(MaiChatTheme.rounded(MaiChatTheme.PANEL, 18, this));
         logout.setOnClickListener(v -> confirmLogout(false)); page.addView(logout, matchWrap());
@@ -4595,7 +4598,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private ImageView settingsChevron() {
         ImageView arrow = new ImageView(this);
         arrow.setImageResource(R.drawable.ic_ui_chevron_right);
-        arrow.setColorFilter(Color.rgb(199, 199, 204));
+        arrow.setColorFilter(MaiChatTheme.SECONDARY);
         return arrow;
     }
 
@@ -4618,9 +4621,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             row.addView(icon, params);
         }
         TextView label = MaiChatTheme.text(this, title, MaiChatTypographyTokens.Role.BODY,
-            title.equals("注销账号") ? MaiChatTheme.RED
+            title.equals("注销账号") ? MaiChatTheme.DANGER
                 : title.equals("切换账号") || title.equals("隐私政策") || title.equals("用户协议")
-                    || title.equals("联系我们") ? MaiChatTheme.BLUE : MaiChatTheme.TEXT);
+                    || title.equals("联系我们") ? MaiChatTheme.ACCENT : MaiChatTheme.TEXT);
         row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         TextView detail = MaiChatTheme.text(this, value, MaiChatTypographyTokens.Role.DETAIL,
             title.equals("登录账号") ? MaiChatTheme.TEXT : MaiChatTheme.SECONDARY);
@@ -4643,13 +4646,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         group.setOrientation(LinearLayout.VERTICAL);
         group.setPadding(0, 0, 0, dp(24));
         if (!title.isEmpty()) {
-            TextView heading = MaiChatTheme.text(this, title, MaiChatTypographyTokens.Role.DETAIL, Color.rgb(142, 142, 147));
+            TextView heading = MaiChatTheme.text(this, title, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
             heading.setPadding(dp(16), 0, 0, dp(8));
             group.addView(heading, matchWrap());
         }
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 18, this));
+        card.setBackground(MaiChatTheme.popup(18, this));
         card.setClipToOutline(true);
         for (int index = 0; index < rows.length; index++) {
             if (index > 0) {
@@ -4808,7 +4811,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(12), dp(4), dp(12), dp(4));
-        card.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 12, this));
+        card.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 12, this));
         for (String[] row : rows) {
             LinearLayout line = new LinearLayout(this);
             line.setGravity(Gravity.CENTER_VERTICAL);
@@ -4882,9 +4885,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             ));
         }
         if (!controller.notice().isEmpty()) {
-            TextView notice = MaiChatTheme.label(this, controller.notice(), MaiChatTypographyTokens.Role.METADATA, Color.WHITE);
+            TextView notice = MaiChatTheme.label(this, controller.notice(), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ON_ACCENT);
             notice.setGravity(Gravity.CENTER);
-            notice.setBackground(MaiChatTheme.rounded(Color.rgb(234, 128, 12), 8, this));
+            notice.setBackground(MaiChatTheme.rounded(MaiChatTheme.DANGER, 8, this));
             FrameLayout.LayoutParams noticeParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(40),
@@ -4907,14 +4910,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         int dotColor;
         switch (session.remoteDesktop().state()) {
             case VIEWING:
-                dotColor = MaiChatTheme.GREEN;
+                dotColor = MaiChatTheme.SUCCESS;
                 break;
             case INVITING:
             case CONNECTING:
-                dotColor = Color.rgb(245, 158, 11);
+                dotColor = MaiChatTheme.DANGER;
                 break;
             case FAILED:
-                dotColor = MaiChatTheme.RED;
+                dotColor = MaiChatTheme.DANGER;
                 break;
             case IDLE:
             default:
@@ -4975,15 +4978,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(16), dp(16), dp(12));
-        card.setBackground(MaiChatTheme.rounded(Color.rgb(24, 28, 34), 14, this));
+        card.setBackground(MaiChatTheme.popup(14, this));
         EditText input = MaiChatTypography.input(this);
-        input.setTextColor(Color.WHITE);
-        input.setHintTextColor(Color.GRAY);
+        input.setTextColor(MaiChatTheme.TEXT);
+        input.setHintTextColor(MaiChatTheme.SECONDARY);
         input.setHint("输入远程文字");
         input.setMinLines(2);
         input.setMaxLines(5);
         input.setGravity(Gravity.TOP | Gravity.START);
-        input.setBackground(MaiChatTheme.bordered(Color.rgb(44, 50, 60), Color.rgb(78, 88, 102), 10, this));
+        input.setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.CONTROL_BORDER, 10, this));
         input.setPadding(dp(12), dp(10), dp(12), dp(10));
         card.addView(input, match(dp(96)));
         LinearLayout actions = new LinearLayout(this);
@@ -5020,7 +5023,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setPadding(dp(8), dp(8), dp(8), dp(8));
-        menu.setBackground(MaiChatTheme.bordered(Color.rgb(33, 38, 46), Color.rgb(80, 88, 100), 10, this));
+        menu.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.POPUP_BORDER, 10, this));
         PopupWindow popup = new PopupWindow(menu, dp(190), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         String[] labels = new String[]{
             "Esc", "Tab", "退格", "回车", "↑", "↓", "←", "→", "右键",
@@ -5028,7 +5031,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         };
         int[] codes = new int[]{0x1B, 0x09, 0x08, 0x0D, 0x26, 0x28, 0x25, 0x27, -1, -2};
         for (int index = 0; index < labels.length; index += 1) {
-            TextView row = MaiChatTheme.text(this, labels[index], MaiChatTypographyTokens.Role.DETAIL, Color.WHITE);
+            TextView row = MaiChatTheme.text(this, labels[index], MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
             row.setPadding(dp(12), 0, dp(12), 0);
             int code = codes[index];
             row.setOnClickListener(view -> {
@@ -5157,7 +5160,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 } else {
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
                 }
-                view.setBackground(MaiChatTheme.bordered(MaiChatTheme.BLUE_SOFT, MaiChatTheme.BLUE, 14, this));
+                view.setBackground(MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.ACCENT, 14, this));
                 if (view instanceof TextView) ((TextView) view).setText("松开发送，上滑取消");
                 return true;
             case MotionEvent.ACTION_MOVE:
@@ -5168,7 +5171,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                view.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 14, this));
+                view.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, this));
                 if (view instanceof TextView) ((TextView) view).setText("按住说话");
                 if (cancelRecording || event.getActionMasked() == MotionEvent.ACTION_CANCEL) cancelVoiceRecording();
                 else finishVoiceRecording();
@@ -5806,7 +5809,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         transcript.setMaxLines(3);
         transcript.setEllipsize(TextUtils.TruncateAt.START);
         transcript.setPadding(dp(16), dp(12), dp(16), dp(12));
-        transcript.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_DARK, 18, this));
+        // Captions stay white on an intentionally dark media overlay in both appearances.
+        transcript.setBackground(MaiChatTheme.rounded(Color.rgb(38, 38, 38), 18, this));
         transcript.setVisibility(holdingVoice || assistantVoiceActive
             ? View.VISIBLE : View.GONE);
         FrameLayout.LayoutParams transcriptParams = new FrameLayout.LayoutParams(
@@ -5934,7 +5938,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         button.setContentDescription(label);
         // 44dp 按钮内绘制 24dp 矢量，只在按压时给轻反馈，不用大圆底抢占画面。
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(35, 255, 255, 255)),
-            null, MaiChatTheme.rounded(Color.WHITE, 8, this)));
+            null, MaiChatTheme.rounded(MaiChatTheme.PANEL, 8, this)));
         button.setPadding(dp(10), dp(10), dp(10), dp(10));
         return button;
     }
@@ -6313,7 +6317,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         TextView title = MaiChatTheme.label(
             this,
             (RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment) ? "Δ  " : "□  ") + attachment.fileName(), MaiChatTypographyTokens.Role.DETAIL,
-            MaiChatTheme.BLUE_DARK
+            MaiChatTheme.LINK
         );
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -6704,7 +6708,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 14, this));
+        card.setBackground(MaiChatTheme.popup(14, this));
         TextView copy = popupTextButton("复制消息内容");
         TextView copyFull = popupTextButton("复制完整信息");
         TextView reply = popupTextButton("引用回复");
@@ -6758,7 +6762,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(18), dp(18), dp(16));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 16, this));
+        card.setBackground(MaiChatTheme.popup(16, this));
         card.addView(MaiChatTheme.label(this, "转发给", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT), match(dp(32)));
 
         EditText filter = MaiChatTypography.input(this);
@@ -6795,7 +6799,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 row.setBackground(MaiChatTheme.rounded(MaiChatTheme.PAGE, 10, this));
                 TextView name = MaiChatTheme.label(this, displayName, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
                 row.addView(name, new LinearLayout.LayoutParams(0, dp(44), 1));
-                TextView arrow = MaiChatTheme.text(this, "➜", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.BLUE_DARK);
+                TextView arrow = MaiChatTheme.text(this, "➜", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.LINK);
                 row.addView(arrow, new LinearLayout.LayoutParams(dp(30), dp(44)));
                 row.setContentDescription("转发给 " + displayName);
                 row.setOnClickListener(view -> {
@@ -6847,7 +6851,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(20), dp(20), dp(20), dp(18));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 16, this));
+        card.setBackground(MaiChatTheme.popup(16, this));
         card.addView(MaiChatTheme.label(this, title, MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT), match(dp(28)));
         TextView body = MaiChatTheme.text(this, message, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         body.setPadding(0, dp(8), 0, dp(16));
@@ -6855,7 +6859,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout buttons = new LinearLayout(this);
         Button cancel = secondaryButton("取消");
         Button confirm = primaryButton(confirmTitle);
-        confirm.setBackground(MaiChatTheme.rounded(MaiChatTheme.RED, 9, this));
+        confirm.setBackground(MaiChatTheme.rounded(MaiChatTheme.DANGER, 9, this));
         cancel.setOnClickListener(view -> dialog.dismiss());
         confirm.setOnClickListener(view -> {
             dialog.dismiss();
@@ -6883,9 +6887,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         View dot = new View(this);
         int color;
         switch (session.connectionState()) {
-            case CONNECTED: color = MaiChatTheme.GREEN; break;
-            case CONNECTING: color = Color.rgb(245, 158, 11); break;
-            case FAILED: color = MaiChatTheme.RED; break;
+            case CONNECTED: color = MaiChatTheme.SUCCESS; break;
+            case CONNECTING: color = MaiChatTheme.DANGER; break;
+            case FAILED: color = MaiChatTheme.DANGER; break;
             case DISCONNECTED:
             default: color = MaiChatTheme.SECONDARY; break;
         }
@@ -6933,7 +6937,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         }
         if (session.presenceStatus(contact.userId()) == TencentIMClient.PresenceStatus.ONLINE) {
             View dot = new View(this);
-            dot.setBackground(MaiChatTheme.bordered(MaiChatTheme.GREEN, Color.WHITE, 6, this));
+            dot.setBackground(MaiChatTheme.bordered(MaiChatTheme.SUCCESS, Color.WHITE, 6, this));
             FrameLayout.LayoutParams dotParams =
                     new FrameLayout.LayoutParams(dp(11), dp(11), Gravity.BOTTOM | Gravity.END);
             dotParams.rightMargin = -dp(1);
@@ -6951,14 +6955,14 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         TextView badge = MaiChatTheme.label(
             this,
             text, MaiChatTypographyTokens.Role.METADATA,
-            status == TencentIMClient.PresenceStatus.ONLINE ? Color.rgb(12, 132, 74) : MaiChatTheme.SECONDARY
+            status == TencentIMClient.PresenceStatus.ONLINE ? MaiChatTheme.SUCCESS : MaiChatTheme.SECONDARY
         );
         badge.setGravity(Gravity.CENTER);
         badge.setPadding(dp(7), 0, dp(7), 0);
         badge.setBackground(MaiChatTheme.rounded(
             status == TencentIMClient.PresenceStatus.ONLINE
-                ? MaiChatTheme.GREEN_SOFT
-                : Color.rgb(241, 243, 246),
+                ? MaiChatTheme.ACCENT_SOFT
+                : MaiChatTheme.PAGE,
             10,
             this
         ));
@@ -6966,12 +6970,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private TextView unreadBadge(int count) {
-        TextView badge = MaiChatTheme.label(this, count > 99 ? "99+" : String.valueOf(count), MaiChatTypographyTokens.Role.METADATA, Color.WHITE);
+        TextView badge = MaiChatTheme.label(this, count > 99 ? "99+" : String.valueOf(count), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ON_ACCENT);
         badge.setGravity(Gravity.CENTER);
         badge.setMinWidth(dp(18));
         badge.setMinHeight(dp(18));
         badge.setPadding(dp(5), 0, dp(5), 0);
-        badge.setBackground(MaiChatTheme.rounded(Color.rgb(245, 63, 63), 9, this));
+        badge.setBackground(MaiChatTheme.rounded(MaiChatTheme.DANGER, 9, this));
         return badge;
     }
 
@@ -6979,7 +6983,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout empty = new LinearLayout(this);
         empty.setOrientation(LinearLayout.VERTICAL);
         empty.setGravity(Gravity.CENTER);
-        TextView icon = MaiChatTheme.text(this, symbol, MaiChatTypographyTokens.Role.HERO, Color.rgb(143, 151, 163));
+        TextView icon = MaiChatTheme.text(this, symbol, MaiChatTypographyTokens.Role.HERO, MaiChatTheme.SECONDARY);
         icon.setGravity(Gravity.CENTER);
         empty.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView heading = MaiChatTheme.label(this, title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
@@ -6995,11 +6999,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         Button button = MaiChatTypography.button(this);
         button.setText(title);
         MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.DETAIL);
-        button.setTextColor(Color.WHITE);
+        button.setTextColor(MaiChatTheme.ON_ACCENT);
         button.setAllCaps(false);
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(12), 0, dp(12), 0);
-        button.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 10, this));
+        button.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, this));
         return button;
     }
 
@@ -7011,7 +7015,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         button.setAllCaps(false);
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(12), 0, dp(12), 0);
-        button.setBackground(MaiChatTheme.bordered(Color.rgb(245, 247, 250), MaiChatTheme.BORDER, 9, this));
+        button.setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.BORDER, 9, this));
         return button;
     }
 
@@ -7062,7 +7066,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private TextView remoteControlButton(String title, boolean selected) {
         TextView button = iconButton(title, 19, Color.WHITE);
         button.setBackground(MaiChatTheme.bordered(
-            selected ? Color.argb(220, 15, 141, 221) : Color.argb(130, 45, 52, 62),
+            selected ? Color.argb(220, 82, 82, 82) : Color.argb(130, 38, 38, 38),
             Color.argb(90, 255, 255, 255),
             10,
             this
@@ -7106,8 +7110,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private int statusColor(RemoteIMMessage.Status status) {
-        if (status == RemoteIMMessage.Status.FAILED) return MaiChatTheme.RED;
-        if (status == RemoteIMMessage.Status.SENT) return MaiChatTheme.GREEN;
+        if (status == RemoteIMMessage.Status.FAILED) return MaiChatTheme.DANGER;
+        if (status == RemoteIMMessage.Status.SENT) return MaiChatTheme.SUCCESS;
         return MaiChatTheme.SECONDARY;
     }
 

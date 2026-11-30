@@ -25,12 +25,12 @@ public:
         setToolTip(QStringLiteral("按页查看会话中更早的消息"));
         UiZoom::setFont(this, UiZoom::TextRole::Metadata, font());
         UiZoom::setStyle(this, QStringLiteral(
-            "QPushButton{background:#f8fafc;color:#526273;border:1px solid #dbe5ef;"
+            "QPushButton{background:#fafafa;color:#525252;border:1px solid #dedede;"
             "border-radius:15px;padding:6px 12px;margin:8px 0;font-weight:500;}"
-            "QPushButton:hover{background:#eef6fd;color:#0b67b7;border-color:#c6dcef;}"
-            "QPushButton:pressed{background:#e2effb;border-color:#a8cce8;}"
-            "QPushButton:focus{border-color:#7cb3e3;}"
-            "QPushButton:disabled{background:#f7f9fb;color:#98a2b3;border-color:#e8edf3;}"));
+            "QPushButton:hover{background:#f0f0f0;color:#171717;border-color:#d4d4d4;}"
+            "QPushButton:pressed{background:#ededed;border-color:#d4d4d4;}"
+            "QPushButton:focus{border-color:#171717;}"
+            "QPushButton:disabled{background:#fafafa;color:#a3a3a3;border-color:#ededed;}"));
     }
 
 protected:

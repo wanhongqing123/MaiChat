@@ -79,8 +79,8 @@ QScrollArea* scrollFor(QVBoxLayout** rows, QWidget* parent) {
 QLabel* textLabel(const QString& text, QWidget* parent, bool muted = false) {
     auto* label = new QLabel(text, parent);
     label->setWordWrap(true);
-    label->setStyleSheet(muted ? QStringLiteral("color:#667085;")
-                               : QStringLiteral("color:#172033;"));
+    label->setStyleSheet(muted ? QStringLiteral("color:#737373;")
+                               : QStringLiteral("color:#171717;"));
     return label;
 }
 
@@ -93,11 +93,11 @@ QWidget* emptyState(const QString& title, const QString& detail, QWidget* parent
     auto* symbol = textLabel(QStringLiteral("▷"), host);
     symbol->setAlignment(Qt::AlignCenter);
     symbol->setFixedSize(58, 58);
-    UiZoom::setStyle(symbol, QStringLiteral("background:#e8f4fc;color:#0b83ca;"
+    UiZoom::setStyle(symbol, QStringLiteral("background:#f0f0f0;color:#171717;"
                                          "border-radius:18px;font-size: @display;"));
     layout->addWidget(symbol, 0, Qt::AlignHCenter);
     auto* heading = textLabel(title, host);
-    UiZoom::setStyle(heading, QStringLiteral("color:#172033;font-size: @body;font-weight:650;"));
+    UiZoom::setStyle(heading, QStringLiteral("color:#171717;font-size: @body;font-weight:650;"));
     heading->setAlignment(Qt::AlignCenter);
     layout->addWidget(heading);
     auto* explanation = textLabel(detail, host, true);
@@ -179,27 +179,28 @@ VideoCircleDialog::VideoCircleDialog(AccessProvider access, AccountIdProvider ac
     : QDialog(parent), accessProvider_(std::move(access)),
       accountIdProvider_(std::move(accountId)), play_(std::move(play)) {
     setObjectName(QStringLiteral("videoCircleDialog"));
+    setProperty("maichatPopupSurface", true);
     setWindowTitle(QStringLiteral("AI 视频圈"));
     setMinimumSize(620, 570);
     resize(760, 690);
     setModal(false);
-    setStyleSheet(QStringLiteral(
-        "QDialog#videoCircleDialog{background:#fff;color:#172033;}"
-        "QPushButton{padding:7px 12px;border-radius:8px;background:#eef6fd;color:#0b67b7;border:0;}"
-        "QPushButton:hover{background:#dceefb;}"
-        "QPushButton:disabled{color:#98a2b3;background:#f4f5f7;}"
-        "QLineEdit{padding:8px;border:1px solid #d5dee8;border-radius:8px;}"
+    UiZoom::setStyle(this, QStringLiteral(
+        "QDialog#videoCircleDialog{background:#fff;color:#171717;}"
+        "QPushButton{padding:7px 12px;border-radius:8px;background:#f0f0f0;color:#171717;border:0;}"
+        "QPushButton:hover{background:#ededed;}"
+        "QPushButton:disabled{color:#a3a3a3;background:#f5f5f5;}"
+        "QLineEdit{padding:8px;border:1px solid #dedede;border-radius:8px;}"
         "QTabWidget::pane{border:0;}"
-        "QTabBar::tab{background:#f5f8fb;border:0;border-radius:8px;padding:8px 18px;"
-        "margin-right:5px;color:#667085;}"
-        "QTabBar::tab:selected{background:#e5f3fc;color:#0b67b7;font-weight:600;}"));
+        "QTabBar::tab{background:#fafafa;border:0;border-radius:8px;padding:8px 18px;"
+        "margin-right:5px;color:#737373;}"
+        "QTabBar::tab:selected{background:#f0f0f0;color:#171717;font-weight:600;}"));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(20, 18, 20, 16);
     root->setSpacing(10);
     auto* header = new QHBoxLayout;
     auto* heading = textLabel(QStringLiteral("AI 视频圈"), this);
-    UiZoom::setStyle(heading, QStringLiteral("font-size: @title;font-weight:700;color:#172033;"));
+    UiZoom::setStyle(heading, QStringLiteral("font-size: @title;font-weight:700;color:#171717;"));
     header->addWidget(heading);
     header->addStretch();
     auto* close = new QPushButton(QStringLiteral("关闭"), this);
@@ -232,7 +233,7 @@ VideoCircleDialog::VideoCircleDialog(AccessProvider access, AccountIdProvider ac
     sourcePreview_->setFixedSize(360, 205);
     sourcePreview_->setAlignment(Qt::AlignCenter);
     sourcePreview_->setText(QStringLiteral("AI 生成视频"));
-    sourcePreview_->setStyleSheet(QStringLiteral("background:#111827;color:white;border-radius:12px;"));
+    sourcePreview_->setStyleSheet(QStringLiteral("background:#171717;color:white;border-radius:12px;"));
     publishLayout->addWidget(sourcePreview_, 0, Qt::AlignHCenter);
     auto* previewButton = new QPushButton(QStringLiteral("播放预览"), publishPage);
     previewButton->setObjectName(QStringLiteral("videoCirclePreview"));
@@ -293,12 +294,12 @@ void VideoCircleDialog::setBusy(bool busy, const QString& message) {
     publishButton_->setEnabled(!busy);
     if (moreButton_) moreButton_->setEnabled(!busy);
     if (mineMoreButton_) mineMoreButton_->setEnabled(!busy);
-    status_->setStyleSheet(QStringLiteral("color:#667085;"));
+    status_->setStyleSheet(QStringLiteral("color:#737373;"));
     status_->setText(message);
 }
 
 void VideoCircleDialog::showError(const QString& message) {
-    status_->setStyleSheet(QStringLiteral("color:#b42318;"));
+    status_->setStyleSheet(QStringLiteral("color:#c62828;"));
     status_->setText(message);
 }
 
@@ -414,14 +415,14 @@ void VideoCircleDialog::renderFeed(const QJsonArray& posts, bool append) {
         row->setObjectName(QStringLiteral("videoCircleFeedRow"));
         row->setFixedHeight(112);
         row->setStyleSheet(QStringLiteral(
-            "QFrame#videoCircleFeedRow{background:#f7fafd;"
-            "border:1px solid #e2e8f0;border-radius:12px;}"));
+            "QFrame#videoCircleFeedRow{background:#fafafa;"
+            "border:1px solid #dedede;border-radius:12px;}"));
         auto* layout = new QVBoxLayout(row);
         layout->setContentsMargins(14, 12, 14, 12);
         layout->setSpacing(5);
         const QString fullTitle = post.value(QStringLiteral("title")).toString();
         auto* title = textLabel(fullTitle, row);
-        UiZoom::setStyle(title, QStringLiteral("font-size: @body;font-weight:650;color:#172033;"));
+        UiZoom::setStyle(title, QStringLiteral("font-size: @body;font-weight:650;color:#171717;"));
         title->setWordWrap(false);
         title->setFixedHeight(21);
         title->setToolTip(fullTitle);
@@ -515,8 +516,8 @@ void VideoCircleDialog::renderMine(const QJsonArray& posts, bool append) {
         row->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
         row->setMaximumHeight(112);
         row->setStyleSheet(QStringLiteral(
-            "QFrame#videoCircleMineRow{background:#f7fafd;"
-            "border:1px solid #e2e8f0;border-radius:12px;}"));
+            "QFrame#videoCircleMineRow{background:#fafafa;"
+            "border:1px solid #dedede;border-radius:12px;}"));
         auto* layout = new QHBoxLayout(row);
         layout->setContentsMargins(14, 12, 14, 12);
         auto* details = new QWidget(row);
@@ -530,7 +531,7 @@ void VideoCircleDialog::renderMine(const QJsonArray& posts, bool append) {
         if (reasonValue.isString() && !reasonValue.toString().trimmed().isEmpty()) {
             auto* reason = textLabel(reasonValue.toString(), details);
             reason->setObjectName(QStringLiteral("videoCircleReviewReason"));
-            reason->setStyleSheet(QStringLiteral("color:#b42318;"));
+            reason->setStyleSheet(QStringLiteral("color:#c62828;"));
             reason->setMaximumHeight(48);
             detailsLayout->addWidget(reason);
         }

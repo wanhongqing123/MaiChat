@@ -51,7 +51,7 @@ final class ActivityBubbleView extends View {
             ? 60 * scale : 48 * scale + paint.measureText(status);
         paint.setColor(MaiChatTheme.GROUPED_PAGE);
         canvas.drawRoundRect(new RectF(0, 3 * scale, width, 45 * scale), 21 * scale, 21 * scale, paint);
-        paint.setColor(MaiChatTheme.BLUE);
+        paint.setColor(MaiChatTheme.ACCENT);
         if (signal.kind == RemoteIMActivitySignal.Kind.HUMAN_TYPING) {
             for (int i = 0; i < 3; i++) {
                 double wave = (1 + Math.sin((phase - i * .16) * 2 * Math.PI)) / 2;

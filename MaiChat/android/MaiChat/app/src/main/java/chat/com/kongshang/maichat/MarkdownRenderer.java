@@ -76,8 +76,8 @@ public final class MarkdownRenderer {
                 }
                 @Override public void configureTheme(io.noties.markwon.core.MarkwonTheme.Builder theme) {
                     theme.linkColor(dark ? MaiChatTypographyTokens.LINK_DARK_COLOR : MaiChatTypographyTokens.LINK_COLOR)
-                            .isLinkUnderlined(false)
-                            .listItemColor(MaiChatTheme.BLUE)
+                            .isLinkUnderlined(true)
+                            .listItemColor(MaiChatTheme.ACCENT)
                             .blockMargin(Math.round(24 * density))
                             .bulletWidth(Math.round(3 * density))
                             .headingTypeface(MaiChatTypography.semibold())
@@ -92,7 +92,7 @@ public final class MarkdownRenderer {
                             .codeBlockTextColor(MaiChatTheme.TEXT)
                             .codeBlockBackgroundColor(dark ? MaiChatTypographyTokens.CODEBACKGROUND_DARK_COLOR : MaiChatTypographyTokens.CODEBACKGROUND_COLOR)
                             .codeBlockMargin(Math.round(12 * density))
-                            .blockQuoteColor(MaiChatTheme.BLUE)
+                            .blockQuoteColor(MaiChatTheme.ACCENT)
                             .blockQuoteWidth(Math.round(3 * density))
                             .thematicBreakColor(MaiChatTheme.BORDER);
                 }
@@ -121,7 +121,8 @@ public final class MarkdownRenderer {
                 .tableOddRowBackgroundColor(MaiChatTheme.PANEL)
                 .tableEvenRowBackgroundColor(dark ? MaiChatTypographyTokens.TABLEALTERNATE_DARK_COLOR : MaiChatTypographyTokens.TABLEALTERNATE_COLOR)))
             .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(TaskListPlugin.create(context.getApplicationContext()))
+            // Markwon reads its application context, which may not carry the Activity theme.
+            .usePlugin(TaskListPlugin.create(MaiChatTheme.ACCENT, MaiChatTheme.SECONDARY, MaiChatTheme.ON_ACCENT))
             .usePlugin(LinkifyPlugin.create())
             .usePlugin(MovementMethodPlugin.create(TableAwareMovementMethod.create()))
             .build();
@@ -147,9 +148,9 @@ public final class MarkdownRenderer {
                 if (styled.getSpans(note.start(), note.end(), io.noties.markwon.core.spans.CodeBlockSpan.class).length
                         > 0)
                     continue;
-                styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.BLUE), note.start(), note.end(),
+                styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.ACCENT), note.start(), note.end(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                styled.setSpan(new android.text.style.BackgroundColorSpan(MaiChatTheme.BLUE_SOFT), note.start(),
+                styled.setSpan(new android.text.style.BackgroundColorSpan(MaiChatTheme.ACCENT_SOFT), note.start(),
                         note.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 styled.setSpan(new android.text.style.AbsoluteSizeSpan(Math.round(MaiChatTypographyTokens.Role.METADATA.points * scaledDensity)), note.start(),
                         note.end(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -160,7 +161,7 @@ public final class MarkdownRenderer {
                 while (styled.length() > 0 && Character.isWhitespace(styled.charAt(styled.length() - 1)))
                     styled.delete(styled.length() - 1, styled.length());
                 int start = styled.length(); styled.append("  · ").append(RemoteIMTimestampFormatter.format(timestamp));
-                styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.BLUE), start, styled.length(),
+                styled.setSpan(new android.text.style.ForegroundColorSpan(MaiChatTheme.ACCENT), start, styled.length(),
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 styled.setSpan(new android.text.style.AbsoluteSizeSpan(Math.round(MaiChatTypographyTokens.Role.METADATA.points * scaledDensity)), start,
                         styled.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

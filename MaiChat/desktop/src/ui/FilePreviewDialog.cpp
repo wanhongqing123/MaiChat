@@ -102,9 +102,9 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(QStringLiteral("#edf5fc")));
+        painter.setBrush(QColor(QStringLiteral("#f5f5f5")));
         painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), UiZoom::s(5), UiZoom::s(5));
-        painter.setPen(QPen(QColor(QStringLiteral("#6786a3")), qMax(1, UiZoom::s(2))));
+        painter.setPen(QPen(QColor(QStringLiteral("#737373")), qMax(1, UiZoom::s(2))));
         const int corner = UiZoom::s(5);
         for (int offset = UiZoom::s(5); offset <= UiZoom::s(15); offset += UiZoom::s(5)) {
             painter.drawLine(width() - corner - offset, height() - corner, width() - corner,
@@ -136,16 +136,16 @@ QString FilePreviewDialog::normalizeGitDiffHtmlForQt(QString html) {
     // QTextDocument 不支持 CSS 自定义属性。统一展开成浅色字面值，确保边框、次要文字
     // 和增删背景不会静默退回平台默认色；预览面板本身也是浅色主题。
     const QList<QPair<QString, QString>> colors = {
-        {QStringLiteral("var(--bg)"), QStringLiteral("#f6f8fa")},
+        {QStringLiteral("var(--bg)"), QStringLiteral("#fafafa")},
         {QStringLiteral("var(--panel)"), QStringLiteral("#ffffff")},
-        {QStringLiteral("var(--border)"), QStringLiteral("#d0d7de")},
-        {QStringLiteral("var(--text)"), QStringLiteral("#1f2328")},
-        {QStringLiteral("var(--muted)"), QStringLiteral("#656d76")},
-        {QStringLiteral("var(--add)"), QStringLiteral("#dafbe1")},
-        {QStringLiteral("var(--del)"), QStringLiteral("#ffebe9")},
-        {QStringLiteral("var(--hunk)"), QStringLiteral("#ddf4ff")},
-        {QStringLiteral("var(--add-strong)"), QStringLiteral("#aceebb")},
-        {QStringLiteral("var(--del-strong)"), QStringLiteral("#ffcecb")},
+        {QStringLiteral("var(--border)"), QStringLiteral("#d4d4d4")},
+        {QStringLiteral("var(--text)"), QStringLiteral("#262626")},
+        {QStringLiteral("var(--muted)"), QStringLiteral("#737373")},
+        {QStringLiteral("var(--add)"), QStringLiteral("#f0f0f0")},
+        {QStringLiteral("var(--del)"), QStringLiteral("#fff1f1")},
+        {QStringLiteral("var(--hunk)"), QStringLiteral("#f0f0f0")},
+        {QStringLiteral("var(--add-strong)"), QStringLiteral("#dedede")},
+        {QStringLiteral("var(--del-strong)"), QStringLiteral("#f1b3b3")},
     };
     for (const auto& color : colors) {
         html.replace(color.first, color.second);
@@ -180,6 +180,7 @@ void FilePreviewDialog::buildUi(const QString& displayName, const QString& conte
 
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("filePreviewPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     rootLayout->addWidget(panel);
     panel_ = panel;
     // 缩放判定带跨在面板边线两侧：外圈是对话框自己的透明区，内侧几像素落在
@@ -298,41 +299,41 @@ void FilePreviewDialog::applyStyle() {
         }
         #filePreviewHeader {
             background: #ffffff;
-            border-bottom: 1px solid #e6edf5;
+            border-bottom: 1px solid #ededed;
         }
         #filePreviewTitle {
-            color: #0f172a;
+            color: #171717;
             font-size: @body;
             font-weight: 700;
         }
         /* HTML/Diff 正文字号由文档自身负责。 */
         #filePreviewContent {
             background: #ffffff;
-            border: 1px solid #e6edf5;
+            border: 1px solid #ededed;
             border-radius: 12px;
-            color: #172033;
+            color: #171717;
             padding: 16px;
         }
         #filePreviewMarkdownView {
             background: #ffffff;
-            border: 1px solid #e6edf5;
+            border: 1px solid #ededed;
             border-radius: 12px;
         }
         #filePreviewFileList {
             background: #ffffff;
-            border: 1px solid #e6edf5;
+            border: 1px solid #ededed;
             border-radius: 12px;
-            color: #172033;
+            color: #171717;
             font-size: @metadata;
         }
         #filePreviewFileList::item {
             padding: 3px 2px;
         }
         #filePreviewFileList QHeaderView::section {
-            background: #f1f5f9;
+            background: #f0f0f0;
             border: 0;
-            border-bottom: 1px solid #e6edf5;
-            color: #475569;
+            border-bottom: 1px solid #ededed;
+            color: #525252;
             font-weight: 700;
             padding: 6px 8px;
         }
@@ -342,7 +343,7 @@ void FilePreviewDialog::applyStyle() {
         }
         #filePreviewClose {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                        stop:0 #5b9bff, stop:1 #1e40af);
+                                        stop:0 #404040, stop:1 #171717);
             border: 0;
             border-radius: 10px;
             color: #ffffff;
@@ -351,7 +352,7 @@ void FilePreviewDialog::applyStyle() {
             padding: 10px 22px;
         }
         #filePreviewClose:hover {
-            background: #1e40af;
+            background: #171717;
         }
     )"));
 }

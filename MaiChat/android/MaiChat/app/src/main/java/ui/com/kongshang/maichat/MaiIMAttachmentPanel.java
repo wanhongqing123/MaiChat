@@ -138,11 +138,11 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
 
     private static int color(Action action) {
         switch (action) {
-            case ALBUM: return Color.rgb(15, 143, 224);
-            case CAMERA: return Color.rgb(20, 166, 125);
-            case FILE: return Color.rgb(232, 143, 59);
-            case VOICE_INPUT: return Color.rgb(10, 161, 184);
-            case SESSION_BINDING: return Color.rgb(130, 92, 224);
+            case ALBUM: return MaiChatTheme.ACCENT;
+            case CAMERA: return MaiChatTheme.ACCENT;
+            case FILE: return MaiChatTheme.ACCENT;
+            case VOICE_INPUT: return MaiChatTheme.ACCENT;
+            case SESSION_BINDING: return MaiChatTheme.ACCENT;
             default: throw new IllegalArgumentException("Unknown IM attachment action");
         }
     }

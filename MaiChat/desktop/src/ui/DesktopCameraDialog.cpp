@@ -1,3 +1,4 @@
+#include "ui/UiZoom.h"
 // 文件作用：以 Qt 控件显示普通原生相机的帧；用户快门与 Agent 预览共用同一照片入口。
 #include "ui/DesktopCameraDialog.h"
 
@@ -147,6 +148,8 @@ DesktopCameraDialog::DesktopCameraDialog(QWidget* parent, const QString& destina
     : QDialog(parent), persistent_(persistent), canceled_(canceled) {
     cameraOwner() = this;
     setObjectName(QStringLiteral("desktopCameraDialog"));
+    setProperty("maichatPopupSurface", true);
+    UiZoom::setStyle(this, QStringLiteral("QWidget#desktopCameraDialog{background:#ffffff;}"));
     setWindowTitle(QStringLiteral("拍照"));
     setMinimumSize(640, 520);
     auto* layout = new QVBoxLayout(this);

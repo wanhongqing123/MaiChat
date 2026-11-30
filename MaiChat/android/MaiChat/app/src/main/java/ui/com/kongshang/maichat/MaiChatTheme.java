@@ -10,31 +10,24 @@ import android.view.Gravity;
 import android.widget.TextView;
 
 public final class MaiChatTheme {
-    public static int PAGE = Color.rgb(246, 249, 252);
-    // 与 iOS grouped 页面共用层级；面板与正文均响应浅色/深色偏好。
-    public static int GROUPED_PAGE = Color.rgb(242, 242, 247);
-    public static int PANEL = Color.WHITE;
-    public static int BORDER = Color.rgb(218, 228, 240);
-    public static int TEXT = Color.rgb(14, 21, 37);
-    public static int SECONDARY = Color.rgb(100, 117, 143);
-    public static final int BLUE = Color.rgb(15, 141, 221);
-    public static int BLUE_DARK = Color.rgb(9, 96, 170);
-    public static int BLUE_SOFT = Color.rgb(225, 244, 255);
-    public static final int GREEN = Color.rgb(16, 152, 83);
-    public static int GREEN_SOFT = Color.rgb(216, 251, 230);
-    public static int YELLOW_SOFT = Color.rgb(255, 251, 233);
-    public static final int YELLOW_BORDER = Color.rgb(253, 207, 88);
-    public static final int RED = Color.rgb(220, 38, 38);
-    public static final int NAV_MESSAGES = Color.rgb(20, 135, 212);
-    public static int NAV_MESSAGES_SOFT = Color.rgb(230, 244, 255);
-    public static final int NAV_ASSISTANT = Color.rgb(111, 98, 199);
-    public static int NAV_ASSISTANT_SOFT = Color.rgb(240, 237, 255);
-    public static final int NAV_CONTACTS = Color.rgb(25, 140, 115);
-    public static int NAV_CONTACTS_SOFT = Color.rgb(231, 247, 241);
-    public static final int NAV_REMOTE = Color.rgb(83, 111, 158);
-    public static int NAV_REMOTE_SOFT = Color.rgb(235, 240, 248);
-    public static final int NAV_PROFILE = Color.rgb(83, 101, 122);
-    public static int NAV_PROFILE_SOFT = Color.rgb(233, 238, 245);
+    // Shared semantic colors: normal actions are neutral; danger and alerts use red.
+    public static int PAGE = MaiChatTypographyTokens.PAGE_COLOR;
+    public static int GROUPED_PAGE = MaiChatTypographyTokens.GROUPEDPAGE_COLOR;
+    public static int PANEL = MaiChatTypographyTokens.PANEL_COLOR;
+    public static int BORDER = MaiChatTypographyTokens.BORDER_COLOR;
+    public static int TEXT = MaiChatTypographyTokens.TEXT_COLOR;
+    public static int SECONDARY = MaiChatTypographyTokens.SECONDARY_COLOR;
+    public static int ACCENT = MaiChatTypographyTokens.ACCENT_COLOR;
+    public static int ACCENT_SOFT = MaiChatTypographyTokens.ACCENTSOFT_COLOR;
+    public static int LINK = MaiChatTypographyTokens.LINK_COLOR;
+    public static int DANGER = MaiChatTypographyTokens.DANGER_COLOR;
+    public static int DANGER_SOFT = MaiChatTypographyTokens.DANGERSOFT_COLOR;
+    public static int SUCCESS = MaiChatTypographyTokens.SUCCESS_COLOR;
+    public static int DISABLED = MaiChatTypographyTokens.DISABLED_COLOR;
+    public static int SELECTION = MaiChatTypographyTokens.SELECTION_COLOR;
+    public static int POPUP_BORDER = MaiChatTypographyTokens.POPUPBORDER_COLOR;
+    public static int CONTROL_BORDER = MaiChatTypographyTokens.CONTROLBORDER_COLOR;
+    public static int ON_ACCENT = MaiChatTypographyTokens.ONACCENT_COLOR;
 
     private static boolean dark;
     public static boolean isDark() { return dark; }
@@ -48,15 +41,17 @@ public final class MaiChatTheme {
         BORDER = dark ? MaiChatTypographyTokens.BORDER_DARK_COLOR : MaiChatTypographyTokens.BORDER_COLOR;
         TEXT = dark ? MaiChatTypographyTokens.TEXT_DARK_COLOR : MaiChatTypographyTokens.TEXT_COLOR;
         SECONDARY = dark ? MaiChatTypographyTokens.SECONDARY_DARK_COLOR : MaiChatTypographyTokens.SECONDARY_COLOR;
-        BLUE_SOFT = dark ? MaiChatTypographyTokens.BLUESOFT_DARK_COLOR : MaiChatTypographyTokens.BLUESOFT_COLOR;
-        GREEN_SOFT = dark ? MaiChatTypographyTokens.GREENSOFT_DARK_COLOR : MaiChatTypographyTokens.GREENSOFT_COLOR;
-        YELLOW_SOFT = dark ? Color.rgb(57,49,22) : Color.rgb(255,251,233);
-        BLUE_DARK = dark ? MaiChatTypographyTokens.LINK_DARK_COLOR : Color.rgb(9,96,170);
-        NAV_MESSAGES_SOFT = BLUE_SOFT;
-        NAV_ASSISTANT_SOFT = dark ? MaiChatTypographyTokens.PURPLESOFT_DARK_COLOR : MaiChatTypographyTokens.PURPLESOFT_COLOR;
-        NAV_CONTACTS_SOFT = dark ? MaiChatTypographyTokens.CONTACTSOFT_DARK_COLOR : MaiChatTypographyTokens.CONTACTSOFT_COLOR;
-        NAV_REMOTE_SOFT = dark ? Color.rgb(31,39,55) : Color.rgb(235,240,248);
-        NAV_PROFILE_SOFT = dark ? MaiChatTypographyTokens.PROFILESOFT_DARK_COLOR : MaiChatTypographyTokens.PROFILESOFT_COLOR;
+        ACCENT = dark ? MaiChatTypographyTokens.ACCENT_DARK_COLOR : MaiChatTypographyTokens.ACCENT_COLOR;
+        ACCENT_SOFT = dark ? MaiChatTypographyTokens.ACCENTSOFT_DARK_COLOR : MaiChatTypographyTokens.ACCENTSOFT_COLOR;
+        LINK = dark ? MaiChatTypographyTokens.LINK_DARK_COLOR : MaiChatTypographyTokens.LINK_COLOR;
+        DANGER = dark ? MaiChatTypographyTokens.DANGER_DARK_COLOR : MaiChatTypographyTokens.DANGER_COLOR;
+        DANGER_SOFT = dark ? MaiChatTypographyTokens.DANGERSOFT_DARK_COLOR : MaiChatTypographyTokens.DANGERSOFT_COLOR;
+        SUCCESS = dark ? MaiChatTypographyTokens.SUCCESS_DARK_COLOR : MaiChatTypographyTokens.SUCCESS_COLOR;
+        DISABLED = dark ? MaiChatTypographyTokens.DISABLED_DARK_COLOR : MaiChatTypographyTokens.DISABLED_COLOR;
+        SELECTION = dark ? MaiChatTypographyTokens.SELECTION_DARK_COLOR : MaiChatTypographyTokens.SELECTION_COLOR;
+        POPUP_BORDER = dark ? MaiChatTypographyTokens.POPUPBORDER_DARK_COLOR : MaiChatTypographyTokens.POPUPBORDER_COLOR;
+        CONTROL_BORDER = dark ? MaiChatTypographyTokens.CONTROLBORDER_DARK_COLOR : MaiChatTypographyTokens.CONTROLBORDER_COLOR;
+        ON_ACCENT = dark ? MaiChatTypographyTokens.ONACCENT_DARK_COLOR : MaiChatTypographyTokens.ONACCENT_COLOR;
     }
 
     private MaiChatTheme() {
@@ -68,12 +63,7 @@ public final class MaiChatTheme {
 
     public static GradientDrawable rounded(int color, float radiusDp, Context context) {
         GradientDrawable drawable = new GradientDrawable();
-        // 旧页面的浅中性面板跟随主题；品牌色、透明覆盖层和白色文字保持各自语义。
-        boolean neutralSurface = Color.alpha(color) == 255 && Color.red(color) >= 230
-            && Color.green(color) >= 230 && Color.blue(color) >= 230
-            && Math.max(Color.red(color), Math.max(Color.green(color), Color.blue(color)))
-                - Math.min(Color.red(color), Math.min(Color.green(color), Color.blue(color))) <= 15;
-        drawable.setColor(dark && neutralSurface ? PANEL : color);
+        drawable.setColor(color);
         drawable.setCornerRadius(dp(context, radiusDp));
         return drawable;
     }
@@ -85,14 +75,21 @@ public final class MaiChatTheme {
         Context context
     ) {
         GradientDrawable drawable = rounded(fill, radiusDp, context);
-        drawable.setStroke(dp(context, 1), stroke);
+        // Controls need an edge distinct from the subtle separators used inside lists.
+        drawable.setStroke(dp(context, 1.5f), stroke == BORDER ? CONTROL_BORDER : stroke);
         return drawable;
     }
 
+    /** Shared contour for app-owned dialogs, sheets and popup shells. */
+    public static GradientDrawable popup(float radiusDp, Context context) {
+        return bordered(PANEL, POPUP_BORDER, radiusDp, context);
+    }
+
+    /** Generated account placeholders are neutral; downloaded avatar pixels never enter here. */
     public static GradientDrawable gradientAvatar(boolean outgoing, Context context) {
         int[] colors = outgoing
-            ? new int[]{Color.rgb(91, 155, 255), Color.rgb(30, 64, 175)}
-            : new int[]{Color.rgb(45, 212, 191), Color.rgb(15, 118, 110)};
+            ? new int[]{Color.rgb(115, 115, 115), Color.rgb(38, 38, 38)}
+            : new int[]{Color.rgb(163, 163, 163), Color.rgb(64, 64, 64)};
         GradientDrawable drawable = new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             colors

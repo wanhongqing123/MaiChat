@@ -143,7 +143,7 @@ public final class AIAssistantSessionDrawerTest {
     @Test public void remoteCreateUsesTheIOSBlueActionColor() {
         named(panel, "打开对话列表").performClick(); settle(); layout();
         android.widget.ImageButton create = (android.widget.ImageButton) named(panel, "在我的电脑上新建对话");
-        assertEquals(MaiChatTheme.BLUE,
+        assertEquals(MaiChatTheme.ACCENT,
             Shadows.shadowOf((android.graphics.PorterDuffColorFilter) create.getColorFilter()).getColor());
     }
 

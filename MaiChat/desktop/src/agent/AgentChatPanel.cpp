@@ -108,13 +108,13 @@
 namespace {
 
 // 配色取自 MainWindow.cpp，别在这儿另起一套。
-const char* const kInk = "#172033";
-const char* const kInkSoft = "#667085";
-const char* const kInkFaint = "#98a2b3";
-const char* const kLine = "#e2e8f0";
-const char* const kLineSoft = "#f1f5f9";
-const char* const kAccent = "#0b67b7";
-const char* const kDanger = "#b42318";
+const char* const kInk = "#171717";
+const char* const kInkSoft = "#737373";
+const char* const kInkFaint = "#a3a3a3";
+const char* const kLine = "#dedede";
+const char* const kLineSoft = "#f0f0f0";
+const char* const kAccent = "#171717";
+const char* const kDanger = "#c62828";
 const QString kComposerVideoPrefix = QStringLiteral("maichat-video:");
 const QString kComposerFilePrefix = QStringLiteral("maichat-file:");
 
@@ -248,7 +248,7 @@ QString videoMimeType(const QString& path) {
 
 QImage videoDraftImage(const QImage& source) {
     QImage preview(480, 270, QImage::Format_ARGB32_Premultiplied);
-    preview.fill(QColor(QStringLiteral("#111827")));
+    preview.fill(QColor(QStringLiteral("#171717")));
     QPainter painter(&preview);
     painter.setRenderHint(QPainter::Antialiasing);
     if (!source.isNull()) {
@@ -699,7 +699,7 @@ public:
         sparkle->setFixedSize(UiZoom::s(36), UiZoom::s(36));
         sparkle->setTextInteractionFlags(Qt::NoTextInteraction);
         UiZoom::setStyle(
-            sparkle, QStringLiteral("QLabel#agentWelcomeSparkle{background:#e4f4ff;color:#168bd4;border-radius:15px;}"));
+            sparkle, QStringLiteral("QLabel#agentWelcomeSparkle{background:#f0f0f0;color:#171717;border-radius:15px;}"));
         contentLayout->addWidget(sparkle, 0, Qt::AlignHCenter);
         auto* heading = makeLabel(QStringLiteral("从这里开始创作"), UiZoom::TextRole::Title, kInk, true);
         heading->setObjectName(QStringLiteral("agentWelcomeHeading"));
@@ -737,10 +737,10 @@ public:
                                              feature.example);
             button->setCursor(Qt::PointingHandCursor);
             UiZoom::setStyle(button, QStringLiteral(
-                "QPushButton#agentWelcomeFeature{background:#ffffff;border:1px solid #e5edf5;border-radius:10px;}"
-                "QPushButton#agentWelcomeFeature:hover{background:#f6faff;border-color:#c7dff2;}"
-                "QPushButton#agentWelcomeFeature:focus{border-color:#0b67b7;}"
-                "QPushButton#agentWelcomeFeature:pressed{background:#eaf5ff;}"));
+                "QPushButton#agentWelcomeFeature{background:#ffffff;border:1px solid #ededed;border-radius:10px;}"
+                "QPushButton#agentWelcomeFeature:hover{background:#fafafa;border-color:#dedede;}"
+                "QPushButton#agentWelcomeFeature:focus{border-color:#171717;}"
+                "QPushButton#agentWelcomeFeature:pressed{background:#f5f5f5;}"));
             auto* rowLayout = new QHBoxLayout(button);
             rowLayout->setContentsMargins(UiZoom::s(14), UiZoom::s(10), UiZoom::s(14), UiZoom::s(10));
             rowLayout->setSpacing(UiZoom::s(12));
@@ -750,7 +750,7 @@ public:
             symbol->setAttribute(Qt::WA_TransparentForMouseEvents);
             symbol->setFixedSize(UiZoom::s(28), UiZoom::s(28));
             symbol->setStyleSheet(
-                UiZoom::scaleQss(QStringLiteral("QLabel{background:#eaf5ff;color:#168bd4;border-radius:7px;}")));
+                UiZoom::scaleQss(QStringLiteral("QLabel{background:#f5f5f5;color:#171717;border-radius:7px;}")));
             rowLayout->addWidget(symbol, 0, Qt::AlignTop);
             auto* textLayout = new QVBoxLayout;
             textLayout->setSpacing(UiZoom::s(3));
@@ -800,26 +800,29 @@ void applyAgentMenuStyle(QMenu* menu) {
     menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     menu->setAttribute(Qt::WA_TranslucentBackground);
     menu->setToolTipsVisible(true);
+    // Mark the actual menu surface so zoom refreshes retain the shared outline.
+    if (menu->objectName().isEmpty()) menu->setObjectName(QStringLiteral("agentComposerMenu"));
+    menu->setProperty("maichatPopupSurface", true);
     UiZoom::setStyle(menu, QStringLiteral(R"(
         QMenu {
             background: #ffffff;
-            border: 1px solid #dbe5f0;
+            border: 1px solid #dedede;
             border-radius: 10px;
             padding: 6px;
         }
         QMenu::item {
             background: transparent;
-            color: #344054;
+            color: #404040;
             font-size: @metadata;
             padding: 8px 34px 8px 12px;
             border-radius: 6px;
         }
         QMenu::item:selected {
-            background: #eef6ff;
-            color: #0b67b7;
+            background: #f5f5f5;
+            color: #171717;
         }
         QMenu::item:checked {
-            color: #0b67b7;
+            color: #171717;
             font-weight: 700;
         }
         QMenu::indicator {
@@ -828,7 +831,7 @@ void applyAgentMenuStyle(QMenu* menu) {
             margin-left: 9px;
         }
         QMenu::indicator:checked {
-            background: #0b67b7;
+            background: #171717;
             border-radius: 4px;
         }
     )"));
@@ -1043,8 +1046,8 @@ public:
         disclosure_->setCursor(Qt::PointingHandCursor);
         disclosure_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
         disclosure_->setStyleSheet(QStringLiteral(
-            "QPushButton#agentSubTaskDisclosure{background:transparent;border:none;color:#667085;padding:0;}"
-            "QPushButton#agentSubTaskDisclosure:hover{color:#0b67b7;}"));
+            "QPushButton#agentSubTaskDisclosure{background:transparent;border:none;color:#737373;padding:0;}"
+            "QPushButton#agentSubTaskDisclosure:hover{color:#171717;}"));
         disclosure_->hide();
         head->addWidget(name_, 1);
         head->addWidget(state_);
@@ -1066,7 +1069,7 @@ public:
             refreshSummary();
         });
 
-        UiZoom::setStyle(this, QStringLiteral("QFrame#agentSubTaskCard{background:#fbfcfe;border:1px solid %1;"
+        UiZoom::setStyle(this, QStringLiteral("QFrame#agentSubTaskCard{background:#fafafa;border:1px solid %1;"
                                               "border-radius:8px;}")
                                    .arg(kLine));
         refreshSummary();
@@ -1084,7 +1087,7 @@ public:
         if (state_->text() == state) return;
         state_->setText(state);
         const char* color = state == QStringLiteral("在跑")   ? kAccent
-                            : state == QStringLiteral("完成") ? "#15803d"
+                            : state == QStringLiteral("完成") ? "#737373"
                                                               : kInkSoft;
         state_->setStyleSheet(
             QStringLiteral("color:%1;background:transparent;border:0;font-weight:600;").arg(QLatin1String(color)));
@@ -1217,7 +1220,7 @@ public:
         QFont nameFont = name_->font();
         nameFont.setWeight(QFont::DemiBold);
         UiZoom::setFont(name_, UiZoom::TextRole::Metadata, nameFont);
-        UiZoom::setStyle(name_, QStringLiteral("color:#344c63;background:transparent;"));
+        UiZoom::setStyle(name_, QStringLiteral("color:#404040;background:transparent;"));
         state_ = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkFaint);
         state_->setWordWrap(false);
         expand_ = new QPushButton(QStringLiteral("›"));
@@ -1225,9 +1228,9 @@ public:
         expand_->setCursor(Qt::PointingHandCursor);
         expand_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
         expand_->setStyleSheet(
-            UiZoom::scaleQss(QStringLiteral("QPushButton{background:transparent;border:none;color:#8195a8;"
+            UiZoom::scaleQss(QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;"
                                             "border-radius:7px;padding:0;}"
-                                            "QPushButton:hover{background:#edf6fc;color:#3987bc;}")));
+                                            "QPushButton:hover{background:#f5f5f5;color:#171717;}")));
         expand_->hide();
         head->addWidget(icon_);
         head->addWidget(name_);
@@ -1249,9 +1252,9 @@ public:
         UiZoom::setFont(detail_, UiZoom::TextRole::Detail, detailFont);
         detail_->setStyleSheet(
             // 浅蓝详情承托原有纯文本，不改变内容、截断规则或懒加载行为。
-            UiZoom::scaleQss(QStringLiteral("QLabel#agentToolDetail{background:#f5f9fd;"
-                                            "border:1px solid #e4edf5;"
-                                            "border-radius:10px;color:#354d63;padding:12px;}")));
+            UiZoom::scaleQss(QStringLiteral("QLabel#agentToolDetail{background:#fafafa;"
+                                            "border:1px solid #ededed;"
+                                            "border-radius:10px;color:#171717;padding:12px;}")));
         detail_->hide();
         column->addWidget(detail_);
 
@@ -1265,12 +1268,12 @@ public:
         UiZoom::setStyle(allow_, QStringLiteral("QPushButton{background:%1;color:#fff;"
                                                 "border:none;border-radius:8px;"
                                                 "padding:4px 14px;}"
-                                                "QPushButton:hover{background:#238dc9;}")
+                                                "QPushButton:hover{background:#171717;}")
                                      .arg(kAccent));
         UiZoom::setStyle(deny_, QStringLiteral("QPushButton{background:#fff;color:%1;border:1px solid %2;"
                                                "border-radius:8px;padding:4px 14px;}"
-                                               "QPushButton:hover{background:#f2f7fb;}")
-                                    .arg(kInk, QStringLiteral("#dce7f0")));
+                                               "QPushButton:hover{background:#f5f5f5;}")
+                                    .arg(kInk, QStringLiteral("#dedede")));
         always_->setStyleSheet(
             UiZoom::scaleQss(QStringLiteral("QPushButton{background:transparent;color:%1;border:none;"
                                             "padding:4px 6px;text-decoration:underline;}")
@@ -1305,8 +1308,8 @@ public:
     }
 
     void apply(MaiToolState toolState, bool waitingForUser) {
-        const char* edge = "#8799ad";
-        const char* badge = "#f0f5f9";
+        const char* edge = "#a3a3a3";
+        const char* badge = "#f5f5f5";
         QString label;
         const bool wasWaiting = waiting_;
         stateValue_ = toolState;
@@ -1318,27 +1321,27 @@ public:
         }
         switch (toolState) {
             case MaiToolState::Pending:
-                edge = waitingForUser ? "#a77a26" : "#8799ad";
-                badge = waitingForUser ? "#fff7e8" : "#f0f5f9";
+                edge = waitingForUser ? "#737373" : "#a3a3a3";
+                badge = waitingForUser ? "#fafafa" : "#f5f5f5";
                 label = waitingForUser ? QStringLiteral("等你点头") : QStringLiteral("排队中");
                 break;
             case MaiToolState::Running:
-                edge = "#287fb9";
-                badge = "#eaf5ff";
+                edge = "#171717";
+                badge = "#f5f5f5";
                 label = QStringLiteral("执行中…");
                 break;
             case MaiToolState::Completed:
-                edge = "#1a896b";
-                badge = "#eaf8f2";
+                edge = "#737373";
+                badge = "#f5f5f5";
                 label = QStringLiteral("完成");
                 break;
             case MaiToolState::Error:
-                edge = "#bd526b";
-                badge = "#fff0f3";
+                edge = "#c62828";
+                badge = "#f5f5f5";
                 label = QStringLiteral("失败");
                 break;
             case MaiToolState::Canceled:
-                edge = "#8799ad";
+                edge = "#a3a3a3";
                 label = QStringLiteral("已取消");
                 break;
         }
@@ -1347,7 +1350,7 @@ public:
                                                 "border-radius:9px;padding:3px 8px;")
                                      .arg(edge, badge));
         UiZoom::setStyle(this, QStringLiteral("QFrame#agentToolCard{background:#ffffff;"
-                                              "border:1px solid #dfeaf1;border-radius:13px;}"));
+                                              "border:1px solid #ededed;border-radius:13px;}"));
         UiZoom::setStyle(icon_, QStringLiteral("color:%1;background:%2;border:none;"
                                                "border-radius:8px;padding:4px 6px;")
                                     .arg(edge, badge));
@@ -1767,8 +1770,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     circle->setFixedSize(UiZoom::s(76), UiZoom::s(34));
     UiZoom::setStyle(
         circle,
-        QStringLiteral("QPushButton{background:#eef6fd;border:0;border-radius:9px;color:#0b67b7;font-weight:600;}"
-                       "QPushButton:hover{background:#dceefb;}"));
+        QStringLiteral("QPushButton{background:#f0f0f0;border:0;border-radius:9px;color:#171717;font-weight:600;}"
+                       "QPushButton:hover{background:#ededed;}"));
     circle->hide();
     connect(circle, &QPushButton::clicked, this, &AgentChatPanel::videoCircleRequested);
     leftRow->addWidget(circle);
@@ -1779,7 +1782,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     contextColumn->setContentsMargins(0, 0, 0, 0);
     contextColumn->setSpacing(UiZoom::s(2));
     contextColumn->setSizeConstraint(QLayout::SetFixedSize);
-    runtime_->modelProvider = makeLabel(QString(), UiZoom::TextRole::Metadata, "#475467");
+    runtime_->modelProvider = makeLabel(QString(), UiZoom::TextRole::Metadata, "#525252");
     runtime_->modelProvider->setObjectName(QStringLiteral("agentModelProvider"));
     runtime_->modelProvider->setTextFormat(Qt::PlainText);
     runtime_->modelProvider->setWordWrap(false);
@@ -1797,7 +1800,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     // 使用 Core 的上次请求容量与整理阶段，不把界面分页加载的字数当成模型占用。
     // 上下文用量是用户高频关注的信息，不能再用 Metadata 淡色弱化；
     // 详情正文色 + 加粗数字 + 变色进度条保证一眼可见。
-    runtime_->contextSize = makeLabel(QString(), UiZoom::TextRole::Detail, "#172033");
+    runtime_->contextSize = makeLabel(QString(), UiZoom::TextRole::Detail, "#171717");
     runtime_->contextSize->setObjectName(QStringLiteral("agentContextStatus"));
     runtime_->contextSize->setTextFormat(Qt::RichText);
     runtime_->contextSize->setWordWrap(false);
@@ -1820,8 +1823,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     moreButton->setCursor(Qt::PointingHandCursor);
     moreButton->setFixedSize(UiZoom::s(34), UiZoom::s(34));
     moreButton->setStyleSheet(
-        UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f7fa;border:none;border-radius:8px;"
-                                        "color:%1;padding:5px 9px;}QPushButton:hover{background:#eef2f6;}")
+        UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f5f5;border:none;border-radius:8px;"
+                                        "color:%1;padding:5px 9px;}QPushButton:hover{background:#f0f0f0;}")
                              .arg(kInkSoft)));
     auto* rightActions = new QWidget(head);
     rightActions->setFixedWidth(UiZoom::s(76));
@@ -1904,8 +1907,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->compactionNotice->setWordWrap(true);
     runtime_->compactionNotice->setToolTip(QStringLiteral("仅整理模型输入，原始聊天记录不会因此删除。"));
     UiZoom::setStyle(runtime_->compactionNotice,
-        QStringLiteral("QLabel#agentCompactionNotice{background:#eef6fd;color:#175cd3;"
-                       "border:1px solid #d1e9ff;border-radius:8px;padding:8px 12px;}"));
+        QStringLiteral("QLabel#agentCompactionNotice{background:#f0f0f0;color:#171717;"
+                       "border:1px solid #dedede;border-radius:8px;padding:8px 12px;}"));
     runtime_->compactionNotice->hide();
     conversationColumn->addWidget(runtime_->compactionNotice);
     runtime_->compactionNoticeTimer = new QTimer(this);
@@ -1955,7 +1958,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->quoteStrip = new QWidget(composerHost);
     runtime_->quoteStrip->setObjectName(QStringLiteral("agentQuoteStrip"));
     runtime_->quoteStrip->setStyleSheet(
-        QStringLiteral("QWidget#agentQuoteStrip{background:#e8f4fc;border-radius:8px;}"));
+        QStringLiteral("QWidget#agentQuoteStrip{background:#f0f0f0;border-radius:8px;}"));
     auto* quoteLayout = new QHBoxLayout(runtime_->quoteStrip);
     quoteLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(6), UiZoom::s(8), UiZoom::s(6));
     runtime_->quoteLabel = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkSoft);
@@ -1965,7 +1968,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     cancelQuote->setObjectName(QStringLiteral("agentCancelQuoteButton"));
     cancelQuote->setAccessibleName(QStringLiteral("取消引用"));
     cancelQuote->setFixedSize(UiZoom::s(28), UiZoom::s(28));
-    cancelQuote->setStyleSheet(QStringLiteral("QPushButton{border:0;background:transparent;color:#667085;}"));
+    cancelQuote->setStyleSheet(QStringLiteral("QPushButton{border:0;background:transparent;color:#737373;}"));
     connect(cancelQuote, &QPushButton::clicked, this, &AgentChatPanel::clearQuote);
     quoteLayout->addWidget(cancelQuote);
     runtime_->quoteStrip->hide();
@@ -1999,9 +2002,9 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             color:%2;
             padding:10px 52px 10px 13px;
         }
-        QTextEdit#agentPromptEditor:focus { border-color:#b5bbc4; }
+        QTextEdit#agentPromptEditor:focus { border-color:#b3b3b3; }
     )")
-                                           .arg(QStringLiteral("#d1d5db"), kInk));
+                                           .arg(QStringLiteral("#d4d4d4"), kInk));
     QFont editorFont = runtime_->editor->font();
     editorFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     UiZoom::setFont(runtime_->editor, UiZoom::TextRole::Body, editorFont);
@@ -2020,8 +2023,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     attachMedia->setFixedSize(UiZoom::s(36), UiZoom::s(36));
     UiZoom::setStyle(
         attachMedia,
-        QStringLiteral("QPushButton{border:0;border-radius:18px;background:#eef6ff;color:#0b67b7;font-size: @heading1;}"
-                       "QPushButton:hover{background:#dceeff;}"
+        QStringLiteral("QPushButton{border:0;border-radius:18px;background:#f5f5f5;color:#171717;font-size: @heading1;}"
+                       "QPushButton:hover{background:#ededed;}"
                        "QPushButton::menu-indicator{image:none;width:0px;}"));
     runtime_->editor->setLeadingAction(attachMedia);
     auto* attachMenu = new QMenu(attachMedia);
@@ -2067,18 +2070,18 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->modelChip->setCursor(Qt::PointingHandCursor);
     UiZoom::setStyle(runtime_->modelChip, QStringLiteral(R"(
         QPushButton#agentModelChip {
-            background: #eef6ff;
-            border: 1px solid #d5e8fb;
+            background: #f5f5f5;
+            border: 1px solid #dedede;
             border-radius: 7px;
-            color: #0b67b7;
+            color: #171717;
             padding: 4px 8px;
         }
         QPushButton#agentModelChip:hover {
-            background: #e2f0ff;
-            border-color: #b9daf8;
+            background: #ededed;
+            border-color: #d4d4d4;
         }
         QPushButton#agentModelChip:pressed {
-            background: #d5e8fb;
+            background: #dedede;
         }
         QPushButton#agentModelChip::menu-indicator {
             image: none;
@@ -2095,20 +2098,20 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->hint->setCursor(Qt::PointingHandCursor);
     UiZoom::setStyle(runtime_->hint, QStringLiteral(R"(
         QPushButton#agentApprovalPolicy {
-            background: #fff7ed;
-            border: 1px solid #fed7aa;
+            background: #fafafa;
+            border: 1px solid #dedede;
             border-radius: 7px;
-            color: #b54708;
+            color: #c62828;
             padding: 4px 9px;
         }
         QPushButton#agentApprovalPolicy:hover {
-            background: #ffedd5;
-            border-color: #fdba74;
+            background: #f0f0f0;
+            border-color: #b3b3b3;
         }
         QPushButton#agentApprovalPolicy:disabled {
-            background: #f8fafc;
-            border-color: #e2e8f0;
-            color: #98a2b3;
+            background: #fafafa;
+            border-color: #dedede;
+            color: #a3a3a3;
         }
         QPushButton#agentApprovalPolicy::menu-indicator {
             image: none;
@@ -2142,32 +2145,33 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     auto* actionPanel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
     runtime_->actionPanel = actionPanel;
     actionPanel->setObjectName(QStringLiteral("agentActionPanel"));
+    actionPanel->setProperty("maichatPopupSurface", true);
     actionPanel->setFixedWidth(UiZoom::s(288));
     UiZoom::setStyle(actionPanel, QStringLiteral(R"(
-        QFrame#agentActionPanel { background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; }
-        QFrame#agentActionPanel QPushButton { background:transparent; border:0; color:#24334a;
+        QFrame#agentActionPanel { background:#ffffff; border:1px solid #dedede; border-radius:12px; }
+        QFrame#agentActionPanel QPushButton { background:transparent; border:0; color:#171717;
                                              text-align:left; padding:0 12px; font-size: @detail;
                                              border-radius:8px; }
-        QFrame#agentActionPanel QPushButton:hover { background:#f1f6fb; }
-        QFrame#agentActionPanel QPushButton:focus { border:1px solid #82b8e7; }
+        QFrame#agentActionPanel QPushButton:hover { background:#f5f5f5; }
+        QFrame#agentActionPanel QPushButton:focus { border:1px solid #171717; }
         QFrame#agentActionPanel QPushButton#agentEffortSection,
         QFrame#agentActionPanel QPushButton#agentPolicySection,
         QFrame#agentActionPanel QPushButton#agentChooseWorkspaceButton { padding:0; }
         QFrame#agentActionPanel QPushButton#agentChooseWorkspaceButton {
-            color:#24334a;
+            color:#171717;
         }
         QFrame#agentActionPanel QPushButton#agentChooseWorkspaceButton:hover {
-            background:#f2f7fc;
+            background:#f5f5f5;
         }
         QFrame#agentActionPanel QPushButton#agentOpenWorkspaceButton {
-            color:#53627a; text-align:center; padding:0; font-size: @body;
+            color:#525252; text-align:center; padding:0; font-size: @body;
         }
         QFrame#agentActionPanel QPushButton:checked {
-            background:#e6f2ff; color:#0a65ad; font-weight:600;
+            background:#f0f0f0; color:#171717; font-weight:600;
         }
-        QFrame#agentActionPanel QPushButton#agentClearConversation { color:#c0362c; }
-        QFrame#agentActionPanel QPushButton#agentClearConversation:hover { background:#fff1f0; }
-        QPushButton:disabled { color:#98a2b3; }
+        QFrame#agentActionPanel QPushButton#agentClearConversation { color:#c62828; }
+        QFrame#agentActionPanel QPushButton#agentClearConversation:hover { background:#f5f5f5; }
+        QPushButton:disabled { color:#a3a3a3; }
     )"));
     auto* actionLayout = new QVBoxLayout(actionPanel);
     actionLayout->setContentsMargins(UiZoom::s(8), UiZoom::s(8), UiZoom::s(8), UiZoom::s(8));
@@ -2188,18 +2192,18 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         auto* label = new QLabel(title, row);
         UiZoom::setStyle(
             label, QStringLiteral(
-                       "QLabel{background:transparent;border:0;color:#24334a;font-size: @detail;font-weight:600;}"));
+                       "QLabel{background:transparent;border:0;color:#171717;font-size: @detail;font-weight:600;}"));
         label->setAttribute(Qt::WA_TransparentForMouseEvents);
         textColumn->addWidget(label);
         auto* value = new QLabel(initial, row);
         UiZoom::setStyle(value,
-                         QStringLiteral("QLabel{background:transparent;border:0;color:#738198;font-size: @metadata;}"));
+                         QStringLiteral("QLabel{background:transparent;border:0;color:#737373;font-size: @metadata;}"));
         value->setAttribute(Qt::WA_TransparentForMouseEvents);
         textColumn->addWidget(value);
         layout->addLayout(textColumn, 1);
         auto* arrow = new QLabel(QStringLiteral("›"), row);
         UiZoom::setStyle(arrow,
-                         QStringLiteral("QLabel{background:transparent;border:0;color:#98a2b3;font-size: @heading3;}"));
+                         QStringLiteral("QLabel{background:transparent;border:0;color:#a3a3a3;font-size: @heading3;}"));
         arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
         layout->addWidget(arrow);
         *currentValue = value;
@@ -2212,7 +2216,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     actionLayout->addWidget(modelSection);
     auto* modelOptions = new QWidget(actionPanel);
     runtime_->modelOptions = modelOptions;
-    UiZoom::setStyle(modelOptions, QStringLiteral("background:#f5f8fc;border-radius:8px;"));
+    UiZoom::setStyle(modelOptions, QStringLiteral("background:#f5f5f5;border-radius:8px;"));
     auto* modelOptionsLayout = new QVBoxLayout(modelOptions);
     modelOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     modelOptionsLayout->setSpacing(0);
@@ -2233,9 +2237,9 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         option->setAutoExclusive(true);
         option->setFixedHeight(UiZoom::s(38));
         UiZoom::setStyle(option,
-                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f8fc;}"
-                                        "QPushButton:hover{background:#e8f2fc;}"
-                                        "QPushButton:checked{background:#e6f2ff;color:#0a65ad;font-weight:600;}"));
+                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f5f5;}"
+                                        "QPushButton:hover{background:#f0f0f0;}"
+                                        "QPushButton:checked{background:#f0f0f0;color:#171717;font-weight:600;}"));
         modelOptionsLayout->addWidget(option);
         runtime_->modelOptionButtons.append(option);
         connect(option, &QPushButton::clicked, this, [this, actionPanel, model] {
@@ -2249,7 +2253,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     modelOptions->hide();
     auto* modelDivider = new QFrame(actionPanel);
     modelDivider->setFrameShape(QFrame::HLine);
-    modelDivider->setStyleSheet(QStringLiteral("color:#edf1f5;"));
+    modelDivider->setStyleSheet(QStringLiteral("color:#f0f0f0;"));
     actionLayout->addWidget(modelDivider);
 
     auto* effortSection =
@@ -2259,7 +2263,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     actionLayout->addWidget(effortSection);
     auto* effortOptions = new QWidget(actionPanel);
     runtime_->effortOptions = effortOptions;
-    UiZoom::setStyle(effortOptions, QStringLiteral("background:#f5f8fc;border-radius:8px;"));
+    UiZoom::setStyle(effortOptions, QStringLiteral("background:#f5f5f5;border-radius:8px;"));
     auto* effortOptionsLayout = new QVBoxLayout(effortOptions);
     effortOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     effortOptionsLayout->setSpacing(0);
@@ -2277,9 +2281,9 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         option->setAutoExclusive(true);
         option->setFixedHeight(UiZoom::s(38));
         UiZoom::setStyle(option,
-                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f8fc;}"
-                                        "QPushButton:hover{background:#e8f2fc;}"
-                                        "QPushButton:checked{background:#e6f2ff;color:#0a65ad;font-weight:600;}"));
+                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f5f5;}"
+                                        "QPushButton:hover{background:#f0f0f0;}"
+                                        "QPushButton:checked{background:#f0f0f0;color:#171717;font-weight:600;}"));
         effortOptionsLayout->addWidget(option);
         runtime_->effortOptionButtons.append(option);
         connect(option, &QPushButton::clicked, this, [this, actionPanel, effort] {
@@ -2292,7 +2296,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     effortOptions->hide();
     auto* effortDivider = new QFrame(actionPanel);
     effortDivider->setFrameShape(QFrame::HLine);
-    effortDivider->setStyleSheet(QStringLiteral("color:#edf1f5;"));
+    effortDivider->setStyleSheet(QStringLiteral("color:#f0f0f0;"));
     actionLayout->addWidget(effortDivider);
 
     auto* policySection = makeSummary(QStringLiteral("agentPolicySection"), QStringLiteral("操作权限"),
@@ -2301,7 +2305,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     actionLayout->addWidget(policySection);
     auto* policyOptions = new QWidget(actionPanel);
     runtime_->policyOptions = policyOptions;
-    UiZoom::setStyle(policyOptions, QStringLiteral("background:#f5f8fc;border-radius:8px;"));
+    UiZoom::setStyle(policyOptions, QStringLiteral("background:#f5f5f5;border-radius:8px;"));
     auto* policyOptionsLayout = new QVBoxLayout(policyOptions);
     policyOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     policyOptionsLayout->setSpacing(0);
@@ -2317,9 +2321,9 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         option->setAutoExclusive(true);
         option->setFixedHeight(UiZoom::s(38));
         UiZoom::setStyle(option,
-                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f8fc;}"
-                                        "QPushButton:hover{background:#e8f2fc;}"
-                                        "QPushButton:checked{background:#e6f2ff;color:#0a65ad;font-weight:600;}"));
+                         QStringLiteral("QPushButton{padding-left:20px;text-align:left;background:#f5f5f5;}"
+                                        "QPushButton:hover{background:#f0f0f0;}"
+                                        "QPushButton:checked{background:#f0f0f0;color:#171717;font-weight:600;}"));
         policyOptionsLayout->addWidget(option);
         runtime_->policyOptionButtons.append(option);
         connect(option, &QPushButton::clicked, this, [this, actionPanel, choice] {
@@ -2331,7 +2335,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     policyOptions->hide();
     auto* sectionDivider = new QFrame(actionPanel);
     sectionDivider->setFrameShape(QFrame::HLine);
-    sectionDivider->setStyleSheet(QStringLiteral("color:#edf1f5;"));
+    sectionDivider->setStyleSheet(QStringLiteral("color:#f0f0f0;"));
     actionLayout->addWidget(sectionDivider);
     auto* workspaceRow = new QWidget(actionPanel);
     auto* workspaceLayout = new QHBoxLayout(workspaceRow);
@@ -2341,7 +2345,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     actionLayout->addWidget(workspaceRow);
     auto* divider = new QFrame(actionPanel);
     divider->setFrameShape(QFrame::HLine);
-    divider->setStyleSheet(QStringLiteral("color:#edf1f5;"));
+    divider->setStyleSheet(QStringLiteral("color:#f0f0f0;"));
     actionLayout->addWidget(divider);
     auto* clearButton = new QPushButton(QStringLiteral("清空当前对话"), actionPanel);
     clearButton->setObjectName(QStringLiteral("agentClearConversation"));
@@ -2414,8 +2418,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->stop->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
     runtime_->stop->setIcon(makeComposerActionIcon(true, QColor(QString::fromLatin1(kDanger))));
     runtime_->stop->setStyleSheet(UiZoom::scaleQss(
-        QStringLiteral("QPushButton#agentStopButton{background:#fff5f3;border:1px solid #f0c3bd;border-radius:18px;}"
-                       "QPushButton#agentStopButton:hover{background:#fee4e2;}")));
+        QStringLiteral("QPushButton#agentStopButton{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:18px;}"
+                       "QPushButton#agentStopButton:hover{background:#ededed;}")));
     runtime_->stop->hide();
     runtime_->editor->setSecondaryLeadingAction(runtime_->stop);
     connect(runtime_->stop, &QPushButton::clicked, this, [this] {
@@ -2446,12 +2450,12 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     auto* workspaceTitle = new QLabel(QStringLiteral("工作目录"), runtime_->chooseWorkspace);
     UiZoom::setStyle(
         workspaceTitle,
-        QStringLiteral("QLabel{background:transparent;border:0;color:#24334a;font-size: @detail;font-weight:600;}"));
+        QStringLiteral("QLabel{background:transparent;border:0;color:#171717;font-size: @detail;font-weight:600;}"));
     workspaceTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     workspaceText->addWidget(workspaceTitle);
     runtime_->workspaceSectionValue = new QLabel(QStringLiteral("未选择"), runtime_->chooseWorkspace);
     UiZoom::setStyle(runtime_->workspaceSectionValue,
-                     QStringLiteral("QLabel{background:transparent;border:0;color:#738198;font-size: @metadata;}"));
+                     QStringLiteral("QLabel{background:transparent;border:0;color:#737373;font-size: @metadata;}"));
     runtime_->workspaceSectionValue->setAttribute(Qt::WA_TransparentForMouseEvents);
     workspaceText->addWidget(runtime_->workspaceSectionValue);
     workspaceButtonLayout->addLayout(workspaceText, 1);
@@ -3267,7 +3271,7 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
             text->setObjectName(QStringLiteral("agentHistoryMetadata"));
             text->setTextFormat(Qt::PlainText);
             text->setWordWrap(true);
-            text->setStyleSheet(QStringLiteral("color:#667085;padding:2px 0;"));
+            text->setStyleSheet(QStringLiteral("color:#737373;padding:2px 0;"));
             runtime_->view->addWidget(id, text);
             recordMessageItem(messageId, id);
         };
@@ -3520,9 +3524,9 @@ void AgentChatPanel::appendQuoteAction(const QString& messageId) {
     button->setAccessibleName(QStringLiteral("引用这条消息"));
     button->setCursor(Qt::PointingHandCursor);
     button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    UiZoom::setStyle(button, QStringLiteral("QPushButton{background:transparent;border:none;color:#667085;"
+    UiZoom::setStyle(button, QStringLiteral("QPushButton{background:transparent;border:none;color:#737373;"
                                             "font-size: @metadata;padding:2px 0;text-align:left;}"
-                                            "QPushButton:hover{color:#0b67b7;}"));
+                                            "QPushButton:hover{color:#171717;}"));
     connect(button, &QPushButton::clicked, this, [this, messageId] { beginQuote(messageId); });
     runtime_->view->addWidget(id, button);
     runtime_->view->moveItemAfter(id, anchor);
@@ -3921,29 +3925,29 @@ bool AgentChatPanel::appendAgentFileCard(const QString& messageId, const QString
     open->setMaximumWidth(UiZoom::s(340));
     UiZoom::setStyle(
         open,
-        QStringLiteral("QPushButton{background:#f3f8ff;border:1px solid #c9ddf7;"
-                       "border-radius:12px;text-align:left;color:#175a9e;} QPushButton:hover{background:#e9f3ff;}"));
+        QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #dedede;"
+                       "border-radius:12px;text-align:left;color:#171717;} QPushButton:hover{background:#f0f0f0;}"));
     auto* buttonColumn = new QVBoxLayout(open);
     buttonColumn->setContentsMargins(UiZoom::s(14), UiZoom::s(12), UiZoom::s(14), UiZoom::s(12));
     auto* row = new QHBoxLayout;
     row->setContentsMargins(0, 0, 0, 0);
     buttonColumn->addLayout(row);
     auto* symbol = new QLabel(QStringLiteral("▤"), open);
-    UiZoom::setStyle(symbol, QStringLiteral("font-size:@heading3;color:#1687d4;background:transparent;"));
+    UiZoom::setStyle(symbol, QStringLiteral("font-size:@heading3;color:#171717;background:transparent;"));
     row->addWidget(symbol);
     auto* labels = new QVBoxLayout;
     auto* title = new QLabel(name, open);
     title->setTextFormat(Qt::PlainText);
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     title->setObjectName(QStringLiteral("agentFileName"));
-    UiZoom::setStyle(title, QStringLiteral("font-size:@detail;color:#172033;background:transparent;"));
+    UiZoom::setStyle(title, QStringLiteral("font-size:@detail;color:#171717;background:transparent;"));
     title->setToolTip(name);
     title->setText(title->fontMetrics().elidedText(name, Qt::ElideMiddle, UiZoom::s(270)));
     labels->addWidget(title);
     auto* detail = new QLabel(QStringLiteral("正在检查文件…"), open);
     detail->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     detail->setObjectName(QStringLiteral("agentFileDetail"));
-    UiZoom::setStyle(detail, QStringLiteral("font-size:@metadata;color:#667085;background:transparent;"));
+    UiZoom::setStyle(detail, QStringLiteral("font-size:@metadata;color:#737373;background:transparent;"));
     labels->addWidget(detail);
     row->addLayout(labels, 1);
     column->addWidget(open);
@@ -3951,7 +3955,7 @@ bool AgentChatPanel::appendAgentFileCard(const QString& messageId, const QString
     if (!caption.isEmpty()) {
         auto* label = new QLabel(caption, card);
         label->setWordWrap(true);
-        UiZoom::setStyle(label, QStringLiteral("font-size:@metadata;color:#667085;"));
+        UiZoom::setStyle(label, QStringLiteral("font-size:@metadata;color:#737373;"));
         column->addWidget(label);
     }
 
@@ -4061,10 +4065,10 @@ void AgentChatPanel::appendPdfPreview(const QString& messageId, const QString& p
     button->setCursor(Qt::PointingHandCursor);
     button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     button->setStyleSheet(
-        UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f3f8ff;border:1px solid "
-                                        "#c9ddf7;border-radius:9px;"
-                                        "color:#175a9e;padding:10px 15px;text-align:left;font-size: @detail;}"
-                                        "QPushButton:hover{background:#e9f3ff;border-color:#87b9ef;}")));
+        UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid "
+                                        "#dedede;border-radius:9px;"
+                                        "color:#171717;padding:10px 15px;text-align:left;font-size: @detail;}"
+                                        "QPushButton:hover{background:#f0f0f0;border-color:#171717;}")));
     connect(button, &QPushButton::clicked, this, [this, workspace, relative] {
         const QString path =
             QFileInfo(relative).isAbsolute() ? QDir::cleanPath(relative) : QDir(workspace).absoluteFilePath(relative);
@@ -4171,13 +4175,13 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
         // 用户分不清哪里是图片。浅灰底 + 中等深度边框保证任何浅色图都有轮廓。
         preview->setObjectName(QStringLiteral("agentMediaPreview"));
         preview->setStyleSheet(
-            QStringLiteral("QFrame#agentMediaPreview{background:#eef1f5;"
-                           "border:1px solid #c9d2e0;border-radius:8px;}"));
+            QStringLiteral("QFrame#agentMediaPreview{background:#f0f0f0;"
+                           "border:1px solid #d4d4d4;border-radius:8px;}"));
         preview->setFixedSize(previewSize);
         auto* cover = new QLabel(preview);
         if (video) {
             cover->setObjectName(QStringLiteral("agentMediaVideoCover"));
-            cover->setStyleSheet(QStringLiteral("background:#111827;"));
+            cover->setStyleSheet(QStringLiteral("background:#171717;"));
         }
         cover->setGeometry(QRect(QPoint(0, 0), previewSize));
         cover->setAlignment(Qt::AlignCenter);
@@ -4212,10 +4216,10 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
             play->setCursor(Qt::PointingHandCursor);
             play->setToolTip(QStringLiteral("播放视频"));
             UiZoom::setStyle(play,
-                             QStringLiteral("QPushButton#agentMediaVideoPlay{background:rgba(10,16,27,195);"
+                             QStringLiteral("QPushButton#agentMediaVideoPlay{background:rgba(23,23,23,195);"
                                             "border:1px solid rgba(255,255,255,125);border-radius:24px;"
                                             "color:white;font-size: @title;padding-left:3px;}"
-                                            "QPushButton#agentMediaVideoPlay:hover{background:rgba(10,16,27,230);}"));
+                                            "QPushButton#agentMediaVideoPlay:hover{background:rgba(23,23,23,230);}"));
             connect(play, &QPushButton::clicked, this, [this, path] {
                 if (openVideo_) openVideo_(path, currentVideoPaths());
             });
@@ -4243,9 +4247,9 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
         audioCard->setCursor(Qt::PointingHandCursor);
         audioCard->setFixedSize(240, 58);
         audioCard->setStyleSheet(
-            QStringLiteral("QPushButton#agentMediaAudioPlay{background:#f4f6f9;border:0;"
+            QStringLiteral("QPushButton#agentMediaAudioPlay{background:#f5f5f5;border:0;"
                            "border-radius:12px;text-align:left;}"
-                           "QPushButton#agentMediaAudioPlay:hover{background:#eaf2fa;}"));
+                           "QPushButton#agentMediaAudioPlay:hover{background:#f0f0f0;}"));
         auto* row = new QHBoxLayout(audioCard);
         row->setContentsMargins(10, 9, 10, 9);
         row->setSpacing(12);
@@ -4253,8 +4257,8 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
         symbol->setObjectName(QStringLiteral("agentMediaAudioSymbol"));
         symbol->setFixedSize(38, 38);
         symbol->setAlignment(Qt::AlignCenter);
-        UiZoom::setStyle(symbol, QStringLiteral("QLabel#agentMediaAudioSymbol{background:#dff1fc;border-radius:19px;"
-                                                "color:#1687d4;font-size: @heading3;}"));
+        UiZoom::setStyle(symbol, QStringLiteral("QLabel#agentMediaAudioSymbol{background:#ededed;border-radius:19px;"
+                                                "color:#171717;font-size: @heading3;}"));
         row->addWidget(symbol);
         auto* labels = new QVBoxLayout;
         labels->setContentsMargins(0, 0, 0, 0);
@@ -4263,11 +4267,11 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
         auto* name = new QLabel(audioCard);
         name->setText(name->fontMetrics().elidedText(fileName, Qt::ElideMiddle, 160));
         name->setToolTip(fileName);
-        UiZoom::setStyle(name, QStringLiteral("color:#172033;background:transparent;border:none;font-size: @detail;"));
+        UiZoom::setStyle(name, QStringLiteral("color:#171717;background:transparent;border:none;font-size: @detail;"));
         auto* duration = new QLabel(QStringLiteral("0:00"), audioCard);
         duration->setObjectName(QStringLiteral("agentMediaAudioDuration"));
         UiZoom::setStyle(duration,
-                         QStringLiteral("color:#667085;background:transparent;border:none;font-size: @metadata;"));
+                         QStringLiteral("color:#737373;background:transparent;border:none;font-size: @metadata;"));
         labels->addWidget(name);
         labels->addWidget(duration);
         row->addLayout(labels, 1);
@@ -4320,9 +4324,9 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
         saveCloud->setAccessibleName(QStringLiteral("将这个视频保存到我的私人云盘"));
         saveCloud->setCursor(Qt::PointingHandCursor);
         saveCloud->setStyleSheet(
-            QStringLiteral("QPushButton{background:#eef6fd;color:#0b67b7;border:0;border-radius:8px;"
+            QStringLiteral("QPushButton{background:#f0f0f0;color:#171717;border:0;border-radius:8px;"
                            "padding:8px 13px;text-align:left;font-weight:600;}"
-                           "QPushButton:hover{background:#dceefb;}"));
+                           "QPushButton:hover{background:#ededed;}"));
         saveCloud->setVisible(runtime_->cloudDriveAvailable);
         runtime_->cloudDriveSaveButtons.append(saveCloud);
         connect(saveCloud, &QPushButton::clicked, this, [this, path] { emit cloudDriveSaveRequested(path); });
@@ -4333,9 +4337,9 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
             publish->setAccessibleName(QStringLiteral("发布这个已完成的 AI 视频到视频圈"));
             publish->setCursor(Qt::PointingHandCursor);
             publish->setStyleSheet(
-                QStringLiteral("QPushButton{background:#eef6fd;color:#0b67b7;border:0;border-radius:8px;"
+                QStringLiteral("QPushButton{background:#f0f0f0;color:#171717;border:0;border-radius:8px;"
                                "padding:8px 13px;text-align:left;font-weight:600;}"
-                               "QPushButton:hover{background:#dceefb;}"));
+                               "QPushButton:hover{background:#ededed;}"));
             publish->setVisible(runtime_->videoCircleAvailable);
             runtime_->videoCirclePublishButtons.append(publish);
             connect(publish, &QPushButton::clicked, this, [publishVideo] { publishVideo(); });
@@ -4397,10 +4401,10 @@ void AgentChatPanel::appendTextMediaCards(const QString& messageId, const QStrin
         button->setMaximumWidth(320);
         button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         button->setStyleSheet(
-            UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f3f8ff;border:1px solid #c9ddf7;"
-                                            "border-radius:10px;color:#175a9e;padding:11px 15px;"
+            UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #dedede;"
+                                            "border-radius:10px;color:#171717;padding:11px 15px;"
                                             "text-align:left;font-size: @detail;}"
-                                            "QPushButton:hover{background:#e9f3ff;border-color:#87b9ef;}")));
+                                            "QPushButton:hover{background:#f0f0f0;border-color:#171717;}")));
         if (mention.video) {
             connect(button, &QPushButton::clicked, this, [this, path = mention.path] {
                 if (QFileInfo(path).isFile() && openVideo_)
@@ -5028,7 +5032,7 @@ void AgentChatPanel::refreshComposerMediaTray() {
             card->setFixedSize(UiZoom::s(136), UiZoom::s(90));
             UiZoom::setStyle(card, QStringLiteral("QWidget#agentFileDraftCard, QWidget#agentImageDraftCard, "
                                                   "QWidget#agentVideoDraftCard{background:#ffffff;"
-                                                  "border:1px solid #dfeaf3;border-radius:10px;}"));
+                                                  "border:1px solid #ededed;border-radius:10px;}"));
             auto* cover = new QLabel(card);
             cover->setGeometry(0, 0, UiZoom::s(136), UiZoom::s(70));
             cover->setScaledContents(true);
@@ -5039,7 +5043,7 @@ void AgentChatPanel::refreshComposerMediaTray() {
                 document->addResource(QTextDocument::ImageResource, QUrl(name), marker);
                 cover->setAlignment(Qt::AlignCenter);
                 cover->setText(QStringLiteral("文件\n%1").arg(QFileInfo(path).suffix().left(12).toUpper()));
-                UiZoom::setStyle(cover, QStringLiteral("background:#eff7ff;color:#4385b8;"
+                UiZoom::setStyle(cover, QStringLiteral("background:#f5f5f5;color:#171717;"
                                                        "border:none;border-radius:9px;font-size:@metadata;"));
             } else if (video) {
                 QImage marker(1, 1, QImage::Format_ARGB32_Premultiplied);
@@ -5082,16 +5086,16 @@ void AgentChatPanel::refreshComposerMediaTray() {
                          QFileInfo(path).fileName()));
             remove->setGeometry(UiZoom::s(109), UiZoom::s(2), UiZoom::s(25), UiZoom::s(25));
             remove->setCursor(Qt::PointingHandCursor);
-            UiZoom::setStyle(remove, QStringLiteral("QPushButton{background:#ffffff;border:1px solid #dfebf3;"
-                                                    "border-radius:12px;color:#7892a8;}"
-                                                    "QPushButton:hover{background:#fff0f3;border-color:#f4d5df;"
-                                                    "color:#bd526b;}"));
+            UiZoom::setStyle(remove, QStringLiteral("QPushButton{background:#ffffff;border:1px solid #ededed;"
+                                                    "border-radius:12px;color:#a3a3a3;}"
+                                                    "QPushButton:hover{background:#f5f5f5;border-color:#dedede;"
+                                                    "color:#c62828;}"));
             connect(remove, &QPushButton::clicked, this, [this, name] { removeComposerMedia(name); });
             auto* label = new QLabel(QFileInfo(path).fileName().replace(QLatin1Char('\n'), QLatin1Char(' ')), card);
             label->setTextFormat(Qt::PlainText);
             label->setGeometry(UiZoom::s(4), UiZoom::s(72), UiZoom::s(128), UiZoom::s(16));
             label->setText(label->fontMetrics().elidedText(label->text(), Qt::ElideMiddle, UiZoom::s(124)));
-            UiZoom::setStyle(label, QStringLiteral("color:#39566e;background:transparent;"
+            UiZoom::setStyle(label, QStringLiteral("color:#171717;background:transparent;"
                                                    "border:none;font-size: @metadata;"));
             row->addWidget(card);
         }
@@ -5111,8 +5115,8 @@ void AgentChatPanel::refreshComposerMediaTray() {
             layout->addWidget(cancel);
             UiZoom::setStyle(
                 loading,
-                QStringLiteral("QWidget{color:#667085;background:#f3f7fb;border-radius:8px;font-size: @metadata;}"
-                               "QPushButton{color:#0b67b7;border:0;padding:3px;}"));
+                QStringLiteral("QWidget{color:#737373;background:#f5f5f5;border-radius:8px;font-size: @metadata;}"
+                               "QPushButton{color:#171717;border:0;padding:3px;}"));
             row->addWidget(loading);
         }
         row->addStretch(1);
@@ -5240,7 +5244,7 @@ void AgentChatPanel::appendUserVideos(const QString& messageId, const QStringLis
         });
         layout->addWidget(preview);
         auto* name = new QLabel(QFileInfo(path).fileName(), card);
-        UiZoom::setStyle(name, QStringLiteral("color:#172033;background:transparent;border:0;font-size: @metadata;"));
+        UiZoom::setStyle(name, QStringLiteral("color:#171717;background:transparent;border:0;font-size: @metadata;"));
         name->setText(name->fontMetrics().elidedText(name->text(), Qt::ElideMiddle, 238));
         name->setToolTip(path);
         layout->addWidget(name);
@@ -5412,10 +5416,10 @@ void AgentChatPanel::setRunning(bool running) {
     runtime_->send->setStyleSheet(
         UiZoom::scaleQss(QStringLiteral("QPushButton#agentSendButton{background:%1;color:#ffffff;"
                                         "border:none;border-radius:18px;padding:0;}"
-                                        "QPushButton#agentSendButton:hover{background:#095a9f;}"
-                                        "QPushButton#agentSendButton:pressed{background:#084d87;}"
-                                        "QPushButton#agentSendButton:disabled{background:#b8d3e8;"
-                                        "color:#eef6ff;}")
+                                        "QPushButton#agentSendButton:hover{background:#171717;}"
+                                        "QPushButton#agentSendButton:pressed{background:#171717;}"
+                                        "QPushButton#agentSendButton:disabled{background:#d4d4d4;"
+                                        "color:#f5f5f5;}")
                              .arg(kAccent)));
     runtime_->stop->setVisible(running);
     runtime_->editor->positionCornerAction();
@@ -5469,10 +5473,10 @@ void AgentChatPanel::refreshContextSize() {
               if (status->error && !status->usage.samplingValid) text = QStringLiteral("上下文状态暂不可用");
               else {
                   usagePercent = usage.usedPercent.value_or(-1);
-                  const auto tone = usagePercent >= 90 ? QStringLiteral("#dc2626")
-                                    : usagePercent >= 70 ? QStringLiteral("#d97706")
-                                                         : QStringLiteral("#2563eb");
-                  text = QStringLiteral("<span style='color:#172033;'>%1</span>"
+                  const auto tone = usagePercent >= 90 ? QStringLiteral("#c62828")
+                                    : usagePercent >= 70 ? QStringLiteral("#737373")
+                                                         : QStringLiteral("#171717");
+                  text = QStringLiteral("<span style='color:#171717;'>%1</span>"
                                         "<b style='color:%2;'>%3</b>")
                       .arg(status->historyIndexRecovery ? QStringLiteral("摘要不完整 · ")
                                                        : QStringLiteral("上下文 · "),
@@ -5507,11 +5511,11 @@ void AgentChatPanel::refreshContextSize() {
     if (status->error) detail << QStringLiteral("整理未完成，原始记录保留。");
     if (runtime_->contextUsageBar) {
         if (usagePercent >= 0) {
-            const auto tone = usagePercent >= 90 ? QStringLiteral("#dc2626")
-                              : usagePercent >= 70 ? QStringLiteral("#d97706")
-                                                   : QStringLiteral("#2563eb");
+            const auto tone = usagePercent >= 90 ? QStringLiteral("#c62828")
+                              : usagePercent >= 70 ? QStringLiteral("#737373")
+                                                   : QStringLiteral("#171717");
             runtime_->contextUsageBar->setStyleSheet(
-                QStringLiteral("QProgressBar#agentContextUsageBar{background:#e5e9f0;border:0;"
+                QStringLiteral("QProgressBar#agentContextUsageBar{background:#ededed;border:0;"
                                "border-radius:2px;}"
                                "QProgressBar#agentContextUsageBar::chunk{background:%1;"
                                "border-radius:2px;}")

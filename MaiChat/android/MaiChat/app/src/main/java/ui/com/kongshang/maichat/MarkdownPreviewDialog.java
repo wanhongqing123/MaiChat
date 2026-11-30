@@ -67,7 +67,7 @@ final class MarkdownPreviewDialog {
         LinearLayout frame = new LinearLayout(activity);
         frame.setId(android.R.id.content);
         frame.setOrientation(LinearLayout.VERTICAL);
-        frame.setBackgroundColor(MaiChatTheme.PANEL);
+        frame.setBackground(MaiChatTheme.popup(16, activity));
         TextView header = MaiChatTheme.label(activity, displayName,
             MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         header.setPadding(MaiChatTheme.dp(activity, 16), 0, MaiChatTheme.dp(activity, 16), 0);
@@ -154,7 +154,7 @@ final class MarkdownPreviewDialog {
         button.setAllCaps(false);
         button.setGravity(Gravity.CENTER);
         button.setPadding(MaiChatTheme.dp(activity, 12), 0, MaiChatTheme.dp(activity, 12), 0);
-        button.setBackground(MaiChatTheme.bordered(Color.rgb(245, 247, 250), MaiChatTheme.BORDER, 9, activity));
+        button.setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.BORDER, 9, activity));
         return button;
     }
 

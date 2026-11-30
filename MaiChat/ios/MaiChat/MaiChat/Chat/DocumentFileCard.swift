@@ -269,7 +269,7 @@ struct DocumentFileCardContent: View {
                             Image(uiImage: image).resizable().scaledToFit()
                                 .accessibilityLabel("文档首屏预览").accessibilityIdentifier(thumbnailIdentifier)
                         } else if loadedID == loadID, failed {
-                            Image(systemName: "doc.text").foregroundStyle(RemoteIMStyle.blue)
+                            Image(systemName: "doc.text").foregroundStyle(AppAppearance.accent)
                                 .font(AppTypography.symbol(size: 36))
                                 .accessibilityLabel("文档预览不可用")
                                 .accessibilityIdentifier(thumbnailIdentifier.replacingOccurrences(of: "thumbnail-", with: "thumbnail-unavailable-"))
@@ -280,7 +280,7 @@ struct DocumentFileCardContent: View {
                 .padding(.top, !decorated && DocumentThumbnail.kind(request.attachment) != nil ? 8 : 0)
         }
         .frame(maxWidth: 280, alignment: .leading)
-        .background(decorated ? RemoteIMStyle.blueSoft : Color.clear)
+        .background(decorated ? AppAppearance.accentSoft : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(decorated ? RemoteIMStyle.border : .clear, lineWidth: 1))
         .task(id: loadID) { await load() }

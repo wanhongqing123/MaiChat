@@ -76,7 +76,7 @@ final class AIAssistantTaskDialog {
         content.addView(owner);
         content.addView(text("执行沿用该会话的模型与审批策略，可能消耗模型额度。所属设备的 MaiChat 须保持运行、唤醒和联网；手机挂起、强制退出或关闭 App 后不保证执行。", true));
         notice = text("", true);
-        notice.setTextColor(MaiChatTheme.RED);
+        notice.setTextColor(MaiChatTheme.DANGER);
         content.addView(notice);
         body = column();
         content.addView(body);
@@ -422,7 +422,7 @@ final class AIAssistantTaskDialog {
     private Button button(String value, View.OnClickListener listener) {
         Button view = new Button(activity); view.setText(value); view.setAllCaps(false);
         MaiChatTypography.apply(view, MaiChatTypographyTokens.Role.DETAIL);
-        view.setTextColor(MaiChatTheme.BLUE); view.setMinHeight(dp(44));
+        view.setTextColor(MaiChatTheme.ACCENT); view.setMinHeight(dp(44));
         view.setOnClickListener(listener); controls.add(view); return view;
     }
     private EditText edit(String hint, String tag, boolean multiline) {

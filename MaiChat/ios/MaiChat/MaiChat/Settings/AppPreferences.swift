@@ -73,6 +73,9 @@ private struct AppPreferencesModifier: ViewModifier {
         let choice = AppTextSize(rawValue: textSize) ?? AppTypographyTokens.defaultPreset
         let scale = AppTypography.scale(choice, category: AppTypography.category(systemTextSize))
         content
+            // Native controls and links inherit the same neutral accent as custom UI.
+            .tint(AppAppearance.accent)
+            .foregroundStyle(AppAppearance.text)
             .preferredColorScheme((AppTheme(rawValue: theme) ?? .system).colorScheme)
             .dynamicTypeSize(choice.dynamicTypeSize ?? systemTextSize)
             .environment(\.appTextScale, scale)

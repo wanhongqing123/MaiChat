@@ -37,7 +37,7 @@ public final class MarkdownContentView extends LinearLayout {
             setFocusable(false);
             setHorizontalScrollBarEnabled(true);
             setScrollbarFadingEnabled(false);
-            setBackground(MaiChatTheme.bordered(Color.rgb(244, 246, 249), MaiChatTheme.BORDER, 8, context));
+            setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.BORDER, 8, context));
         }
         void preservePositionForLayout() { if (pendingScroll < 0) pendingScroll = getScrollX(); }
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {

@@ -22,10 +22,10 @@
 namespace {
 
 // 配色取自 MainWindow.cpp，别在这儿另起一套。
-const char* const kInkFaint = "#98a2b3";
-const char* const kLine = "#e2e8f0";
-const char* const kAccent = "#0b67b7";
-const char* const kAccentWash = "#edf8ff";
+const char* const kInkFaint = "#a3a3a3";
+const char* const kLine = "#dedede";
+const char* const kAccent = "#171717";
+const char* const kAccentWash = "#f5f5f5";
 
 QRect sessionMenuRect(const QRect& itemRect) {
     const QRect row = itemRect.adjusted(UiZoom::s(30), UiZoom::s(2),
@@ -54,12 +54,12 @@ public:
             const QRect card = option.rect.adjusted(UiZoom::s(7), UiZoom::s(3),
                                                      -UiZoom::s(7), -UiZoom::s(3));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#eaf1f7")));
+            painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
             painter->drawRoundedRect(card, UiZoom::s(7), UiZoom::s(7));
             const bool collapsed = index.data(Qt::UserRole + 8).toBool();
             const int arrowX = card.left() + UiZoom::s(14);
             const int centerY = card.center().y();
-            painter->setPen(QPen(QColor(QStringLiteral("#587187")), UiZoom::s(2)));
+            painter->setPen(QPen(QColor(QStringLiteral("#737373")), UiZoom::s(2)));
             if (collapsed) {
                 painter->drawLine(arrowX - UiZoom::s(2), centerY - UiZoom::s(3),
                                   arrowX + UiZoom::s(2), centerY);
@@ -76,7 +76,7 @@ public:
             QFont font = option.font;
             if (remote && index.data(Qt::UserRole + 6).toBool()) {
                 const QRect add = deviceCreateRect(option.rect);
-                painter->setPen(QColor(QStringLiteral("#0b67b7")));
+                painter->setPen(QColor(QStringLiteral("#171717")));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Title));
                 font.setBold(false);
                 painter->setFont(font);
@@ -86,20 +86,20 @@ public:
             const QRect badge(card.right() - countWidth - UiZoom::s(8),
                               centerY - UiZoom::s(10), countWidth, UiZoom::s(20));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#dbe7f1")));
+            painter->setBrush(QColor(QStringLiteral("#dedede")));
             painter->drawRoundedRect(badge, UiZoom::s(10), UiZoom::s(10));
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
             font.setBold(true);
             painter->setFont(font);
-            painter->setPen(QColor(QStringLiteral("#516a82")));
+            painter->setPen(QColor(QStringLiteral("#737373")));
             painter->drawText(badge, Qt::AlignCenter, QString::number(count));
             int textRight = badge.left() - UiZoom::s(8);
             if (remote) {
                 const bool online = index.data(Qt::UserRole + 6).toBool();
                 const QRect status(textRight - UiZoom::s(38), card.top(),
                                    UiZoom::s(38), card.height());
-                painter->setPen(online ? QColor(QStringLiteral("#2b8060")) :
-                                         QColor(QStringLiteral("#98a2b3")));
+                painter->setPen(online ? QColor(QStringLiteral("#737373")) :
+                                         QColor(QStringLiteral("#a3a3a3")));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
                 font.setBold(false);
                 painter->setFont(font);
@@ -115,7 +115,7 @@ public:
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
             font.setBold(true);
             painter->setFont(font);
-            painter->setPen(QColor(QStringLiteral("#344e67")));
+            painter->setPen(QColor(QStringLiteral("#171717")));
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
                               painter->fontMetrics().elidedText(
                                   index.data(Qt::UserRole + 4).toString(), Qt::ElideRight,
@@ -127,11 +127,11 @@ public:
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
-                painter->setBrush(QColor(selected ? QStringLiteral("#dff1fc") :
-                                             QStringLiteral("#f0f5f9")));
+                painter->setBrush(QColor(selected ? QStringLiteral("#ededed") :
+                                             QStringLiteral("#f5f5f5")));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
-            painter->setPen(QPen(QColor(QStringLiteral("#dbe5ed")), UiZoom::s(1)));
+            painter->setPen(QPen(QColor(QStringLiteral("#dedede")), UiZoom::s(1)));
             const int railX = option.rect.left() + UiZoom::s(22);
             painter->drawLine(railX, option.rect.top(), railX, option.rect.bottom());
             QFont font = option.font;
@@ -140,8 +140,8 @@ public:
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
             font.setBold(selected);
             painter->setFont(font);
-            painter->setPen(QColor(selected ? QStringLiteral("#0b466f") :
-                                       QStringLiteral("#26384b")));
+            painter->setPen(QColor(selected ? QStringLiteral("#171717") :
+                                       QStringLiteral("#171717")));
             const bool hasMenu = !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool();
             const QRect title = row.adjusted(UiZoom::s(11), 0,
@@ -151,7 +151,7 @@ public:
                                                                  Qt::ElideRight, title.width()));
             if (hasMenu) {
                 const QRect menu = sessionMenuRect(option.rect);
-                painter->setPen(QColor(QStringLiteral("#607589")));
+                painter->setPen(QColor(QStringLiteral("#737373")));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Heading3));
                 font.setBold(true);
                 painter->setFont(font);
@@ -222,7 +222,7 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     setObjectName(QStringLiteral("agentSessionList"));
     setMinimumWidth(UiZoom::s(210));
     UiZoom::setStyle(this,
-        QStringLiteral("QWidget#agentSessionList{background:#fafbfd;"
+        QStringLiteral("QWidget#agentSessionList{background:#fafafa;"
                        "border-right:1px solid %1;}").arg(kLine));
 
     auto* column = new QVBoxLayout(this);
@@ -247,8 +247,8 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
         "QListWidget#agentSessionEntries QScrollBar:vertical{"
         "background:transparent;width:8px;margin:0;}"
         "QListWidget#agentSessionEntries QScrollBar::handle:vertical{"
-        "background:#d3dae4;border-radius:4px;min-height:24px;}"
-        "QListWidget#agentSessionEntries QScrollBar::handle:vertical:hover{background:#b9c3d1;}"
+        "background:#dedede;border-radius:4px;min-height:24px;}"
+        "QListWidget#agentSessionEntries QScrollBar::handle:vertical:hover{background:#b3b3b3;}"
         "QListWidget#agentSessionEntries QScrollBar::add-line:vertical,"
         "QListWidget#agentSessionEntries QScrollBar::sub-line:vertical{"
         "height:0;border:0;background:transparent;}"
@@ -267,7 +267,7 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     UiZoom::setStyle(runtime_->localCreate, QStringLiteral(
         "QPushButton{background:transparent;border:none;padding:0;color:%1;border-radius:4px;}"
         "QPushButton:hover,QPushButton:focus{background:%2;}"
-        "QPushButton:pressed{background:#dbe7f1;}").arg(kAccent, kAccentWash));
+        "QPushButton:pressed{background:#dedede;}").arg(kAccent, kAccentWash));
     runtime_->localCreate->hide();
     connect(runtime_->localCreate, &QPushButton::clicked, this,
             [this] { emit newSessionRequested(); });
@@ -372,9 +372,9 @@ void AgentSessionList::showRemoteSessionMenu(const QJsonObject& session, const Q
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentRemoteSessionMenu"));
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:4px;}"
-        "QMenu::item{color:#b42318;padding:8px 16px;border-radius:5px;}"
-        "QMenu::item:selected{background:#fff1f2;}"));
+        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu::item{color:#c62828;padding:8px 16px;border-radius:5px;}"
+        "QMenu::item:selected{background:#f5f5f5;}"));
     QAction* remove = menu->addAction(QStringLiteral("删除对话"));
     remove->setObjectName(QStringLiteral("agentRemoteDeleteSessionAction"));
     connect(remove, &QAction::triggered, this,
@@ -388,9 +388,9 @@ void AgentSessionList::showRemoteDeviceMenu(const QJsonObject& device, const QPo
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentRemoteDeviceMenu"));
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:4px;}"
-        "QMenu::item{color:#172033;padding:8px 16px;border-radius:5px;}"
-        "QMenu::item:selected{background:#edf8ff;color:#0b67b7;}"));
+        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu::item{color:#171717;padding:8px 16px;border-radius:5px;}"
+        "QMenu::item:selected{background:#f5f5f5;color:#171717;}"));
     QAction* create = menu->addAction(QStringLiteral("在此设备新建对话"));
     create->setObjectName(QStringLiteral("agentRemoteCreateSessionAction"));
     connect(create, &QAction::triggered, this,
@@ -404,9 +404,9 @@ void AgentSessionList::showLocalSessionMenu(const QString& sessionId,
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentSessionMenu"));
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:4px;}"
-        "QMenu::item{color:#b42318;padding:8px 16px;border-radius:5px;}"
-        "QMenu::item:selected{background:#fff1f2;}"));
+        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu::item{color:#c62828;padding:8px 16px;border-radius:5px;}"
+        "QMenu::item:selected{background:#f5f5f5;}"));
     QAction* remove = menu->addAction(QStringLiteral("删除对话"));
     remove->setObjectName(QStringLiteral("agentDeleteSessionAction"));
     connect(remove, &QAction::triggered, this,

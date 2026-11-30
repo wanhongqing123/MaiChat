@@ -1,4 +1,4 @@
-// Native Canvas pixels verify real decor capture without starting accounts, networking or Agent.
+// Native Canvas verifies the opaque menu shell over colored decor without accounts or Agent.
 package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
@@ -28,41 +28,30 @@ import org.robolectric.annotation.GraphicsMode;
 @Config(sdk = 34, manifest = Config.NONE, qualifiers = "w400dp-h800dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public final class AIAssistantMenuBackdropTest {
-    @Test public void actualDecorColorsAreVisibleThroughFrostAndTheBoundaryIsSoftened() {
+    @Test public void coloredDecorCannotTintTheOpaqueMenuSurface() {
         Fixture fixture = new Fixture();
         Drawable backdrop = AIAssistantMenuBackdrop.capture(fixture.activity, fixture.anchor, 240, 0, 8);
         Bitmap pixels = render(backdrop, 240, 160);
         try {
-            int left = pixels.getPixel(20, 60), right = pixels.getPixel(220, 60);
-            assertTrue("The captured left part must retain its red source through the gray frost",
-                Color.red(left) > Color.blue(left) + 4);
-            assertTrue("The captured right part must retain its blue source through the gray frost",
-                Color.blue(right) > Color.red(right) + 4);
-            int softened = pixels.getPixel(36, 60);
-            assertTrue("Blur must blend across the source's sharp red/blue boundary",
-                Color.blue(softened) > Color.blue(left));
-            assertTrue("The gray material must soften the source's saturated colors",
-                Color.green(left) > 180 && Color.green(right) > 180);
+            // The previous frosted material intentionally leaked RGB decor. The new UI contract
+            // requires an opaque neutral panel; the original decor remains unmodified underneath.
+            assertEquals(MaiChatTheme.PANEL, pixels.getPixel(20, 60));
+            assertEquals(MaiChatTheme.PANEL, pixels.getPixel(220, 60));
         } finally {
             pixels.recycle();
             fixture.activity.finish();
         }
     }
 
-    @Test public void expandingOnlyRevealsMoreBackdropWithoutStretchingExistingPixels() {
+    @Test public void expandingKeepsExistingPixelsAndFillsTheNewArea() {
         Fixture fixture = new Fixture();
         Drawable backdrop = AIAssistantMenuBackdrop.capture(fixture.activity, fixture.anchor, 240, 0, 8);
         Bitmap collapsed = render(backdrop, 240, 160);
         Bitmap expanded = render(backdrop, 240, 500);
         try {
-            assertEquals("The top backdrop must remain physically anchored when options expand",
-                collapsed.getPixel(20, 40), expanded.getPixel(20, 40));
+            assertEquals(collapsed.getPixel(20, 40), expanded.getPixel(20, 40));
             assertEquals(collapsed.getPixel(20, 100), expanded.getPixel(20, 100));
-            int top = expanded.getPixel(20, 40), bottom = expanded.getPixel(20, 450);
-            assertTrue("Expansion must reveal the green lower source rather than stretch the top; "
-                    + fixture.diagnostics(backdrop) + "; top=" + Integer.toHexString(top)
-                    + "; bottom=" + Integer.toHexString(bottom),
-                Color.green(bottom) > Color.red(bottom) + 4 && Color.red(top) > Color.green(top) + 4);
+            assertEquals(MaiChatTheme.PANEL, expanded.getPixel(20, 450));
         } finally {
             collapsed.recycle();
             expanded.recycle();
@@ -104,6 +93,7 @@ public final class AIAssistantMenuBackdropTest {
         final View anchor = new View(activity);
 
         Fixture() {
+            MaiChatTheme.configure(activity);
             FrameLayout host = new FrameLayout(activity);
             host.addView(new Pattern(activity), new FrameLayout.LayoutParams(-1, -1));
             FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(40, 40, Gravity.TOP | Gravity.RIGHT);
@@ -116,33 +106,6 @@ public final class AIAssistantMenuBackdropTest {
             decor.layout(0, 0, 400, 800);
         }
 
-        String diagnostics(Drawable backdrop) {
-            View decor = activity.getWindow().getDecorView();
-            Rect visible = new Rect();
-            decor.getWindowVisibleDisplayFrame(visible);
-            int[] decorPosition = new int[2], anchorPosition = new int[2];
-            decor.getLocationOnScreen(decorPosition);
-            anchor.getLocationOnScreen(anchorPosition);
-            String dimensions;
-            try {
-                java.lang.reflect.Field width = backdrop.getClass().getDeclaredField("capturedWidth");
-                java.lang.reflect.Field height = backdrop.getClass().getDeclaredField("capturedHeight");
-                java.lang.reflect.Field bitmap = backdrop.getClass().getDeclaredField("backdrop");
-                width.setAccessible(true);
-                height.setAccessible(true);
-                bitmap.setAccessible(true);
-                Bitmap capture = (Bitmap) bitmap.get(backdrop);
-                dimensions = width.getInt(backdrop) + "x" + height.getInt(backdrop)
-                    + ", bitmap=" + (capture == null ? "null"
-                    : capture.getWidth() + "x" + capture.getHeight());
-            } catch (ReflectiveOperationException failure) {
-                dimensions = failure.getClass().getSimpleName();
-            }
-            return "visible=" + visible + ", decor=" + decorPosition[0] + "," + decorPosition[1]
-                + "," + decor.getWidth() + "x" + decor.getHeight() + ", anchor="
-                + anchorPosition[0] + "," + anchorPosition[1] + "," + anchor.getWidth()
-                + "x" + anchor.getHeight() + ", captured=" + dimensions;
-        }
     }
 
     private static final class Pattern extends View {

@@ -18,6 +18,7 @@
 #include <QWidgetAction>
 
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 
 class MaiVideoVolumePopup final : public QMenu {
 public:
@@ -100,9 +101,9 @@ protected:
         // 自绘背景保留逐像素 alpha 和圆角，内容由 QWidgetAction 的真实控件绘制。
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(42, 42, 42, 220));
-        painter.drawRoundedRect(QRectF(rect()), 9, 9);
+        painter.setPen(QPen(UiPalette::popupBorder(true), 2));
+        painter.setBrush(QColor(QStringLiteral("#262626")));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 12, 12);
     }
 
     void showEvent(QShowEvent* event) override {

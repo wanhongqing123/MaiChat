@@ -37,7 +37,6 @@ import org.json.JSONObject;
 
 final class MaiCloudDriveDialog {
     private static final long MAX_THUMBNAIL_BYTES = 2L * 1024 * 1024;
-    private static final int PAGE_COLOR = Color.rgb(242, 242, 247);
     private static final ExecutorService VOD_WORKERS = Executors.newFixedThreadPool(2,
         runnable -> new Thread(runnable, "maichat-cloud-vod"));
     private static final class CappedScrollView extends ScrollView {
@@ -130,7 +129,13 @@ final class MaiCloudDriveDialog {
         clearThumbnails();
         page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(PAGE_COLOR);
+        page.setBackgroundColor(MaiChatTheme.GROUPED_PAGE);
+        // The embedded tab stays edge-to-edge; the modal sheet uses the shared visible shell.
+        if (!embedded) {
+            page.setBackground(MaiChatTheme.popup(16, activity));
+            page.setPadding(dp(2), dp(2), dp(2), dp(2));
+            page.setClipToOutline(true);
+        }
         page.setContentDescription("云盘页面");
         page.addView(navigationBar(), new LinearLayout.LayoutParams(-1, dp(56)));
         ScrollView scroll = embedded ? new ScrollView(activity) : new CappedScrollView(activity,
@@ -145,7 +150,7 @@ final class MaiCloudDriveDialog {
         status = label("", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         status.setContentDescription("云盘状态");
         status.setPadding(dp(12), dp(10), dp(12), dp(10));
-        status.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 12, activity));
+        status.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 12, activity));
         status.setVisibility(View.GONE);
         list.addView(status, row());
         progress = new ProgressBar(activity, null,
@@ -210,7 +215,7 @@ final class MaiCloudDriveDialog {
     private View quotaCard() {
         LinearLayout card = card();
         card.setPadding(dp(17), dp(17), dp(17), dp(17));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 16, activity));
+        card.setBackground(MaiChatTheme.popup(16, activity));
         card.setContentDescription("云盘空间");
         LinearLayout heading = new LinearLayout(activity);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -227,8 +232,8 @@ final class MaiCloudDriveDialog {
         card.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         quotaProgress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         quotaProgress.setMax(1000);
-        quotaProgress.setProgressTintList(ColorStateList.valueOf(MaiChatTheme.BLUE));
-        quotaProgress.setProgressBackgroundTintList(ColorStateList.valueOf(Color.rgb(229, 229, 234)));
+        quotaProgress.setProgressTintList(ColorStateList.valueOf(MaiChatTheme.ACCENT));
+        quotaProgress.setProgressBackgroundTintList(ColorStateList.valueOf(MaiChatTheme.BORDER));
         LinearLayout.LayoutParams meterParams = new LinearLayout.LayoutParams(-1, dp(4));
         meterParams.topMargin = dp(14);
         meterParams.bottomMargin = dp(13);
@@ -442,8 +447,8 @@ final class MaiCloudDriveDialog {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout icon = new FrameLayout(activity);
-        icon.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 12, activity));
-        icon.addView(new CloudIconView(CloudIconView.FOLDER, MaiChatTheme.BLUE),
+        icon.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 12, activity));
+        icon.addView(new CloudIconView(CloudIconView.FOLDER, MaiChatTheme.ACCENT),
             new FrameLayout.LayoutParams(-1, -1));
         card.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(56)));
         TextView title = label(name, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
@@ -454,7 +459,7 @@ final class MaiCloudDriveDialog {
         titleParams.leftMargin = dp(14);
         titleParams.rightMargin = dp(8);
         card.addView(title, titleParams);
-        card.addView(new CloudIconView(CloudIconView.CHEVRON, Color.rgb(142, 142, 147)),
+        card.addView(new CloudIconView(CloudIconView.CHEVRON, MaiChatTheme.SECONDARY),
             new LinearLayout.LayoutParams(dp(20), dp(24)));
         card.setContentDescription(name + "，文件夹");
         card.setOnClickListener(ignored -> browse(id));
@@ -676,7 +681,7 @@ final class MaiCloudDriveDialog {
         if (!directory.currentId().isEmpty()) {
             LinearLayout path = new LinearLayout(activity);
             path.setGravity(Gravity.CENTER_VERTICAL);
-            TextView root = label("我的云盘", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.BLUE);
+            TextView root = label("我的云盘", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.ACCENT);
             root.setPadding(0, dp(10), dp(8), dp(10));
             root.setContentDescription("返回云盘根目录");
             root.setOnClickListener(ignored -> browse(""));
@@ -701,7 +706,7 @@ final class MaiCloudDriveDialog {
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(12), dp(38), dp(12), dp(38));
             ProgressBar spinner = new ProgressBar(activity);
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(MaiChatTheme.BLUE));
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(MaiChatTheme.ACCENT));
             spinner.setContentDescription("正在加载云盘");
             empty.addView(spinner, new LinearLayout.LayoutParams(dp(30), dp(30)));
             library.addView(empty, new LinearLayout.LayoutParams(-1, -2));
@@ -719,10 +724,10 @@ final class MaiCloudDriveDialog {
         card.setContentDescription((image ? "查看图片：" : "播放视频：") + name);
         card.setOnLongClickListener(ignored -> { showMediaMenu(item); return true; });
         FrameLayout cover = new FrameLayout(activity);
-        cover.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 12, activity));
+        cover.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 12, activity));
         cover.setClipToOutline(true);
         View placeholder = new CloudIconView(image ? CloudIconView.IMAGE : CloudIconView.PLAY,
-            MaiChatTheme.BLUE);
+            MaiChatTheme.ACCENT);
         cover.addView(placeholder, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
         ImageView thumbnail = new ImageView(activity);
         thumbnail.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -747,7 +752,7 @@ final class MaiCloudDriveDialog {
         filename.setSingleLine(true);
         filename.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         details.addView(filename, new LinearLayout.LayoutParams(-1, -2));
-        TextView size = label(sizeText(bytes), MaiChatTypographyTokens.Role.METADATA, Color.rgb(142, 142, 147));
+        TextView size = label(sizeText(bytes), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
         LinearLayout.LayoutParams sizeParams = new LinearLayout.LayoutParams(-1, -2);
         sizeParams.topMargin = dp(5);
         details.addView(size, sizeParams);
@@ -1021,7 +1026,7 @@ final class MaiCloudDriveDialog {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(MaiChatTheme.rounded(Color.WHITE, 14, activity));
+        card.setBackground(MaiChatTheme.popup(14, activity));
         return card;
     }
 
@@ -1047,10 +1052,10 @@ final class MaiCloudDriveDialog {
         button.setStateListAnimator(null);
         boolean primary = title.equals("继续上传");
         boolean destructive = title.equals("删除") || title.equals("放弃");
-        button.setTextColor(primary ? Color.WHITE :
-            destructive ? MaiChatTheme.RED : MaiChatTheme.BLUE_DARK);
-        button.setBackground(primary ? MaiChatTheme.rounded(MaiChatTheme.BLUE, 10, activity) :
-            MaiChatTheme.bordered(destructive ? Color.WHITE : MaiChatTheme.BLUE_SOFT,
+        button.setTextColor(primary ? MaiChatTheme.ON_ACCENT :
+            destructive ? MaiChatTheme.DANGER : MaiChatTheme.LINK);
+        button.setBackground(primary ? MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, activity) :
+            MaiChatTheme.bordered(destructive ? MaiChatTheme.PANEL : MaiChatTheme.ACCENT_SOFT,
                 MaiChatTheme.BORDER, 10, activity));
         button.setOnClickListener(ignored -> action.run());
         return button;

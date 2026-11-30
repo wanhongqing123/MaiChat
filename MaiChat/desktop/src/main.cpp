@@ -1,6 +1,7 @@
 // 文件作用：桌面端应用功能；main 负责桌面程序入口、服务初始化和事件循环，本文件给出其实现。
 // 直接依赖：app/RemoteIMApplication.h、auth/DesktopAuthClient.h、logging/AppLog.h。
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -71,6 +72,7 @@ int main(int argc, char* argv[]) {
 #endif
 
     QApplication app(argc, argv);
+    UiPalette::apply(app);
     // 独立应用身份：数据落 %APPDATA%\MaiChat\Desktop IM（macOS 同理在 Application Support 下），
     // 与其它应用的数据树分开。
     QApplication::setApplicationName(QStringLiteral("Desktop IM"));

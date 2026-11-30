@@ -53,7 +53,7 @@ public final class FriendQrScanActivity extends MaiChatBaseActivity {
         super.onCreate(state);
         openingDesktop = state != null && state.getBoolean(KEY_DESKTOP_OPEN);
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF101829);
+        root.setBackgroundColor(0xFF171717);
         previewView = new PreviewView(this);
         root.addView(previewView, new FrameLayout.LayoutParams(-1, -1));
         View frame = new View(this);

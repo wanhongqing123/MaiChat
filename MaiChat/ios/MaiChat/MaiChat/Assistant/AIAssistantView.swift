@@ -142,7 +142,7 @@ struct AIAssistantView: View {
                     .frame(width: width)
                     .padding(.top, safeAreaInsets.top)
                     .padding(.bottom, safeAreaInsets.bottom)
-                    .background(Color(uiColor: .systemBackground))
+                    .background(AppAppearance.page)
                     .overlay {
                         Color.black.opacity(backdropOpacity).allowsHitTesting(false)
                     }
@@ -178,7 +178,7 @@ struct AIAssistantView: View {
                                 ProgressView()
                                 Text("正在读取 \(pending.deviceName) 的对话…")
                                     .font(AppTypography.metadata)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(AppAppearance.secondary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
@@ -233,7 +233,7 @@ struct AIAssistantView: View {
                             Text(model.error).font(AppTypography.metadata).textSelection(.enabled)
                             Spacer(minLength: 0)
                             Button { model.error = "" } label: { Image(systemName: "xmark") }
-                        }.foregroundStyle(.red).padding(12).background(Color.red.opacity(0.05))
+                        }.foregroundStyle(AppAppearance.danger).padding(12).background(AppAppearance.danger.opacity(0.05))
                     }
                     // 输入栏使用独立草稿和焦点状态；转写悬浮层由窗口顶层呈现，
                     // 不把转写卡片高度写回消息滚动视口。
@@ -268,7 +268,7 @@ struct AIAssistantView: View {
                     .remoteIMBarBackground(opacity: RemoteIMStyle.conversationBarOpacity)
                     .overlay(alignment: .top) { RemoteIMBarSeparator() }
                 }
-                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [])
+                .background(AppAppearance.page, ignoresSafeAreaEdges: [])
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let bottomBar { bottomBar }
@@ -345,11 +345,11 @@ struct AIAssistantView: View {
             // 不改变消息视口的排版尺寸，投影只由页面轮廓产生，不分散到原生子视图。
             .padding(.top, safeAreaInsets.top)
             .padding(.bottom, safeAreaInsets.bottom)
-            .background(Color(uiColor: .systemBackground))
+            .background(AppAppearance.page)
             .clipShape(card)
             .compositingGroup()
             .background {
-                card.fill(Color(uiColor: .systemBackground))
+                card.fill(AppAppearance.page)
                     .shadow(color: .black.opacity(0.15 * progress), radius: 18, x: -5, y: 0)
             }
             .scaleEffect(1 - 0.05 * progress, anchor: .leading)
@@ -369,7 +369,7 @@ struct AIAssistantView: View {
             MaiCloudDriveAgentPlaybackCache.shared.previewChanged(to: path)
         }
         .background {
-            Color(uiColor: .systemBackground)
+            AppAppearance.page
                 .overlay(Color.black.opacity(backdropOpacity))
                 .ignoresSafeArea()
         }
@@ -385,8 +385,10 @@ struct AIAssistantView: View {
         )) {
             AIAssistantBrowserScreen(browser: browser)
         }
-        .sheet(item: $sessionTaskOwner) { owner in
-            AISessionTaskManagementView(model: model, owner: owner)
+        .sheet(item: $sessionTaskOwner) {owner in
+            AppSheetSurface {
+                AISessionTaskManagementView(model: model, owner: owner)
+            }
         }
         .onChange(of: model.sessionTaskOwner?.id) { identity in
             if sessionTaskOwner?.id != identity { sessionTaskOwner = nil }
@@ -636,7 +638,7 @@ struct AIAssistantView: View {
                     Spacer(minLength: 4)
                     if let status {
                         HStack(spacing: 4) {
-                            Circle().fill(online == true ? RemoteIMStyle.green : Color.gray)
+                            Circle().fill(online == true ? AppAppearance.success : Color.gray)
                                 .frame(width: 5, height: 5)
                             AppText(status).font(AppTypography.metadata)
                         }
@@ -665,7 +667,7 @@ struct AIAssistantView: View {
                         .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .disabled(!device.online || model.remoteSessionMutationInProgress)
                 .accessibilityLabel("在\(title)上新建对话")
                 .accessibilityIdentifier("ai-remote-create-\(id)")
@@ -682,21 +684,21 @@ struct AIAssistantView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "square.and.pencil")
-                    .font(AppTypography.symbol(size: 14)).foregroundStyle(Color.blue)
+                    .font(AppTypography.symbol(size: 14)).foregroundStyle(AppAppearance.accent)
                 AppText("未发送草稿").font(AppTypography.body)
                 Spacer(minLength: 8)
                 if model.selected.isEmpty && model.selectedRemote == nil {
-                    Image(systemName: "checkmark").foregroundStyle(Color.blue)
+                    Image(systemName: "checkmark").foregroundStyle(AppAppearance.accent)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .padding(.leading, 34).padding(.trailing, 12)
             .background(model.selected.isEmpty && model.selectedRemote == nil
-                        ? RemoteIMStyle.blueSoft : Color.clear,
+                        ? AppAppearance.accentSoft : Color.clear,
                         in: RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
+        .foregroundStyle(AppAppearance.text)
         .accessibilityIdentifier("ai-conversation-empty-draft")
     }
 
@@ -715,7 +717,7 @@ struct AIAssistantView: View {
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if session.busy { ProgressView().controlSize(.small) }
-                    else if selected { Image(systemName: "checkmark").foregroundStyle(Color.blue) }
+                    else if selected { Image(systemName: "checkmark").foregroundStyle(AppAppearance.accent) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 .contentShape(Rectangle())
@@ -738,15 +740,15 @@ struct AIAssistantView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(AppTypography.symbol(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                     .frame(width: 36, height: 44)
             }
             .disabled(session.busy || model.isSubmitting || model.isCreatingConversation)
             .accessibilityLabel("更多操作：\(session.displayTitle)")
         }
-        .foregroundStyle(Color.primary)
+        .foregroundStyle(AppAppearance.text)
         .padding(.leading, 34).padding(.trailing, 4)
-        .background(selected ? RemoteIMStyle.blueSoft : Color.clear,
+        .background(selected ? AppAppearance.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -767,11 +769,11 @@ struct AIAssistantView: View {
                     if let updatedAt = session.updatedAt, updatedAt > 0 {
                         AppText(remoteUpdatedLabel(updatedAt))
                             .font(AppTypography.metadata)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                             .lineLimit(1)
                     }
                     if session.online && session.busy { ProgressView().controlSize(.small) }
-                    else if selected { Image(systemName: "checkmark").foregroundStyle(Color.blue) }
+                    else if selected { Image(systemName: "checkmark").foregroundStyle(AppAppearance.accent) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 .contentShape(Rectangle())
@@ -789,16 +791,16 @@ struct AIAssistantView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(AppTypography.symbol(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                     .frame(width: 36, height: 44)
             }
             .disabled(!session.online || session.busy || model.remoteSessionMutationInProgress)
             .accessibilityLabel("更多操作：\(session.displayTitle)")
             .accessibilityIdentifier("ai-remote-delete-\(session.id)")
         }
-        .foregroundStyle(Color.primary)
+        .foregroundStyle(AppAppearance.text)
         .padding(.leading, 34).padding(.trailing, 4)
-        .background(selected ? RemoteIMStyle.blueSoft : Color.clear,
+        .background(selected ? AppAppearance.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10))
         .opacity(session.online ? 1 : 0.8)
     }
@@ -833,7 +835,7 @@ struct AIAssistantView: View {
                         } else if !collapsedSessionDevices.contains("local") {
                             AppText("暂无本机对话")
                                 .font(AppTypography.detail)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .padding(.leading, 34)
                         }
@@ -851,7 +853,7 @@ struct AIAssistantView: View {
                                     if group.sessions.isEmpty {
                                         AppText("暂无对话")
                                             .font(AppTypography.detail)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(AppAppearance.secondary)
                                             .frame(maxWidth: .infinity, minHeight: 44,
                                                    alignment: .leading)
                                             .padding(.leading, 34)
@@ -890,12 +892,12 @@ struct AIAssistantView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(sessionActionsBlocked)
-                .foregroundStyle(.primary)
+                .foregroundStyle(AppAppearance.text)
                 .padding(.horizontal, 20).frame(height: 60)
                 .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
-        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [])
+        .background(AppAppearance.page, ignoresSafeAreaEdges: [])
         .accessibilityIdentifier("ai-session-drawer")
     }
 }
@@ -980,7 +982,7 @@ private struct AIAssistantMessageList: View {
                             if model.hasOlderVisibleMessages {
                                 Button("查看更早消息", action: requestOlderMessages)
                                     .font(AppTypography.detail.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(AppAppearance.secondary)
                                     .frame(maxWidth: .infinity)
                                     .buttonStyle(.plain)
                             }
@@ -1239,9 +1241,9 @@ private struct AIAssistantMessageList: View {
         VStack(alignment: .center, spacing: 0) {
             Image(systemName: "sparkles")
                 .font(AppTypography.symbol(size: 24, weight: .medium))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: 48, height: 48)
-                .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 15))
+                .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 15))
             Text("从这里开始创作")
                 .font(AppTypography.display.weight(.bold))
                 .foregroundStyle(RemoteIMStyle.textPrimary)
@@ -1279,7 +1281,7 @@ private struct AIAssistantMessageList: View {
                 Text(model.settings.isLocalModel
                     ? "内置本地模型暂时不可用，请重试；若仍失败，请更新 App"
                     : "登录后可使用云端主模型，也可在“更多→主模型”中选择本地 GGUF")
-                    .font(AppTypography.detail).foregroundStyle(.secondary)
+                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                     .padding(.top, 18)
                 Button("重试连接") {
                     Task {
@@ -1290,8 +1292,8 @@ private struct AIAssistantMessageList: View {
                     }
                 }
                     .buttonStyle(.plain).font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(Color.white).padding(.horizontal, 16).frame(height: 38)
-                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(AppAppearance.onAccent).padding(.horizontal, 16).frame(height: 38)
+                    .background(AppAppearance.accent, in: RoundedRectangle(cornerRadius: 10))
                     .padding(.top, 10)
             }
         }
@@ -1305,13 +1307,13 @@ private struct AIAssistantMessageList: View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(AppTypography.symbol(size: 17, weight: .medium))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: 22)
             Text(title).font(AppTypography.detail.weight(.semibold))
                 .foregroundStyle(RemoteIMStyle.textPrimary)
         }
         .frame(maxWidth: .infinity, minHeight: 58)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13)
             .stroke(RemoteIMStyle.border.opacity(0.6), lineWidth: 0.5))
@@ -1342,7 +1344,7 @@ private struct AIHeader: View {
         }
         .overlay { AppPageTitle("创作中心").allowsHitTesting(false) }
         .padding(.horizontal, 16).frame(height: 54)
-        .foregroundStyle(.primary)
+        .foregroundStyle(AppAppearance.text)
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
     }
@@ -1357,10 +1359,10 @@ private struct AIHeaderButton: View {
         Button(action: action) {
             Image(systemName: systemImage).font(AppTypography.symbol(size: 16, weight: .semibold))
                 .frame(width: 34, height: 34)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 10))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(Color.primary).accessibilityLabel(label)
+        }.buttonStyle(.plain).foregroundStyle(AppAppearance.text).accessibilityLabel(label)
     }
 }
 
@@ -1433,7 +1435,7 @@ private struct AIActionPanel: View {
                         .accessibilityIdentifier("ai-primary-model-" + AIModelSettings.particleFreeModel)
                         Text("免费额度有限，可能限流；不会自动改用付费线路。")
                             .font(AppTypography.metadata)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 6)
@@ -1475,14 +1477,14 @@ private struct AIActionPanel: View {
                         policyOption("完全访问", value: "never")
                         Text("完全访问免除一般操作确认；付费任务仍需批准。")
                             .font(AppTypography.metadata)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 6)
                     }
                 }
                 Divider().padding(.leading, 42)
-                action("清空当前对话", "trash", canClear ? Color.red : Color.secondary, clear)
+                action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
                     .disabled(!canClear)
             }
             .background(GeometryReader { geometry in
@@ -1495,9 +1497,9 @@ private struct AIActionPanel: View {
             .onPreferenceChange(AIActionPanelHeightKey.self) { height in
                 if height.isFinite && height > 0 { contentHeight = height }
             }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 14))
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.black.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5))
             .shadow(color: Color.black.opacity(0.14), radius: 20, y: 8)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ai-action-panel")
@@ -1519,7 +1521,7 @@ private struct AIActionPanel: View {
                 Image(systemName: image).frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(AppTypography.detail.weight(.medium))
-                    Text(value).font(AppTypography.metadata).foregroundStyle(Color.secondary)
+                    Text(value).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
@@ -1527,7 +1529,7 @@ private struct AIActionPanel: View {
                     .font(AppTypography.symbol(size: 11, weight: .semibold))
                     .rotationEffect(.degrees(expandedSection == section ? 90 : 0))
             }
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(AppAppearance.text)
             .padding(.horizontal, 14)
             .frame(height: 52)
             .contentShape(Rectangle())
@@ -1545,7 +1547,7 @@ private struct AIActionPanel: View {
     ) -> some View {
         VStack(spacing: 0) { content() }
             .padding(.vertical, 4)
-            .background(Color(uiColor: .secondarySystemBackground))
+            .background(AppAppearance.panel)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(identifier)
     }
@@ -1574,10 +1576,10 @@ private struct AIActionPanel: View {
                 if selected {
                     Image(systemName: "checkmark")
                         .font(AppTypography.symbol(size: 11, weight: .bold))
-                        .foregroundStyle(Color.blue)
+                        .foregroundStyle(AppAppearance.accent)
                 }
             }
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(AppAppearance.text)
             .padding(.horizontal, 44)
             .frame(height: 38)
             .contentShape(Rectangle())
@@ -1682,7 +1684,7 @@ struct AIMessageRow: View, Equatable {
                         ForEach(message.parts.filter { $0.kind == "quote" }) { part in
                             Label(part.preview ?? "已引用消息", systemImage: "arrowshape.turn.up.left")
                                 .font(AppTypography.metadata)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                                 .lineLimit(2)
                         }
                         if message.parts.contains(where: { $0.remoteImage != nil }) {
@@ -1715,14 +1717,14 @@ struct AIMessageRow: View, Equatable {
                             remoteAttachmentCard(part)
                         }
                         if let remoteDownloadError {
-                            Text(remoteDownloadError).font(AppTypography.detail).foregroundStyle(.red)
+                            Text(remoteDownloadError).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         }
                         Button(action: quote) {
                             Label("引用", systemImage: "arrowshape.turn.up.left")
                         }
                         .buttonStyle(.plain)
                         .font(AssistantMessageFont.metadata)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppAppearance.secondary)
                     }
                 }
             } else {
@@ -1758,10 +1760,10 @@ struct AIMessageRow: View, Equatable {
                             if let failure = specialistFailureText(text) {
                                 Label(failure, systemImage: "exclamationmark.triangle.fill")
                                     .font(ChatTypography.body)
-                                    .foregroundStyle(.red)
+                                    .foregroundStyle(AppAppearance.danger)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(12)
-                                    .background(Color.red.opacity(0.08),
+                                    .background(AppAppearance.danger.opacity(0.08),
                                                 in: RoundedRectangle(cornerRadius: 12))
                                     .textSelection(.enabled)
                             } else {
@@ -1781,7 +1783,7 @@ struct AIMessageRow: View, Equatable {
                 if showsEmptyCompletionNotice {
                     Text("本次未生成可显示的回复")
                         .font(ChatTypography.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppAppearance.secondary)
                 }
                 if message.active && toolParts.isEmpty && artifacts.isEmpty &&
                     !hasVisibleAnswerText {
@@ -1803,12 +1805,14 @@ struct AIMessageRow: View, Equatable {
                             }
                             .accessibilityLabel("引用这条消息")
                         }
-                    }.foregroundStyle(.secondary).font(AssistantMessageFont.metadata)
+                    }.foregroundStyle(AppAppearance.secondary).font(AssistantMessageFont.metadata)
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
-            .sheet(item: $pdfPreview) { item in
-                AIPDFPreviewScreen(item: item) { pdfPreview = nil }
+            .sheet(item: $pdfPreview) {item in
+                AppSheetSurface {
+                    AIPDFPreviewScreen(item: item) { pdfPreview = nil }
+                }
             }
             .fullScreenCover(item: $videoPreview) { item in
                 MaiFfplayVideoScreen(path: item.path) { videoPreview = nil }
@@ -1848,10 +1852,10 @@ struct AIMessageRow: View, Equatable {
                 Image(systemName: stage.failed
                       ? "exclamationmark.triangle.fill" : "person.crop.rectangle")
             }
-            .foregroundStyle(stage.failed ? Color.red : Color.blue)
+            .foregroundStyle(stage.failed ? AppAppearance.danger : AppAppearance.accent)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background((stage.failed ? Color.red : Color.blue).opacity(0.08),
+            .background((stage.failed ? AppAppearance.danger : AppAppearance.accent).opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 12))
         }
         AIExpandableBlock(title: toolDisclosureTitle(for: displayTools),
@@ -1865,7 +1869,7 @@ struct AIMessageRow: View, Equatable {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(tool.tool ?? "工具")
                                 .font(AssistantMessageFont.detail.weight(.semibold))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(AppAppearance.text)
                             Spacer(minLength: 8)
                             Text(toolStatus(state))
                                 .font(AssistantMessageFont.metadata.weight(.medium))
@@ -1895,13 +1899,13 @@ struct AIMessageRow: View, Equatable {
                                     Text(output).font(AssistantMessageFont.detailMonospaced)
                                 }
                                 if let error = tool.error, !error.isEmpty {
-                                    Text(error).font(AssistantMessageFont.detail).foregroundStyle(.red)
+                                    Text(error).font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.danger)
                                 }
                             }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppAppearance.color(0xF3F8FE, 0x152336),
+                        .background(AppAppearance.accentSoft,
                                     in: RoundedRectangle(cornerRadius: 10))
                     }
                     .padding(12)
@@ -1937,7 +1941,7 @@ struct AIMessageRow: View, Equatable {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("agent-file-artifact-" + tool.id)
                     if !file.caption.isEmpty {
-                        Text(file.caption).font(AppTypography.metadata).foregroundStyle(.secondary)
+                        Text(file.caption).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                     }
                 }
             }
@@ -1957,7 +1961,7 @@ struct AIMessageRow: View, Equatable {
                         .font(AppTypography.detail.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(Color.blue.opacity(0.07),
+                        .background(AppAppearance.accent.opacity(0.07),
                                     in: RoundedRectangle(cornerRadius: 10))
                 }
                 .accessibilityIdentifier("agentDiagnosticShareButton")
@@ -1992,7 +1996,7 @@ struct AIMessageRow: View, Equatable {
                         .font(AppTypography.detail.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .accessibilityIdentifier("ai-video-circle-publish-\(artifact.id)")
             }
             if cloudDrive.availability == .available,
@@ -2019,7 +2023,7 @@ struct AIMessageRow: View, Equatable {
                         .font(AppTypography.detail.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .accessibilityIdentifier("ai-cloud-drive-save-\(artifact.id)")
             }
             if let cloudUploadNotice {
@@ -2550,9 +2554,9 @@ struct AIMessageRow: View, Equatable {
     // 色标只辅助区分原状态；未知状态保留中性色，不把它渲染成成功。
     private func toolBadgeColor(_ state: String?) -> Color {
         switch state {
-        case "completed": return AppAppearance.color(0x18794E, 0x73D5A4)
-        case "error": return AppAppearance.color(0xB42318, 0xFF9B91)
-        case "pending": return AppAppearance.color(0x946200, 0xF7CC73)
+        case "completed": return AppAppearance.success
+        case "error": return AppAppearance.danger
+        case "pending": return AppAppearance.danger
         case "running": return AppAppearance.link
         default: return AppAppearance.secondary
         }
@@ -2628,7 +2632,7 @@ private struct AIPDFArtifactButton: View {
                 .font(AppTypography.detail.weight(.medium))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(Color.blue.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                .background(AppAppearance.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("agentPdfPreviewButton")
@@ -2683,9 +2687,9 @@ private struct AIRemoteSessionImage: View {
                         }
                     }
                     .font(AppTypography.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                     .frame(width: 220, height: 146)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityIdentifier("agent-remote-image-state-" + part.id)
                 }
             }
@@ -2756,7 +2760,7 @@ private struct AIWorkspaceImage: View {
                 } placeholder: { failed in
                     if failed {
                         Label("图片无法显示", systemImage: "photo")
-                            .foregroundStyle(Color.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                             .frame(width: previewSize.width, height: previewSize.height)
                     } else {
                         Color.clear.frame(width: previewSize.width, height: previewSize.height)
@@ -2808,8 +2812,8 @@ private struct AIWorkspaceVideoCard: View {
                 } else {
                     LinearGradient(
                         colors: [
-                            Color(red: 0.10, green: 0.17, blue: 0.27),
-                            Color(red: 0.18, green: 0.32, blue: 0.47),
+                            Color(white: 0.16),
+                            Color(white: 0.30),
                         ],
                         startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
@@ -2913,7 +2917,7 @@ private struct AIWorkspaceAudioCard: View {
             HStack(spacing: 12) {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .frame(width: 38, height: 38)
-                    .background(RemoteIMStyle.blueSoft, in: Circle())
+                    .background(AppAppearance.accentSoft, in: Circle())
                 VStack(alignment: .leading, spacing: 3) {
                     Text(URL(fileURLWithPath: filePath).lastPathComponent)
                         .lineLimit(1)
@@ -2929,7 +2933,7 @@ private struct AIWorkspaceAudioCard: View {
             .foregroundStyle(RemoteIMStyle.textPrimary)
             .padding(10)
             .frame(width: 240)
-            .background(Color(uiColor: .secondarySystemBackground),
+            .background(AppAppearance.panel,
                         in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
@@ -2988,7 +2992,7 @@ private struct AIThinkingIndicator: View {
             ProgressView().controlSize(.small)
             Text("正在思考…").font(AssistantMessageFont.detail)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(AppAppearance.secondary)
         .frame(height: 24)
         .accessibilityLabel("正在思考")
     }
@@ -3030,7 +3034,7 @@ private struct AIRemoteToolDetailPane: View {
             Text(field.title).font(AssistantMessageFont.detail.weight(.semibold))
             if value.retainedFromOffset > 0 {
                 Text("较早的内容已收起，可从头读取。")
-                    .font(AssistantMessageFont.detail).foregroundStyle(.secondary)
+                    .font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.secondary)
             }
             if value.loaded {
                 Text(value.text.isEmpty ? "（空）" : value.text)
@@ -3040,7 +3044,7 @@ private struct AIRemoteToolDetailPane: View {
             }
             if value.containsInvalidUtf8 {
                 Text("原记录含无效 UTF-8，预览使用替换字符；原页字节可在下方查看。")
-                    .font(AssistantMessageFont.detail).foregroundStyle(.secondary)
+                    .font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.secondary)
                 if !value.rawBase64Pages.isEmpty {
                     AIExpandableBlock(title: "原页 Base64") {
                         Text(value.rawBase64Pages.joined(separator: "\n"))
@@ -3050,7 +3054,7 @@ private struct AIRemoteToolDetailPane: View {
             }
             if value.loading { ProgressView("读取中…").font(AssistantMessageFont.detail) }
             if let error = value.error {
-                Text(error).font(AssistantMessageFont.detail).foregroundStyle(.red)
+                Text(error).font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.danger)
                     .accessibilityIdentifier("tool-detail-error-" + field.rawValue + "-" + part.id)
             }
             if value.hasMore {
@@ -3108,7 +3112,7 @@ private struct AIExpandableBlock<Content: View>: View {
                 Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(AppAppearance.secondary)
         .frame(minHeight: toolStyle ? 44 : 32)
     }
 
@@ -3205,13 +3209,13 @@ private struct AIDraftAttachmentTile: View {
                             Image(systemName: file.mimeType.hasPrefix("audio/")
                                   ? "waveform" : "doc")
                                 .font(AppTypography.symbol(size: 27))
-                                .foregroundStyle(RemoteIMStyle.blue)
+                                .foregroundStyle(AppAppearance.accent)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(RemoteIMStyle.blueSoft)
+                                .background(AppAppearance.accentSoft)
                         } else {
                             LinearGradient(
-                                colors: [Color(red: 0.10, green: 0.17, blue: 0.27),
-                                         Color(red: 0.18, green: 0.32, blue: 0.47)],
+                                colors: [Color(white: 0.16),
+                                         Color(white: 0.30)],
                                 startPoint: .topLeading, endPoint: .bottomTrailing
                             )
                         }
@@ -3374,22 +3378,22 @@ private struct AIComposer: View, Equatable {
             if !snapshot.uploadStatus.isEmpty {
                 Label(snapshot.uploadStatus, systemImage: "icloud.and.arrow.up")
                     .font(AppTypography.detail)
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(RemoteIMStyle.blueSoft)
+                    .background(AppAppearance.accentSoft)
             }
             if let quoted = snapshot.quotedMessage {
                 HStack(spacing: 10) {
                     Image(systemName: "arrowshape.turn.up.left")
-                        .foregroundStyle(RemoteIMStyle.blue)
+                        .foregroundStyle(AppAppearance.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(quoted.role == "user" ? "引用你的消息" : "引用 AI 消息")
                             .font(AppTypography.metadata.weight(.semibold))
                         Text(quoted.quotePreview)
                             .font(AppTypography.metadata)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                             .lineLimit(2)
                     }
                     Spacer(minLength: 4)
@@ -3402,18 +3406,18 @@ private struct AIComposer: View, Equatable {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemBackground))
+                .background(AppAppearance.panel)
             }
             if !snapshot.attachments.isEmpty || isImportingCurrentSession {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("待发送附件")
                             .font(AppTypography.metadata.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AppAppearance.secondary)
                         if !snapshot.attachments.isEmpty {
                             Text("\(snapshot.attachments.count)")
                                 .font(AppTypography.metadata)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                         }
                         Spacer()
                         if isImportingCurrentSession {
@@ -3450,7 +3454,7 @@ private struct AIComposer: View, Equatable {
             if music.isPlaying || music.isLoading {
                 HStack(spacing: 10) {
                     Image(systemName: "music.note")
-                        .foregroundStyle(RemoteIMStyle.blue)
+                        .foregroundStyle(AppAppearance.accent)
                     Text(music.title.isEmpty ? "正在载入音乐…" : music.title)
                         .font(AppTypography.detail.weight(.medium))
                         .lineLimit(1)
@@ -3464,7 +3468,7 @@ private struct AIComposer: View, Equatable {
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 14).frame(height: 40)
-                .background(RemoteIMStyle.blueSoft,
+                .background(AppAppearance.accentSoft,
                             in: RoundedRectangle(cornerRadius: 11))
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("ai-music-mini-player")
@@ -3494,11 +3498,11 @@ private struct AIComposer: View, Equatable {
                     Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2.fill")
                         .font(AppTypography.symbol(size: 18, weight: .bold))
                         .frame(width: 44, height: 44)
-                        .background(RemoteIMStyle.blueSoft, in: Circle())
+                        .background(AppAppearance.accentSoft, in: Circle())
                         .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .accessibilityLabel(isVoiceMode ? "切换到键盘输入" : "切换到按住转文字")
 
                 if isVoiceMode {
@@ -3563,7 +3567,7 @@ private struct AIComposer: View, Equatable {
                         )
                         if draft.isEmpty {
                             Text(composerPrompt)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                                 .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 13)
@@ -3572,11 +3576,11 @@ private struct AIComposer: View, Equatable {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .secondarySystemBackground),
+                    .background(AppAppearance.panel,
                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(snapshot.ready ? RemoteIMStyle.blue : RemoteIMStyle.border,
+                            .stroke(snapshot.ready ? AppAppearance.accent : RemoteIMStyle.border,
                                     lineWidth: snapshot.ready ? 1.5 : 1)
                     )
                     .overlay(alignment: .topLeading) {
@@ -3607,9 +3611,9 @@ private struct AIComposer: View, Equatable {
                 } label: {
                     Image(systemName: "plus")
                         .font(AppTypography.symbol(size: 20, weight: .semibold))
-                        .foregroundStyle(Color.primary)
+                        .foregroundStyle(AppAppearance.text)
                         .frame(width: 44, height: 44)
-                        .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                        .background(AppAppearance.panel, in: Circle())
                         .overlay(Circle().stroke(RemoteIMStyle.border, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
@@ -3740,11 +3744,15 @@ private struct AIComposer: View, Equatable {
                 MaiFfplayVideoScreen(path: item.path) { draftVideoPreview = nil }
             }
             .quickLookPreview($draftFilePreview)
-            .sheet(item: $screenFrameSelection) { binding in
-                AIMobileScreenFramesView(model: model, binding: binding)
+            .sheet(item: $screenFrameSelection) {binding in
+                AppSheetSurface {
+                    AIMobileScreenFramesView(model: model, binding: binding)
+                }
             }
-            .sheet(item: $cameraFrameSelection) { binding in
-                AIMobileScreenFramesView(model: model, binding: binding, kind: .camera)
+            .sheet(item: $cameraFrameSelection) {binding in
+                AppSheetSurface {
+                    AIMobileScreenFramesView(model: model, binding: binding, kind: .camera)
+                }
             }
             .task(id: "\(snapshot.screenFrameAccountID)|\(snapshot.workspacePath)|\(snapshot.screenFrameOwnerID)") {
                 await model.restoreScreenFrameArchivesForCurrentDraft()
@@ -3874,7 +3882,9 @@ private struct AIComposer: View, Equatable {
                 })
             }
             .sheet(isPresented: $showingMusic) {
-                MaiLocalMusicPlayerView(music: music)
+                AppSheetSurface {
+                    MaiLocalMusicPlayerView(music: music)
+                }
             }
             .onChange(of: localMediaRequests.cameraRequestID) { request in
                 guard let request else {
@@ -4042,20 +4052,20 @@ private struct AIComposer: View, Equatable {
         let active = screenCapture.isSharing || screenCapture.isStarting
         if model.screenFrameArchiveUnavailableCountForCurrentDraft() > 0 {
             Text("部分旧屏幕截图批次不可读取，原文件仍保留。")
-                .font(AppTypography.detail).foregroundStyle(.secondary)
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
         if active || !saved.isEmpty {
             HStack(spacing: 10) {
                 Image(systemName: "rectangle.on.rectangle")
-                    .foregroundStyle(RemoteIMStyle.blue)
+                    .foregroundStyle(AppAppearance.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     if active {
                         Text(screenCapture.isStarting ? "正在开启屏幕共享…" :
                             "每 2 秒截取一张 · 已截取 \(screenCapture.archiveBatch?.frameCount ?? 0) 张")
                         if let context = screenCapture.archiveContext,
                            !saved.contains(where: { $0.id == context.batchID }) {
-                            Text("图片保存在开始共享的原会话").font(AppTypography.metadata).foregroundStyle(.secondary)
+                            Text("图片保存在开始共享的原会话").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                         }
                     } else {
                         Text("共享截图已保留 · 选择需要的图片")
@@ -4072,7 +4082,7 @@ private struct AIComposer: View, Equatable {
             }
             .font(AppTypography.metadata.weight(.semibold)).buttonStyle(.plain)
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 11))
+            .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 11))
             .padding(.horizontal, 16)
             .accessibilityIdentifier("ai-screen-share-status")
         }
@@ -4081,12 +4091,12 @@ private struct AIComposer: View, Equatable {
     @ViewBuilder private var cameraFramesStrip: some View {
         if model.cameraFrameArchiveUnavailableCountForCurrentDraft() > 0 {
             Text("部分旧相机图片批次不可读取，原文件仍保留。")
-                .font(AppTypography.detail).foregroundStyle(.secondary)
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
         }
         if let latest = model.cameraFrameBindingsForCurrentDraft().last {
             HStack {
-                Image(systemName: "camera").foregroundStyle(RemoteIMStyle.blue)
+                Image(systemName: "camera").foregroundStyle(AppAppearance.accent)
                 Text("相机图片已保留 · 选择需要的图片")
                 Spacer()
                 Button("选择图片") { cameraFrameSelection = latest }
@@ -4094,7 +4104,7 @@ private struct AIComposer: View, Equatable {
             }
             .font(AppTypography.metadata.weight(.semibold)).buttonStyle(.plain)
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RemoteIMStyle.blueSoft, in: RoundedRectangle(cornerRadius: 11))
+            .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 11))
             .padding(.horizontal, 16)
         }
     }
@@ -4830,7 +4840,7 @@ private struct AITranscriptionButton: View {
     var body: some View {
         Text(title)
             .font(AppTypography.detail.weight(.semibold))
-            .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .foregroundStyle(isEnabled ? AppAppearance.text : AppAppearance.secondary)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(backgroundColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -4854,14 +4864,14 @@ private struct AITranscriptionButton: View {
     }
 
     private var backgroundColor: Color {
-        if !isEnabled { return Color(uiColor: .secondarySystemBackground) }
-        if isCancelling { return Color.red.opacity(0.08) }
-        return isPressing ? Color.blue.opacity(0.16) : Color(uiColor: .secondarySystemBackground)
+        if !isEnabled { return AppAppearance.panel }
+        if isCancelling { return AppAppearance.danger.opacity(0.08) }
+        return isPressing ? AppAppearance.accent.opacity(0.16) : AppAppearance.panel
     }
 
     private var borderColor: Color {
-        if isCancelling { return .red }
-        return isPressing ? RemoteIMStyle.blue : RemoteIMStyle.border
+        if isCancelling { return AppAppearance.danger }
+        return isPressing ? AppAppearance.accent : RemoteIMStyle.border
     }
 }
 
@@ -5033,7 +5043,7 @@ struct AIPermissionCard: View {
                   systemImage: isPaidGeneration ? "sparkles"
                     : isRealValidationLink ? "person.crop.circle" : "hand.raised")
                 .font(AppTypography.heading)
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(AppAppearance.text)
             if isPaidGeneration {
                 let usesRegisteredAsset =
                     (fields["reference_asset_ids"] as? [String])?.isEmpty == false ||
@@ -5048,7 +5058,7 @@ struct AIPermissionCard: View {
                          ? "将使用已授权真人形象。确认后提交给\(paidProvider)，可能消耗模型额度。"
                          : "确认后将提交给\(paidProvider)，可能消耗模型额度。")
                     .font(AppTypography.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                 if !paidRequest.isEmpty {
                     ScrollView {
                         Text(paidRequest)
@@ -5058,13 +5068,13 @@ struct AIPermissionCard: View {
                     }
                     .frame(maxHeight: 150)
                     .padding(12)
-                    .background(Color(uiColor: .systemBackground),
+                    .background(AppAppearance.page,
                                 in: RoundedRectangle(cornerRadius: 10))
                 }
                 if !paidDetails.isEmpty {
                     Text(paidDetails)
                         .font(AppTypography.detail)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppAppearance.secondary)
                 }
             } else if isVideoTaskManagement {
                 Text(isVideoTaskDelete
@@ -5072,17 +5082,17 @@ struct AIPermissionCard: View {
                         ? "将删除方舟中已结束的任务记录和本地任务索引；已保存的视频文件仍保留。"
                         : "只删除本地已交付的任务记录；云端任务和已保存的视频仍保留。")
                      : "仅排队中的任务可取消。若已开始生成，平台会拒绝，任务仍继续运行。")
-                    .font(AppTypography.detail).foregroundStyle(.secondary)
+                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 Text("任务：\((fields["conversation_id"] as? String) ?? "未指定")")
                     .font(AppTypography.metadata).textSelection(.enabled)
             } else if isRealValidationLink {
                 Text("将创建一次性 H5 链接，请由照片中的本人打开并完成验证。认证凭证有效期为 30 分钟；完成后才能登记真人素材。")
                     .font(AppTypography.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
             } else if isSendText, let peer = fields["peer_id"] as? String,
                let text = fields["text"] as? String {
                 Label(peer, systemImage: "person.crop.circle")
-                    .font(AppTypography.detail).foregroundStyle(.secondary)
+                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 ScrollView {
                     Text(text)
                         .font(AppTypography.body)
@@ -5091,10 +5101,10 @@ struct AIPermissionCard: View {
                 }
                 .frame(maxHeight: 220)
                 .padding(12)
-                .background(Color(uiColor: .systemBackground),
+                .background(AppAppearance.page,
                             in: RoundedRectangle(cornerRadius: 10))
             } else {
-                Text(permission.tool).font(AppTypography.detail.bold()).foregroundStyle(.secondary)
+                Text(permission.tool).font(AppTypography.detail.bold()).foregroundStyle(AppAppearance.secondary)
                 ScrollView {
                     Text(formattedInput)
                         .font(AppTypography.detailMonospaced)
@@ -5103,7 +5113,7 @@ struct AIPermissionCard: View {
                 }
                 .frame(maxHeight: 220)
                 .padding(12)
-                .background(Color(uiColor: .systemBackground),
+                .background(AppAppearance.page,
                             in: RoundedRectangle(cornerRadius: 10))
             }
             if isSendText || isPaidGeneration || isVideoTaskManagement {
@@ -5135,16 +5145,16 @@ struct AIPermissionCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.16)))
+        .background(AppAppearance.danger.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppAppearance.danger.opacity(0.16)))
     }
     private func action(_ title: String, _ decision: String) -> some View {
         Button(title) { Task { await model.action("permission", values: ["id": permission.id, "decision": decision]) } }
             .buttonStyle(.plain).font(AppTypography.metadata.weight(.semibold))
-            .foregroundStyle(decision == "denied" ? Color.secondary : Color.orange)
+            .foregroundStyle(decision == "denied" ? AppAppearance.secondary : AppAppearance.danger)
             .padding(.horizontal, 10).frame(height: 32)
-            .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.black.opacity(0.08)))
+            .background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5))
     }
 }
 
@@ -5471,16 +5481,16 @@ struct MaiLocalMusicPlayerView: View {
         VStack(spacing: 16) {
             HStack {
                 Text("正在播放").font(AppTypography.metadata.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                 Spacer()
-                Text(music.sourceName).font(AppTypography.metadata).foregroundStyle(.secondary)
+                Text(music.sourceName).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
             }
             Image(systemName: "music.note")
                 .font(AppTypography.symbol(size: 44, weight: .light))
                 .foregroundStyle(.white)
                 .frame(width: 108, height: 108)
-                .background(LinearGradient(colors: [Color(red: 0.16, green: 0.57, blue: 0.94),
-                                                    Color(red: 0.37, green: 0.31, blue: 0.76)],
+                .background(LinearGradient(colors: [Color(white: 0.16),
+                                                    Color(white: 0.30)],
                                            startPoint: .topLeading, endPoint: .bottomTrailing),
                             in: RoundedRectangle(cornerRadius: 27))
                 .accessibilityHidden(true)
@@ -5488,11 +5498,11 @@ struct MaiLocalMusicPlayerView: View {
                 .font(AppTypography.title.weight(.semibold))
                 .lineLimit(2).multilineTextAlignment(.center)
             if !music.artist.isEmpty {
-                Text(music.artist).font(AppTypography.detail).foregroundStyle(.secondary)
+                Text(music.artist).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
             }
             if music.isLoading { ProgressView("正在载入…").font(AppTypography.metadata) }
             if !music.errorMessage.isEmpty {
-                Text(music.errorMessage).font(AppTypography.metadata).foregroundStyle(.red)
+                Text(music.errorMessage).font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
             }
             Slider(value: Binding(
                 get: { isScrubbing ? scrubPosition : music.position },
@@ -5505,7 +5515,7 @@ struct MaiLocalMusicPlayerView: View {
                 Text(clock(music.position))
                 Spacer()
                 Text(clock(music.duration))
-            }.font(AppTypography.metadata).foregroundStyle(.secondary)
+            }.font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
             HStack(spacing: 24) {
                 Button(music.isPlaying ? "暂停" : "播放") { music.toggle() }
                     .buttonStyle(.borderedProminent)

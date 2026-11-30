@@ -24,7 +24,8 @@ import java.util.function.Consumer;
 public final class VoiceTranscriptionOverlay {
     public enum Action { SEND, CANCEL, EDIT }
 
-    private static final int BLUE = Color.rgb(15, 141, 221);
+    // This overlay stays on a dark neutral surface over live user content.
+    private static final int SURFACE = Color.rgb(38, 38, 38);
     private final Activity activity;
     private final float density, startRawY;
     private final VoiceTranscriptionGesture gesture;
@@ -73,7 +74,9 @@ public final class VoiceTranscriptionOverlay {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
         GradientDrawable background = new GradientDrawable();
-        background.setColor(BLUE); background.setCornerRadius(dp(18));
+        background.setColor(SURFACE); background.setCornerRadius(dp(18));
+        // The voice card is an app-owned overlay, so its edge stays visible above media.
+        background.setStroke(dp(1.5f), MaiChatTheme.POPUP_BORDER);
         card.setBackground(background);
         LinearLayout heading = new LinearLayout(activity);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -190,7 +193,7 @@ public final class VoiceTranscriptionOverlay {
             : action == Action.CANCEL ? "松手取消" : action == Action.EDIT ? "松手编辑"
             : text.isEmpty() ? "正在听，松手发送" : "松手发送");
         styleButton(cancelButton, action == Action.CANCEL, Color.RED);
-        styleButton(editButton, action == Action.EDIT, BLUE);
+        styleButton(editButton, action == Action.EDIT, SURFACE);
     }
 
     private void updateTranscript() {

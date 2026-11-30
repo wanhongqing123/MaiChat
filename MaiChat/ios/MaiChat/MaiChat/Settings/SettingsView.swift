@@ -13,101 +13,106 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    NavigationLink {
-                        PersonalProfileView()
-                    } label: {
-                        HStack(spacing: 16) {
-                            SelfProfileAvatar(size: 64)
-                            VStack(alignment: .leading, spacing: 6) {
-                                MySettingsText(appState.maiChatNickname.isEmpty
-                                     ? appState.maiChatAccountID : appState.maiChatNickname)
-                                    .font(AppTypography.conversationTitle)
-                                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                                // 公开账号与登录会话一致；内部 IM 路由标识不作为账号兜底展示。
-                                VStack(alignment: .leading, spacing: 3) {
-                                    MySettingsText("MaiChat 账号")
-                                        .font(AppTypography.metadata)
-                                    MySettingsText(appState.maiChatAccountID)
-                                        .font(AppTypography.detail)
+                Group {
+                    Section {
+                        NavigationLink {
+                            PersonalProfileView()
+                        } label: {
+                            HStack(spacing: 16) {
+                                SelfProfileAvatar(size: 64)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    MySettingsText(appState.maiChatNickname.isEmpty
+                                         ? appState.maiChatAccountID : appState.maiChatNickname)
+                                        .font(AppTypography.conversationTitle)
+                                        .foregroundStyle(RemoteIMStyle.textPrimary)
+                                    // 公开账号与登录会话一致；内部 IM 路由标识不作为账号兜底展示。
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        MySettingsText("MaiChat 账号")
+                                            .font(AppTypography.metadata)
+                                        MySettingsText(appState.maiChatAccountID)
+                                            .font(AppTypography.detail)
+                                    }
+                                    .foregroundStyle(RemoteIMStyle.textSecondary)
+                                    .accessibilityElement(children: .combine)
                                 }
-                                .foregroundStyle(RemoteIMStyle.textSecondary)
-                                .accessibilityElement(children: .combine)
+                                .lineLimit(1)
                             }
-                            .lineLimit(1)
+                            .padding(.vertical, 14)
                         }
-                        .padding(.vertical, 14)
+                        .accessibilityIdentifier("personal-profile-entry")
                     }
-                    .accessibilityIdentifier("personal-profile-entry")
-                }
-                Section {
-                    NavigationLink {
-                        AppThemeSettingsView()
-                    } label: {
-                        MySettingsRow("主题色", systemImage: "circle.lefthalf.filled",
-                                      value: (AppTheme(rawValue: theme) ?? .system).title)
-                    }
-                    .accessibilityIdentifier("my-theme-entry")
-                    NavigationLink {
-                        AppPreferencesView()
-                    } label: {
-                        MySettingsRow("偏好设置", systemImage: "slider.horizontal.3")
-                    }
-                    .accessibilityIdentifier("my-preferences-entry")
-                    NavigationLink {
-                        AppStorageSettingsView()
-                    } label: {
-                        MySettingsRow("存储空间", systemImage: "internaldrive")
-                    }
-                    .accessibilityIdentifier("my-storage-entry")
-                }
-                Section {
-                    NavigationLink {
-                        AccountSettingsView()
-                    } label: {
-                        MySettingsRow("账号与安全", systemImage: "lock.shield")
-                    }
-                    .accessibilityIdentifier("my-account-entry")
-                }
-                Section {
-                    NavigationLink {
-                        AppAboutView()
-                    } label: {
-                        MySettingsRow("关于 MaiChat", systemImage: "info.circle")
-                    }
-                    .accessibilityIdentifier("my-about-entry")
-                    MySettingsRow("版本信息", systemImage: "app.badge", value: AppVersion.display)
-                        .accessibilityIdentifier("my-version")
-                }
-                Section {
-                    Button(role: .destructive) { confirmLogout = true } label: {
-                        HStack {
-                            Spacer()
-                            if isLoggingOut { ProgressView() }
-                            MySettingsText(isLoggingOut ? "正在退出…" : "退出登录").font(AppTypography.body)
-                            Spacer()
+                    Section {
+                        NavigationLink {
+                            AppThemeSettingsView()
+                        } label: {
+                            MySettingsRow("主题色", systemImage: "circle.lefthalf.filled",
+                                          value: (AppTheme(rawValue: theme) ?? .system).title)
                         }
+                        .accessibilityIdentifier("my-theme-entry")
+                        NavigationLink {
+                            AppPreferencesView()
+                        } label: {
+                            MySettingsRow("偏好设置", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("my-preferences-entry")
+                        NavigationLink {
+                            AppStorageSettingsView()
+                        } label: {
+                            MySettingsRow("存储空间", systemImage: "internaldrive")
+                        }
+                        .accessibilityIdentifier("my-storage-entry")
                     }
-                    .disabled(isLoggingOut)
-                    .accessibilityIdentifier("my-logout")
-                    // 系统在部分 iPhone 布局中也会使用 popover；呈现源必须是
-                    // 可见退出按钮，不能挂在整张 List 上而落到头像附近。
-                    .confirmationDialog("退出当前账号？", isPresented: $confirmLogout,
-                                        titleVisibility: .visible) {
-                        Button("退出登录", role: .destructive) {
-                            isLoggingOut = true
-                            Task { @MainActor in
-                                _ = await appState.switchPhoneAccount()
-                                isLoggingOut = false
+                    Section {
+                        NavigationLink {
+                            AccountSettingsView()
+                        } label: {
+                            MySettingsRow("账号与安全", systemImage: "lock.shield")
+                        }
+                        .accessibilityIdentifier("my-account-entry")
+                    }
+                    Section {
+                        NavigationLink {
+                            AppAboutView()
+                        } label: {
+                            MySettingsRow("关于 MaiChat", systemImage: "info.circle")
+                        }
+                        .accessibilityIdentifier("my-about-entry")
+                        MySettingsRow("版本信息", systemImage: "app.badge", value: AppVersion.display)
+                            .accessibilityIdentifier("my-version")
+                    }
+                    Section {
+                        Button(role: .destructive) { confirmLogout = true } label: {
+                            HStack {
+                                Spacer()
+                                if isLoggingOut { ProgressView() }
+                                MySettingsText(isLoggingOut ? "正在退出…" : "退出登录").font(AppTypography.body)
+                                Spacer()
                             }
                         }
-                        .accessibilityIdentifier("my-logout-confirm")
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        MySettingsText("当前消息和设置会先保存到本机。退出后可在登录页切换账号；这不会注销账号。")
+                        .disabled(isLoggingOut)
+                        .accessibilityIdentifier("my-logout")
+                        // 系统在部分 iPhone 布局中也会使用 popover；呈现源必须是
+                        // 可见退出按钮，不能挂在整张 List 上而落到头像附近。
+                        .confirmationDialog("退出当前账号？", isPresented: $confirmLogout,
+                                            titleVisibility: .visible) {
+                            Button("退出登录", role: .destructive) {
+                                isLoggingOut = true
+                                Task { @MainActor in
+                                    _ = await appState.switchPhoneAccount()
+                                    isLoggingOut = false
+                                }
+                            }
+                            .accessibilityIdentifier("my-logout-confirm")
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            MySettingsText("当前消息和设置会先保存到本机。退出后可在登录页切换账号；这不会注销账号。")
+                        }
                     }
                 }
+                .listRowBackground(AppAppearance.panel)
             }
+            .scrollContentBackground(.hidden)
+            .background(AppAppearance.groupedPage)
             .listStyle(.insetGrouped)
         .font(AppTypography.body)
             .appNavigationTitle("我的")
@@ -139,9 +144,9 @@ private struct SelfConnectionStatus: View {
 
     private var color: Color {
         switch state {
-        case .connected: return RemoteIMStyle.green
-        case .connecting: return .orange
-        case .failed: return .red
+        case .connected: return AppAppearance.success
+        case .connecting: return AppAppearance.danger
+        case .failed: return AppAppearance.danger
         case .disconnected: return RemoteIMStyle.textSecondary
         }
     }
@@ -170,37 +175,42 @@ private struct PersonalProfileView: View {
 
     var body: some View {
         List {
-            Section {
-                Button {
-                    isChoosingAvatar = true
-                } label: {
-                    HStack {
-                        MySettingsText("头像").foregroundStyle(RemoteIMStyle.textPrimary)
-                        Spacer()
-                        if isSaving { ProgressView() }
-                        SelfProfileAvatar(size: 48)
-                        Image(systemName: "chevron.right")
-                            .font(AppTypography.detail.weight(.semibold))
-                            .foregroundStyle(RemoteIMStyle.textSecondary)
+            Group {
+                Section {
+                    Button {
+                        isChoosingAvatar = true
+                    } label: {
+                        HStack {
+                            MySettingsText("头像").foregroundStyle(RemoteIMStyle.textPrimary)
+                            Spacer()
+                            if isSaving { ProgressView() }
+                            SelfProfileAvatar(size: 48)
+                            Image(systemName: "chevron.right")
+                                .font(AppTypography.detail.weight(.semibold))
+                                .foregroundStyle(RemoteIMStyle.textSecondary)
+                        }
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
-                }
-                .disabled(isSaving || appState.connectionState != .connected)
-                NavigationLink {
-                    AccountNicknameView()
-                } label: {
-                    LabeledContent("昵称", value: appState.maiChatNickname.isEmpty
-                                   ? "未设置" : appState.maiChatNickname)
-                }
-                .accessibilityIdentifier("account-nickname-entry")
-                LabeledContent("MaiChat 账号", value: appState.maiChatAccountID)
-                NavigationLink {
-                    FriendQRShareView(userID: appState.maiChatAccountID)
-                } label: {
-                    Label("我的好友二维码", systemImage: "qrcode")
+                    .disabled(isSaving || appState.connectionState != .connected)
+                    NavigationLink {
+                        AccountNicknameView()
+                    } label: {
+                        LabeledContent("昵称", value: appState.maiChatNickname.isEmpty
+                                       ? "未设置" : appState.maiChatNickname)
+                    }
+                    .accessibilityIdentifier("account-nickname-entry")
+                    LabeledContent("MaiChat 账号", value: appState.maiChatAccountID)
+                    NavigationLink {
+                        FriendQRShareView(userID: appState.maiChatAccountID)
+                    } label: {
+                        Label("我的好友二维码", systemImage: "qrcode")
+                    }
                 }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .listStyle(.plain)
         .appNavigationTitle("个人资料")
         .navigationBarTitleDisplayMode(.inline)
@@ -233,16 +243,21 @@ private struct AccountNicknameView: View {
 
     var body: some View {
         Form {
-            Section {
-                TextField("昵称", text: $nickname)
-                    .accessibilityIdentifier("account-nickname-input")
-            } footer: {
-                MySettingsText("最多 32 个字符；留空后显示 MaiChat ID。")
+            Group {
+                Section {
+                    TextField("昵称", text: $nickname)
+                        .accessibilityIdentifier("account-nickname-input")
+                } footer: {
+                    MySettingsText("最多 32 个字符；留空后显示 MaiChat ID。")
+                }
+                if let errorMessage {
+                    MySettingsText(errorMessage).foregroundStyle(AppAppearance.danger)
+                }
             }
-            if let errorMessage {
-                MySettingsText(errorMessage).foregroundStyle(.red)
-            }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("修改昵称")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -310,35 +325,39 @@ private struct AccountSettingsView: View {
 
     var body: some View {
         Form {
-            MySettingsSection("账号") {
-                LabeledContent("登录账号") {
-                    MySettingsText(displayUserID)
-                        .foregroundStyle(appState.maiChatAccountID.isEmpty ? .secondary : .primary)
+            Group {
+                MySettingsSection("账号") {
+                    LabeledContent("登录账号") {
+                        MySettingsText(displayUserID)
+                            .foregroundStyle(appState.maiChatAccountID.isEmpty ? .secondary : .primary)
+                    }
+                    // 连接状态属于账号运行信息；个人资料卡只保留头像、昵称和账号。
+                    SelfConnectionStatus(state: appState.connectionState)
+                    if appState.hasUnifiedAccount {
+                        NavigationLink("设置或修改登录密码") {
+                            AccountPasswordView()
+                        }
+                        NavigationLink {
+                            AccountDeletionView()
+                        } label: {
+                            MySettingsText("注销账号").foregroundStyle(AppAppearance.danger)
+                        }
+                        .accessibilityIdentifier("account-deletion-entry")
+                    }
                 }
-                // 连接状态属于账号运行信息；个人资料卡只保留头像、昵称和账号。
-                SelfConnectionStatus(state: appState.connectionState)
-                if appState.hasUnifiedAccount {
-                    NavigationLink("设置或修改登录密码") {
-                        AccountPasswordView()
+
+                MySettingsSection("接入与安全") {
+                    NavigationLink("短信接入") {
+                        AIMobileSMSSettingsView(ownerID: appState.masterUserID)
                     }
-                    NavigationLink {
-                        AccountDeletionView()
-                    } label: {
-                        MySettingsText("注销账号").foregroundStyle(.red)
-                    }
-                    .accessibilityIdentifier("account-deletion-entry")
+                    .accessibilityIdentifier("sms-integration-entry")
+                    NavigationLink("我的举报") { SafetyReportsView() }
                 }
             }
-
-            MySettingsSection("接入与安全") {
-                NavigationLink("短信接入") {
-                    AIMobileSMSSettingsView(ownerID: appState.masterUserID)
-                }
-                .accessibilityIdentifier("sms-integration-entry")
-                NavigationLink("我的举报") { SafetyReportsView() }
-            }
-
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("账号与安全")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -365,59 +384,64 @@ private struct AccountDeletionView: View {
 
     var body: some View {
         Form {
-            Section {
-                MySettingsText("提交后立即停用 MaiChat 账号并撤销账号登录。好友关系、云端会话和可识别素材会进入清理流程；依法必须保留的记录按期限处理。")
-                    .font(AppTypography.detail)
-                if let options {
-                    MySettingsText("预计在 \(options.processingDays) 天内完成。完成后不能恢复账号及资料。")
+            Group {
+                Section {
+                    MySettingsText("提交后立即停用 MaiChat 账号并撤销账号登录。好友关系、云端会话和可识别素材会进入清理流程；依法必须保留的记录按期限处理。")
                         .font(AppTypography.detail)
-                }
-            }
-            MySettingsSection("确认身份") {
-                if options == nil { ProgressView() }
-                if let options {
-                    if options.hasPassword && options.phoneMasked != nil {
-                        Picker("确认方式", selection: $usePassword) {
-                            MySettingsText("登录密码").tag(true)
-                            MySettingsText("短信验证码").tag(false)
-                        }
-                        .pickerStyle(.segmented)
+                    if let options {
+                        MySettingsText("预计在 \(options.processingDays) 天内完成。完成后不能恢复账号及资料。")
+                            .font(AppTypography.detail)
                     }
-                    if usePassword {
-                        SecureField("输入登录密码", text: $password)
-                            .textContentType(.password)
-                    } else if let phone = options.phoneMasked {
-                        LabeledContent("已绑定手机号", value: phone)
-                        HStack {
-                            TextField("输入 6 位验证码", text: $code)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                            Button(challengeID == nil ? "获取验证码" : "重新获取") {
-                                Task { await requestCode() }
+                }
+                MySettingsSection("确认身份") {
+                    if options == nil { ProgressView() }
+                    if let options {
+                        if options.hasPassword && options.phoneMasked != nil {
+                            Picker("确认方式", selection: $usePassword) {
+                                MySettingsText("登录密码").tag(true)
+                                MySettingsText("短信验证码").tag(false)
                             }
-                            .disabled(isBusy)
+                            .pickerStyle(.segmented)
+                        }
+                        if usePassword {
+                            SecureField("输入登录密码", text: $password)
+                                .textContentType(.password)
+                        } else if let phone = options.phoneMasked {
+                            LabeledContent("已绑定手机号", value: phone)
+                            HStack {
+                                TextField("输入 6 位验证码", text: $code)
+                                    .keyboardType(.numberPad)
+                                    .textContentType(.oneTimeCode)
+                                Button(challengeID == nil ? "获取验证码" : "重新获取") {
+                                    Task { await requestCode() }
+                                }
+                                .disabled(isBusy)
+                            }
                         }
                     }
                 }
-            }
-            MySettingsSection("确认 MaiChat ID") {
-                MySettingsText(appState.maiChatAccountID)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("account-deletion-current-id")
-                TextField("输入上方 MaiChat ID", text: $accountID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("account-deletion-confirm-id")
-            }
-            if let errorMessage { MySettingsText(errorMessage).foregroundStyle(.red) }
-            Section {
-                Button("提交注销申请", role: .destructive) {
-                    showConfirmation = true
+                MySettingsSection("确认 MaiChat ID") {
+                    MySettingsText(appState.maiChatAccountID)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("account-deletion-current-id")
+                    TextField("输入上方 MaiChat ID", text: $accountID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("account-deletion-confirm-id")
                 }
-                .disabled(!canSubmit)
-                .accessibilityIdentifier("account-deletion-submit")
+                if let errorMessage { MySettingsText(errorMessage).foregroundStyle(AppAppearance.danger) }
+                Section {
+                    Button("提交注销申请", role: .destructive) {
+                        showConfirmation = true
+                    }
+                    .disabled(!canSubmit)
+                    .accessibilityIdentifier("account-deletion-submit")
+                }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("注销账号")
         .task { await loadOptions() }
         .confirmationDialog("确认永久注销这个账号？", isPresented: $showConfirmation) {
@@ -479,24 +503,29 @@ private struct SafetyReportsView: View {
 
     var body: some View {
         List {
-            if reports.isEmpty && errorMessage == nil {
-                Label("暂无举报记录", systemImage: "checkmark.shield")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(reports) { report in
-                VStack(alignment: .leading, spacing: 5) {
-                    MySettingsText(report.status == "resolved" ? "已处理" : "处理中")
-                        .font(AppTypography.heading)
-                    MySettingsText(report.resolution ?? "我们会尽快核查并处理。")
-                        .font(AppTypography.detail)
-                        .foregroundStyle(.secondary)
-                    MySettingsText("编号：\(report.id)")
-                        .font(AppTypography.metadata.monospaced())
-                        .foregroundStyle(.secondary)
+            Group {
+                if reports.isEmpty && errorMessage == nil {
+                    Label("暂无举报记录", systemImage: "checkmark.shield")
+                        .foregroundStyle(AppAppearance.secondary)
                 }
+                ForEach(reports) { report in
+                    VStack(alignment: .leading, spacing: 5) {
+                        MySettingsText(report.status == "resolved" ? "已处理" : "处理中")
+                            .font(AppTypography.heading)
+                        MySettingsText(report.resolution ?? "我们会尽快核查并处理。")
+                            .font(AppTypography.detail)
+                            .foregroundStyle(AppAppearance.secondary)
+                        MySettingsText("编号：\(report.id)")
+                            .font(AppTypography.metadata.monospaced())
+                            .foregroundStyle(AppAppearance.secondary)
+                    }
+                }
+                if let errorMessage { MySettingsText(errorMessage).foregroundStyle(AppAppearance.danger) }
             }
-            if let errorMessage { MySettingsText(errorMessage).foregroundStyle(.red) }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("我的举报")
         .task { await refresh() }
         .refreshable { await refresh() }
@@ -630,27 +659,32 @@ struct AccountPasswordView: View {
 
     var body: some View {
         Form {
-            Section {
-                SecureField("新密码", text: $password)
-                    .textContentType(.newPassword)
-                    .disabled(isSaving)
-                    .accessibilityIdentifier("account-password-new")
-                SecureField("再次输入新密码", text: $confirmation)
-                    .textContentType(.newPassword)
-                    .disabled(isSaving)
-                    .accessibilityIdentifier("account-password-confirm")
-            } footer: {
-                MySettingsText("密码须为 15–128 个字符；修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。")
+            Group {
+                Section {
+                    SecureField("新密码", text: $password)
+                        .textContentType(.newPassword)
+                        .disabled(isSaving)
+                        .accessibilityIdentifier("account-password-new")
+                    SecureField("再次输入新密码", text: $confirmation)
+                        .textContentType(.newPassword)
+                        .disabled(isSaving)
+                        .accessibilityIdentifier("account-password-confirm")
+                } footer: {
+                    MySettingsText("密码须为 15–128 个字符；修改前须在最近 10 分钟内登录。保存后其他设备需重新登录，当前设备保持登录。")
+                }
+                if let message {
+                    MySettingsText(message).foregroundStyle(AppAppearance.secondary)
+                }
+                Button(isSaving ? "保存中…" : "保存密码") {
+                    Task { await save() }
+                }
+                .disabled(isSaving || !isValid)
+                .accessibilityIdentifier("account-password-save")
             }
-            if let message {
-                MySettingsText(message).foregroundStyle(.secondary)
-            }
-            Button(isSaving ? "保存中…" : "保存密码") {
-                Task { await save() }
-            }
-            .disabled(isSaving || !isValid)
-            .accessibilityIdentifier("account-password-save")
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("登录密码")
         // 短安全表单使用原生行内标题，避免大标题滚入半透明导航背景后变得过淡。
         .navigationBarTitleDisplayMode(.inline)

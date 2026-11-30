@@ -45,7 +45,7 @@ struct MySettingsRow: View {
         HStack(spacing: 13) {
             Image(systemName: systemImage)
                 .font(AppTypography.body)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AppAppearance.secondary)
                 .frame(width: 23)
                 .accessibilityHidden(true)
             // List/NavigationLink 会提供自己的默认字体，正文样式必须落到文字本身。
@@ -78,22 +78,27 @@ struct AppThemeSettingsView: View {
 
     var body: some View {
         List {
-            ForEach(AppTheme.allCases) { option in
-                Button {
-                    theme = option.rawValue
-                } label: {
-                    HStack {
-                        MySettingsText(option.title).foregroundStyle(.primary)
-                        Spacer()
-                        if theme == option.rawValue {
-                            Image(systemName: "checkmark").foregroundStyle(RemoteIMStyle.green)
+            Group {
+                ForEach(AppTheme.allCases) { option in
+                    Button {
+                        theme = option.rawValue
+                    } label: {
+                        HStack {
+                            MySettingsText(option.title).foregroundStyle(AppAppearance.text)
+                            Spacer()
+                            if theme == option.rawValue {
+                                Image(systemName: "checkmark").foregroundStyle(AppAppearance.success)
+                            }
                         }
                     }
+                    .accessibilityIdentifier("theme-\(option.rawValue)")
+                    .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
                 }
-                .accessibilityIdentifier("theme-\(option.rawValue)")
-                .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .listStyle(.insetGrouped)
         .font(AppTypography.body)
         .appNavigationTitle("主题色")
@@ -110,49 +115,54 @@ struct AppPreferencesView: View {
 
     var body: some View {
         List {
-            Section {
-                MySettingsValue("语言", value: "简体中文")
-                    .padding(.vertical, 5)
-                NavigationLink("消息通知") { AppNotificationSettingsView() }
-                    .font(AppTypography.body)
-                    .padding(.vertical, 5)
-                    .accessibilityIdentifier("preferences-notifications")
-                NavigationLink {
-                    AppFontFamilySettingsView()
-                } label: {
-                    MySettingsValue("字体", value: AppFontAssets.resolve(
-                        AppFontFamily(rawValue: fontFamily) ?? .system).title)
-                }
-                .padding(.vertical, 5)
-                .accessibilityIdentifier("preferences-font-family")
-                NavigationLink {
-                    AppTextSizeSettingsView()
-                } label: {
-                    MySettingsValue("字体大小", value: (AppTextSize(rawValue: textSize) ?? AppTypographyTokens.defaultPreset).title)
-                }
-                .padding(.vertical, 5)
-                .accessibilityIdentifier("preferences-font-size")
-                NavigationLink("朗读设置") { AppReadingSettingsView() }
-                    .font(AppTypography.body)
-                    .padding(.vertical, 5)
-                    .accessibilityIdentifier("preferences-reading")
-                Toggle("触感反馈", isOn: $haptics)
-                    .font(AppTypography.body)
-                    .padding(.vertical, 5)
-                    .accessibilityIdentifier("preferences-haptics")
-            } footer: {
-                MySettingsText("当前界面提供简体中文。触感反馈用于切换底部栏目，支持情况由设备决定。")
-            }
-            MySettingsSection("语音输入") {
-                Picker("语音识别服务", selection: $speechProvider) {
-                    ForEach(SpeechRecognitionProvider.allCases, id: \.rawValue) { provider in
-                        MySettingsText(provider.title).tag(provider.rawValue)
+            Group {
+                Section {
+                    MySettingsValue("语言", value: "简体中文")
+                        .padding(.vertical, 5)
+                    NavigationLink("消息通知") { AppNotificationSettingsView() }
+                        .font(AppTypography.body)
+                        .padding(.vertical, 5)
+                        .accessibilityIdentifier("preferences-notifications")
+                    NavigationLink {
+                        AppFontFamilySettingsView()
+                    } label: {
+                        MySettingsValue("字体", value: AppFontAssets.resolve(
+                            AppFontFamily(rawValue: fontFamily) ?? .system).title)
                     }
+                    .padding(.vertical, 5)
+                    .accessibilityIdentifier("preferences-font-family")
+                    NavigationLink {
+                        AppTextSizeSettingsView()
+                    } label: {
+                        MySettingsValue("字体大小", value: (AppTextSize(rawValue: textSize) ?? AppTypographyTokens.defaultPreset).title)
+                    }
+                    .padding(.vertical, 5)
+                    .accessibilityIdentifier("preferences-font-size")
+                    NavigationLink("朗读设置") { AppReadingSettingsView() }
+                        .font(AppTypography.body)
+                        .padding(.vertical, 5)
+                        .accessibilityIdentifier("preferences-reading")
+                    Toggle("触感反馈", isOn: $haptics)
+                        .font(AppTypography.body)
+                        .padding(.vertical, 5)
+                        .accessibilityIdentifier("preferences-haptics")
+                } footer: {
+                    MySettingsText("当前界面提供简体中文。触感反馈用于切换底部栏目，支持情况由设备决定。")
                 }
-                .font(AppTypography.body)
-                .accessibilityIdentifier("speech-recognition-provider")
+                MySettingsSection("语音输入") {
+                    Picker("语音识别服务", selection: $speechProvider) {
+                        ForEach(SpeechRecognitionProvider.allCases, id: \.rawValue) { provider in
+                            MySettingsText(provider.title).tag(provider.rawValue)
+                        }
+                    }
+                    .font(AppTypography.body)
+                    .accessibilityIdentifier("speech-recognition-provider")
+                }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .listStyle(.insetGrouped)
         .font(AppTypography.body)
         .appNavigationTitle("偏好设置")
@@ -165,38 +175,43 @@ private struct AppFontFamilySettingsView: View {
     @Environment(\.appTextScale) private var textScale
     var body: some View {
         List {
-            Section {
-                ForEach(AppFontAssets.available, id: \.rawValue) { option in
-                    Button {
-                        fontFamily = option.rawValue
-                        AppHaptics.selectionChanged()
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 5) {
-                                MySettingsText(option.title).font(AppTypography.body).foregroundStyle(.primary)
-                                Text("你好，Hello MaiChat")
-                                    .font(AppTypography.resolved(AppTypography.detail, scale: textScale, family: option))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if AppFontAssets.resolve(AppFontFamily(rawValue: fontFamily) ?? .system) == option {
-                                Image(systemName: "checkmark").foregroundStyle(RemoteIMStyle.green)
+            Group {
+                Section {
+                    ForEach(AppFontAssets.available, id: \.rawValue) { option in
+                        Button {
+                            fontFamily = option.rawValue
+                            AppHaptics.selectionChanged()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    MySettingsText(option.title).font(AppTypography.body).foregroundStyle(AppAppearance.text)
+                                    Text("你好，Hello MaiChat")
+                                        .font(AppTypography.resolved(AppTypography.detail, scale: textScale, family: option))
+                                        .foregroundStyle(AppAppearance.secondary)
+                                }
+                                Spacer()
+                                if AppFontAssets.resolve(AppFontFamily(rawValue: fontFamily) ?? .system) == option {
+                                    Image(systemName: "checkmark").foregroundStyle(AppAppearance.success)
+                                }
                             }
                         }
+                        .accessibilityIdentifier("font-family-\(option.rawValue)")
+                        .accessibilityAddTraits(fontFamily == option.rawValue ? .isSelected : [])
                     }
-                    .accessibilityIdentifier("font-family-\(option.rawValue)")
-                    .accessibilityAddTraits(fontFamily == option.rawValue ? .isSelected : [])
+                } footer: {
+                    MySettingsText("应用界面和正文使用所选字体；Markdown 代码保留等宽字体。")
+                        .font(AppTypography.detail)
                 }
-            } footer: {
-                MySettingsText("应用界面和正文使用所选字体；Markdown 代码保留等宽字体。")
-                    .font(AppTypography.detail)
+                MySettingsSection("预览") {
+                    MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 标题 Heading\n\n**加粗 Bold**、*斜体 Italic* 与 `code`。")
+                        .padding(.vertical, 12)
+                        .accessibilityIdentifier("font-family-preview")
+                }
             }
-            MySettingsSection("预览") {
-                MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 标题 Heading\n\n**加粗 Bold**、*斜体 Italic* 与 `code`。")
-                    .padding(.vertical, 12)
-                    .accessibilityIdentifier("font-family-preview")
-            }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("字体")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -209,33 +224,38 @@ private struct AppNotificationSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { notifications.isDoNotDisturbEnabled },
-                    set: { _ = notifications.setDoNotDisturb($0) }
-                )) {
-                    MySettingsText("免打扰模式").font(AppTypography.body)
-                }
-                .tint(RemoteIMStyle.green)
-                .accessibilityIdentifier("notification-do-not-disturb")
-            } footer: {
-                MySettingsText("开启后不弹出新消息通知；消息仍会正常接收，未读数量保留。")
-            }
-            Section {
-                LabeledContent("系统通知", value: statusText)
-                if notifications.authorizationStatus == .notDetermined {
-                    Button("开启消息通知") {
-                        Task { await notifications.requestAuthorizationIfNeeded() }
+            Group {
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { notifications.isDoNotDisturbEnabled },
+                        set: { _ = notifications.setDoNotDisturb($0) }
+                    )) {
+                        MySettingsText("免打扰模式").font(AppTypography.body)
                     }
-                } else {
-                    Button("前往系统设置") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }
+                    .tint(AppAppearance.success)
+                    .accessibilityIdentifier("notification-do-not-disturb")
+                } footer: {
+                    MySettingsText("开启后不弹出新消息通知；消息仍会正常接收，未读数量保留。")
                 }
-            } footer: {
-                MySettingsText("消息通知由 iOS 管理。应用在前台时不重复弹出系统横幅；通知不影响聊天中的未读提示。")
+                Section {
+                    LabeledContent("系统通知", value: statusText)
+                    if notifications.authorizationStatus == .notDetermined {
+                        Button("开启消息通知") {
+                            Task { await notifications.requestAuthorizationIfNeeded() }
+                        }
+                    } else {
+                        Button("前往系统设置") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                        }
+                    }
+                } footer: {
+                    MySettingsText("消息通知由 iOS 管理。应用在前台时不重复弹出系统横幅；通知不影响聊天中的未读提示。")
+                }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("消息通知")
         .navigationBarTitleDisplayMode(.inline)
         .task { await notifications.refreshAuthorizationStatus() }
@@ -261,29 +281,34 @@ private struct AppTextSizeSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                ForEach(AppTextSize.allCases) { option in
-                    Button { textSize = option.rawValue } label: {
-                        HStack {
-                            MySettingsText(option.title).foregroundStyle(.primary)
-                            Spacer()
-                            if textSize == option.rawValue {
-                                Image(systemName: "checkmark").foregroundStyle(RemoteIMStyle.green)
+            Group {
+                Section {
+                    ForEach(AppTextSize.allCases) { option in
+                        Button { textSize = option.rawValue } label: {
+                            HStack {
+                                MySettingsText(option.title).foregroundStyle(AppAppearance.text)
+                                Spacer()
+                                if textSize == option.rawValue {
+                                    Image(systemName: "checkmark").foregroundStyle(AppAppearance.success)
+                                }
                             }
                         }
+                        .accessibilityIdentifier("font-size-\(option.rawValue)")
+                        .accessibilityAddTraits(textSize == option.rawValue ? .isSelected : [])
                     }
-                    .accessibilityIdentifier("font-size-\(option.rawValue)")
-                    .accessibilityAddTraits(textSize == option.rawValue ? .isSelected : [])
+                } footer: {
+                    MySettingsText("调整应用文字、聊天正文和输入框；选择“跟随系统”可使用 iOS 的辅助功能字号。")
                 }
-            } footer: {
-                MySettingsText("调整应用文字、聊天正文和输入框；选择“跟随系统”可使用 iOS 的辅助功能字号。")
+                MySettingsSection("预览") {
+                    MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 大标题 Heading\n\n## 小标题 Subheading\n\n**加粗 Bold**、*斜体 Italic* 与 `code` 保留语义样式。", bodyFont: AppTypography.body)
+                        .padding(.vertical, 12)
+                        .accessibilityIdentifier("font-size-preview")
+                }
             }
-            MySettingsSection("预览") {
-                MarkdownLikeText("你好，Hello MaiChat。这是正文。\n\n# 大标题 Heading\n\n## 小标题 Subheading\n\n**加粗 Bold**、*斜体 Italic* 与 `code` 保留语义样式。", bodyFont: AppTypography.body)
-                    .padding(.vertical, 12)
-                    .accessibilityIdentifier("font-size-preview")
-            }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("字体大小")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -308,23 +333,28 @@ private struct AppReadingSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                Picker("语速", selection: $rate) {
-                    MySettingsText("慢速").tag(0.75)
-                    MySettingsText("标准").tag(1.0)
-                    MySettingsText("快速").tag(1.25)
+            Group {
+                Section {
+                    Picker("语速", selection: $rate) {
+                        MySettingsText("慢速").tag(0.75)
+                        MySettingsText("标准").tag(1.0)
+                        MySettingsText("快速").tag(1.25)
+                    }
+                    Picker("朗读语言", selection: $language) {
+                        MySettingsText("跟随系统").tag("system")
+                        MySettingsText("普通话").tag("zh-CN")
+                        MySettingsText("英语").tag("en-US")
+                    }
+                    Button("试听朗读") { preview.play() }
+                        .accessibilityIdentifier("reading-preview")
+                } footer: {
+                    MySettingsText("用于聊天和创作中心输入框编辑菜单中的“朗读”。语音由系统提供，未安装的语音可在 iOS 设置中下载。")
                 }
-                Picker("朗读语言", selection: $language) {
-                    MySettingsText("跟随系统").tag("system")
-                    MySettingsText("普通话").tag("zh-CN")
-                    MySettingsText("英语").tag("en-US")
-                }
-                Button("试听朗读") { preview.play() }
-                    .accessibilityIdentifier("reading-preview")
-            } footer: {
-                MySettingsText("用于聊天和创作中心输入框编辑菜单中的“朗读”。语音由系统提供，未安装的语音可在 iOS 设置中下载。")
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("朗读设置")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { preview.stop() }
@@ -368,47 +398,52 @@ struct AppAboutView: View {
 
     var body: some View {
         List {
-            Section {
-                Button { showExportRange = true } label: {
-                    HStack {
-                        MySettingsText("分享日志").foregroundStyle(.primary)
-                        Spacer()
-                        MySettingsText("按时间范围导出").font(AppTypography.detail).foregroundStyle(.secondary)
-                        if busy { ProgressView() } else {
-                            Image(systemName: "chevron.right").font(AppTypography.metadata.weight(.semibold)).foregroundStyle(.tertiary)
+            Group {
+                Section {
+                    Button { showExportRange = true } label: {
+                        HStack {
+                            MySettingsText("分享日志").foregroundStyle(AppAppearance.text)
+                            Spacer()
+                            MySettingsText("按时间范围导出").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                            if busy { ProgressView() } else {
+                                Image(systemName: "chevron.right").font(AppTypography.metadata.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
                         }
+                        .padding(.vertical, 5)
                     }
-                    .padding(.vertical, 5)
-                }
-                .accessibilityIdentifier("about-export-logs")
-                Button { confirmClear = true } label: {
-                    MySettingsText("清除日志").foregroundStyle(.primary).padding(.vertical, 5)
-                }
-                .accessibilityIdentifier("about-clear-logs")
-                Link("意见反馈", destination: URL(string: "mailto:1925271463@kongshang.com")!)
-                    .padding(.vertical, 5)
-            } footer: {
-                MySettingsText("日志用于排查运行问题，最多保留 7 天、50 MB。导出后请先检查内容，再选择分享对象。")
-            }
-            .disabled(busy)
-            Section {
-                Link("用户协议", destination: URL(string: "https://ichat.life/legal/terms.html")!)
-                Link("隐私政策", destination: URL(string: "https://ichat.life/legal/privacy.html")!)
-                Link("儿童隐私保护声明", destination: URL(string: "https://ichat.life/legal/children.html")!)
-            }
-            Section {
-                HStack {
-                    Spacer()
-                    VStack(spacing: 8) {
-                        MySettingsText("MaiChat").font(AppTypography.heading.weight(.semibold))
-                        MySettingsText("版本 \(AppVersion.display)").font(AppTypography.detail).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("about-export-logs")
+                    Button { confirmClear = true } label: {
+                        MySettingsText("清除日志").foregroundStyle(AppAppearance.text).padding(.vertical, 5)
                     }
-                    Spacer()
+                    .accessibilityIdentifier("about-clear-logs")
+                    Link("意见反馈", destination: URL(string: "mailto:1925271463@kongshang.com")!)
+                        .padding(.vertical, 5)
+                } footer: {
+                    MySettingsText("日志用于排查运行问题，最多保留 7 天、50 MB。导出后请先检查内容，再选择分享对象。")
                 }
-                .padding(.vertical, 20)
-                .listRowBackground(Color.clear)
+                .disabled(busy)
+                Section {
+                    Link("用户协议", destination: URL(string: "https://ichat.life/legal/terms.html")!)
+                    Link("隐私政策", destination: URL(string: "https://ichat.life/legal/privacy.html")!)
+                    Link("儿童隐私保护声明", destination: URL(string: "https://ichat.life/legal/children.html")!)
+                }
+                Section {
+                    HStack {
+                        Spacer()
+                        VStack(spacing: 8) {
+                            MySettingsText("MaiChat").font(AppTypography.heading.weight(.semibold))
+                            MySettingsText("版本 \(AppVersion.display)").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 20)
+                    .listRowBackground(Color.clear)
+                }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .listStyle(.insetGrouped)
         .font(AppTypography.body)
         .appNavigationTitle("关于 MaiChat")

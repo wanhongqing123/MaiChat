@@ -11,6 +11,7 @@
 #include "ui/MaiVideoSpeedSelector.h"
 #include "ui/MaiVideoVolumePopup.h"
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 
 #include <QCloseEvent>
 #include <QWidgetAction>
@@ -128,13 +129,13 @@ QIcon videoControlIcon(const char* name) {
     else if (key == "save")
         path = "<path d='M12 3v12m-4-4l4 4 4-4M4 15v6h16v-6'/>";
     else if (key == "previous")
-        path = "<path d='M18 4L6 12l12 8z' fill='#f4f6fa' stroke='none'/><path d='M4 4v16' stroke-width='3'/>";
+        path = "<path d='M18 4L6 12l12 8z' fill='#f5f5f5' stroke='none'/><path d='M4 4v16' stroke-width='3'/>";
     else
         path =
-            "<circle cx='5' cy='12' r='1' fill='#f4f6fa'/><circle cx='12' cy='12' r='1' fill='#f4f6fa'/><circle "
-            "cx='19' cy='12' r='1' fill='#f4f6fa'/>";
+            "<circle cx='5' cy='12' r='1' fill='#f5f5f5'/><circle cx='12' cy='12' r='1' fill='#f5f5f5'/><circle "
+            "cx='19' cy='12' r='1' fill='#f5f5f5'/>";
     QSvgRenderer renderer(
-        QByteArray("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#f4f6fa' "
+        QByteArray("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#f5f5f5' "
                    "stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'>") +
         path + "</svg>");
     QPixmap pixels(48, 48);
@@ -195,7 +196,9 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     setWindowTitle(QFileInfo(path).fileName());
     // 最小尺寸只保证控件可操作，不锁定宽高比；自由拉伸后仍由 Presenter 等比完整显示。
     setMinimumSize(480, 270);
-    setStyleSheet(QStringLiteral("QDialog { background:#000000; }"));
+    setObjectName(QStringLiteral("ffplayVideoDialog"));
+    setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:2px solid %1;}")
+                      .arg(UiPalette::popupBorder(true).name()));
     titleBar_ = new MaiVideoHud(this);
     titleBar_->setObjectName(QStringLiteral("ffplayTitleBar"));
     titleBar_->setStyleSheet(QStringLiteral("QWidget#ffplayTitleBar {background:#101010;}"));
@@ -231,14 +234,15 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     auto* more = tool("videoMoreButton", "more", QStringLiteral("更多操作"));
     auto* moreMenu = new QMenu(this);
     moreMenu->setObjectName(QStringLiteral("ffplayMoreMenu"));
+    moreMenu->setProperty("maichatPopupSurface", true);
     moreMenu->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     moreMenu->setAttribute(Qt::WA_TranslucentBackground);
     moreMenu->setMinimumWidth(112);
     moreMenu->setStyleSheet(QStringLiteral(
-        "QMenu {color:#eeeeee;background:#202020;border:1px solid #383838;border-radius:8px;padding:3px;}"
+        "QMenu {color:#eeeeee;background:#202020;border:2px solid %1;border-radius:16px;padding:3px;}"
         "QMenu::item {padding:7px 12px 7px 10px;border-radius:5px;}"
         "QMenu::item:selected {background:#373737;} QMenu::item:disabled {color:#777777;}"
-        "QMenu::separator {height:1px;background:#393939;margin:5px;}"));
+        "QMenu::separator {height:1px;background:#393939;margin:5px;}").arg(UiPalette::popupBorder(true).name()));
     auto* save = moreMenu->addAction(videoControlIcon("save"), QStringLiteral("下载"));
     save->setObjectName(QStringLiteral("videoSaveAction"));
     save->setToolTip(QStringLiteral("保存视频副本"));
@@ -386,7 +390,8 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     errorLabel_->setAttribute(Qt::WA_NativeWindow);
     errorLabel_->setAlignment(Qt::AlignCenter);
     errorLabel_->setWordWrap(true);
-    errorLabel_->setStyleSheet(QStringLiteral("color:#ffb4b4;background:#191919;padding:12px;"));
+    errorLabel_->setStyleSheet(QStringLiteral("color:%1;background:#191919;padding:12px;")
+                                  .arg(QString::fromLatin1(TypographyTokens::kDangerDarkColor)));
     errorLabel_->hide();
     bufferingIndicator_ = new MaiVideoBufferingIndicator(this);
     progressTimer_ = new QTimer(this);
@@ -597,14 +602,17 @@ void MaiFfplayVideoDialog::updateControlLayout() {
 #elif defined(Q_OS_WIN)
     shown = shown && !windowsOwnerMapping_;
 #endif
-    const QPoint origin = mapToGlobal(QPoint());
-    titleBar_->setGeometry(QRect(origin, QSize(width(), 46)));
+    // Keep the neutral window outline outside the video/HUD viewports; fullscreen stays edge to edge.
+    const int frame = isFullScreen() ? 0 : 2;
+    const int contentWidth = std::max(1, width() - 2 * frame);
+    const QPoint origin = mapToGlobal(QPoint(frame, frame));
+    titleBar_->setGeometry(QRect(origin, QSize(contentWidth, 46)));
     titleBar_->setStyleSheet(
         QStringLiteral("QWidget#ffplayTitleBar {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
                        "stop:0 rgba(0,0,0,210),stop:1 rgba(0,0,0,15));}"));
     // 保持 Graphics 自己的 fit 规则：任意窗口比例下只保留必要的 letterbox，不裁剪或拉伸视频。
-    surface_->setGeometry(rect());
-    overlay_->setGeometry(QRect(origin + QPoint(0, height() - controlsHeight), QSize(width(), controlsHeight)));
+    surface_->setGeometry(rect().adjusted(frame, frame, -frame, -frame));
+    overlay_->setGeometry(QRect(origin + QPoint(0, height() - 2 * frame - controlsHeight), QSize(contentWidth, controlsHeight)));
     overlay_->setStyleSheet(QStringLiteral("QWidget#ffplayOverlay {background:transparent;}"));
     if (auto* panel = findChild<QWidget*>(QStringLiteral("ffplayControlPanel")))
         panel->setStyleSheet(

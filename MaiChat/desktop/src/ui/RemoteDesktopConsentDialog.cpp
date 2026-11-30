@@ -47,10 +47,11 @@ void RemoteDesktopConsentDialog::buildUi(const QString& fromUserId) {
 
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("remoteDesktopConsentPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     auto* shadow = new QGraphicsDropShadowEffect(panel);
     shadow->setBlurRadius(32);
     shadow->setOffset(0, 12);
-    shadow->setColor(QColor(16, 24, 40, 38));
+    shadow->setColor(QColor(23, 23, 23, 38));
     panel->setGraphicsEffect(shadow);
 
     auto* panelLayout = new QVBoxLayout(panel);
@@ -108,17 +109,17 @@ void RemoteDesktopConsentDialog::applyStyle() {
             border-radius: 16px;
         }
         #remoteDesktopConsentTitle {
-            color: #0f172a;
+            color: #171717;
             font-size: @heading3;
             font-weight: 700;
         }
         #remoteDesktopConsentBody {
-            color: #334155;
+            color: #404040;
             font-size: @detail;
             line-height: 22px;
         }
         #remoteDesktopConsentCountdown {
-            color: #b42318;
+            color: #c62828;
             font-size: @detail;
             font-weight: 700;
         }
@@ -129,21 +130,21 @@ void RemoteDesktopConsentDialog::applyStyle() {
             padding: 10px 22px;
         }
         #remoteDesktopConsentReject {
-            background: #f1f5f9;
-            border: 1px solid #d9e1ec;
-            color: #334155;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
+            color: #404040;
         }
         #remoteDesktopConsentReject:hover {
-            background: #e2e8f0;
+            background: #dedede;
         }
         #remoteDesktopConsentAllow {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                        stop:0 #5b9bff, stop:1 #1e40af);
+                                        stop:0 #404040, stop:1 #171717);
             border: 0;
             color: #ffffff;
         }
         #remoteDesktopConsentAllow:hover {
-            background: #1e40af;
+            background: #171717;
         }
     )"));
 }

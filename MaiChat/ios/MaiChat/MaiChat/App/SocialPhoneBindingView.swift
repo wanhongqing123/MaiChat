@@ -20,7 +20,7 @@ struct SocialPhoneBindingView: View {
     @State private var expiresAt: Date
     @State private var resendAvailableAt = Date.distantPast
 
-    private let accent = Color(red: 42 / 255, green: 211 / 255, blue: 142 / 255)
+    private let accent = AppAppearance.accent
     private let termsURL = URL(string: "https://ichat.life/legal/terms.html")!
     private let privacyURL = URL(string: "https://ichat.life/legal/privacy.html")!
     private let childrenURL = URL(string: "https://ichat.life/legal/children.html")!
@@ -46,7 +46,7 @@ struct SocialPhoneBindingView: View {
                         .accessibilityLabel("返回手机号登录")
                         Spacer()
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(AppAppearance.text)
 
                     Color.clear.frame(height: landscape ? 4 : max(40, geometry.size.height * 0.1))
                     bindingHeading(landscape: landscape)
@@ -56,7 +56,7 @@ struct SocialPhoneBindingView: View {
                         HStack(spacing: 14) {
                             Text("+86")
                                 .font(AppTypography.heading.weight(.semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                             Rectangle().fill(Color.black.opacity(0.08))
                                 .frame(width: 1, height: 24)
                             TextField("输入手机号", text: $phone)
@@ -66,7 +66,7 @@ struct SocialPhoneBindingView: View {
                         }
                         .padding(.horizontal, 18)
                         .frame(height: landscape ? 48 : 58)
-                        .background(Color(.systemGray6), in: Capsule())
+                        .background(AppAppearance.accentSoft, in: Capsule())
 
                         if challengeId != nil {
                             TextField("输入验证码", text: $code)
@@ -75,12 +75,12 @@ struct SocialPhoneBindingView: View {
                                 .accessibilityIdentifier("social-bind-code")
                                 .padding(.horizontal, 18)
                                 .frame(height: landscape ? 48 : 58)
-                                .background(Color(.systemGray6), in: Capsule())
+                                .background(AppAppearance.accentSoft, in: Capsule())
                         }
 
                         HStack {
                             Text("目前仅支持中国大陆地区号码")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AppAppearance.secondary)
                             Spacer()
                             if challengeId != nil {
                                 Button(resendTitle) { Task { await sendCode() } }
@@ -93,17 +93,17 @@ struct SocialPhoneBindingView: View {
                         if isExpired {
                             Text("授权已过期，请返回并重新使用\(intent.provider.displayName)登录。")
                                 .font(AppTypography.detail)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(AppAppearance.danger)
                         } else if let information {
-                            Text(information).font(AppTypography.detail).foregroundStyle(.secondary)
+                            Text(information).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                         }
                         if let errorMessage {
-                            Text(errorMessage).font(AppTypography.detail).foregroundStyle(.red)
+                            Text(errorMessage).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                         }
 
                         Button { Task { await submit() } } label: {
                             HStack(spacing: 8) {
-                                if isBusy { ProgressView().tint(.white) }
+                                if isBusy { ProgressView().tint(AppAppearance.onAccent) }
                                 Text(buttonTitle).font(AppTypography.heading.weight(.semibold))
                             }
                             .frame(maxWidth: .infinity)
@@ -112,7 +112,7 @@ struct SocialPhoneBindingView: View {
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .disabled(!canSubmit)
                         .accessibilityIdentifier("social-bind-submit")
 
@@ -121,7 +121,7 @@ struct SocialPhoneBindingView: View {
                                 Image(systemName: confirmedMinimumAge ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(confirmedMinimumAge ? accent : .secondary)
                                     .frame(width: 24, height: 24)
-                                Text("我已年满 14 周岁").foregroundStyle(.secondary)
+                                Text("我已年满 14 周岁").foregroundStyle(AppAppearance.secondary)
                             }
                             .font(AppTypography.metadata)
                         }
@@ -139,7 +139,7 @@ struct SocialPhoneBindingView: View {
                             .accessibilityIdentifier("social-bind-agreement")
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 0) {
-                                    Text("已阅读并同意").foregroundStyle(.secondary)
+                                    Text("已阅读并同意").foregroundStyle(AppAppearance.secondary)
                                     Link("《用户协议》", destination: termsURL)
                                     Link("《隐私政策》", destination: privacyURL)
                                 }
@@ -181,7 +181,7 @@ struct SocialPhoneBindingView: View {
                     Text("绑定手机号").font(AppTypography.title.weight(.semibold))
                     Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个 MaiChat 账号。")
                         .font(AppTypography.detail)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppAppearance.secondary)
                 }
             }
             .padding(.horizontal, 28)
@@ -196,7 +196,7 @@ struct SocialPhoneBindingView: View {
                 Text("绑定手机号").font(AppTypography.title.weight(.semibold))
                 Text("验证手机号后，即可使用\(intent.provider.displayName)登录同一个 MaiChat 账号。")
                     .font(AppTypography.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppAppearance.secondary)
                     .multilineTextAlignment(.center)
             }
             .padding(.top, 22)

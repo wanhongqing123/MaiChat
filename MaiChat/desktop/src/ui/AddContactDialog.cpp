@@ -71,10 +71,11 @@ void AddContactDialog::buildUi() {
 
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("addContactPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     auto* shadow = new QGraphicsDropShadowEffect(panel);
     shadow->setBlurRadius(32);
     shadow->setOffset(0, 12);
-    shadow->setColor(QColor(16, 24, 40, 38));
+    shadow->setColor(QColor(23, 23, 23, 38));
     panel->setGraphicsEffect(shadow);
 
     auto* panelLayout = new QVBoxLayout(panel);
@@ -184,51 +185,51 @@ void AddContactDialog::applyStyle() {
         }
         #addContactPanel {
             background: #ffffff;
-            border: 1px solid #d8e2f0;
+            border: 1px solid #dedede;
             border-radius: 18px;
         }
         #addContactTitle {
-            color: #0e1628;
+            color: #171717;
             font-size: @heading1;
             font-weight: 700;
             background: transparent;
         }
         #addContactSubtitle {
-            color: #66758c;
+            color: #737373;
             font-size: @detail;
             font-weight: 700;
             background: transparent;
         }
         #addContactFieldLabel {
-            color: #172033;
+            color: #171717;
             font-size: @body;
             font-weight: 700;
             background: transparent;
         }
         #contactUserIdInput {
             min-height: 48px;
-            border: 1px solid #d8e2f0;
+            border: 1px solid #dedede;
             border-radius: 10px;
             background: #ffffff;
-            color: #101828;
+            color: #171717;
             padding: 0 14px;
             font-size: @body;
         }
         #contactUserIdInput:focus {
-            border-color: #42b8ff;
+            border-color: #171717;
             background: #ffffff;
         }
         #showOwnFriendQrButton, #scanFriendQrButton {
-            color: #0f8dde;
+            color: #171717;
             background: transparent;
             border: 0;
             text-align: left;
             font-size: @detail;
         }
-        #showOwnFriendQrButton:disabled { color: #90a2b8; }
-        #scanFriendQrStatus { color: #66758c; font-size: @metadata; }
+        #showOwnFriendQrButton:disabled { color: #a3a3a3; }
+        #scanFriendQrStatus { color: #737373; font-size: @metadata; }
         #ownFriendQr { background: #ffffff; border: 0; }
-        #ownFriendAccount { color: #66758c; font-size: @detail; }
+        #ownFriendAccount { color: #737373; font-size: @detail; }
         #addContactCancelButton,
         #addContactConfirmButton {
             min-width: 96px;
@@ -238,12 +239,12 @@ void AddContactDialog::applyStyle() {
             font-weight: 700;
         }
         #addContactCancelButton {
-            color: #66758c;
-            background: #f6f9fc;
-            border: 1px solid #d8e2f0;
+            color: #737373;
+            background: #fafafa;
+            border: 1px solid #dedede;
         }
         #addContactCancelButton:hover {
-            background: #edf4fb;
+            background: #f5f5f5;
         }
     )"));
 }
@@ -252,7 +253,7 @@ void AddContactDialog::updateConfirmButton() {
     const bool canSubmit = !userId().isEmpty();
     confirmButton_->setEnabled(canSubmit);
     confirmButton_->setStyleSheet(
-        canSubmit ? QStringLiteral("#addContactConfirmButton { background: #0f8dde; border: 0; color: #ffffff; } "
-                                   "#addContactConfirmButton:hover { background: #087fc9; }")
-                  : QStringLiteral("#addContactConfirmButton { background: #acd2ea; border: 0; color: #e8f4fb; }"));
+        canSubmit ? QStringLiteral("#addContactConfirmButton { background: #171717; border: 0; color: #ffffff; } "
+                                   "#addContactConfirmButton:hover { background: #171717; }")
+                  : QStringLiteral("#addContactConfirmButton { background: #d4d4d4; border: 0; color: #f0f0f0; }"));
 }

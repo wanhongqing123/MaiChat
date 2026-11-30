@@ -145,9 +145,9 @@ void FilePreviewDialogTest::normalizesGitDiffHtmlForQt() {
     QVERIFY(!normalized.contains(QStringLiteral("MAICHAT_UNIFIED_START")));
     QVERIFY2(!normalized.contains(QStringLiteral("var(--")),
              "Qt 不支持的 CSS 自定义属性仍残留在预览 HTML 中");
-    QVERIFY(normalized.contains(QStringLiteral("#d0d7de")));
-    QVERIFY(normalized.contains(QStringLiteral("#656d76")));
-    QVERIFY(normalized.contains(QStringLiteral("#dafbe1")));
+    QVERIFY(normalized.contains(QStringLiteral("#d4d4d4")));
+    QVERIFY(normalized.contains(QStringLiteral("#737373")));
+    QVERIFY(normalized.contains(QStringLiteral("#f0f0f0")));
     QVERIFY2(!normalized.contains(QStringLiteral(".qt-separator{display:none}")),
              "Qt 真实文本分隔符仍被隐藏");
 

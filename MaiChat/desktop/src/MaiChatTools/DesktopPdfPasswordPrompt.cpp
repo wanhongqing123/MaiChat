@@ -64,6 +64,7 @@ void showPrompt(const std::shared_ptr<PromptState>& state) {
     root->setContentsMargins(18, 18, 18, 18);
     auto* panel = new QFrame(dialog);
     panel->setObjectName(QStringLiteral("pdfPasswordPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     root->addWidget(panel);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(28, 26, 28, 24);
@@ -102,13 +103,13 @@ void showPrompt(const std::shared_ptr<PromptState>& state) {
     buttons->addWidget(cancel);
     buttons->addWidget(confirm);
     layout->addLayout(buttons);
-    dialog->setStyleSheet(QStringLiteral(
-        "#pdfPasswordPanel{background:#fff;border:1px solid #dbe5f1;border-radius:16px;}"
-        "QLabel{color:#23324a;}#pdfPasswordTitle{font-size:20px;font-weight:600;}"
-        "QLineEdit{min-height:38px;padding:0 10px;border:1px solid #d5e0ee;border-radius:8px;background:#f8fbff;}"
-        "QLineEdit:focus{border:1px solid #168ee0;}"
-        "QPushButton{min-height:36px;border:1px solid #d5e0ee;border-radius:8px;background:#f1f6fc;}"
-        "#pdfPasswordSave{background:#168ee0;color:white;border:0;}#pdfPasswordError{color:#c43236;}"));
+    UiZoom::setStyle(dialog, QStringLiteral(
+        "#pdfPasswordPanel{background:#fff;border:1px solid #dedede;border-radius:16px;}"
+        "QLabel{color:#171717;}#pdfPasswordTitle{font-size:20px;font-weight:600;}"
+        "QLineEdit{min-height:38px;padding:0 10px;border:1px solid #dedede;border-radius:8px;background:#fafafa;}"
+        "QLineEdit:focus{border:1px solid #171717;}"
+        "QPushButton{min-height:36px;border:1px solid #dedede;border-radius:8px;background:#f5f5f5;}"
+        "#pdfPasswordSave{background:#171717;color:white;border:0;}#pdfPasswordError{color:#c62828;}"));
     QObject::connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
     auto accept = [state, dialog, password, confirmation, error] {
         const QByteArray bytes = password->text().toUtf8();

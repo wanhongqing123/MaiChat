@@ -128,7 +128,7 @@ final class LocalMusicPlayer {
         artwork.setTextSize(52);
         artwork.setGravity(Gravity.CENTER);
         GradientDrawable cover = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[] {Color.rgb(33, 147, 238), Color.rgb(99, 78, 194)});
+            new int[] {Color.rgb(64, 64, 64), Color.rgb(115, 115, 115)});
         cover.setCornerRadius(dp(24));
         artwork.setBackground(cover);
         LinearLayout.LayoutParams coverSize = new LinearLayout.LayoutParams(dp(104), dp(104));
@@ -161,13 +161,13 @@ final class LocalMusicPlayer {
         toggle = MaiChatTypography.button(activity);
         toggle.setText("播放");
         toggle.setAllCaps(false);
-        toggle.setTextColor(Color.WHITE);
-        toggle.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 18, activity));
+        toggle.setTextColor(MaiChatTheme.ON_ACCENT);
+        toggle.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 18, activity));
         Button stop = MaiChatTypography.button(activity);
         stop.setText("停止");
         stop.setAllCaps(false);
-        stop.setTextColor(MaiChatTheme.BLUE);
-        stop.setBackground(MaiChatTheme.rounded(Color.rgb(235, 246, 255), 18, activity));
+        stop.setTextColor(MaiChatTheme.ACCENT);
+        stop.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 18, activity));
         LinearLayout.LayoutParams actionSize = new LinearLayout.LayoutParams(dp(96), dp(44));
         actionSize.setMargins(0, 0, dp(12), 0);
         controls.addView(toggle, actionSize);

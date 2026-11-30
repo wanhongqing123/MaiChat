@@ -15,7 +15,7 @@ public:
         source.fill(Qt::transparent);
         QPainter painter(&source);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor(QStringLiteral("#4c5866")), 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(QColor(QStringLiteral("#525252")), 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
         // Three light list rows match the task-panel entry's visual language.
         for (const int y : {11, 24, 37}) {
@@ -28,10 +28,10 @@ public:
         setFixedSize(UiZoom::s(34), UiZoom::s(34));
         setCursor(Qt::PointingHandCursor);
         UiZoom::setStyle(this, QStringLiteral(
-            "QPushButton{background:#f5f7fa;border:1px solid transparent;border-radius:17px;padding:0;}"
-            "QPushButton:hover{background:#eef2f6;}"
-            "QPushButton:pressed{background:#e2e8f0;}"
-            "QPushButton:focus{border-color:#93b4d8;}"
+            "QPushButton{background:#f5f5f5;border:1px solid transparent;border-radius:17px;padding:0;}"
+            "QPushButton:hover{background:#f0f0f0;}"
+            "QPushButton:pressed{background:#dedede;}"
+            "QPushButton:focus{border-color:#b3b3b3;}"
             "QPushButton:disabled{background:transparent;}"));
     }
 };

@@ -89,7 +89,7 @@ struct AddContactDialog: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .stroke(
-                                isAccountFocused ? RemoteIMStyle.blue : RemoteIMStyle.border,
+                                isAccountFocused ? AppAppearance.focus : AppAppearance.controlBorder,
                                 lineWidth: isAccountFocused ? 1.5 : 1
                             )
                     )
@@ -102,7 +102,7 @@ struct AddContactDialog: View {
                     Label("我的二维码", systemImage: "qrcode")
                 }
                 .font(AppTypography.detail.weight(.medium))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
 
                 HStack(spacing: 10) {
                     Button("取消", action: cancel)
@@ -112,18 +112,18 @@ struct AddContactDialog: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 42)
                         .background(
-                            Color(.secondarySystemBackground),
+                            AppAppearance.panel,
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
 
                     Button(isSubmitting ? "发送中" : "发送申请", action: addContact)
                         .buttonStyle(.plain)
                         .font(AppTypography.detail.weight(.semibold))
-                        .foregroundStyle(canAdd ? Color.white : RemoteIMStyle.textSecondary)
+                        .foregroundStyle(canAdd ? AppAppearance.onAccent : RemoteIMStyle.textSecondary)
                         .frame(maxWidth: .infinity)
                         .frame(height: 42)
                         .background(
-                            canAdd ? RemoteIMStyle.blue : Color(.secondarySystemBackground),
+                            canAdd ? AppAppearance.accent : AppAppearance.panel,
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                         )
                         .disabled(!canAdd || isSubmitting)
@@ -137,9 +137,9 @@ struct AddContactDialog: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             )
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -148,8 +148,10 @@ struct AddContactDialog: View {
             }
         }
         .sheet(isPresented: $isShowingMyQRCode) {
-            NavigationStack {
-                FriendQRShareView(userID: appState.maiChatAccountID)
+            AppSheetSurface {
+                NavigationStack {
+                    FriendQRShareView(userID: appState.maiChatAccountID)
+                }
             }
         }
     }
@@ -249,7 +251,7 @@ private struct MaiChatQRScanView: View {
                 .foregroundStyle(RemoteIMStyle.textSecondary)
             ZStack {
                 RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(red: 0.08, green: 0.12, blue: 0.19))
+                    .fill(Color(white: 0.12))
                 if simulatedCode != nil {
                     Image(systemName: "qrcode.viewfinder")
                         .font(AppTypography.symbol(size: 74, weight: .ultraLight))
@@ -275,7 +277,7 @@ private struct MaiChatQRScanView: View {
             }
             .frame(height: 340)
             if let errorMessage {
-                Text(errorMessage).foregroundStyle(.red)
+                Text(errorMessage).foregroundStyle(AppAppearance.danger)
                 Button("重新扫描") {
                     self.errorMessage = nil
                     scanGeneration += 1
@@ -346,54 +348,59 @@ private struct ContactList: View {
     var body: some View {
         VStack(spacing: 0) {
             List {
-                if !appState.pendingFriendRequests.isEmpty {
-                    Section("好友申请") {
-                        ForEach(appState.pendingFriendRequests) { request in
-                            HStack(spacing: 12) {
-                                RemoteIMContactAvatar(
-                                    contact: RemoteIMContact(
-                                        userID: request.userID,
-                                        displayName: request.displayName,
-                                        avatarURL: request.avatarURL
-                                    ), isSelected: false,
-                                    presenceStatus: .unknown, size: 38
-                                )
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(request.displayName).font(AppTypography.detail.weight(.semibold))
-                                    Text(request.message.isEmpty ? "请求添加你为好友" : request.message)
-                                        .font(AppTypography.metadata)
-                                        .foregroundStyle(RemoteIMStyle.textSecondary)
+                Group {
+                    if !appState.pendingFriendRequests.isEmpty {
+                        Section("好友申请") {
+                            ForEach(appState.pendingFriendRequests) { request in
+                                HStack(spacing: 12) {
+                                    RemoteIMContactAvatar(
+                                        contact: RemoteIMContact(
+                                            userID: request.userID,
+                                            displayName: request.displayName,
+                                            avatarURL: request.avatarURL
+                                        ), isSelected: false,
+                                        presenceStatus: .unknown, size: 38
+                                    )
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(request.displayName).font(AppTypography.detail.weight(.semibold))
+                                        Text(request.message.isEmpty ? "请求添加你为好友" : request.message)
+                                            .font(AppTypography.metadata)
+                                            .foregroundStyle(RemoteIMStyle.textSecondary)
+                                    }
+                                    Spacer()
+                                    Button("同意") {
+                                        Task { await appState.acceptFriendRequest(userID: request.userID) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    Button("拒绝") {
+                                        Task { await appState.refuseFriendRequest(userID: request.userID) }
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                Spacer()
-                                Button("同意") {
-                                    Task { await appState.acceptFriendRequest(userID: request.userID) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                Button("拒绝") {
-                                    Task { await appState.refuseFriendRequest(userID: request.userID) }
-                                }
-                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty {
+                        EmptyContacts()
+                            .padding(.top, 76)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(RemoteIMStyle.panelBackground)
+                    } else {
+                        ForEach(contactListItems) { item in
+                            switch item {
+                            case let .group(name, memberCount):
+                                groupHeader(name: name, memberCount: memberCount)
+                            case let .contact(contact, indented):
+                                contactButton(contact, grouped: indented)
                             }
                         }
                     }
                 }
-                if visibleContacts.isEmpty && appState.chatState.contactGroups.isEmpty {
-                    EmptyContacts()
-                        .padding(.top, 76)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(RemoteIMStyle.panelBackground)
-                } else {
-                    ForEach(contactListItems) { item in
-                        switch item {
-                        case let .group(name, memberCount):
-                            groupHeader(name: name, memberCount: memberCount)
-                        case let .contact(contact, indented):
-                            contactButton(contact, grouped: indented)
-                        }
-                    }
-                }
+                .listRowBackground(AppAppearance.panel)
             }
+            .scrollContentBackground(.hidden)
+            .background(AppAppearance.groupedPage)
             .listStyle(.plain)
             .refreshable {
                 await appState.refreshAcceptedFriends()
@@ -642,8 +649,10 @@ private struct FriendProfileView: View {
             }
         }
         .sheet(isPresented: $showsReport) {
-            NavigationStack {
-                SafetyReportView(targetIMUserID: userID, messageID: nil, excerpt: nil)
+            AppSheetSurface {
+                NavigationStack {
+                    SafetyReportView(targetIMUserID: userID, messageID: nil, excerpt: nil)
+                }
             }
         }
         .task {
@@ -667,46 +676,51 @@ struct SafetyReportView: View {
 
     var body: some View {
         Form {
-            if let receipt {
-                Section {
-                    Label("举报已提交", systemImage: "checkmark.circle.fill")
-                    Text("编号：\(receipt.reportId)").textSelection(.enabled)
-                    Text("可在“设置 → 我的举报”查看处理状态。")
-                    Button("完成") { dismiss() }
-                }
-            } else {
-                Section("举报原因") {
-                    Picker("原因", selection: $reason) {
-                        Text("骚扰辱骂").tag("harassment")
-                        Text("垃圾信息").tag("spam")
-                        Text("色情内容").tag("sexual")
-                        Text("暴力威胁").tag("violence")
-                        Text("其他").tag("other")
+            Group {
+                if let receipt {
+                    Section {
+                        Label("举报已提交", systemImage: "checkmark.circle.fill")
+                        Text("编号：\(receipt.reportId)").textSelection(.enabled)
+                        Text("可在“设置 → 我的举报”查看处理状态。")
+                        Button("完成") { dismiss() }
                     }
-                }
-                if let excerpt, !excerpt.isEmpty {
-                    Section("将提交的消息文字") {
-                        Text(String(excerpt.prefix(200)))
-                            .font(AppTypography.detail)
-                            .textSelection(.enabled)
+                } else {
+                    Section("举报原因") {
+                        Picker("原因", selection: $reason) {
+                            Text("骚扰辱骂").tag("harassment")
+                            Text("垃圾信息").tag("spam")
+                            Text("色情内容").tag("sexual")
+                            Text("暴力威胁").tag("violence")
+                            Text("其他").tag("other")
+                        }
                     }
-                }
-                Section("补充说明") {
-                    TextField("可以补充情况（选填）", text: $details, axis: .vertical)
-                        .lineLimit(3 ... 5)
-                }
-                if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
-                Section {
-                    Button(isSending ? "提交中…" : "提交举报") {
-                        Task { await submit() }
+                    if let excerpt, !excerpt.isEmpty {
+                        Section("将提交的消息文字") {
+                            Text(String(excerpt.prefix(200)))
+                                .font(AppTypography.detail)
+                                .textSelection(.enabled)
+                        }
                     }
-                    .disabled(isSending)
-                    .accessibilityIdentifier("safety-report-submit")
-                } footer: {
-                    Text("举报会发送所选消息的文字摘要、消息编号和补充说明；不会自动上传附件。")
+                    Section("补充说明") {
+                        TextField("可以补充情况（选填）", text: $details, axis: .vertical)
+                            .lineLimit(3 ... 5)
+                    }
+                    if let errorMessage { Text(errorMessage).foregroundStyle(AppAppearance.danger) }
+                    Section {
+                        Button(isSending ? "提交中…" : "提交举报") {
+                            Task { await submit() }
+                        }
+                        .disabled(isSending)
+                        .accessibilityIdentifier("safety-report-submit")
+                    } footer: {
+                        Text("举报会发送所选消息的文字摘要、消息编号和补充说明；不会自动上传附件。")
+                    }
                 }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("举报")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -750,14 +764,14 @@ struct ContactGroupActionDialog: View {
                 groupActionButton(
                     title: "重命名分组",
                     systemImage: "pencil",
-                    color: RemoteIMStyle.blue,
+                    color: AppAppearance.accent,
                     destructive: false,
                     action: rename
                 )
                 groupActionButton(
                     title: "删除分组",
                     systemImage: "trash",
-                    color: .red,
+                    color: AppAppearance.danger,
                     destructive: true,
                     action: delete
                 )
@@ -770,9 +784,9 @@ struct ContactGroupActionDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 28)
         }
         .accessibilityElement(children: .contain)
@@ -795,7 +809,7 @@ struct ContactGroupActionDialog: View {
                     .background(color.opacity(0.1), in: Circle())
                 Text(title)
                     .font(AppTypography.body.weight(.semibold))
-                    .foregroundStyle(destructive ? Color.red : RemoteIMStyle.textPrimary)
+                    .foregroundStyle(destructive ? AppAppearance.danger : RemoteIMStyle.textPrimary)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
@@ -839,7 +853,7 @@ struct RenameContactGroupDialog: View {
                     )
                     .overlay {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(RemoteIMStyle.blue, lineWidth: 1.5)
+                            .stroke(AppAppearance.accent, lineWidth: 1.5)
                     }
 
                 HStack(spacing: 12) {
@@ -855,9 +869,9 @@ struct RenameContactGroupDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -874,11 +888,11 @@ struct RenameContactGroupDialog: View {
         Button(title, action: action)
             .buttonStyle(.plain)
             .font(AppTypography.body.weight(.semibold))
-            .foregroundStyle(primary ? Color.white : RemoteIMStyle.textPrimary)
+            .foregroundStyle(primary ? AppAppearance.onAccent : RemoteIMStyle.textPrimary)
             .frame(maxWidth: .infinity)
             .frame(height: 46)
             .background(
-                primary ? RemoteIMStyle.blue : RemoteIMStyle.pageBackground,
+                primary ? AppAppearance.accent : RemoteIMStyle.pageBackground,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
     }
@@ -918,9 +932,9 @@ struct DeleteContactGroupDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -941,7 +955,7 @@ struct DeleteContactGroupDialog: View {
         Button(title, action: action)
             .buttonStyle(.plain)
             .font(AppTypography.body.weight(.semibold))
-            .foregroundStyle(destructive ? Color.red : RemoteIMStyle.textPrimary)
+            .foregroundStyle(destructive ? AppAppearance.danger : RemoteIMStyle.textPrimary)
             .frame(maxWidth: .infinity)
             .frame(height: 46)
             .background(
@@ -999,7 +1013,7 @@ struct MoveContactGroupDialog: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 42)
                     .background(
-                        Color(.secondarySystemBackground),
+                        AppAppearance.panel,
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                     )
             }
@@ -1011,9 +1025,9 @@ struct MoveContactGroupDialog: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             )
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -1047,7 +1061,7 @@ struct MoveContactGroupDialog: View {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
                     .font(AppTypography.symbol(size: 15, weight: .semibold))
-                    .foregroundStyle(isCurrent ? RemoteIMStyle.blue : RemoteIMStyle.textSecondary)
+                    .foregroundStyle(isCurrent ? AppAppearance.accent : RemoteIMStyle.textSecondary)
                     .frame(width: 24)
                 Text(title)
                     .font(AppTypography.detail.weight(isCurrent ? .semibold : .regular))
@@ -1057,19 +1071,19 @@ struct MoveContactGroupDialog: View {
                 if isCurrent {
                     Image(systemName: "checkmark.circle.fill")
                         .font(AppTypography.symbol(size: 18))
-                        .foregroundStyle(RemoteIMStyle.blue)
+                        .foregroundStyle(AppAppearance.accent)
                 }
             }
             .padding(.horizontal, 14)
             .frame(height: 46)
             .background(
-                isCurrent ? RemoteIMStyle.blueSoft : RemoteIMStyle.pageBackground,
+                isCurrent ? AppAppearance.accentSoft : RemoteIMStyle.pageBackground,
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(
-                        isCurrent ? RemoteIMStyle.blue.opacity(0.45) : RemoteIMStyle.border,
+                        isCurrent ? AppAppearance.accent.opacity(0.45) : RemoteIMStyle.border,
                         lineWidth: 1
                     )
             )
@@ -1107,12 +1121,12 @@ private struct ContactRow: View {
         }
         .padding(12)
         .background(
-            selected ? RemoteIMStyle.blueSoft : RemoteIMStyle.panelBackground,
+            selected ? AppAppearance.accentSoft : RemoteIMStyle.panelBackground,
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(selected ? Color(red: 0.216, green: 0.725, blue: 1.0) : RemoteIMStyle.border, lineWidth: 1)
+                .stroke(selected ? AppAppearance.accent : RemoteIMStyle.border, lineWidth: 1)
         )
     }
 }
@@ -1122,7 +1136,7 @@ private struct EmptyContacts: View {
         VStack(spacing: 12) {
             Image(systemName: "person.2")
                 .font(AppTypography.symbol(size: 28))
-                .foregroundStyle(Color(red: 0.56, green: 0.59, blue: 0.64))
+                .foregroundStyle(AppAppearance.secondary)
             Text("暂无联系人")
                 .font(AppTypography.body.weight(.bold))
                 .foregroundStyle(RemoteIMStyle.textPrimary)

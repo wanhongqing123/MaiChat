@@ -86,7 +86,7 @@ final class MaiVideoCircleDialog {
                         new MainActivity.GalleryItem(original.getAbsolutePath(), true)));
         });
         TextView badge = text(activity, "AI 生成 · 将公开给其他 MaiChat 用户", MaiChatTypographyTokens.Role.DETAIL,
-            MaiChatTheme.BLUE);
+            MaiChatTheme.ACCENT);
         badge.setPadding(0, dp(activity, 12), 0, dp(activity, 4));
         panel.addView(badge);
         MaiChatAuthClient auth = MaiChatAuthClient.shared(activity);
@@ -129,8 +129,8 @@ final class MaiVideoCircleDialog {
         Button submit = MaiChatTypography.button(activity);
         submit.setText("提交审核");
         submit.setAllCaps(false);
-        submit.setTextColor(Color.WHITE);
-        submit.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 10, activity));
+        submit.setTextColor(MaiChatTheme.ON_ACCENT);
+        submit.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, activity));
         LinearLayout.LayoutParams submitLayout = new LinearLayout.LayoutParams(
             dp(activity, 110), dp(activity, 48));
         submitLayout.leftMargin = dp(activity, 10);
@@ -166,7 +166,7 @@ final class MaiVideoCircleDialog {
     void show() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(MaiChatTheme.rounded(Color.WHITE, 20, activity));
+        root.setBackground(MaiChatTheme.popup(20, activity));
         root.setPadding(dp(activity, 18), dp(activity, 16),
             dp(activity, 18), dp(activity, 20));
         LinearLayout heading = new LinearLayout(activity);
@@ -234,10 +234,20 @@ final class MaiVideoCircleDialog {
         mine.setContentDescription("我的" + (next == MaiVideoCircle.MINE ? "，已选中" : ""));
         blocked.setContentDescription("已屏蔽" +
             (next == MaiVideoCircle.BLOCKS_LIST ? "，已选中" : ""));
-        discover.setTextColor(next == MaiVideoCircle.FEED ? MaiChatTheme.BLUE : MaiChatTheme.TEXT);
-        mine.setTextColor(next == MaiVideoCircle.MINE ? MaiChatTheme.BLUE : MaiChatTheme.TEXT);
-        blocked.setTextColor(next == MaiVideoCircle.BLOCKS_LIST ? MaiChatTheme.BLUE : MaiChatTheme.TEXT);
+        styleFilter(discover, next == MaiVideoCircle.FEED);
+        styleFilter(mine, next == MaiVideoCircle.MINE);
+        styleFilter(blocked, next == MaiVideoCircle.BLOCKS_LIST);
         load(false);
+    }
+
+    // Selection has a persistent contour and heavier label, independent of hue or native tint.
+    private void styleFilter(Button button, boolean selected) {
+        button.setTextColor(MaiChatTheme.TEXT);
+        button.setTypeface(selected ? MaiChatTypography.semibold() : MaiChatTypography.normal());
+        button.setBackgroundTintList(null);
+        button.setBackground(selected
+            ? MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.CONTROL_BORDER, 10, activity)
+            : MaiChatTheme.rounded(Color.TRANSPARENT, 10, activity));
     }
 
     private void load(boolean more) {
@@ -297,7 +307,7 @@ final class MaiVideoCircleDialog {
         poster.setContentDescription("AI 生成视频");
         GradientDrawable posterBackground = new GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
-            new int[] {Color.rgb(30, 68, 113), Color.rgb(69, 139, 189)});
+            new int[] {Color.rgb(38, 38, 38), Color.rgb(115, 115, 115)});
         posterBackground.setCornerRadius(dp(activity, 10));
         poster.setBackground(posterBackground);
         summary.addView(poster, new LinearLayout.LayoutParams(dp(activity, 68),
@@ -475,9 +485,9 @@ final class MaiVideoCircleDialog {
         card.setPadding(dp(activity, 14), dp(activity, 12),
             dp(activity, 14), dp(activity, 12));
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.WHITE);
+        background.setColor(MaiChatTheme.PANEL);
         background.setCornerRadius(dp(activity, 12));
-        background.setStroke(dp(activity, 1), MaiChatTheme.BORDER);
+        background.setStroke(MaiChatTheme.dp(activity, 1.5f), MaiChatTheme.CONTROL_BORDER);
         card.setBackground(background);
         LinearLayout.LayoutParams margin = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -490,7 +500,7 @@ final class MaiVideoCircleDialog {
         Button button = MaiChatTypography.button(activity);
         button.setText(label);
         MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.DETAIL);
-        button.setTextColor(MaiChatTheme.BLUE);
+        button.setTextColor(MaiChatTheme.ACCENT);
         button.setAllCaps(false);
         button.setMinHeight(dp(activity, 48));
         button.setMinimumHeight(dp(activity, 48));

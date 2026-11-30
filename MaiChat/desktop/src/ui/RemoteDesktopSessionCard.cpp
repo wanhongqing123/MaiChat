@@ -153,16 +153,16 @@ void RemoteDesktopSessionCard::buildUi() {
 void RemoteDesktopSessionCard::applyStyle() {
     UiZoom::setStyle(this, QStringLiteral(R"(
         #remoteCardHeader {
-            background: #111c33;
+            background: #171717;
         }
         #remoteCardTitle {
-            color: #e2e8f0;
+            color: #dedede;
             font-size: @detail;
             font-weight: 700;
             background: transparent;
         }
         #remoteCardDuration {
-            color: #94a3b8;
+            color: #a3a3a3;
             font-size: @metadata;
             font-weight: 600;
             background: transparent;
@@ -171,52 +171,52 @@ void RemoteDesktopSessionCard::applyStyle() {
             background: #000000;
         }
         #remoteCardPlaceholder {
-            color: #94a3b8;
+            color: #a3a3a3;
             font-size: @detail;
             background: transparent;
         }
         #remoteCardStatus {
-            background: #111c33;
-            color: #64748b;
+            background: #171717;
+            color: #737373;
             font-size: @metadata;
             padding: 5px 14px;
         }
         #remoteCardFullScreen {
             background: transparent;
             border: none;
-            color: #94a3b8;
+            color: #a3a3a3;
             font-size: @body;
             padding: 0 4px;
             min-width: 22px;
         }
         #remoteCardFullScreen:hover {
-            color: #e2e8f0;
+            color: #dedede;
         }
         #remoteCardControl {
             background: transparent;
-            border: 1px solid #334155;
+            border: 1px solid #404040;
             border-radius: 4px;
-            color: #94a3b8;
+            color: #a3a3a3;
             font-size: @metadata;
             font-weight: 600;
             padding: 3px 10px;
         }
         #remoteCardControl:hover {
-            color: #e2e8f0;
-            border-color: #64748b;
+            color: #dedede;
+            border-color: #737373;
         }
         #remoteCardControl:checked {
-            background: #b42318;
-            border-color: #b42318;
+            background: #c62828;
+            border-color: #c62828;
             color: #ffffff;
         }
         #remoteCardControl:disabled {
-            border-color: #1e293b;
-            color: #475569;
+            border-color: #171717;
+            color: #525252;
         }
         #remoteCardNotice {
-            background: #7c2d12;
-            color: #fed7aa;
+            background: #c62828;
+            color: #ffffff;
             font-size: @detail;
             font-weight: 600;
             padding: 8px 14px;
@@ -239,7 +239,7 @@ QString RemoteDesktopSessionCard::noticeText() const {
 void RemoteDesktopSessionCard::refreshFullScreenButton() {
     const int size = UiZoom::s(16);
     fullScreenButton_->setIcon(QIcon(fullScreenIcon(fullScreenActive_, size,
-                                                    QColor(QStringLiteral("#94a3b8")),
+                                                    QColor(QStringLiteral("#a3a3a3")),
                                                     devicePixelRatioF())));
     fullScreenButton_->setIconSize(QSize(size, size));
     fullScreenButton_->setToolTip(fullScreenActive_

@@ -106,9 +106,11 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        getWindow().setStatusBarColor(MaiChatTheme.PANEL);
+        getWindow().setNavigationBarColor(MaiChatTheme.PANEL);
+        // The shared dark surface needs light system icons, including during QR approval.
+        getWindow().getDecorView().setSystemUiVisibility(MaiChatTheme.isDark() ? 0
+            : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         authClient = MaiChatAuthClient.shared(this);
         if (savedInstanceState != null) {
             requestId = savedInstanceState.getString(KEY_REQUEST_ID, "");
@@ -505,7 +507,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         frame.addView(border, new FrameLayout.LayoutParams(scanSize, scanSize, Gravity.CENTER));
         scannerHint = MaiChatTheme.label(this, "将电脑上的登录二维码放入框内", MaiChatTypographyTokens.Role.DETAIL, Color.WHITE);
         scannerHint.setGravity(Gravity.CENTER);
-        scannerHint.setBackground(MaiChatTheme.rounded(0xCC14213A, 12, this));
+        scannerHint.setBackground(MaiChatTheme.rounded(0xCC171717, 12, this));
         FrameLayout.LayoutParams hintParams = new FrameLayout.LayoutParams(-2, dp(48),
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         hintParams.setMargins(dp(20), 0, dp(20), landscape ? dp(8) : dp(48));
@@ -520,7 +522,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
         card.setPadding(dp(20), dp(22), dp(20), dp(22));
-        card.setBackground(MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 16, this));
+        card.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 16, this));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
         cardParams.setMargins(0, dp(26), 0, dp(22));
         content.addView(card, cardParams);
@@ -528,7 +530,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
             platform.equals("mac") ? "Mac 桌面端" : "Windows 桌面端", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
         target.setGravity(Gravity.CENTER);
         card.addView(target, new LinearLayout.LayoutParams(-1, dp(36)));
-        TextView code = MaiChatTheme.label(this, displayCode, MaiChatTypographyTokens.Role.HERO, MaiChatTheme.BLUE_DARK);
+        TextView code = MaiChatTheme.label(this, displayCode, MaiChatTypographyTokens.Role.HERO, MaiChatTheme.LINK);
         code.setGravity(Gravity.CENTER);
         code.setLetterSpacing(0.12f);
         code.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -538,7 +540,7 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         card.addView(expiryLabel, new LinearLayout.LayoutParams(-1, dp(28)));
         main.post(tick);
         if (!errorMessage.isEmpty()) {
-            TextView failure = MaiChatTheme.text(this, errorMessage, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+            TextView failure = MaiChatTheme.text(this, errorMessage, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
             failure.setGravity(Gravity.CENTER);
             content.addView(failure, new LinearLayout.LayoutParams(-1, dp(48)));
         }
@@ -571,10 +573,10 @@ public final class DesktopLoginApprovalActivity extends MaiChatBaseActivity {
         button.setAllCaps(false);
         button.setText(title);
         MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.BODY);
-        button.setTextColor(primary ? Color.WHITE : MaiChatTheme.TEXT);
+        button.setTextColor(primary ? MaiChatTheme.ON_ACCENT : MaiChatTheme.TEXT);
         button.setBackground(primary
-            ? MaiChatTheme.rounded(MaiChatTheme.BLUE, 10, this)
-            : MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 10, this));
+            ? MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, this)
+            : MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 10, this));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(52));
         params.setMargins(0, dp(12), 0, 0);
         content.addView(button, params);

@@ -96,7 +96,7 @@ public final class MaiChatAccountDeletionPanel extends LinearLayout {
         message = addText("正在读取注销确认方式…", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
         retry = button("重新加载", () -> loadOptions()); form.addView(retry, row());
         submit = button("提交注销申请", this::confirmSubmission);
-        submit.setTextColor(MaiChatTheme.RED); submit.setEnabled(false);
+        submit.setTextColor(MaiChatTheme.DANGER); submit.setEnabled(false);
         loadOptions();
     }
 
@@ -153,7 +153,7 @@ public final class MaiChatAccountDeletionPanel extends LinearLayout {
         confirmation = input("输入上方 MaiChat ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         confirmation.setSaveEnabled(false);
         if (!options.hasPassword && options.phoneMasked == null)
-            addText("当前账号没有可用的核验方式，请联系支持处理。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.RED);
+            addText("当前账号没有可用的核验方式，请联系支持处理。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
         form.addView(submit, row());
     }
 
@@ -187,7 +187,7 @@ public final class MaiChatAccountDeletionPanel extends LinearLayout {
             .setMessage("提交后立即停止账号使用，并开始清理关联数据。完成后不能恢复账号及资料。")
             .setNegativeButton("取消", null).setPositiveButton("确认提交", null).create();
         danger.setOnShowListener(ignored -> {
-            danger.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(MaiChatTheme.RED);
+            danger.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(MaiChatTheme.DANGER);
             danger.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> submit());
         });
         danger.setOnDismissListener(ignored -> { if (!submitting) danger = null; }); danger.show();

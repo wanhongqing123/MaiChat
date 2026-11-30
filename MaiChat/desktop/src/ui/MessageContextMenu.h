@@ -16,7 +16,7 @@ namespace MessageContextMenu {
 enum class Icon { Copy, SelectAll, Reply };
 
 // Keep the same 48px source geometry as the existing IM line icons.
-inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#4c5866"))) {
+inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#525252"))) {
     QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -45,33 +45,35 @@ inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#4c586
 // Frameless/translucent together prevent a rectangular native background from
 // showing outside the existing IM rounded card. Resolve zoom at each opening.
 inline void applyStyle(QMenu& menu) {
+  if (menu.objectName().isEmpty()) menu.setObjectName(QStringLiteral("messageActionMenu"));
+  menu.setProperty("maichatPopupSurface", true);
   menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint |
                       Qt::NoDropShadowWindowHint);
   menu.setAttribute(Qt::WA_TranslucentBackground);
   UiZoom::setStyle(&menu, QStringLiteral(R"(
         QMenu {
             background: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #dedede;
             border-radius: 10px;
             padding: 6px;
         }
         QMenu::item {
             background: transparent;
-            color: #1f2329;
+            color: #262626;
             font-size: @detail;
             padding: 8px 36px 8px 10px;
             border-radius: 6px;
         }
         QMenu::item:selected {
-            background: #f2f6fb;
-            color: #1f2329;
+            background: #f5f5f5;
+            color: #262626;
         }
         QMenu::icon {
             padding-left: 8px;
         }
         QMenu::separator {
             height: 1px;
-            background: #eef2f6;
+            background: #f0f0f0;
             margin: 5px 6px;
         }
     )"));
@@ -80,19 +82,20 @@ inline void applyStyle(QMenu& menu) {
 // The same IM visual language on ordinary widgets, with explicit disabled
 // feedback and keyboard focus. No QMenu or platform menu participates here.
 inline void applyStyle(ActionPopup& menu) {
+    menu.setProperty("maichatPopupSurface", true);
     menu.setAttribute(Qt::WA_TranslucentBackground);
     menu.layout()->setContentsMargins(UiZoom::s(6), UiZoom::s(6), UiZoom::s(6), UiZoom::s(6));
     menu.layout()->setSpacing(UiZoom::s(2));
     UiZoom::setStyle(&menu, QStringLiteral(R"(
         QFrame#messageActionPopup {
             background: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #dedede;
             border-radius: 10px;
         }
         QToolButton#messageActionPopupItem {
             background: transparent;
             border: none;
-            color: #1f2329;
+            color: #262626;
             font-size: @detail;
             padding: 8px 36px 8px 10px;
             border-radius: 6px;
@@ -100,17 +103,17 @@ inline void applyStyle(ActionPopup& menu) {
         }
         QToolButton#messageActionPopupItem:hover,
         QToolButton#messageActionPopupItem:focus {
-            background: #f2f6fb;
+            background: #f5f5f5;
         }
         QToolButton#messageActionPopupItem:pressed {
-            background: #e6eef8;
+            background: #ededed;
         }
         QToolButton#messageActionPopupItem:disabled {
-            color: #98a2b3;
+            color: #a3a3a3;
             background: transparent;
         }
         QFrame#messageActionPopupSeparator {
-            background: #eef2f6;
+            background: #f0f0f0;
             border: none;
             margin: 5px 6px;
             min-height: 1px;

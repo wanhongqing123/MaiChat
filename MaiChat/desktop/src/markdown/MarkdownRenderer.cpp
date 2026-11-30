@@ -2,6 +2,7 @@
 // 主要入口：renderPreviewHtml、renderToHtml。
 // 直接依赖：md4c-html.h；实现与这些接口协作。
 #include "markdown/MarkdownRenderer.h"
+#include "markdown/TypographyTokens.h"
 
 #include <QByteArray>
 #include <QRegularExpression>
@@ -37,7 +38,7 @@ QString quoteOpening(const QString& accent, const QString& background, const QSt
         "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin-bottom:8px;\">"
         "<tr><td width=\"3\" bgcolor=\"%1\"></td><td>"
         "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"8\" bgcolor=\"%2\">"
-        "<tr><td style=\"color:#475569;\">").arg(accent, background);
+        "<tr><td style=\"color:#525252;\">").arg(accent, background);
     if (!title.isEmpty()) {
         result += QStringLiteral("<p style=\"margin:0 0 6px 0;color:%1;font-size:13px;\"><strong>%2</strong></p>")
             .arg(accent, title);
@@ -56,11 +57,11 @@ QString parseHtml(const QString& markdown) {
 
 struct Callout { const char* name; const char* accent; const char* background; QString title; };
 const Callout callouts[] = {
-    {"NOTE", "#1f64b0", "#f0f5fb", QStringLiteral("提示")},
-    {"TIP", "#16836b", "#eff7f4", QStringLiteral("建议")},
-    {"IMPORTANT", "#7547a8", "#f5f1fa", QStringLiteral("重要")},
-    {"WARNING", "#9c640f", "#fbf6ec", QStringLiteral("注意")},
-    {"CAUTION", "#ba3d40", "#fbf1f2", QStringLiteral("警告")}
+    {"NOTE", TypographyTokens::kNoteColor, TypographyTokens::kQuoteBackgroundColor, QStringLiteral("提示")},
+    {"TIP", TypographyTokens::kTipColor, TypographyTokens::kQuoteBackgroundColor, QStringLiteral("建议")},
+    {"IMPORTANT", TypographyTokens::kImportantColor, TypographyTokens::kAccentSoftColor, QStringLiteral("重要")},
+    {"WARNING", TypographyTokens::kWarningColor, TypographyTokens::kDangerSoftColor, QStringLiteral("注意")},
+    {"CAUTION", TypographyTokens::kCautionColor, TypographyTokens::kDangerSoftColor, QStringLiteral("警告")}
 };
 
 QRegularExpression calloutMarker(const char* name) {
@@ -80,15 +81,15 @@ QString renderBody(const QString& markdown) {
     if (sourceLine.match(normalized).hasMatch()) {
         html.replace(sourceParagraphEnd,
                      QStringLiteral("<span class=\"imcli-source-note\" "
-                                    "style=\"color:#0f8ddd;background-color:#e6f5ff;font-size:12px;font-weight:600;\">"
+                                    "style=\"color:#171717;background-color:#f5f5f5;font-size:12px;font-weight:600;\">"
                                     "此消息来自 imcli</span>"));
     }
 
     // 任务列表：QTextDocument 渲染不了 <input type="checkbox">，换成字符。
     html.replace(QStringLiteral("<input type=\"checkbox\" class=\"task-list-item-checkbox\" disabled checked>"),
-                 QStringLiteral("<span style=\"color:#16836b;\">☑</span> "));
+                 QStringLiteral("<span style=\"color:#171717;\">☑</span> "));
     html.replace(QStringLiteral("<input type=\"checkbox\" class=\"task-list-item-checkbox\" disabled>"),
-                 QStringLiteral("<span style=\"color:#64748b;\">☐</span> "));
+                 QStringLiteral("<span style=\"color:#737373;\">☐</span> "));
 
     // QTextDocument 不支持 nth-child，用每个单元格的底色形成完整斑马纹行。
     static const QRegularExpression tablePattern(QStringLiteral("<table>([\\s\\S]*?)</table>"));
@@ -105,7 +106,7 @@ QString renderBody(const QString& markdown) {
             if (!row.hasMatch()) break;
             QString cells = row.captured(1);
             const bool header = cells.contains(QStringLiteral("<th"));
-            const QString color = header ? QStringLiteral("#245995")
+            const QString color = header ? QStringLiteral("#ededed")
                 : (rowIndex++ % 2 == 0 ? QStringLiteral("#ffffff") : QStringLiteral("#f7f7f7"));
             cells.replace(QStringLiteral("<td"), QStringLiteral("<td bgcolor=\"%1\"").arg(color));
             cells.replace(QStringLiteral("<th"), QStringLiteral("<th bgcolor=\"%1\"").arg(color));
@@ -153,7 +154,8 @@ QString renderBody(const QString& markdown) {
             QString::fromLatin1(callout.background), callout.title) + QStringLiteral("<p>"));
     }
     // Qt 不支持 CSS border-left/padding，用窄色条和带内边距的内表格呈现引用。
-    html.replace(QStringLiteral("<blockquote>"), quoteOpening(QStringLiteral("#2873c7"), QStringLiteral("#eaf3fd")));
+    html.replace(QStringLiteral("<blockquote>"), quoteOpening(QString::fromLatin1(TypographyTokens::kQuoteAccentColor),
+                                                             QString::fromLatin1(TypographyTokens::kQuoteBackgroundColor)));
     html.replace(QStringLiteral("</blockquote>"),
         QStringLiteral("</td></tr></table></td></tr></table>"));
 
@@ -193,25 +195,25 @@ QString MarkdownRenderer::renderToHtml(const QString& markdown) {
     // QTextDocument 的 CSS 数值字重映射到 Qt 0..99：500 为 DemiBold(63)，
     // 600 为 Bold(75)，700 已接近 Black(88)，不能照搬浏览器的字重数值。
     QString styledHtml = QStringLiteral(R"(<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:0;color:#20242b;font-size:15px;font-weight:400;}
+body{margin:0;color:#262626;font-size:15px;font-weight:400;}
 p{margin:0 0 10px 0;font-weight:400;}
 h1,h2,h3,h4,h5,h6{font-weight:500;}
-h1{font-size:22px;color:#142b4a;margin:0 0 12px 0;}
-h2{font-size:18px;color:#1769be;margin:16px 0 10px 0;}
-h3{font-size:16px;color:#176e83;margin:12px 0 8px 0;}
-h4{font-size:14px;color:#37465c;margin:10px 0 8px 0;}
-h5{font-size:14px;color:#37465c;margin:10px 0 8px 0;}
-h6{font-size:14px;color:#54657a;margin:10px 0 6px 0;}
+h1{font-size:22px;color:#171717;margin:0 0 12px 0;}
+h2{font-size:18px;color:#171717;margin:16px 0 10px 0;}
+h3{font-size:16px;color:#171717;margin:12px 0 8px 0;}
+h4{font-size:14px;color:#171717;margin:10px 0 8px 0;}
+h5{font-size:14px;color:#171717;margin:10px 0 8px 0;}
+h6{font-size:14px;color:#737373;margin:10px 0 6px 0;}
 ul,ol{margin:0 0 8px 0;padding:0;}
 li{margin:4px 0;font-weight:400;}
-strong{font-weight:600;color:#1e293b;}
-em{font-style:italic;color:#54657a;}
+strong{font-weight:600;color:#171717;}
+em{font-style:italic;color:#737373;}
 pre{margin:0;color:#454545;white-space:pre-wrap;}
-code{font-family:'MAICHAT_CODE_FONT';background:#e6efff;color:#164eac;font-size:13px;}
+code{font-family:'MAICHAT_CODE_FONT';background:#ededed;color:#171717;font-size:13px;}
 pre code{background:transparent;color:#454545;}
-a{color:#075fd1;text-decoration:underline;}
-del{color:#7c8798;text-decoration:line-through;}
-th{background:#245995;color:#ffffff;font-weight:500;font-size:13px;}
+a{color:#171717;text-decoration:underline;}
+del{color:#737373;text-decoration:line-through;}
+th{background:#ededed;color:#171717;font-weight:500;font-size:13px;}
 td{font-size:13px;}
 </style></head><body>)");
     // QTextDocument 的 font-family 不解析浏览器式的多字体回退列表。

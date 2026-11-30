@@ -14,8 +14,8 @@ DesktopScreenCaptureBar::DesktopScreenCaptureBar(DesktopScreenCaptureControl& co
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     setMinimumWidth(0);
     UiZoom::setStyle(this,
-        QStringLiteral("QWidget#agentScreenCaptureStatus{background:#fff7ed;"
-                       "border-bottom:1px solid #fed7aa;}"));
+        QStringLiteral("QWidget#agentScreenCaptureStatus{background:#fafafa;"
+                       "border-bottom:1px solid #dedede;}"));
     auto* row = new QHBoxLayout(this);
     row->setContentsMargins(UiZoom::s(16), UiZoom::s(8), UiZoom::s(16), UiZoom::s(8));
     row->setSpacing(UiZoom::s(12));
@@ -28,7 +28,7 @@ DesktopScreenCaptureBar::DesktopScreenCaptureBar(DesktopScreenCaptureControl& co
     // extending the common bar beyond the window or pushing its stop offscreen.
     label_->setMinimumWidth(0);
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->setStyleSheet(QStringLiteral("background:transparent;color:#9a3412;border:0;"));
+    label_->setStyleSheet(QStringLiteral("background:transparent;color:#c62828;border:0;"));
     UiZoom::setFont(label_, UiZoom::TextRole::Metadata, label_->font());
     row->addWidget(label_, 1);
 
@@ -39,10 +39,10 @@ DesktopScreenCaptureBar::DesktopScreenCaptureBar(DesktopScreenCaptureControl& co
     stopButton_->setCursor(Qt::PointingHandCursor);
     UiZoom::setFont(stopButton_, UiZoom::TextRole::Metadata, stopButton_->font());
     UiZoom::setStyle(stopButton_,
-        QStringLiteral("QPushButton{color:#9a3412;background:#ffffff;border:1px solid #fdba74;"
+        QStringLiteral("QPushButton{color:#c62828;background:#ffffff;border:1px solid #b3b3b3;"
                        "border-radius:7px;padding:6px 12px;}"
-                       "QPushButton:hover{background:#ffedd5;}"
-                       "QPushButton:disabled{color:#a8a29e;border-color:#e7d9c9;}"));
+                       "QPushButton:hover{background:#f0f0f0;}"
+                       "QPushButton:disabled{color:#a3a3a3;border-color:#dedede;}"));
     row->addWidget(stopButton_);
 
     // Local native capture is process-wide, including when the center displays

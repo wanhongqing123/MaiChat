@@ -35,6 +35,9 @@ public:
   WindowsPdfDialog(const QString &path, const QString &displayName,
                    QWidget *parent)
       : QDialog(parent), path_(path) {
+    setObjectName(QStringLiteral("pdfPreviewDialog"));
+    setProperty("maichatPopupSurface", true);
+    UiZoom::setStyle(this, QStringLiteral("QWidget#pdfPreviewDialog{background:#ffffff;}"));
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(displayName);
     resize(1000, 760);
@@ -44,7 +47,7 @@ public:
     auto *toolbar = new QHBoxLayout;
     auto *title = new QLabel(displayName, this);
     UiZoom::setStyle(title,
-        QStringLiteral("font-size: @body;font-weight:600;color:#172033;"));
+        QStringLiteral("font-size: @body;font-weight:600;color:#171717;"));
     toolbar->addWidget(title);
     toolbar->addStretch();
     previous_ = new QPushButton(QStringLiteral("上一页"), this);
@@ -68,7 +71,7 @@ public:
     scroll_->setWidgetResizable(false);
     scroll_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     scroll_->setStyleSheet(
-        QStringLiteral("QScrollArea{background:#e9edf2;border:none;}"));
+        QStringLiteral("QScrollArea{background:#ededed;border:none;}"));
     image_ = new QLabel(scroll_);
     image_->setObjectName(QStringLiteral("pdfPreviewPageImage"));
     image_->setAlignment(Qt::AlignCenter);

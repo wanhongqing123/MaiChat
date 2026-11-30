@@ -38,6 +38,7 @@ QString RemoteDiagnosticsDialog::selectedRecipientId() const {
 void RemoteDiagnosticsDialog::buildUi(const QString& faultyPeerName,
                                       const QList<RemoteIMContact>& candidates) {
     setObjectName(QStringLiteral("remoteDiagnosticsDialog"));
+    setProperty("maichatPopupSurface", true);
     setWindowTitle(QStringLiteral("远程排障"));
     setModal(true);
 
@@ -132,17 +133,17 @@ void RemoteDiagnosticsDialog::refreshConfirmState() {
 void RemoteDiagnosticsDialog::applyStyle() {
     UiZoom::setStyle(this, QStringLiteral(R"(
         #remoteDiagnosticsDialog { background: #ffffff; }
-        #diagnosticsIntro { font-size: @body; color: #1f2329; }
-        #diagnosticsContents { font-size: @detail; color: #646a73; }
-        #diagnosticsPickLabel { font-size: @detail; color: #1f2329; }
-        #diagnosticsFilter { font-size: @detail; padding: 6px 10px; border: 1px solid #dee0e3;
+        #diagnosticsIntro { font-size: @body; color: #262626; }
+        #diagnosticsContents { font-size: @detail; color: #737373; }
+        #diagnosticsPickLabel { font-size: @detail; color: #262626; }
+        #diagnosticsFilter { font-size: @detail; padding: 6px 10px; border: 1px solid #dedede;
                              border-radius: 6px; }
-        #diagnosticsRecipients { font-size: @detail; border: 1px solid #dee0e3; border-radius: 6px; }
-        #diagnosticsSummary { font-size: @metadata; color: #646a73; }
+        #diagnosticsRecipients { font-size: @detail; border: 1px solid #dedede; border-radius: 6px; }
+        #diagnosticsSummary { font-size: @metadata; color: #737373; }
         #diagnosticsCancel, #diagnosticsConfirm { font-size: @detail; padding: 6px 18px;
                                                   border-radius: 6px; }
-        #diagnosticsConfirm { background: #3370ff; color: #ffffff; border: none; }
-        #diagnosticsConfirm:disabled { background: #bcd0ff; }
+        #diagnosticsConfirm { background: #171717; color: #ffffff; border: none; }
+        #diagnosticsConfirm:disabled { background: #d4d4d4; }
     )"));
     resize(UiZoom::s(420), UiZoom::s(460));
 }

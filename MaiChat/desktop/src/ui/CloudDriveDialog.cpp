@@ -94,7 +94,7 @@ QIcon cloudActionIcon(QStyle::StandardPixmap action) {
     pixels.fill(Qt::transparent);
     QPainter painter(&pixels);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor(QStringLiteral("#0b67b7")), 1.8, Qt::SolidLine,
+    painter.setPen(QPen(QColor(QStringLiteral("#171717")), 1.8, Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
     QPainterPath path;
     if (action == QStyle::SP_TrashIcon) {
@@ -283,17 +283,18 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
       accountIdProvider_(std::move(accountId)), play_(std::move(play)),
       relocate_(std::move(relocate)), embedded_(embedded) {
     setObjectName(QStringLiteral("cloudDriveDialog"));
+    setProperty("maichatPopupSurface", !embedded_);
     if (embedded_) setWindowFlags(Qt::Widget);
     setWindowTitle(QStringLiteral("我的云盘"));
     resize(740, 640);
     setMinimumSize(540, 450);
-    setStyleSheet(QStringLiteral(
-        "QWidget#cloudDriveDialog{background:#fff;color:#172033;}"
-        "QPushButton{padding:7px 12px;border:0;border-radius:8px;background:#eef6fd;color:#0b67b7;}"
-        "QPushButton:hover{background:#dceefb;}"
-        "QPushButton:disabled{background:#f4f5f7;color:#98a2b3;}"
-        "QProgressBar{border:0;border-radius:5px;background:#e9eef4;height:10px;}"
-        "QProgressBar::chunk{border-radius:5px;background:#1389d2;}"));
+    UiZoom::setStyle(this, QStringLiteral(
+        "QWidget#cloudDriveDialog{background:#fff;color:#171717;}"
+        "QPushButton{padding:7px 12px;border:0;border-radius:8px;background:#f0f0f0;color:#171717;}"
+        "QPushButton:hover{background:#ededed;}"
+        "QPushButton:disabled{background:#f5f5f5;color:#a3a3a3;}"
+        "QProgressBar{border:0;border-radius:5px;background:#ededed;height:10px;}"
+        "QProgressBar::chunk{border-radius:5px;background:#171717;}"));
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(20, 18, 20, 18);
     root->setSpacing(12);
@@ -330,7 +331,7 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
     quotaHeading->addStretch();
     quota_ = new QLabel(QStringLiteral("正在读取空间…"), quotaCard);
     quota_->setObjectName(QStringLiteral("cloudDriveQuota"));
-    quota_->setStyleSheet(QStringLiteral("color:#344054;font-weight:600;"));
+    quota_->setStyleSheet(QStringLiteral("color:#404040;font-weight:600;"));
     quotaHeading->addWidget(quota_);
     quotaLayout->addLayout(quotaHeading);
     quotaBar_ = new QProgressBar(quotaCard);
@@ -537,7 +538,7 @@ void CloudDriveDialog::renderCheckpoints(const QJsonArray& uploads) {
         const QString name = task.value(QStringLiteral("name")).toString();
         auto* row = new QFrame(this);
         row->setMaximumHeight(64);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #e6ebf1;border-radius:9px;}"
+        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
                                           "QLabel{border:0;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* label = new QLabel(name + QStringLiteral(" · ") +
@@ -730,7 +731,7 @@ void CloudDriveDialog::renderFolders() {
         row->setProperty("folderId", id);
         row->setMinimumHeight(64);
         row->setMaximumHeight(72);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#f7fbfe;border:1px solid #e6ebf1;"
+        row->setStyleSheet(QStringLiteral("QFrame{background:#fafafa;border:1px solid #ededed;"
             "border-radius:9px;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* open = new QPushButton(name, row);
@@ -821,7 +822,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         empty->setMinimumHeight(220);
         empty->setMaximumHeight(270);
         empty->setStyleSheet(QStringLiteral(
-            "QFrame#cloudDriveEmptyState{background:#f9fbfd;border:1px solid #e8eef4;"
+            "QFrame#cloudDriveEmptyState{background:#fafafa;border:1px solid #ededed;"
             "border-radius:12px;}"));
         auto* layout = new QVBoxLayout(empty);
         layout->setContentsMargins(20, 22, 20, 22);
@@ -831,12 +832,12 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         icon->setAlignment(Qt::AlignCenter);
         icon->setFixedSize(56, 56);
         UiZoom::setStyle(icon, QStringLiteral(
-            "background:#e6f4fc;color:#1686c8;border-radius:18px;font-size: @heading1;"));
+            "background:#f0f0f0;color:#171717;border-radius:18px;font-size: @heading1;"));
         layout->addWidget(icon, 0, Qt::AlignHCenter);
         auto* title = new QLabel(currentFolderId_.isEmpty() ?
             QStringLiteral("云盘里还没有图片或视频") : QStringLiteral("此文件夹为空"), empty);
         title->setAlignment(Qt::AlignCenter);
-        UiZoom::setStyle(title, QStringLiteral("color:#172033;font-size: @body;font-weight:650;"));
+        UiZoom::setStyle(title, QStringLiteral("color:#171717;font-size: @body;font-weight:650;"));
         layout->addWidget(title);
         layout->addStretch();
         videoRows_->addWidget(empty);
@@ -859,7 +860,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         row->setAccessibleName(name);
         row->setMinimumHeight(82);
         row->setMaximumHeight(88);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #e6ebf1;border-radius:9px;}"
+        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
                                           "QLabel{border:0;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* thumbnail = new QLabel(image ? QStringLiteral("▣") : QStringLiteral("▶"), row);
@@ -867,7 +868,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         thumbnail->setAlignment(Qt::AlignCenter);
         thumbnail->setFixedSize(64, 64);
         UiZoom::setStyle(thumbnail, QStringLiteral(
-            "background:#eaf4fc;color:#1686c8;border-radius:9px;font-size: @heading1;"));
+            "background:#f0f0f0;color:#171717;border-radius:9px;font-size: @heading1;"));
         layout->addWidget(thumbnail);
         auto* labels = new QVBoxLayout;
         auto* title = new QLabel(name, row);
@@ -878,7 +879,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         labels->addWidget(title);
         auto* size = new QLabel(
             humanSize(quint64(video.value(QStringLiteral("size_bytes")).toDouble())), row);
-        size->setStyleSheet(QStringLiteral("color:#667085;"));
+        size->setStyleSheet(QStringLiteral("color:#737373;"));
         labels->addWidget(size);
         layout->addLayout(labels, 1);
         if (!image) {

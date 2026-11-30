@@ -95,7 +95,7 @@ void MarkdownRendererTest::rendersGfmTableStrikethroughTaskList() {
         QStringLiteral("| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n~~gone~~\n\n- [x] done\n- [ ] todo"));
 
     QVERIFY(html.contains(QStringLiteral("<table border=\"0\"")));
-    QVERIFY(html.contains(QStringLiteral("<th bgcolor=\"#245995\">A</th>")));
+    QVERIFY(html.contains(QStringLiteral("<th bgcolor=\"#ededed\">A</th>")));
     QVERIFY(html.contains(QStringLiteral("<td bgcolor=\"#ffffff\">1</td>")));
     QVERIFY(html.contains(QStringLiteral("<td bgcolor=\"#f7f7f7\">3</td>")));
     QVERIFY(html.contains(QStringLiteral("<del>gone</del>")));
@@ -107,7 +107,7 @@ void MarkdownRendererTest::rendersGfmTableStrikethroughTaskList() {
 
 void MarkdownRendererTest::rendersQuoteAccentWithoutDroppingText() {
     const QString html = MarkdownRenderer::renderToHtml(QStringLiteral("> 引用里的 **重点**"));
-    QVERIFY(html.contains(QStringLiteral("<td width=\"3\" bgcolor=\"#2873c7\"></td>")));
+    QVERIFY(html.contains(QStringLiteral("<td width=\"3\" bgcolor=\"#737373\"></td>")));
     QVERIFY(html.contains(QStringLiteral("引用里的 <strong>重点</strong>")));
     QVERIFY(!html.contains(QStringLiteral("<blockquote>")));
 }
@@ -116,11 +116,11 @@ void MarkdownRendererTest::rendersSemanticCallouts_data() {
     QTest::addColumn<QString>("kind");
     QTest::addColumn<QString>("title");
     QTest::addColumn<QString>("accent");
-    QTest::newRow("note") << QStringLiteral("NOTE") << QStringLiteral("提示") << QStringLiteral("#1f64b0");
-    QTest::newRow("tip") << QStringLiteral("TIP") << QStringLiteral("建议") << QStringLiteral("#16836b");
-    QTest::newRow("important") << QStringLiteral("IMPORTANT") << QStringLiteral("重要") << QStringLiteral("#7547a8");
-    QTest::newRow("warning") << QStringLiteral("WARNING") << QStringLiteral("注意") << QStringLiteral("#9c640f");
-    QTest::newRow("caution") << QStringLiteral("CAUTION") << QStringLiteral("警告") << QStringLiteral("#ba3d40");
+    QTest::newRow("note") << QStringLiteral("NOTE") << QStringLiteral("提示") << QStringLiteral("#525252");
+    QTest::newRow("tip") << QStringLiteral("TIP") << QStringLiteral("建议") << QStringLiteral("#525252");
+    QTest::newRow("important") << QStringLiteral("IMPORTANT") << QStringLiteral("重要") << QStringLiteral("#262626");
+    QTest::newRow("warning") << QStringLiteral("WARNING") << QStringLiteral("注意") << QStringLiteral("#c62828");
+    QTest::newRow("caution") << QStringLiteral("CAUTION") << QStringLiteral("警告") << QStringLiteral("#c62828");
 }
 
 void MarkdownRendererTest::rendersSemanticCallouts() {
@@ -149,8 +149,8 @@ void MarkdownRendererTest::preservesLiteralCalloutMarkers() {
 void MarkdownRendererTest::stylesTaskMarkersAndPreservesCodeLines() {
     const QString html =
         MarkdownRenderer::renderToHtml(QStringLiteral("- [x] done\n- [ ] todo\n\n```cpp\n%1 <literal>\nsecond\n```"));
-    QVERIFY(html.contains(QStringLiteral("color:#16836b;\">☑</span>")));
-    QVERIFY(html.contains(QStringLiteral("color:#64748b;\">☐</span>")));
+    QVERIFY(html.contains(QStringLiteral("color:#171717;\">☑</span>")));
+    QVERIFY(html.contains(QStringLiteral("color:#737373;\">☐</span>")));
     QVERIFY(html.contains(QStringLiteral("%1 &lt;literal&gt;\nsecond")));
 }
 

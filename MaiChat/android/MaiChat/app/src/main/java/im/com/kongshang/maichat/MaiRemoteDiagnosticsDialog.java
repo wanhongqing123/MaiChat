@@ -76,7 +76,7 @@ final class MaiRemoteDiagnosticsDialog {
             "不含聊天正文、登录凭据或环境变量。当前未采集延迟、界面性能或原始日志，缺失证据会明确标注。" +
             "采集请求会作为一条消息留在当前聊天。", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY), row());
         spinner = new ProgressBar(activity);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(MaiChatTheme.BLUE));
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(MaiChatTheme.ACCENT));
         spinner.setContentDescription("正在采集远程排障报告");
         spinner.setVisibility(View.GONE);
         body.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));

@@ -28,4 +28,40 @@ enum AppAppearance {
     static let tableAlternate = color(AppTypographyTokens.tableAlternateColor, AppTypographyTokens.tableAlternateDarkColor)
     static let quoteText = color(AppTypographyTokens.quoteTextColor, AppTypographyTokens.quoteTextDarkColor)
     static let quoteBackground = color(AppTypographyTokens.quoteBackgroundColor, AppTypographyTokens.quoteBackgroundDarkColor)
+    static let groupedPage = color(AppTypographyTokens.groupedPageColor, AppTypographyTokens.groupedPageDarkColor)
+    static let accent = color(AppTypographyTokens.accentColor, AppTypographyTokens.accentDarkColor)
+    static let accentSoft = color(AppTypographyTokens.accentSoftColor, AppTypographyTokens.accentSoftDarkColor)
+    static let danger = color(AppTypographyTokens.dangerColor, AppTypographyTokens.dangerDarkColor)
+    static let dangerSoft = color(AppTypographyTokens.dangerSoftColor, AppTypographyTokens.dangerSoftDarkColor)
+    static let focus = color(AppTypographyTokens.focusColor, AppTypographyTokens.focusDarkColor)
+    static let selection = color(AppTypographyTokens.selectionColor, AppTypographyTokens.selectionDarkColor)
+    static let selectionText = color(AppTypographyTokens.selectionTextColor, AppTypographyTokens.selectionTextDarkColor)
+    static let success = color(AppTypographyTokens.successColor, AppTypographyTokens.successDarkColor)
+    static let disabled = color(AppTypographyTokens.disabledColor, AppTypographyTokens.disabledDarkColor)
+    static let codeKeyword = color(AppTypographyTokens.codeKeywordColor, AppTypographyTokens.codeKeywordDarkColor)
+    static let codeString = color(AppTypographyTokens.codeStringColor, AppTypographyTokens.codeStringDarkColor)
+    static let codeComment = color(AppTypographyTokens.codeCommentColor, AppTypographyTokens.codeCommentDarkColor)
+    static let codeNumber = color(AppTypographyTokens.codeNumberColor, AppTypographyTokens.codeNumberDarkColor)
+    static let popupBorder = color(AppTypographyTokens.popupBorderColor, AppTypographyTokens.popupBorderDarkColor)
+    static let controlBorder = color(AppTypographyTokens.controlBorderColor, AppTypographyTokens.controlBorderDarkColor)
+    // Filled neutral actions invert with the theme; media overlays keep explicit white.
+    static let onAccent = color(AppTypographyTokens.onAccentColor, AppTypographyTokens.onAccentDarkColor)
+}
+
+// App-owned sheet content has a visible boundary in either theme. This is an
+// overlay only: it does not intercept touches or recolor images/system pickers.
+struct AppSheetSurface<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        content()
+            .tint(AppAppearance.accent)
+            .foregroundStyle(AppAppearance.text)
+            .background(AppAppearance.panel)
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
 }

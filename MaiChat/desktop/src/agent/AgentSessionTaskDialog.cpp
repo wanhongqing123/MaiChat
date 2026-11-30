@@ -65,7 +65,7 @@ QString repeatText(qint64 seconds) {
 void paintInputCue(QWidget& widget, bool up, qreal verticalFraction) {
     QPainter painter(&widget);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor(widget.isEnabled() ? QStringLiteral("#667085") : QStringLiteral("#98a2b3")),
+    painter.setPen(QPen(QColor(widget.isEnabled() ? QStringLiteral("#737373") : QStringLiteral("#a3a3a3")),
                         qMax(qreal(1), UiZoom::factor() * 1.3), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     const qreal x = widget.width() - UiZoom::s(12);
     const qreal y = widget.height() * verticalFraction;
@@ -138,7 +138,7 @@ public:
         const QRect row = option.rect.adjusted(UiZoom::s(2), UiZoom::s(2), -UiZoom::s(2), -UiZoom::s(3));
         if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#f3f6fa")));
+            painter->setBrush(QColor(QStringLiteral("#f5f5f5")));
             painter->drawRoundedRect(row, UiZoom::s(10), UiZoom::s(10));
         }
         const QRect body = row.adjusted(UiZoom::s(12), UiZoom::s(12), -UiZoom::s(12), -UiZoom::s(10));
@@ -148,21 +148,21 @@ public:
         metadata.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
         painter->setFont(metadata);
         const int statusWidth = painter->fontMetrics().horizontalAdvance(status) + UiZoom::s(12);
-        painter->setPen(QColor(state == QStringLiteral("failed") ? QStringLiteral("#b42318")
-                             : state == QStringLiteral("scheduled") ? QStringLiteral("#175cd3")
-                                                                     : QStringLiteral("#667085")));
+        painter->setPen(QColor(state == QStringLiteral("failed") ? QStringLiteral("#c62828")
+                             : state == QStringLiteral("scheduled") ? QStringLiteral("#171717")
+                                                                     : QStringLiteral("#737373")));
         painter->drawText(body, Qt::AlignRight | Qt::AlignTop, status);
         QFont title = option.font;
         title.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
         title.setWeight(QFont::DemiBold);
         painter->setFont(title);
-        painter->setPen(QColor(QStringLiteral("#24334a")));
+        painter->setPen(QColor(QStringLiteral("#171717")));
         const QRect titleRect = body.adjusted(0, 0, -statusWidth, 0);
         painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignTop,
                          painter->fontMetrics().elidedText(task.value(QStringLiteral("title")).toString(),
                                                           Qt::ElideRight, titleRect.width()));
         painter->setFont(metadata);
-        painter->setPen(QColor(QStringLiteral("#667085")));
+        painter->setPen(QColor(QStringLiteral("#737373")));
         const qint64 due = task.value(QStringLiteral("execute_at_utc_ms")).toInteger();
         QString next = due > 0 ? QDateTime::fromMSecsSinceEpoch(due).toLocalTime()
                                     .toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("时间待确认");
@@ -222,41 +222,42 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
       runtime_(std::make_unique<Runtime>()) {
     runtime_->request = std::move(request);
     setObjectName(QStringLiteral("agentSessionTaskDialog"));
+    setProperty("maichatPopupSurface", true);
     setWindowTitle(QStringLiteral("定时任务 · %1").arg(ownerTitle));
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowModality(Qt::NonModal);
     UiZoom::setFont(this, UiZoom::TextRole::Detail, font());
     UiZoom::setStyle(this, QStringLiteral(R"(
-        QDialog#agentSessionTaskDialog {background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;}
-        QLabel {background:transparent;border:0;color:#667085;font-family:@font;font-size:@metadata;}
-        QLabel#agentScheduledTaskHeading {color:#24334a;font-size:@heading3;font-weight:600;}
+        QDialog#agentSessionTaskDialog {background:#ffffff;border:1px solid #dedede;border-radius:20px;}
+        QLabel {background:transparent;border:0;color:#737373;font-family:@font;font-size:@metadata;}
+        QLabel#agentScheduledTaskHeading {color:#171717;font-size:@heading3;font-weight:600;}
         QListWidget,QScrollArea {background:transparent;border:0;outline:0;}
         QWidget#agentScheduledTaskFields {background:#ffffff;border:0;}
         QFrame#agentScheduledTaskSchedule,QFrame#agentScheduledTaskAdvancedPanel {
-            background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;}
+            background:#ffffff;border:1px solid #ededed;border-radius:14px;}
         QLineEdit#agentScheduledTaskTitle,QTextEdit#agentScheduledTaskInstruction {
-            border:1px solid #e5e7eb;border-radius:14px;padding:12px;}
+            border:1px solid #ededed;border-radius:14px;padding:12px;}
         QFrame#agentScheduledTaskSchedule QComboBox,QFrame#agentScheduledTaskSchedule QSpinBox,
         QFrame#agentScheduledTaskSchedule QDateTimeEdit {background:transparent;border:0;padding:6px 26px 6px 4px;}
-        QPushButton#agentScheduledTaskAdvanced {background:transparent;border:0;color:#667085;text-align:left;padding:6px 0;}
-        QPushButton {background:#f5f7fa;border:1px solid transparent;border-radius:8px;
-                     color:#344054;padding:7px 12px;font-family:@font;font-size:@detail;}
-        QPushButton:hover {background:#edf2f7;}
-        QPushButton:focus {border-color:#93b4d8;}
-        QPushButton:disabled {color:#98a2b3;}
+        QPushButton#agentScheduledTaskAdvanced {background:transparent;border:0;color:#737373;text-align:left;padding:6px 0;}
+        QPushButton {background:#f5f5f5;border:1px solid transparent;border-radius:8px;
+                     color:#404040;padding:7px 12px;font-family:@font;font-size:@detail;}
+        QPushButton:hover {background:#f0f0f0;}
+        QPushButton:focus {border-color:#b3b3b3;}
+        QPushButton:disabled {color:#a3a3a3;}
         QPushButton[compactIcon="true"] {padding:0;}
-        QPushButton#agentScheduledTaskNew,QPushButton#agentScheduledTaskSave {background:#24334a;color:#ffffff;}
-        QPushButton#agentScheduledTaskNew:hover,QPushButton#agentScheduledTaskSave:hover {background:#344c63;}
-        QPushButton#agentScheduledTaskCancel,QPushButton#agentScheduledTaskConfirmCancel {color:#b42318;background:#fff5f3;}
-        QLineEdit,QTextEdit,QDateTimeEdit,QSpinBox,QComboBox {background:#ffffff;color:#24334a;
-            border:1px solid #d8e1ec;border-radius:8px;padding:6px;font-family:@font;font-size:@detail;}
-        QLineEdit:focus,QTextEdit:focus,QDateTimeEdit:focus {border-color:#93b4d8;}
+        QPushButton#agentScheduledTaskNew,QPushButton#agentScheduledTaskSave {background:#171717;color:#ffffff;}
+        QPushButton#agentScheduledTaskNew:hover,QPushButton#agentScheduledTaskSave:hover {background:#404040;}
+        QPushButton#agentScheduledTaskCancel,QPushButton#agentScheduledTaskConfirmCancel {color:#c62828;background:#f5f5f5;}
+        QLineEdit,QTextEdit,QDateTimeEdit,QSpinBox,QComboBox {background:#ffffff;color:#171717;
+            border:1px solid #dedede;border-radius:8px;padding:6px;font-family:@font;font-size:@detail;}
+        QLineEdit:focus,QTextEdit:focus,QDateTimeEdit:focus {border-color:#b3b3b3;}
         QComboBox::drop-down,QDateTimeEdit::drop-down {border:0;background:transparent;width:24px;}
         QSpinBox::up-button,QSpinBox::down-button {border:0;background:transparent;width:24px;}
         QComboBox::down-arrow,QDateTimeEdit::down-arrow,QSpinBox::up-arrow,QSpinBox::down-arrow {image:none;}
-        QFrame#agentScheduledTaskCancelConfirmation {background:#fff8f6;border:1px solid #f7d5ce;border-radius:10px;}
+        QFrame#agentScheduledTaskCancelConfirmation {background:#fafafa;border:1px solid #dedede;border-radius:10px;}
         QScrollBar:vertical {background:transparent;width:8px;margin:0;}
-        QScrollBar::handle:vertical {background:#d3dae4;min-height:24px;border-radius:4px;}
+        QScrollBar::handle:vertical {background:#dedede;min-height:24px;border-radius:4px;}
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;border:0;}
         QScrollBar::up-arrow:vertical,QScrollBar::down-arrow:vertical {image:none;}
         QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
@@ -368,7 +369,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     scheduleColumn->addLayout(repeat);
     auto* separator = new QFrame(schedule);
     separator->setFixedHeight(1);
-    separator->setStyleSheet(QStringLiteral("background:#eef0f3;border:0;"));
+    separator->setStyleSheet(QStringLiteral("background:#f0f0f0;border:0;"));
     scheduleColumn->addWidget(separator);
     auto* time = new QHBoxLayout;
     time->addWidget(new QLabel(QStringLiteral("时间"), schedule));
@@ -449,7 +450,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     runtime_->error->setObjectName(QStringLiteral("agentScheduledTaskError"));
     runtime_->error->setTextFormat(Qt::PlainText);
     runtime_->error->setWordWrap(true);
-    runtime_->error->setStyleSheet(QStringLiteral("color:#b42318;"));
+    runtime_->error->setStyleSheet(QStringLiteral("color:#c62828;"));
     runtime_->error->hide();
     root->addWidget(runtime_->error);
     auto* boundary = new QLabel(QStringLiteral("需设备运行、唤醒且在线 · 可能消耗额度"), this);
@@ -556,7 +557,7 @@ void AgentSessionTaskDialog::updateEditorShade() {
         auto* shade = new QWidget(owner);
         shade->setObjectName(QStringLiteral("agentTaskEditorShade"));
         shade->setFocusPolicy(Qt::NoFocus);
-        shade->setStyleSheet(QStringLiteral("QWidget#agentTaskEditorShade{background:rgba(18,24,34,48);border:0;}"));
+        shade->setStyleSheet(QStringLiteral("QWidget#agentTaskEditorShade{background:rgba(23,23,23,48);border:0;}"));
         runtime_->shade = shade;
     }
     runtime_->shade->setGeometry(owner->rect());

@@ -75,7 +75,7 @@ public final class AvatarCropDialog implements Application.ActivityLifecycleCall
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         FrameLayout frame = new FrameLayout(activity);
-        frame.setBackgroundColor(Color.rgb(15, 19, 26));
+        frame.setBackgroundColor(Color.rgb(23, 23, 23));
         preview = new CropView(activity);
         frame.addView(preview, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

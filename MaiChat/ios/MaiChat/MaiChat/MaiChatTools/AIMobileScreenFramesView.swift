@@ -43,7 +43,7 @@ struct AIMobileScreenFramesView: View {
                             .font(AppTypography.heading)
                             .accessibilityIdentifier("ai-screen-frames-summary")
                         Text("只将选中的图片加入原会话草稿，不会自动发送。还可添加 \(capacity) 张。")
-                            .font(AppTypography.detail).foregroundStyle(.secondary)
+                            .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                         if batches.count > 1 {
                             Menu {
                                 ForEach(batches) { saved in
@@ -56,15 +56,15 @@ struct AIMobileScreenFramesView: View {
                             .accessibilityIdentifier("ai-screen-frames-batches")
                         }
                         if let reason = batch?.finishReason, let message = finishMessage(reason) {
-                            Text(message).font(AppTypography.detail).foregroundStyle(.secondary)
+                            Text(message).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                         }
                         if !archiveWarning.isEmpty {
-                            Text(archiveWarning).font(AppTypography.detail).foregroundStyle(.secondary)
+                            Text(archiveWarning).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                                 .accessibilityIdentifier("ai-screen-frames-archive-warning")
                         }
                         if !error.isEmpty {
                             HStack(alignment: .top) {
-                                Text(error).font(AppTypography.detail).foregroundStyle(.red)
+                                Text(error).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                                 Spacer(minLength: 4)
                                 Button("重试") { revision += 1 }
                             }
@@ -78,11 +78,11 @@ struct AIMobileScreenFramesView: View {
                     } else if frames.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "photo.on.rectangle.angled").font(AppTypography.hero)
-                                .foregroundStyle(RemoteIMStyle.blue)
+                                .foregroundStyle(AppAppearance.accent)
                             Text(isRecording ? "尚未截取画面" : "本次没有截取到图片").font(AppTypography.heading)
                             Text(isRecording ? "每 2 秒保存可用的新画面。" :
                                 (kind == .camera ? "可以关闭此页后重新开启相机。" : "可以关闭此页后重新开启屏幕共享。"))
-                                .font(AppTypography.detail).foregroundStyle(.secondary)
+                                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                             Button("刷新") { revision += 1 }
                         }
                         .padding().frame(maxWidth: .infinity, minHeight: 240)
@@ -105,10 +105,10 @@ struct AIMobileScreenFramesView: View {
                     Button {
                         Task { await addSelected() }
                     } label: {
-                        if importing { ProgressView().tint(.white) }
+                        if importing { ProgressView().tint(AppAppearance.onAccent) }
                         else { Text("加入原会话草稿").font(AppTypography.body.weight(.semibold)) }
                     }
-                    .buttonStyle(.borderedProminent).tint(RemoteIMStyle.blue)
+                    .buttonStyle(.borderedProminent).tint(AppAppearance.accent)
                     .disabled(selected.isEmpty || selected.count > capacity || importing || isRecording)
                     .accessibilityIdentifier("ai-screen-frames-add")
                 }
@@ -154,7 +154,7 @@ struct AIMobileScreenFramesView: View {
                             selected.remove(frame.id)
                         })
                         .frame(height: 164).frame(maxWidth: .infinity)
-                        .clipped().background(Color(uiColor: .secondarySystemBackground))
+                        .clipped().background(AppAppearance.panel)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
@@ -163,8 +163,8 @@ struct AIMobileScreenFramesView: View {
                 Button { toggle(frame.id) } label: {
                     Image(systemName: selected.contains(frame.id) ? "checkmark.circle.fill" : "circle")
                         .font(AppTypography.symbol(size: 25, weight: .semibold))
-                        .foregroundStyle(selected.contains(frame.id) ? RemoteIMStyle.blue : Color.primary)
-                        .padding(9).background(.regularMaterial, in: Circle()).padding(5)
+                        .foregroundStyle(selected.contains(frame.id) ? AppAppearance.accent : AppAppearance.text)
+                        .padding(9).background(AppAppearance.panel, in: Circle()).padding(5)
                 }
                 .disabled(unavailable.contains(frame.id) || importing || isRecording)
                 .accessibilityLabel("选择第 \(index + 1) 张截图")
@@ -175,7 +175,7 @@ struct AIMobileScreenFramesView: View {
                 Text("第 \(index + 1) 张")
                 Spacer()
                 Text(Self.frameTime(frame)).monospacedDigit()
-            }.font(AppTypography.metadata).foregroundStyle(.secondary)
+            }.font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
         }
     }
 
@@ -335,7 +335,7 @@ private struct AIMobileScreenArchiveLargeImage: View {
                 }.ignoresSafeArea()
                 Button(action: close) {
                     Image(systemName: "xmark").font(AppTypography.heading).padding(15)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(AppAppearance.panel, in: Circle())
                 }
                 .padding(16).accessibilityLabel("关闭大图")
                 .accessibilityIdentifier("ai-screen-frame-large-close")

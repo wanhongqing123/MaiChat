@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -147,9 +148,9 @@ private:
             // 菜单几何和选择交给 QMenu；只统一绘制圆角、居中的倍率和当前档，避开各系统默认勾选栏。
             QPainter painter(this);
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(Qt::NoPen);
+            painter.setPen(QPen(UiPalette::popupBorder(true), 2));
             painter.setBrush(QColor(QStringLiteral("#292929")));
-            painter.drawRoundedRect(QRectF(rect()), 8, 8);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 12, 12);
             for (auto* action : actions()) {
                 if (!action->isVisible()) continue;
                 const QRect item = actionGeometry(action).adjusted(6, 1, -6, -1);

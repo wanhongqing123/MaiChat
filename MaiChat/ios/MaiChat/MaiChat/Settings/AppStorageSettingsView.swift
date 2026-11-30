@@ -217,61 +217,66 @@ struct AppStorageSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    MySettingsText("所列目录占用").font(AppTypography.detail).foregroundStyle(.secondary)
-                    MySettingsText(totalSize).font(AppTypography.hero.weight(.semibold)).monospacedDigit()
-                        .accessibilityIdentifier("storage-total-size")
-                    Button("预览全部可清理项") { Task { await model.prepare(target: "app") } }
-                        .buttonStyle(.bordered)
-                        .disabled(model.busy || model.snapshot == nil)
-                        .accessibilityIdentifier("storage-preview-all")
+            Group {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        MySettingsText("所列目录占用").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                        MySettingsText(totalSize).font(AppTypography.hero.weight(.semibold)).monospacedDigit()
+                            .accessibilityIdentifier("storage-total-size")
+                        Button("预览全部可清理项") { Task { await model.prepare(target: "app") } }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy || model.snapshot == nil)
+                            .accessibilityIdentifier("storage-preview-all")
+                    }
+                    .padding(.vertical, 10)
+                } footer: {
+                    MySettingsText("统计应用临时文件、缓存和当前账号的创作工作区，不代表整个 App 的占用。聊天数据库、云端文件和相册原件不在清理范围。")
                 }
-                .padding(.vertical, 10)
-            } footer: {
-                MySettingsText("统计应用临时文件、缓存和当前账号的创作工作区，不代表整个 App 的占用。聊天数据库、云端文件和相册原件不在清理范围。")
-            }
-            if let snapshot = model.snapshot {
-                ForEach(snapshot.summaries, id: \.target) { summary in
-                    Section {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                MySettingsText(title(summary.target)).font(AppTypography.heading)
-                                MySettingsText(AppStorageSettingsModel.size(summary.bytes))
-                                    .font(AppTypography.title.weight(.medium)).monospacedDigit()
+                if let snapshot = model.snapshot {
+                    ForEach(snapshot.summaries, id: \.target) { summary in
+                        Section {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    MySettingsText(title(summary.target)).font(AppTypography.heading)
+                                    MySettingsText(AppStorageSettingsModel.size(summary.bytes))
+                                        .font(AppTypography.title.weight(.medium)).monospacedDigit()
+                                }
+                                Spacer()
+                                if summary.target != "workspace" {
+                                    Button("清理") { Task { await model.prepare(target: summary.target) } }
+                                        .buttonStyle(.bordered)
+                                        .disabled(model.busy || summary.eligible_files == 0)
+                                        .accessibilityIdentifier("storage-clean-\(summary.target)")
+                                } else {
+                                    MySettingsText("保留").font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                                }
                             }
-                            Spacer()
+                            .padding(.vertical, 6)
+                            MySettingsText(description(summary.target)).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                             if summary.target != "workspace" {
-                                Button("清理") { Task { await model.prepare(target: summary.target) } }
-                                    .buttonStyle(.bordered)
-                                    .disabled(model.busy || summary.eligible_files == 0)
-                                    .accessibilityIdentifier("storage-clean-\(summary.target)")
-                            } else {
-                                MySettingsText("保留").font(AppTypography.detail).foregroundStyle(.secondary)
+                                MySettingsText("符合条件：\(summary.eligible_files) 个文件 · \(AppStorageSettingsModel.size(summary.eligible_bytes))")
+                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                             }
-                        }
-                        .padding(.vertical, 6)
-                        MySettingsText(description(summary.target)).font(AppTypography.detail).foregroundStyle(.secondary)
-                        if summary.target != "workspace" {
-                            MySettingsText("符合条件：\(summary.eligible_files) 个文件 · \(AppStorageSettingsModel.size(summary.eligible_bytes))")
-                                .font(AppTypography.metadata).foregroundStyle(.secondary)
-                        }
-                        if summary.truncated {
-                            MySettingsText("文件较多，本次统计未覆盖全部目录。")
-                                .font(AppTypography.metadata).foregroundStyle(.orange)
+                            if summary.truncated {
+                                MySettingsText("文件较多，本次统计未覆盖全部目录。")
+                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
+                            }
                         }
                     }
+                } else if model.busy {
+                    Section { ProgressView("正在读取存储空间…") }
                 }
-            } else if model.busy {
-                Section { ProgressView("正在读取存储空间…") }
-            }
-            if let error = model.error {
-                Section {
-                    MySettingsText(error).foregroundStyle(.secondary)
-                    Button("重新读取") { Task { await model.scan() } }
+                if let error = model.error {
+                    Section {
+                        MySettingsText(error).foregroundStyle(AppAppearance.secondary)
+                        Button("重新读取") { Task { await model.scan() } }
+                    }
                 }
             }
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .listStyle(.insetGrouped)
         .appNavigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)

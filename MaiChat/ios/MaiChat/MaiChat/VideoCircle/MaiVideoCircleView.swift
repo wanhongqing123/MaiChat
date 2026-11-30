@@ -40,20 +40,20 @@ struct MaiVideoCircleView: View {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if !errorText.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(errorText).foregroundStyle(.red)
+                            Text(errorText).foregroundStyle(AppAppearance.danger)
                             Button("重试") { Task { await reload() } }
                         }
                         .font(AppTypography.detail)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.07),
+                        .background(AppAppearance.danger.opacity(0.07),
                                     in: RoundedRectangle(cornerRadius: 14))
                     }
                     if !statusText.isEmpty {
                         Text(statusText).font(AppTypography.detail)
                             .foregroundStyle(RemoteIMStyle.textPrimary)
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.blue.opacity(0.07),
+                            .background(AppAppearance.accent.opacity(0.07),
                                         in: RoundedRectangle(cornerRadius: 12))
                     }
                     if isLoading && feed.isEmpty && mine.isEmpty && blocked.isEmpty {
@@ -102,7 +102,7 @@ struct MaiVideoCircleView: View {
                                 .font(AppTypography.detail)
                             }
                             .padding(15)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            .background(AppAppearance.panel,
                                         in: RoundedRectangle(cornerRadius: 13))
                             .accessibilityIdentifier("video-circle-blocked-\(author.authorId)")
                         }
@@ -119,13 +119,13 @@ struct MaiVideoCircleView: View {
                     pageButton("已屏蔽", page: 2)
                 }
                 .padding(4)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                .background(AppAppearance.panel,
                             in: RoundedRectangle(cornerRadius: 13))
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .remoteIMBarBackground()
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(AppAppearance.groupedPage)
             .appNavigationTitle("视频圈")
             .navigationBarTitleDisplayMode(.inline)
             .remoteIMNavigationBarMaterial()
@@ -190,7 +190,7 @@ struct MaiVideoCircleView: View {
             Text(title).font(AppTypography.detail.weight(.semibold))
                 .frame(maxWidth: .infinity).padding(.vertical, 10)
                 .foregroundStyle(selectedPage == page ? RemoteIMStyle.textPrimary : .secondary)
-                .background(selectedPage == page ? Color(uiColor: .systemBackground) : .clear,
+                .background(selectedPage == page ? AppAppearance.page : .clear,
                             in: RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
@@ -202,12 +202,12 @@ struct MaiVideoCircleView: View {
     private func emptyState(_ title: String, symbol: String) -> some View {
         VStack(spacing: 13) {
             Image(systemName: symbol).font(AppTypography.symbol(size: 34, weight: .light))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
             Text(title).font(AppTypography.heading).foregroundStyle(RemoteIMStyle.textPrimary)
             Text(selectedPage == 0 ? "审核通过的 AI 视频会出现在这里" :
                  selectedPage == 1 ? "从创作中心生成的视频卡片提交作品" :
                     "可以在作品菜单中屏蔽作者")
-                .font(AppTypography.detail).foregroundStyle(.secondary)
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 250)
         .accessibilityIdentifier("video-circle-empty")
@@ -217,8 +217,8 @@ struct MaiVideoCircleView: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { play(postID: post.id) } label: {
                 ZStack {
-                    LinearGradient(colors: [Color(red: 0.10, green: 0.20, blue: 0.36),
-                                            Color(red: 0.19, green: 0.37, blue: 0.54)],
+                    LinearGradient(colors: [Color(white: 0.16),
+                                            Color(white: 0.30)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                     Image(systemName: "play.fill")
                         .font(AppTypography.symbol(size: 24, weight: .bold)).foregroundStyle(.white)
@@ -247,7 +247,7 @@ struct MaiVideoCircleView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(post.title).font(AppTypography.body.weight(.semibold))
                         .foregroundStyle(RemoteIMStyle.textPrimary)
-                    Text(post.authorName).font(AppTypography.detail).foregroundStyle(.secondary)
+                    Text(post.authorName).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 }
                 Spacer(minLength: 0)
                 if post.authorId != appState.maiChatAccountID {
@@ -267,7 +267,7 @@ struct MaiVideoCircleView: View {
             }
             .padding(14)
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 17))
         .clipShape(RoundedRectangle(cornerRadius: 17))
     }
@@ -276,17 +276,17 @@ struct MaiVideoCircleView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "film")
                 .font(AppTypography.symbol(size: 19, weight: .medium))
-                .foregroundStyle(RemoteIMStyle.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: 44, height: 44)
-                .background(Color.blue.opacity(0.08),
+                .background(AppAppearance.accent.opacity(0.08),
                             in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 7) {
                 Text(post.title).font(AppTypography.detail.weight(.semibold))
                     .foregroundStyle(RemoteIMStyle.textPrimary)
                 Text(statusTitle(post.status)).font(AppTypography.detail)
-                    .foregroundStyle(post.status == "rejected" ? .red : .secondary)
+                    .foregroundStyle(post.status == "rejected" ? AppAppearance.danger : .secondary)
                 if let reason = post.reviewReason, !reason.isEmpty {
-                    Text(reason).font(AppTypography.detail).foregroundStyle(.secondary)
+                    Text(reason).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -306,7 +306,7 @@ struct MaiVideoCircleView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground),
+        .background(AppAppearance.panel,
                     in: RoundedRectangle(cornerRadius: 15))
     }
 
@@ -440,7 +440,7 @@ struct MaiVideoCirclePublishView: View {
                         preview = MaiVideoCirclePlayerItem(url: source.fileURL)
                     } label: {
                         ZStack {
-                            Color(red: 0.11, green: 0.19, blue: 0.30)
+                            Color(white: 0.18)
                             if let cover {
                                 Image(uiImage: cover).resizable().scaledToFit()
                             }
@@ -465,7 +465,7 @@ struct MaiVideoCirclePublishView: View {
                         TextField("给视频起个名字", text: $title, axis: .vertical)
                             .lineLimit(1...2).textInputAutocapitalization(.never)
                             .padding(13)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            .background(AppAppearance.panel,
                                         in: RoundedRectangle(cornerRadius: 12))
                             .accessibilityIdentifier("video-circle-publish-title")
                     }
@@ -480,20 +480,20 @@ struct MaiVideoCirclePublishView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if !errorText.isEmpty {
-                        Text(errorText).font(AppTypography.detail).foregroundStyle(.red)
+                        Text(errorText).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
                             .accessibilityIdentifier("video-circle-publish-error")
                     }
                     Button {
                         Task { await submit() }
                     } label: {
                         HStack(spacing: 8) {
-                            if isPublishing { ProgressView().tint(.white) }
+                            if isPublishing { ProgressView().tint(AppAppearance.onAccent) }
                             Text(isPublishing ? "正在提交…" : "确认提交审核")
                         }
                         .font(AppTypography.body.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppAppearance.onAccent)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(RemoteIMStyle.blue,
+                        .background(AppAppearance.accent,
                                     in: RoundedRectangle(cornerRadius: 13))
                     }
                     .disabled(isPreparing || isPublishing || title.trimmingCharacters(
@@ -502,7 +502,7 @@ struct MaiVideoCirclePublishView: View {
                 }
                 .padding(18)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(AppAppearance.groupedPage)
             .appNavigationTitle("发布到视频圈")
             .navigationBarTitleDisplayMode(.inline)
             .remoteIMNavigationBarMaterial()

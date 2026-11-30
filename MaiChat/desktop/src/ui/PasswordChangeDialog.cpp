@@ -28,6 +28,7 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     root->setContentsMargins(18, 18, 18, 18);
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("passwordChangePanel"));
+    panel->setProperty("maichatPopupSurface", true);
     root->addWidget(panel);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(28, 26, 28, 24);
@@ -71,14 +72,14 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     connect(save_, &QPushButton::clicked, this, &PasswordChangeDialog::submit);
     connect(confirmation_, &QLineEdit::returnPressed, this, &PasswordChangeDialog::submit);
     UiZoom::setStyle(this, QStringLiteral(
-        "#passwordChangePanel{background:#fff;border:1px solid #dbe5f1;border-radius:16px;}"
-        "QLabel{color:#23324a;}#passwordChangeTitle{font-size: @title;font-weight:600;}"
-        "QLineEdit{min-height:38px;padding:0 10px;border:1px solid #d5e0ee;border-radius:8px;background:#f8fbff;}"
-        "QLineEdit:focus{border:1px solid #168ee0;}"
-        "QPushButton{border:1px solid #d5e0ee;border-radius:8px;background:#f1f6fc;color:#23324a;}"
-        "#passwordChangeSave{background:#168ee0;color:#fff;border:0;}"
-        "QPushButton:disabled{color:#8b99aa;background:#e9eef5;}"
-        "#passwordChangeError{color:#c43236;}"));
+        "#passwordChangePanel{background:#fff;border:1px solid #dedede;border-radius:16px;}"
+        "QLabel{color:#171717;}#passwordChangeTitle{font-size: @title;font-weight:600;}"
+        "QLineEdit{min-height:38px;padding:0 10px;border:1px solid #dedede;border-radius:8px;background:#fafafa;}"
+        "QLineEdit:focus{border:1px solid #171717;}"
+        "QPushButton{border:1px solid #dedede;border-radius:8px;background:#f5f5f5;color:#171717;}"
+        "#passwordChangeSave{background:#171717;color:#fff;border:0;}"
+        "QPushButton:disabled{color:#a3a3a3;background:#ededed;}"
+        "#passwordChangeError{color:#c62828;}"));
 }
 
 void PasswordChangeDialog::showEvent(QShowEvent* event) {

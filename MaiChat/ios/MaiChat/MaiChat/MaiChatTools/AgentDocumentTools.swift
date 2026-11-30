@@ -235,27 +235,32 @@ struct AIPdfPasswordView: View {
 
     var body: some View {
         Form {
-            Section {
-                SecureField("PDF 打开密码", text: $password)
-                    .textContentType(.newPassword)
-                    .accessibilityIdentifier("pdf-password-new")
-                SecureField("再次输入 PDF 密码", text: $confirmation)
-                    .textContentType(.newPassword)
-                    .accessibilityIdentifier("pdf-password-confirm")
-            } footer: {
-                Text("仅设置本次 PDF 的打开密码，不修改 MaiChat 登录密码。密码最多 127 个 UTF-8 字节，不会发给 AI 或保存在聊天记录中。")
-            }
-            Button("保护 PDF") {
-                if AIPdfPasswordRequests.shared.complete(request.id, password: password,
-                        confirmation: confirmation, appState: appState) {
-                    password = ""
-                    confirmation = ""
-                    dismiss()
+            Group {
+                Section {
+                    SecureField("PDF 打开密码", text: $password)
+                        .textContentType(.newPassword)
+                        .accessibilityIdentifier("pdf-password-new")
+                    SecureField("再次输入 PDF 密码", text: $confirmation)
+                        .textContentType(.newPassword)
+                        .accessibilityIdentifier("pdf-password-confirm")
+                } footer: {
+                    Text("仅设置本次 PDF 的打开密码，不修改 MaiChat 登录密码。密码最多 127 个 UTF-8 字节，不会发给 AI 或保存在聊天记录中。")
                 }
+                Button("保护 PDF") {
+                    if AIPdfPasswordRequests.shared.complete(request.id, password: password,
+                            confirmation: confirmation, appState: appState) {
+                        password = ""
+                        confirmation = ""
+                        dismiss()
+                    }
+                }
+                .disabled(!AIPdfPasswordRequests.isValid(password, confirmation: confirmation))
+                .accessibilityIdentifier("pdf-password-submit")
             }
-            .disabled(!AIPdfPasswordRequests.isValid(password, confirmation: confirmation))
-            .accessibilityIdentifier("pdf-password-submit")
+            .listRowBackground(AppAppearance.panel)
         }
+        .scrollContentBackground(.hidden)
+        .background(AppAppearance.groupedPage)
         .appNavigationTitle("PDF 密码保护")
         // 与账号安全表单统一用行内标题，保留半透明导航栏下清晰的标题对比度。
         .navigationBarTitleDisplayMode(.inline)

@@ -18,11 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class AIAssistantActionMenu extends LinearLayout {
-    // This popup follows the neutral iOS action panel, independently of chat's blue-gray palette.
-    private static final int PRIMARY = Color.rgb(10, 10, 10);
-    private static final int SECONDARY = Color.rgb(132, 132, 133);
-    private static final int DESTRUCTIVE = Color.rgb(255, 59, 48);
-    private static final int CHECK = Color.rgb(0, 122, 255);
+    // Menu rows share the app palette in both light and dark appearances.
     private static final int MODEL_SECTION = 1, EFFORT_SECTION = 2, POLICY_SECTION = 3;
     interface Listener {
         void selectModel(String model);
@@ -67,12 +63,12 @@ final class AIAssistantActionMenu extends LinearLayout {
         // The local model is always last; remote menus include every cloud model.
         this.models = remote ? java.util.Arrays.copyOf(MODELS, MODELS.length - 1) : MODELS;
         setOrientation(VERTICAL);
-        // The PopupWindow owns the single material background and outline. A second opaque
-        // background here would hide its frost and make expanded groups look like flat blocks.
+        // The PopupWindow owns the single neutral background and outline so expanded groups
+        // remain inside the same shell without hiding its contour.
         setContentDescription("创作中心操作菜单");
 
-        modelValue = text("", MaiChatTypographyTokens.Role.METADATA, SECONDARY);
-        modelChevron = icon(R.drawable.ic_ai_menu_chevron, PRIMARY);
+        modelValue = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        modelChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         modelHeading = heading("主模型", R.drawable.ic_ai_menu_cpu, modelValue, modelChevron,
             ignored -> toggle(MODEL_SECTION));
         addView(modelHeading, match(dp(52)));
@@ -83,8 +79,8 @@ final class AIAssistantActionMenu extends LinearLayout {
         addView(modelGroup, match(LayoutParams.WRAP_CONTENT));
         addDivider();
 
-        effortValue = text("", MaiChatTypographyTokens.Role.METADATA, SECONDARY);
-        effortChevron = icon(R.drawable.ic_ai_menu_chevron, PRIMARY);
+        effortValue = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        effortChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         effortHeading = heading("思考强度", R.drawable.ic_ai_menu_sparkles, effortValue, effortChevron,
             ignored -> toggle(EFFORT_SECTION));
         addView(effortHeading, match(dp(52)));
@@ -93,15 +89,15 @@ final class AIAssistantActionMenu extends LinearLayout {
         addView(effortGroup, match(LayoutParams.WRAP_CONTENT));
         effortDivider = addDivider();
 
-        policyValue = text("", MaiChatTypographyTokens.Role.METADATA, SECONDARY);
-        policyChevron = icon(R.drawable.ic_ai_menu_chevron, PRIMARY);
+        policyValue = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        policyChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         policyHeading = heading("操作权限", R.drawable.ic_ai_menu_shield, policyValue, policyChevron,
             ignored -> toggle(POLICY_SECTION));
         addView(policyHeading, match(dp(52)));
         policyGroup = options(new String[]{"请求批准", "帮我批准", "完全访问"}, POLICIES,
             policyChoices, policyChecks, POLICY_SECTION);
         TextView explanation = text("完全访问免除一般操作确认；付费任务仍需批准。", MaiChatTypographyTokens.Role.METADATA,
-            SECONDARY);
+            MaiChatTheme.SECONDARY);
         explanation.setPadding(dp(14), 0, dp(14), dp(6));
         policyGroup.addView(explanation, match(LayoutParams.WRAP_CONTENT));
         addView(policyGroup, match(LayoutParams.WRAP_CONTENT));
@@ -197,7 +193,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         group.setOrientation(VERTICAL);
         group.setPadding(0, dp(4), 0, dp(4));
         // The user's iOS reference has a rounded inset surface for the expanded choices.
-        group.setBackground(MaiChatTheme.rounded(Color.rgb(242, 242, 247), 14, getContext()));
+        group.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 14, getContext()));
         group.setClipToOutline(true);
         for (int i = 0; i < values.length; i++) {
             String value = values[i];
@@ -206,10 +202,10 @@ final class AIAssistantActionMenu extends LinearLayout {
             row.setPadding(dp(44), 0, dp(44), 0);
             row.setContentDescription(titles[i]);
             row.setFocusable(true);
-            TextView title = text(titles[i], MaiChatTypographyTokens.Role.DETAIL, PRIMARY);
+            TextView title = text(titles[i], MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
             title.setTypeface(medium());
             row.addView(title, new LayoutParams(0, -2, 1));
-            ImageView check = icon(R.drawable.ic_ai_menu_check, CHECK);
+            ImageView check = icon(R.drawable.ic_ai_menu_check, MaiChatTheme.ACCENT);
             row.addView(check, new LayoutParams(dp(12), dp(12)));
             row.setOnClickListener(ignored -> {
                 if (section == MODEL_SECTION) {
@@ -237,7 +233,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         row.setContentDescription(title);
         row.setFocusable(true);
         row.setOnClickListener(clicked);
-        int color = value == null ? DESTRUCTIVE : PRIMARY;
+        int color = value == null ? MaiChatTheme.DANGER : MaiChatTheme.TEXT;
         // SF symbols share an 18pt column but are not forced into the same square: sparkles
         // and trash are taller. Menu-only vectors preserve their actual visible path size.
         int iconHeight = drawable == R.drawable.ic_ai_menu_sparkles ? 22
@@ -273,7 +269,7 @@ final class AIAssistantActionMenu extends LinearLayout {
 
     private View addDivider() {
         View divider = new View(getContext());
-        divider.setBackgroundColor(Color.rgb(198, 198, 200));
+        divider.setBackgroundColor(MaiChatTheme.BORDER);
         LayoutParams params = match(1);
         params.leftMargin = dp(42);
         addView(divider, params);

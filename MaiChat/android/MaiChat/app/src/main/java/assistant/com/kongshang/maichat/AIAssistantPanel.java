@@ -265,7 +265,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         title.setGravity(Gravity.CENTER);
         header.addView(title, new FrameLayout.LayoutParams(
             LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
-        videoCircleEntry = text("视频圈", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.BLUE);
+        videoCircleEntry = text("视频圈", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.ACCENT);
         videoCircleEntry.setTypeface(MaiChatTypography.semibold());
         videoCircleEntry.setGravity(Gravity.CENTER);
         videoCircleEntry.setContentDescription("打开 AI 视频圈");
@@ -340,12 +340,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         pending = column();
         pending.setPadding(dp(12), 0, dp(12), 0);
         addView(pending, matchWrap());
-        syncStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.BLUE);
+        syncStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
         syncStatus.setPadding(dp(16), dp(8), dp(16), dp(8));
-        syncStatus.setBackgroundColor(MaiChatTheme.BLUE_SOFT);
+        syncStatus.setBackgroundColor(MaiChatTheme.ACCENT_SOFT);
         syncStatus.setVisibility(GONE);
         addView(syncStatus, matchWrap());
-        error = text("", MaiChatTypographyTokens.Role.METADATA, Color.rgb(183, 45, 45));
+        error = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.DANGER);
         error.setPadding(dp(14), dp(5), dp(14), dp(5));
         error.setTextIsSelectable(true);
         error.setOnClickListener(view -> controller.retryLastRemoteInput());
@@ -379,8 +379,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         quoteSection = row();
         quoteSection.setGravity(Gravity.CENTER_VERTICAL);
         quoteSection.setPadding(dp(16), dp(8), dp(16), dp(8));
-        quoteSection.setBackgroundColor(MaiChatTheme.BLUE_SOFT);
-        TextView quoteIcon = text("↩", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.BLUE);
+        quoteSection.setBackgroundColor(MaiChatTheme.ACCENT_SOFT);
+        TextView quoteIcon = text("↩", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.ACCENT);
         quoteSection.addView(quoteIcon, new LayoutParams(dp(28), LayoutParams.WRAP_CONTENT));
         quoteText = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.TEXT);
         quoteText.setMaxLines(2);
@@ -428,7 +428,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         composer.setMinHeight(dp(44));
         composer.setPadding(dp(13), dp(9), dp(13), dp(9));
         composer.setBackground(MaiChatTheme.bordered(MaiChatTheme.GROUPED_PAGE,
-            MaiChatTheme.BLUE, 14, activity));
+            MaiChatTheme.ACCENT, 14, activity));
         composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT
             | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
             | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -466,7 +466,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         voiceHoldButton.setSingleLine(true);
         voiceHoldButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         voiceHoldButton.setBackground(MaiChatTheme.bordered(
-            MaiChatTheme.GROUPED_PAGE, MaiChatTheme.BLUE, 14, activity));
+            MaiChatTheme.GROUPED_PAGE, MaiChatTheme.ACCENT, 14, activity));
         voiceHoldButton.setOnTouchListener((view, event) -> voiceTouch(event));
         voiceHoldButton.setVisibility(GONE);
         inputSurface.addView(voiceHoldButton, new FrameLayout.LayoutParams(
@@ -510,7 +510,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             });
         inputRow.addView(attachmentOrStopButton, new LayoutParams(dp(44), dp(44)));
         send = circularIcon(R.drawable.ic_ai_send, "发送给 AI", false, v -> send());
-        send.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 22, activity));
+        // Filled actions require inverse ink; the empty composer uses a separate outline control.
+        send.setColorFilter(MaiChatTheme.ON_ACCENT);
+        send.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 22, activity));
         send.setVisibility(GONE);
         LayoutParams sendParams = new LayoutParams(dp(44), dp(44));
         // 与加号/停止按钮互斥，输入区域的右边距已提供同一位置的间隔。
@@ -519,8 +521,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         musicMiniBar.setGravity(Gravity.CENTER_VERTICAL);
         musicMiniBar.setPadding(dp(12), 0, dp(6), 0);
         musicMiniBar.setBackground(MaiChatTheme.rounded(
-            Color.rgb(232, 244, 252), 11, activity));
-        TextView note = text("♫", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.BLUE);
+            MaiChatTheme.ACCENT_SOFT, 11, activity));
+        TextView note = text("♫", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.ACCENT);
         musicMiniBar.addView(note, new LayoutParams(dp(28), dp(38)));
         musicMiniTitle = text("", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
         musicMiniTitle.setSingleLine(true);
@@ -528,7 +530,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         musicMiniBar.addView(musicMiniTitle, new LayoutParams(0, dp(38), 1));
         Button reopenMusic = button("播放器", "打开音乐播放器",
             v -> localMusicPlayer.reopen());
-        reopenMusic.setTextColor(MaiChatTheme.BLUE);
+        reopenMusic.setTextColor(MaiChatTheme.ACCENT);
         reopenMusic.setBackgroundColor(Color.TRANSPARENT);
         musicMiniBar.addView(reopenMusic, new LayoutParams(dp(74), dp(38)));
         Button stopMusic = button("×", "停止音乐", v -> localMusicPlayer.close());
@@ -861,9 +863,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         attachmentOrStopButton.setImageResource(busy ? R.drawable.ic_ai_stop : R.drawable.ic_ai_add);
         attachmentOrStopButton.setContentDescription(busy ? "停止" :
             (attachmentPanelVisible ? "收起更多功能" : "展开更多功能"));
-        attachmentOrStopButton.setColorFilter(busy ? Color.WHITE : MaiChatTheme.TEXT);
+        attachmentOrStopButton.setColorFilter(busy ? MaiChatTheme.ON_ACCENT : MaiChatTheme.TEXT);
         attachmentOrStopButton.setBackground(busy
-            ? MaiChatTheme.rounded(Color.rgb(29, 32, 36), 22, activity)
+            ? MaiChatTheme.rounded(MaiChatTheme.ACCENT, 22, activity)
             : MaiChatTheme.bordered(MaiChatTheme.GROUPED_PAGE, MaiChatTheme.BORDER, 22, activity));
         attachmentOrStopButton.setEnabled(state != null && state.ready);
         voiceModeButton.setEnabled(state != null && state.ready);
@@ -1049,7 +1051,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             ordinals.put(type,ordinal);
             LinearLayout chip = column();
             chip.setPadding(dp(5), dp(5), dp(5), dp(5));
-            chip.setBackground(MaiChatTheme.bordered(MaiChatTheme.BLUE_SOFT,
+            chip.setBackground(MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT,
                 MaiChatTheme.BORDER, 9, activity));
             LinearLayout top = row();
             File source = controller.workspaceFile(file.relativePath);
@@ -1063,7 +1065,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 top.addView(preview, new LayoutParams(dp(82), dp(58)));
             } else if (type.equals("视频")) {
                 FrameLayout preview = new FrameLayout(activity);
-                preview.setBackgroundColor(Color.rgb(38, 46, 58));
+                preview.setBackgroundColor(MaiChatTheme.ACCENT_SOFT);
                 preview.setContentDescription("预览视频 " + ordinal);
                 ImageView cover = new ImageView(activity);
                 cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1084,7 +1086,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     "预览" + type + " " + file.displayName,
                     view -> previewAttachment(file));
                 MaiChatTypography.apply(preview, MaiChatTypographyTokens.Role.DISPLAY);
-                preview.setTextColor(MaiChatTheme.BLUE);
+                preview.setTextColor(MaiChatTheme.ACCENT);
                 top.addView(preview,new LayoutParams(dp(82),dp(58)));
             }
             Button remove = button("×", "移除" + type, view -> {
@@ -2020,7 +2022,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         sessionDrawerCreate = create;
         header.addView(create, new LayoutParams(dp(40), dp(40)));
         sessionDrawer.addView(header, matchWrap());
-        sessionDrawerStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.BLUE);
+        sessionDrawerStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
         sessionDrawerStatus.setPadding(dp(16), dp(8), dp(16), dp(8));
         sessionDrawerStatus.setVisibility(GONE);
         sessionDrawer.addView(sessionDrawerStatus, matchWrap());
@@ -2322,7 +2324,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 requestRemoteNewConversation(device);
             });
             create.setBackgroundColor(Color.TRANSPARENT);
-            create.setColorFilter(MaiChatTheme.BLUE);
+            create.setColorFilter(MaiChatTheme.ACCENT);
             create.setEnabled(device.optBoolean("online") && !navigationPending);
             header.addView(create, new LayoutParams(dp(34), dp(34)));
         }
@@ -2661,9 +2663,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         welcome.setPadding(0, dp(26), 0, dp(26));
         ImageView sparkles = new ImageView(activity);
         sparkles.setImageResource(R.drawable.ic_ai_sparkles);
-        sparkles.setColorFilter(MaiChatTheme.BLUE);
+        sparkles.setColorFilter(MaiChatTheme.ACCENT);
         sparkles.setPadding(dp(12), dp(12), dp(12), dp(12));
-        sparkles.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 15, activity));
+        sparkles.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 15, activity));
         sparkles.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         welcome.addView(sparkles, new LayoutParams(dp(48), dp(48)));
         TextView heading = text("从这里开始创作", MaiChatTypographyTokens.Role.DISPLAY, MaiChatTheme.TEXT);
@@ -2701,10 +2703,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             hintParams.topMargin = dp(18);
             welcome.addView(accountHint, hintParams);
             Button retry = button("重试连接", "重试连接", v -> retryMainModelConnection());
-            retry.setTextColor(Color.WHITE);
+            retry.setTextColor(MaiChatTheme.ON_ACCENT);
             MaiChatTypography.apply(retry, MaiChatTypographyTokens.Role.DETAIL);
             retry.setTypeface(MaiChatTypography.semibold());
-            retry.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE, 10, activity));
+            retry.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 10, activity));
             LayoutParams retryParams = new LayoutParams(dp(104), dp(38));
             retryParams.topMargin = dp(10);
             welcome.addView(retry, retryParams);
@@ -2717,14 +2719,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         card.setGravity(Gravity.CENTER);
         card.setMinimumHeight(dp(54));
         card.setPadding(dp(10), dp(12), dp(10), dp(12));
-        card.setBackground(MaiChatTheme.bordered(Color.WHITE, Color.rgb(234, 240, 247), 13, activity));
+        card.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.CONTROL_BORDER, 13, activity));
         // 能力卡片仅介绍创作中心，不承担输入或导航操作。
         card.setContentDescription(feature.title);
         card.setClickable(false);
         card.setFocusable(false);
         ImageView icon = new ImageView(activity);
         icon.setImageResource(welcomeFeatureIcon(feature));
-        icon.setColorFilter(MaiChatTheme.BLUE);
+        icon.setColorFilter(MaiChatTheme.ACCENT);
         icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         card.addView(icon, new LayoutParams(dp(22), dp(22)));
         TextView label = text(feature.title, MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
@@ -2997,7 +2999,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         bubble.addView(download,matchWrap());
                     }
                     bubble.setPadding(dp(12), dp(10), dp(12), dp(10));
-                    bubble.setBackground(MaiChatTheme.rounded(Color.rgb(244, 244, 247), 16, activity));
+                    bubble.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 16, activity));
                     LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
                     lp.gravity = Gravity.END;
                     lp.leftMargin = dp(28);
@@ -3053,7 +3055,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             TextView answer = MaiChatTypography.body(activity);
                             answer.setTextIsSelectable(true);
                             answer.setPadding(dp(12), dp(10), dp(12), dp(10));
-                            answer.setBackground(MaiChatTheme.rounded(Color.rgb(244, 244, 247), 16, activity));
+                            answer.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 16, activity));
                             parts.put(id, answer);
                             LayoutParams answerLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
                             answerLayout.gravity = Gravity.END;
@@ -3113,7 +3115,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                                 detail.setTextColor(MaiChatTheme.TEXT);
                                 detail.setPadding(dp(12), dp(10), dp(12), dp(10));
                                 detail.setBackground(MaiChatTheme.bordered(
-                                    MaiChatTheme.isDark() ? Color.rgb(25, 37, 55) : Color.rgb(244, 248, 255),
+                                    MaiChatTheme.ACCENT_SOFT,
                                     MaiChatTheme.BORDER, 10, activity));
                             }
                             parts.put(id + ":detail", detail);
@@ -3152,7 +3154,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             preview.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                             preview.setPadding(dp(12), 0, dp(12), 0);
                             preview.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 10, activity));
+                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
                             preview.setVisibility(GONE);
                             pdfCards.put(id, preview);
                             LayoutParams cardLayout = matchWrap();
@@ -3167,7 +3169,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             diagnostic.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                             diagnostic.setPadding(dp(12), 0, dp(12), 0);
                             diagnostic.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 10, activity));
+                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
                             diagnostic.setVisibility(GONE);
                             diagnosticCards.put(id, diagnostic);
                             LayoutParams diagnosticLayout = matchWrap();
@@ -3208,7 +3210,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             fileCard.setAllCaps(false);
                             fileCard.setPadding(dp(12), dp(10), dp(12), dp(10));
                             fileCard.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 10, activity));
+                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
                             fileCard.setVisibility(GONE);
                             fileCards.put(id, fileCard);
                             LayoutParams fileLayout = matchWrap();
@@ -3544,11 +3546,11 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private CharSequence toolCardText(String value, String status, String state) {
         android.text.SpannableString styled = new android.text.SpannableString(toolDisclosureText(value));
         boolean failed = state.equals("error"), completed = state.equals("completed");
-        int fill = failed ? MaiChatTheme.isDark() ? Color.rgb(66, 29, 43) : Color.rgb(255, 240, 245)
-            : completed ? MaiChatTheme.GREEN_SOFT : MaiChatTheme.BLUE_SOFT;
-        int ink = failed ? MaiChatTheme.isDark() ? Color.rgb(255, 153, 173) : Color.rgb(196, 51, 82)
-            : completed ? MaiChatTheme.isDark() ? Color.rgb(109, 220, 171) : Color.rgb(5, 135, 97)
-            : MaiChatTheme.BLUE_DARK;
+        int fill = failed ? MaiChatTheme.DANGER_SOFT
+            : MaiChatTheme.ACCENT_SOFT;
+        int ink = failed ? MaiChatTheme.DANGER
+            : completed ? MaiChatTheme.SUCCESS
+            : MaiChatTheme.LINK;
         styled.setSpan(new ToolStatusBadge(fill, ink, dp(8), dp(3), dp(8)), 0, status.length(),
             android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return styled;
@@ -4002,7 +4004,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 android.graphics.drawable.GradientDrawable background =
                     new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                        new int[] {Color.rgb(26, 43, 69), Color.rgb(46, 82, 120)});
+                        new int[] {Color.rgb(38, 38, 38), Color.rgb(82, 82, 82)});
                 background.setCornerRadius(dp(10));
                 preview.setBackground(background);
                 preview.setClipToOutline(true);
@@ -4103,12 +4105,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             LinearLayout audio = row();
             audio.setGravity(Gravity.CENTER_VERTICAL);
             audio.setPadding(dp(10), dp(10), dp(10), dp(10));
-            audio.setBackground(MaiChatTheme.rounded(Color.rgb(244, 246, 249), 12, activity));
+            audio.setBackground(MaiChatTheme.rounded(MaiChatTheme.PAGE, 12, activity));
             audio.setContentDescription("播放音频");
             ImageButton play = new ImageButton(activity);
             play.setImageResource(android.R.drawable.ic_media_play);
-            play.setImageTintList(android.content.res.ColorStateList.valueOf(MaiChatTheme.BLUE));
-            play.setBackground(MaiChatTheme.rounded(MaiChatTheme.BLUE_SOFT, 19, activity));
+            play.setImageTintList(android.content.res.ColorStateList.valueOf(MaiChatTheme.ACCENT));
+            play.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 19, activity));
             play.setPadding(dp(10), dp(10), dp(10), dp(10));
             audio.addView(play, new LayoutParams(dp(38), dp(38)));
             LinearLayout labels = column();
@@ -4195,9 +4197,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             Button publish = button("发布到视频圈", "将这条 AI 生成视频提交审核",
                 view -> MaiVideoCircleDialog.confirmPublish(activity, videoCircle,
                     completedPart, file));
-            publish.setTextColor(MaiChatTheme.BLUE);
+            publish.setTextColor(MaiChatTheme.ACCENT);
             publish.setBackground(MaiChatTheme.bordered(
-                MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 10, activity));
+                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
             LayoutParams publishLayout = new LayoutParams(
                 LayoutParams.WRAP_CONTENT, dp(38));
             publishLayout.topMargin = dp(8);
@@ -4208,9 +4210,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             String cloudAccount = MaiChatAuthClient.shared(activity).accountId();
             Button saveCloud = button("保存到我的云盘", "将这段视频私密保存到自己的云盘",
                 view -> ((MainActivity) activity).showCloudSave(file));
-            saveCloud.setTextColor(MaiChatTheme.BLUE);
+            saveCloud.setTextColor(MaiChatTheme.ACCENT);
             saveCloud.setBackground(MaiChatTheme.bordered(
-                MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 10, activity));
+                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
             LayoutParams cloudLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(38));
             cloudLayout.topMargin = dp(8);
             container.addView(saveCloud, cloudLayout);
@@ -4309,16 +4311,16 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         button.setOnClickListener(action);
         return button;
     }
-    private ImageButton circularIcon(int drawable, String description, boolean blue,
+    private ImageButton circularIcon(int drawable, String description, boolean primary,
                                      OnClickListener action) {
         ImageButton button = new ImageButton(activity);
         button.setImageResource(drawable);
-        button.setColorFilter(blue ? MaiChatTheme.BLUE : MaiChatTheme.TEXT);
+        button.setColorFilter(primary ? MaiChatTheme.ACCENT : MaiChatTheme.TEXT);
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setPadding(dp(10), dp(10), dp(10), dp(10));
-        button.setBackground(blue
-            ? MaiChatTheme.bordered(MaiChatTheme.BLUE_SOFT, MaiChatTheme.BORDER, 22, activity)
-            : MaiChatTheme.bordered(Color.WHITE, MaiChatTheme.BORDER, 22, activity));
+        button.setBackground(primary
+            ? MaiChatTheme.bordered(MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 22, activity)
+            : MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.BORDER, 22, activity));
         button.setContentDescription(description);
         button.setOnClickListener(action);
         return button;
@@ -4328,7 +4330,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         LinearLayout item = column();
         item.setGravity(Gravity.CENTER);
         item.setContentDescription(description);
-        item.setBackground(MaiChatTheme.rounded(Color.rgb(247, 249, 252), 12, activity));
+        item.setBackground(MaiChatTheme.rounded(MaiChatTheme.PAGE, 12, activity));
         item.setOnClickListener(action);
         item.setClickable(true);
         item.setFocusable(true);
@@ -4351,7 +4353,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         LinearLayout row = column();
         row.setPadding(dp(14), dp(10), dp(14), dp(10));
         row.setBackground(MaiChatTheme.rounded(
-            selected ? MaiChatTheme.BLUE_SOFT : Color.TRANSPARENT, 10, activity));
+            selected ? MaiChatTheme.ACCENT_SOFT : Color.TRANSPARENT, 10, activity));
         row.setOnClickListener(action);
         row.setClickable(true);
         row.setFocusable(true);
@@ -4369,7 +4371,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         row.addView(top, matchWrap());
         if (!detail.isEmpty()) {
-            TextView status = text(detail, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.BLUE);
+            TextView status = text(detail, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
             LayoutParams statusParams = matchWrap();
             statusParams.setMargins(0, dp(3), 0, 0);
             row.addView(status, statusParams);
@@ -4401,7 +4403,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private View actionPanelDivider() {
         View divider = new View(activity);
-        divider.setBackgroundColor(Color.rgb(239, 242, 246));
+        divider.setBackgroundColor(MaiChatTheme.BORDER);
         return divider;
     }
     private TextView text(String source, MaiChatTypographyTokens.Role role, int color) {
@@ -4412,7 +4414,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         button.setAllCaps(false);
         button.setText(title);
         MaiChatTypography.apply(button, MaiChatTypographyTokens.Role.DETAIL);
-        button.setTextColor(MaiChatTheme.BLUE);
+        button.setTextColor(MaiChatTheme.ACCENT);
         button.setPadding(dp(3), 0, dp(3), 0);
         button.setMinWidth(0);
         button.setMinimumWidth(0);

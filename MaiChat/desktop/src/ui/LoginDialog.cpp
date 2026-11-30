@@ -54,6 +54,7 @@ void LoginDialog::buildUi() {
     root->addStretch();
     auto* panel = new QWidget(this);
     panel->setObjectName(QStringLiteral("loginPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     panel->setFixedWidth(400);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -151,23 +152,23 @@ void LoginDialog::applyStyle() {
     UiZoom::setStyle(this, QStringLiteral(R"(
         LoginDialog { background: #ffffff; }
         #loginPanel, #loginLogo, #loginQrPane, #loginPasswordPane { background: transparent; }
-        #loginModeButton { background: transparent; border: 0; color: #0871ba;
+        #loginModeButton { background: transparent; border: 0; color: #171717;
             font-size: @detail; padding: 6px 8px; }
-        #loginModeButton:hover { color: #005b9a; }
-        #qrFrame { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; }
-        #loginQr { color: #64748b; font-size: @detail; border: 0; }
-        #loginCode { color: #334155; font-size: @body; font-weight: 600; }
-        #loginStatus { color: #0f172a; font-size: @body; font-weight: 600; }
-        #loginDetail, #loginCountdown { color: #64748b; font-size: @metadata; }
-        #accountLoginError { color: #d64242; font-size: @metadata; }
-        #accountLoginAgreement, #accountLoginLegal { color: #64748b; font-size: @metadata; }
-        #accountLoginId, #accountLoginPassword { border: 1px solid #d9e2ed;
+        #loginModeButton:hover { color: #171717; }
+        #qrFrame { background: #ffffff; border: 1px solid #dedede; border-radius: 16px; }
+        #loginQr { color: #737373; font-size: @detail; border: 0; }
+        #loginCode { color: #404040; font-size: @body; font-weight: 600; }
+        #loginStatus { color: #171717; font-size: @body; font-weight: 600; }
+        #loginDetail, #loginCountdown { color: #737373; font-size: @metadata; }
+        #accountLoginError { color: #c62828; font-size: @metadata; }
+        #accountLoginAgreement, #accountLoginLegal { color: #737373; font-size: @metadata; }
+        #accountLoginId, #accountLoginPassword { border: 1px solid #dedede;
             border-radius: 9px; padding: 8px 12px; min-height: 24px; background: #ffffff; }
-        #accountLoginButton { background: #e8f3ff; color: #0871ba; border: 0;
+        #accountLoginButton { background: #f0f0f0; color: #171717; border: 0;
             border-radius: 9px; font-size: @detail; font-weight: 600; }
-        #loginRetryButton { border: 1px solid #d9e2ed; border-radius: 9px;
-                            background: #ffffff; color: #0871ba; font-size: @detail; }
-        #loginRetryButton:hover { background: #f0f7ff; }
+        #loginRetryButton { border: 1px solid #dedede; border-radius: 9px;
+                            background: #ffffff; color: #171717; font-size: @detail; }
+        #loginRetryButton:hover { background: #f5f5f5; }
     )"));
 }
 

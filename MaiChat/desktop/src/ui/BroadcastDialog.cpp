@@ -73,6 +73,7 @@ void BroadcastDialog::buildUi(const QList<RemoteIMContact>& contacts,
 
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("broadcastPanel"));
+    panel->setProperty("maichatPopupSurface", true);
     rootLayout->addWidget(panel);
 
     auto* layout = new QVBoxLayout(panel);
@@ -290,35 +291,35 @@ void BroadcastDialog::applyStyle() {
             border-radius: 16px;
         }
         #broadcastTitle {
-            color: #0f172a;
+            color: #171717;
             font-size: @heading3;
             font-weight: 700;
         }
         #broadcastDescription {
-            color: #667085;
+            color: #737373;
             font-size: @detail;
         }
         #broadcastSummary {
-            color: #667085;
+            color: #737373;
             font-size: @detail;
         }
         #broadcastFilter, #broadcastMessage {
-            background: #f8fafc;
-            border: 1px solid #d9e1ec;
+            background: #fafafa;
+            border: 1px solid #dedede;
             border-radius: 10px;
-            color: #172033;
+            color: #171717;
             font-size: @detail;
             padding: 8px 12px;
         }
         #broadcastFilter:focus, #broadcastMessage:focus {
             background: #ffffff;
-            border-color: #5b9bff;
+            border-color: #404040;
         }
         #broadcastRecipients {
-            background: #f8fafc;
-            border: 1px solid #d9e1ec;
+            background: #fafafa;
+            border: 1px solid #dedede;
             border-radius: 10px;
-            color: #172033;
+            color: #171717;
             font-size: @detail;
             padding: 4px;
         }
@@ -332,22 +333,22 @@ void BroadcastDialog::applyStyle() {
             padding: 10px 22px;
         }
         #broadcastCancel {
-            background: #f1f5f9;
-            border: 1px solid #d9e1ec;
-            color: #334155;
+            background: #f0f0f0;
+            border: 1px solid #dedede;
+            color: #404040;
         }
         #broadcastCancel:hover {
-            background: #e2e8f0;
+            background: #dedede;
         }
         #broadcastSend {
             background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                        stop:0 #5b9bff, stop:1 #1e40af);
+                                        stop:0 #404040, stop:1 #171717);
             border: 0;
             color: #ffffff;
         }
         #broadcastSend:disabled {
-            background: #cbd5e1;
-            color: #f8fafc;
+            background: #d4d4d4;
+            color: #fafafa;
         }
     )"));
 }

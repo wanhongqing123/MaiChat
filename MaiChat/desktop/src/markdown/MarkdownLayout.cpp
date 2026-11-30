@@ -930,9 +930,9 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
         const QRectF track = code.scrollTrack().translated(origin);
         if (track.isEmpty()) continue;
         painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(QStringLiteral("#d9dfe6")));
+        painter->setBrush(QColor(QStringLiteral("#dedede")));
         painter->drawRoundedRect(track, track.height() / 2, track.height() / 2);
-        painter->setBrush(QColor(QStringLiteral("#8d99a8")));
+        painter->setBrush(QColor(QStringLiteral("#a3a3a3")));
         painter->drawRoundedRect(code.scrollThumb(codeOffsets.value(index)).translated(origin),
                                  track.height() / 2, track.height() / 2);
     }

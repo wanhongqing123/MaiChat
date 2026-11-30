@@ -24,28 +24,28 @@ struct AIBrowserTaskEntry: View {
                 HStack(spacing: 12) {
                     Image(systemName: "globe")
                         .font(AppTypography.symbol(size: 21, weight: .medium))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(AppAppearance.accent)
                         .frame(width: 40, height: 40)
-                        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+                        .background(AppAppearance.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(browser.domain.isEmpty ? "网页任务" : browser.domain)
                             .font(AppTypography.detail.weight(.semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(AppAppearance.text)
                             .lineLimit(1)
                         HStack(spacing: 6) {
                             if browser.isWorking { ProgressView().controlSize(.mini) }
                             Text(statusText).font(AppTypography.detail).lineLimit(1)
                         }
-                        .foregroundStyle(browser.needsUserInput || needsConfirmation ? Color.orange : Color.secondary)
+                        .foregroundStyle(browser.needsUserInput || needsConfirmation ? AppAppearance.danger : AppAppearance.secondary)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(AppTypography.symbol(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .font(AppTypography.symbol(size: 12, weight: .semibold)).foregroundStyle(AppAppearance.secondary)
                 }
                 .padding(12)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                .background(AppAppearance.panel,
                             in: RoundedRectangle(cornerRadius: 15))
-                .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.primary.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 15).stroke(AppAppearance.text.opacity(0.08)))
                 .contentShape(RoundedRectangle(cornerRadius: 15))
             }
             .buttonStyle(.plain)
@@ -67,7 +67,7 @@ struct AIAssistantBrowserScreen: View {
     var body: some View {
         NavigationStack {
             AIBrowserWebContainer(browser: browser, presentation: true)
-                .background(Color(uiColor: .systemBackground))
+                .background(AppAppearance.page)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if needsConfirmation || browser.isWorking || browser.isStopped || !browser.loadError.isEmpty || browser.needsUserInput {
                         statusBar
@@ -109,7 +109,7 @@ struct AIAssistantBrowserScreen: View {
         HStack(spacing: 10) {
             if browser.isWorking { ProgressView().controlSize(.small) }
             Text(needsConfirmation ? "需要你确认" : browser.loadError.isEmpty ? browser.statusText : "网页加载失败")
-                .font(AppTypography.detail).foregroundStyle(.secondary).lineLimit(2)
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary).lineLimit(2)
             Spacer(minLength: 8)
             if needsConfirmation {
                 // 审批和提问仍由原会话处理，全屏网页只提供明确的返回入口。

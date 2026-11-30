@@ -83,6 +83,9 @@ public final class MaiChatTypography {
     public static float density(Context context) { return context.getResources().getDisplayMetrics().density; }
     public static void apply(TextView view, MaiChatTypographyTokens.Role role) {
         view.setTag(R.id.typography_role, role);
+        // Selection and links share the native palette without changing movement/copy behavior.
+        view.setHighlightColor(MaiChatTheme.SELECTION);
+        view.setLinkTextColor(MaiChatTheme.LINK);
         view.setTypeface(forView(view));
         view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, pixels(view.getContext(), role));
     }
@@ -135,7 +138,7 @@ public final class MaiChatTypography {
                 int bottom, CharSequence text, int start, int end, boolean first, Layout layout) {
             if (!first || !(text instanceof Spanned) || ((Spanned) text).getSpanStart(this) != start) return;
             int color = paint.getColor(); Paint.Style style = paint.getStyle();
-            paint.setColor(MaiChatTheme.BLUE); paint.setStyle(Paint.Style.FILL);
+            paint.setColor(MaiChatTheme.ACCENT); paint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(
                     x + direction * (margin - gap), baseline + (paint.ascent() + paint.descent()) / 2, radius, paint);
             paint.setColor(color); paint.setStyle(style);

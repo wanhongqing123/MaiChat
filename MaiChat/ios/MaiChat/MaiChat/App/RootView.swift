@@ -16,9 +16,9 @@ enum AppTab {
 }
 
 extension RemoteIMStyle {
-    static let barBackground = Color(uiColor: .systemBackground).opacity(0.9)
+    static let barBackground = AppAppearance.page.opacity(0.9)
     static let conversationBarOpacity = 0.97
-    static let barSeparator = Color.primary.opacity(0.1)
+    static let barSeparator = AppAppearance.text.opacity(0.1)
 }
 
 struct RemoteIMBarSeparator: View {
@@ -34,7 +34,7 @@ extension View {
     /// A stable translucent color lets scrolling content show underneath.
     /// Only the background extends into system safe areas.
     func remoteIMBarBackground(edges: Edge.Set = [], opacity: Double = 0.9) -> some View {
-        background(Color(uiColor: .systemBackground).opacity(opacity), ignoresSafeAreaEdges: edges)
+        background(AppAppearance.page.opacity(opacity), ignoresSafeAreaEdges: edges)
     }
 
     func remoteIMNavigationBarMaterial() -> some View {
@@ -53,11 +53,12 @@ private enum RemoteIMBarAppearance {
         let navigation = UINavigationBarAppearance()
         navigation.configureWithDefaultBackground()
         navigation.backgroundEffect = nil
-        navigation.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
-        navigation.shadowColor = .separator
+        navigation.backgroundColor = UIColor(AppAppearance.page).withAlphaComponent(0.9)
+        navigation.shadowColor = UIColor(AppAppearance.border)
         navigation.titleTextAttributes = [.foregroundColor: UIColor.label]
         navigation.largeTitleTextAttributes = [.foregroundColor: UIColor.label]
         let navigationBar = UINavigationBar.appearance()
+        navigationBar.tintColor = UIColor(AppAppearance.accent)
         navigationBar.isTranslucent = true
         navigationBar.standardAppearance = navigation
         navigationBar.scrollEdgeAppearance = navigation
@@ -67,9 +68,11 @@ private enum RemoteIMBarAppearance {
         let tab = UITabBarAppearance()
         tab.configureWithDefaultBackground()
         tab.backgroundEffect = nil
-        tab.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
-        tab.shadowColor = .separator
+        tab.backgroundColor = UIColor(AppAppearance.page).withAlphaComponent(0.9)
+        tab.shadowColor = UIColor(AppAppearance.border)
         let tabBar = UITabBar.appearance()
+        tabBar.tintColor = UIColor(AppAppearance.accent)
+        tabBar.unselectedItemTintColor = UIColor(AppAppearance.secondary)
         tabBar.isTranslucent = true
         tabBar.standardAppearance = tab
         tabBar.scrollEdgeAppearance = tab
@@ -452,13 +455,13 @@ struct RootView: View {
             if !appState.shouldShowInitialLogin, let errorMessage = appState.errorMessage {
                 Text(errorMessage)
                     .font(AppTypography.detail)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppAppearance.onAccent)
                     .lineLimit(2)
                     .truncationMode(.tail)
                     .accessibilityLabel(errorMessage)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(.red, in: Capsule())
+                    .background(AppAppearance.danger, in: Capsule())
                     // Keep transient IM errors below the 54-point page header.
                     // A long error previously covered every top-bar action.
                     .padding(.top, 64)
@@ -477,18 +480,22 @@ struct RootView: View {
             if request == nil, let current = pdfPasswordRequests.presentation {
                 pdfPasswordRequests.dismissed(current.id)
             }
-        })) { request in
-            NavigationStack { AIPdfPasswordView(request: request) }
-                .environmentObject(appState)
+        })) {request in
+            AppSheetSurface {
+                NavigationStack { AIPdfPasswordView(request: request) }
+                    .environmentObject(appState)
+            }
         }
         // 普通设置页与工具复用同一 SecureField 表单；这里只路由展示，不接触密码内容。
         .sheet(item: Binding(get: { passwordRequests.presentation }, set: { request in
             if request == nil, let current = passwordRequests.presentation {
                 passwordRequests.dismissed(current.id)
             }
-        })) { request in
-            NavigationStack { AccountPasswordView(request: request) }
-                .environmentObject(appState)
+        })) {request in
+            AppSheetSurface {
+                NavigationStack { AccountPasswordView(request: request) }
+                    .environmentObject(appState)
+            }
         }
         .onAppear { passwordRequests.presenterActive = true }
         .onDisappear {
@@ -507,30 +514,32 @@ struct RootView: View {
                 isShowingAddContact = true
             }
         }) {
-            GroupCreationView(
-                friends: appState.chatState.contacts.filter {
-                    appState.acceptedFriendIMIDs.contains($0.userID)
-                },
-                recoveryGroup: appState.groupCreationRecovery,
-                refreshFriends: { await appState.refreshAcceptedFriends() },
-                create: { name, memberUserIDs in
-                    guard let group = await appState.createGroup(
-                        name: name, memberUserIDs: memberUserIDs
-                    ) else { return false }
-                    pendingCreatedGroup = group
-                    return true
-                },
-                addFriend: {
-                    pendingAddFriendAfterGroup = true
-                    isShowingCreateGroup = false
-                },
-                openRecoveredGroup: {
-                    guard let group = appState.groupCreationRecovery else { return }
-                    appState.selectGroup(groupID: group.groupID)
-                    pendingCreatedGroup = group
-                    isShowingCreateGroup = false
-                }
-            )
+            AppSheetSurface {
+                GroupCreationView(
+                    friends: appState.chatState.contacts.filter {
+                        appState.acceptedFriendIMIDs.contains($0.userID)
+                    },
+                    recoveryGroup: appState.groupCreationRecovery,
+                    refreshFriends: { await appState.refreshAcceptedFriends() },
+                    create: { name, memberUserIDs in
+                        guard let group = await appState.createGroup(
+                            name: name, memberUserIDs: memberUserIDs
+                        ) else { return false }
+                        pendingCreatedGroup = group
+                        return true
+                    },
+                    addFriend: {
+                        pendingAddFriendAfterGroup = true
+                        isShowingCreateGroup = false
+                    },
+                    openRecoveredGroup: {
+                        guard let group = appState.groupCreationRecovery else { return }
+                        appState.selectGroup(groupID: group.groupID)
+                        pendingCreatedGroup = group
+                        isShowingCreateGroup = false
+                    }
+                )
+            }
         }
         .sheet(isPresented: $isShowingQRScanner, onDismiss: {
             guard let pendingScannedFriendID else { return }
@@ -538,19 +547,23 @@ struct RootView: View {
             self.pendingScannedFriendID = nil
             isShowingAddContact = true
         }) {
-            MaiChatQRScanSheet { userID in
-                pendingScannedFriendID = userID
-                isShowingQRScanner = false
+            AppSheetSurface {
+                MaiChatQRScanSheet { userID in
+                    pendingScannedFriendID = userID
+                    isShowingQRScanner = false
+                }
             }
         }
         .sheet(item: $videoCircle.presentation) { presentation in
-            switch presentation {
-            case .circle:
-                MaiVideoCircleView { videoCircle.presentation = nil }
-            case let .publish(source):
-                MaiVideoCirclePublishView(source: source,
-                                          close: { videoCircle.presentation = nil },
-                                          published: { videoCircle.presentation = .circle })
+            AppSheetSurface {
+                switch presentation {
+                case .circle:
+                    MaiVideoCircleView { videoCircle.presentation = nil }
+                case let .publish(source):
+                    MaiVideoCirclePublishView(source: source,
+                                              close: { videoCircle.presentation = nil },
+                                              published: { videoCircle.presentation = .circle })
+                }
             }
         }
     }
@@ -687,9 +700,9 @@ private struct NotificationPermissionDialog: View {
                 HStack(spacing: 12) {
                     Image(systemName: "bell.badge.fill")
                         .font(AppTypography.symbol(size: 19, weight: .semibold))
-                        .foregroundStyle(RemoteIMStyle.blue)
+                        .foregroundStyle(AppAppearance.accent)
                         .frame(width: 42, height: 42)
-                        .background(RemoteIMStyle.blueSoft, in: Circle())
+                        .background(AppAppearance.accentSoft, in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
                         Text("开启消息通知")
                             .font(AppTypography.title.weight(.bold))
@@ -719,11 +732,11 @@ private struct NotificationPermissionDialog: View {
                     }
                     .buttonStyle(.plain)
                     .font(AppTypography.body.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppAppearance.onAccent)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
                     .background(
-                        RemoteIMStyle.blue,
+                        AppAppearance.accent,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
                 }
@@ -736,9 +749,9 @@ private struct NotificationPermissionDialog: View {
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(RemoteIMStyle.border, lineWidth: 1)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -786,7 +799,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "消息",
                 imageName: "NavMessages",
-                accent: RemoteIMStyle.blue,
+                accent: AppAppearance.accent,
                 selected: selectedTab == .messages,
                 badgeCount: appState.totalUnreadCount
             ) {
@@ -795,7 +808,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "云盘",
                 imageName: "",
-                accent: RemoteIMStyle.blue,
+                accent: AppAppearance.accent,
                 selected: selectedTab == .cloudDrive,
                 systemImageName: "icloud"
             ) {
@@ -804,7 +817,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "创作中心",
                 imageName: "NavAssistant",
-                accent: RemoteIMStyle.blue,
+                accent: AppAppearance.accent,
                 selected: selectedTab == .assistant
             ) {
                 openAssistant()
@@ -812,7 +825,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "好友列表",
                 imageName: "NavContacts",
-                accent: RemoteIMStyle.blue,
+                accent: AppAppearance.accent,
                 selected: selectedTab == .contacts
             ) {
                 selectedTab = .contacts
@@ -820,7 +833,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "我的",
                 imageName: "NavProfile",
-                accent: RemoteIMStyle.blue,
+                accent: AppAppearance.accent,
                 selected: selectedTab == .me
             ) {
                 selectedTab = .me
@@ -864,7 +877,7 @@ private struct TabButton: View {
                 }
                 if badgeCount > 0 {
                     Circle()
-                        .fill(Color(red: 1.0, green: 0.235, blue: 0.188))
+                        .fill(AppAppearance.danger)
                         .frame(width: 8, height: 8)
                         .offset(x: 6, y: -2)
                 }
@@ -873,7 +886,7 @@ private struct TabButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(selected ? accent : Color.secondary)
+        .foregroundStyle(selected ? accent : AppAppearance.secondary)
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityValue)
     }

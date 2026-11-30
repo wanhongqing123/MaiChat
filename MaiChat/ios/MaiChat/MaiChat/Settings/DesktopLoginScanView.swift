@@ -88,7 +88,7 @@ struct DesktopLoginApprovalView: View {
                        alignment: landscape && isConfirming ? .center : .top)
             }
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(AppAppearance.groupedPage.ignoresSafeArea())
         .appNavigationTitle("扫码登录电脑")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -164,9 +164,9 @@ struct DesktopLoginApprovalView: View {
         VStack(spacing: compact ? 8 : 24) {
             Image(systemName: info.platform == "mac" ? "laptopcomputer" : "desktopcomputer")
                 .font(AppTypography.symbol(size: compact ? 38 : 52, weight: .light))
-                .foregroundStyle(.blue)
+                .foregroundStyle(AppAppearance.accent)
                 .frame(width: compact ? 70 : 96, height: compact ? 70 : 96)
-                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+                .background(AppAppearance.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
             VStack(spacing: 8) {
                 Text("确认电脑登录")
                     .font((compact ? AppTypography.heading : AppTypography.title))
@@ -209,7 +209,7 @@ struct DesktopLoginApprovalView: View {
                 decide(id: id, info: info, expiresAt: expiresAt, approve: true)
             } label: {
                 HStack(spacing: 8) {
-                    if isDeciding && approving { ProgressView().tint(.white) }
+                    if isDeciding && approving { ProgressView().tint(AppAppearance.onAccent) }
                     Text(isDeciding && approving ? "正在确认…" : "确认登录")
                 }
                 .font(AppTypography.body.weight(.semibold))
@@ -223,7 +223,7 @@ struct DesktopLoginApprovalView: View {
                 decide(id: id, info: info, expiresAt: expiresAt, approve: false)
             }
             .font(AppTypography.body.weight(.medium))
-            .foregroundStyle(.red)
+            .foregroundStyle(AppAppearance.danger)
             .frame(minHeight: compact ? 36 : 44)
             .disabled(isDeciding)
             .accessibilityIdentifier("desktop-login-deny")
@@ -241,7 +241,7 @@ struct DesktopLoginApprovalView: View {
             } else {
                 Image(systemName: symbol)
                     .font(AppTypography.symbol(size: 58, weight: .light))
-                    .foregroundStyle(title == "已允许电脑登录" ? .green : .blue)
+                    .foregroundStyle(title == "已允许电脑登录" ? AppAppearance.success : AppAppearance.accent)
                     .frame(height: 70)
             }
             Text(title)

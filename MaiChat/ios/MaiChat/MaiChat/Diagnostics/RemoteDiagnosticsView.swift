@@ -21,47 +21,52 @@ struct RemoteDiagnosticsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("故障会话") {
-                    Text(peer.displayName)
-                    Text("收集 iOS 本地现场，并请求该好友的 MultiAICode 回传近期诊断记录。不需要选择问题类型或操作远端电脑。")
-                        .font(AppTypography.detail).foregroundStyle(.secondary)
-                }
-                Section("发送给排查好友") {
-                    Picker("接收报告", selection: $recipientID) {
-                        Text("请选择好友").tag("")
-                        ForEach(recipients, id: \.userID) { contact in
-                            Text(
-                                contact.displayName == contact.userID
-                                    ? contact.userID : "\(contact.displayName) (\(contact.userID))"
-                            ).tag(contact.userID)
+                Group {
+                    Section("故障会话") {
+                        Text(peer.displayName)
+                        Text("收集 iOS 本地现场，并请求该好友的 MultiAICode 回传近期诊断记录。不需要选择问题类型或操作远端电脑。")
+                            .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
+                    }
+                    Section("发送给排查好友") {
+                        Picker("接收报告", selection: $recipientID) {
+                            Text("请选择好友").tag("")
+                            ForEach(recipients, id: \.userID) { contact in
+                                Text(
+                                    contact.displayName == contact.userID
+                                        ? contact.userID : "\(contact.displayName) (\(contact.userID))"
+                                ).tag(contact.userID)
+                            }
                         }
+                        .disabled(coordinator.isRunning)
+                        Text(
+                            """
+                            确认后将自动合并并发送给所选好友。报告包含消息收发、输入处理、界面响应和存储性能记录，不含聊天正文、登录凭据或环境变量；远端未响应或记录缺失时会明确标注。\
+                            采集请求会作为一条消息留在当前聊天。
+                            """
+                        ).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                     }
-                    .disabled(coordinator.isRunning)
-                    Text(
-                        """
-                        确认后将自动合并并发送给所选好友。报告包含消息收发、输入处理、界面响应和存储性能记录，不含聊天正文、登录凭据或环境变量；远端未响应或记录缺失时会明确标注。\
-                        采集请求会作为一条消息留在当前聊天。
-                        """
-                    ).font(AppTypography.detail).foregroundStyle(.secondary)
+                    Section {
+                        Button("确认收集并发送") {
+                            guard let recipient = recipients.first(where: { $0.userID == recipientID }) else { return }
+                            guard let confirmationIdentity else { return }
+                            coordinator.start(peer: peer, recipient: recipient, expectedIdentity: confirmationIdentity)
+                        }
+                        .disabled(recipientID.isEmpty || coordinator.isRunning || !connected)
+                        .accessibilityIdentifier("confirmRemoteDiagnostics")
+                        if !connected { Text("本机未连接 IM，连接后才能发送请求与报告。").foregroundStyle(AppAppearance.secondary) }
+                        if coordinator.isRunning {
+                            ProgressView()
+                            Button("取消回传", role: .cancel) { coordinator.cancel() }
+                                .disabled(coordinator.isSending)
+                        }
+                        Text(coordinator.status).font(AppTypography.detail)
+                            .accessibilityIdentifier("remoteDiagnosticsStatus")
+                    }
                 }
-                Section {
-                    Button("确认收集并发送") {
-                        guard let recipient = recipients.first(where: { $0.userID == recipientID }) else { return }
-                        guard let confirmationIdentity else { return }
-                        coordinator.start(peer: peer, recipient: recipient, expectedIdentity: confirmationIdentity)
-                    }
-                    .disabled(recipientID.isEmpty || coordinator.isRunning || !connected)
-                    .accessibilityIdentifier("confirmRemoteDiagnostics")
-                    if !connected { Text("本机未连接 IM，连接后才能发送请求与报告。").foregroundStyle(.secondary) }
-                    if coordinator.isRunning {
-                        ProgressView()
-                        Button("取消回传", role: .cancel) { coordinator.cancel() }
-                            .disabled(coordinator.isSending)
-                    }
-                    Text(coordinator.status).font(AppTypography.detail)
-                        .accessibilityIdentifier("remoteDiagnosticsStatus")
-                }
+                .listRowBackground(AppAppearance.panel)
             }
+            .scrollContentBackground(.hidden)
+            .background(AppAppearance.groupedPage)
             .appNavigationTitle("远程排障")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

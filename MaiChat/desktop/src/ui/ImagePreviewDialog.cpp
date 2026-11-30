@@ -2,6 +2,7 @@
 // 主要入口：原生双指/滚轮缩放、鼠标平移、适应窗口复位及原有关闭交接。
 // 实现边界：与 ImagePreviewDialog 的公开声明配套，调用方通过相应接口进入。
 #include "ui/ImagePreviewDialog.h"
+#include "ui/UiPalette.h"
 #include "ui/DesktopRasterImage.h"
 
 #include <QGuiApplication>
@@ -120,9 +121,11 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     // 只改变显示衬底，原图和其透明像素保持不变；不透明图片继续使用原暗色画布。
     const bool transparent = hasTransparentPixels(image_);
     // 纯白衬底会让白底透明图与背景融合；改用浅灰保证任何图片都有轮廓。
-    canvasColor_ = transparent ? QColor(0xe9, 0xeb, 0xef) : QColor(8, 9, 11);
-    setStyleSheet(QStringLiteral("QDialog { background: %1; } QLabel { color: %2; }")
-                      .arg(canvasColor_.name(), transparent ? QStringLiteral("#0f172a") : QStringLiteral("#ffffff")));
+    canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
+    setObjectName(QStringLiteral("imagePreviewDialog"));
+    setStyleSheet(QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:2px solid %3;} QLabel {color:%2;}")
+                      .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff"),
+                           UiPalette::popupBorder(!transparent).name()));
 
     imageLabel_ = new ImagePreviewCanvas(image_, this);
     imageLabel_->setObjectName(QStringLiteral("imagePreviewCanvas"));
@@ -133,7 +136,8 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     imageLabel_->installEventFilter(this);
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
+    // The shell stays outside the media viewport, including white-on-alpha artwork.
+    layout->setContentsMargins(2, 2, 2, 2);
     layout->addWidget(imageLabel_);
 
     if (!image_.isNull()) {
