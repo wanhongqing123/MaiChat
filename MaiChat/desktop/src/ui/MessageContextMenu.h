@@ -1,0 +1,134 @@
+// Shared IM/creation-center menu presentation. Action behavior stays with the
+// owning view; UiZoom remains in the UI layer, outside maichat_markdown.
+#pragma once
+
+#include <QAction>
+#include <QIcon>
+#include <QMenu>
+#include <QPainter>
+#include <QPixmap>
+
+#include "ui/UiZoom.h"
+#include "widgets/ActionPopup.h"
+
+namespace MessageContextMenu {
+
+enum class Icon { Copy, SelectAll };
+
+// Keep the same 48px source geometry as the existing IM line icons.
+inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#4c5866"))) {
+    QPixmap pixmap(48, 48);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(color, 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    if (kind == Icon::Copy) {
+        painter.drawRoundedRect(QRectF(16, 9, 22, 22), 5, 5);
+        painter.setBrush(Qt::white);
+        painter.drawRoundedRect(QRectF(10, 16, 22, 22), 5, 5);
+    } else {
+        QPen pen(color, 4, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
+        pen.setDashPattern({2.4, 2.4});
+        painter.setPen(pen);
+        painter.drawRoundedRect(QRectF(11, 11, 26, 26), 6, 6);
+    }
+    painter.end();
+    return QIcon(pixmap);
+}
+
+// Frameless/translucent together prevent a rectangular native background from
+// showing outside the existing IM rounded card. Resolve zoom at each opening.
+inline void applyStyle(QMenu& menu) {
+  menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint |
+                      Qt::NoDropShadowWindowHint);
+  menu.setAttribute(Qt::WA_TranslucentBackground);
+  UiZoom::setStyle(&menu, QStringLiteral(R"(
+        QMenu {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 6px;
+        }
+        QMenu::item {
+            background: transparent;
+            color: #1f2329;
+            font-size: @detail;
+            padding: 8px 36px 8px 10px;
+            border-radius: 6px;
+        }
+        QMenu::item:selected {
+            background: #f2f6fb;
+            color: #1f2329;
+        }
+        QMenu::icon {
+            padding-left: 8px;
+        }
+        QMenu::separator {
+            height: 1px;
+            background: #eef2f6;
+            margin: 5px 6px;
+        }
+    )"));
+}
+
+// The same IM visual language on ordinary widgets, with explicit disabled
+// feedback and keyboard focus. No QMenu or platform menu participates here.
+inline void applyStyle(ActionPopup& menu) {
+    menu.setAttribute(Qt::WA_TranslucentBackground);
+    menu.layout()->setContentsMargins(UiZoom::s(6), UiZoom::s(6), UiZoom::s(6), UiZoom::s(6));
+    menu.layout()->setSpacing(UiZoom::s(2));
+    UiZoom::setStyle(&menu, QStringLiteral(R"(
+        QFrame#messageActionPopup {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+        }
+        QToolButton#messageActionPopupItem {
+            background: transparent;
+            border: none;
+            color: #1f2329;
+            font-size: @detail;
+            padding: 8px 36px 8px 10px;
+            border-radius: 6px;
+            text-align: left;
+        }
+        QToolButton#messageActionPopupItem:hover,
+        QToolButton#messageActionPopupItem:focus {
+            background: #f2f6fb;
+        }
+        QToolButton#messageActionPopupItem:pressed {
+            background: #e6eef8;
+        }
+        QToolButton#messageActionPopupItem:disabled {
+            color: #98a2b3;
+            background: transparent;
+        }
+        QFrame#messageActionPopupSeparator {
+            background: #eef2f6;
+            border: none;
+            margin: 5px 6px;
+            min-height: 1px;
+        }
+    )"));
+    for (auto* separator : menu.findChildren<QFrame*>(QStringLiteral("messageActionPopupSeparator")))
+        separator->setFixedHeight(UiZoom::s(11));
+    QPixmap blank(16, 16);
+    blank.fill(Qt::transparent);
+    for (auto* button : menu.findChildren<QToolButton*>()) {
+        // Reserve the same icon column for text-only commands such as Reply.
+        // Change only the row presentation, never the borrowed QAction icon.
+        if (button->icon().isNull()) button->setIcon(QIcon(blank));
+        button->setIconSize(QSize(UiZoom::s(16), UiZoom::s(16)));
+    }
+}
+
+// Borrow the renderer's actions; never change its enabled state or callbacks.
+inline void presentMarkdownMenu(ActionPopup& menu, QAction& copy, QAction& selectAll, QAction* copySource) {
+    copy.setIcon(icon(Icon::Copy));
+    selectAll.setIcon(icon(Icon::SelectAll));
+    if (copySource != nullptr) copySource->setIcon(icon(Icon::Copy));
+    applyStyle(menu);
+}
+
+}  // namespace MessageContextMenu

@@ -7,6 +7,7 @@
 #include <QAbstractScrollArea>
 #include <QRectF>
 #include <QString>
+#include <functional>
 #include <memory>
 
 #include "markdown/MarkdownTheme.h"
@@ -37,6 +38,8 @@
 
 // 视图里的一条内容。定义在 .cpp 里，这儿只要个名字给私有成员用。
 struct MarkdownViewItem;
+class QAction;
+class ActionPopup;
 
 class MarkdownView final : public QAbstractScrollArea {
     Q_OBJECT
@@ -57,6 +60,14 @@ public:
     // 换皮肤。会整片重排。
     void setTheme(const MarkdownTheme& theme);
     const MarkdownTheme& theme() const;
+
+    // The UI layer supplies menu styling/icons without making this standalone
+    // renderer depend on UiZoom. Called synchronously on the GUI thread before
+    // exec; the menu/actions are borrowed only for this call. Do not change
+    // action ownership or handlers. An empty callback keeps the default menu.
+    using ContextMenuPresentation =
+        std::function<void(ActionPopup&, QAction& copy, QAction& selectAll, QAction* copySource)>;
+    void setContextMenuPresentation(ContextMenuPresentation presentation);
 
     // 阅读列的最大宽度。窗口拉到 2000px 宽时正文不该跟着拉那么宽——
     // 一行太长，眼睛回扫的时候会丢行。超出的部分留白，内容**居中**。

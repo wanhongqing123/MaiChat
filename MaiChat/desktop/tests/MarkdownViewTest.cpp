@@ -16,6 +16,7 @@
 
 #include "markdown/MarkdownView.h"
 #include "markdown/MarkdownLayout.h"
+#include "widgets/ActionPopup.h"
 
 // 消息展示区的测试。
 //
@@ -84,6 +85,10 @@ private slots:
     void detachedPageKeepsWidgetParentAndBlocksInactiveShow();
     void detachedPageKeepsCachedColumnWidthDuringRestore();
     void releaseFromAnotherPageDoesNotActivateRestoredLink();
+    void actionPopupNavigatesEnabledActionsAndTriggersOnce();
+    void actionPopupEscapeDismissesWithoutChoosing();
+    void actionPopupOwnerDestructionDismissesWithoutChoosing();
+    void actionPopupOutsidePressDismissesWithoutChoosing();
 
 private:
     void prepare(MarkdownView& view);
@@ -92,6 +97,100 @@ private:
 void MarkdownViewTest::initTestCase() {
     // 字体量不出来的话所有几何断言都没意义，先确认平台插件带字体。
     QVERIFY(!QGuiApplication::platformName().isEmpty());
+}
+
+void MarkdownViewTest::actionPopupNavigatesEnabledActionsAndTriggersOnce() {
+    // Custom menus must retain the keyboard behavior users had with QMenu.
+    QWidget owner;
+    owner.resize(320, 200);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    ActionPopup popup(&owner);
+    popup.addAction(QStringLiteral("Unavailable"))->setEnabled(false);
+    auto* copy = popup.addAction(QStringLiteral("Owned copy"));
+    popup.addSeparator();
+    popup.addAction(QStringLiteral("Owned select all"));
+    QSignalSpy triggered(copy, &QAction::triggered);
+    bool skippedDisabled = false;
+    QTimer driver;
+    driver.setSingleShot(true);
+    connect(&driver, &QTimer::timeout, [&] {
+        QTest::keyClick(&popup, Qt::Key_Down);
+        auto* focused = qobject_cast<QToolButton*>(QApplication::focusWidget());
+        skippedDisabled = focused && focused->defaultAction() == copy;
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Down);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Up);
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+        // Close on a missing keyboard implementation so failures stay bounded.
+        popup.close();
+    });
+    driver.start(50);
+    QCOMPARE(popup.exec(owner.mapToGlobal(QPoint(20, 20))), copy);
+    QVERIFY(skippedDisabled);
+    QCOMPARE(triggered.size(), 1);
+    QVERIFY(!popup.isVisible());
+}
+
+void MarkdownViewTest::actionPopupEscapeDismissesWithoutChoosing() {
+    QWidget owner;
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    ActionPopup popup(&owner);
+    auto* action = popup.addAction(QStringLiteral("Owned action"));
+    QSignalSpy triggered(action, &QAction::triggered);
+    bool dismissed = false;
+    QTimer driver;
+    driver.setSingleShot(true);
+    connect(&driver, &QTimer::timeout, [&] {
+        QTest::keyClick(&popup, Qt::Key_Escape);
+        dismissed = !popup.isVisible();
+        popup.close();
+    });
+    driver.start(50);
+    QVERIFY(popup.exec(owner.mapToGlobal(QPoint(20, 20))) == nullptr);
+    QVERIFY(dismissed);
+    QCOMPARE(triggered.size(), 0);
+}
+
+void MarkdownViewTest::actionPopupOwnerDestructionDismissesWithoutChoosing() {
+    // A conversation can disappear while the synchronous popup is open.
+    auto owner = std::make_unique<QWidget>();
+    owner->show();
+    QVERIFY(QTest::qWaitForWindowExposed(owner.get()));
+    const QPoint position = owner->mapToGlobal(QPoint(20, 20));
+    ActionPopup popup(owner.get());
+    auto* action = new QAction(QStringLiteral("Borrowed owned action"), owner.get());
+    popup.addAction(action);
+    QTimer driver;
+    driver.setSingleShot(true);
+    connect(&driver, &QTimer::timeout, [&] { owner.reset(); });
+    driver.start(50);
+    QVERIFY(popup.exec(position) == nullptr);
+    QVERIFY(!popup.isVisible());
+}
+
+void MarkdownViewTest::actionPopupOutsidePressDismissesWithoutChoosing() {
+    QWidget owner;
+    owner.resize(500, 300);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    ActionPopup popup(&owner);
+    auto* action = popup.addAction(QStringLiteral("Owned action"));
+    QSignalSpy triggered(action, &QAction::triggered);
+    bool dismissed = false;
+    QTimer driver;
+    driver.setSingleShot(true);
+    connect(&driver, &QTimer::timeout, [&] {
+        // Use the window-system event path, outside the owned popup bounds.
+        QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, QPoint(480, 280));
+        QCoreApplication::processEvents();
+        dismissed = !popup.isVisible();
+        popup.close();
+    });
+    driver.start(50);
+    QVERIFY(popup.exec(owner.mapToGlobal(QPoint(20, 20))) == nullptr);
+    QVERIFY(dismissed);
+    QCOMPARE(triggered.size(), 0);
 }
 
 void MarkdownViewTest::prepare(MarkdownView& view) {

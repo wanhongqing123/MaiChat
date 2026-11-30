@@ -2,6 +2,7 @@
 // 主要入口：event、updateWindowChromeBackground、closeEvent、eventFilter。
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
 #include "ui/MainWindow.h"
+#include "ui/MessageContextMenu.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "ui/DesktopRasterImage.h"
 #include "app/DesktopPasswordChangeRequests.h"
@@ -1189,11 +1190,7 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     painter.drawEllipse(QRectF(29, 21, 6, 6));
     break;
   case LineIconKind::Copy:
-    // 两张叠纸：先画后层，再用白底前层盖住重叠区（16px 下观感干净）。
-    painter.drawRoundedRect(QRectF(16, 9, 22, 22), 5, 5);
-    painter.setBrush(Qt::white);
-    painter.drawRoundedRect(QRectF(10, 16, 22, 22), 5, 5);
-    break;
+    return MessageContextMenu::icon(MessageContextMenu::Icon::Copy, color);
   case LineIconKind::Preview: {
     // 眼睛：上下两条弧线 + 瞳孔。
     QPainterPath eye;
@@ -1222,14 +1219,8 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     painter.drawRoundedRect(QRectF(-2, -6, 19, 12), 6, 6);
     painter.restore();
     break;
-  case LineIconKind::SelectAll: {
-    // 全选：虚线选择框。
-    QPen dashPen(color, 4, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
-    dashPen.setDashPattern({2.4, 2.4});
-    painter.setPen(dashPen);
-    painter.drawRoundedRect(QRectF(11, 11, 26, 26), 6, 6);
-    break;
-  }
+  case LineIconKind::SelectAll:
+    return MessageContextMenu::icon(MessageContextMenu::Icon::SelectAll, color);
   case LineIconKind::Trash:
     // 垃圾桶：提手 + 顶沿 + 桶身 + 两道内槽。
     painter.drawPolyline(QPolygonF(
@@ -1380,44 +1371,14 @@ const QColor kMenuIconColor(QStringLiteral("#4c5866"));
 // 飞书式消息右键菜单：白底圆角卡片、条目悬浮淡蓝高亮、分组分隔线。
 // QMenu 是原生弹窗，QSS 圆角需要无边框 + 透明底配合，否则圆角外露出直角底色。
 void applyMessageContextMenuStyle(QMenu &menu) {
-  menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint |
-                      Qt::NoDropShadowWindowHint);
-  menu.setAttribute(Qt::WA_TranslucentBackground);
-  UiZoom::setStyle(&menu, QStringLiteral(R"(
-        QMenu {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 6px;
-        }
-        QMenu::item {
-            background: transparent;
-            color: #1f2329;
-            font-size: @detail;
-            padding: 8px 36px 8px 10px;
-            border-radius: 6px;
-        }
-        QMenu::item:selected {
-            background: #f2f6fb;
-            color: #1f2329;
-        }
-        QMenu::icon {
-            padding-left: 8px;
-        }
-        QMenu::separator {
-            height: 1px;
-            background: #eef2f6;
-            margin: 5px 6px;
-        }
-    )"));
+  MessageContextMenu::applyStyle(menu);
 }
 
 // 文本气泡右键菜单：复制（有选区复制选区，否则复制渲染后的整条消息）/
 // 复制原始数据（保留 Markdown 源语法）/ 复制链接（点在链接上时出现）/ 全选。
 // 样式与图片/文件气泡的菜单一致。
 void MarkdownMessageView::contextMenuEvent(QContextMenuEvent *event) {
-  QMenu menu(this);
-  applyMessageContextMenuStyle(menu);
+  ActionPopup menu(this);
   const QString anchor = linkAt(event->pos());
   QAction *replyAction =
       replyHandler_ ? menu.addAction(QStringLiteral("回复")) : nullptr;
@@ -1442,7 +1403,10 @@ void MarkdownMessageView::contextMenuEvent(QContextMenuEvent *event) {
   QAction *selectAllAction =
       menu.addAction(makeLineIcon(LineIconKind::SelectAll, kMenuIconColor),
                      QStringLiteral("全选"));
+  MessageContextMenu::applyStyle(menu);
+  const QPointer<MarkdownMessageView> guard(this);
   QAction *chosen = menu.exec(event->globalPos());
+  if (!guard) return;
   if (replyAction != nullptr && chosen == replyAction) {
     replyHandler_();
   } else if (forwardAction != nullptr && chosen == forwardAction) {

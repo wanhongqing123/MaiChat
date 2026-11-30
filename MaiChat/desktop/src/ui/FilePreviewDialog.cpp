@@ -1,3 +1,4 @@
+#include "ui/MessageContextMenu.h"
 // 文件作用：桌面端共用界面；FilePreviewDialog 负责对话框呈现、确认交互和结果回传，本文件给出其实现。
 // 主要入口：normalizeGitDiffHtmlForQt、buildUi、applyStyle、contentAwareInitialSize。
 // 直接依赖：markdown/MarkdownDocument.h、markdown/MarkdownLayout.h、markdown/MarkdownView.h、ui/UiZoom.h；实现与这些接口协作。
@@ -218,6 +219,7 @@ void FilePreviewDialog::buildUi(const QString& displayName, const QString& conte
     if (format == ContentFormat::Markdown) {
         markdownSource_ = content;
         markdownView_ = new MarkdownView(panel);
+        markdownView_->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
         markdownView_->setObjectName(QStringLiteral("filePreviewMarkdownView"));
         markdownView_->setTheme(MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first()));
         markdownView_->setMaxContentWidth(UiZoom::s(920));

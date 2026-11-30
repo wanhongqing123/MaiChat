@@ -3,6 +3,7 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentHistoryButton.h"
+#include "ui/MessageContextMenu.h"
 #include "agent/AgentSessionTaskDialog.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/DesktopRasterImage.h"
@@ -1854,6 +1855,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     // AI 页面使用窗口可用宽度，但正文和表格需要比普通消息列表更宽的呼吸区。
     // 48px 给正文和宽表格留出明确的页面边界，同时仍使用窗口剩余宽度。
     runtime_->view = new MarkdownView(this);
+    runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);
     runtime_->view->setTheme(conversationTheme);

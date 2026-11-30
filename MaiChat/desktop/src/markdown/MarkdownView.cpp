@@ -10,7 +10,7 @@
 #include <QElapsedTimer>
 #include <QDebug>
 #include <QKeyEvent>
-#include <QMenu>
+#include "widgets/ActionPopup.h"
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
@@ -96,6 +96,7 @@ int widgetSlotHeight(const QWidget* widget, int width) {
 }  // namespace
 
 struct MarkdownView::Runtime {
+    ContextMenuPresentation contextMenuPresentation;
     MarkdownTheme theme = MarkdownTheme::standard(1.0);
     quint64 themeRevision = 1;
     std::vector<std::unique_ptr<Item>> items;
@@ -228,6 +229,10 @@ void MarkdownView::applyScrollBarStyle() {
 
 const MarkdownTheme& MarkdownView::theme() const {
     return runtime_->theme;
+}
+
+void MarkdownView::setContextMenuPresentation(ContextMenuPresentation presentation) {
+    runtime_->contextMenuPresentation = std::move(presentation);
 }
 
 void MarkdownView::setMaxContentWidth(int width) {
@@ -831,28 +836,39 @@ void MarkdownView::keyPressEvent(QKeyEvent* event) {
 }
 
 void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
-    QMenu menu(this);
+    ActionPopup menu(this);
     QAction* copy = menu.addAction(QStringLiteral("复制"));
     copy->setEnabled(!selectedText().isEmpty());
-    QAction* all = menu.addAction(QStringLiteral("全选"));
 
     QPointF local;
     const Item* item = itemAt(event->pos(), &local);
+    // Streaming or switching a page can replace the clicked item while the
+    // popup waits. Retain its source, never its borrowed item pointer, for copy.
+    const QString source = item != nullptr ? item->source : QString();
     QAction* copySource = nullptr;
-    if (item != nullptr && !item->source.isEmpty()) {
+    if (!source.isEmpty()) {
         // 渲染是有损的：标题、代码围栏、链接目标都还原不回来，
         // 所以「复制原始数据」复制的是 Markdown 原文。IM 那边一直有这一条。
         copySource = menu.addAction(QStringLiteral("复制原始数据"));
     }
 
+    // Match IM grouping while retaining this view's selection/copy semantics.
+    menu.addSeparator();
+    QAction* all = menu.addAction(QStringLiteral("全选"));
+    if (runtime_->contextMenuPresentation) {
+        runtime_->contextMenuPresentation(menu, *copy, *all, copySource);
+    }
+
+    const QPointer<MarkdownView> guard(this);
     QAction* chosen = menu.exec(event->globalPos());
+    if (!guard) return;
     if (chosen == nullptr) return;
     if (chosen == copy) {
         copySelection();
     } else if (chosen == all) {
         selectAll();
     } else if (chosen == copySource) {
-        QApplication::clipboard()->setText(item->source);
+        QApplication::clipboard()->setText(source);
     }
 }
 
