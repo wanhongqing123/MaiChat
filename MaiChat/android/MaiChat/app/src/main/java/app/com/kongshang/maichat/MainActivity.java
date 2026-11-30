@@ -2302,8 +2302,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setPadding(dp(6), dp(6), dp(6), dp(6));
-        menu.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL,
-            MaiChatTheme.POPUP_BORDER, 10, this));
+        menu.setBackground(MaiChatTheme.popup(10, this));
         PopupWindow popup = new PopupWindow(menu, dp(184),
             ViewGroup.LayoutParams.WRAP_CONTENT, true);
         String[] labels = {"发起群聊", "添加朋友", "扫一扫"};
@@ -5023,7 +5022,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setPadding(dp(8), dp(8), dp(8), dp(8));
-        menu.setBackground(MaiChatTheme.bordered(MaiChatTheme.PANEL, MaiChatTheme.POPUP_BORDER, 10, this));
+        menu.setBackground(MaiChatTheme.popup(10, this));
         PopupWindow popup = new PopupWindow(menu, dp(190), ViewGroup.LayoutParams.WRAP_CONTENT, true);
         String[] labels = new String[]{
             "Esc", "Tab", "退格", "回车", "↑", "↓", "←", "→", "右键",

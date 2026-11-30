@@ -1,3 +1,4 @@
+#include "ui/UiPalette.h"
 #include "agent/DesktopScreenCaptureBar.h"
 
 #include <QHBoxLayout>
@@ -28,7 +29,7 @@ DesktopScreenCaptureBar::DesktopScreenCaptureBar(DesktopScreenCaptureControl& co
     // extending the common bar beyond the window or pushing its stop offscreen.
     label_->setMinimumWidth(0);
     label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    label_->setStyleSheet(QStringLiteral("background:transparent;color:#c62828;border:0;"));
+    UiPalette::setStyleSheet(label_, QStringLiteral("background:transparent;color:#c62828;border:0;"));
     UiZoom::setFont(label_, UiZoom::TextRole::Metadata, label_->font());
     row->addWidget(label_, 1);
 

@@ -20,8 +20,8 @@ final class AIAssistantMenuBackdrop extends Drawable {
     private int alpha = 255;
 
     private AIAssistantMenuBackdrop(float density) {
-        radius = 14f * density;
-        stroke = 1.5f * density;
+        radius = MaiChatTheme.popupRadius(14f) * density;
+        stroke = MaiChatTypographyTokens.POPUP_BORDER_WIDTH * .75f * density;
         surfacePaint.setColor(MaiChatTheme.PANEL);
         borderPaint.setColor(MaiChatTheme.POPUP_BORDER);
         borderPaint.setStyle(Paint.Style.STROKE);

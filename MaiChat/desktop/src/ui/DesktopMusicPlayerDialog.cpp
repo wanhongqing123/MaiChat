@@ -1,4 +1,5 @@
 // 文件作用：选择并播放一首本地音频，关闭窗口时立即停止声音。
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopMusicPlayerDialog.h"
 #include "ui/DesktopAudioPlayback.h"
@@ -71,7 +72,7 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     auto* artwork = new QLabel(QStringLiteral("♫"), this);
     artwork->setAlignment(Qt::AlignCenter);
     artwork->setFixedSize(104, 104);
-    artwork->setStyleSheet(
+    UiPalette::setStyleSheet(artwork,
         QStringLiteral("color:#ffffff;font-size:48px;border-radius:24px;"
                        "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #171717,stop:1 #171717);"));
     layout->addWidget(artwork, 0, Qt::AlignHCenter);
@@ -83,7 +84,7 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     progress_ = new QSlider(Qt::Horizontal, this);
     progress_->setObjectName(QStringLiteral("desktopMusicProgress"));
     progress_->setRange(0, 1000);
-    progress_->setStyleSheet(
+    UiPalette::setStyleSheet(progress_,
         QStringLiteral("QSlider::groove:horizontal{height:4px;background:#dedede;border-radius:2px;}"
                        "QSlider::sub-page:horizontal{background:#171717;border-radius:2px;}"
                        "QSlider::handle:horizontal{background:#171717;width:14px;margin:-5px 0;"
@@ -102,11 +103,11 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     auto* choose = new QPushButton(QStringLiteral("选择其他音乐"), this);
     play_->setFixedSize(88, 36);
     stop->setFixedSize(88, 36);
-    play_->setStyleSheet(
+    UiPalette::setStyleSheet(play_,
         QStringLiteral("QPushButton{color:white;background:#171717;border:0;border-radius:10px;"
                        "font-weight:600;}QPushButton:hover{background:#171717;}"));
-    stop->setStyleSheet(QStringLiteral("QPushButton{color:#171717;background:#f0f0f0;border:0;border-radius:10px;}"));
-    choose->setStyleSheet(QStringLiteral("QPushButton{color:#404040;background:transparent;border:0;padding:8px;}"));
+    UiPalette::setStyleSheet(stop, QStringLiteral("QPushButton{color:#171717;background:#f0f0f0;border:0;border-radius:10px;}"));
+    UiPalette::setStyleSheet(choose, QStringLiteral("QPushButton{color:#404040;background:transparent;border:0;padding:8px;}"));
     controls->addWidget(play_);
     controls->addWidget(stop);
     controls->addStretch();

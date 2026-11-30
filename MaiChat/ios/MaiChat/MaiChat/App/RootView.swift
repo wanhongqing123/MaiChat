@@ -745,13 +745,13 @@ private struct NotificationPermissionDialog: View {
             .frame(maxWidth: 360)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)

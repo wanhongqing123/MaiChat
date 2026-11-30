@@ -202,8 +202,9 @@ public final class MaiFfplayVideoView extends FrameLayout {
         speedChoices.setGravity(Gravity.CENTER_VERTICAL);
         speedChoices.setPadding(dp(6), dp(5), dp(6), dp(5));
         // This floating selector needs an opaque surface and visible edge over dark video.
-        speedChoices.setBackground(MaiChatTheme.bordered(
-            Color.rgb(17, 17, 17), MaiChatTheme.POPUP_BORDER, 16, context));
+        // The player keeps dark chrome over media in either app appearance.
+        speedChoices.setBackground(MaiChatTheme.popup(
+            Color.rgb(17, 17, 17), MaiChatTypographyTokens.POPUPBORDER_DARK_COLOR, 16, context));
         final double[] rates = {0.25, 0.5, 1.0, 1.5, 2.0};
         for (double rate : rates) {
             Button choice = MaiChatTypography.button(context);

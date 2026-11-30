@@ -135,7 +135,8 @@ int textPixels(TextRole role) {
 }
 
 void setStyle(QWidget* widget, const QString& source) {
-    const QString decorated = UiPalette::decorateStyle(widget, source);
+    const QString decorated = UiPalette::decorateStyle(
+        widget, UiPalette::fixedDark(widget) ? source : UiPalette::resolveStyle(source));
     widget->setProperty("maichatStyleSource", decorated);
     widget->setStyleSheet(scaleQss(decorated));
 }

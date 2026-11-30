@@ -1,4 +1,5 @@
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
+#include "ui/UiPalette.h"
 #include "agent/RemoteAgentPanel.h"
 #include "agent/AgentHistoryButton.h"
 #include "agent/AgentTaskButton.h"
@@ -373,7 +374,7 @@ public:
         disclosure_->setAccessibleName(QStringLiteral("展开工具参数、输出与错误"));
         disclosure_->setCursor(Qt::PointingHandCursor);
         disclosure_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
-        disclosure_->setStyleSheet(QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;padding:0;}"));
+        UiPalette::setStyleSheet(disclosure_, QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;padding:0;}"));
         head->addWidget(disclosure_);
         column->addLayout(head);
         body_ = new QWidget(this);
@@ -381,7 +382,7 @@ public:
         fields->setContentsMargins(UiZoom::s(9), UiZoom::s(7), UiZoom::s(9), UiZoom::s(7));
         fields->setSpacing(UiZoom::s(5));
         body_->setObjectName(QStringLiteral("remoteAgentToolFields"));
-        body_->setStyleSheet(QStringLiteral("QWidget#remoteAgentToolFields{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:7px;}"));
+        UiPalette::setStyleSheet(body_, QStringLiteral("QWidget#remoteAgentToolFields{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:7px;}"));
         note_ = new QLabel(body_);
         note_->setWordWrap(true);
         UiZoom::setFont(note_, UiZoom::TextRole::Detail, note_->font());
@@ -395,7 +396,7 @@ public:
                                   : field == QStringLiteral("output") ? QStringLiteral("输出") : QStringLiteral("错误");
             auto* label = new QLabel(title, section);
             UiZoom::setFont(label, UiZoom::TextRole::Detail, label->font());
-            label->setStyleSheet(QStringLiteral("color:#737373;background:transparent;"));
+            UiPalette::setStyleSheet(label, QStringLiteral("color:#737373;background:transparent;"));
             layout->addWidget(label);
             auto* text = new QLabel(section);
             text->setObjectName(QStringLiteral("remoteAgentToolFieldText"));
@@ -405,13 +406,13 @@ public:
             text->setAlignment(Qt::AlignLeft | Qt::AlignTop);
             text->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
             UiZoom::setFont(text, UiZoom::TextRole::Detail, text->font());
-            text->setStyleSheet(QStringLiteral("color:#525252;background:transparent;"));
+            UiPalette::setStyleSheet(text, QStringLiteral("color:#525252;background:transparent;"));
             layout->addWidget(text);
             auto* more = new QPushButton(section);
             more->setObjectName(QStringLiteral("remoteAgentToolFieldMore"));
             more->setProperty("detailField", field);
             more->setCursor(Qt::PointingHandCursor);
-            more->setStyleSheet(QStringLiteral("QPushButton{background:transparent;border:none;color:#171717;text-align:left;padding:2px 0;}"));
+            UiPalette::setStyleSheet(more, QStringLiteral("QPushButton{background:transparent;border:none;color:#171717;text-align:left;padding:2px 0;}"));
             layout->addWidget(more, 0, Qt::AlignLeft);
             texts_.insert(field, text);
             more_.insert(field, more);
@@ -815,7 +816,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
     }
     setObjectName(QStringLiteral("remoteAgentPanel"));
-    setStyleSheet(QStringLiteral("background:#ffffff;"));
+    UiPalette::setStyleSheet(this, QStringLiteral("background:#ffffff;"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -843,7 +844,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->contextSize = new QLabel(header);
     runtime_->contextSize->setObjectName(QStringLiteral("remoteAgentContextSize"));
     UiZoom::setFont(runtime_->contextSize, UiZoom::TextRole::Metadata, runtime_->contextSize->font());
-    runtime_->contextSize->setStyleSheet(QStringLiteral("color:#737373;"));
+    UiPalette::setStyleSheet(runtime_->contextSize, QStringLiteral("color:#737373;"));
     runtime_->contextSize->hide();
     headerLayout->addWidget(runtime_->contextSize);
     runtime_->tasks = new AgentTaskButton(header);
@@ -988,7 +989,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     auto* divider = new QWidget(this);
     divider->setObjectName(QStringLiteral("remoteAgentHeaderDivider"));
     divider->setFixedHeight(qMax(1, UiZoom::s(1)));
-    divider->setStyleSheet(QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#dedede;}"));
+    UiPalette::setStyleSheet(divider, QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#dedede;}"));
     layout->addWidget(divider);
 
     runtime_->older = new AgentHistoryButton(QStringLiteral("查看更早消息"), this, true);
@@ -1061,7 +1062,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->editor->setAcceptRichText(false);
     runtime_->editor->setPlaceholderText(QStringLiteral("向所属设备发送消息…"));
     runtime_->editor->setFixedHeight(UiZoom::s(136));
-    runtime_->editor->setStyleSheet(
+    UiPalette::setStyleSheet(runtime_->editor,
         UiZoom::scaleQss(QStringLiteral("QTextEdit#remoteAgentComposer{border:1px solid #d4d4d4;border-radius:14px;"
                                         "background:#ffffff;color:#171717;padding:10px 52px 10px 13px;}"
                                         "QTextEdit#remoteAgentComposer:focus{border-color:#b3b3b3;}")));
@@ -1075,7 +1076,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     attachment->setAccessibleName(QStringLiteral("添加会话附件"));
     attachment->setToolTip(attachment->accessibleName());
     attachment->setFixedSize(UiZoom::s(36), UiZoom::s(36));
-    attachment->setStyleSheet(
+    UiPalette::setStyleSheet(attachment,
         QStringLiteral("QPushButton{border:0;border-radius:18px;background:#f0f0f0;"
                        "color:#171717;font-size:24px;}"));
     connect(attachment, &QPushButton::clicked, this, [this] {
@@ -1088,10 +1089,10 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->stop->setObjectName(QStringLiteral("remoteAgentStopButton"));
     runtime_->stop->setFixedSize(UiZoom::s(36), UiZoom::s(36));
     runtime_->stop->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
-    runtime_->stop->setIcon(actionIcon(true, QColor(QStringLiteral("#c62828"))));
+    runtime_->stop->setIcon(actionIcon(true, UiPalette::resolveColor(QColor(QStringLiteral("#c62828")))));
     runtime_->stop->setToolTip(QStringLiteral("\u505c\u6b62\u5f53\u524d\u4efb\u52a1"));
     runtime_->stop->setAccessibleName(runtime_->stop->toolTip());
-    runtime_->stop->setStyleSheet(
+    UiPalette::setStyleSheet(runtime_->stop,
         QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:18px;}"));
     runtime_->editor->setSecondaryLeadingAction(runtime_->stop);
     connect(runtime_->stop, &QPushButton::clicked, this, [this] {
@@ -1791,7 +1792,7 @@ void RemoteAgentPanel::updateContextUsage(const QJsonObject& payload) {
         const auto percent = *presentation.usedPercent;
         const auto tone = percent >= 90 ? QStringLiteral("#c62828")
                           : percent >= 70 ? QStringLiteral("#737373") : QStringLiteral("#171717");
-        runtime_->contextUsageBar->setStyleSheet(
+        UiPalette::setStyleSheet(runtime_->contextUsageBar,
             QStringLiteral("QProgressBar{background:#ededed;border:0;border-radius:2px;}"
                            "QProgressBar::chunk{background:%1;border-radius:2px;}").arg(tone));
         runtime_->contextUsageBar->setValue(percent);
@@ -3116,8 +3117,8 @@ void RemoteAgentPanel::renderMessages() {
                 card->setMargin(UiZoom::s(10));
                 card->setMinimumHeight(UiZoom::s(42));
                 if (segment.style == MarkdownView::Style::Bubble)
-                    card->setStyleSheet(QStringLiteral("background:#f0f0f0;border-radius:12px;color:#737373;"));
-                else card->setStyleSheet(QStringLiteral("color:#737373;"));
+                    UiPalette::setStyleSheet(card, QStringLiteral("background:#f0f0f0;border-radius:12px;color:#737373;"));
+                else UiPalette::setStyleSheet(card, QStringLiteral("color:#737373;"));
                 runtime_->view->addWidget(segment.id, card);
                 runtime_->imageCards.insert(segment.id, card);
             }
@@ -3341,7 +3342,7 @@ void RemoteAgentPanel::updateThinking() {
         const bool followedLatest = runtime_->view->isAtBottom();
         runtime_->thinking = new QLabel(QStringLiteral("正在思考…"));
         runtime_->thinking->setObjectName(QStringLiteral("remoteThinkingIndicator"));
-        runtime_->thinking->setStyleSheet(QStringLiteral("color:#a3a3a3;background:transparent;font-size:12px;"));
+        UiPalette::setStyleSheet(runtime_->thinking, QStringLiteral("color:#a3a3a3;background:transparent;font-size:12px;"));
         runtime_->thinking->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
         runtime_->view->addWidget(QStringLiteral("remote-thinking"), runtime_->thinking);
         if (followedLatest) runtime_->view->scrollToBottom();
@@ -3394,7 +3395,7 @@ void RemoteAgentPanel::updateControls() {
     runtime_->send->setIcon(actionIcon(false, QColor(Qt::white)));
     runtime_->send->setToolTip(QStringLiteral("\u53d1\u9001\u5230\u6240\u5c5e\u8bbe\u5907"));
     runtime_->send->setAccessibleName(runtime_->send->toolTip());
-    runtime_->send->setStyleSheet(UiZoom::scaleQss(
+    UiPalette::setStyleSheet(runtime_->send, UiZoom::scaleQss(
         QStringLiteral("QPushButton#remoteAgentSendButton{background:#171717;border:none;border-radius:18px;padding:0;}"
                        "QPushButton#remoteAgentSendButton:hover{background:#171717;}"
                        "QPushButton#remoteAgentSendButton:disabled{background:#d4d4d4;}")));
@@ -3423,6 +3424,6 @@ void RemoteAgentPanel::showStatus(const QString& message, bool failure) {
     runtime_->modelStatusOwner.clear();
     runtime_->status->setText(message);
     runtime_->status->setVisible(!message.isEmpty());
-    runtime_->status->setStyleSheet(failure ? QStringLiteral("color:#c62828;background:#f5f5f5;")
+    UiPalette::setStyleSheet(runtime_->status, failure ? QStringLiteral("color:#c62828;background:#f5f5f5;")
                                             : QStringLiteral("color:#737373;background:transparent;font-size:12px;"));
 }

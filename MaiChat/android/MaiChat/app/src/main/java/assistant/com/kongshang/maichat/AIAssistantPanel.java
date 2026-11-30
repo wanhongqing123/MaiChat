@@ -284,7 +284,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         header.addView(moreButton, moreParams);
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(54)));
         View headerDivider = new View(activity);
-        headerDivider.setBackgroundColor(Color.argb(18, 0, 0, 0));
+        headerDivider.setBackgroundColor(MaiChatTheme.BORDER);
         addView(headerDivider, new LayoutParams(LayoutParams.MATCH_PARENT, dp(1)));
         browserHost = new LinearLayout(activity);
         browserHost.setOrientation(VERTICAL);

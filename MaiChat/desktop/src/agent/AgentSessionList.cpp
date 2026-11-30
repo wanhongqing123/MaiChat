@@ -1,6 +1,7 @@
 // 文件作用：桌面端创作中心和 Agent 会话；AgentSessionList 负责列表内容、选择状态和滚动行为，本文件给出其实现。
 // 主要入口：refresh、setCurrent。
 // 直接依赖：agent/AgentController.h、ui/UiZoom.h；实现与这些接口协作。
+#include "ui/UiPalette.h"
 #include "agent/AgentSessionList.h"
 
 #include <QDir>
@@ -54,12 +55,12 @@ public:
             const QRect card = option.rect.adjusted(UiZoom::s(7), UiZoom::s(3),
                                                      -UiZoom::s(7), -UiZoom::s(3));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
+            painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
             painter->drawRoundedRect(card, UiZoom::s(7), UiZoom::s(7));
             const bool collapsed = index.data(Qt::UserRole + 8).toBool();
             const int arrowX = card.left() + UiZoom::s(14);
             const int centerY = card.center().y();
-            painter->setPen(QPen(QColor(QStringLiteral("#737373")), UiZoom::s(2)));
+            painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))), UiZoom::s(2)));
             if (collapsed) {
                 painter->drawLine(arrowX - UiZoom::s(2), centerY - UiZoom::s(3),
                                   arrowX + UiZoom::s(2), centerY);
@@ -76,7 +77,7 @@ public:
             QFont font = option.font;
             if (remote && index.data(Qt::UserRole + 6).toBool()) {
                 const QRect add = deviceCreateRect(option.rect);
-                painter->setPen(QColor(QStringLiteral("#171717")));
+                painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Title));
                 font.setBold(false);
                 painter->setFont(font);
@@ -86,20 +87,20 @@ public:
             const QRect badge(card.right() - countWidth - UiZoom::s(8),
                               centerY - UiZoom::s(10), countWidth, UiZoom::s(20));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#dedede")));
+            painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))));
             painter->drawRoundedRect(badge, UiZoom::s(10), UiZoom::s(10));
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
             font.setBold(true);
             painter->setFont(font);
-            painter->setPen(QColor(QStringLiteral("#737373")));
+            painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
             painter->drawText(badge, Qt::AlignCenter, QString::number(count));
             int textRight = badge.left() - UiZoom::s(8);
             if (remote) {
                 const bool online = index.data(Qt::UserRole + 6).toBool();
                 const QRect status(textRight - UiZoom::s(38), card.top(),
                                    UiZoom::s(38), card.height());
-                painter->setPen(online ? QColor(QStringLiteral("#737373")) :
-                                         QColor(QStringLiteral("#a3a3a3")));
+                painter->setPen(online ? UiPalette::resolveColor(QColor(QStringLiteral("#737373"))) :
+                                         UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
                 font.setBold(false);
                 painter->setFont(font);
@@ -115,7 +116,7 @@ public:
             font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
             font.setBold(true);
             painter->setFont(font);
-            painter->setPen(QColor(QStringLiteral("#171717")));
+            painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
                               painter->fontMetrics().elidedText(
                                   index.data(Qt::UserRole + 4).toString(), Qt::ElideRight,
@@ -131,7 +132,7 @@ public:
                                              QStringLiteral("#f5f5f5")));
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
-            painter->setPen(QPen(QColor(QStringLiteral("#dedede")), UiZoom::s(1)));
+            painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))), UiZoom::s(1)));
             const int railX = option.rect.left() + UiZoom::s(22);
             painter->drawLine(railX, option.rect.top(), railX, option.rect.bottom());
             QFont font = option.font;
@@ -151,7 +152,7 @@ public:
                                                                  Qt::ElideRight, title.width()));
             if (hasMenu) {
                 const QRect menu = sessionMenuRect(option.rect);
-                painter->setPen(QColor(QStringLiteral("#737373")));
+                painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Heading3));
                 font.setBold(true);
                 painter->setFont(font);

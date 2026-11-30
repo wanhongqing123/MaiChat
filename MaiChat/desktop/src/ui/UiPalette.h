@@ -10,8 +10,23 @@
 #include <QWidget>
 
 #include "markdown/TypographyTokens.h"
+#include "markdown/PresentationColors.h"
 
 namespace UiPalette {
+inline QColor resolveColor(const QColor& source) {
+    QColor result(PresentationColors::resolveHex(source.name(QColor::HexRgb)));
+    result.setAlpha(source.alpha());
+    return result;
+}
+inline QString resolveStyle(const QString& source) { return PresentationColors::resolveStyle(source); }
+inline bool fixedDark(const QWidget* owner) {
+    for (auto* widget = owner; widget; widget = widget->parentWidget())
+        if (widget->property("maichatFixedDark").toBool()) return true;
+    return false;
+}
+inline void setStyleSheet(QWidget* owner, const QString& source) {
+    owner->setStyleSheet(fixedDark(owner) ? source : resolveStyle(source));
+}
 inline QColor text() { return QColor(QString::fromLatin1(TypographyTokens::kTextColor)); }
 inline QColor secondary() { return QColor(QString::fromLatin1(TypographyTokens::kSecondaryColor)); }
 inline QColor accent() { return QColor(QString::fromLatin1(TypographyTokens::kAccentColor)); }
@@ -28,8 +43,10 @@ inline QString decorateStyle(QWidget* owner, QString source) {
     surfaces.prepend(owner);
     for (auto* surface : surfaces) {
         if (!surface->property("maichatPopupSurface").toBool() || surface->objectName().isEmpty()) continue;
-        source += QStringLiteral("\nQWidget#%1[maichatPopupSurface=\"true\"]{border:2px solid %2;border-radius:16px;}\n")
-                      .arg(surface->objectName(), QString::fromLatin1(TypographyTokens::kPopupBorderColor));
+        source += QStringLiteral("\nQWidget#%1[maichatPopupSurface=\"true\"]{border:%2px solid %3;border-radius:%4px;}\n")
+                      .arg(surface->objectName()).arg(TypographyTokens::kPopupBorderWidth)
+                      .arg(QString::fromLatin1(TypographyTokens::kPopupBorderColor))
+                      .arg(TypographyTokens::kPopupRadius);
     }
     return source;
 }
@@ -67,7 +84,7 @@ inline void apply(QApplication& app) {
     app.setPalette(palette);
     // Keep the existing compact, arrow-free scrollbar language when Fusion is
     // used for neutral native controls. This styles chrome, never media pixels.
-    app.setStyleSheet(app.styleSheet() + QStringLiteral(R"(
+    app.setStyleSheet(resolveStyle(app.styleSheet() + QStringLiteral(R"(
         QScrollBar:vertical {background:transparent;width:8px;margin:0;}
         QScrollBar:horizontal {background:transparent;height:8px;margin:0;}
         QScrollBar::handle:vertical {background:#b3b3b3;border-radius:4px;min-height:24px;}
@@ -77,6 +94,6 @@ inline void apply(QApplication& app) {
         QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal {width:0;border:0;}
         QScrollBar::up-arrow,QScrollBar::down-arrow,QScrollBar::left-arrow,QScrollBar::right-arrow {image:none;}
         QScrollBar::add-page,QScrollBar::sub-page {background:transparent;}
-    )"));
+    )")));
 }
 }  // namespace UiPalette

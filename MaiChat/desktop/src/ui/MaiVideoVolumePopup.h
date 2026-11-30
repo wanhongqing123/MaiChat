@@ -24,6 +24,7 @@ class MaiVideoVolumePopup final : public QMenu {
 public:
     explicit MaiVideoVolumePopup(QToolButton* anchor) : QMenu(anchor), anchor_(anchor) {
         setObjectName(QStringLiteral("ffplayVolumeMenu"));
+        setProperty("maichatFixedDark", true);
         setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
         setAttribute(Qt::WA_TranslucentBackground);
         setFixedSize(56, 152);
@@ -101,9 +102,11 @@ protected:
         // 自绘背景保留逐像素 alpha 和圆角，内容由 QWidgetAction 的真实控件绘制。
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(UiPalette::popupBorder(true), 2));
+        painter.setPen(QPen(UiPalette::popupBorder(true), TypographyTokens::kPopupBorderWidth));
         painter.setBrush(QColor(QStringLiteral("#262626")));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 12, 12);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(TypographyTokens::kPopupBorderWidth / 2, TypographyTokens::kPopupBorderWidth / 2,
+                -TypographyTokens::kPopupBorderWidth / 2, -TypographyTokens::kPopupBorderWidth / 2),
+                TypographyTokens::kPopupRadius * 0.75, TypographyTokens::kPopupRadius * 0.75);
     }
 
     void showEvent(QShowEvent* event) override {

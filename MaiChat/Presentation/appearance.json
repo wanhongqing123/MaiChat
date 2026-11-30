@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "selected_style": "classic",
+  "styles": {
+    "classic": {
+      "title": "经典白",
+      "description": "白色面板、中性文字与红色提醒，保留当前默认外观。",
+      "colors": {},
+      "dark_colors": {},
+      "popup_border_width": 2,
+      "popup_radius": 16
+    },
+    "soft": {
+      "title": "柔和灰",
+      "description": "柔灰页面与浅灰面板，圆角更舒展，适合长时间阅读。",
+      "colors": {
+        "page": "#ededed", "groupedPage": "#e8e8e8", "panel": "#fafafa",
+        "incomingBubble": "#f2f2f2", "outgoingBubble": "#e5e5e5",
+        "accentSoft": "#e5e5e5", "border": "#cccccc", "controlBorder": "#999999",
+        "popupBorder": "#737373", "codeBackground": "#ededed",
+        "inlineCodeBackground": "#e5e5e5", "tableHeader": "#e5e5e5", "tableAlternate": "#f2f2f2",
+        "quoteBackground": "#ededed"
+      },
+      "dark_colors": {
+        "page": "#1c1c1c", "groupedPage": "#141414", "panel": "#262626",
+        "incomingBubble": "#2c2c2c", "outgoingBubble": "#383838", "accentSoft": "#383838",
+        "border": "#525252", "controlBorder": "#8a8a8a", "popupBorder": "#b3b3b3",
+        "codeBackground": "#303030", "inlineCodeBackground": "#383838",
+        "tableHeader": "#383838", "tableAlternate": "#2c2c2c", "quoteBackground": "#303030"
+      },
+      "popup_border_width": 2,
+      "popup_radius": 22
+    },
+    "contrast": {
+      "title": "高对比",
+      "description": "纯黑白文字与更强的边界，使用较小圆角突出层次。",
+      "colors": {
+        "text": "#000000", "heading": "#000000", "link": "#000000", "code": "#000000",
+        "secondary": "#525252", "page": "#ffffff", "groupedPage": "#ededed",
+        "border": "#999999", "controlBorder": "#525252", "popupBorder": "#262626",
+        "accent": "#000000", "selection": "#cccccc", "selectionText": "#000000",
+        "quoteText": "#262626", "quoteAccent": "#525252", "codeKeyword": "#000000",
+        "codeComment": "#525252", "outgoingBubble": "#e5e5e5"
+      },
+      "dark_colors": {
+        "text": "#ffffff", "heading": "#ffffff", "link": "#ffffff", "code": "#ffffff",
+        "secondary": "#cccccc", "page": "#000000", "groupedPage": "#000000", "panel": "#111111",
+        "border": "#8a8a8a", "controlBorder": "#b3b3b3", "popupBorder": "#e5e5e5",
+        "accent": "#ffffff", "onAccent": "#000000", "selection": "#525252",
+        "quoteText": "#e5e5e5", "quoteAccent": "#cccccc", "codeKeyword": "#ffffff", "codeComment": "#cccccc"
+      },
+      "popup_border_width": 2.5,
+      "popup_radius": 6
+    },
+    "redline": {
+      "title": "红色点缀",
+      "description": "保持中性正文，用红色链接、引用线与弹窗边框点缀。",
+      "colors": {
+        "page": "#f5f5f5", "groupedPage": "#f0f0f0", "link": "#a11c1c",
+        "popupBorder": "#b32626", "quoteAccent": "#b32626", "focus": "#b32626",
+        "selection": "#f2dede", "outgoingBubble": "#f5eded"
+      },
+      "dark_colors": {
+        "page": "#161616", "groupedPage": "#0f0f0f", "link": "#ffaaaa",
+        "popupBorder": "#ff9999", "quoteAccent": "#ff9999", "focus": "#ff9999",
+        "selection": "#503333", "outgoingBubble": "#342929"
+      },
+      "popup_border_width": 2,
+      "popup_radius": 14
+    }
+  }
+}

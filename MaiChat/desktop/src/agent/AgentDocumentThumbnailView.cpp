@@ -1,4 +1,5 @@
 // 文件作用：复用普通首屏渲染的卡片内容视图；布局仅显示当前绑定，所有鼠标事件落回原文件按钮。
+#include "ui/UiPalette.h"
 #include "agent/AgentDocumentThumbnailView.h"
 #include <QEvent>
 #include <QPainter>
@@ -95,7 +96,7 @@ void AgentDocumentThumbnailView::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.fillRect(rect(), Qt::white);
     if (image_.isNull()) {
-        painter.setPen(QColor(QStringLiteral("#737373")));
+        painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
         painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("正在生成缩略图…"));
     } else {
         painter.setRenderHint(QPainter::SmoothPixmapTransform);

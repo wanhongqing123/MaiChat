@@ -82,7 +82,19 @@ public final class MaiChatTheme {
 
     /** Shared contour for app-owned dialogs, sheets and popup shells. */
     public static GradientDrawable popup(float radiusDp, Context context) {
-        return bordered(PANEL, POPUP_BORDER, radiusDp, context);
+        return popup(PANEL, POPUP_BORDER, radiusDp, context);
+    }
+
+    /** Preserve each shell's classic radius and padding while applying the compiled style.
+     * The shared 2-unit contour corresponds to the existing 1.5dp mobile contour. */
+    public static GradientDrawable popup(int fill, int stroke, float radiusDp, Context context) {
+        GradientDrawable drawable = rounded(fill, popupRadius(radiusDp), context);
+        drawable.setStroke(dp(context, MaiChatTypographyTokens.POPUP_BORDER_WIDTH * .75f), stroke);
+        return drawable;
+    }
+
+    public static float popupRadius(float classicRadiusDp) {
+        return classicRadiusDp * MaiChatTypographyTokens.POPUP_RADIUS / 16f;
     }
 
     /** Generated account placeholders are neutral; downloaded avatar pixels never enter here. */

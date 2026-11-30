@@ -106,7 +106,7 @@ protected:
         }
         if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange)) {
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QColor(QStringLiteral("#737373")));
+            painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
             painter.drawRoundedRect(bounds, 5, 5);
         }
         painter.setPen(QColor(isEnabled() ? QStringLiteral("#f4f4f4") : QStringLiteral("#777777")));
@@ -148,9 +148,11 @@ private:
             // 菜单几何和选择交给 QMenu；只统一绘制圆角、居中的倍率和当前档，避开各系统默认勾选栏。
             QPainter painter(this);
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(QPen(UiPalette::popupBorder(true), 2));
-            painter.setBrush(QColor(QStringLiteral("#292929")));
-            painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 12, 12);
+            painter.setPen(QPen(UiPalette::popupBorder(true), TypographyTokens::kPopupBorderWidth));
+            painter.setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#292929"))));
+            painter.drawRoundedRect(QRectF(rect()).adjusted(TypographyTokens::kPopupBorderWidth / 2, TypographyTokens::kPopupBorderWidth / 2,
+                -TypographyTokens::kPopupBorderWidth / 2, -TypographyTokens::kPopupBorderWidth / 2),
+                TypographyTokens::kPopupRadius * 0.75, TypographyTokens::kPopupRadius * 0.75);
             for (auto* action : actions()) {
                 if (!action->isVisible()) continue;
                 const QRect item = actionGeometry(action).adjusted(6, 1, -6, -1);
@@ -160,7 +162,7 @@ private:
                         QColor(action == activeAction() ? QStringLiteral("#505050") : QStringLiteral("#404040")));
                     painter.drawRoundedRect(QRectF(item), 6, 6);
                 }
-                painter.setPen(QColor(QStringLiteral("#f4f4f4")));
+                painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#f4f4f4"))));
                 painter.drawText(item, Qt::AlignCenter, action->text());
             }
         }

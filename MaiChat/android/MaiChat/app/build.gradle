@@ -160,6 +160,23 @@ android.sourceSets.main.assets.srcDir(bundledPrimaryAssets)
 
 // 三端共用同一份已校验字体与许可，不在平台目录重复维护。
 android.sourceSets.main.assets.srcDir(file("$projectDir/../../../Presentation"))
+
+// Generate only Android outputs before resources or Java are compiled. The existing Python
+// override also applies here: -PmaichatPythonExecutable=/path/to/python (or PYTHON).
+def presentationRoot = file("$projectDir/../../../Presentation")
+def presentationScript = file("$projectDir/../../../scripts/generate-typography.py")
+tasks.register("generateMaiChatPresentation", Exec) {
+    inputs.files(presentationScript, new File(presentationRoot, "typography.json"),
+        new File(presentationRoot, "appearance.json"))
+    inputs.property("pythonExecutable", bundledPrimaryPython)
+    outputs.files(file("src/main/java/ui/com/kongshang/maichat/MaiChatTypographyTokens.java"),
+        file("src/main/res/values/presentation-generated.xml"),
+        file("src/main/res/values-night/presentation-generated.xml"))
+    environment "PYTHONUTF8", "1"
+    commandLine bundledPrimaryPython.get(), presentationScript.absolutePath, "--platform", "android"
+}
+tasks.named("preBuild") { dependsOn("generateMaiChatPresentation") }
+
 android.sourceSets.main.jniLibs.srcDir(localOrtJniLibs)
 // Each feature is a Java source root; package names stay stable across feature directories.
 android.sourceSets.main.java.setSrcDirs([

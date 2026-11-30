@@ -3,6 +3,7 @@
 // tooltips and their original clicked handlers.
 #pragma once
 
+#include "ui/UiPalette.h"
 #include <QPainter>
 #include <QPushButton>
 
@@ -15,7 +16,7 @@ public:
         source.fill(Qt::transparent);
         QPainter painter(&source);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor(QStringLiteral("#525252")), 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#525252"))), 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
         // Three light list rows match the task-panel entry's visual language.
         for (const int y : {11, 24, 37}) {

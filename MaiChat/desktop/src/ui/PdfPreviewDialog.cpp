@@ -1,5 +1,6 @@
 // 文件作用：桌面端共用界面；PdfPreviewDialog 负责对话框呈现、确认交互和结果回传，本文件给出其实现。
 // 实现边界：与 PdfPreviewDialog 的公开声明配套，调用方通过相应接口进入。
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include "ui/PdfPreviewDialog.h"
 
@@ -70,12 +71,12 @@ public:
     scroll_ = new QScrollArea(this);
     scroll_->setWidgetResizable(false);
     scroll_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-    scroll_->setStyleSheet(
+    UiPalette::setStyleSheet(scroll_,
         QStringLiteral("QScrollArea{background:#ededed;border:none;}"));
     image_ = new QLabel(scroll_);
     image_->setObjectName(QStringLiteral("pdfPreviewPageImage"));
     image_->setAlignment(Qt::AlignCenter);
-    image_->setStyleSheet(QStringLiteral("background:white;"));
+    UiPalette::setStyleSheet(image_, QStringLiteral("background:white;"));
     scroll_->setWidget(image_);
     layout->addWidget(scroll_, 1);
 

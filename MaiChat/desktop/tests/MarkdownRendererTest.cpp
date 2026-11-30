@@ -4,11 +4,13 @@
 
 #include "markdown/MarkdownRenderer.h"
 #include "markdown/PreviewText.h"
+#include "markdown/TypographyTokens.h"
 
 class MarkdownRendererTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void keepsLiteralColorsAndLinkTargetsWhenApplyingStyles();
     void rendersCommonAiCliMarkdown();
     void stylesStandaloneImcliSourceFooter();
     void preservesChatSoftLineBreaks();
@@ -25,6 +27,15 @@ private slots:
     void previewHtmlPreservesCodeSemanticsWithoutFontHeuristics();
     void previewRejectsOldQtBoundariesInsideEmoji();
 };
+
+void MarkdownRendererTest::keepsLiteralColorsAndLinkTargetsWhenApplyingStyles() {
+    const auto html = MarkdownRenderer::renderToHtml(
+        QStringLiteral("Literal #ffffff and `#171717` [link](https://example.invalid/#ffffff)"));
+    QVERIFY(html.contains(QStringLiteral("Literal #ffffff")));
+    QVERIFY(html.contains(QStringLiteral("#171717&#8201;</code>")));
+    QVERIFY(html.contains(QStringLiteral("href=\"https://example.invalid/#ffffff\"")));
+    QVERIFY(html.contains(QStringLiteral("a{color:%1;").arg(QString::fromLatin1(TypographyTokens::kLinkColor))));
+}
 
 void MarkdownRendererTest::stylesStandaloneImcliSourceFooter() {
     for (const auto& source : {QStringLiteral("报告完成。\n\n此消息来自 imcli"),

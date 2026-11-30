@@ -1,3 +1,4 @@
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include "ui/VideoCircleDialog.h"
 
@@ -62,10 +63,10 @@ QScrollArea* scrollFor(QVBoxLayout** rows, QWidget* parent) {
     auto* scroll = new QScrollArea(parent);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setStyleSheet(QStringLiteral("QScrollArea{background:#ffffff;border:0;}"));
+    UiPalette::setStyleSheet(scroll, QStringLiteral("QScrollArea{background:#ffffff;border:0;}"));
     auto* host = new QWidget(scroll);
     QPalette surface = host->palette();
-    surface.setColor(QPalette::Window, QColor(QStringLiteral("#ffffff")));
+    surface.setColor(QPalette::Window, UiPalette::resolveColor(QColor(QStringLiteral("#ffffff"))));
     host->setPalette(surface);
     host->setAutoFillBackground(true);
     *rows = new QVBoxLayout(host);
@@ -79,7 +80,7 @@ QScrollArea* scrollFor(QVBoxLayout** rows, QWidget* parent) {
 QLabel* textLabel(const QString& text, QWidget* parent, bool muted = false) {
     auto* label = new QLabel(text, parent);
     label->setWordWrap(true);
-    label->setStyleSheet(muted ? QStringLiteral("color:#737373;")
+    UiPalette::setStyleSheet(label, muted ? QStringLiteral("color:#737373;")
                                : QStringLiteral("color:#171717;"));
     return label;
 }
@@ -233,7 +234,7 @@ VideoCircleDialog::VideoCircleDialog(AccessProvider access, AccountIdProvider ac
     sourcePreview_->setFixedSize(360, 205);
     sourcePreview_->setAlignment(Qt::AlignCenter);
     sourcePreview_->setText(QStringLiteral("AI 生成视频"));
-    sourcePreview_->setStyleSheet(QStringLiteral("background:#171717;color:white;border-radius:12px;"));
+    UiPalette::setStyleSheet(sourcePreview_, QStringLiteral("background:#171717;color:white;border-radius:12px;"));
     publishLayout->addWidget(sourcePreview_, 0, Qt::AlignHCenter);
     auto* previewButton = new QPushButton(QStringLiteral("播放预览"), publishPage);
     previewButton->setObjectName(QStringLiteral("videoCirclePreview"));
@@ -294,12 +295,12 @@ void VideoCircleDialog::setBusy(bool busy, const QString& message) {
     publishButton_->setEnabled(!busy);
     if (moreButton_) moreButton_->setEnabled(!busy);
     if (mineMoreButton_) mineMoreButton_->setEnabled(!busy);
-    status_->setStyleSheet(QStringLiteral("color:#737373;"));
+    UiPalette::setStyleSheet(status_, QStringLiteral("color:#737373;"));
     status_->setText(message);
 }
 
 void VideoCircleDialog::showError(const QString& message) {
-    status_->setStyleSheet(QStringLiteral("color:#c62828;"));
+    UiPalette::setStyleSheet(status_, QStringLiteral("color:#c62828;"));
     status_->setText(message);
 }
 
@@ -414,7 +415,7 @@ void VideoCircleDialog::renderFeed(const QJsonArray& posts, bool append) {
         auto* row = new QFrame(feedRows_->parentWidget());
         row->setObjectName(QStringLiteral("videoCircleFeedRow"));
         row->setFixedHeight(112);
-        row->setStyleSheet(QStringLiteral(
+        UiPalette::setStyleSheet(row, QStringLiteral(
             "QFrame#videoCircleFeedRow{background:#fafafa;"
             "border:1px solid #dedede;border-radius:12px;}"));
         auto* layout = new QVBoxLayout(row);
@@ -515,7 +516,7 @@ void VideoCircleDialog::renderMine(const QJsonArray& posts, bool append) {
         row->setObjectName(QStringLiteral("videoCircleMineRow"));
         row->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
         row->setMaximumHeight(112);
-        row->setStyleSheet(QStringLiteral(
+        UiPalette::setStyleSheet(row, QStringLiteral(
             "QFrame#videoCircleMineRow{background:#fafafa;"
             "border:1px solid #dedede;border-radius:12px;}"));
         auto* layout = new QHBoxLayout(row);
@@ -531,7 +532,7 @@ void VideoCircleDialog::renderMine(const QJsonArray& posts, bool append) {
         if (reasonValue.isString() && !reasonValue.toString().trimmed().isEmpty()) {
             auto* reason = textLabel(reasonValue.toString(), details);
             reason->setObjectName(QStringLiteral("videoCircleReviewReason"));
-            reason->setStyleSheet(QStringLiteral("color:#c62828;"));
+            UiPalette::setStyleSheet(reason, QStringLiteral("color:#c62828;"));
             reason->setMaximumHeight(48);
             detailsLayout->addWidget(reason);
         }

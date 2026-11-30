@@ -897,14 +897,14 @@ private struct MessageActionsPopover: View {
                 .accessibilityIdentifier("im-scan-friend-menu-item")
         }
         .frame(width: 170)
-        .background(background, in: RoundedRectangle(cornerRadius: 8))
+        .background(background, in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(8)))
         .overlay(alignment: .topTrailing) {
             MessageMenuArrow()
                 .fill(background)
                 .frame(width: 14, height: 8)
                 .offset(x: -20, y: -7)
         }
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(8)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .accessibilityIdentifier("im-message-actions-popover")
     }
@@ -1421,7 +1421,7 @@ private struct GroupChatDetailView: View {
                                 .font(AppTypography.symbol(size: 16, weight: .semibold))
                                 .foregroundStyle(AppAppearance.accent)
                                 .frame(width: 42, height: 42)
-                                .background(.white, in: Circle())
+                                .background(AppAppearance.panel, in: Circle())
                         }
                         .accessibilityLabel("回到最新群消息")
                         .padding(14)
@@ -1599,13 +1599,13 @@ private struct ClearHistoryDialog: View {
             .frame(maxWidth: 360)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -2594,11 +2594,11 @@ private struct VoiceTranscriptionHighlight: View {
                 .frame(width: cardWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                         .fill(AppAppearance.accent)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
                     .allowsHitTesting(false))
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                 .animation(.easeInOut(duration: 0.2), value: transcript)
@@ -3990,10 +3990,10 @@ private struct MessageActionDialog: View {
                     .frame(width: panelWidth, height: 74)
                     .background(
                         AppAppearance.panel,
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14), style: .continuous)
                     )
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                    .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14), style: .continuous)
+                        .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
                         .allowsHitTesting(false).accessibilityHidden(true))
 
                     if showAbove {
@@ -4160,13 +4160,13 @@ private struct ForwardMessageDialog: View {
             .frame(maxWidth: 380)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -5294,7 +5294,7 @@ private struct MarkdownQuoteView: View {
         case .important: AppAppearance.color(AppTypographyTokens.importantColor, AppTypographyTokens.importantDarkColor)
         case .warning: AppAppearance.color(AppTypographyTokens.warningColor, AppTypographyTokens.warningDarkColor)
         case .caution: AppAppearance.color(AppTypographyTokens.cautionColor, AppTypographyTokens.cautionDarkColor)
-        case nil: AppAppearance.accent.opacity(0.55)
+        case nil: AppAppearance.quoteAccent
         }
     }
 
@@ -7161,10 +7161,10 @@ struct ComposerEditActionBar: View {
                 }
             }
             .background(RemoteIMStyle.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(12), style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(12), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
 
             MessageActionPointer()

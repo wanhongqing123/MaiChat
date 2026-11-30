@@ -1,8 +1,12 @@
-// 自动生成自 MaiChat/Presentation/typography.json；修改定义后运行 generate-typography.py。
+// Generated from Presentation/typography.json and appearance.json; run generate-typography.py.
 package com.kongshang.maichat;
 
 public final class MaiChatTypographyTokens {
     private MaiChatTypographyTokens() {}
+    public static final String STYLE_ID = "classic";
+    public static final String STYLE_TITLE = "经典白";
+    public static final float POPUP_BORDER_WIDTH = 2f;
+    public static final float POPUP_RADIUS = 16f;
     public enum Role {
         BODY(16.000f), DETAIL(14.000f), METADATA(12.000f), HEADING1(22.000f), HEADING2(20.000f), HEADING3(18.000f), TITLE(20.000f), SECTION(18.000f), DISPLAY(28.000f), HERO(32.000f);
         public final float points;

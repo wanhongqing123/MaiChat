@@ -9,6 +9,8 @@ if(CMAKE_HOST_APPLE)
     message(FATAL_ERROR "The pinned Qt 6.12 SDK requires macOS 14.4 or later")
   endif()
 endif()
+
+
 # C 用于 MaiAgent/third_party/md4c（Markdown 解析，纯 C 实现）。
 project(MaiChatDesktop VERSION 4.0.4 LANGUAGES C CXX)
 if(MSVC AND MSVC_VERSION LESS 1930)
@@ -2160,6 +2162,7 @@ target_link_libraries(message_search_test PRIVATE remote_im_core Qt6::Widgets Qt
 
 add_executable(ui_zoom_test tests/UiZoomTest.cpp)
 target_compile_definitions(ui_zoom_test PRIVATE MAICHAT_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Presentation/fonts")
+target_compile_definitions(ui_zoom_test PRIVATE MAICHAT_TEST_PRESENTATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Presentation")
 target_link_libraries(ui_zoom_test PRIVATE remote_im_desktop_ui remote_im_desktop_app remote_im_core Qt6::Widgets Qt6::Test)
 
 add_executable(performance_log_test tests/PerformanceLogTest.cpp)
@@ -2384,3 +2387,33 @@ if(APPLE AND MAICHAT_LOCAL_PREVIEW)
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.kongshang.maichat.preview"
     MACOSX_BUNDLE_BUNDLE_NAME "MaiChat Preview")
 endif()
+
+# A real output stamp makes a changed selection dirty in the same Ninja build.
+# An order-only target plus a source-tree BYPRODUCT is insufficient when MSVC's
+# dependency database reports that header with a different relative spelling.
+set(_maichat_presentation_stamp "${CMAKE_CURRENT_BINARY_DIR}/presentation-tokens.stamp")
+add_custom_command(OUTPUT "${_maichat_presentation_stamp}"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/generate-typography.py" --platform desktop
+  COMMAND "${CMAKE_COMMAND}" -E touch "${_maichat_presentation_stamp}"
+  BYPRODUCTS "${CMAKE_CURRENT_SOURCE_DIR}/src/markdown/TypographyTokens.h"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Presentation/typography.json"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../Presentation/appearance.json"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/generate-typography.py"
+  VERBATIM)
+add_custom_target(maichat_presentation_tokens DEPENDS "${_maichat_presentation_stamp}")
+
+# The generated header is included by UI, Markdown and their ordinary tests.
+get_property(_maichat_presentation_consumers DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_consumer IN LISTS _maichat_presentation_consumers)
+  if(NOT _consumer STREQUAL "maichat_presentation_tokens")
+    add_dependencies(${_consumer} maichat_presentation_tokens)
+    get_target_property(_style_sources ${_consumer} SOURCES)
+    foreach(_source IN LISTS _style_sources)
+      # Keep headless business sources outside this presentation dependency.
+      # Tests can include generated constants through ordinary widget headers.
+      if(_source STREQUAL "src/main.cpp" OR _source MATCHES "^(src/(ui|agent|markdown)/|tests/).+\\.(cpp|mm)$")
+        set_property(SOURCE "${_source}" APPEND PROPERTY OBJECT_DEPENDS "${_maichat_presentation_stamp}")
+      endif()
+    endforeach()
+  endif()
+endforeach()

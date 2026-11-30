@@ -75,7 +75,8 @@ public final class AIAssistantMenuBackdropTest {
             Rect bounds = new Rect();
             assertTrue("PopupWindow elevation requires a rounded rectangle outline", outline.getRect(bounds));
             assertEquals(new Rect(0, 0, 240, 160), bounds);
-            assertTrue(outline.getRadius() >= 13f);
+            assertEquals("The elevation outline must match the compiled popup contour",
+                14f * MaiChatTypographyTokens.POPUP_RADIUS / 16f, outline.getRadius(), .01f);
         } finally {
             pixels.recycle();
         }

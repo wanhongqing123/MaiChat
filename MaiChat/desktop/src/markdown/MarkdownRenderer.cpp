@@ -3,6 +3,7 @@
 // 直接依赖：md4c-html.h；实现与这些接口协作。
 #include "markdown/MarkdownRenderer.h"
 #include "markdown/TypographyTokens.h"
+#include "markdown/PresentationColors.h"
 
 #include <QByteArray>
 #include <QRegularExpression>
@@ -224,5 +225,8 @@ td{font-size:13px;}
 #else
     styledHtml.replace(QStringLiteral("MAICHAT_CODE_FONT"), QStringLiteral("monospace"));
 #endif
+    styledHtml.replace(QStringLiteral("a{color:#171717;"),
+                       QStringLiteral("a{color:%1;").arg(QString::fromLatin1(TypographyTokens::kLinkColor)));
+    styledHtml = PresentationColors::resolveStyle(styledHtml);
     return styledHtml + renderBody(markdown) + QStringLiteral("</body></html>");
 }

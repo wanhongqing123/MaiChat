@@ -1,6 +1,7 @@
 // 文件作用：桌面端共用界面；RemoteDesktopSessionCard 负责远程桌面会话卡片的状态呈现，本文件给出其实现。
 // 主要入口：buildUi、applyStyle、setNoticeText、noticeText。
 // 直接依赖：ui/UiZoom.h；实现与这些接口协作。
+#include "ui/UiPalette.h"
 #include "ui/RemoteDesktopSessionCard.h"
 
 #include <QHBoxLayout>
@@ -239,7 +240,7 @@ QString RemoteDesktopSessionCard::noticeText() const {
 void RemoteDesktopSessionCard::refreshFullScreenButton() {
     const int size = UiZoom::s(16);
     fullScreenButton_->setIcon(QIcon(fullScreenIcon(fullScreenActive_, size,
-                                                    QColor(QStringLiteral("#a3a3a3")),
+                                                    UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))),
                                                     devicePixelRatioF())));
     fullScreenButton_->setIconSize(QSize(size, size));
     fullScreenButton_->setToolTip(fullScreenActive_

@@ -133,13 +133,13 @@ struct AddContactDialog: View {
             .frame(maxWidth: 340)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             )
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -780,13 +780,13 @@ struct ContactGroupActionDialog: View {
             .frame(maxWidth: 330)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 28)
         }
         .accessibilityElement(children: .contain)
@@ -865,13 +865,13 @@ struct RenameContactGroupDialog: View {
             .frame(maxWidth: 360)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -928,13 +928,13 @@ struct DeleteContactGroupDialog: View {
             .frame(maxWidth: 360)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -1021,13 +1021,13 @@ struct MoveContactGroupDialog: View {
             .frame(maxWidth: 360)
             .background(
                 RemoteIMStyle.panelBackground,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             )
-.shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)

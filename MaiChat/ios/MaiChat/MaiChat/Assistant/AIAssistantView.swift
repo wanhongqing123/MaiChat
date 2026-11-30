@@ -1497,9 +1497,9 @@ private struct AIActionPanel: View {
             .onPreferenceChange(AIActionPanelHeightKey.self) { height in
                 if height.isFinite && height > 0 { contentHeight = height }
             }
-            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 14))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5))
+            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
+            .clipShape(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
+            .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
             .shadow(color: Color.black.opacity(0.14), radius: 20, y: 8)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ai-action-panel")
@@ -5154,7 +5154,7 @@ struct AIPermissionCard: View {
             .foregroundStyle(decision == "denied" ? AppAppearance.secondary : AppAppearance.danger)
             .padding(.horizontal, 10).frame(height: 32)
             .background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
     }
 }
 

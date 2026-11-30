@@ -197,8 +197,9 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     // 最小尺寸只保证控件可操作，不锁定宽高比；自由拉伸后仍由 Presenter 等比完整显示。
     setMinimumSize(480, 270);
     setObjectName(QStringLiteral("ffplayVideoDialog"));
-    setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:2px solid %1;}")
-                      .arg(UiPalette::popupBorder(true).name()));
+    setProperty("maichatFixedDark", true);
+    setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:%2px solid %1;}")
+                      .arg(UiPalette::popupBorder(true).name()).arg(TypographyTokens::kPopupBorderWidth));
     titleBar_ = new MaiVideoHud(this);
     titleBar_->setObjectName(QStringLiteral("ffplayTitleBar"));
     titleBar_->setStyleSheet(QStringLiteral("QWidget#ffplayTitleBar {background:#101010;}"));
@@ -239,10 +240,11 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     moreMenu->setAttribute(Qt::WA_TranslucentBackground);
     moreMenu->setMinimumWidth(112);
     moreMenu->setStyleSheet(QStringLiteral(
-        "QMenu {color:#eeeeee;background:#202020;border:2px solid %1;border-radius:16px;padding:3px;}"
+        "QMenu {color:#eeeeee;background:#202020;border:%2px solid %1;border-radius:%3px;padding:3px;}"
         "QMenu::item {padding:7px 12px 7px 10px;border-radius:5px;}"
         "QMenu::item:selected {background:#373737;} QMenu::item:disabled {color:#777777;}"
-        "QMenu::separator {height:1px;background:#393939;margin:5px;}").arg(UiPalette::popupBorder(true).name()));
+        "QMenu::separator {height:1px;background:#393939;margin:5px;}").arg(UiPalette::popupBorder(true).name())
+            .arg(TypographyTokens::kPopupBorderWidth).arg(TypographyTokens::kPopupRadius));
     auto* save = moreMenu->addAction(videoControlIcon("save"), QStringLiteral("下载"));
     save->setObjectName(QStringLiteral("videoSaveAction"));
     save->setToolTip(QStringLiteral("保存视频副本"));
@@ -603,7 +605,7 @@ void MaiFfplayVideoDialog::updateControlLayout() {
     shown = shown && !windowsOwnerMapping_;
 #endif
     // Keep the neutral window outline outside the video/HUD viewports; fullscreen stays edge to edge.
-    const int frame = isFullScreen() ? 0 : 2;
+    const int frame = isFullScreen() ? 0 : static_cast<int>(std::ceil(TypographyTokens::kPopupBorderWidth));
     const int contentWidth = std::max(1, width() - 2 * frame);
     const QPoint origin = mapToGlobal(QPoint(frame, frame));
     titleBar_->setGeometry(QRect(origin, QSize(contentWidth, 46)));

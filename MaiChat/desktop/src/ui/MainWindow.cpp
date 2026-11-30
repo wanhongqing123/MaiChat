@@ -1,6 +1,7 @@
 // 文件作用：桌面端共用界面；MainWindow 负责窗口呈现、输入处理和状态反馈，本文件给出其实现。
 // 主要入口：event、updateWindowChromeBackground、closeEvent、eventFilter。
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
+#include "ui/UiPalette.h"
 #include "ui/MainWindow.h"
 #include "ui/MessageContextMenu.h"
 #include "agent/DesktopAgentStoragePreparation.h"
@@ -299,7 +300,7 @@ protected:
     font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
     font.setWeight(QFont::DemiBold);
     painter.setFont(font);
-    painter.setPen(QColor(QStringLiteral("#171717")));
+    painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
     painter.drawText(
         QRectF(UiZoom::s(42), 0, width() - UiZoom::s(50), height()),
         Qt::AlignVCenter | Qt::AlignLeft, statusText());
@@ -383,7 +384,7 @@ public:
     setTrailingNote(timestamp.isEmpty()
                         ? QString()
                         : QStringLiteral("  \u00b7 ") + timestamp,
-                    QColor(QStringLiteral("#171717")), UiZoom::textPixels(UiZoom::TextRole::Metadata));
+                    UiPalette::resolveColor(QColor(QStringLiteral("#171717"))), UiZoom::textPixels(UiZoom::TextRole::Metadata));
     setMarkdown(markdown);
     updateContentHeight();
   }
@@ -780,7 +781,7 @@ public:
     const QRect rowRect = option.rect.adjusted(0, 2, 0, -2);
     if (option.state & QStyle::State_Selected) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
       painter->drawRoundedRect(rowRect, 0, 0);
     }
 
@@ -795,9 +796,9 @@ public:
                            UiZoom::s(40));
     if (index.data(IsChatGroupRole).toBool()) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
       painter->drawRoundedRect(avatarRect, UiZoom::s(9), UiZoom::s(9));
-      painter->setPen(QPen(QColor(QStringLiteral("#171717")), UiZoom::s(2)));
+      painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))), UiZoom::s(2)));
       const QPoint center = avatarRect.center();
       painter->drawEllipse(QPoint(center.x() - UiZoom::s(8), center.y() - UiZoom::s(4)),
                            UiZoom::s(4), UiZoom::s(4));
@@ -835,13 +836,13 @@ public:
     nameFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     nameFont.setWeight(QFont::Medium);
     painter->setFont(nameFont);
-    painter->setPen(QColor(QStringLiteral("#262626")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#262626"))));
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                       QFontMetrics(nameFont).elidedText(name, Qt::ElideRight,
                                                         nameRect.width()));
 
     painter->setFont(timeFont);
-    painter->setPen(QColor(QStringLiteral("#a3a3a3")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
     painter->drawText(timeRect, Qt::AlignRight | Qt::AlignVCenter, time);
 
     // 未读红点（钉钉/飞书风格）：预览行右侧画红色圆角计数徽标，99+ 封顶；
@@ -861,7 +862,7 @@ public:
       const QRect badgeRect(rowRect.right() - badgeWidth - UiZoom::s(10),
                             previewRect.top(), badgeWidth, badgeHeight);
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#c62828")));
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#c62828"))));
       painter->drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
       painter->setFont(badgeFont);
       painter->setPen(Qt::white);
@@ -872,7 +873,7 @@ public:
     QFont previewFont = option.font;
     previewFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
     painter->setFont(previewFont);
-    painter->setPen(QColor(QStringLiteral("#737373")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
     painter->drawText(
         clippedPreviewRect, Qt::AlignLeft | Qt::AlignVCenter,
         QFontMetrics(previewFont)
@@ -916,7 +917,7 @@ public:
     const QRect rowRect = option.rect.adjusted(0, 2, 0, -2);
     if (option.state & QStyle::State_Selected) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f0f0f0")));
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
       painter->drawRoundedRect(rowRect, 0, 0);
     }
 
@@ -949,7 +950,7 @@ public:
     nameFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
     nameFont.setWeight(QFont::Medium);
     painter->setFont(nameFont);
-    painter->setPen(QColor(QStringLiteral("#262626")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#262626"))));
     painter->drawText(nameRect, Qt::AlignLeft | Qt::AlignVCenter,
                       QFontMetrics(nameFont).elidedText(name, Qt::ElideRight,
                                                         nameRect.width()));
@@ -968,7 +969,7 @@ private:
     // 表头不画选中底色：它不是可选中的行，画了会让人以为自己"选中"了一个分组。
     if (option.state & QStyle::State_MouseOver) {
       painter->setPen(Qt::NoPen);
-      painter->setBrush(QColor(QStringLiteral("#f5f5f5")));
+      painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f5f5f5"))));
       painter->drawRoundedRect(rowRect, UiZoom::s(4), UiZoom::s(4));
     }
 
@@ -992,14 +993,14 @@ private:
             << QPointF(center.x(), center.y() + arrowSize * 2 / 3.0);
     }
     painter->setPen(Qt::NoPen);
-    painter->setBrush(QColor(QStringLiteral("#a3a3a3")));
+    painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
     painter->drawPolygon(arrow);
 
     QFont titleFont = option.font;
     titleFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
     titleFont.setWeight(QFont::Medium);
     painter->setFont(titleFont);
-    painter->setPen(QColor(QStringLiteral("#737373")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
 
     const QString title = index.data(DisplayNameRole).toString();
     const QString count = QString::number(index.data(GroupCountRole).toInt());
@@ -1016,7 +1017,7 @@ private:
     // 人数右对齐。折叠之后这是唯一还能看出组里有没有人的线索。
     const QRect countRect(textRight, rowRect.top(), countWidth + UiZoom::s(8),
                           rowRect.height());
-    painter->setPen(QColor(QStringLiteral("#a3a3a3")));
+    painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
     painter->drawText(countRect, Qt::AlignRight | Qt::AlignVCenter, count);
 
     painter->restore();
@@ -1303,7 +1304,7 @@ QString navIconResource(LineIconKind kind) {
 
 QColor navIconColor() {
   // 导航统一品牌蓝，选择状态只由空心/实心形态表达，不使用灰色或分类色。
-  return QColor(QStringLiteral("#171717"));
+  return UiPalette::resolveColor(QColor(QStringLiteral("#171717")));
 }
 
 QIcon makeNavIcon(LineIconKind kind, const QColor &color, bool filled = false) {
@@ -1358,7 +1359,7 @@ QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
   auto *button = new QPushButton(parent);
   button->setObjectName(QStringLiteral("headerIconButton"));
   button->setProperty("chatHeaderIcon", true);
-  button->setIcon(makeLineIcon(kind, QColor(QStringLiteral("#525252"))));
+  button->setIcon(makeLineIcon(kind, UiPalette::resolveColor(QColor(QStringLiteral("#525252")))));
   button->setIconSize(QSize(17, 17));
   button->setToolTip(tooltip);
   button->setCursor(Qt::PointingHandCursor);
@@ -2347,20 +2348,20 @@ void MainWindow::buildUi() {
   videoContentSplitter_->setObjectName(QStringLiteral("videoContentSplitter"));
   videoContentSplitter_->setChildrenCollapsible(false);
   videoContentSplitter_->setHandleWidth(UiZoom::s(7));
-  videoContentSplitter_->setStyleSheet(QStringLiteral(
+  UiPalette::setStyleSheet(videoContentSplitter_, QStringLiteral(
       "QSplitter#videoContentSplitter::handle { background: #dedede; }"
       "QSplitter#videoContentSplitter::handle:hover { background: #b3b3b3; }"));
   contentLayout->addWidget(videoContentSplitter_);
   videoDockPane_ = new QWidget(videoContentSplitter_);
   videoDockPane_->setObjectName(QStringLiteral("videoDockPane"));
-  videoDockPane_->setStyleSheet(QStringLiteral("background:#fafafa;"));
+  UiPalette::setStyleSheet(videoDockPane_, QStringLiteral("background:#fafafa;"));
   videoDockPane_->installEventFilter(this);
   auto *videoPaneLayout = new QVBoxLayout(videoDockPane_);
   videoPaneLayout->setContentsMargins(0, 0, 0, 0);
   videoPaneLayout->setSpacing(0);
   videoDockSlot_ = new QWidget(videoDockPane_);
   videoDockSlot_->setObjectName(QStringLiteral("videoDockSlot"));
-  videoDockSlot_->setStyleSheet(QStringLiteral("background:#171717;"));
+  UiPalette::setStyleSheet(videoDockSlot_, QStringLiteral("background:#171717;"));
   videoDockSlot_->installEventFilter(this);
   videoDockSlot_->hide();
   videoPaneLayout->addWidget(videoDockSlot_, 0, Qt::AlignTop);
@@ -2491,13 +2492,13 @@ void MainWindow::buildUi() {
   navSearchInput_->setPlaceholderText(QStringLiteral("搜索消息 (Ctrl+F)"));
   navSearchInput_->setClearButtonEnabled(true);
   navSearchInput_->addAction(
-      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#a3a3a3"))),
+      makeLineIcon(LineIconKind::Search, UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3")))),
       QLineEdit::LeadingPosition);
   navSearchInput_->hide();
   addContactButton_ = new QPushButton(conversationPane);
   addContactButton_->setObjectName(QStringLiteral("addConversationButton"));
   addContactButton_->setIcon(
-      makeLineIcon(LineIconKind::Add, QColor(QStringLiteral("#525252"))));
+      makeLineIcon(LineIconKind::Add, UiPalette::resolveColor(QColor(QStringLiteral("#525252")))));
   addContactButton_->setIconSize(QSize(kNavIconPixels, kNavIconPixels));
   addContactButton_->setToolTip(QStringLiteral("添加"));
   addContactButton_->setAccessibleName(QStringLiteral("添加会话或好友"));
@@ -2602,7 +2603,7 @@ void MainWindow::buildUi() {
   sendButton_ = new QPushButton(messageEditor_);
   sendButton_->setObjectName(QStringLiteral("sendButton"));
   sendButton_->setIcon(
-      makeNavIcon(LineIconKind::Send, QColor(QStringLiteral("#ffffff"))));
+      makeNavIcon(LineIconKind::Send, UiPalette::resolveColor(QColor(QStringLiteral("#ffffff")))));
   sendButton_->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
   sendButton_->setFixedSize(UiZoom::s(36), UiZoom::s(36));
   sendButton_->setToolTip(QStringLiteral("发送消息"));
@@ -2798,7 +2799,7 @@ void MainWindow::buildUi() {
   groupLoadEarlierButton_->setObjectName(QStringLiteral("groupLoadEarlierButton"));
   groupLoadEarlierButton_->setFlat(true);
   groupLoadEarlierButton_->setCursor(Qt::PointingHandCursor);
-  groupLoadEarlierButton_->setStyleSheet(QStringLiteral("color:#171717; padding:8px;"));
+  UiPalette::setStyleSheet(groupLoadEarlierButton_, QStringLiteral("color:#171717; padding:8px;"));
   groupMessageLayout_->addWidget(groupLoadEarlierButton_, 0, Qt::AlignHCenter);
   groupMessageLayout_->addStretch(1);
   groupMessageScroll_->setWidget(groupMessageContainer_);
@@ -2822,7 +2823,7 @@ void MainWindow::buildUi() {
   groupComposerLayout->addWidget(groupMessageEditor_, 1);
   groupComposerLayout->addWidget(groupSendButton_, 0, Qt::AlignBottom);
   groupLayout->addWidget(groupComposer);
-  groupConversationPane_->setStyleSheet(QStringLiteral(
+  UiPalette::setStyleSheet(groupConversationPane_, QStringLiteral(
       "#groupConversationPane {background:#fff;}"
       "#groupChatHeader {background:#fff;border-bottom:1px solid #ededed;}"
       "#groupMessageContainer {background:#fff;}"
@@ -2861,7 +2862,7 @@ void MainWindow::buildUi() {
       QStringLiteral("搜索联系人 (Ctrl+F)"));
   contactsSearchInput_->setClearButtonEnabled(true);
   contactsSearchInput_->addAction(
-      makeLineIcon(LineIconKind::Search, QColor(QStringLiteral("#a3a3a3"))),
+      makeLineIcon(LineIconKind::Search, UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3")))),
       QLineEdit::LeadingPosition);
   contactsSearchInput_->hide();
 
@@ -4139,7 +4140,7 @@ void MainWindow::refreshGroupConversation() {
     auto *empty = new QLabel(QStringLiteral("还没有消息，发一条文字开始聊天"), groupMessageContainer_);
     empty->setObjectName(QStringLiteral("groupEmptyState"));
     empty->setAlignment(Qt::AlignCenter);
-    empty->setStyleSheet(QStringLiteral("color:#a3a3a3;padding:35px;"));
+    UiPalette::setStyleSheet(empty, QStringLiteral("color:#a3a3a3;padding:35px;"));
     groupMessageLayout_->insertWidget(1, empty);
   }
   for (const RemoteIMGroupMessage& message : messages) {
@@ -4153,7 +4154,7 @@ void MainWindow::refreshGroupConversation() {
     auto *bubble = new QWidget(row);
     bubble->setObjectName(QStringLiteral("groupMessageBubble"));
     bubble->setMaximumWidth(UiZoom::s(560));
-    bubble->setStyleSheet(message.fromSelf
+    UiPalette::setStyleSheet(bubble, message.fromSelf
         ? QStringLiteral("#groupMessageBubble {background:#f0f0f0;border-radius:12px;}")
         : QStringLiteral("#groupMessageBubble {background:#f5f5f5;border-radius:12px;}"));
     auto *bubbleLayout = new QVBoxLayout(bubble);
@@ -6668,13 +6669,13 @@ void MainWindow::openCreateGroupDialog() {
   layout->addWidget(members, 1);
   if (friends.isEmpty()) {
     auto *empty = new QLabel(QStringLiteral("还没有可邀请的好友，请先添加朋友。"), &dialog);
-    empty->setStyleSheet(QStringLiteral("color:#737373;"));
+    UiPalette::setStyleSheet(empty, QStringLiteral("color:#737373;"));
     layout->addWidget(empty);
   }
   auto *status = new QLabel(&dialog);
   status->setObjectName(QStringLiteral("groupCreateStatus"));
   status->setWordWrap(true);
-  status->setStyleSheet(QStringLiteral("color:#c62828;"));
+  UiPalette::setStyleSheet(status, QStringLiteral("color:#c62828;"));
   status->hide();
   layout->addWidget(status);
   auto *buttons = new QHBoxLayout();
@@ -6947,10 +6948,10 @@ void MainWindow::insertComposerChip(const QString &localPath,
     QPainter p(&chip);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setFont(messageEditor_->font());
-    p.setPen(QPen(QColor(QStringLiteral("#dedede"))));
-    p.setBrush(QColor(QStringLiteral("#f5f5f5")));
+    p.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede")))));
+    p.setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f5f5f5"))));
     p.drawRoundedRect(QRectF(0.5, 0.5, chipW - 1.0, chipH - 1.0), 6, 6);
-    p.setPen(QColor(QStringLiteral("#171717")));
+    p.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
     p.drawText(QRectF(11, 0, chipW - 14.0, chipH),
                Qt::AlignVCenter | Qt::AlignLeft, label);
   }
@@ -7822,7 +7823,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
           }, {}, true);
     }
     videoButton->setFixedSize(coverWidth, coverHeight);
-    videoButton->setStyleSheet(
+    UiPalette::setStyleSheet(videoButton,
         QStringLiteral("QPushButton#messageVideoButton { border: none; "
                        "padding: 0; background: transparent; }"));
     const QString durationText =
@@ -8049,7 +8050,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     } else {
       auto *divider = new QFrame(bubble);
       divider->setFrameShape(QFrame::HLine);
-      divider->setStyleSheet(
+      UiPalette::setStyleSheet(divider,
           QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
       bubbleLayout->addWidget(divider);
 
@@ -8527,13 +8528,13 @@ void MainWindow::updateRemoteDesktopButton() {
   case RemoteDesktop::ViewerState::Inviting:
   case RemoteDesktop::ViewerState::Connecting:
     icon = LineIconKind::ScreenConnecting;
-    color = QColor(QStringLiteral("#525252"));
+    color = UiPalette::resolveColor(QColor(QStringLiteral("#525252")));
     tooltip = QStringLiteral("正在连接远程桌面…点击取消");
     enabled = true;
     break;
   case RemoteDesktop::ViewerState::Viewing:
     icon = LineIconKind::ScreenDisconnect;
-    color = QColor(QStringLiteral("#c62828"));
+    color = UiPalette::resolveColor(QColor(QStringLiteral("#c62828")));
     tooltip = QStringLiteral("远程桌面已连接 · 点击断开");
     enabled = true;
     break;

@@ -7,6 +7,7 @@
 #include <QFontInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QFile>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScreen>
@@ -16,6 +17,7 @@
 #include "markdown/MarkdownLabel.h"
 
 #include "ui/UiZoom.h"
+#include "ui/UiPalette.h"
 
 namespace {
 
@@ -97,6 +99,9 @@ class UiZoomTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void configuredStyleMatchesCompiledUiAndMarkdown();
+    void styleColorsPreserveAlphaAndResourceFragments();
+    void fixedDarkMenusKeepTheirInverseInk();
     void initTestCase();
     void cleanup();
     void clampsFactorRange();
@@ -113,6 +118,62 @@ private slots:
     void changesExistingEditorsAndMarkdownWithoutLosingDrafts();
     void fontFamilyUpdatesExistingControlsAndMarkdown();
 };
+
+void UiZoomTest::configuredStyleMatchesCompiledUiAndMarkdown() {
+    const auto read = [](const QString& name) {
+        QFile file(QString::fromUtf8(MAICHAT_TEST_PRESENTATION_DIR) + QLatin1Char('/') + name);
+        if (!file.open(QIODevice::ReadOnly)) return QJsonObject{};
+        return QJsonDocument::fromJson(file.readAll()).object();
+    };
+    const auto config = read(QStringLiteral("appearance.json"));
+    const auto base = read(QStringLiteral("typography.json"));
+    QVERIFY(!config.isEmpty() && !base.isEmpty());
+    const auto id = config.value(QStringLiteral("selected_style")).toString();
+    QCOMPARE(QString::fromLatin1(TypographyTokens::kStyleId), id);
+    const auto style = config.value(QStringLiteral("styles")).toObject().value(id).toObject();
+    const auto colors = style.value(QStringLiteral("colors")).toObject();
+    const auto expected = [&](const QString& role) {
+        return QColor(colors.contains(role) ? colors.value(role).toString()
+            : base.value(QStringLiteral("colors")).toObject().value(role).toString());
+    };
+    // Compare against separately compiled libraries, not only this TU's tokens.
+    const auto markdown = MarkdownTheme::standard(1.0);
+    QCOMPARE(markdown.text, expected(QStringLiteral("text")));
+    QCOMPARE(markdown.link, expected(QStringLiteral("link")));
+    QCOMPARE(markdown.quoteAccent, expected(QStringLiteral("quoteAccent")));
+    QCOMPARE(markdown.viewBackground, expected(QStringLiteral("panel")));
+    QWidget control;
+    control.setObjectName(QStringLiteral("presetContractSurface"));
+    control.setProperty("maichatPopupSurface", true);
+    UiZoom::setFactor(1.0);
+    UiZoom::setStyle(&control, QStringLiteral("QWidget#presetContractSurface{background:#ffffff;}"));
+    QVERIFY(control.styleSheet().contains(QStringLiteral("background:%1;").arg(expected(QStringLiteral("panel")).name())));
+    QVERIFY(control.styleSheet().contains(QStringLiteral("border:%1px solid %2;")
+        .arg(qRound(style.value(QStringLiteral("popup_border_width")).toDouble()))
+        .arg(expected(QStringLiteral("popupBorder")).name())));
+}
+
+void UiZoomTest::styleColorsPreserveAlphaAndResourceFragments() {
+    const QColor original(QStringLiteral("#80ffffff"));
+    const auto resolved = UiPalette::resolveColor(original);
+    QCOMPARE(resolved.alpha(), original.alpha());
+    QCOMPARE(resolved.rgb(), QColor(QString::fromLatin1(TypographyTokens::kPanelColor)).rgb());
+    const auto source = QStringLiteral("QWidget#fff {background:#FFF;color:#80ffffff;image:url(:/icons/#ffffff.svg);}");
+    const auto style = UiPalette::resolveStyle(source);
+    QVERIFY(style.startsWith(QStringLiteral("QWidget#fff {")));
+    QVERIFY(style.contains(QStringLiteral("url(:/icons/#ffffff.svg)")));
+    QVERIFY(style.contains(resolved == original ? QStringLiteral("#80ffffff") : resolved.name(QColor::HexArgb)));
+}
+
+void UiZoomTest::fixedDarkMenusKeepTheirInverseInk() {
+    QWidget media;
+    media.setProperty("maichatFixedDark", true);
+    QWidget control(&media);
+    const auto source = QStringLiteral("QWidget{color:#ffffff;background:#171717;}");
+    UiZoom::setFactor(1.0);
+    UiZoom::setStyle(&control, source);
+    QCOMPARE(control.styleSheet(), source);
+}
 
 void UiZoomTest::cleanup() {
     UiZoom::setFactor(1.0);

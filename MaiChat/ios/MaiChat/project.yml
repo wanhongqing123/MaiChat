@@ -68,6 +68,20 @@ targets:
     platform: iOS
     sources:
       - path: MaiChatCore
+    # Run before Sources; each platform owns only its generated output.
+    # MAICHAT_PYTHON may name an existing Python 3 executable (no extra packages).
+    preBuildScripts:
+      - name: Generate Presentation Tokens
+        script: |
+          set -eu
+          "${MAICHAT_PYTHON:-/usr/bin/python3}" "${SRCROOT}/../../scripts/generate-typography.py" --platform ios
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - "$(SRCROOT)/../../Presentation/typography.json"
+          - "$(SRCROOT)/../../Presentation/appearance.json"
+          - "$(SRCROOT)/../../scripts/generate-typography.py"
+        outputFiles:
+          - "$(SRCROOT)/MaiChatCore/Chat/AppTypographyTokens.swift"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kongshang.maichat.core

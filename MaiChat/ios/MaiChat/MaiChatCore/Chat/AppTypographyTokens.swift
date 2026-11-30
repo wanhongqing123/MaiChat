@@ -1,4 +1,4 @@
-// 自动生成自 MaiChat/Presentation/typography.json；修改定义后运行 generate-typography.py。
+// Generated from Presentation/typography.json and appearance.json; run generate-typography.py.
 import Foundation
 
 public enum AppTextRole: String, CaseIterable, Sendable {
@@ -33,6 +33,10 @@ public enum AppTextSize: String, CaseIterable, Sendable {
 }
 
 public enum AppTypographyTokens {
+    public static let styleId = "classic"
+    public static let styleTitle = "经典白"
+    public static let popupBorderWidth: Double = 2
+    public static let popupRadius: Double = 16
     public static let defaultPreset = AppTextSize.standard
     public static let preferenceKey = "maichat.preferences.text-size"
     public static func heading(_ level: Int) -> AppTextRole {

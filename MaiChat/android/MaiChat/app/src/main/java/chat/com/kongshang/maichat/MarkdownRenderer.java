@@ -92,7 +92,9 @@ public final class MarkdownRenderer {
                             .codeBlockTextColor(MaiChatTheme.TEXT)
                             .codeBlockBackgroundColor(dark ? MaiChatTypographyTokens.CODEBACKGROUND_DARK_COLOR : MaiChatTypographyTokens.CODEBACKGROUND_COLOR)
                             .codeBlockMargin(Math.round(12 * density))
-                            .blockQuoteColor(MaiChatTheme.ACCENT)
+                            // Quote contours have their own role (including the redline style).
+                            .blockQuoteColor(dark ? MaiChatTypographyTokens.QUOTEACCENT_DARK_COLOR
+                                : MaiChatTypographyTokens.QUOTEACCENT_COLOR)
                             .blockQuoteWidth(Math.round(3 * density))
                             .thematicBreakColor(MaiChatTheme.BORDER);
                 }

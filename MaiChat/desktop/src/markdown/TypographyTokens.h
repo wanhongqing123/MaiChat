@@ -1,7 +1,11 @@
-// 自动生成自 MaiChat/Presentation/typography.json；修改定义后运行 generate-typography.py。
+// Generated from Presentation/typography.json and appearance.json; run generate-typography.py.
 #pragma once
 
 namespace TypographyTokens {
+inline constexpr const char* kStyleId = "classic";
+inline constexpr const char* kStyleTitle = u8"经典白";
+inline constexpr double kPopupBorderWidth = 2;
+inline constexpr double kPopupRadius = 16;
 inline constexpr double kBody = 16.0;
 inline constexpr double kStandardScale = 1.0;
 inline constexpr double kLargeScale = 1.125;
@@ -131,5 +135,27 @@ inline constexpr FontFamily kFontFamilies[] = {
     {"notoSerif", u8"宋体（Noto Serif SC）", "Noto Serif SC", "NotoSerifSC-Regular", "NotoSerifSC-Medium", "NotoSerifSC-SemiBold", "NotoSerifSC-Bold", false},
     {"microsoftYaHei", u8"微软雅黑", "Microsoft YaHei", "", "", "", "", true},
     {"simSun", u8"宋体（Windows）", "SimSun", "", "", "", "", true},
+};
+}  // namespace TypographyTokens
+
+namespace TypographyTokens {
+struct LegacyUiColor { const char* source; const char* replacement; };
+inline constexpr LegacyUiColor kLegacyUiColors[] = {
+    {"#ffffff", "#ffffff"},
+    {"#fafafa", "#fafafa"},
+    {"#f5f5f5", "#f5f5f5"},
+    {"#ededed", "#ededed"},
+    {"#f0f0f0", "#f0f0f0"},
+    {"#dedede", "#dedede"},
+    {"#b3b3b3", "#b3b3b3"},
+    {"#171717", "#171717"},
+    {"#737373", "#737373"},
+    {"#262626", "#262626"},
+    {"#111111", "#111111"},
+    {"#525252", "#525252"},
+    {"#a3a3a3", "#a3a3a3"},
+    {"#404040", "#404040"},
+    {"#c62828", "#c62828"},
+    {"#fff1f1", "#fff1f1"},
 };
 }  // namespace TypographyTokens

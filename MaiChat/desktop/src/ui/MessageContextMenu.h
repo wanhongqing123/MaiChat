@@ -2,6 +2,7 @@
 // owning view; UiZoom remains in the UI layer, outside maichat_markdown.
 #pragma once
 
+#include "ui/UiPalette.h"
 #include <QAction>
 #include <QIcon>
 #include <QMenu>
@@ -16,7 +17,7 @@ namespace MessageContextMenu {
 enum class Icon { Copy, SelectAll, Reply };
 
 // Keep the same 48px source geometry as the existing IM line icons.
-inline QIcon icon(Icon kind, const QColor& color = QColor(QStringLiteral("#525252"))) {
+inline QIcon icon(Icon kind, const QColor& color = UiPalette::resolveColor(QColor(QStringLiteral("#525252")))) {
     QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);

@@ -905,6 +905,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 6DE32AF2164743363C9879A3 /* Build configuration list for PBXNativeTarget "MaiChatCore" */;
 			buildPhases = (
+				68AE6ACFFFAA67BF9BA86031 /* Generate Presentation Tokens */,
 				253BE9F2752F3E44AA36C2E1 /* Sources */,
 			);
 			buildRules = (
@@ -1017,6 +1018,24 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		68AE6ACFFFAA67BF9BA86031 /* Generate Presentation Tokens */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/../../Presentation/typography.json",
+				"$(SRCROOT)/../../Presentation/appearance.json",
+				"$(SRCROOT)/../../scripts/generate-typography.py",
+			);
+			name = "Generate Presentation Tokens";
+			outputPaths = (
+				"$(SRCROOT)/MaiChatCore/Chat/AppTypographyTokens.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\n\"${MAICHAT_PYTHON:-/usr/bin/python3}\" \"${SRCROOT}/../../scripts/generate-typography.py\" --platform ios\n";
+			showEnvVarsInLog = 0;
+		};
 		37F6A4DCB6988A5E3F211374 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;

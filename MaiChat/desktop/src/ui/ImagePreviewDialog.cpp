@@ -123,9 +123,11 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     // 纯白衬底会让白底透明图与背景融合；改用浅灰保证任何图片都有轮廓。
     canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
     setObjectName(QStringLiteral("imagePreviewDialog"));
-    setStyleSheet(QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:2px solid %3;} QLabel {color:%2;}")
+    // Media canvases remain independent of the app panel palette.
+    setProperty("maichatFixedDark", true);
+    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:%4px solid %3;} QLabel {color:%2;}")
                       .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff"),
-                           UiPalette::popupBorder(!transparent).name()));
+                           UiPalette::popupBorder(!transparent).name()).arg(TypographyTokens::kPopupBorderWidth));
 
     imageLabel_ = new ImagePreviewCanvas(image_, this);
     imageLabel_->setObjectName(QStringLiteral("imagePreviewCanvas"));
@@ -137,7 +139,8 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
 
     auto* layout = new QVBoxLayout(this);
     // The shell stays outside the media viewport, including white-on-alpha artwork.
-    layout->setContentsMargins(2, 2, 2, 2);
+    const int frame = static_cast<int>(std::ceil(TypographyTokens::kPopupBorderWidth));
+    layout->setContentsMargins(frame, frame, frame, frame);
     layout->addWidget(imageLabel_);
 
     if (!image_.isNull()) {

@@ -1,3 +1,4 @@
+#include "ui/UiPalette.h"
 #include "ui/MessageContextMenu.h"
 // 文件作用：桌面端共用界面；FilePreviewDialog 负责对话框呈现、确认交互和结果回传，本文件给出其实现。
 // 主要入口：normalizeGitDiffHtmlForQt、buildUi、applyStyle、contentAwareInitialSize。
@@ -102,9 +103,9 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(QStringLiteral("#f5f5f5")));
+        painter.setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f5f5f5"))));
         painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), UiZoom::s(5), UiZoom::s(5));
-        painter.setPen(QPen(QColor(QStringLiteral("#737373")), qMax(1, UiZoom::s(2))));
+        painter.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))), qMax(1, UiZoom::s(2))));
         const int corner = UiZoom::s(5);
         for (int offset = UiZoom::s(5); offset <= UiZoom::s(15); offset += UiZoom::s(5)) {
             painter.drawLine(width() - corner - offset, height() - corner, width() - corner,

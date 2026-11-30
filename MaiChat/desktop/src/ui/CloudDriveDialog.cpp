@@ -1,3 +1,4 @@
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "ui/CloudDriveDialog.h"
@@ -94,7 +95,7 @@ QIcon cloudActionIcon(QStyle::StandardPixmap action) {
     pixels.fill(Qt::transparent);
     QPainter painter(&pixels);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor(QStringLiteral("#171717")), 1.8, Qt::SolidLine,
+    painter.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))), 1.8, Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
     QPainterPath path;
     if (action == QStyle::SP_TrashIcon) {
@@ -126,7 +127,7 @@ void iconAction(QPushButton* button, QStyle::StandardPixmap icon, const QString&
     button->setText({});
     button->setIcon(cloudActionIcon(icon));
     button->setIconSize(QSize(20, 20));
-    button->setStyleSheet(QStringLiteral("padding:0;"));
+    UiPalette::setStyleSheet(button, QStringLiteral("padding:0;"));
     button->setToolTip(name);
     button->setAccessibleName(name);
     button->setFixedSize(34, 34);
@@ -181,7 +182,7 @@ QScrollArea* makeScroll(QVBoxLayout** rows, QWidget* parent) {
     auto* scroll = new QScrollArea(parent);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setStyleSheet(QStringLiteral("QScrollArea{background:#fff;border:0;}"));
+    UiPalette::setStyleSheet(scroll, QStringLiteral("QScrollArea{background:#fff;border:0;}"));
     auto* content = new QWidget(scroll);
     QPalette surface = content->palette();
     surface.setColor(QPalette::Window, Qt::white);
@@ -331,7 +332,7 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
     quotaHeading->addStretch();
     quota_ = new QLabel(QStringLiteral("正在读取空间…"), quotaCard);
     quota_->setObjectName(QStringLiteral("cloudDriveQuota"));
-    quota_->setStyleSheet(QStringLiteral("color:#404040;font-weight:600;"));
+    UiPalette::setStyleSheet(quota_, QStringLiteral("color:#404040;font-weight:600;"));
     quotaHeading->addWidget(quota_);
     quotaLayout->addLayout(quotaHeading);
     quotaBar_ = new QProgressBar(quotaCard);
@@ -538,7 +539,7 @@ void CloudDriveDialog::renderCheckpoints(const QJsonArray& uploads) {
         const QString name = task.value(QStringLiteral("name")).toString();
         auto* row = new QFrame(this);
         row->setMaximumHeight(64);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
+        UiPalette::setStyleSheet(row, QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
                                           "QLabel{border:0;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* label = new QLabel(name + QStringLiteral(" · ") +
@@ -731,7 +732,7 @@ void CloudDriveDialog::renderFolders() {
         row->setProperty("folderId", id);
         row->setMinimumHeight(64);
         row->setMaximumHeight(72);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#fafafa;border:1px solid #ededed;"
+        UiPalette::setStyleSheet(row, QStringLiteral("QFrame{background:#fafafa;border:1px solid #ededed;"
             "border-radius:9px;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* open = new QPushButton(name, row);
@@ -740,7 +741,7 @@ void CloudDriveDialog::renderFolders() {
         open->setToolTip(name);
         open->setMinimumWidth(0);
         open->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        open->setStyleSheet(QStringLiteral("text-align:left;font-weight:600;background:transparent;"));
+        UiPalette::setStyleSheet(open, QStringLiteral("text-align:left;font-weight:600;background:transparent;"));
         connect(open, &QPushButton::clicked, this, [this, id] { navigateToFolder(id); });
         layout->addWidget(open, 1);
         auto* remove = new QPushButton(QStringLiteral("删除"), row);
@@ -821,7 +822,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         empty->setObjectName(QStringLiteral("cloudDriveEmptyState"));
         empty->setMinimumHeight(220);
         empty->setMaximumHeight(270);
-        empty->setStyleSheet(QStringLiteral(
+        UiPalette::setStyleSheet(empty, QStringLiteral(
             "QFrame#cloudDriveEmptyState{background:#fafafa;border:1px solid #ededed;"
             "border-radius:12px;}"));
         auto* layout = new QVBoxLayout(empty);
@@ -860,7 +861,7 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         row->setAccessibleName(name);
         row->setMinimumHeight(82);
         row->setMaximumHeight(88);
-        row->setStyleSheet(QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
+        UiPalette::setStyleSheet(row, QStringLiteral("QFrame{background:#fff;border:1px solid #ededed;border-radius:9px;}"
                                           "QLabel{border:0;}QPushButton{border:0;}"));
         auto* layout = new QHBoxLayout(row);
         auto* thumbnail = new QLabel(image ? QStringLiteral("▣") : QStringLiteral("▶"), row);
@@ -875,11 +876,11 @@ void CloudDriveDialog::renderVideos(const QJsonArray& videos, bool append) {
         title->setToolTip(name);
         title->setMinimumWidth(0);
         title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        title->setStyleSheet(QStringLiteral("font-weight:600;"));
+        UiPalette::setStyleSheet(title, QStringLiteral("font-weight:600;"));
         labels->addWidget(title);
         auto* size = new QLabel(
             humanSize(quint64(video.value(QStringLiteral("size_bytes")).toDouble())), row);
-        size->setStyleSheet(QStringLiteral("color:#737373;"));
+        UiPalette::setStyleSheet(size, QStringLiteral("color:#737373;"));
         labels->addWidget(size);
         layout->addLayout(labels, 1);
         if (!image) {

@@ -1,6 +1,7 @@
 // 文件作用：桌面端共用界面；AddContactDialog 负责对话框呈现、确认交互和结果回传，本文件给出其实现。
 // 主要入口：userId、setUserId、buildUi、applyStyle。
 // 实现边界：与 AddContactDialog 的公开声明配套，调用方通过相应接口进入。
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "ui/AddContactDialog.h"
@@ -252,7 +253,7 @@ void AddContactDialog::applyStyle() {
 void AddContactDialog::updateConfirmButton() {
     const bool canSubmit = !userId().isEmpty();
     confirmButton_->setEnabled(canSubmit);
-    confirmButton_->setStyleSheet(
+    UiPalette::setStyleSheet(confirmButton_,
         canSubmit ? QStringLiteral("#addContactConfirmButton { background: #171717; border: 0; color: #ffffff; } "
                                    "#addContactConfirmButton:hover { background: #171717; }")
                   : QStringLiteral("#addContactConfirmButton { background: #d4d4d4; border: 0; color: #f0f0f0; }"));

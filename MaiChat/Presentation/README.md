@@ -44,10 +44,44 @@ iOS 原生列表文字通过应用的语义字体渲染，导航栏和自定义�
 滚动条保留细圆角、无箭头样式。系统权限弹窗、键盘和系统选择器仍由平台呈现。
 图片、头像、视频、远程桌面画面、PDF 页和 emoji 保留内容原色，禁止整屏滤镜。
 
-这套配色是默认主题，后续需要支持配置。当前 JSON 是构建期的共同定义，尚未提供运行时
-主题编辑入口；不能把修改生成文件当作配置方式。扩展配置时，应沿用上述语义角色，补齐
-桌面旧 QSS 字面量到角色的映射，并同时更新原生控件、弹窗与 Markdown。颜色、弹窗轮廓
-等外观参数与业务状态分离；切换样式不得重建会话、丢失草稿或给媒体内容改色。
+`appearance.json` 提供四套构建期样式，Android、iOS、桌面共用同一选择：
+
+| selected_style | 样式 | 差异 |
+| --- | --- | --- |
+| `classic` | 经典白（默认） | 保留当前白色面板、中性文字、红色提醒 |
+| `soft` | 柔和灰 | 柔灰页面、浅灰面板、更舒展的弹窗圆角 |
+| `contrast` | 高对比 | 纯黑白文字、更强边界、较小圆角 |
+| `redline` | 红色点缀 | 中性正文，红色链接、引用线和弹窗轮廓 |
+
+例如把配置中的 `"selected_style": "classic"` 改为 `"selected_style": "soft"`，保存后执行
+原有平台构建。桌面 CMake、Android preBuild、iOS MaiChatCore Sources 前的生成步骤会自动
+更新本平台常量；Android 同时生成浅深色原生资源。无需手改生成文件或添加 App 内设置。
+安装并启动自己构建的产物后才会看到变化，正在运行的旧包不会改变。
+
+每个预设的 `colors`/`dark_colors` 仅覆盖需要改变的语义角色，其余继承 `typography.json`。
+移动端原有的跟随系统/浅色/深色偏好继续生效；桌面仍沿用现有浅色应用主题。
+`popup_border_width` 以桌面基准定义，移动端按 0.75 倍保留原有 1.5pt/dp 轮廓；
+`popup_radius` 以 16 为基准，既有弹窗圆角按比例调整。非法 ID、字段、颜色、尺寸或关键
+前景/背景对比度会让生成失败，不静默回退，也不覆盖旧输出。
+
+手动验证或隔离预览可用：
+
+```sh
+python3 MaiChat/scripts/generate-typography.py --check
+python3 MaiChat/scripts/generate-typography.py --platform desktop
+python3 MaiChat/scripts/generate-typography.py --style contrast --output-root /tmp/maichat-style-preview
+python3 -m unittest discover -s MaiChat/scripts/tests -p test_generate_typography.py
+```
+
+`--style` 是手工预览覆盖，普通构建只读取 JSON 选择；正式选择请修改配置文件。
+构建 Python 可通过 CMake 的 `Python3_EXECUTABLE`、Android 的 `PYTHON` 或
+`-PmaichatPythonExecutable=...`、Xcode 的 `MAICHAT_PYTHON` 指定。生成器兼容 Python 3.9 及以上，
+各平台其他既有构建工具要求保持。
+
+桌面旧 QSS 通过纯呈现颜色适配映射到所选预设，Markdown 原文、链接目标、资源 URL 和图片
+字节不参与替换。固定暗色播放器保留深底反色文字，只采用对应深色弹层轮廓。系统选择器、
+权限窗和键盘仍由平台决定。新增界面应直接使用语义角色；本轮没有提供任意布局/CSS 编辑器、
+运行时主题编辑入口或跨设备样式同步，不能把预设选择理解为所有控件任意独立换色。
 
 验收采用相同的中英混合样本，检查三档字号、输入框、表格、代码和长标题的操作
 区域；用实际页面截图或录屏确认，测试数据通过隔离的本地测试账号/内存样本提供。

@@ -14,6 +14,13 @@ enum AppAppearance {
         })
     }
 
+    // The shared metrics use desktop/Android units. Keep the existing classic
+    // iOS 1.5 pt contour and each surface's original corner radius unchanged.
+    static let popupBorderWidth = CGFloat(AppTypographyTokens.popupBorderWidth) * 0.75
+    static func popupCornerRadius(_ classic: CGFloat) -> CGFloat {
+        classic * CGFloat(AppTypographyTokens.popupRadius) / 16
+    }
+
     static let page = color(AppTypographyTokens.pageColor, AppTypographyTokens.pageDarkColor)
     static let panel = color(AppTypographyTokens.panelColor, AppTypographyTokens.panelDarkColor)
     static let text = color(AppTypographyTokens.textColor, AppTypographyTokens.textDarkColor)
@@ -27,6 +34,7 @@ enum AppAppearance {
     static let tableHeader = color(AppTypographyTokens.tableHeaderColor, AppTypographyTokens.tableHeaderDarkColor)
     static let tableAlternate = color(AppTypographyTokens.tableAlternateColor, AppTypographyTokens.tableAlternateDarkColor)
     static let quoteText = color(AppTypographyTokens.quoteTextColor, AppTypographyTokens.quoteTextDarkColor)
+    static let quoteAccent = color(AppTypographyTokens.quoteAccentColor, AppTypographyTokens.quoteAccentDarkColor)
     static let quoteBackground = color(AppTypographyTokens.quoteBackgroundColor, AppTypographyTokens.quoteBackgroundDarkColor)
     static let groupedPage = color(AppTypographyTokens.groupedPageColor, AppTypographyTokens.groupedPageDarkColor)
     static let accent = color(AppTypographyTokens.accentColor, AppTypographyTokens.accentDarkColor)
@@ -58,8 +66,8 @@ struct AppSheetSurface<Content: View>: View {
             .foregroundStyle(AppAppearance.text)
             .background(AppAppearance.panel)
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(AppAppearance.popupBorder, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(20), style: .continuous)
+                    .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

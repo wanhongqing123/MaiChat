@@ -1,20 +1,20 @@
 <resources>
-    <!-- Native controls and app-owned dialogs use the host neutral/red palette. -->
+    <!-- Native controls and dialogs resolve the selected build palette in the wrapped light/dark configuration. -->
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:colorBackground">#FFFFFF</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
-        <item name="android:colorAccent">#171717</item>
-        <item name="android:colorButtonNormal">#EDEDED</item>
-        <item name="android:textColorPrimary">#171717</item>
-        <item name="android:textColorSecondary">#737373</item>
-        <item name="android:textColorLink">#262626</item>
-        <item name="android:colorControlNormal">#737373</item>
-        <item name="android:colorControlActivated">#171717</item>
-        <item name="android:colorControlHighlight">#DEDEDE</item>
-        <item name="android:textColorHighlight">#DEDEDE</item>
+        <item name="android:colorBackground">@color/maichat_style_panel</item>
+        <item name="android:navigationBarColor">@color/maichat_style_panel</item>
+        <item name="android:colorAccent">@color/maichat_style_accent</item>
+        <item name="android:colorButtonNormal">@color/maichat_style_button_normal</item>
+        <item name="android:textColorPrimary">@color/maichat_style_text</item>
+        <item name="android:textColorSecondary">@color/maichat_style_secondary</item>
+        <item name="android:textColorLink">@color/maichat_style_link</item>
+        <item name="android:colorControlNormal">@color/maichat_style_secondary</item>
+        <item name="android:colorControlActivated">@color/maichat_style_accent</item>
+        <item name="android:colorControlHighlight">@color/maichat_style_selection</item>
+        <item name="android:textColorHighlight">@color/maichat_style_selection</item>
         <item name="android:alertDialogTheme">@style/AppDialogTheme</item>
         <item name="android:dialogTheme">@style/AppDialogTheme</item>
     </style>
@@ -22,40 +22,40 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:colorBackground">#1C1C1C</item>
-        <item name="android:navigationBarColor">#1C1C1C</item>
-        <item name="android:colorAccent">#F5F5F5</item>
-        <item name="android:colorButtonNormal">#404040</item>
-        <item name="android:textColorPrimary">#F5F5F5</item>
-        <item name="android:textColorSecondary">#A3A3A3</item>
-        <item name="android:textColorLink">#E5E5E5</item>
-        <item name="android:colorControlNormal">#A3A3A3</item>
-        <item name="android:colorControlActivated">#F5F5F5</item>
-        <item name="android:colorControlHighlight">#454545</item>
-        <item name="android:textColorHighlight">#454545</item>
+        <item name="android:colorBackground">@color/maichat_style_panel</item>
+        <item name="android:navigationBarColor">@color/maichat_style_panel</item>
+        <item name="android:colorAccent">@color/maichat_style_accent</item>
+        <item name="android:colorButtonNormal">@color/maichat_style_button_normal</item>
+        <item name="android:textColorPrimary">@color/maichat_style_text</item>
+        <item name="android:textColorSecondary">@color/maichat_style_secondary</item>
+        <item name="android:textColorLink">@color/maichat_style_link</item>
+        <item name="android:colorControlNormal">@color/maichat_style_secondary</item>
+        <item name="android:colorControlActivated">@color/maichat_style_accent</item>
+        <item name="android:colorControlHighlight">@color/maichat_style_selection</item>
+        <item name="android:textColorHighlight">@color/maichat_style_selection</item>
         <item name="android:alertDialogTheme">@style/AppDialogThemeDark</item>
         <item name="android:dialogTheme">@style/AppDialogThemeDark</item>
     </style>
     <style name="AppDialogTheme" parent="android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:windowBackground">@drawable/popup_surface</item>
-        <item name="android:colorBackground">#FFFFFF</item>
-        <item name="android:textColorPrimary">#171717</item>
-        <item name="android:textColorSecondary">#737373</item>
-        <item name="android:colorAccent">#171717</item>
-        <item name="android:colorButtonNormal">#EDEDED</item>
-        <item name="android:textColorLink">#262626</item>
-        <item name="android:textColorHighlight">#DEDEDE</item>
+        <item name="android:colorBackground">@color/maichat_style_panel</item>
+        <item name="android:textColorPrimary">@color/maichat_style_text</item>
+        <item name="android:textColorSecondary">@color/maichat_style_secondary</item>
+        <item name="android:colorAccent">@color/maichat_style_accent</item>
+        <item name="android:colorButtonNormal">@color/maichat_style_button_normal</item>
+        <item name="android:textColorLink">@color/maichat_style_link</item>
+        <item name="android:textColorHighlight">@color/maichat_style_selection</item>
         <item name="android:backgroundDimAmount">0.32</item>
     </style>
     <style name="AppDialogThemeDark" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/popup_surface</item>
-        <item name="android:colorBackground">#1C1C1C</item>
-        <item name="android:textColorPrimary">#F5F5F5</item>
-        <item name="android:textColorSecondary">#A3A3A3</item>
-        <item name="android:colorAccent">#F5F5F5</item>
-        <item name="android:colorButtonNormal">#404040</item>
-        <item name="android:textColorLink">#E5E5E5</item>
-        <item name="android:textColorHighlight">#454545</item>
+        <item name="android:colorBackground">@color/maichat_style_panel</item>
+        <item name="android:textColorPrimary">@color/maichat_style_text</item>
+        <item name="android:textColorSecondary">@color/maichat_style_secondary</item>
+        <item name="android:colorAccent">@color/maichat_style_accent</item>
+        <item name="android:colorButtonNormal">@color/maichat_style_button_normal</item>
+        <item name="android:textColorLink">@color/maichat_style_link</item>
+        <item name="android:textColorHighlight">@color/maichat_style_selection</item>
         <item name="android:backgroundDimAmount">0.32</item>
     </style>
 </resources>

@@ -1,3 +1,4 @@
+#include "ui/UiPalette.h"
 #include "agent/AgentSessionTaskDialog.h"
 
 #include <QDateTimeEdit>
@@ -138,7 +139,7 @@ public:
         const QRect row = option.rect.adjusted(UiZoom::s(2), UiZoom::s(2), -UiZoom::s(2), -UiZoom::s(3));
         if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(QStringLiteral("#f5f5f5")));
+            painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f5f5f5"))));
             painter->drawRoundedRect(row, UiZoom::s(10), UiZoom::s(10));
         }
         const QRect body = row.adjusted(UiZoom::s(12), UiZoom::s(12), -UiZoom::s(12), -UiZoom::s(10));
@@ -156,13 +157,13 @@ public:
         title.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
         title.setWeight(QFont::DemiBold);
         painter->setFont(title);
-        painter->setPen(QColor(QStringLiteral("#171717")));
+        painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
         const QRect titleRect = body.adjusted(0, 0, -statusWidth, 0);
         painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignTop,
                          painter->fontMetrics().elidedText(task.value(QStringLiteral("title")).toString(),
                                                           Qt::ElideRight, titleRect.width()));
         painter->setFont(metadata);
-        painter->setPen(QColor(QStringLiteral("#737373")));
+        painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
         const qint64 due = task.value(QStringLiteral("execute_at_utc_ms")).toInteger();
         QString next = due > 0 ? QDateTime::fromMSecsSinceEpoch(due).toLocalTime()
                                     .toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("时间待确认");
@@ -369,7 +370,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     scheduleColumn->addLayout(repeat);
     auto* separator = new QFrame(schedule);
     separator->setFixedHeight(1);
-    separator->setStyleSheet(QStringLiteral("background:#f0f0f0;border:0;"));
+    UiPalette::setStyleSheet(separator, QStringLiteral("background:#f0f0f0;border:0;"));
     scheduleColumn->addWidget(separator);
     auto* time = new QHBoxLayout;
     time->addWidget(new QLabel(QStringLiteral("时间"), schedule));
@@ -450,7 +451,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     runtime_->error->setObjectName(QStringLiteral("agentScheduledTaskError"));
     runtime_->error->setTextFormat(Qt::PlainText);
     runtime_->error->setWordWrap(true);
-    runtime_->error->setStyleSheet(QStringLiteral("color:#c62828;"));
+    UiPalette::setStyleSheet(runtime_->error, QStringLiteral("color:#c62828;"));
     runtime_->error->hide();
     root->addWidget(runtime_->error);
     auto* boundary = new QLabel(QStringLiteral("需设备运行、唤醒且在线 · 可能消耗额度"), this);
@@ -557,7 +558,7 @@ void AgentSessionTaskDialog::updateEditorShade() {
         auto* shade = new QWidget(owner);
         shade->setObjectName(QStringLiteral("agentTaskEditorShade"));
         shade->setFocusPolicy(Qt::NoFocus);
-        shade->setStyleSheet(QStringLiteral("QWidget#agentTaskEditorShade{background:rgba(23,23,23,48);border:0;}"));
+        UiPalette::setStyleSheet(shade, QStringLiteral("QWidget#agentTaskEditorShade{background:rgba(23,23,23,48);border:0;}"));
         runtime_->shade = shade;
     }
     runtime_->shade->setGeometry(owner->rect());
