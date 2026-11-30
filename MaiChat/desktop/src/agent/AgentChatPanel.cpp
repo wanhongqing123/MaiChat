@@ -3,6 +3,7 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentHistoryButton.h"
+#include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
 #include "agent/AgentSessionTaskDialog.h"
 #include "agent/AgentContextUsagePresentation.h"
@@ -1815,17 +1816,12 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     rightRow->setContentsMargins(0, 0, 0, 0);
     rightRow->setSpacing(UiZoom::s(2));
     rightRow->addStretch(1);
-    auto* tasksButton = new QPushButton(QStringLiteral("任务"), rightActions);
+    auto* tasksButton = new AgentTaskButton(rightActions);
     runtime_->tasksButton = tasksButton;
     tasksButton->setObjectName(QStringLiteral("agentTasksButton"));
     tasksButton->setAccessibleName(QStringLiteral("查看和管理会话定时任务"));
     tasksButton->setToolTip(QStringLiteral("请先选择或创建一个会话"));
-    tasksButton->setFixedSize(UiZoom::s(40), UiZoom::s(34));
     tasksButton->setEnabled(false);
-    tasksButton->setCursor(Qt::PointingHandCursor);
-    UiZoom::setStyle(tasksButton, QStringLiteral("QPushButton{background:#eef6fd;border:0;border-radius:8px;"
-                                                 "color:#0b67b7;font-size:@metadata;}"
-                                                 "QPushButton:disabled{color:#98a2b3;background:#f5f7fa;}"));
     rightRow->addWidget(tasksButton);
     connect(tasksButton, &QPushButton::clicked, this, [this] {
         const auto ownerSession = runtime_->sessionId;

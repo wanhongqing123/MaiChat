@@ -1,6 +1,7 @@
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "agent/RemoteAgentPanel.h"
 #include "agent/AgentHistoryButton.h"
+#include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
 
 #include "MaiCloudDriveClient.h"
@@ -838,15 +839,10 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->contextSize->setStyleSheet(QStringLiteral("color:#667085;"));
     runtime_->contextSize->hide();
     headerLayout->addWidget(runtime_->contextSize);
-    runtime_->tasks = new QPushButton(QStringLiteral("任务"), header);
+    runtime_->tasks = new AgentTaskButton(header);
     runtime_->tasks->setObjectName(QStringLiteral("remoteAgentTasksButton"));
     runtime_->tasks->setAccessibleName(QStringLiteral("定时任务管理"));
-    runtime_->tasks->setCursor(Qt::PointingHandCursor);
-    runtime_->tasks->setFixedHeight(UiZoom::s(34));
-    UiZoom::setStyle(runtime_->tasks,
-                     QStringLiteral("QPushButton{background:transparent;border:0;color:#24334a;padding:0 "
-                                    "10px;border-radius:8px;font-size:@detail;}"
-                                    "QPushButton:hover{background:#f1f6fb;}QPushButton:disabled{color:#98a2b3;}"));
+    runtime_->tasks->setToolTip(QStringLiteral("查看和管理会话定时任务"));
     headerLayout->addWidget(runtime_->tasks);
     connect(runtime_->tasks, &QPushButton::clicked, this, &RemoteAgentPanel::openSessionTasks);
     runtime_->more = new QPushButton(QStringLiteral("⋯"), header);
