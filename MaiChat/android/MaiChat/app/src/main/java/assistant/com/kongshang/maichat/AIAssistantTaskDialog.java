@@ -96,6 +96,9 @@ final class AIAssistantTaskDialog {
         opened = true;
         dialog.show();
         if (dialog.getWindow() != null) {
+            // AlertDialog initially sees a list without text inputs and adds this flag.
+            // The same window later hosts an editor, which must be able to receive the IME.
+            dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         }

@@ -68,6 +68,15 @@ public final class AIAssistantTaskDialogTest {
             catch (IllegalArgumentException expected) { }
         }
     }
+    @Test public void editorAcceptsKeyboardAfterOpeningTheNonInputTaskList() throws Exception {
+        open(); list(); click("新建任务");
+        int flags = dialog.window().getWindow().getAttributes().flags;
+        assertEquals("The initial list must not block the later editor IME", 0,
+            flags & android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+        View input = tagged(dialog.window().getWindow().getDecorView(), "task_instruction");
+        assertTrue(input.isEnabled());
+        assertTrue(input.requestFocus());
+    }
     @Test public void editingWaitsForAllOriginalUtf8BytesAndPreservesExactInterval() throws Exception {
         open(); list(); click("查看 / 编辑");
         byte[] bytes = "任务内容".getBytes(StandardCharsets.UTF_8);
