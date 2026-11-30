@@ -50,8 +50,8 @@ iOS 原生列表文字通过应用的语义字体渲染，导航栏和自定义�
 | --- | --- | --- |
 | `classic` | 经典白（默认） | 保留当前白色面板、中性文字、红色提醒 |
 | `soft` | 柔和灰 | 柔灰页面、浅灰面板、更舒展的弹窗圆角 |
-| `contrast` | 高对比 | 纯黑白文字、更强边界、较小圆角 |
-| `redline` | 红色点缀 | 中性正文，红色链接、引用线和弹窗轮廓 |
+| `contrast` | 高对比 | 清晰黑白文字、适度灰边与柔和圆角 |
+| `redline` | 红色点缀 | 中性弹窗轮廓，红色只点缀链接、引用线和危险操作 |
 
 例如把配置中的 `"selected_style": "classic"` 改为 `"selected_style": "soft"`，保存后执行
 原有平台构建。桌面 CMake、Android preBuild、iOS MaiChatCore Sources 前的生成步骤会自动

@@ -877,26 +877,26 @@ private struct MessageActionsPopover: View {
     let createGroup: () -> Void
     let addFriend: () -> Void
     let scanFriend: () -> Void
-    private let background = Color(red: 0.29, green: 0.29, blue: 0.29)
+    private let background = AppAppearance.panel
 
     var body: some View {
         VStack(spacing: 0) {
             row("发起群聊", symbol: "bubble.left.and.bubble.right", action: createGroup)
                 .accessibilityIdentifier("im-create-group-menu-item")
             Rectangle()
-                .fill(Color.white.opacity(0.14))
+                .fill(AppAppearance.border.opacity(0.6))
                 .frame(height: 0.5)
                 .padding(.leading, 47)
             row("添加朋友", symbol: "person.badge.plus", action: addFriend)
                 .accessibilityIdentifier("im-add-friend-menu-item")
             Rectangle()
-                .fill(Color.white.opacity(0.14))
+                .fill(AppAppearance.border.opacity(0.6))
                 .frame(height: 0.5)
                 .padding(.leading, 47)
             row("扫一扫", symbol: "qrcode.viewfinder", action: scanFriend)
                 .accessibilityIdentifier("im-scan-friend-menu-item")
         }
-        .frame(width: 170)
+        .frame(width: 212)
         .background(background, in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(8)))
         .overlay(alignment: .topTrailing) {
             MessageMenuArrow()
@@ -905,7 +905,7 @@ private struct MessageActionsPopover: View {
                 .offset(x: -20, y: -7)
         }
         .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(8)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+        .shadow(color: AppAppearance.popupShadow, radius: 12, y: 4)
         .accessibilityIdentifier("im-message-actions-popover")
     }
 
@@ -916,12 +916,12 @@ private struct MessageActionsPopover: View {
                     .font(AppTypography.symbol(size: 18, weight: .medium))
                     .frame(width: 23)
                 Text(title)
-                    .font(AppTypography.body)
+                    .font(AppTypography.detail)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(AppAppearance.text)
             .padding(.horizontal, 15)
-            .frame(height: 52)
+            .frame(height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1605,7 +1605,7 @@ private struct ClearHistoryDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -4002,7 +4002,7 @@ private struct MessageActionDialog: View {
                             .frame(width: 20, height: 9)
                     }
                 }
-                .shadow(color: Color.black.opacity(0.2), radius: 16, y: 7)
+                .shadow(color: AppAppearance.popupShadow, radius: 14, y: 5)
                 .position(x: centerX, y: centerY)
             }
         }
@@ -4166,7 +4166,7 @@ private struct ForwardMessageDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -7173,7 +7173,7 @@ struct ComposerEditActionBar: View {
                 .padding(.leading, 20)
                 .offset(y: -0.5)
         }
-        .shadow(color: Color.black.opacity(0.14), radius: 11, y: 5)
+        .shadow(color: AppAppearance.popupShadow, radius: 11, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-custom-edit-action-bar")
     }

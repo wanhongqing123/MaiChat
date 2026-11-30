@@ -16,6 +16,8 @@ enum AppAppearance {
 
     // The shared metrics use desktop/Android units. Keep the existing classic
     // iOS 1.5 pt contour and each surface's original corner radius unchanged.
+    // One restrained shadow for app-owned popovers; media pixels are unaffected.
+    static let popupShadow = Color.black.opacity(0.08)
     static let popupBorderWidth = CGFloat(AppTypographyTokens.popupBorderWidth) * 0.75
     static func popupCornerRadius(_ classic: CGFloat) -> CGFloat {
         classic * CGFloat(AppTypographyTokens.popupRadius) / 16

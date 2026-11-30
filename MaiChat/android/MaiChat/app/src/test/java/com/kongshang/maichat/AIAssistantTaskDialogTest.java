@@ -58,6 +58,21 @@ public final class AIAssistantTaskDialogTest {
         assertFalse(dialog.window().isShowing());
         assertEquals(1, requests.size());
     }
+    @Test public void executionHelpDisclosesFullLimitsWithoutRequestOrLosingEditorDraft() throws Exception {
+        open(); list(); click("新建任务");
+        EditText draft = (EditText) tagged(dialog.window().getWindow().getDecorView(), "task_instruction");
+        draft.setText("保留我的草稿");
+        String limits = "执行沿用该会话的模型与审批策略，可能消耗模型额度。所属设备的 MaiChat 须保持运行、唤醒和联网；手机挂起、强制退出或关闭 App 后不保证执行。\n最多显示 200 条任务；这里只显示最近结果。运行中的任务请在聊天中使用停止控制。\n间隔为 60 秒至 366 天。执行结束后跳过已错过的时点，不重叠或补跑积压。";
+        View details = find(limits);
+        assertEquals(View.GONE, details.getVisibility());
+        click("执行说明  ›");
+        assertEquals(View.VISIBLE, details.getVisibility());
+        click("执行说明  ⌄");
+        assertEquals(View.GONE, details.getVisibility());
+        assertEquals("保留我的草稿", draft.getText().toString());
+        assertEquals("Help is presentation only", 1, requests.size());
+        assertNotNull(find("需设备运行、唤醒且在线 · 可能消耗额度"));
+    }
     @Test public void intervalValidationPreservesSecondsAndBounds() {
         assertEquals(0, AIAssistantTaskDialog.intervalSeconds(false, "", 0));
         assertEquals(90, AIAssistantTaskDialog.intervalSeconds(true, "90", 0));

@@ -139,7 +139,7 @@ struct AddContactDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             )
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -786,7 +786,7 @@ struct ContactGroupActionDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 28)
         }
         .accessibilityElement(children: .contain)
@@ -871,7 +871,7 @@ struct RenameContactGroupDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .onAppear {
@@ -934,7 +934,7 @@ struct DeleteContactGroupDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(18), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)
@@ -1027,7 +1027,7 @@ struct MoveContactGroupDialog: View {
                 RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(16), style: .continuous)
                     .strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth)
             )
-            .shadow(color: Color.black.opacity(0.16), radius: 24, y: 10)
+            .shadow(color: AppAppearance.popupShadow, radius: 18, y: 6)
             .padding(.horizontal, 24)
         }
         .accessibilityElement(children: .contain)

@@ -60,6 +60,7 @@ class MarkdownViewTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void actionPopupShadowMarginDismissesWithoutChoosing();
     void initTestCase();
     void selectsAcrossMessages();
     void shortBubbleIsNarrowerThanLongOne();
@@ -93,6 +94,25 @@ private slots:
 private:
     void prepare(MarkdownView& view);
 };
+
+void MarkdownViewTest::actionPopupShadowMarginDismissesWithoutChoosing() {
+    QWidget owner;
+    owner.resize(320, 200);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    ActionPopup popup(&owner);
+    auto* command = popup.addAction(QStringLiteral("Owned action"));
+    QSignalSpy triggered(command, &QAction::triggered);
+    bool dismissed = false;
+    QTimer::singleShot(50, [&] {
+        QTest::mouseClick(&popup, Qt::LeftButton, Qt::NoModifier, QPoint(1, 1));
+        dismissed = !popup.isVisible();
+        popup.close(); // Bound a missing decoration-margin dismissal implementation.
+    });
+    QCOMPARE(popup.exec(owner.mapToGlobal(QPoint(30, 30))), nullptr);
+    QVERIFY(dismissed);
+    QCOMPARE(triggered.size(), 0);
+}
 
 void MarkdownViewTest::initTestCase() {
     // 字体量不出来的话所有几何断言都没意义，先确认平台插件带字体。

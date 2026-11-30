@@ -43,10 +43,12 @@ inline QString decorateStyle(QWidget* owner, QString source) {
     surfaces.prepend(owner);
     for (auto* surface : surfaces) {
         if (!surface->property("maichatPopupSurface").toBool() || surface->objectName().isEmpty()) continue;
+        const QVariant radiusFactor = surface->property("maichatPopupRadiusFactor");
+        const double radius = TypographyTokens::kPopupRadius * (radiusFactor.isValid() ? radiusFactor.toDouble() : 1.0);
         source += QStringLiteral("\nQWidget#%1[maichatPopupSurface=\"true\"]{border:%2px solid %3;border-radius:%4px;}\n")
                       .arg(surface->objectName()).arg(TypographyTokens::kPopupBorderWidth)
                       .arg(QString::fromLatin1(TypographyTokens::kPopupBorderColor))
-                      .arg(TypographyTokens::kPopupRadius);
+                      .arg(radius);
     }
     return source;
 }

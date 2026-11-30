@@ -260,11 +260,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             Gravity.START | Gravity.CENTER_VERTICAL);
         sessionsParams.setMarginStart(dp(16));
         header.addView(sessionsButton, sessionsParams);
-        TextView title = text("创作中心", MaiChatTypographyTokens.Role.HEADING3, MaiChatTheme.TEXT);
-        title.setTypeface(MaiChatTypography.semibold());
-        title.setGravity(Gravity.CENTER);
-        header.addView(title, new FrameLayout.LayoutParams(
-            LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
+        // Keep the header for navigation controls; the chat itself supplies the context.
+        // Accessible names remain on the session and more buttons after removing static copy.
         videoCircleEntry = text("视频圈", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.ACCENT);
         videoCircleEntry.setTypeface(MaiChatTypography.semibold());
         videoCircleEntry.setGravity(Gravity.CENTER);
@@ -2456,14 +2453,14 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         scroll.setFillViewport(false);
         scroll.setClipToPadding(false);
         PopupWindow popup = new PopupWindow(scroll, dp(264), LayoutParams.WRAP_CONTENT, true);
-        // One rounded material surface supplies both the backdrop and the native shadow outline.
-        // Capture once before showing; inline expansion reveals more of the same background.
+        // One neutral shell supplies the contour and modest shadow; inline expansion stays
+        // inside this same popup so keyboard, owner and outside-dismiss behavior is unchanged.
         popup.setBackgroundDrawable(AIAssistantMenuBackdrop.capture(activity, anchor,
             dp(264), dp(2), dp(6)));
         popup.setOutsideTouchable(true);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-        popup.setElevation(dp(20));
+        popup.setElevation(dp(8));
         actionPopup = popup;
         actionScroll = scroll;
         popup.setOnDismissListener(() -> {
@@ -4383,21 +4380,32 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private View actionPanelRow(String title, String value, int titleColor,
                                 OnClickListener action) {
-        LinearLayout row = column();
-        row.setPadding(dp(14), dp(9), dp(14), dp(9));
-        row.setMinimumHeight(dp(52));
+        LinearLayout row = row();
+        row.setPadding(dp(14), dp(6), dp(14), dp(6));
+        row.setMinimumHeight(dp(44));
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setOnClickListener(action);
         row.setClickable(true);
         row.setFocusable(true);
+        // These trailing menu entries share the same icon and label columns as settings.
+        ImageView entryIcon = new ImageView(activity);
+        entryIcon.setImageResource("定时任务".equals(title) ? R.drawable.ic_ai_file : R.drawable.ic_ai_screen);
+        entryIcon.setColorFilter(titleColor);
+        entryIcon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LayoutParams iconParams = new LayoutParams(dp(18), dp(18));
+        iconParams.rightMargin = dp(10);
+        row.addView(entryIcon, iconParams);
         TextView heading = text(title, MaiChatTypographyTokens.Role.DETAIL, titleColor);
         heading.setTypeface(MaiChatTypography.semibold());
-        row.addView(heading, matchWrap());
+        row.addView(heading, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         if (!value.isEmpty()) {
             TextView detail = text(value, MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             detail.setSingleLine(true);
             detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            row.addView(detail, matchWrap());
+            detail.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            LayoutParams params = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+            params.leftMargin = dp(12);
+            row.addView(detail, params);
         }
         return row;
     }

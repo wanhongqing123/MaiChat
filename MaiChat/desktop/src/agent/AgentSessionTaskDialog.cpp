@@ -224,6 +224,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     runtime_->request = std::move(request);
     setObjectName(QStringLiteral("agentSessionTaskDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRadiusFactor", 1.25);
     setWindowTitle(QStringLiteral("定时任务 · %1").arg(ownerTitle));
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowModality(Qt::NonModal);
@@ -235,9 +236,10 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
         QListWidget,QScrollArea {background:transparent;border:0;outline:0;}
         QWidget#agentScheduledTaskFields {background:#ffffff;border:0;}
         QFrame#agentScheduledTaskSchedule,QFrame#agentScheduledTaskAdvancedPanel {
-            background:#ffffff;border:1px solid #ededed;border-radius:14px;}
+            background:#ffffff;border:1px solid #dedede;border-radius:12px;}
         QLineEdit#agentScheduledTaskTitle,QTextEdit#agentScheduledTaskInstruction {
-            border:1px solid #ededed;border-radius:14px;padding:12px;}
+            border:1px solid #dedede;border-radius:12px;padding:12px 14px;}
+        QLineEdit#agentScheduledTaskTitle {font-size:@body;font-weight:500;}
         QFrame#agentScheduledTaskSchedule QComboBox,QFrame#agentScheduledTaskSchedule QSpinBox,
         QFrame#agentScheduledTaskSchedule QDateTimeEdit {background:transparent;border:0;padding:6px 26px 6px 4px;}
         QPushButton#agentScheduledTaskAdvanced {background:transparent;border:0;color:#737373;text-align:left;padding:6px 0;}
@@ -247,9 +249,12 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
         QPushButton:focus {border-color:#b3b3b3;}
         QPushButton:disabled {color:#a3a3a3;}
         QPushButton[compactIcon="true"] {padding:0;}
+        QPushButton#agentScheduledTaskClose {background:transparent;color:#737373;border:0;}
+        QPushButton#agentScheduledTaskClose:hover {background:#f5f5f5;}
         QPushButton#agentScheduledTaskNew,QPushButton#agentScheduledTaskSave {background:#171717;color:#ffffff;}
         QPushButton#agentScheduledTaskNew:hover,QPushButton#agentScheduledTaskSave:hover {background:#404040;}
-        QPushButton#agentScheduledTaskCancel,QPushButton#agentScheduledTaskConfirmCancel {color:#c62828;background:#f5f5f5;}
+        QPushButton#agentScheduledTaskCancel,QPushButton#agentScheduledTaskConfirmCancel {color:#c62828;background:transparent;}
+        QPushButton#agentScheduledTaskCancel:hover,QPushButton#agentScheduledTaskConfirmCancel:hover {background:#fff1f1;}
         QLineEdit,QTextEdit,QDateTimeEdit,QSpinBox,QComboBox {background:#ffffff;color:#171717;
             border:1px solid #dedede;border-radius:8px;padding:6px;font-family:@font;font-size:@detail;}
         QLineEdit:focus,QTextEdit:focus,QDateTimeEdit:focus {border-color:#b3b3b3;}
@@ -428,6 +433,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     actions->addStretch(1);
     runtime_->save = new QPushButton(QStringLiteral("保存更改"), runtime_->editorActions);
     runtime_->save->setObjectName(QStringLiteral("agentScheduledTaskSave"));
+    runtime_->save->setMinimumHeight(UiZoom::s(38));
     actions->addWidget(runtime_->save);
     editorColumn->addWidget(runtime_->editorActions);
     runtime_->cancelConfirmation = new QFrame(editor);
@@ -667,7 +673,9 @@ void AgentSessionTaskDialog::updatePagePresentation() {
         const int margin = UiZoom::s(editing ? 24 : 16);
         root->setContentsMargins(margin, UiZoom::s(editing ? 24 : 14), margin, UiZoom::s(editing ? 20 : 12));
     }
-    runtime_->boundary->setVisible(!editing);
+    // Keep the concise execution boundary visible; full details remain in the
+    // advanced section/tool tip instead of competing with the editor fields.
+    runtime_->boundary->setVisible(true);
     updateEditorShade();
     positionForAnchor();
 }

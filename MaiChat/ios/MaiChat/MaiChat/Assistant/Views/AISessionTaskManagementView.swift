@@ -17,6 +17,7 @@ struct AISessionTaskManagementView: View {
     @State private var editor: EditorItem?
     @State private var cancelTarget: AISessionTaskSummary?
     @State private var cancelRetry = AISessionTaskRetryIdentity()
+    @State private var showsDetails = false
 
     private struct EditorItem: Identifiable {
         let id = UUID()
@@ -26,95 +27,110 @@ struct AISessionTaskManagementView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Group {
-                    Section {
-                        Text("执行设备：\(owner.displayName)")
-                            .font(AppTypography.detail.weight(.semibold))
-                        Text("所属应用须保持运行，设备唤醒且在线。手机被挂起或强制退出时不能保证准时。任务可能消耗模型额度，执行时仍遵守会话的正常权限。")
-                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                            .accessibilityIdentifier("ai-session-tasks-runtime-notice")
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text("定时任务").font(AppTypography.title.weight(.semibold))
+                    Spacer()
+                    Button { start { await load(reset: true) } } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 36, height: 44)
                     }
-                    if let error {
+                    .disabled(loading).accessibilityLabel("刷新任务")
+                    Button { operation?.cancel(); dismiss() } label: {
+                        Image(systemName: "xmark").frame(width: 36, height: 44)
+                    }
+                    .accessibilityLabel("关闭").accessibilityIdentifier("ai-session-tasks-close")
+                }
+                .buttonStyle(.plain).foregroundStyle(AppAppearance.text)
+                .padding(.horizontal, 20).padding(.vertical, 6)
+                Divider().overlay(AppAppearance.border.opacity(0.5))
+                List {
+                    Group {
                         Section {
-                            Text(error).foregroundStyle(AppAppearance.danger).font(AppTypography.detail)
-                                .accessibilityIdentifier("ai-session-tasks-error")
-                            Button("重新读取") { start { await load(reset: true) } }
-                                .disabled(loading)
+                            HStack {
+                                Text("执行设备").foregroundStyle(AppAppearance.secondary)
+                                Spacer()
+                                Text(owner.displayName)
+                            }.font(AppTypography.detail)
+                            Text("所属应用需保持运行、设备唤醒且在线，任务可能消耗模型额度。")
+                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                                .accessibilityIdentifier("ai-session-tasks-runtime-notice")
+                        }
+                        if let error {
+                            Section {
+                                Text(error).foregroundStyle(AppAppearance.danger).font(AppTypography.detail)
+                                    .accessibilityIdentifier("ai-session-tasks-error")
+                                Button("重新读取") { start { await load(reset: true) } }.disabled(loading)
+                            }
+                        }
+                        Section {
+                            Button { editor = EditorItem(task: nil, instruction: "") } label: {
+                                Label("新建定时任务", systemImage: "plus")
+                                    .font(AppTypography.detail.weight(.medium))
+                            }
+                            .disabled(loading).accessibilityIdentifier("ai-session-tasks-create")
+                            if loading { ProgressView("正在读取任务…") }
+                            if loaded && tasks.isEmpty && error == nil {
+                                Text("这个会话还没有定时任务").foregroundStyle(AppAppearance.secondary)
+                                    .accessibilityIdentifier("ai-session-tasks-empty")
+                            }
+                            ForEach(tasks) { task in
+                                VStack(alignment: .leading, spacing: 7) {
+                                    Button { start { await open(task) } } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            HStack(alignment: .firstTextBaseline) {
+                                                Text(task.title).font(AppTypography.detail.weight(.medium))
+                                                Spacer(minLength: 10)
+                                                Text(task.statusText).font(AppTypography.metadata)
+                                                    .foregroundStyle(AppAppearance.secondary)
+                                            }
+                                            Text("\(task.intervalText) · \(task.canEdit ? "下次执行" : "计划时间") \(dateText(task.executeAtMs))")
+                                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                                            if task.lastFinishedMs > 0 {
+                                                Text("最近结束：\(dateText(task.lastFinishedMs)) · \(task.lastOutcome == "completed" ? "成功" : "失败")")
+                                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                                            }
+                                        }.frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain).disabled(loading)
+                                    .accessibilityIdentifier("ai-session-task-" + task.taskID)
+                                    if !task.error.isEmpty {
+                                        Text(task.error + (task.errorTruncated ? "（错误摘要已截断）" : ""))
+                                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
+                                    }
+                                    if task.canEdit {
+                                        // Preserve the independent hit target: cancel must not open the editor.
+                                        Button("取消任务", role: .destructive) { cancelTarget = task }
+                                            .buttonStyle(.borderless).foregroundStyle(AppAppearance.danger)
+                                            .font(AppTypography.metadata).disabled(loading)
+                                            .accessibilityIdentifier("ai-session-task-cancel-" + task.taskID)
+                                    }
+                                }.padding(.vertical, 8)
+                            }
+                            if hasMore {
+                                Button("继续读取") { start { await load(reset: false) } }.disabled(loading)
+                            }
+                        } header: { Text("当前会话").font(AppTypography.metadata) }
+                        Section {
+                            DisclosureGroup("任务说明", isExpanded: $showsDetails) {
+                                Text("最多展示 200 条任务记录，不会删除更早的历史。重复为固定间隔，不是日历或夏令时规则。运行中的任务请通过会话的停止操作处理。")
+                                Text("手机被挂起或强制退出时不能保证准时；执行仍遵守会话的正常模型与权限。")
+                            }
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                         }
                     }
-                    Section {
-                        Button { editor = EditorItem(task: nil, instruction: "") } label: {
-                            Label("新建定时任务", systemImage: "plus")
-                        }
-                        .disabled(loading).accessibilityIdentifier("ai-session-tasks-create")
-                        if loading { ProgressView("正在读取任务…") }
-                        if loaded && tasks.isEmpty && error == nil {
-                            Text("这个会话还没有定时任务").foregroundStyle(AppAppearance.secondary)
-                                .accessibilityIdentifier("ai-session-tasks-empty")
-                        }
-                        ForEach(tasks) { task in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Button { start { await open(task) } } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack {
-                                            Text(task.title).font(AppTypography.detail.weight(.semibold))
-                                            Spacer()
-                                            Text(task.statusText).font(AppTypography.metadata)
-                                                .foregroundStyle(AppAppearance.secondary)
-                                        }
-                                        Text(task.intervalText).font(AppTypography.metadata)
-                                        Text("\(task.canEdit ? "下次执行" : "计划时间")：\(dateText(task.executeAtMs))")
-                                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                                        if task.lastFinishedMs > 0 {
-                                            Text("最近结束：\(dateText(task.lastFinishedMs)) · \(task.lastOutcome == "completed" ? "成功" : "失败")")
-                                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain).disabled(loading)
-                                .accessibilityIdentifier("ai-session-task-" + task.taskID)
-                                if !task.error.isEmpty {
-                                    Text(task.error + (task.errorTruncated ? "（错误摘要已截断）" : ""))
-                                        .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
-                                }
-                                if task.canEdit {
-                                    // List 内两个按钮必须各自处理命中，取消不能被自动行操作带去详情。
-                                    Button("取消任务", role: .destructive) { cancelTarget = task }
-                                        .buttonStyle(.borderless)
-                                        .foregroundStyle(AppAppearance.danger)
-                                        .font(AppTypography.metadata).disabled(loading)
-                                        .accessibilityIdentifier("ai-session-task-cancel-" + task.taskID)
-                                }
-                            }.padding(.vertical, 4)
-                        }
-                        if hasMore {
-                            Button("继续读取") { start { await load(reset: false) } }.disabled(loading)
-                        }
-                    } header: { Text("当前会话") }
-                      footer: { Text("最多展示 200 条任务记录，不会删除更早的历史。重复为固定间隔，不是日历或夏令时规则。运行中的任务请通过会话的停止操作处理。") }
+                    .listRowBackground(AppAppearance.panel)
                 }
-                .listRowBackground(AppAppearance.panel)
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .background(AppAppearance.panel)
             }
-            .scrollContentBackground(.hidden)
-            .background(AppAppearance.groupedPage)
-            .appNavigationTitle("定时任务")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { operation?.cancel(); dismiss() }
-                        .accessibilityIdentifier("ai-session-tasks-close")
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { start { await load(reset: true) } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(loading).accessibilityLabel("刷新任务")
-                }
-            }
+            .background(AppAppearance.panel)
+            .toolbar(.hidden, for: .navigationBar)
             .task { await load(reset: true) }
             .onDisappear { operation?.cancel() }
             .onChange(of: model.sessionTaskOwner?.id) { value in
                 if value != owner.id { operation?.cancel(); dismiss() }
             }
-            .sheet(item: $editor) {value in
+            .sheet(item: $editor) { value in
                 AppSheetSurface {
                     AISessionTaskEditor(model: model, owner: owner, task: value.task,
                         originalInstruction: value.instruction) {
@@ -216,6 +232,7 @@ private struct AISessionTaskEditor: View {
     @State private var seconds: String
     @State private var error: String?
     @State private var saving = false
+    @State private var showsAdvanced = false
     @State private var operation: Task<Void, Never>?
     @State private var retry = AISessionTaskRetryIdentity()
 
@@ -233,51 +250,73 @@ private struct AISessionTaskEditor: View {
     private var editable: Bool { task?.canEdit ?? true }
     var body: some View {
         NavigationStack {
-            Form {
-                Group {
-                    Section("任务内容") {
-                        TextField("标题", text: $title).disabled(!editable || saving)
-                            .accessibilityIdentifier("ai-task-title")
-                        Text("\(title.utf8.count)/240 字节").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                        TextEditor(text: $instruction).font(AppTypography.detail).frame(minHeight: 150)
-                            .disabled(!editable || saving).accessibilityIdentifier("ai-task-instruction")
-                        Text("\(instruction.utf8.count)/16384 字节").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    }
-                    Section("执行安排") {
-                        DatePicker("首次／下次执行", selection: $date).disabled(!editable || saving)
-                        Text("时区：\(TimeZone.current.identifier)").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                        Toggle("按固定间隔重复", isOn: $repeating).disabled(!editable || saving)
-                            .accessibilityIdentifier("ai-task-repeating")
-                        if repeating {
-                            TextField("间隔（秒）", text: $seconds).keyboardType(.numberPad)
-                                .disabled(!editable || saving).accessibilityIdentifier("ai-task-repeat-seconds")
-                            Text("60–31622400 秒；例如 3600 为每小时，86400 为每 24 小时。")
-                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                        }
-                        Text("在所属设备应用运行、唤醒且在线时执行；按会话执行时的模型与权限运行，可能消耗模型额度。固定间隔不随日历或夏令时改变。")
-                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    }
-                    if !editable { Text("已开始或结束的任务仅供查看，不会修改或中断当前轮次。") }
-                    if let error { Text(error).foregroundStyle(AppAppearance.danger).accessibilityIdentifier("ai-task-editor-error") }
-                    if saving { ProgressView("正在保存…") }
-                }
-                .listRowBackground(AppAppearance.panel)
-            }
-            .scrollContentBackground(.hidden)
-            .background(AppAppearance.groupedPage)
-            .appNavigationTitle(task == nil ? "新建定时任务" : "任务详情")
-            .interactiveDismissDisabled(saving)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("返回") { operation?.cancel(); dismiss() }.disabled(saving)
-                }
-                if editable {
-                    ToolbarItem(placement: .confirmationAction) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button("返回") { operation?.cancel(); dismiss() }
+                        .disabled(saving).frame(minWidth: 44, minHeight: 44)
+                    Spacer(minLength: 8)
+                    Text(task == nil ? "新建定时任务" : "任务详情")
+                        .font(AppTypography.title.weight(.semibold))
+                    Spacer(minLength: 8)
+                    if editable {
                         Button(task == nil ? "创建" : "保存") { operation = Task { await save() } }
+                            .font(AppTypography.detail.weight(.semibold))
+                            .foregroundStyle(AppAppearance.onAccent)
+                            .padding(.horizontal, 14).frame(height: 36)
+                            .background(AppAppearance.accent, in: RoundedRectangle(cornerRadius: 8))
                             .disabled(saving).accessibilityIdentifier("ai-task-save")
                     }
                 }
+                .buttonStyle(.plain).foregroundStyle(AppAppearance.text)
+                .padding(.horizontal, 20).padding(.vertical, 6)
+                Divider().overlay(AppAppearance.border.opacity(0.5))
+                // Keep the ordinary Form and native date picker; only its visual
+                // grouping changes. Draft fields and their state identity stay here.
+                Form {
+                    Group {
+                        Section {
+                            TextField("任务名称", text: $title).font(AppTypography.detail.weight(.medium))
+                                .disabled(!editable || saving).accessibilityIdentifier("ai-task-title")
+                            TextEditor(text: $instruction).font(AppTypography.detail).frame(minHeight: 130)
+                                .disabled(!editable || saving).accessibilityIdentifier("ai-task-instruction")
+                            HStack {
+                                Text("名称 \(title.utf8.count)/240 字节")
+                                Spacer()
+                                Text("内容 \(instruction.utf8.count)/16384 字节")
+                            }.font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                        }
+                        Section {
+                            DatePicker("执行时间", selection: $date).disabled(!editable || saving)
+                            Toggle("按固定间隔重复", isOn: $repeating).disabled(!editable || saving)
+                                .accessibilityIdentifier("ai-task-repeating")
+                            if repeating {
+                                TextField("间隔（秒）", text: $seconds).keyboardType(.numberPad)
+                                    .disabled(!editable || saving).accessibilityIdentifier("ai-task-repeat-seconds")
+                                Text("60–31622400 秒；3600 为每小时，86400 为每 1 天。")
+                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                            }
+                        } header: { Text("执行安排").font(AppTypography.metadata) }
+                        Section {
+                            DisclosureGroup("高级", isExpanded: $showsAdvanced) {
+                                LabeledContent("执行设备", value: owner.displayName)
+                                LabeledContent("时区", value: TimeZone.current.identifier)
+                                Text("执行时沿用当前会话的模型和权限。固定间隔不随日历或夏令时改变。")
+                            }
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                            Text("需所属应用运行、设备唤醒且在线 · 可能消耗模型额度")
+                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                        }
+                        if !editable { Text("已开始或结束的任务仅供查看，不会修改或中断当前轮次。") }
+                        if let error { Text(error).foregroundStyle(AppAppearance.danger).accessibilityIdentifier("ai-task-editor-error") }
+                        if saving { ProgressView("正在保存…") }
+                    }
+                    .listRowBackground(AppAppearance.panel)
+                }
+                .scrollContentBackground(.hidden).background(AppAppearance.panel)
             }
+            .background(AppAppearance.panel)
+            .toolbar(.hidden, for: .navigationBar)
+            .interactiveDismissDisabled(saving)
             .onDisappear { operation?.cancel() }
             .onChange(of: model.sessionTaskOwner?.id) { value in
                 if value != owner.id { operation?.cancel(); dismiss() }

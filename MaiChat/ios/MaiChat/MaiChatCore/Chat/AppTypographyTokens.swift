@@ -88,7 +88,7 @@ public enum AppTypographyTokens {
     public static let codeStringColor: UInt32 = 0x525252
     public static let codeCommentColor: UInt32 = 0x737373
     public static let codeNumberColor: UInt32 = 0x404040
-    public static let popupBorderColor: UInt32 = 0x737373
+    public static let popupBorderColor: UInt32 = 0x929292
     public static let controlBorderColor: UInt32 = 0xb3b3b3
     public static let onAccentColor: UInt32 = 0xffffff
     public static let textDarkColor: UInt32 = 0xf5f5f5
@@ -132,7 +132,7 @@ public enum AppTypographyTokens {
     public static let codeStringDarkColor: UInt32 = 0xd4d4d4
     public static let codeCommentDarkColor: UInt32 = 0xa3a3a3
     public static let codeNumberDarkColor: UInt32 = 0xbbbbbb
-    public static let popupBorderDarkColor: UInt32 = 0xa3a3a3
+    public static let popupBorderDarkColor: UInt32 = 0x737373
     public static let controlBorderDarkColor: UInt32 = 0x737373
     public static let onAccentDarkColor: UInt32 = 0x171717
     public static let lineGapRatio: Double = 0.375

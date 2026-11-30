@@ -61,7 +61,7 @@
     "codeString": "#525252",
     "codeComment": "#737373",
     "codeNumber": "#404040",
-    "popupBorder": "#737373",
+    "popupBorder": "#929292",
     "controlBorder": "#b3b3b3",
     "onAccent": "#ffffff"
   },
@@ -116,7 +116,7 @@
     "codeString": "#d4d4d4",
     "codeComment": "#a3a3a3",
     "codeNumber": "#bbbbbb",
-    "popupBorder": "#a3a3a3",
+    "popupBorder": "#737373",
     "controlBorder": "#737373",
     "onAccent": "#171717"
   },

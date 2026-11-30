@@ -66,7 +66,7 @@ public final class MaiChatTypographyTokens {
     public static final int CODESTRING_COLOR = 0xff525252;
     public static final int CODECOMMENT_COLOR = 0xff737373;
     public static final int CODENUMBER_COLOR = 0xff404040;
-    public static final int POPUPBORDER_COLOR = 0xff737373;
+    public static final int POPUPBORDER_COLOR = 0xff929292;
     public static final int CONTROLBORDER_COLOR = 0xffb3b3b3;
     public static final int ONACCENT_COLOR = 0xffffffff;
     public static final int TEXT_DARK_COLOR = 0xfff5f5f5;
@@ -110,7 +110,7 @@ public final class MaiChatTypographyTokens {
     public static final int CODESTRING_DARK_COLOR = 0xffd4d4d4;
     public static final int CODECOMMENT_DARK_COLOR = 0xffa3a3a3;
     public static final int CODENUMBER_DARK_COLOR = 0xffbbbbbb;
-    public static final int POPUPBORDER_DARK_COLOR = 0xffa3a3a3;
+    public static final int POPUPBORDER_DARK_COLOR = 0xff737373;
     public static final int CONTROLBORDER_DARK_COLOR = 0xff737373;
     public static final int ONACCENT_DARK_COLOR = 0xff171717;
     public static final float LINEGAP_RATIO = 0.375f;

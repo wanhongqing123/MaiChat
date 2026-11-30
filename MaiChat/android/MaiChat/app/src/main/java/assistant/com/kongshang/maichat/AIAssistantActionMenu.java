@@ -71,7 +71,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         modelChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         modelHeading = heading("主模型", R.drawable.ic_ai_menu_cpu, modelValue, modelChevron,
             ignored -> toggle(MODEL_SECTION));
-        addView(modelHeading, match(dp(52)));
+        addView(modelHeading, match(dp(44)));
         String[] titles = {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
             AIAssistantModelSettings.OPENROUTER_MODEL, "Claude Opus 5.5", "Particle-1（免费）", "GPT-6.1 Sol", "本地模型"};
         modelGroup = options(remote ? java.util.Arrays.copyOf(titles, models.length) : titles, models,
@@ -83,7 +83,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         effortChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         effortHeading = heading("思考强度", R.drawable.ic_ai_menu_sparkles, effortValue, effortChevron,
             ignored -> toggle(EFFORT_SECTION));
-        addView(effortHeading, match(dp(52)));
+        addView(effortHeading, match(dp(44)));
         effortGroup = options(new String[]{"低", "中", "高", "超高", "最高"}, EFFORTS,
             effortChoices, effortChecks, EFFORT_SECTION);
         addView(effortGroup, match(LayoutParams.WRAP_CONTENT));
@@ -93,7 +93,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         policyChevron = icon(R.drawable.ic_ai_menu_chevron, MaiChatTheme.TEXT);
         policyHeading = heading("操作权限", R.drawable.ic_ai_menu_shield, policyValue, policyChevron,
             ignored -> toggle(POLICY_SECTION));
-        addView(policyHeading, match(dp(52)));
+        addView(policyHeading, match(dp(44)));
         policyGroup = options(new String[]{"请求批准", "帮我批准", "完全访问"}, POLICIES,
             policyChoices, policyChecks, POLICY_SECTION);
         TextView explanation = text("完全访问免除一般操作确认；付费任务仍需批准。", MaiChatTypographyTokens.Role.METADATA,
@@ -192,18 +192,17 @@ final class AIAssistantActionMenu extends LinearLayout {
         LinearLayout group = new LinearLayout(getContext());
         group.setOrientation(VERTICAL);
         group.setPadding(0, dp(4), 0, dp(4));
-        // The user's iOS reference has a rounded inset surface for the expanded choices.
-        group.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 14, getContext()));
-        group.setClipToOutline(true);
+        // Checks distinguish the selected choice; a transparent group preserves the outer
+        // contour during expansion instead of painting over its vertical edges.
+        group.setBackgroundColor(Color.TRANSPARENT);
         for (int i = 0; i < values.length; i++) {
             String value = values[i];
             LinearLayout row = new LinearLayout(getContext());
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(44), 0, dp(44), 0);
+            row.setPadding(dp(42), 0, dp(18), 0);
             row.setContentDescription(titles[i]);
             row.setFocusable(true);
             TextView title = text(titles[i], MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
-            title.setTypeface(medium());
             row.addView(title, new LayoutParams(0, -2, 1));
             ImageView check = icon(R.drawable.ic_ai_menu_check, MaiChatTheme.ACCENT);
             row.addView(check, new LayoutParams(dp(12), dp(12)));
@@ -220,7 +219,7 @@ final class AIAssistantActionMenu extends LinearLayout {
             });
             choices.add(row);
             checks.add(check);
-            group.addView(row, match(dp(38)));
+            group.addView(row, match(dp(44)));
         }
         return group;
     }
@@ -234,27 +233,25 @@ final class AIAssistantActionMenu extends LinearLayout {
         row.setFocusable(true);
         row.setOnClickListener(clicked);
         int color = value == null ? MaiChatTheme.DANGER : MaiChatTheme.TEXT;
-        // SF symbols share an 18pt column but are not forced into the same square: sparkles
-        // and trash are taller. Menu-only vectors preserve their actual visible path size.
+        // Keep a consistent icon column without changing the vectors' visible proportions.
         int iconHeight = drawable == R.drawable.ic_ai_menu_sparkles ? 22
             : drawable == R.drawable.ic_ai_menu_trash ? 20 : 18;
         row.addView(icon(drawable, color), new LayoutParams(dp(18), dp(iconHeight)));
-        LinearLayout labels = new LinearLayout(getContext());
-        labels.setOrientation(VERTICAL);
-        labels.setGravity(Gravity.CENTER_VERTICAL);
-        TextView caption = text(title, MaiChatTypographyTokens.Role.BODY, color);
+        TextView caption = text(title, MaiChatTypographyTokens.Role.DETAIL, color);
         caption.setTypeface(medium());
-        labels.addView(caption, match(LayoutParams.WRAP_CONTENT));
+        LayoutParams captionParams = new LayoutParams(value == null ? 0 : LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT, value == null ? 1 : 0);
+        captionParams.leftMargin = dp(10);
+        row.addView(caption, captionParams);
         if (value != null) {
             value.setSingleLine(true);
             value.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            LayoutParams detail = match(LayoutParams.WRAP_CONTENT);
-            detail.topMargin = dp(2);
-            labels.addView(value, detail);
+            value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            LayoutParams detail = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+            detail.leftMargin = dp(8);
+            detail.rightMargin = dp(8);
+            row.addView(value, detail);
         }
-        LayoutParams labelParams = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
-        labelParams.leftMargin = dp(12);
-        row.addView(labels, labelParams);
         if (chevron != null) row.addView(chevron, new LayoutParams(dp(11), dp(11)));
         return row;
     }

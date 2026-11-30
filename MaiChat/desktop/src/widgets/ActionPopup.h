@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QHideEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
 #include <QScreen>
@@ -23,9 +24,16 @@ public:
     explicit ActionPopup(QWidget* parent = nullptr)
         : QFrame(nullptr, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint), owner_(parent) {
         setObjectName(QStringLiteral("messageActionPopup"));
-        setAutoFillBackground(true);
+        setAutoFillBackground(false);
+        setAttribute(Qt::WA_TranslucentBackground);
         setFocusPolicy(Qt::StrongFocus);
-        layout_ = new QVBoxLayout(this);
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(10, 8, 10, 16);
+        surface_ = new QFrame(this);
+        surface_->setObjectName(QStringLiteral("messageActionPopupSurface"));
+        surface_->setAutoFillBackground(true);
+        outer->addWidget(surface_);
+        layout_ = new QVBoxLayout(surface_);
         layout_->setContentsMargins(6, 6, 6, 6);
         layout_->setSpacing(0);
         // This synchronous popup lives on the caller's stack. Borrow the owner
@@ -36,6 +44,11 @@ public:
             connect(parent, &QObject::destroyed, this, [this] { chosen_.clear(); close(); loop_.quit(); });
         }
     }
+
+    // The carrier reserves room for decoration. Actions and their ownership
+    // remain on this stack popup; the UI layer styles only the inner card.
+    QFrame* surface() const { return surface_; }
+    QVBoxLayout* contentLayout() const { return layout_; }
 
     QAction* addAction(const QString& text) { return addAction(QIcon(), text); }
     QAction* addAction(const QIcon& icon, const QString& text) {
@@ -110,6 +123,14 @@ protected:
     void keyPressEvent(QKeyEvent* event) override {
         if (!handleKey(event)) QFrame::keyPressEvent(event);
     }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (!surface_->geometry().contains(event->pos())) {
+            close();
+            event->accept();
+            return;
+        }
+        QFrame::mousePressEvent(event);
+    }
     void hideEvent(QHideEvent* event) override {
         loop_.quit();
         QFrame::hideEvent(event);
@@ -140,6 +161,7 @@ private:
         return true;
     }
     QVBoxLayout* layout_ = nullptr;
+    QFrame* surface_ = nullptr;
     QPointer<QWidget> owner_;
     QList<QToolButton*> buttons_;
     QPointer<QAction> chosen_;

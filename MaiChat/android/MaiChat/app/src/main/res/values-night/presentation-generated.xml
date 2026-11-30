@@ -42,7 +42,7 @@
     <color name="maichat_style_code_string">#d4d4d4</color>
     <color name="maichat_style_code_comment">#a3a3a3</color>
     <color name="maichat_style_code_number">#bbbbbb</color>
-    <color name="maichat_style_popup_border">#a3a3a3</color>
+    <color name="maichat_style_popup_border">#737373</color>
     <color name="maichat_style_control_border">#737373</color>
     <color name="maichat_style_on_accent">#171717</color>
     <color name="maichat_style_button_normal">#404040</color>

@@ -8,6 +8,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPixmap>
+#include <QGraphicsDropShadowEffect>
 
 #include "ui/UiZoom.h"
 #include "widgets/ActionPopup.h"
@@ -83,23 +84,37 @@ inline void applyStyle(QMenu& menu) {
 // The same IM visual language on ordinary widgets, with explicit disabled
 // feedback and keyboard focus. No QMenu or platform menu participates here.
 inline void applyStyle(ActionPopup& menu) {
-    menu.setProperty("maichatPopupSurface", true);
+    menu.setProperty("maichatPopupSurface", false);
+    menu.surface()->setProperty("maichatPopupSurface", true);
+    menu.surface()->setProperty("maichatPopupRadiusFactor", 0.875);
     menu.setAttribute(Qt::WA_TranslucentBackground);
-    menu.layout()->setContentsMargins(UiZoom::s(6), UiZoom::s(6), UiZoom::s(6), UiZoom::s(6));
-    menu.layout()->setSpacing(UiZoom::s(2));
+    menu.layout()->setContentsMargins(UiZoom::s(10), UiZoom::s(8), UiZoom::s(10), UiZoom::s(16));
+    menu.contentLayout()->setContentsMargins(UiZoom::s(6), UiZoom::s(6), UiZoom::s(6), UiZoom::s(6));
+    menu.contentLayout()->setSpacing(UiZoom::s(1));
+    if (menu.surface()->graphicsEffect() == nullptr) {
+        auto* shadow = new QGraphicsDropShadowEffect(menu.surface());
+        shadow->setBlurRadius(UiZoom::s(20));
+        shadow->setOffset(0, UiZoom::s(5));
+        shadow->setColor(QColor(0, 0, 0, 26));
+        menu.surface()->setGraphicsEffect(shadow);
+    }
     UiZoom::setStyle(&menu, QStringLiteral(R"(
         QFrame#messageActionPopup {
+            background: transparent;
+            border: none;
+        }
+        QFrame#messageActionPopupSurface {
             background: #ffffff;
             border: 1px solid #dedede;
-            border-radius: 10px;
+            border-radius: 14px;
         }
         QToolButton#messageActionPopupItem {
             background: transparent;
             border: none;
             color: #262626;
             font-size: @detail;
-            padding: 8px 36px 8px 10px;
-            border-radius: 6px;
+            padding: 8px 18px 8px 10px;
+            border-radius: 8px;
             text-align: left;
         }
         QToolButton#messageActionPopupItem:hover,
@@ -114,9 +129,9 @@ inline void applyStyle(ActionPopup& menu) {
             background: transparent;
         }
         QFrame#messageActionPopupSeparator {
-            background: #f0f0f0;
+            background: #ededed;
             border: none;
-            margin: 5px 6px;
+            margin: 5px 8px;
             min-height: 1px;
         }
     )"));

@@ -1342,7 +1342,7 @@ private struct AIHeader: View {
             }
             AIHeaderButton(systemImage: "ellipsis", label: "更多", action: openActions)
         }
-        .overlay { AppPageTitle("创作中心").allowsHitTesting(false) }
+        // Static title removed; keep session/task/more actions and their labels.
         .padding(.horizontal, 16).frame(height: 54)
         .foregroundStyle(AppAppearance.text)
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
@@ -1359,7 +1359,6 @@ private struct AIHeaderButton: View {
         Button(action: action) {
             Image(systemName: systemImage).font(AppTypography.symbol(size: 16, weight: .semibold))
                 .frame(width: 34, height: 34)
-                .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 10))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(AppAppearance.text).accessibilityLabel(label)
@@ -1500,7 +1499,7 @@ private struct AIActionPanel: View {
             .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
             .clipShape(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
             .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
-            .shadow(color: Color.black.opacity(0.14), radius: 20, y: 8)
+            .shadow(color: AppAppearance.popupShadow, radius: 16, y: 6)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ai-action-panel")
     }
@@ -1519,19 +1518,18 @@ private struct AIActionPanel: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: image).frame(width: 18)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(AppTypography.detail.weight(.medium))
-                    Text(value).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
+                Text(title).font(AppTypography.detail)
+                Spacer(minLength: 8)
+                Text(value).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 108, alignment: .trailing)
                 Image(systemName: "chevron.right")
                     .font(AppTypography.symbol(size: 11, weight: .semibold))
                     .rotationEffect(.degrees(expandedSection == section ? 90 : 0))
             }
             .foregroundStyle(AppAppearance.text)
             .padding(.horizontal, 14)
-            .frame(height: 52)
+            .frame(height: 46)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

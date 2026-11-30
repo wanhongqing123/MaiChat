@@ -5,6 +5,25 @@ import XCTest
 import UIKit
 
 final class AIAssistantUITests: XCTestCase {
+    @MainActor func testConversationHeaderKeepsActionsWithoutStaticTitle() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--app-bars-layout-ui-test", "--markdown-breaks-ui-test", "--typography-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
+        app.buttons["创作中心"].tap()
+        XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["创作中心"].exists)
+        XCTAssertFalse(app.staticTexts["工作助手"].exists)
+        XCTAssertTrue(app.buttons["对话列表"].isHittable)
+        XCTAssertTrue(app.buttons["ai-session-tasks-entry"].isHittable)
+        XCTAssertTrue(app.buttons["更多"].isHittable)
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["主模型"].waitForExistence(timeout: 5))
+    }
+
     @MainActor private func launchEmptyCompletionShape(_ shape: String, boundaries: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-history-ui-test", "--ai-empty-completion-ui-test"]

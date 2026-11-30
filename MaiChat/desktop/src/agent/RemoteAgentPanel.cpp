@@ -826,14 +826,10 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(UiZoom::s(16), 0, UiZoom::s(16), 0);
     headerLayout->addSpacing(UiZoom::s(34));
-    auto* title = new QLabel(QStringLiteral("创作中心"), header);
-    title->setObjectName(QStringLiteral("remoteAgentHeaderTitle"));
-    QFont titleFont = title->font();
-    titleFont.setPixelSize(UiZoom::s(18));
-    titleFont.setBold(true);
-    UiZoom::setFont(title, UiZoom::TextRole::Heading3, titleFont);
-    title->setAlignment(Qt::AlignCenter);
-    headerLayout->addWidget(title, 1);
+    // The static page heading was removed at the user's request. Dynamic
+    // context/usage information and the task/more controls keep their slots.
+    header->setAccessibleName(QStringLiteral("远程创作会话工具栏"));
+    headerLayout->addStretch(1);
     runtime_->contextUsageBar = new QProgressBar(header);
     runtime_->contextUsageBar->setObjectName(QStringLiteral("remoteAgentContextUsageBar"));
     runtime_->contextUsageBar->setRange(0, 100);
