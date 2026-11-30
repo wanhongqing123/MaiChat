@@ -3466,6 +3466,7 @@ private struct MessageBubbleView: View {
     let reply: () -> Void
     let openQuote: (RemoteIMQuote) -> Void
     @State private var actionSourceFrame: CGRect = .zero
+    @State private var actionSourceFrameReader: (() -> CGRect)?
     @State private var isActionPressing = false
     @State private var requestsAccessibilityActions = false
     @State private var textSelectionController = MessageTextSelectionController()
@@ -3497,7 +3498,10 @@ private struct MessageBubbleView: View {
             minimumDuration: 0.42,
             perform: {
                 guard !isSelectingText else { return }
-                showActions(actionSourceFrame)
+                // 滚动、导航安全区或图片解码后的布局可能晚于 onAppear；
+                // pressing 的状态观察也不保证先于 perform，必须在实际触发时读取现值。
+                let frame = actionSourceFrameReader?() ?? actionSourceFrame
+                showActions(frame)
             },
             onPressingChanged: { isPressing in
                 guard !isSelectingText, isActionPressing != isPressing else { return }
@@ -3680,9 +3684,16 @@ private struct MessageBubbleView: View {
             GeometryReader { geometry in
                 Color.clear
                     .onAppear {
+                        actionSourceFrameReader = {
+                            geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName))
+                        }
                         actionSourceFrame = geometry.frame(
                             in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)
                         )
+                    }
+                    .onDisappear {
+                        // 消息行离开树后不保留旧几何读取器；重新出现时由新背景重新绑定。
+                        actionSourceFrameReader = nil
                     }
                     .onChange(of: isActionPressing) { shouldRefresh in
                         guard shouldRefresh else { return }

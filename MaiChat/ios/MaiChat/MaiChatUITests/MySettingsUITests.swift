@@ -2,6 +2,82 @@
 import XCTest
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testImageMessageActionsStayBesideTheVisibleImage() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test",
+                               "--app-bars-layout-ui-test", "--im-message-menu-position-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["消息"].firstMatch.waitForExistence(timeout: 15))
+        app.buttons["消息"].firstMatch.tap()
+        let conversation = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(conversation.waitForExistence(timeout: 10))
+        conversation.tap()
+        let image = app.buttons["remote-im-message-image"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        XCTAssertTrue(image.isHittable)
+        let header = app.buttons["chatMoreMenu"]
+        XCTAssertTrue(header.exists)
+        let visibleImage = image.frame.intersection(CGRect(
+            x: app.frame.minX, y: header.frame.maxY + 8,
+            width: app.frame.width, height: app.frame.maxY - header.frame.maxY - 160))
+        XCTAssertFalse(visibleImage.isNull)
+        XCTAssertGreaterThan(visibleImage.height, 32)
+        let press = CGPoint(x: visibleImage.midX, y: visibleImage.midY)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: press.x, dy: press.y)).press(forDuration: 0.65)
+        let quote = app.buttons["引用"].firstMatch
+        let copy = app.buttons["复制"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        capture(app, "image-message-actions-visible-anchor")
+        let metrics = XCTAttachment(string: "window=\(app.frame); header=\(header.frame); image=\(image.frame); press=\(press); quote=\(quote.frame); copy=\(copy.frame)")
+        metrics.name = "image-message-actions-anchor-metrics"
+        metrics.lifetime = .keepAlways
+        add(metrics)
+        XCTAssertTrue(quote.isHittable)
+        XCTAssertTrue(copy.isHittable)
+        XCTAssertGreaterThan(quote.frame.minY, header.frame.maxY)
+        XCTAssertLessThan(abs(quote.frame.midY - press.y), max(160, visibleImage.height / 2 + 100))
+        // Cancel by tapping outside the menu; never execute copy/forward/reply.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.85)).tap()
+        XCTAssertFalse(quote.exists)
+    }
+
+    /// Only opens/cancels confirmation in an owned fixture. A full-List popover
+    /// anchor must not move the bottom logout action up beside the profile row.
+    @MainActor func testLogoutConfirmationStaysNearTheVisibleLogoutAction() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test",
+                               "--app-bars-layout-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["personal-profile-entry"].waitForExistence(timeout: 15))
+        let logout = app.buttons["my-logout"]
+        for _ in 0..<4 where !logout.isHittable { app.swipeUp() }
+        XCTAssertTrue(logout.isHittable)
+        XCTAssertGreaterThan(logout.frame.midY, app.frame.midY)
+        let sourceFrame = logout.frame
+        logout.tap()
+        let confirm = app.buttons["my-logout-confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        capture(app, "logout-confirmation-visible-anchor")
+        let metrics = XCTAttachment(string: "window=\(app.frame); logout=\(sourceFrame); confirm=\(confirm.frame)")
+        metrics.name = "logout-confirmation-anchor-metrics"
+        metrics.lifetime = .keepAlways
+        add(metrics)
+        // Accept bottom action-sheet and source-anchored popover adaptation;
+        // both must keep this action in the bottom half of the portrait page.
+        XCTAssertGreaterThan(confirm.frame.midY, app.frame.midY)
+        dismissSystemPrompt(app)
+        XCTAssertTrue(app.buttons["personal-profile-entry"].exists)
+    }
+
     @MainActor func testRapidTabSwitchDoesNotReportCanceledFriendRefresh() {
         for phase in ["friends", "requests"] {
             let app = XCUIApplication()

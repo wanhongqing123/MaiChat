@@ -90,6 +90,22 @@ struct SettingsView: View {
                     }
                     .disabled(isLoggingOut)
                     .accessibilityIdentifier("my-logout")
+                    // 系统在部分 iPhone 布局中也会使用 popover；呈现源必须是
+                    // 可见退出按钮，不能挂在整张 List 上而落到头像附近。
+                    .confirmationDialog("退出当前账号？", isPresented: $confirmLogout,
+                                        titleVisibility: .visible) {
+                        Button("退出登录", role: .destructive) {
+                            isLoggingOut = true
+                            Task { @MainActor in
+                                _ = await appState.switchPhoneAccount()
+                                isLoggingOut = false
+                            }
+                        }
+                        .accessibilityIdentifier("my-logout-confirm")
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        MySettingsText("当前消息和设置会先保存到本机。退出后可在登录页切换账号；这不会注销账号。")
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -97,20 +113,6 @@ struct SettingsView: View {
             .appNavigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
             .remoteIMNavigationBarMaterial()
-            .confirmationDialog("退出当前账号？", isPresented: $confirmLogout,
-                                titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
-                    isLoggingOut = true
-                    Task { @MainActor in
-                        _ = await appState.switchPhoneAccount()
-                        isLoggingOut = false
-                    }
-                }
-                .accessibilityIdentifier("my-logout-confirm")
-                Button("取消", role: .cancel) {}
-            } message: {
-                MySettingsText("当前消息和设置会先保存到本机。退出后可在登录页切换账号；这不会注销账号。")
-            }
         }
     }
 }
