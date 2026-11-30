@@ -654,7 +654,20 @@ public:
         setWidgetResizable(true);
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        setStyleSheet(QStringLiteral("QScrollArea#agentWelcomeView{background:#ffffff;border:0;}"));
+        // The welcome list is a separate scroll area from MarkdownView. Give
+        // it the same quiet thumb and suppress platform arrow/line buttons;
+        // otherwise Windows exposes native boxed arrows beside the cards.
+        const auto theme = MarkdownTheme::standard(1.0);
+        UiZoom::setStyle(this, QStringLiteral(
+            "QScrollArea#agentWelcomeView{background:#ffffff;border:0;}"
+            "QScrollBar:vertical{background:transparent;width:8px;margin:0;}"
+            "QScrollBar::handle:vertical{background:%1;border-radius:4px;min-height:24px;}"
+            "QScrollBar::handle:vertical:hover{background:%2;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{"
+            "height:0;border:0;background:transparent;}"
+            "QScrollBar::up-arrow:vertical,QScrollBar::down-arrow:vertical{image:none;}"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}")
+            .arg(theme.scrollBarHandle.name(), theme.scrollBarHandleHover.name()));
     }
 
     void setTools(const std::vector<MaiToolSpec>& tools) {
