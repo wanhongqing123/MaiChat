@@ -6,9 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode project; this device delivery changes version metadata only.
+    # Match the checked-in Xcode settings; build239 identifies the verified task and popup updates.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "238"
+    CURRENT_PROJECT_VERSION: "239"
 targets:
   MaiChat:
     type: application
