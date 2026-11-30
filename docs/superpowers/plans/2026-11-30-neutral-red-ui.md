@@ -4,6 +4,13 @@
 iOS and Android application chrome and Markdown while preserving content colors,
 navigation, data, actions, accessibility and current light/dark preferences.
 
+**Follow-up constraint:** This is the default visual theme. Future configuration
+must use shared semantic roles for application controls, popups and Markdown.
+Current JSON configuration is build-time; a runtime editor is not included.
+Remaining legacy desktop QSS literals require role mapping before claiming that
+all screens can switch themes from configuration alone. Preserve drafts and
+session identity when adding that capability.
+
 **Architecture:** Use the existing shared Presentation/typography.json contract
 and generator as the authoritative semantic color source. Normal actions/text
 use black/white, surfaces/selection/depth use true neutral grays, and danger,
