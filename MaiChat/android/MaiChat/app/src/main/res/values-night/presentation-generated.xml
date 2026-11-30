@@ -45,6 +45,9 @@
     <color name="maichat_style_popup_border">#737373</color>
     <color name="maichat_style_control_border">#737373</color>
     <color name="maichat_style_on_accent">#171717</color>
+    <color name="maichat_style_message_sent">#8cd3ab</color>
+    <color name="maichat_style_cloud_action">#8dbfe3</color>
+    <color name="maichat_style_cloud_progress">#71a9d0</color>
     <color name="maichat_style_button_normal">#404040</color>
     <dimen name="maichat_style_popup_border_width">1.5dp</dimen>
     <dimen name="maichat_style_popup_radius">16dp</dimen>

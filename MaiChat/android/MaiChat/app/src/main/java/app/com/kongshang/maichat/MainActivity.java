@@ -7110,7 +7110,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private int statusColor(RemoteIMMessage.Status status) {
         if (status == RemoteIMMessage.Status.FAILED) return MaiChatTheme.DANGER;
-        if (status == RemoteIMMessage.Status.SENT) return MaiChatTheme.SUCCESS;
+        if (status == RemoteIMMessage.Status.SENT) return MaiChatTheme.MESSAGE_SENT;
         return MaiChatTheme.SECONDARY;
     }
 

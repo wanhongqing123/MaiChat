@@ -491,17 +491,17 @@ private struct ContactList: View {
                     Text("聊天服务同步中")
                         .font(AppTypography.metadata)
                         .foregroundStyle(RemoteIMStyle.textSecondary)
-                        .padding(.leading, 50)
+                        .padding(.leading, 52)
                 }
             }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("friend-profile-\(contact.userID)")
         .listRowInsets(EdgeInsets(
-            top: 5,
+            top: 0,
             leading: grouped ? 30 : 16,
-            bottom: 5,
-            trailing: 16
+            bottom: 0,
+            trailing: 0
         ))
         .listRowSeparator(.hidden)
         .listRowBackground(RemoteIMStyle.panelBackground)
@@ -583,7 +583,7 @@ private struct FriendProfileView: View {
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Button(action: onMessage) {
-                    Text("发消息").font(AppTypography.body).frame(maxWidth: .infinity)
+                    Text("发消息").font(AppTypography.body).foregroundStyle(AppAppearance.onAccent).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("friend-profile-message")
@@ -1103,12 +1103,12 @@ private struct ContactRow: View {
                 contact: contact,
                 isSelected: selected,
                 presenceStatus: presenceStatus,
-                size: 30
+                size: 40
             )
 
             // 列表用昵称识别人；账号与复制入口集中在资料页，避免重复占据一行。
             Text(contact.displayName)
-                .font(AppTypography.conversationTitle)
+                .font(AppTypography.body)
                 .foregroundStyle(RemoteIMStyle.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1116,18 +1116,15 @@ private struct ContactRow: View {
 
             VStack(alignment: .trailing, spacing: 6) {
                 RemoteIMPresenceBadge(status: presenceStatus)
-                RelationBadge(text: contact.relation.displayName)
             }
         }
-        .padding(12)
-        .background(
-            selected ? AppAppearance.accentSoft : RemoteIMStyle.panelBackground,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(selected ? AppAppearance.accent : RemoteIMStyle.border, lineWidth: 1)
-        )
+        .padding(.vertical, 10).padding(.trailing, 16)
+        // Flat rows retain the selected fill and presence state, without per-person boxes.
+        .background(selected ? AppAppearance.accentSoft : RemoteIMStyle.panelBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(RemoteIMStyle.border.opacity(0.65))
+                .frame(height: 0.5).padding(.leading, 52)
+        }
     }
 }
 

@@ -47,6 +47,10 @@ enum AppAppearance {
     static let selection = color(AppTypographyTokens.selectionColor, AppTypographyTokens.selectionDarkColor)
     static let selectionText = color(AppTypographyTokens.selectionTextColor, AppTypographyTokens.selectionTextDarkColor)
     static let success = color(AppTypographyTokens.successColor, AppTypographyTokens.successDarkColor)
+    // Scoped roles keep message receipts and cloud actions independent of global accent/success.
+    static let messageSent = color(AppTypographyTokens.messageSentColor, AppTypographyTokens.messageSentDarkColor)
+    static let cloudAction = color(AppTypographyTokens.cloudActionColor, AppTypographyTokens.cloudActionDarkColor)
+    static let cloudProgress = color(AppTypographyTokens.cloudProgressColor, AppTypographyTokens.cloudProgressDarkColor)
     static let disabled = color(AppTypographyTokens.disabledColor, AppTypographyTokens.disabledDarkColor)
     static let codeKeyword = color(AppTypographyTokens.codeKeywordColor, AppTypographyTokens.codeKeywordDarkColor)
     static let codeString = color(AppTypographyTokens.codeStringColor, AppTypographyTokens.codeStringDarkColor)

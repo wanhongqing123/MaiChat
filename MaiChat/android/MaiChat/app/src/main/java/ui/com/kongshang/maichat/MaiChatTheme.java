@@ -23,6 +23,8 @@ public final class MaiChatTheme {
     public static int DANGER = MaiChatTypographyTokens.DANGER_COLOR;
     public static int DANGER_SOFT = MaiChatTypographyTokens.DANGERSOFT_COLOR;
     public static int SUCCESS = MaiChatTypographyTokens.SUCCESS_COLOR;
+    // Delivery receipts are a dedicated user-selected accent, not generic success UI.
+    public static int MESSAGE_SENT = MaiChatTypographyTokens.MESSAGESENT_COLOR;
     public static int DISABLED = MaiChatTypographyTokens.DISABLED_COLOR;
     public static int SELECTION = MaiChatTypographyTokens.SELECTION_COLOR;
     public static int POPUP_BORDER = MaiChatTypographyTokens.POPUPBORDER_COLOR;
@@ -47,6 +49,7 @@ public final class MaiChatTheme {
         DANGER = dark ? MaiChatTypographyTokens.DANGER_DARK_COLOR : MaiChatTypographyTokens.DANGER_COLOR;
         DANGER_SOFT = dark ? MaiChatTypographyTokens.DANGERSOFT_DARK_COLOR : MaiChatTypographyTokens.DANGERSOFT_COLOR;
         SUCCESS = dark ? MaiChatTypographyTokens.SUCCESS_DARK_COLOR : MaiChatTypographyTokens.SUCCESS_COLOR;
+        MESSAGE_SENT = dark ? MaiChatTypographyTokens.MESSAGESENT_DARK_COLOR : MaiChatTypographyTokens.MESSAGESENT_COLOR;
         DISABLED = dark ? MaiChatTypographyTokens.DISABLED_DARK_COLOR : MaiChatTypographyTokens.DISABLED_COLOR;
         SELECTION = dark ? MaiChatTypographyTokens.SELECTION_DARK_COLOR : MaiChatTypographyTokens.SELECTION_COLOR;
         POPUP_BORDER = dark ? MaiChatTypographyTokens.POPUPBORDER_DARK_COLOR : MaiChatTypographyTokens.POPUPBORDER_COLOR;

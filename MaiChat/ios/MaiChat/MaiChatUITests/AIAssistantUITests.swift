@@ -2320,7 +2320,7 @@ final class AIAssistantUITests: XCTestCase {
         let cloud = tabs[1]
         XCTAssertTrue(cloud.waitForExistence(timeout: 35))
         cloud.tap()
-        XCTAssertTrue(app.staticTexts["我的云盘"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["我的云盘"].exists)
         XCTAssertTrue(app.staticTexts["云盘空间"].waitForExistence(timeout: 15))
         let ownVideo = app.buttons[
             "cloud-drive-play-123e4567-e89b-42d3-a456-426614174000"]

@@ -69,6 +69,9 @@ public final class MaiChatTypographyTokens {
     public static final int POPUPBORDER_COLOR = 0xff929292;
     public static final int CONTROLBORDER_COLOR = 0xffb3b3b3;
     public static final int ONACCENT_COLOR = 0xffffffff;
+    public static final int MESSAGESENT_COLOR = 0xff69b98b;
+    public static final int CLOUDACTION_COLOR = 0xff397aaf;
+    public static final int CLOUDPROGRESS_COLOR = 0xff80b9df;
     public static final int TEXT_DARK_COLOR = 0xfff5f5f5;
     public static final int SECONDARY_DARK_COLOR = 0xffa3a3a3;
     public static final int LINK_DARK_COLOR = 0xffe5e5e5;
@@ -113,6 +116,9 @@ public final class MaiChatTypographyTokens {
     public static final int POPUPBORDER_DARK_COLOR = 0xff737373;
     public static final int CONTROLBORDER_DARK_COLOR = 0xff737373;
     public static final int ONACCENT_DARK_COLOR = 0xff171717;
+    public static final int MESSAGESENT_DARK_COLOR = 0xff8cd3ab;
+    public static final int CLOUDACTION_DARK_COLOR = 0xff8dbfe3;
+    public static final int CLOUDPROGRESS_DARK_COLOR = 0xff71a9d0;
     public static final float LINEGAP_RATIO = 0.375f;
     public static final float PARAGRAPHGAP_RATIO = 1.0f;
     public static final float LISTGAP_RATIO = 0.5f;

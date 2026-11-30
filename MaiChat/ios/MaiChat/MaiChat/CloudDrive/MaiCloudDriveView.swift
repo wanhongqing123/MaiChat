@@ -1,6 +1,13 @@
 // Account-private media cloud drive. The page never exposes an upload publicly.
 import SwiftUI
 
+// Cloud-only functional accents; text, cards and other tabs keep the shared neutral palette.
+private enum CloudDriveStyle {
+    static let action = AppAppearance.cloudAction
+    static let progress = AppAppearance.cloudProgress
+    static let iconBackground = action.opacity(0.08)
+}
+
 private struct MaiCloudDrivePreview: Identifiable {
     let id = UUID().uuidString
     var items: [MaiCloudDriveVideo]
@@ -327,7 +334,7 @@ struct MaiCloudDriveView: View {
             }
         }
         .background(AppAppearance.groupedPage)
-        .appNavigationTitle("我的云盘")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         // 手机端只保留浏览与已有任务控制；上传由 Agent 复用普通 model API 发起。
         #if DEBUG && targetEnvironment(simulator)
@@ -469,9 +476,11 @@ struct MaiCloudDriveView: View {
     private var quotaCard: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Label("云盘空间", systemImage: "icloud.fill")
-                    .font(AppTypography.heading)
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
+                HStack(spacing: 8) {
+                    Image(systemName: "icloud").foregroundStyle(CloudDriveStyle.action)
+                    Text("云盘空间").foregroundStyle(RemoteIMStyle.textPrimary)
+                }
+                .font(AppTypography.detail.weight(.medium))
                 Spacer()
                 Text(formatBytes(model.quota.usedBytes + model.quota.reservedBytes)
                      + " / " + formatBytes(model.quota.limitBytes))
@@ -480,7 +489,7 @@ struct MaiCloudDriveView: View {
             }
             ProgressView(value: Double(model.quota.usedBytes + model.quota.reservedBytes),
                          total: Double(max(model.quota.limitBytes, 1)))
-                .tint(AppAppearance.accent)
+                .tint(CloudDriveStyle.progress)
             // 只在传输占用配额时解释预留量；常驻的隐私和文件大小说明不占用卡片空间。
             if model.quota.reservedBytes > 0 {
                 Text("已预留 \(formatBytes(model.quota.reservedBytes))")
@@ -503,23 +512,29 @@ struct MaiCloudDriveView: View {
             HStack(spacing: 10) {
                 Image(systemName: task.contentType.hasPrefix("image/")
                       ? "photo" : "arrow.up.doc")
-                    .font(AppTypography.symbol(size: 18, weight: .medium))
-                    .foregroundStyle(AppAppearance.accent)
+                    .font(AppTypography.symbol(size: 18, weight: .regular))
+                    .foregroundStyle(CloudDriveStyle.action)
                     .frame(width: 38, height: 38)
-                    .background(AppAppearance.accentSoft,
+                    .background(CloudDriveStyle.iconBackground,
                                 in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(task.name).font(AppTypography.detail.weight(.semibold))
+                    Text(task.name).font(AppTypography.detail.weight(.medium))
                         .lineLimit(1).truncationMode(.middle)
                     Text(formatBytes(task.sizeBytes))
                         .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                 }
                 Spacer(minLength: 0)
-                Button(model.isUploading(task.id) ? "暂停" : "继续") {
+                Button {
                     if model.isUploading(task.id) { model.pause(taskID: task.id) }
                     else { model.upload(task) }
+                } label: {
+                    Text(model.isUploading(task.id) ? "暂停" : "继续")
+                        .font(AppTypography.detail.weight(.medium))
+                        .foregroundStyle(CloudDriveStyle.action)
+                        .padding(.horizontal, 8).frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(AppTypography.detail.weight(.semibold))
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("cloud-drive-upload-action-\(task.id)")
                 if !model.isUploading(task.id) {
                     Menu {
@@ -535,6 +550,7 @@ struct MaiCloudDriveView: View {
             if let progress = model.progress[task.id] {
                 ProgressView(value: Double(progress.uploaded),
                              total: Double(max(progress.total, 1)))
+                    .tint(CloudDriveStyle.progress)
                 Text("已上传 \(formatBytes(progress.uploaded)) / \(formatBytes(progress.total))")
                     .font(AppTypography.metadata.monospacedDigit()).foregroundStyle(AppAppearance.secondary)
             } else if let error = model.errors[task.id] {

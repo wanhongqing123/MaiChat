@@ -91,6 +91,9 @@ public enum AppTypographyTokens {
     public static let popupBorderColor: UInt32 = 0x929292
     public static let controlBorderColor: UInt32 = 0xb3b3b3
     public static let onAccentColor: UInt32 = 0xffffff
+    public static let messageSentColor: UInt32 = 0x69b98b
+    public static let cloudActionColor: UInt32 = 0x397aaf
+    public static let cloudProgressColor: UInt32 = 0x80b9df
     public static let textDarkColor: UInt32 = 0xf5f5f5
     public static let secondaryDarkColor: UInt32 = 0xa3a3a3
     public static let linkDarkColor: UInt32 = 0xe5e5e5
@@ -135,6 +138,9 @@ public enum AppTypographyTokens {
     public static let popupBorderDarkColor: UInt32 = 0x737373
     public static let controlBorderDarkColor: UInt32 = 0x737373
     public static let onAccentDarkColor: UInt32 = 0x171717
+    public static let messageSentDarkColor: UInt32 = 0x8cd3ab
+    public static let cloudActionDarkColor: UInt32 = 0x8dbfe3
+    public static let cloudProgressDarkColor: UInt32 = 0x71a9d0
     public static let lineGapRatio: Double = 0.375
     public static let paragraphGapRatio: Double = 1.0
     public static let listGapRatio: Double = 0.5

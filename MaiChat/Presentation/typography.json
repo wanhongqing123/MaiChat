@@ -63,7 +63,10 @@
     "codeNumber": "#404040",
     "popupBorder": "#929292",
     "controlBorder": "#b3b3b3",
-    "onAccent": "#ffffff"
+    "onAccent": "#ffffff",
+    "messageSent": "#69b98b",
+    "cloudAction": "#397aaf",
+    "cloudProgress": "#80b9df"
   },
   "spacing": {
     "lineGap": 0.375,
@@ -118,7 +121,10 @@
     "codeNumber": "#bbbbbb",
     "popupBorder": "#737373",
     "controlBorder": "#737373",
-    "onAccent": "#171717"
+    "onAccent": "#171717",
+    "messageSent": "#8cd3ab",
+    "cloudAction": "#8dbfe3",
+    "cloudProgress": "#71a9d0"
   },
   "font_family_preference_key": "maichat.preferences.font-family",
   "default_font_family": "system",

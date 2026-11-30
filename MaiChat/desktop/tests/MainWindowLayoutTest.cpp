@@ -2,6 +2,7 @@
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <httplib.h>
 #include "MaiSqliteStore.h"
+#include "markdown/TypographyTokens.h"
 
 #include <QAbstractButton>
 #include <QBuffer>
@@ -2752,7 +2753,8 @@ void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     QCOMPARE(statusLabel->alignment(), Qt::AlignCenter);
     QCOMPARE(statusLabel->minimumWidth(), 16);
     QCOMPARE(statusLabel->minimumHeight(), 16);
-    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("border: 1px solid #737373")));
+    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("border: 1px solid %1")
+        .arg(QString::fromLatin1(TypographyTokens::kMessageSentColor))));
     QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("background: transparent")));
     // 状态图标要和气泡平级挂在消息行上，不能落进气泡内部。
     // 必须从 statusLabel 反查所在行，不能用 window.findChild 直接找气泡：pending→sent

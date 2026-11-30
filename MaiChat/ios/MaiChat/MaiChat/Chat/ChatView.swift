@@ -4979,7 +4979,7 @@ private struct StatusIcon: View {
         case .pending:
             return AppAppearance.danger
         case .sent, .received:
-            return AppAppearance.success
+            return AppAppearance.messageSent
         case .failed:
             return AppAppearance.danger
         }
@@ -6014,6 +6014,7 @@ struct ComposerAttachmentPanel: View {
     var openScreenShare: (() -> Void)? = nil
     var screenShareTitle = "共享屏幕"
     var showsVoiceInput = true
+    var usesWhiteIconTiles = false
 
     private var columns: [GridItem] {
         Array(
@@ -6079,7 +6080,7 @@ struct ComposerAttachmentPanel: View {
         .padding(.horizontal, 18)
         .padding(.top, 18)
         .padding(.bottom, 20)
-        .background(RemoteIMStyle.pageBackground, ignoresSafeAreaEdges: [])
+        .background(usesWhiteIconTiles ? AppAppearance.groupedPage : RemoteIMStyle.pageBackground, ignoresSafeAreaEdges: [])
     }
 
     private func actionButton(
@@ -6091,15 +6092,15 @@ struct ComposerAttachmentPanel: View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(AppTypography.symbol(size: 25, weight: .medium))
+                    .font(AppTypography.symbol(size: usesWhiteIconTiles ? 28 : 25, weight: .medium))
                     .foregroundStyle(
-                        enabled ? actionColor(systemImage) : RemoteIMStyle.textSecondary.opacity(0.5)
+                        enabled ? (usesWhiteIconTiles ? AppAppearance.secondary : actionColor(systemImage)) : RemoteIMStyle.textSecondary.opacity(0.5)
                     )
                     .frame(maxWidth: .infinity)
                     .aspectRatio(1, contentMode: .fit)
                     .background(
-                        enabled ? actionColor(systemImage).opacity(0.09) : RemoteIMStyle.panelBackground,
-                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        usesWhiteIconTiles ? AppAppearance.panel : (enabled ? actionColor(systemImage).opacity(0.09) : RemoteIMStyle.panelBackground),
+                        in: RoundedRectangle(cornerRadius: usesWhiteIconTiles ? 16 : 13, style: .continuous)
                     )
                 Text(title)
                     .font(AppTypography.metadata.weight(.medium))
@@ -6216,7 +6217,8 @@ private struct ComposerView: View {
                     bindSession: {
                         isAttachmentPanelPresented = false
                         isSessionBindingPresented = true
-                    }
+                    },
+                    usesWhiteIconTiles: true
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }

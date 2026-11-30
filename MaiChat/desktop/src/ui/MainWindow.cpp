@@ -8007,17 +8007,19 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     deliveryStatusLabel->setObjectName(QStringLiteral("messageStatusLabel"));
     deliveryStatusLabel->setAlignment(Qt::AlignCenter);
     deliveryStatusLabel->setFixedSize(UiZoom::s(16), UiZoom::s(16));
+    const QString receiptColor = status == QStringLiteral("✓")
+        ? QString::fromLatin1(TypographyTokens::kMessageSentColor) : QStringLiteral("#737373");
     UiZoom::setStyle(deliveryStatusLabel, QStringLiteral(R"(
             QLabel#messageStatusLabel {
-                border: 1px solid #737373;
+                border: 1px solid %1;
                 border-radius: 8px;
                 background: transparent;
-                color: #737373;
+                color: %1;
                 font-size: @metadata;
                 font-weight: 700;
                 padding: 0;
             }
-        )"));
+        )").arg(receiptColor));
   }
   bubbleLayout->addLayout(contentRow);
 

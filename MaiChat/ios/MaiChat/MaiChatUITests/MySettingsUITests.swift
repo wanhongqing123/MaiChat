@@ -1,7 +1,64 @@
 // 文件作用：在模拟器正常 Root 中验收跨页面字体、字号、“我的”、Markdown 表格及确认浮层取消。
 import XCTest
+import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testCloudRootAndContactActionRemainReadableInBothThemes() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        for theme in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--app-bars-layout-ui-test",
+                "--typography-ui-test", "--contacts-profile-ui-test", "-maichat.preferences.theme", theme]
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launch(); defer { app.terminate() }
+            XCTAssertTrue(app.buttons["云盘"].waitForExistence(timeout: 15))
+            app.buttons["云盘"].tap()
+            XCTAssertTrue(app.staticTexts["云盘空间"].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["我的云盘"].exists)
+            app.buttons["cloud-drive-folder-typography-folder"].tap()
+            let root = app.buttons["cloud-drive-folder-root"]
+            XCTAssertTrue(root.waitForExistence(timeout: 5))
+            root.tap()
+            XCTAssertFalse(root.exists)
+            app.buttons["好友列表"].tap()
+            let row = app.buttons["friend-profile-bars-peer-0"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            capture(app, "scoped-\(theme)-flat-contacts")
+            row.tap()
+            let action = app.buttons["friend-profile-message"]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            XCTAssertEqual(action.label, "发消息")
+            XCTAssertTrue(action.isHittable)
+            let screenshot = app.screenshot()
+            capture(app, "scoped-\(theme)-readable-profile-action")
+            guard let image = screenshot.image.cgImage else { XCTFail("缺少实际截图"); return }
+            let ratioX = CGFloat(image.width) / app.frame.width
+            let ratioY = CGFloat(image.height) / app.frame.height
+            let inner = action.frame.insetBy(dx: action.frame.width * 0.3, dy: action.frame.height * 0.2)
+            let pixels = CGRect(x: inner.minX * ratioX, y: inner.minY * ratioY,
+                                width: inner.width * ratioX, height: inner.height * ratioY).integral
+            guard let crop = image.cropping(to: pixels) else { XCTFail("无法检查操作文字"); return }
+            var data = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+            guard let context = CGContext(data: &data, width: crop.width, height: crop.height,
+                bitsPerComponent: 8, bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { XCTFail("无法读取操作截图"); return }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            var darkest = 1.0, lightest = 0.0
+            func linear(_ channel: UInt8) -> Double {
+                let v = Double(channel) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            for i in stride(from: 0, to: data.count, by: 4) {
+                let luminance = linear(data[i]) * 0.2126 + linear(data[i + 1]) * 0.7152 + linear(data[i + 2]) * 0.0722
+                darkest = min(darkest, luminance); lightest = max(lightest, luminance)
+            }
+            XCTAssertGreaterThan((lightest + 0.05) / (darkest + 0.05), 4.5,
+                "实际按钮内部必须看得到有对比度的文字，不能是同色空条")
+            app.terminate()
+        }
+    }
+
     @MainActor func testImageMessageActionsStayBesideTheVisibleImage() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
