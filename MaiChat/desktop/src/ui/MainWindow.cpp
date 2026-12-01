@@ -2477,7 +2477,8 @@ void MainWindow::buildUi() {
   conversationPane->setObjectName(QStringLiteral("conversationPane"));
   conversationPane->setMinimumWidth(UiZoom::s(220));
   auto *conversationLayout = new QVBoxLayout(conversationPane);
-  conversationLayout->setContentsMargins(20, 18, 0, 16);
+  // The delegate already provides avatar/text padding; avoid a second leading gutter.
+  conversationLayout->setContentsMargins(0, 18, 0, 16);
   conversationLayout->setSpacing(14);
 
   // 会话栏不再展示手动搜索，联系人和消息检索统一由 AI 助手完成。
@@ -2485,8 +2486,6 @@ void MainWindow::buildUi() {
   auto *conversationHeader = new QHBoxLayout();
   conversationHeader->setContentsMargins(0, 0, 16, 0);
   conversationHeader->setSpacing(8);
-  auto *conversationTitle = new QLabel(QStringLiteral("消息"), conversationPane);
-  conversationTitle->setObjectName(QStringLiteral("conversationSectionTitle"));
   navSearchInput_ = new QLineEdit(conversationPane);
   navSearchInput_->setObjectName(QStringLiteral("globalSearchBox"));
   navSearchInput_->setPlaceholderText(QStringLiteral("搜索消息 (Ctrl+F)"));
@@ -2506,7 +2505,6 @@ void MainWindow::buildUi() {
       QStringLiteral("发起群聊、添加朋友或处理好友申请"));
   addContactButton_->setCursor(Qt::PointingHandCursor);
   // 消息顶栏只保留一个加号，好友申请在同一菜单中处理，避免重复占用标题空间。
-  conversationHeader->addWidget(conversationTitle);
   conversationHeader->addStretch(1);
   conversationHeader->addWidget(addContactButton_, 0);
 
@@ -2852,7 +2850,8 @@ void MainWindow::buildUi() {
   contactsDirectoryPane->setMinimumWidth(UiZoom::s(300));
   contactsDirectoryPane->setMaximumWidth(UiZoom::s(420));
   auto *contactsDirectoryLayout = new QVBoxLayout(contactsDirectoryPane);
-  contactsDirectoryLayout->setContentsMargins(24, 24, 0, 18);
+  // Keep the delegate's row inset without a second rail gutter or empty header strip.
+  contactsDirectoryLayout->setContentsMargins(0, UiZoom::s(4), 0, 18);
   contactsDirectoryLayout->setSpacing(16);
 
   // 通讯录列表不再展示搜索框，联系人检索由 AI 助手完成。
@@ -6153,13 +6152,9 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     auto *title = new QLabel(QStringLiteral("暂无消息"), emptyView);
     title->setObjectName(QStringLiteral("emptyMessageTitle"));
     title->setAlignment(Qt::AlignCenter);
-    auto *subtitle =
-        new QLabel(QStringLiteral("发送一条消息开始远程任务。"), emptyView);
-    subtitle->setObjectName(QStringLiteral("emptyMessageSubtitle"));
-    subtitle->setAlignment(Qt::AlignCenter);
+    // Ordinary IM has no mandatory remote-task workflow; keep the neutral empty title only.
     emptyLayout->addWidget(iconLabel);
     emptyLayout->addWidget(title);
-    emptyLayout->addWidget(subtitle);
     emptyLayout->addStretch(1);
     UiZoom::setStyle(emptyView, QStringLiteral(R"(
             #emptyMessageIcon {
@@ -6171,11 +6166,6 @@ void MainWindow::rebuildMessageList(const QString &peerId,
                 color: #171717;
                 font-size: @body;
                 font-weight: 700;
-                background: transparent;
-            }
-            #emptyMessageSubtitle {
-                color: #737373;
-                font-size: @detail;
                 background: transparent;
             }
         )"));
@@ -8445,6 +8435,7 @@ void MainWindow::applyScaledFixedGeometry() {
           findChild<QWidget *>(QStringLiteral("contactsDirectoryPane"))) {
     pane->setMinimumWidth(UiZoom::s(300));
     pane->setMaximumWidth(UiZoom::s(420));
+    pane->layout()->setContentsMargins(0, UiZoom::s(4), 0, 18);
   }
   if (messageEditor_)
     messageEditor_->setMinimumHeight(UiZoom::s(64));

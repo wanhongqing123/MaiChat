@@ -61,6 +61,8 @@
 #include <QMimeData>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolTip>
+#include <QHelpEvent>
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
@@ -346,6 +348,8 @@ private slots:
     void contactsNavigationShowsProfileBeforeChat();
     void composerDraftAndQuoteStayWithTheirContact();
     void attachmentDraftStaysWithItsContact();
+    void inlineImageTypingReusesDecodedResource();
+    void remoteHoverTooltipUsesLightOutline();
     void sentImageDoesNotReturnAsDraftDuringConversationChange();
     void contactsCurrentSelectionDoesNotLeaveContactsPage();
     void settingsNavigationShowsAccountWithoutDiagnostics();
@@ -3081,6 +3085,111 @@ void MainWindowLayoutTest::composerDraftAndQuoteStayWithTheirContact() {
     QVERIFY(replyBar->isVisible());
 }
 
+void MainWindowLayoutTest::remoteHoverTooltipUsesLightOutline() {
+    RemoteIMApplication app(QStringLiteral("owned-tooltip"), std::make_unique<FakeRemoteIMClient>());
+    app.addContact(QStringLiteral("owned-peer"), QStringLiteral("Owned peer"));
+    app.selectPeer(QStringLiteral("owned-peer"));
+    MainWindow window(app);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* button = window.findChild<QPushButton*>(QStringLiteral("remoteDesktopButton"));
+    QVERIFY(button && !button->toolTip().isEmpty());
+    const QPoint center = button->rect().center();
+    const bool fade = QApplication::isEffectEnabled(Qt::UI_FadeTooltip);
+    const bool animate = QApplication::isEffectEnabled(Qt::UI_AnimateTooltip);
+    const auto effects = qScopeGuard([=] {
+        QApplication::setEffectEnabled(Qt::UI_FadeTooltip, fade);
+        QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, animate);
+    });
+    // Render the terminal tooltip surface without an OS animation's transient window.
+    QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
+    QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
+    QHelpEvent hover(QEvent::ToolTip, center, button->mapToGlobal(center));
+    QApplication::sendEvent(button, &hover); // Hover only: never request a real remote desktop.
+    // Offline fixtures disable this action, so QWidget may suppress the help event.
+    // Use its ordinary tooltip renderer with the same text, anchor and owner.
+    QToolTip::showText(button->mapToGlobal(center), button->toolTip(), button);
+    QWidget* tooltip = nullptr;
+    const auto locate = [&] {
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            if (widget->objectName() == QStringLiteral("qtooltip_label") && widget->isVisible()) {
+                tooltip = widget;
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto hide = qScopeGuard([] { QToolTip::hideText(); });
+    QTRY_VERIFY(locate());
+    const QImage pixels = tooltip->grab().toImage();
+    const QByteArray capture = qgetenv("MAICHAT_CAPTURE_TOOLTIP");
+    if (!capture.isEmpty()) QVERIFY(pixels.save(QString::fromUtf8(capture)));
+    const int middle = pixels.width() / 2;
+    QCOMPARE(pixels.pixelColor(middle, 0), QColor(QStringLiteral("#dedede")));
+    QCOMPARE(pixels.pixelColor(middle, pixels.height() - 3), QColor(Qt::white));
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("owned-peer"));
+}
+
+void MainWindowLayoutTest::inlineImageTypingReusesDecodedResource() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("owned-composer.png"));
+    QImage image(3840, 2160, QImage::Format_RGB32);
+    for (int y = 0; y < image.height(); ++y) {
+        auto* line = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+            line[x] = qRgb(x % 256, y % 256, (x + y) % 256);
+    }
+    QVERIFY(image.save(path, "PNG"));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
+    app.addContact(QStringLiteral("owned-peer"), QStringLiteral("Owned peer"));
+    app.selectPeer(QStringLiteral("owned-peer"));
+    MainWindow window(app);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("messageEditor"));
+    QVERIFY(editor);
+    editor->setFocus();
+    const auto typeSample = [&] {
+        QElapsedTimer clock;
+        qint64 keys = 0, paint = 0;
+        for (int index = 0; index < 30; ++index) {
+            clock.start();
+            QTest::keyClick(editor, Qt::Key_A);
+            keys += clock.nsecsElapsed();
+            clock.restart();
+            editor->viewport()->repaint();
+            QApplication::processEvents();
+            paint += clock.nsecsElapsed();
+        }
+        return QPair<qint64, qint64>(keys, paint);
+    };
+    const auto plain = typeSample();
+    editor->clear();
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    dropOnComposer(editor, &mime);
+    QVERIFY(editor->toPlainText().contains(QChar(0xFFFC)));
+    const QUrl resourceName(path);
+    const QImage first = qvariant_cast<QImage>(editor->document()->resource(
+        QTextDocument::ImageResource, resourceName));
+    QVERIFY(!first.isNull());
+    const auto attached = typeSample();
+    const QImage reused = qvariant_cast<QImage>(editor->document()->resource(
+        QTextDocument::ImageResource, resourceName));
+    qInfo() << "owned-composer-30-keys ns: plain key/paint" << plain
+            << "3840x2160 key/paint" << attached
+            << "resource-reused" << (first.cacheKey() == reused.cacheKey());
+    const QByteArray capture = qgetenv("MAICHAT_CAPTURE_INLINE_TYPING");
+    if (!capture.isEmpty()) QVERIFY(editor->grab().save(QString::fromUtf8(capture)));
+    // A document image must retain one decoded surface during ordinary typing.
+    // This identity check is deterministic; elapsed times are evidence, not a flaky gate.
+    QCOMPARE(reused.cacheKey(), first.cacheKey());
+    QCOMPARE(editor->toPlainText().count(QLatin1Char('a')), 30);
+    QVERIFY(QFileInfo::exists(path));
+}
+
 void MainWindowLayoutTest::attachmentDraftStaysWithItsContact() {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -4239,6 +4348,8 @@ void MainWindowLayoutTest::conversationListsUseDelegateItemsForSmoothScrolling()
                                                   QStringLiteral("https://example.com/iphone.png")});
 
     MainWindow window(app);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
     auto* conversationList = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
     auto* contactsNavButton = window.findChild<QPushButton*>(QStringLiteral("contactsNavButton"));
     QVERIFY(conversationList != nullptr);
@@ -4253,6 +4364,10 @@ void MainWindowLayoutTest::conversationListsUseDelegateItemsForSmoothScrolling()
     contactsNavButton->click();
     auto* contactsList = window.findChild<QListWidget*>(QStringLiteral("contactsList"));
     QVERIFY(contactsList != nullptr);
+    auto* pane = window.findChild<QWidget*>(QStringLiteral("contactsDirectoryPane"));
+    QVERIFY(pane && pane->layout());
+    QCOMPARE(pane->layout()->contentsMargins().left(), 0);
+    QCOMPARE(pane->layout()->contentsMargins().top(), UiZoom::s(4));
     // 通讯录有意不等高：分组表头比联系人行矮。开着 uniformItemSizes 会让所有行
     // 都按第一行的高度画，表头和联系人叠在一起。会话列表仍然是等高的。
     QVERIFY(!contactsList->uniformItemSizes());
@@ -4261,6 +4376,12 @@ void MainWindowLayoutTest::conversationListsUseDelegateItemsForSmoothScrolling()
     for (int index = 0; index < contactsList->count(); ++index) {
         QVERIFY(contactsList->itemWidget(contactsList->item(index)) == nullptr);
     }
+    // Keep both lists scrollable and their selection valid after removing outer gutters.
+    contactsList->setCurrentRow(30);
+    contactsList->scrollToItem(contactsList->currentItem());
+    QVERIFY(contactsList->verticalScrollBar()->value() > 0);
+    const QByteArray capture = qgetenv("MAICHAT_CAPTURE_CONTACTS_GUTTER");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(capture)));
 }
 
 // Markdown 气泡使用实际排版高度，文本与气泡边界不能被裁切。
@@ -4715,6 +4836,7 @@ void MainWindowLayoutTest::conversationHeaderNamesActions() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
     app.addContact(QStringLiteral("phone-user"), QStringLiteral("iPhone"));
+    app.selectPeer(QStringLiteral("phone-user"));
     MainWindow window(app);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -4722,10 +4844,12 @@ void MainWindowLayoutTest::conversationHeaderNamesActions() {
     auto* pane = window.findChild<QWidget*>(QStringLiteral("conversationPane"));
     auto* title = window.findChild<QLabel*>(QStringLiteral("conversationSectionTitle"));
     auto* add = window.findChild<QPushButton*>(QStringLiteral("addConversationButton"));
-    QVERIFY(pane && title && add);
+    QVERIFY(pane && add);
+    QVERIFY(title == nullptr);
     QVERIFY(window.findChild<QPushButton*>(QStringLiteral("friendRequestsButton")) == nullptr);
-    QCOMPARE(title->text(), QStringLiteral("消息"));
-    QVERIFY(title->mapTo(pane, QPoint()).x() < add->mapTo(pane, QPoint()).x());
+    QCOMPARE(pane->layout()->contentsMargins().left(), 0);
+    QVERIFY(window.findChild<QLabel*>(QStringLiteral("emptyMessageTitle")) != nullptr);
+    QVERIFY(window.findChild<QLabel*>(QStringLiteral("emptyMessageSubtitle")) == nullptr);
     QCOMPARE(add->accessibleName(), QStringLiteral("添加会话或好友"));
     QVERIFY(add->accessibleDescription().contains(QStringLiteral("好友申请")));
     QVERIFY(add->text().isEmpty());
@@ -4735,6 +4859,8 @@ void MainWindowLayoutTest::conversationHeaderNamesActions() {
         const QRect header(0, 0, pane->width(), add->mapTo(pane, QPoint(0, add->height())).y() + UiZoom::s(12));
         QVERIFY(pane->grab(header).save(QString::fromUtf8(capture)));
     }
+    const QByteArray full = qgetenv("MAICHAT_CAPTURE_COMPACT_MESSAGES");
+    if (!full.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(full)));
 }
 
 void MainWindowLayoutTest::conversationAddMenuKeepsActionsAndAnchorsToButton() {
@@ -4904,10 +5030,9 @@ void MainWindowLayoutTest::sectionTitleFollowsSelectedNavigation() {
     auto* conversationList = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
     auto* contactsList = window.findChild<QListWidget*>(QStringLiteral("contactsList"));
 
-    // 旧标题和搜索框已移除；会话栏保留紧凑的「消息」标题。
+    // 会话栏不重复展示消息标题；添加操作与列表仍保留。
     QVERIFY(messagesTitle == nullptr);
-    QVERIFY(conversationTitle != nullptr);
-    QCOMPARE(conversationTitle->text(), QStringLiteral("消息"));
+    QVERIFY(conversationTitle == nullptr);
     QVERIFY2(contactsTitle == nullptr, "通讯录页的标题应当已被搜索框取代");
     for (QLabel* label : labels) {
         QVERIFY2(label->text() != QStringLiteral("通讯录"), "不该再有「通讯录」这行标题文字");

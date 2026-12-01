@@ -15,6 +15,7 @@ class QWidget;
 // 来源文字只取纯文本；Markdown-only 按 UTF-8 字面输入，无纯文本的 HTML 不插入。
 // 业务 MIME handler 优先接收完整来源，文档 API 插入内联附件不受纯文本策略影响。
 // 文档图片资源由普通 FFmpeg 核心解码；失败返回 typed null，阻止 Qt 按路径重试。
+// 解码结果随文档资源缓存复用，避免输入和重绘时重复解码原图；不改变附件发送身份。
 // 附件如何入库、如何发送仍由各自页面的业务层决定。
 class ComposerTextEdit : public QTextEdit {
     Q_OBJECT

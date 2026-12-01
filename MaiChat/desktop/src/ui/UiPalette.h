@@ -95,6 +95,8 @@ inline void apply(QApplication& app) {
     // Keep the existing compact, arrow-free scrollbar language when Fusion is
     // used for neutral native controls. This styles chrome, never media pixels.
     app.setStyleSheet(resolveStyle(app.styleSheet() + QStringLiteral(R"(
+        /* Application tooltip chrome only; native pickers and input focus keep their roles. */
+        QToolTip {background:#ffffff;color:#171717;border:1px solid #dedede;border-radius:4px;padding:6px 8px;}
         QScrollBar:vertical {background:transparent;width:8px;margin:0;}
         QScrollBar:horizontal {background:transparent;height:8px;margin:0;}
         QScrollBar::handle:vertical {background:#b3b3b3;border-radius:4px;min-height:24px;}

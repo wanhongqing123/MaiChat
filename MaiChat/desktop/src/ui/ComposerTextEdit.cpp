@@ -86,9 +86,15 @@ protected:
                 } else image = desktopReadRasterFile(path).image;
             }
         }
-        // An invalid QVariant would invoke document/global ResourceProvider and
-        // QTextImageHandler's byte/path decoder. A typed null QImage is terminal.
-        return QVariant::fromValue(image);
+        // QTextDocument::resource does not cache an override's result: the base
+        // loadResource normally does that itself. Retain this decoded surface
+        // (including terminal failures) so layout/typing/painting never decode
+        // the same attachment again. The resource name remains the original
+        // attachment identity; sending still uses the original file.
+        const QVariant resource = QVariant::fromValue(image);
+        addResource(type, name, resource);
+        // A typed null also prevents provider/Qt path decoder fallback.
+        return resource;
     }
 };
 
