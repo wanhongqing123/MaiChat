@@ -2,8 +2,10 @@
 #include "agent/AgentSessionTaskDialog.h"
 
 #include <QDateTimeEdit>
+#include <QCalendarWidget>
 #include <QApplication>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -179,6 +181,7 @@ public:
 
 struct AgentSessionTaskDialog::Runtime {
     Request request;
+    QFrame* surface = nullptr;
     QStackedWidget* pages = nullptr;
     QListWidget* list = nullptr;
     QLabel* error = nullptr;
@@ -223,14 +226,28 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
       runtime_(std::make_unique<Runtime>()) {
     runtime_->request = std::move(request);
     setObjectName(QStringLiteral("agentSessionTaskDialog"));
-    setProperty("maichatPopupSurface", true);
-    setProperty("maichatPopupRadiusFactor", 1.25);
     setWindowTitle(QStringLiteral("定时任务 · %1").arg(ownerTitle));
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowModality(Qt::NonModal);
     UiZoom::setFont(this, UiZoom::TextRole::Detail, font());
+    // Reserve transparent margins around the painted card, so the soft shadow
+    // is inside the tool window rather than clipped by its native rectangle.
+    auto* carrier = new QVBoxLayout(this);
+    carrier->setSpacing(0);
+    runtime_->surface = new QFrame(this);
+    runtime_->surface->setObjectName(QStringLiteral("agentScheduledTaskPanel"));
+    runtime_->surface->setProperty("maichatPopupSurface", true);
+    runtime_->surface->setProperty("maichatPopupRole", QStringLiteral("message"));
+    runtime_->surface->setProperty("maichatPopupRadiusFactor", 1.25);
+    carrier->addWidget(runtime_->surface);
+    auto* shadow = new QGraphicsDropShadowEffect(runtime_->surface);
+    shadow->setBlurRadius(UiZoom::s(20));
+    shadow->setOffset(0, UiZoom::s(5));
+    shadow->setColor(QColor(0, 0, 0, 26));
+    runtime_->surface->setGraphicsEffect(shadow);
     UiZoom::setStyle(this, QStringLiteral(R"(
-        QDialog#agentSessionTaskDialog {background:#ffffff;border:1px solid #dedede;border-radius:20px;}
+        QDialog#agentSessionTaskDialog {background:transparent;border:0;}
+        QFrame#agentScheduledTaskPanel {background:#ffffff;border:1px solid #dedede;border-radius:20px;}
         QLabel {background:transparent;border:0;color:#737373;font-family:@font;font-size:@metadata;}
         QLabel#agentScheduledTaskHeading {color:#171717;font-size:@heading3;font-weight:600;}
         QListWidget,QScrollArea {background:transparent;border:0;outline:0;}
@@ -268,7 +285,7 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
         QScrollBar::up-arrow:vertical,QScrollBar::down-arrow:vertical {image:none;}
         QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
     )"));
-    auto* root = new QVBoxLayout(this);
+    auto* root = new QVBoxLayout(runtime_->surface);
     root->setContentsMargins(UiZoom::s(16), UiZoom::s(14), UiZoom::s(16), UiZoom::s(12));
     root->setSpacing(UiZoom::s(10));
     auto* header = new QHBoxLayout;
@@ -384,6 +401,15 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     runtime_->due->setObjectName(QStringLiteral("agentScheduledTaskTime"));
     runtime_->due->setAccessibleName(QStringLiteral("首次或下次执行时间"));
     runtime_->due->setCalendarPopup(true);
+    // Only this conversation date picker uses the local message-surface role;
+    // Qt continues to own popup focus, date selection and Escape behavior.
+    if (auto* calendar = runtime_->due->calendarWidget()) {
+        calendar->setObjectName(QStringLiteral("agentScheduledTaskCalendar"));
+        calendar->setProperty("maichatPopupSurface", true);
+        calendar->setProperty("maichatPopupRole", QStringLiteral("message"));
+        calendar->setProperty("maichatPopupRadiusFactor", 0.75);
+        UiZoom::setStyle(calendar, QStringLiteral("QCalendarWidget#agentScheduledTaskCalendar{background:#ffffff;}"));
+    }
     runtime_->due->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     runtime_->due->setAlignment(Qt::AlignRight);
     runtime_->due->setMinimumWidth(UiZoom::s(260));
@@ -513,6 +539,15 @@ void AgentSessionTaskDialog::openAnchored(QWidget* anchor) {
 }
 
 void AgentSessionTaskDialog::positionForAnchor() {
+    // Refresh with the current zoom and reserve the effect's actual asymmetric
+    // bounds. The downward offset needs more room below than above the card.
+    auto* shadow = static_cast<QGraphicsDropShadowEffect*>(runtime_->surface->graphicsEffect());
+    shadow->setBlurRadius(UiZoom::s(20));
+    shadow->setOffset(0, UiZoom::s(5));
+    const QRect extent = shadow->boundingRectFor(QRectF(0, 0, 1, 1)).toAlignedRect();
+    layout()->setContentsMargins(qMax(0, -extent.left()), qMax(0, -extent.top()),
+                                qMax(0, extent.right()), qMax(0, extent.bottom()));
+    const QMargins inset = layout()->contentsMargins();
     if (runtime_->pages->currentIndex() == 1) {
         QWidget* owner = editorOwner();
         QRect area = screen() ? screen()->availableGeometry() : QRect(0, 0, UiZoom::s(1000), UiZoom::s(800));
@@ -526,7 +561,8 @@ void AgentSessionTaskDialog::positionForAnchor() {
         }
         area.adjust(UiZoom::s(24), UiZoom::s(24), -UiZoom::s(24), -UiZoom::s(24));
         const int desiredHeight = runtime_->advanced->isChecked() ? 700 : 560;
-        resize(qMin(UiZoom::s(680), area.width()), qMin(UiZoom::s(desiredHeight), area.height()));
+        resize(qMin(UiZoom::s(680) + inset.left() + inset.right(), area.width()),
+               qMin(UiZoom::s(desiredHeight) + inset.top() + inset.bottom(), area.height()));
         const QPoint center = ownerRect.isValid() ? ownerRect.center() : area.center();
         QPoint position = center - QPoint(width() / 2, height() / 2);
         position.setX(qBound(area.left(), position.x(), qMax(area.left(), area.right() - width() + 1)));
@@ -535,9 +571,16 @@ void AgentSessionTaskDialog::positionForAnchor() {
         updateEditorShade();
         return;
     }
+    const int availableHeight = screen() ? screen()->availableGeometry().height() - 16 : UiZoom::s(640);
+    const int listHeight = 140 + qBound(1, runtime_->list->count(), 4) * 78;
+    resize(UiZoom::s(440) + inset.left() + inset.right(),
+           qMin(UiZoom::s(listHeight) + inset.top() + inset.bottom(), availableHeight));
     if (!runtime_->anchor) return;
     const QRect anchor(runtime_->anchor->mapToGlobal(QPoint()), runtime_->anchor->size());
-    QPoint position(anchor.right() - width() + 1, anchor.bottom() + UiZoom::s(8));
+    // Keep the entire native carrier below the entry, including transparent
+    // shadow pixels, so native hit testing still reaches a toolbar re-click.
+    QPoint position(anchor.right() - width() + inset.right() + 1,
+                    anchor.bottom() + UiZoom::s(8));
     if (auto* screen = QGuiApplication::screenAt(anchor.center())) {
         const QRect available = screen->availableGeometry().adjusted(8, 8, -8, -8);
         position.setX(qBound(available.left(), position.x(), qMax(available.left(), available.right() - width() + 1)));
@@ -612,7 +655,8 @@ bool AgentSessionTaskDialog::eventFilter(QObject* watched, QEvent* event) {
         const QPoint point = static_cast<QMouseEvent*>(event)->globalPosition().toPoint();
         const bool onAnchor = runtime_->anchor &&
             QRect(runtime_->anchor->mapToGlobal(QPoint()), runtime_->anchor->size()).contains(point);
-        if (!frameGeometry().contains(point) && !onAnchor) close();
+        const QRect surface(runtime_->surface->mapToGlobal(QPoint()), runtime_->surface->size());
+        if (!surface.contains(point) && !onAnchor) close();
     }
     if (watched == this && isVisible() && runtime_->pages->currentIndex() == 0 &&
         event->type() == QEvent::WindowDeactivate) {
@@ -665,11 +709,8 @@ void AgentSessionTaskDialog::updatePagePresentation() {
          !runtime_->editing.value(QStringLiteral("error")).toString().isEmpty()));
     runtime_->interval->setVisible(runtime_->unit->currentData().toInt() != 0);
     runtime_->repeatPrefix->setVisible(runtime_->unit->currentData().toInt() != 0);
-    const int available = screen() ? screen()->availableGeometry().height() - 16 : UiZoom::s(640);
     runtime_->readState->setVisible(!runtime_->readState->text().isEmpty());
-    const int listHeight = 140 + qBound(1, runtime_->list->count(), 4) * 78;
-    if (!editing) resize(UiZoom::s(440), qMin(UiZoom::s(listHeight), available));
-    if (auto* root = qobject_cast<QVBoxLayout*>(layout())) {
+    if (auto* root = qobject_cast<QVBoxLayout*>(runtime_->surface->layout())) {
         const int margin = UiZoom::s(editing ? 24 : 16);
         root->setContentsMargins(margin, UiZoom::s(editing ? 24 : 14), margin, UiZoom::s(editing ? 20 : 12));
     }

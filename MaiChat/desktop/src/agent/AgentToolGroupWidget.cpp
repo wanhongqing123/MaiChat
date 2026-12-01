@@ -86,9 +86,11 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     summary_->setCursor(Qt::PointingHandCursor);
     // This style belongs to the button itself. Remote panels may give it a
     // different object name without losing the shared metadata typography.
+    // QPushButton's own text size hint excludes its child chevron. Reserve
+    // 28px + 2px layout margin + 4px gap so the two cannot cover each other.
     UiZoom::setStyle(summary_, QStringLiteral("QPushButton{background:transparent;border:none;"
                                               "color:#737373;font-size: @metadata;text-align:left;"
-                                              "min-height:26px;padding:3px 22px 3px 0;}"
+                                              "min-height:26px;padding:3px 34px 3px 0;}"
                                               "QPushButton:hover{color:#171717;}"));
     // 独立字号放大箭头，保留摘要文字的密度；指示器不截获原按钮的点击。
     auto* summaryRow = new QHBoxLayout(summary_);

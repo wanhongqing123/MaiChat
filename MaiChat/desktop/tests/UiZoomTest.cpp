@@ -99,6 +99,7 @@ class UiZoomTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void messagePopupOptInKeepsGenericBoundary();
     void configuredStyleMatchesCompiledUiAndMarkdown();
     void styleColorsPreserveAlphaAndResourceFragments();
     void fixedDarkMenusKeepTheirInverseInk();
@@ -151,6 +152,33 @@ void UiZoomTest::configuredStyleMatchesCompiledUiAndMarkdown() {
     QVERIFY(control.styleSheet().contains(QStringLiteral("border:%1px solid %2;")
         .arg(qRound(style.value(QStringLiteral("popup_border_width")).toDouble()))
         .arg(expected(QStringLiteral("popupBorder")).name())));
+}
+
+void UiZoomTest::messagePopupOptInKeepsGenericBoundary() {
+    const qreal original = UiZoom::factor();
+    const auto restore = qScopeGuard([original] { UiZoom::setFactor(original); UiZoom::refreshText(); });
+    QWidget generic;
+    QWidget message;
+    generic.setObjectName(QStringLiteral("ownedGenericPopup"));
+    message.setObjectName(QStringLiteral("ownedMessagePopup"));
+    generic.setProperty("maichatPopupSurface", true);
+    message.setProperty("maichatPopupSurface", true);
+    message.setProperty("maichatPopupRole", QStringLiteral("message"));
+    for (qreal factor : {1.0, 2.0, 1.0}) {
+        UiZoom::setFactor(factor);
+        UiZoom::setStyle(&generic, QStringLiteral("QWidget#ownedGenericPopup{background:#ffffff;}"));
+        UiZoom::setStyle(&message, QStringLiteral("QWidget#ownedMessagePopup{background:#ffffff;}"));
+        UiZoom::refreshText();
+        generic.resize(UiZoom::s(120), UiZoom::s(80));
+        message.resize(generic.size());
+        const QImage genericImage = generic.grab().toImage();
+        const QImage messageImage = message.grab().toImage();
+        const QColor genericEdge = genericImage.pixelColor(genericImage.width() / 2, 0);
+        const QColor messageEdge = messageImage.pixelColor(messageImage.width() / 2, 0);
+        QCOMPARE(genericEdge, QColor(QString::fromLatin1(TypographyTokens::kPopupBorderColor)));
+        QVERIFY2(messageEdge.lightness() > genericEdge.lightness(),
+                 "Only message-owned popups should use the lighter boundary");
+    }
 }
 
 void UiZoomTest::styleColorsPreserveAlphaAndResourceFragments() {

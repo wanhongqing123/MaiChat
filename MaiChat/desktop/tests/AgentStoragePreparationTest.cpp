@@ -2,10 +2,14 @@
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/AgentController.h"
 #include "MaiMemoryStore.h"
+#include "ui/UiPalette.h"
+#include "ui/UiZoom.h"
+#include "support/BundledUiFonts.h"
 
 #include <QApplication>
 #include <QFile>
-#include <QProgressDialog>
+#include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QPushButton>
 #include <QThread>
 #include <QTemporaryDir>
@@ -13,11 +17,12 @@
 #include "../../../MaiAgent/tests/support/MaiLegacySessionFixture.h"
 #include <QTimer>
 #include <iostream>
+#include <atomic>
 
 namespace {
 bool progressVisible() {
     for (QWidget* widget : QApplication::topLevelWidgets()) {
-        if (qobject_cast<QProgressDialog*>(widget) && widget->isVisible()) {
+        if (widget->objectName() == QStringLiteral("agentStoragePreparation") && widget->isVisible()) {
             static bool captured = false;
             const QString capture = qEnvironmentVariable("MAICHAT_STORAGE_PREPARATION_CAPTURE");
             if (!captured && !capture.isEmpty()) captured = widget->grab().save(capture);
@@ -30,6 +35,14 @@ bool progressVisible() {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    if (!registerBundledUiFonts()) return 1;
+    // Capture the same control palette and configured text as ordinary startup.
+    UiPalette::apply(app);
+    QFont startupFont = app.font();
+    startupFont.setFamilies(UiZoom::fontFamilies());
+    startupFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
+    startupFont.setHintingPreference(QFont::PreferNoHinting);
+    app.setFont(startupFont);
     int failures = 0;
     auto check = [&failures](bool condition, const char* message) {
         if (!condition) { std::cerr << "FAIL: " << message << '\n'; ++failures; }
@@ -81,11 +94,13 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     int ticks = 0;
     bool visible = false;
+    auto slowOpenMayFinish = std::make_shared<std::atomic_bool>(false);
     QTimer heartbeat;
     heartbeat.setInterval(5);
     QObject::connect(&heartbeat, &QTimer::timeout, [&] {
         ++ticks;
         visible = visible || progressVisible();
+        if (ticks >= 5 && visible) slowOpenMayFinish->store(true);
     });
     heartbeat.start();
     MaiSessionStore* openedPointer = nullptr;
@@ -93,7 +108,11 @@ int main(int argc, char** argv) {
     auto result = prepareDesktopAgentStorage(QStringLiteral("unused"), nullptr,
         [&](const QString&, const MaiSqliteStoreOpenOptions&) {
             workerThread = QThread::currentThread() != app.thread();
-            QThread::msleep(150);
+            // Keep the owned opener active until GUI responsiveness is observed.
+            // Saving optional screenshots must not race a fixed150ms fixture.
+            QElapsedTimer deadline;
+            deadline.start();
+            while (!slowOpenMayFinish->load() && deadline.elapsed() < 3000) QThread::msleep(5);
             auto store = makeMaiMemoryStore();
             openedPointer = store.get();
             return MaiResult<std::unique_ptr<MaiSessionStore>>(std::move(store));
@@ -133,6 +152,7 @@ int main(int argc, char** argv) {
           "missing account storage path must not create a temporary backend");
     QTimer cancel;
     bool closeViaWindow = false;
+    bool escapeViaKey = false;
     bool cancelPendingVisible = false;
     QObject::connect(&heartbeat, &QTimer::timeout, [&] {
         if (closeViaWindow && !cancel.isActive()) cancelPendingVisible = cancelPendingVisible || progressVisible();
@@ -140,10 +160,18 @@ int main(int argc, char** argv) {
     cancel.setInterval(5);
     QObject::connect(&cancel, &QTimer::timeout, [&] {
         for (QWidget* widget : QApplication::topLevelWidgets()) {
-            if (auto* progress = qobject_cast<QProgressDialog*>(widget); progress && progress->isVisible()) {
+            if (widget->objectName() == QStringLiteral("agentStoragePreparation") && widget->isVisible()) {
                 cancel.stop();
-                if (closeViaWindow) progress->close();
-                else if (auto* button = progress->findChild<QPushButton*>()) button->click();
+                if (closeViaWindow) {
+                    widget->close();
+                    const auto capture = qEnvironmentVariable("MAICHAT_STORAGE_PREPARATION_CANCEL_CAPTURE");
+                    if (!capture.isEmpty()) check(widget->grab().save(capture), "capture owned cancel feedback");
+                }
+                else if (escapeViaKey) {
+                    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(widget, &escape);
+                }
+                else if (auto* button = widget->findChild<QPushButton*>()) button->click();
             }
         }
     });
@@ -169,6 +197,21 @@ int main(int argc, char** argv) {
     check(cancelAtReady.canceled && !cancelAtReady.store,
           "cancel racing ready must discard the prepared object and prevent startup");
     check(cancelPendingVisible, "closing progress must keep cancellation feedback visible until worker is safe");
+    closeViaWindow = false;
+    escapeViaKey = true;
+    cancel.start();
+    auto escapeCanceled = prepareDesktopAgentStorage(QStringLiteral("unused"), nullptr,
+        [](const QString&, const MaiSqliteStoreOpenOptions& options) {
+            for (int i = 0; i < 200; ++i) {
+                if (options.isCanceled && options.isCanceled())
+                    return MaiResult<std::unique_ptr<MaiSessionStore>>(MaiErrorCode::Canceled, "canceled");
+                QThread::msleep(5);
+            }
+            return MaiResult<std::unique_ptr<MaiSessionStore>>(makeMaiMemoryStore());
+        }, 5);
+    cancel.stop();
+    check(escapeCanceled.canceled && !escapeCanceled.store,
+          "Escape must request safe cancellation and prevent startup");
     QTemporaryDir persistentDirectory;
     check(persistentDirectory.isValid(), "isolated persistent fixture directory");
     if (persistentDirectory.isValid()) {

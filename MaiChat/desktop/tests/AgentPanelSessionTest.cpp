@@ -26,6 +26,9 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QPushButton>
+#include <QStyleOptionButton>
+#include <QFontDatabase>
+#include "support/BundledUiFonts.h"
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSemaphore>
@@ -665,6 +668,7 @@ class AgentPanelSessionTest : public QObject {
 
 private slots:
     void headerProviderFollowsEffectiveSessionModel();
+    void toolGroupArrowIsLargerAndKeepsItsClickTarget_data();
     void toolGroupArrowIsLargerAndKeepsItsClickTarget();
     void taskManagementEntryUsesOrdinaryApiAndClosesOnSessionChange();
     void contextPercentageUsesProviderUsageAndNotEstimator();
@@ -1064,13 +1068,51 @@ void AgentPanelSessionTest::taskManagementEntryUsesOrdinaryApiAndClosesOnSession
     QVERIFY(harness.controller->agent().listMessages(harness.other.toStdString()).empty());
 }
 
+void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget_data() {
+    QVERIFY(registerBundledUiFonts());
+    QTest::addColumn<QString>("family");
+    QTest::addColumn<QString>("preset");
+    QTest::addColumn<qreal>("zoom");
+    // Exercise the real preference path: a child with its own QSS can retain
+    // the application font despite setFont() on its parent fixture.
+    const auto families = UiZoom::availableFontFamilyIds();
+    for (int index = 0; index < families.size(); ++index)
+        for (const auto& preset : {QStringLiteral("standard"), QStringLiteral("extraLarge")})
+            for (qreal zoom : {0.8, 1.0, 2.0}) {
+                const auto name = QStringLiteral("font%1-%2-zoom%3").arg(index).arg(preset).arg(zoom).toLatin1();
+                QTest::newRow(name.constData()) << families[index] << preset << zoom;
+            }
+}
+
 void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget() {
+    QFETCH(QString, family);
+    QFETCH(QString, preset);
+    QFETCH(qreal, zoom);
+    const qreal oldZoom = UiZoom::factor();
+    const QString oldPreset = UiZoom::textPreset();
+    const QString oldFamily = UiZoom::fontFamilyId();
+    const QFont oldAppFont = qApp->font();
+    const auto restore = qScopeGuard([oldZoom, oldPreset, oldFamily, oldAppFont] {
+        UiZoom::setFactor(oldZoom);
+        UiZoom::setTextPreset(oldPreset);
+        UiZoom::setFontFamilyId(oldFamily);
+        qApp->setFont(oldAppFont);
+        UiZoom::refreshText();
+    });
+    UiZoom::setFactor(zoom);
+    UiZoom::setTextPreset(preset);
+    UiZoom::setFontFamilyId(family);
+    QFont appFont = qApp->font();
+    appFont.setHintingPreference(QFont::PreferNoHinting);
+    qApp->setFont(appFont);
+    UiZoom::refreshText();
     AgentToolGroupWidget group(QStringLiteral("owned-disclosure"));
-    group.setTitle(QStringLiteral("shell 调用 1 次 · 已完成"));
+    group.setTitle(QStringLiteral("shell 调用 3 次 · 已完成"));
     group.addDetail(new QLabel(QStringLiteral("Owned tool output")));
     group.show();
     QVERIFY(QTest::qWaitForWindowExposed(&group));
     auto* button = group.disclosureButton();
+    QCOMPARE(button->font().family(), UiZoom::fontFamilies().first());
     auto* arrow = group.findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
     QVERIFY(arrow);
     QVERIFY(arrow->font().pixelSize() >= UiZoom::s(20));
@@ -1082,10 +1124,44 @@ void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget() {
     QTest::mouseClick(button, Qt::LeftButton);
     QVERIFY(!group.isExpanded());
     const QString evidence = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+    const QString tag = QString::fromLatin1(QTest::currentDataTag());
     if (!evidence.isEmpty()) {
         QDir().mkpath(evidence);
-        QVERIFY(group.grab().save(QDir(evidence).filePath(QStringLiteral("larger-tool-disclosure.png"))));
+        QVERIFY(group.grab().save(QDir(evidence).filePath(QStringLiteral("larger-tool-disclosure-%1.png").arg(tag))));
     }
+    // The button paints its own text while the chevron is a child widget.
+    // Its text size hint does not include that child's layout footprint.
+    QStyleOptionButton option;
+    option.initFrom(button);
+    option.text = button->text();
+    const QRect content = button->style()->subElementRect(QStyle::SE_PushButtonContents, &option, button);
+    const QRect ink = button->fontMetrics().boundingRect(content,
+        Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, button->text());
+    const QRect chevron(arrow->mapTo(button, QPoint()), arrow->size());
+    const qreal dpr = button->devicePixelRatioF();
+    QImage textOnly(button->size() * dpr, QImage::Format_ARGB32_Premultiplied);
+    textOnly.setDevicePixelRatio(dpr);
+    textOnly.fill(Qt::white);
+    button->render(&textOnly, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+    QImage withChildren(textOnly.size(), textOnly.format());
+    withChildren.setDevicePixelRatio(dpr);
+    withChildren.fill(Qt::white);
+    button->render(&withChildren);
+    int erasedInk = 0;
+    for (int y = 0; y < textOnly.height(); ++y)
+        for (int x = 0; x < textOnly.width(); ++x)
+            if (textOnly.pixelColor(x, y).lightness() < 200 &&
+                withChildren.pixelColor(x, y).lightness() > 230) ++erasedInk;
+    qInfo() << "tool-summary" << button->size() << button->font() << "content" << content
+            << "ink" << ink << "chevron" << chevron << "erased-ink" << erasedInk;
+    if (!evidence.isEmpty()) {
+        QVERIFY(textOnly.save(QDir(evidence).filePath(QStringLiteral("tool-summary-text-only-%1.png").arg(tag))));
+        QVERIFY(withChildren.save(QDir(evidence).filePath(QStringLiteral("tool-summary-with-chevron-%1.png").arg(tag))));
+    }
+    QVERIFY2(ink.right() + UiZoom::s(4) <= chevron.left(),
+             "Summary text and chevron must have separate layout space");
+    QVERIFY2(content.contains(ink), "The entire summary text must fit the button's text content area");
+    QCOMPARE(erasedInk, 0);
 }
 
 void AgentPanelSessionTest::welcomeToolRowsFollowCurrentSessionModel() {

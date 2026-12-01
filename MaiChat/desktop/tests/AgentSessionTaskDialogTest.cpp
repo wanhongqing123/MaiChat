@@ -1,9 +1,15 @@
 #include "agent/AgentSessionTaskDialog.h"
+#include "ui/UiPalette.h"
+#include "ui/UiZoom.h"
+#include "support/BundledUiFonts.h"
 
 #include <QDateTime>
 #include <QDateTimeEdit>
 #include <QCalendarWidget>
 #include <QWindow>
+#include <QFrame>
+#include <QGraphicsDropShadowEffect>
+#include <QLayout>
 #include <QDir>
 #include <QJsonArray>
 #include <QLabel>
@@ -53,6 +59,16 @@ bool captureTaskFixture(QWidget& widget, const QString& name) {
 class AgentSessionTaskDialogTest : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() {
+        QVERIFY(registerBundledUiFonts());
+        UiPalette::apply(*qApp);
+        QFont appFont;
+        appFont.setFamilies(UiZoom::fontFamilies());
+        appFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
+        appFont.setHintingPreference(QFont::PreferNoHinting);
+        qApp->setFont(appFont);
+    }
+    void anchoredCarrierDoesNotCoverEntryAndContainsShadow();
     void noFetchUntilVisible();
     void originalUtf8IsReassembledBeforeEditing();
     void revisionChangeNeverEnablesPartialEditing();
@@ -65,6 +81,31 @@ private slots:
     void enterOpensSelectedTaskWithoutTriggeringDialogDefault();
     void centeredEditorShadeAndAdvancedKeepDraftAndReleaseOwner();
 };
+
+void AgentSessionTaskDialogTest::anchoredCarrierDoesNotCoverEntryAndContainsShadow() {
+    QWidget owner;
+    owner.resize(700, 500);
+    owner.move(40, 40);
+    auto* anchor = new QPushButton(QStringLiteral("Tasks"), &owner);
+    anchor->setGeometry(590, 10, 90, 32);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+    AgentSessionTaskDialog dialog(QStringLiteral("Owned session"),
+        [](const QJsonObject&, AgentSessionTaskDialog::Completion done) { done(listed()); }, &owner);
+    dialog.openAnchored(anchor);
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QTRY_VERIFY(dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
+    const QRect entry(anchor->mapToGlobal(QPoint()), anchor->size());
+    QVERIFY2(!dialog.frameGeometry().intersects(entry),
+             "The native transparent carrier must not intercept toolbar re-clicks");
+    auto* panel = dialog.findChild<QFrame*>(QStringLiteral("agentScheduledTaskPanel"));
+    QVERIFY(panel);
+    auto* effect = qobject_cast<QGraphicsDropShadowEffect*>(panel->graphicsEffect());
+    QVERIFY(effect);
+    const QRectF painted = effect->boundingRectFor(QRectF(panel->rect())).translated(panel->pos());
+    qInfo() << "TASK_SHADOW_BOUNDS" << painted << dialog.rect();
+    QVERIFY2(QRectF(dialog.rect()).contains(painted), "The carrier must contain the complete effect bounds");
+}
 
 void AgentSessionTaskDialogTest::centeredEditorShadeAndAdvancedKeepDraftAndReleaseOwner() {
     QWidget owner;
@@ -244,6 +285,7 @@ void AgentSessionTaskDialogTest::listDismissesOutsideButEditorAndCalendarKeepDra
     auto* due = dialog.findChild<QDateTimeEdit*>(QStringLiteral("agentScheduledTaskTime"));
     QTest::mouseClick(due, Qt::LeftButton, Qt::NoModifier, QPoint(due->width() - 8, due->height() / 2));
     QTRY_VERIFY(QApplication::activePopupWidget());
+    QVERIFY(captureTaskFixture(*QApplication::activePopupWidget(), QStringLiteral("task-calendar-native")));
     QVERIFY(dialog.isVisible());
     QTest::keyClick(QApplication::activePopupWidget(), Qt::Key_Escape);
     QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, QPoint(10, 10));

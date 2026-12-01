@@ -1,16 +1,145 @@
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopSessionDatabaseUseCheck.h"
+#include "ui/UiPalette.h"
 
 #include <QApplication>
+#include <QCloseEvent>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QEventLoop>
 #include <QFutureWatcher>
-#include <QProgressDialog>
+#include <QDialog>
+#include <QFrame>
+#include <QFontMetrics>
+#include <QGraphicsDropShadowEffect>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 #include <atomic>
+
+namespace {
+// Presentation only: closing or rejecting requests cancellation, but the card
+// remains alive until the existing opener reaches its safe-stop boundary.
+class StoragePreparationDialog final : public QDialog {
+public:
+    explicit StoragePreparationDialog(QWidget* parent)
+        : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
+        setObjectName(QStringLiteral("agentStoragePreparation"));
+        setWindowTitle(QStringLiteral("MaiChat"));
+        setWindowModality(Qt::ApplicationModal);
+        setAttribute(Qt::WA_QuitOnClose, false);
+        setAttribute(Qt::WA_TranslucentBackground);
+        const int bodyPixels = font().pixelSize() > 0 ? font().pixelSize()
+            : QFontMetrics(font()).height();
+        const qreal scale = qMax(0.8, bodyPixels / TypographyTokens::kBody);
+        const auto px = [scale](int value) { return qMax(1, qRound(value * scale)); };
+        auto* carrier = new QVBoxLayout(this);
+        auto* panel = new QFrame(this);
+        panel->setObjectName(QStringLiteral("agentStoragePreparationPanel"));
+        carrier->addWidget(panel);
+        auto* shadow = new QGraphicsDropShadowEffect(panel);
+        shadow->setBlurRadius(px(20));
+        shadow->setOffset(0, px(5));
+        shadow->setColor(QColor(0, 0, 0, 26));
+        panel->setGraphicsEffect(shadow);
+        // Include the downward shadow offset, not just a symmetric blur guess.
+        const QRect extent = shadow->boundingRectFor(QRectF(0, 0, 1, 1)).toAlignedRect();
+        carrier->setContentsMargins(qMax(0, -extent.left()), qMax(0, -extent.top()),
+                                    qMax(0, extent.right()), qMax(0, extent.bottom()));
+        auto* column = new QVBoxLayout(panel);
+        column->setContentsMargins(px(24), px(20), px(24), px(20));
+        column->setSpacing(px(14));
+        auto* heading = new QHBoxLayout;
+        title_ = new QLabel(QStringLiteral("正在打开本地会话"), panel);
+        title_->setObjectName(QStringLiteral("agentStoragePreparationTitle"));
+        title_->setWordWrap(true);
+        QFont headingFont = font();
+        headingFont.setPixelSize(qMax(1, qRound(bodyPixels * TypographyTokens::kHeading3Ratio)));
+        headingFont.setBold(true);
+        title_->setFont(headingFont);
+        heading->addWidget(title_, 1);
+        close_ = new QToolButton(panel);
+        close_->setObjectName(QStringLiteral("agentStoragePreparationClose"));
+        close_->setText(QStringLiteral("×"));
+        close_->setAccessibleName(QStringLiteral("取消启动"));
+        close_->setFixedSize(px(28), px(28));
+        heading->addWidget(close_);
+        column->addLayout(heading);
+        description_ = new QLabel(QStringLiteral("准备这台电脑上保存的会话记录，完成后进入主界面。"), panel);
+        description_->setObjectName(QStringLiteral("agentStoragePreparationDescription"));
+        description_->setWordWrap(true);
+        QFont detailFont = font();
+        detailFont.setPixelSize(qMax(1, qRound(bodyPixels * TypographyTokens::kDetailRatio)));
+        description_->setFont(detailFont);
+        column->addWidget(description_);
+        auto* activity = new QProgressBar(panel);
+        activity->setObjectName(QStringLiteral("agentStoragePreparationActivity"));
+        activity->setRange(0, 0); // The opener reports phases, not a measurable percentage.
+        activity->setTextVisible(false);
+        activity->setFixedHeight(px(6));
+        column->addWidget(activity);
+        auto* actions = new QHBoxLayout;
+        actions->addStretch(1);
+        cancel_ = new QPushButton(QStringLiteral("取消"), panel);
+        cancel_->setObjectName(QStringLiteral("agentStoragePreparationCancel"));
+        cancel_->setCursor(Qt::PointingHandCursor);
+        actions->addWidget(cancel_);
+        column->addLayout(actions);
+        connect(cancel_, &QPushButton::clicked, this, [this] { requestCancel(); });
+        connect(close_, &QToolButton::clicked, this, [this] { requestCancel(); });
+        UiPalette::setStyleSheet(this, QStringLiteral(R"(
+            QDialog#agentStoragePreparation {background:transparent;border:0;}
+            QFrame#agentStoragePreparationPanel {background:#ffffff;border:1px solid #dedede;border-radius:%1px;}
+            QLabel {background:transparent;border:0;color:#737373;}
+            QLabel#agentStoragePreparationTitle {color:#171717;}
+            QProgressBar {background:#f0f0f0;border:0;border-radius:%2px;}
+            QProgressBar::chunk {background:#737373;border-radius:%2px;}
+            QPushButton {background:#f0f0f0;color:#404040;border:1px solid #dedede;
+                border-radius:%3px;padding:%4px %5px;}
+            QPushButton:hover {background:#dedede;}
+            QPushButton:disabled {color:#a3a3a3;}
+            QToolButton {background:transparent;color:#737373;border:0;border-radius:%3px;}
+            QToolButton:hover {background:#f0f0f0;}
+        )").arg(qRound(TypographyTokens::kPopupRadius * scale)).arg(px(3)).arg(px(8)).arg(px(8)).arg(px(18)));
+        const auto* display = parent ? parent->screen() : QGuiApplication::primaryScreen();
+        const int available = display ? display->availableGeometry().width() - px(32) : px(480);
+        setMinimumWidth(qMax(240, qMin(px(440), available)));
+    }
+
+    void setLabelText(const QString& text) { title_->setText(text); }
+    void setCancelHandler(std::function<void()> handler) { cancelHandler_ = std::move(handler); }
+    void reject() override { requestCancel(); }
+
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        event->ignore();
+        requestCancel();
+    }
+
+private:
+    void requestCancel() {
+        if (cancelRequested_) return;
+        cancelRequested_ = true;
+        cancel_->setEnabled(false);
+        close_->setEnabled(false);
+        description_->setText(QStringLiteral("请稍候，等待本地会话安全停止。"));
+        if (cancelHandler_) cancelHandler_();
+    }
+    QLabel* title_ = nullptr;
+    QLabel* description_ = nullptr;
+    QPushButton* cancel_ = nullptr;
+    QToolButton* close_ = nullptr;
+    std::function<void()> cancelHandler_;
+    bool cancelRequested_ = false;
+};
+}  // namespace
 
 QString accountAgentDirectory(const QString& ownerUserId) {
     if (ownerUserId.isEmpty()) return {};
@@ -43,23 +172,11 @@ DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
             return makeMaiCurrentSessionStore(path.toStdString(), options);
         };
 
-    QProgressDialog progress(QStringLiteral("正在准备本地会话…"), QStringLiteral("取消"), 0, 0, parent);
-    progress.setObjectName(QStringLiteral("agentStoragePreparation"));
-    progress.setAttribute(Qt::WA_QuitOnClose, false);
-    progress.setWindowTitle(QStringLiteral("MaiChat"));
-    progress.setWindowModality(Qt::ApplicationModal);
-    progress.setMinimumDuration(0);
-    progress.setAutoClose(false);
-    progress.setAutoReset(false);
-    progress.hide();
+    StoragePreparationDialog progress(parent);
     auto canceled = std::make_shared<std::atomic_bool>(false);
-    QObject::connect(&progress, &QProgressDialog::canceled, &progress, [&] {
+    progress.setCancelHandler([&] {
         canceled->store(true);
         progress.setLabelText(QStringLiteral("正在取消，请稍候…"));
-        progress.setCancelButton(nullptr);
-        // A native close runs QDialog::closeEvent after emitting canceled.
-        // Re-show on the next GUI turn so it cannot hide the safe-stop status.
-        QTimer::singleShot(0, &progress, [&progress] { progress.show(); });
     });
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, &progress,
                      [canceled] { canceled->store(true); });

@@ -45,9 +45,12 @@ inline QString decorateStyle(QWidget* owner, QString source) {
         if (!surface->property("maichatPopupSurface").toBool() || surface->objectName().isEmpty()) continue;
         const QVariant radiusFactor = surface->property("maichatPopupRadiusFactor");
         const double radius = TypographyTokens::kPopupRadius * (radiusFactor.isValid() ? radiusFactor.toDouble() : 1.0);
+        // Conversation surfaces opt into the user's lighter edge; generic
+        // dialogs retain the existing configured high-contrast boundary.
+        const bool message = surface->property("maichatPopupRole").toString() == QStringLiteral("message");
         source += QStringLiteral("\nQWidget#%1[maichatPopupSurface=\"true\"]{border:%2px solid %3;border-radius:%4px;}\n")
-                      .arg(surface->objectName()).arg(TypographyTokens::kPopupBorderWidth)
-                      .arg(QString::fromLatin1(TypographyTokens::kPopupBorderColor))
+                      .arg(surface->objectName()).arg(message ? 1.0 : TypographyTokens::kPopupBorderWidth)
+                      .arg(QString::fromLatin1(message ? TypographyTokens::kBorderColor : TypographyTokens::kPopupBorderColor))
                       .arg(radius);
     }
     return source;
