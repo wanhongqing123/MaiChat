@@ -1,12 +1,11 @@
 // Account-private media cloud drive. The page never exposes an upload publicly.
 import SwiftUI
 
-// Cloud-only sky surfaces keep the entertainment page airy without changing
-// message/permission palettes, transfer state, media pixels or source backing.
+// Cloud cards and controls have their own sky colors. The list uses the
+// shared grouped-page background in both appearances.
 private enum CloudDriveStyle {
     static let action = AppAppearance.cloudAction
     static let progress = AppAppearance.cloudProgress
-    static let page = AppAppearance.color(0xeef8ff, 0x0d1d2a)
     static let card = AppAppearance.color(0xffffff, 0x142c3d)
     static let soft = AppAppearance.color(0xdfeffb, 0x1d3d53)
     static let outline = AppAppearance.color(0xc9e2f4, 0x325268)
@@ -358,7 +357,7 @@ struct MaiCloudDriveView: View {
                     "cloud-drive-directory-navigation-top", anchor: .top)
             }
         }
-        .background(CloudDriveStyle.page)
+        .background(AppAppearance.groupedPage)
         .tint(CloudDriveStyle.action)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
