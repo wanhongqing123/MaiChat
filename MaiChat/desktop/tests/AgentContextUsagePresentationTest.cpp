@@ -21,7 +21,7 @@ int main() {
     usage.turn.total = {80000, MaiUsageValueSource::Derived};
     usage.thread.total = {3000000, MaiUsageValueSource::Derived};
     auto view = presentAgentContextUsage(usage);
-    check(view.text.contains(QStringLiteral("68% left (40,000 used / 100,000)")),
+    check(view.text.contains(QStringLiteral("68% left (40K used / 100K)")),
           "latest total and Codex display baseline determine remaining percent");
     check(view.usedPercent == 32, "bar uses the same normalized remaining ratio");
     check(view.detail.contains(QStringLiteral("4,000")) && view.detail.contains(QStringLiteral("3,000,000")),
@@ -57,8 +57,19 @@ int main() {
     usage.samplingValid = true;
     usage.latestSampling.total = {0, MaiUsageValueSource::Provider};
     view = presentAgentContextUsage(usage);
-    check(view.text.contains(QStringLiteral("100% left (0 used / 100,000)")),
+    check(view.text.contains(QStringLiteral("100% left (0 used / 100K)")),
           "measured zero remains distinguishable from missing data");
+    usage.windowTokens = 1050000;
+    usage.latestSampling.total = {340770, MaiUsageValueSource::Provider};
+    view = presentAgentContextUsage(usage);
+    check(view.text.contains(QStringLiteral("340.8K used / 1050K")), "header uses compact decimal K units");
+    check(view.detail.contains(QStringLiteral("340,770")) && view.detail.contains(QStringLiteral("1,050,000")),
+          "exact used count and capacity are preserved in details");
+    usage.windowSource = MaiContextWindowSource::Missing;
+    usage.latestSampling.total.tokens = 999;
+    check(presentAgentContextUsage(usage).text == QStringLiteral("999 used / 窗口未知"), "sub-thousand counts stay exact");
+    usage.latestSampling.total.tokens = 1000;
+    check(presentAgentContextUsage(usage).text == QStringLiteral("1K used / 窗口未知"), "exact thousands omit .0");
     std::printf("AgentContextUsagePresentationTest failures=%d\n", failures);
     return failures ? 1 : 0;
 }

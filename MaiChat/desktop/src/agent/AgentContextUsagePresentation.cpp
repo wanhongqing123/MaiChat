@@ -8,6 +8,16 @@ QString number(std::size_t value) {
     return QLocale(QLocale::English, QLocale::UnitedStates).toString(qulonglong(value));
 }
 
+// Abbreviate summary counts only. Details and the remaining-percent calculation
+// use the original token counts. K means 1,000 tokens, rounded to 0.1K.
+QString compactTokenCount(std::size_t value) {
+    if (value < 1000) return number(value);
+    const auto tenths = value / 100 + (value % 100 >= 50 ? 1 : 0);
+    QString text = QString::number(qulonglong(tenths / 10));
+    if (tenths % 10) text += QStringLiteral(".%1").arg(tenths % 10);
+    return text + QLatin1Char('K');
+}
+
 QString measured(const MaiTokenUsageCount& count) {
     if (count.source == MaiUsageValueSource::Missing) return QStringLiteral("未提供");
     return count.source == MaiUsageValueSource::Derived ? QStringLiteral("推算 %1").arg(number(count.tokens))
@@ -28,16 +38,16 @@ AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsag
         const auto total = usage.latestSampling.total;
         const QString derived = total.source == MaiUsageValueSource::Derived ? QStringLiteral("推算 · ") : QString();
         if (!usage.windowTokens || usage.windowSource == MaiContextWindowSource::Missing) {
-            result.text = derived + QStringLiteral("%1 used / 窗口未知").arg(number(total.tokens));
+            result.text = derived + QStringLiteral("%1 used / 窗口未知").arg(compactTokenCount(total.tokens));
         } else if (usage.windowTokens <= baselineTokens) {
             // 小窗口无法容纳显示基线，不把 upstream 的零余量哨兵画成“已经用满”。
             result.text =
-                derived + QStringLiteral("%1 used / %2").arg(number(total.tokens), number(usage.windowTokens));
+                derived + QStringLiteral("%1 used / %2").arg(compactTokenCount(total.tokens), compactTokenCount(usage.windowTokens));
             details << QStringLiteral("窗口不大于显示基线，未计算归一化剩余百分比。");
         } else if (const auto remaining = maiContextRemainingPercent(usage, baselineTokens)) {
             result.text = derived + QStringLiteral("%1% left (%2 used / %3)")
                                         .arg(*remaining)
-                                        .arg(number(total.tokens), number(usage.windowTokens));
+                                        .arg(compactTokenCount(total.tokens), compactTokenCount(usage.windowTokens));
             result.usedPercent = 100 - *remaining;
         }
         details << QStringLiteral("最近主请求总量：%1 tokens。").arg(measured(total));
@@ -69,4 +79,12 @@ AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsag
         details << QStringLiteral("最近一条记录为压缩请求；其消耗计入累计，不能覆盖主请求窗口占用。");
     result.detail = details.join(QLatin1Char('\n'));
     return result;
+}
+
+QString agentContextProgressStyle(int usedPercent) {
+    const QString fill = usedPercent >= 90 ? QStringLiteral("#c62828")
+        : usedPercent >= 70 ? QStringLiteral("#737373")
+        : QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1597d4, stop:1 #2563db)");
+    return QStringLiteral("QProgressBar{background:#ededed;border:0;border-radius:2px;}"
+                          "QProgressBar::chunk{background:%1;border-radius:2px;}").arg(fill);
 }

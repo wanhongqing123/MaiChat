@@ -307,7 +307,7 @@ void RemoteToolDetailTest::actualContextUsesOwnerSamplingAndPreservesUnknown() {
     QVERIFY(bar);
     auto usage = measuredContext();
     fixture.panel.receivePayload(fixture.current, QStringLiteral("history_page"), contextPage(usage));
-    QCOMPARE(label->text(), QStringLiteral("50% left (16,000 used / 20,000)"));
+    QCOMPARE(label->text(), QStringLiteral("50% left (16K used / 20K)"));
     QCOMPARE(bar->value(), 50);
     QVERIFY(!bar->isHidden());
     QVERIFY(label->toolTip().contains(QStringLiteral("999,999")));

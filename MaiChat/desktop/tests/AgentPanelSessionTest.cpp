@@ -6694,7 +6694,9 @@ void AgentPanelSessionTest::contextPercentageUsesProviderUsageAndNotEstimator() 
     panel.resize(1100, 600);
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel, 2000));
+    QVERIFY(controller.setModel(session, QStringLiteral("gpt-6.1-sol")));
     panel.openSession(session);
+    panel.refreshModelConfiguration();
     QVERIFY(controller.agent().submit(MaiSendPrompt{session.toStdString(), "Owned provider usage fixture"}));
     controller.agent().waitIdle();
     QCoreApplication::processEvents();
@@ -6724,20 +6726,25 @@ void AgentPanelSessionTest::contextPercentageUsesProviderUsageAndNotEstimator() 
     auto* label = panel.findChild<QLabel*>(QStringLiteral("agentContextStatus"));
     QVERIFY(label);
     QTRY_VERIFY(label->text().contains(QStringLiteral("68% left")));
-    QVERIFY(label->text().contains(QStringLiteral("40,000 used / 100,000")));
+    QVERIFY(label->text().contains(QStringLiteral("40K used / 100K")));
     QVERIFY(label->toolTip().contains(QStringLiteral("3,000,000")));
     QVERIFY(label->toolTip().contains(QStringLiteral("思考：未提供")));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("actual-context-usage-owned")));
     // 顶部去掉固定标题后，整组上下文相对页面居中，按钮仍在右侧且不重叠。
     auto* header = panel.findChild<QWidget*>(QStringLiteral("agentHeader"));
+    auto* provider = panel.findChild<QLabel*>(QStringLiteral("agentModelProvider"));
+    QVERIFY(provider && provider->isVisibleTo(&panel));
+    QCOMPARE(provider->parentWidget(), label->parentWidget());
+    QVERIFY(qAbs(provider->geometry().center().y() - label->geometry().center().y()) <= 1);
+    QVERIFY(provider->geometry().right() < label->geometry().left());
     auto* summary = panel.findChild<QWidget*>(QStringLiteral("agentContextSummary"));
     auto* more = panel.findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
     QVERIFY(header && summary && more);
     QVERIFY(!panel.findChild<QLabel*>(QStringLiteral("agentHeaderTitle")));
     const auto originalStatus = status;
     status.windowTokens = status.usage.windowTokens = 1050000;
-    status.usage.latestSampling.total = {74433, MaiUsageValueSource::Provider};
-    status.usage.latestSampling.input = {74000, MaiUsageValueSource::Provider};
+    status.usage.latestSampling.total = {340770, MaiUsageValueSource::Provider};
+    status.usage.latestSampling.input = {340337, MaiUsageValueSource::Provider};
     status.usage.latestSampling.output = {433, MaiUsageValueSource::Provider};
     QVERIFY(deliver());
     for (int width : {1100, 780}) {

@@ -439,14 +439,6 @@ QString formatToolArguments(const QString& arguments) {
     return lines.join(QLatin1Char('\n'));
 }
 
-// token 数用紧凑表示：118000 → "118k"，12300 → "12.3k"，900 → "900"。
-QString formatTokenCount(std::size_t tokens) {
-    if (tokens >= 10000)
-        return QStringLiteral("%1k").arg(
-            tokens / 1000.0, 0, 'f', tokens >= 100000 ? 0 : 1);
-    return QString::number(static_cast<qlonglong>(tokens));
-}
-
 QString toolActionText(const QString& tool, const QString& argument, MaiToolState state, bool waitingForUser) {
     QString action;
     if (waitingForUser) {
@@ -1810,28 +1802,23 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     leftRow->addStretch(1);
     auto* contextSummary = new QWidget(head);
     contextSummary->setObjectName(QStringLiteral("agentContextSummary"));
-    auto* contextColumn = new QVBoxLayout(contextSummary);
-    contextColumn->setContentsMargins(0, 0, 0, 0);
-    contextColumn->setSpacing(UiZoom::s(2));
-    contextColumn->setSizeConstraint(QLayout::SetFixedSize);
+    auto* contextRow = new QHBoxLayout(contextSummary);
+    contextRow->setContentsMargins(0, 0, 0, 0);
+    contextRow->setSpacing(UiZoom::s(7));
+    contextRow->setSizeConstraint(QLayout::SetFixedSize);
     runtime_->modelProvider = makeLabel(QString(), UiZoom::TextRole::Metadata, "#525252");
     runtime_->modelProvider->setObjectName(QStringLiteral("agentModelProvider"));
     runtime_->modelProvider->setTextFormat(Qt::PlainText);
     runtime_->modelProvider->setWordWrap(false);
     runtime_->modelProvider->setAlignment(Qt::AlignCenter);
     runtime_->modelProvider->hide();
-    contextColumn->addWidget(runtime_->modelProvider);
-    auto* contextRow = new QHBoxLayout;
-    contextColumn->addLayout(contextRow);
-    contextRow->setContentsMargins(0, 0, 0, 0);
-    contextRow->setSpacing(UiZoom::s(8));
+    contextRow->addWidget(runtime_->modelProvider);
     headRow->addStretch(1);
     headRow->addWidget(contextSummary, 0, Qt::AlignCenter);
     headRow->addStretch(1);
 
     // 使用 Core 的上次请求容量与整理阶段，不把界面分页加载的字数当成模型占用。
-    // 上下文用量是用户高频关注的信息，不能再用 Metadata 淡色弱化；
-    // 详情正文色 + 加粗数字 + 变色进度条保证一眼可见。
+    // Keep the provider, meter and usage on one line; exact counts are in the tooltip.
     runtime_->contextSize = makeLabel(QString(), UiZoom::TextRole::Detail, "#171717");
     runtime_->contextSize->setObjectName(QStringLiteral("agentContextStatus"));
     runtime_->contextSize->setTextFormat(Qt::RichText);
@@ -1842,8 +1829,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     contextBar->setObjectName(QStringLiteral("agentContextUsageBar"));
     contextBar->setRange(0, 100);
     contextBar->setTextVisible(false);
-    contextBar->setFixedHeight(5);
-    contextBar->setFixedWidth(110);
+    contextBar->setFixedSize(UiZoom::s(80), UiZoom::s(5));
     contextBar->hide();
     contextRow->addWidget(contextBar);
     runtime_->contextUsageBar = contextBar;
@@ -5566,8 +5552,8 @@ void AgentChatPanel::refreshContextSize() {
                   const auto tone = usagePercent >= 90 ? QStringLiteral("#c62828")
                                     : usagePercent >= 70 ? QStringLiteral("#737373")
                                                          : QStringLiteral("#171717");
-                  text = QStringLiteral("<span style='color:#171717;'>%1</span>"
-                                        "<b style='color:%2;'>%3</b>")
+                  text = QStringLiteral("<span style='color:#737373;'>%1</span>"
+                                        "<span style='color:%2; font-weight:500;'>%3</span>")
                       .arg(status->historyIndexRecovery ? QStringLiteral("摘要不完整 · ")
                                                        : QStringLiteral("上下文 · "),
                            tone, usage.text.toHtmlEscaped());
@@ -5601,15 +5587,7 @@ void AgentChatPanel::refreshContextSize() {
     if (status->error) detail << QStringLiteral("整理未完成，原始记录保留。");
     if (runtime_->contextUsageBar) {
         if (usagePercent >= 0) {
-            const auto tone = usagePercent >= 90 ? QStringLiteral("#c62828")
-                              : usagePercent >= 70 ? QStringLiteral("#737373")
-                                                   : QStringLiteral("#171717");
-            UiPalette::setStyleSheet(runtime_->contextUsageBar,
-                QStringLiteral("QProgressBar#agentContextUsageBar{background:#ededed;border:0;"
-                               "border-radius:2px;}"
-                               "QProgressBar#agentContextUsageBar::chunk{background:%1;"
-                               "border-radius:2px;}")
-                    .arg(tone));
+            UiPalette::setStyleSheet(runtime_->contextUsageBar, agentContextProgressStyle(usagePercent));
             runtime_->contextUsageBar->setValue(usagePercent);
             runtime_->contextUsageBar->show();
         } else {

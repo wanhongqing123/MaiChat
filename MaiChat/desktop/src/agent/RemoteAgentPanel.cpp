@@ -702,7 +702,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->contextUsageBar->setObjectName(QStringLiteral("remoteAgentContextUsageBar"));
     runtime_->contextUsageBar->setRange(0, 100);
     runtime_->contextUsageBar->setTextVisible(false);
-    runtime_->contextUsageBar->setFixedSize(UiZoom::s(70), UiZoom::s(5));
+    runtime_->contextUsageBar->setFixedSize(UiZoom::s(80), UiZoom::s(5));
     runtime_->contextUsageBar->hide();
     headerLayout->addWidget(runtime_->contextUsageBar);
     runtime_->contextSize = new QLabel(header);
@@ -1655,11 +1655,7 @@ void RemoteAgentPanel::updateContextUsage(const QJsonObject& payload) {
     runtime_->contextUsageBar->setToolTip(presentation.detail);
     if (presentation.usedPercent) {
         const auto percent = *presentation.usedPercent;
-        const auto tone = percent >= 90 ? QStringLiteral("#c62828")
-                          : percent >= 70 ? QStringLiteral("#737373") : QStringLiteral("#171717");
-        UiPalette::setStyleSheet(runtime_->contextUsageBar,
-            QStringLiteral("QProgressBar{background:#ededed;border:0;border-radius:2px;}"
-                           "QProgressBar::chunk{background:%1;border-radius:2px;}").arg(tone));
+        UiPalette::setStyleSheet(runtime_->contextUsageBar, agentContextProgressStyle(percent));
         runtime_->contextUsageBar->setValue(percent);
         runtime_->contextUsageBar->show();
     } else {

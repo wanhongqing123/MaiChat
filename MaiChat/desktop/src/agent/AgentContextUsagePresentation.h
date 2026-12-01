@@ -16,3 +16,6 @@ struct AgentContextUsagePresentation {
 // baselineTokens 只用于显示，不参与发送预算；不接收或回退到 tokenizer 估算。
 AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsage& usage,
                                                        std::size_t baselineTokens = 12000);
+
+// Desktop local and remote headers share the same visual usage thresholds.
+QString agentContextProgressStyle(int usedPercent);
