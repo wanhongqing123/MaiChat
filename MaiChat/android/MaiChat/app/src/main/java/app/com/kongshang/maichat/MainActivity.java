@@ -1967,6 +1967,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         ImageView icon = new ImageView(this);
         icon.setImageResource(tabIconResource(tab, selected));
         icon.setColorFilter(selected ? tabAccentColor(tab) : MaiChatTheme.SECONDARY);
+        // Only the selected glyph changes; the original tab surface and inactive gray remain.
+        if (selected) MaiNavigationIcons.apply(icon);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
             dp(23), dp(23), Gravity.CENTER);
         button.addView(icon, iconParams);
@@ -2564,6 +2566,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         View back = symbolButton(MaiChatSymbolView.Symbol.CHEVRON_LEFT,
             MaiChatTheme.TEXT,24,Color.TRANSPARENT,0);
         back.setContentDescription("返回会话列表");
+        MaiNavigationIcons.apply(back);
         back.setOnClickListener(view -> {
             if (renderedLandscapeIm) finishGroupBack();
             else if (swipeBack != null) swipeBack.goBack();
@@ -2795,6 +2798,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             0
         );
         back.setContentDescription("返回会话列表");
+        MaiNavigationIcons.apply(back);
         back.setOnClickListener(view -> {
             if (renderedLandscapeIm) finishChatBack();
             else if (swipeBack != null) swipeBack.goBack();
@@ -2837,6 +2841,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         ImageButton more = chatHeaderAction(R.drawable.ic_ai_more, "更多聊天操作");
         // iOS 的省略号为独立蓝色文字图标，只有显示器按钮保留浅色底。
         more.setImageTintList(ColorStateList.valueOf(MaiChatTheme.ACCENT));
+        MaiNavigationIcons.apply(more);
         more.setBackground(new RippleDrawable(ColorStateList.valueOf(MaiChatTheme.SELECTION),
             null, MaiChatTheme.rounded(MaiChatTheme.PANEL, 8, this)));
         more.setOnClickListener(view -> {
@@ -2893,6 +2898,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         chatRemoteButton.setBackground(new InsetDrawable(MaiChatTheme.rounded(background,
             8, this), dp(4), dp(4), dp(4), dp(4)));
         chatRemoteButton.setEnabled(enabled);
+        // Connection warnings and unavailable controls retain their status colors.
+        if (enabled && !connecting) MaiNavigationIcons.apply(chatRemoteButton);
+        else MaiNavigationIcons.clear(chatRemoteButton);
         chatRemoteButton.setAlpha(enabled ? 1f : 0.45f);
         chatRemoteProgress.setIndeterminateTintList(ColorStateList.valueOf(color));
         chatRemoteProgress.setVisibility(connecting ? View.VISIBLE : View.GONE);
@@ -3556,6 +3564,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         toolbar.setBackgroundColor(MaiChatTheme.PANEL);
         TextView plus = iconButton("＋", 24, MaiChatTheme.LINK);
         plus.setContentDescription("添加好友");
+        MaiNavigationIcons.apply(plus);
         plus.setOnClickListener(view -> showAddContactDialog());
         LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(44), dp(42));
         plusParams.leftMargin = dp(8);
@@ -3726,6 +3735,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         header.setPadding(dp(16), 0, dp(16), 0);
         TextView back = iconButton("‹", 29, MaiChatTheme.TEXT);
         back.setContentDescription("返回通讯录");
+        MaiNavigationIcons.apply(back);
         back.setOnClickListener(view -> { activeFriendProfileUserId = null; render(); });
         header.addView(back, new LinearLayout.LayoutParams(dp(44), dp(52)));
         TextView title = MaiChatTheme.label(this, "好友资料", MaiChatTypographyTokens.Role.TITLE, MaiChatTheme.TEXT);
@@ -4307,6 +4317,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (back != null) {
             MaiChatSymbolView arrow = new MaiChatSymbolView(this, MaiChatSymbolView.Symbol.CHEVRON_LEFT);
             arrow.setSymbolColor(MaiChatTheme.TEXT);
+            MaiNavigationIcons.apply(arrow);
             arrow.setContentDescription("返回");
             arrow.setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE,
                 MaiChatTheme.BORDER, 22, this));
@@ -4332,6 +4343,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         ImageView image = new ImageView(this);
         image.setImageResource(resource);
         image.setColorFilter(MaiChatTheme.TEXT);
+        MaiNavigationIcons.apply(image);
         button.addView(image, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         return button;
     }

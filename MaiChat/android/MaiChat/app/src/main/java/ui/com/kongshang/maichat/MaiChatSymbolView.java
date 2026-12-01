@@ -27,6 +27,7 @@ public final class MaiChatSymbolView extends View {
 
     private final Symbol symbol;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private boolean navigationGradient;
 
     public MaiChatSymbolView(Context context, Symbol symbol) {
         super(context);
@@ -38,9 +39,13 @@ public final class MaiChatSymbolView extends View {
     }
 
     public void setSymbolColor(int color) {
+        navigationGradient = false;
+        paint.setShader(null);
         paint.setColor(color);
         invalidate();
     }
+    // Explicit navigation instances only; ordinary/status symbols retain their color contract.
+    void setNavigationGradient(boolean enabled) { navigationGradient = enabled; invalidate(); }
 
     @Override
     protected void onDraw(Canvas canvas) {
@@ -51,6 +56,7 @@ public final class MaiChatSymbolView extends View {
         float left = (width - size) / 2f;
         float top = (height - size) / 2f;
         RectF bounds = new RectF(left, top, left + size, top + size);
+        paint.setShader(navigationGradient && isEnabled() ? MaiNavigationIcons.shader(bounds.top, bounds.bottom) : null);
         switch (symbol) {
             case ASSISTANT:
                 Path star = new Path();

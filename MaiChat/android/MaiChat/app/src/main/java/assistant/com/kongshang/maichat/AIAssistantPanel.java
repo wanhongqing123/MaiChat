@@ -256,6 +256,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         MarkdownRenderer.initialize(activity);
         FrameLayout header = new FrameLayout(activity);
         ImageButton sessionsButton = headerIcon(R.drawable.ic_ai_sidebar, "打开对话列表", v -> sessions());
+        MaiNavigationIcons.apply(sessionsButton);
         FrameLayout.LayoutParams sessionsParams = new FrameLayout.LayoutParams(dp(44), dp(44),
             Gravity.START | Gravity.CENTER_VERTICAL);
         sessionsParams.setMarginStart(dp(16));
@@ -274,6 +275,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         circleParams.setMarginEnd(dp(64));
         header.addView(videoCircleEntry, circleParams);
         ImageButton moreButton = headerIcon(R.drawable.ic_ai_more, "更多", null);
+        MaiNavigationIcons.apply(moreButton);
         moreButton.setOnClickListener(v -> menu(v));
         FrameLayout.LayoutParams moreParams = new FrameLayout.LayoutParams(dp(44), dp(44),
             Gravity.END | Gravity.CENTER_VERTICAL);
@@ -2017,6 +2019,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             requestNewConversation();
         });
         sessionDrawerCreate = create;
+        MaiNavigationIcons.apply(create);
         header.addView(create, new LayoutParams(dp(40), dp(40)));
         sessionDrawer.addView(header, matchWrap());
         sessionDrawerStatus = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
