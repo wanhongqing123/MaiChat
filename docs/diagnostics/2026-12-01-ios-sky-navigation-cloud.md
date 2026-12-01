@@ -28,6 +28,8 @@ Mac 私有 owned UI fixture 的两 theme / nativeBack / plus 开关 / Chat 返�
 
 新产品 exact 为 `4bee2025bad0f45a8e02ea51fc15c6b8823915f2`，iOS tree `be09971f5d5d9f2ad597444d66ff912b4a5dedef`。Root 核对五个 committed blobs 与已审 post 全等；MaiAgent / Network 树与 197 全等。
 
-Mac 阶段报告：正常 device Release exit 0 / 108.433s，strict signature exit 0，原 profile/keychain groups、6 Skills 与 105MF 核验通过；签好 input App 已保全，报告 SHA256 `249c932c2972e2e4ce720d9f1b6c64986ec1bcb5c2464f03217e698a32ad6387`。这些新真机产物明细待 safeproof 核收，不把阶段消息当成 Root 已逐条核包。
+阶段 safeproof 已实际核收：3,645 B，SHA256 `7f54e338c5db1bc23fbdd0519f12768233e26783e254e5aebc918a669362fa4f`。Root 核验全部 6MF 的大小/哈希、三棵源码树、6 Skills 与该 exact Git 原文的大小/字节哈希，以及回退可执行文件与先前已核 197 记录一致；解包保存在 `.cache/ios-navigation-cloud-sky-20261201/device-preflight-4bee/root-verified/`。
+
+回执记录正常 device Release exit 0 / 108.433s（iphoneos27.1 / arm64 / min16），strict signature exit 0，原 profile/keychain groups 一致，私有 fixture 标记 absent。签名包内可执行文件 99,200,480 B，SHA256 `249c932c2972e2e4ce720d9f1b6c64986ec1bcb5c2464f03217e698a32ad6387`；旧 197 回退可执行文件 SHA256 `de81eb6ea5a77eabbfb2f2758e036795850a5b07f90f8b21ef5187f3b3062101`。105 项 bundle 文件的清单 SHA256 为 `9d643112427fa5ce75fccbebebe40c435211f98a39412796fac1e1c45ced92f1`；此包只提供该清单摘要和 Mac 签名核验回执，完整签名包仍在 Mac 保全，不将其描述为 Root 独立逐文件核验了全部 105 项。
 
 安装前 immediate apps 只读检查 exit 1 / CoreDevice 4016：trusted remoteServiceDiscovery / power / services assertion 不可用。因此**没有执行 install，没有停止或替换手机 App，当前仍是已安装的 197**。Mac 已请求恢复 USB 连接/解锁条件；明确恢复后复用本次签好包，在新日志目录继续安装与启动验证。保全原失败，期间不重复 probe、不重签、不卸载清库。尚无本轮 install/launch/PID-path 成功回执。
