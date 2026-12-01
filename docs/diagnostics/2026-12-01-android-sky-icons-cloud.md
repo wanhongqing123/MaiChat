@@ -33,3 +33,13 @@
 仅发送 manifest 与 pilot 各一次：manifest 3,663 B，SHA256 `07fc6b905323eeb9e47eaae565503e33b660987f188ff82558ec2801fda59416`，原生消息 7294 `resolved code0` / 509ms；pilot logical offset0 / 8,388,608 B，SHA256 `218021db16f0b7e3e199f5882d140992b53c38d6dc0087d0f571ebf88f99fff0`，原生消息 7295 attempt1 `resolved code0` / 1931ms。完整本地清单、首段与脱敏 SDK 终态在 `.cache/android-cloud-sky-20261201/transport-pilot-v1/`。
 
 此时只确认 SDK 发送终态，**尚待 Mac 实际接收并核验首段 SHA**；其余五段未物化或发送，不能在接收方开新窗口前继续。完整 APK 尚未恢复，Android ARM 普通运行仍待验。此前整件 SDK2402 失败记录保留，不因 pilot 成功而改写。
+
+## 余段窗口：迟到原生终态与接收待验
+
+Mac 随后明确确认 manifest、8MiB pilot 及本地 GGUF 实收/流式 SHA 全等，并开放仅余段 1–5、每段至多 64,000,000 B、最多两个在途请求的窗口。Root 按原 manifest 原字节生成五段，逐段大小/SHA 及六段拼接 complement `e047...` 全过，未改原 APK。
+
+段 1/2 首次发送后分别在 15.003s / 15.001s 记录包装层 `send:file:delivery-failed`，错误“IM 发送超时”。Root 先停后续派发，没有重试或取消底层请求；只读观察原请求后，发现它们分别在 25.047s / 31.654s 迟到 `send:file:resolved code0`。因此包装层超时不能冒作 SDK 终止。初始 timeout ledger 保全（SHA256 `ab45e3175d39bcfce4a7f748b1df9d3b705a4e1d69134ae985e50f819c548649`）；观察器改为由 `resolved/rejected` 决定 SDK 终态，包装层超时后仍计入在途名额。
+
+确认段 1/2 的原生成功后，依原窗口继续段 3–5；所有五段各 `sendCalls=1`，没有重发。最终原生 `code0` 分别为：段1/msg7298 25.047s，段2/msg7299 31.654s，段3/msg7302 21.620s，段4/msg7303 30.063s，段5/msg7304 13.238s。段 3/4 同样有 15.001s 包装层超时，原事件保留；段5没有该超时。Root 用原生日志 start/resolved 绝对时间区间独立计算，最大在途数为 **2**。
+
+脱敏发送端终态 `.cache/android-cloud-sky-20261201/transport-pilot-v1/remaining-window-native-final-safe.json` 的 SHA256 为 `2bb7180077f96ef96a4f6ba9a3cd49f076e5dfa29afb32ce77a0c9d077cc91f5`，已送 Mac。这里只闭合发送端；尚待 Mac 余段实收 SHA、complement SHA、恢复原 APK 的完整 SHA 和 apksigner 验证。未得到该双闭合回执前不安装，不写成 Android ARM App 已验收；未整件重发、重包、重签或修改源。
