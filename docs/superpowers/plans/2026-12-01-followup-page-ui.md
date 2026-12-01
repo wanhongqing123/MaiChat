@@ -1,5 +1,25 @@
 # Follow-up page UI corrections
 
+## Latest scope for subsequent visual work
+
+On 2026-12-01, the user divided the UI into seven areas and explicitly limited this round's further style adjustments to **2 message display** and **3 message input**, shared by IM and the creation center. This supersedes the earlier whole-UI recoloring scope for future changes; the completed historical changes below remain evidence, not a request to redo them.
+
+| Area | Scope of subsequent changes |
+| --- | --- |
+| 1 Navigation | Keep the accepted baseline |
+| 2 Message display (IM + creation center) | Local shared canvas, bubbles and Markdown styling |
+| 3 Message input (IM + creation center) | Local shared composer and plus-panel styling |
+| 4 Friend list | Keep the accepted baseline |
+| 5 Settings | Keep the accepted baseline |
+| 6 Friend profile | Keep the accepted baseline |
+| 7 Cloud drive | Keep the accepted baseline |
+
+Reproduction/acceptance for the next concrete visual change: open both an IM conversation and the creation center, inspect their message viewport and composer/plus panel in the supported themes, and verify the agreed local style is consistent between those two entry points. Navigation, contacts, settings, profiles and Cloud must retain their current appearance and behavior. Do not change global Root tint/page roles, recolor media or infer new features from this area list. Do not roll back accepted changes outside areas2/3 without a separate instruction.
+
+The earlier QR-login local restoration at c0fa8afd remains an independent fix. Its phone installation and the earlier979 candidate still await restored device connectivity; coordinate a single update from the latest mobile source afterward. Desktop5.0.1 publication is complete and is outside this next visual-work scope. This scope clarification introduces no product-code change or new build/installation/publication action by itself.
+
+## Completed historical implementation
+
 **Goal:** Apply the user's confirmed small corrections after the841 physical-device trial, preserving the accepted appearance elsewhere and a rollback to841.
 
 **Repro and expected:** In iOS cloud root, remove the static 我的云盘 title while retaining inline child-folder navigation. Quota/upload progress and related actions use a small amount of pale blue on white/gray cards; values and actual upload behavior stay unchanged. Successful outgoing message receipts use a dedicated light-green role; pending/failed and generic success remain unchanged. Contacts show flat avatar/name rows with fine separators instead of enclosing cards, preserving ordering/groups/relationships. The IM composer plus panel alone uses light icon tiles, without adding new functions or changing the AI panel default. The contact-profile send-message label uses onAccent on its filled button so it remains visible.
