@@ -4,10 +4,11 @@ import SwiftUI
 
 /// One sender appearance across pending rows, accepted question echoes and history.
 /// Delivery status remains outside the bubble and does not change its identity/color.
+/// Reuse IM's outgoing gray semantic for history, queued rows and question echoes.
 struct AICreationSenderBubble: ViewModifier {
     func body(content: Content) -> some View {
         content.padding(14)
-            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 18))
+            .background(RemoteIMStyle.outgoingBubbleBackground, in: RoundedRectangle(cornerRadius: 18))
     }
 }
 

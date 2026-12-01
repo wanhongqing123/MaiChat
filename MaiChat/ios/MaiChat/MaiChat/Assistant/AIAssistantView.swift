@@ -195,6 +195,9 @@ struct AIAssistantView: View {
                         )
                         .frame(maxWidth: 900)
                         .frame(maxWidth: .infinity)
+                        // Scope white to the message viewport, preserving dark
+                        // mode and the separate header/composer/page surfaces.
+                        .background(AppAppearance.color(0xffffff, AppTypographyTokens.pageDarkColor))
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {

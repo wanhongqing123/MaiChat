@@ -450,11 +450,12 @@ struct MaiCloudDriveView: View {
             Task { await model.browse(folderID: folder.id) }
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: "folder.fill")
+                // Match the scoped cloud actions without changing the folder hit target.
+                Image(systemName: "folder")
                     .font(AppTypography.symbol(size: 28))
-                    .foregroundStyle(AppAppearance.accent)
+                    .foregroundStyle(CloudDriveStyle.action)
                     .frame(width: 56, height: 56)
-                    .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+                    .background(CloudDriveStyle.iconBackground, in: RoundedRectangle(cornerRadius: 12))
                 Text(folder.name)
                     .font(AppTypography.body.weight(.medium))
                     .foregroundStyle(RemoteIMStyle.textPrimary)

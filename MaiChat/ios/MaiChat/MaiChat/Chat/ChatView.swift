@@ -3068,8 +3068,10 @@ private struct MessageListView: View {
             .modifier(MessageInitialScrollAnchor())
             .accessibilityIdentifier("im-message-timeline")
             .scrollDismissesKeyboard(.interactively)
-            // 空会话直接显示消息区底色，收到消息后继续使用同一个时间线容器。
-            .background(RemoteIMStyle.panelBackground, ignoresSafeAreaEdges: [])
+            // Only the message canvas is pure white in light mode; retain its
+            // existing dark surface and leave bars/composer/global page unchanged.
+            .background(AppAppearance.color(0xffffff, AppTypographyTokens.panelDarkColor),
+                        ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottomTrailing) {
                 if hasNewerMessages {
                     Button(action: returnToLatestMessages) {
@@ -6091,17 +6093,34 @@ struct ComposerAttachmentPanel: View {
     ) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(AppTypography.symbol(size: usesWhiteIconTiles ? 28 : 25, weight: .medium))
-                    .foregroundStyle(
-                        enabled ? (usesWhiteIconTiles ? AppAppearance.secondary : actionColor(systemImage)) : RemoteIMStyle.textSecondary.opacity(0.5)
-                    )
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(
-                        usesWhiteIconTiles ? AppAppearance.panel : (enabled ? actionColor(systemImage).opacity(0.09) : RemoteIMStyle.panelBackground),
-                        in: RoundedRectangle(cornerRadius: usesWhiteIconTiles ? 16 : 13, style: .continuous)
-                    )
+                if usesWhiteIconTiles {
+                    // The tile owns its size; an SF Symbol's intrinsic aspect ratio
+                    // must not shrink the background to the glyph. Narrow columns
+                    // can reduce the square below the normal 64-point edge.
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(AppAppearance.panel)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: 64)
+                        .overlay {
+                            Image(systemName: systemImage)
+                                .font(AppTypography.symbol(size: 28, weight: .medium))
+                                .foregroundStyle(enabled ? AppAppearance.secondary
+                                    : RemoteIMStyle.textSecondary.opacity(0.5))
+                        }
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(AppTypography.symbol(size: usesWhiteIconTiles ? 28 : 25, weight: .medium))
+                        .foregroundStyle(
+                            enabled ? (usesWhiteIconTiles ? AppAppearance.secondary : actionColor(systemImage)) : RemoteIMStyle.textSecondary.opacity(0.5)
+                        )
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(1, contentMode: .fit)
+                        .background(
+                            usesWhiteIconTiles ? AppAppearance.panel : (enabled ? actionColor(systemImage).opacity(0.09) : RemoteIMStyle.panelBackground),
+                            in: RoundedRectangle(cornerRadius: usesWhiteIconTiles ? 16 : 13, style: .continuous)
+                        )
+                }
                 Text(title)
                     .font(AppTypography.metadata.weight(.medium))
                     .foregroundStyle(
