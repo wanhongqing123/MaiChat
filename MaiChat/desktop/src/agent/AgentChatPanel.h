@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QString>
+#include <QByteArray>
 #include <QStringList>
 #include <QWidget>
 #include <functional>
@@ -123,7 +124,8 @@ private:
     // draft restoration and asynchronous document changes do not dismiss it.
     void dismissTurnFailureForInput();
     void loadEarlierMessages();
-    bool appendStoredMessage(const MaiMessage& message, const MaiSession& session);
+    bool appendStoredMessage(const MaiMessage& message, const MaiSession& session,
+                             const QByteArray& snapshotFingerprint = {});
     void appendStoredUserMessage(const MaiMessage& message, const MaiSession& session);
 
     // 这条事件是不是当前这个会话的。

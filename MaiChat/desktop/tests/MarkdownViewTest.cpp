@@ -13,6 +13,7 @@
 #include <QtTest>
 #include <QtMath>
 #include <functional>
+#include <limits>
 
 #include "markdown/MarkdownView.h"
 #include "markdown/MarkdownLayout.h"
@@ -62,6 +63,7 @@ class MarkdownViewTest : public QObject {
 private slots:
     void actionPopupShadowMarginDismissesWithoutChoosing();
     void initTestCase();
+    void retainedCostTracksOnlyItsOwnTextAndLatePixels();
     void selectsAcrossMessages();
     void shortBubbleIsNarrowerThanLongOne();
     void followsBottomUntilTheUserScrollsUp();
@@ -938,6 +940,36 @@ void MarkdownViewTest::batchedHistoryMatchesImmediateLayout() {
     batched.scrollToBottom();
     QCOMPARE(batchedCard->y(),
              qRound(batched.itemRect(QStringLiteral("card")).top()) - batched.verticalScrollBar()->value());
+}
+
+void MarkdownViewTest::retainedCostTracksOnlyItsOwnTextAndLatePixels() {
+    MarkdownView view;
+    view.addItem(QStringLiteral("text"), MarkdownView::Style::Document, QStringLiteral("Static shaped text"));
+    auto* cover = new QLabel;
+    view.addWidget(QStringLiteral("cover"), cover);
+    const auto page = view.takePage();
+    const quint64 initial = MarkdownView::estimatedRetainedBytes(page);
+    QVERIFY(initial >= 64 * 1024 + 16 * 1024 + 18 * 50);
+    view.addItem(QStringLiteral("other"), MarkdownView::Style::Document, QString(4000, QLatin1Char('y')));
+    QCOMPARE(MarkdownView::estimatedRetainedBytes(page), initial);
+    QPixmap pixels(640, 480);
+    pixels.setDevicePixelRatio(2);
+    pixels.fill(Qt::green);
+    cover->setPixmap(pixels); // Delivery while the page is dormant.
+    // QLabel may retain a display-DPR optimized pixmap. Count its actual
+    // physical allocation, not the supplied source's logical/physical size.
+    const auto stored = cover->pixmap();
+    QCOMPARE(MarkdownView::estimatedRetainedBytes(page) - initial,
+             quint64(stored.width()) * stored.height() * qMax(32, stored.depth()) / 8);
+    QCOMPARE(pixels.devicePixelRatioF(), 2.0);
+    view.restorePage(page);
+    QCOMPARE(MarkdownView::estimatedRetainedBytes(page), quint64(0));
+    QVERIFY(view.contains(QStringLiteral("text")));
+    const auto detached = view.takePage();
+    cover->setProperty("maichatRetainedPixelBytes", std::numeric_limits<quint64>::max());
+    QVERIFY(MarkdownView::estimatedRetainedBytes(detached) >= 300ULL * 1024 * 1024);
+    delete cover;
+    QVERIFY(MarkdownView::estimatedRetainedBytes(detached) < initial);
 }
 
 QTEST_MAIN(MarkdownViewTest)

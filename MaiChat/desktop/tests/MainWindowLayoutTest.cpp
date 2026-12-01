@@ -5790,6 +5790,9 @@ void MainWindowLayoutTest::imagePreviewUsesLightGrayCanvasOnlyForActualTranspare
         const QPixmap capture = preview.grab();
         const QImage pixels = capture.toImage();
         const qreal dpr = capture.devicePixelRatioF();
+        // The application frame is white for either media backing; the source
+        // image and its opaque/alpha canvas keep their independent pixels.
+        QCOMPARE(pixels.pixelColor(0, qRound(120 * dpr)), QColor(Qt::white));
         QCOMPARE(pixels.pixelColor(qRound(6 * dpr), qRound(6 * dpr)), canvas);
         QCOMPARE(pixels.pixelColor(qRound(180 * dpr), qRound(120 * dpr)), foreground);
         QCOMPARE(preview.sourceImage().toImage(), before);

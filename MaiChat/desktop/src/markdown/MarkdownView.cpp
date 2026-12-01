@@ -10,6 +10,8 @@
 #include <QElapsedTimer>
 #include <QDebug>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QSet>
 #include "widgets/ActionPopup.h"
 #include <QMouseEvent>
 #include <QPainter>
@@ -25,6 +27,7 @@
 #include <vector>
 
 #include "markdown/MarkdownDocument.h"
+#include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownLayout.h"
 #include "markdown/MarkdownCodeScrollState.h"
 
@@ -385,6 +388,45 @@ private:
     int scrollPosition = 0;
     QSize viewSize;
 };
+
+quint64 MarkdownView::estimatedRetainedBytes(const std::shared_ptr<PageState>& page) {
+    if (!page || !page->runtime) return 0;
+    quint64 bytes = 64 * 1024;
+    QSet<const QWidget*> counted;
+    QSet<qint64> pixmaps;
+    for (const auto& item : page->runtime->items) {
+        // Match the layout cache's ~50 bytes/character shaped-text estimate.
+        bytes += quint64(qMax(item->source.size(), item->source.capacity())) * 50 + 1024;
+    }
+    // A queued owned callback can destroy a dormant root. Use PageState's
+    // guarded ownership list rather than dereferencing an old item pointer.
+    for (const QPointer<QWidget>& root : page->widgets) {
+        if (!root) continue;
+        auto widgets = root->findChildren<QWidget*>();
+        widgets.prepend(root.data());
+        for (const QWidget* widget : widgets) {
+            if (counted.contains(widget)) continue;
+            counted.insert(widget);
+            bytes += 16 * 1024; // Conservative QWidget/layout/style allocation weight.
+            // Costs beyond 1GiB are equivalent for a bounded inactive-page
+            // cache. Clamp reservations before adding, including synthetic ones.
+            constexpr quint64 ceiling = 1024ULL * 1024 * 1024;
+            bytes += qMin(widget->property("maichatRetainedPixelBytes").toULongLong(), ceiling);
+            if (const auto* text = qobject_cast<const MarkdownLabel*>(widget))
+                bytes += quint64(qMax(text->markdown().size(), text->markdown().capacity())) * 100;
+            if (const auto* label = qobject_cast<const QLabel*>(widget)) {
+                bytes += quint64(label->text().capacity()) * sizeof(QChar);
+                const QPixmap pixels = label->pixmap();
+                if (!pixels.isNull() && !pixmaps.contains(pixels.cacheKey())) {
+                    pixmaps.insert(pixels.cacheKey());
+                    bytes += quint64(pixels.width()) * pixels.height() * qMax(32, pixels.depth()) / 8;
+                }
+            }
+            if (bytes >= ceiling) return ceiling;
+        }
+    }
+    return qMin(bytes, 1024ULL * 1024 * 1024);
+}
 
 std::shared_ptr<MarkdownView::PageState> MarkdownView::takePage() {
     Q_ASSERT(thread() == QThread::currentThread());

@@ -27,6 +27,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QFileInfo>
@@ -107,6 +108,25 @@
 #include "ui/UiZoom.h"
 
 namespace {
+
+// Opt-in timings contain phase names and durations only, never session IDs or
+// message/media contents. Normal conversation switching does not emit them.
+class ConversationLoadProfile {
+public:
+    explicit ConversationLoadProfile(const char* operation) : operation_(operation) {
+        if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) timer_.start();
+    }
+    void mark(const char* phase) {
+        if (!timer_.isValid()) return;
+        const qint64 elapsed = timer_.nsecsElapsed() / 1000;
+        qInfo("session_switch operation=%s phase=%s us=%lld", operation_, phase, elapsed - previous_);
+        previous_ = elapsed;
+    }
+private:
+    const char* operation_;
+    QElapsedTimer timer_;
+    qint64 previous_ = 0;
+};
 
 // 配色取自 MainWindow.cpp，别在这儿另起一套。
 const char* const kInk = "#171717";
@@ -1116,6 +1136,10 @@ public:
         latestPartId_ = partId;
         appendLatestText(partId, text);
     }
+    quint64 retainedSourceBytes() const {
+        return (quint64(taskTitle_.capacity()) + quint64(latestPartId_.capacity()) +
+                quint64(latestText_.capacity())) * sizeof(QChar);
+    }
 
 protected:
     void resizeEvent(QResizeEvent* event) override {
@@ -1200,6 +1224,11 @@ private:
 // 而且会训练用户条件反射点"允许"——那正是这道闸门要防的事。
 class AgentChatPanel::ToolCard final : public QFrame {
 public:
+    quint64 retainedSourceBytes() const {
+        // Collapsed receipts can be much larger than the visible QLabel text.
+        return (quint64(tool_.capacity()) + quint64(arguments_.capacity()) + quint64(primaryArgument_.capacity()) +
+                quint64(detailText_.capacity()) + quint64(detailSource_.capacity())) * sizeof(QChar);
+    }
     explicit ToolCard(QWidget* parent = nullptr) : QFrame(parent) {
         // **必须给它一个 objectName，样式表按 id 选。**
         //
@@ -1636,6 +1665,7 @@ struct AgentChatPanel::ConversationState {
     QMap<QString, QStringList> messageItems;
     QSet<QString> dirtyAnswers;
     QHash<QString, QByteArray> messageFingerprints;
+    quint64 retainedSourceBytes = 0;
     QHash<QString, QStringList> messageShapes;
     QSet<QString> unfinishedMessages;
     bool questionHistoryDirty = true;
@@ -2918,6 +2948,7 @@ void AgentChatPanel::openSession(const QString& sessionId) {
 }
 
 void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlankDraft) {
+    ConversationLoadProfile profile("open");
     if (sessionId.isEmpty()) {
         const QString directory = defaultWorkspaceDirectory(defaultWorkspaceDirectory_, defaultWorkspaceConfigured_);
         if (directory.isEmpty()) {
@@ -2958,6 +2989,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         }
     }
 
+    profile.mark("leave_page");
     if (retained) {
         static_cast<ConversationState&>(*runtime_) = std::move(*retained);
         runtime_->view->restorePage(runtime_->retainedPage);
@@ -2965,6 +2997,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         runtime_->olderMessages->setVisible(runtime_->olderVisible);
     }
 
+    profile.mark("restore_page");
     MaiSession session;
     if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session)) {
         // 会话标题留在侧栏；切换会话只刷新更多面板中的工作目录。
@@ -2976,12 +3009,16 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         runtime_->chooseWorkspace->setToolTip(
             QStringLiteral("当前工作目录：%1\n点击切换当前会话工作目录").arg(directory));
     }
+    profile.mark("session_metadata");
     if (runtime_->directory.isEmpty())
         reloadFromStore();
     else
         refreshConversationFromStore(session);
+    profile.mark("transcript");
     refreshComposerMediaTray();
+    profile.mark("composer_media");
     refreshModelConfiguration();
+    profile.mark("model_controls");
 }
 
 void AgentChatPanel::setDefaultWorkspaceDirectory(const QString& directory) {
@@ -3056,6 +3093,15 @@ void AgentChatPanel::saveConversationPage() {
         MaiSession existing;
         const bool exists = runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), existing);
         runtime_->olderVisible = !runtime_->olderMessages->isHidden();
+        // Raw payloads only change while their page is active/reconciled.
+        // Sample live typed cards now; do not dereference dormant raw pointers
+        // later. Guarded renderer roots are re-sampled separately for images.
+        runtime_->retainedSourceBytes = 0;
+        for (const QString& answer : runtime_->answers)
+            runtime_->retainedSourceBytes += quint64(answer.capacity()) * sizeof(QChar);
+        for (const ToolCard* card : runtime_->toolCards) runtime_->retainedSourceBytes += card->retainedSourceBytes();
+        for (const SubAgentCard* card : runtime_->subAgentCards) runtime_->retainedSourceBytes += card->retainedSourceBytes();
+        runtime_->retainedSourceBytes += quint64(runtime_->loadedMessageIds.size() + runtime_->messageShapes.size()) * 512;
         auto saved = std::make_shared<ConversationState>(std::move(static_cast<ConversationState&>(*runtime_)));
         saved->retainedPage = runtime_->view->takePage();
         if (exists) {
@@ -3067,13 +3113,33 @@ void AgentChatPanel::saveConversationPage() {
     static_cast<ConversationState&>(*runtime_) = ConversationState();
     runtime_->pendingQuestionId.clear();
     runtime_->olderMessages->hide();
-    // The visible page plus these two dormant pages form the complete LRU.
+    // Ordinary text conversations may retain twenty recent UI pages. Heavy
+    // widgets, shaped text, collapsed receipts and media also consume a 256MiB
+    // inactive-page estimate budget; neither limit changes stored history.
+    // Re-sample saved pages at admission so late thumbnail deliveries count.
+    quint64 retainedBytes = 0;
+    QHash<QString, quint64> pageBytes;
+    for (const QString& id : runtime_->savedConversationLru) {
+        const auto page = runtime_->savedConversations.value(id);
+        if (!page) continue;
+        quint64 bytes = MarkdownView::estimatedRetainedBytes(page->retainedPage);
+        bytes += page->retainedSourceBytes;
+        pageBytes.insert(id, bytes);
+        retainedBytes += bytes;
+    }
     // Dropping PageState releases its own retained widgets, never another page's.
-    while (runtime_->savedConversationLru.size() > 2)
-        runtime_->savedConversations.remove(runtime_->savedConversationLru.takeFirst());
+    while (!runtime_->savedConversationLru.isEmpty() &&
+           (runtime_->savedConversationLru.size() > 19 || retainedBytes > 256ULL * 1024 * 1024)) {
+        const QString oldest = runtime_->savedConversationLru.takeFirst();
+        retainedBytes -= pageBytes.value(oldest);
+        runtime_->savedConversations.remove(oldest);
+    }
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+        qInfo("session_cache inactive_pages=%lld estimated_bytes=%llu", qint64(runtime_->savedConversationLru.size()), retainedBytes);
 }
 
 void AgentChatPanel::reloadFromStore() {
+    ConversationLoadProfile profile("cold");
     // Only a cold or invalidated page is destroyed. Normal session switches use
     // takePage/restorePage and retain the documents, layouts and embedded cards.
     ++runtime_->historyGeneration;
@@ -3090,17 +3156,23 @@ void AgentChatPanel::reloadFromStore() {
     runtime_->directory = fromUtf8(selectedSession.directory);
     bool activeAssistantHasVisibleActivity = false;
 
+    profile.mark("clear_and_metadata");
     auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
+    profile.mark("store_read");
     runtime_->oldestMessage = page.empty() ? QString() : fromUtf8(page.back().id);
     runtime_->olderMessages->setVisible(page.size() == 40);
     for (auto it = page.rbegin(); it != page.rend(); ++it)
         activeAssistantHasVisibleActivity |= appendStoredMessage(*it, selectedSession);
 
+    profile.mark("project_messages");
     runtime_->view->endBatchUpdates();
+    profile.mark("markdown_layout");
     restoreConversationControls(activeAssistantHasVisibleActivity);
+    profile.mark("controls");
 }
 
 void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
+    ConversationLoadProfile profile("warm");
     // The oldest retained message is a bounded history identity check. Clearing
     // and immediately repopulating a session must not resurrect its old widgets.
     MaiMessage anchor;
@@ -3111,7 +3183,9 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
         reloadFromStore();
         return;
     }
+    profile.mark("anchor_check");
     const auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
+    profile.mark("store_read");
     if (page.size() == 40 && std::none_of(page.cbegin(), page.cend(), [this](const MaiMessage& message) {
             return runtime_->loadedMessageIds.contains(fromUtf8(message.id));
         })) {
@@ -3120,19 +3194,24 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
         reloadFromStore();
         return;
     }
+    // Hash each authoritative snapshot once for both invalidation and append;
+    // do not reuse these values across reads or skip completed-receipt checks.
+    QHash<QString, QByteArray> pageFingerprints;
     for (const MaiMessage& message : page) {
         const QString id = fromUtf8(message.id);
+        const QByteArray fingerprint = storedMessageFingerprint(message);
+        pageFingerprints.insert(id, fingerprint);
         const auto previous = runtime_->messageShapes.constFind(id);
         if (previous == runtime_->messageShapes.constEnd()) continue;
         const QStringList shape = storedMessageShape(message);
         const bool appendedOnly =
             previous->size() <= shape.size() && std::equal(previous->cbegin(), previous->cend(), shape.cbegin());
         const bool changedUser = message.role == MaiRole::User &&
-                                 runtime_->messageFingerprints.value(id) != storedMessageFingerprint(message);
+                                 runtime_->messageFingerprints.value(id) != fingerprint;
         const bool changedCompletedAnswer =
             message.role == MaiRole::Assistant && message.completed != 0 &&
             !runtime_->unfinishedMessages.contains(id) && runtime_->messageFingerprints.contains(id) &&
-            runtime_->messageFingerprints.value(id) != storedMessageFingerprint(message);
+            runtime_->messageFingerprints.value(id) != fingerprint;
         // Completed media/PDF controls capture their artifact paths when they
         // are created. A changed completed receipt invalidates those derived
         // controls; ordinary in-progress completion still updates incrementally.
@@ -3141,13 +3220,14 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
             return;
         }
     }
+    profile.mark("snapshot_compare");
     runtime_->pendingQuestionId.clear();
     updateComposerPlaceholder();
     bool activeAssistantHasVisibleActivity = false;
     runtime_->view->beginBatchUpdates();
     QSet<QString> refreshed;
     for (auto it = page.rbegin(); it != page.rend(); ++it) {
-        activeAssistantHasVisibleActivity |= appendStoredMessage(*it, session);
+        activeAssistantHasVisibleActivity |= appendStoredMessage(*it, session, pageFingerprints.value(fromUtf8(it->id)));
         refreshed.insert(fromUtf8(it->id));
     }
     // Steering can place many user messages after the still-active assistant.
@@ -3160,8 +3240,11 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
         if (runtime_->controller->agent().getMessage(toUtf8(runtime_->sessionId), toUtf8(id), message))
             activeAssistantHasVisibleActivity |= appendStoredMessage(message, session);
     }
+    profile.mark("reconcile_messages");
     runtime_->view->endBatchUpdates();
+    profile.mark("markdown_layout");
     restoreConversationControls(activeAssistantHasVisibleActivity);
+    profile.mark("controls");
 }
 
 void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleActivity) {
@@ -3248,9 +3331,10 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
     });
 }
 
-bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSession& selectedSession) {
+bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSession& selectedSession,
+                                        const QByteArray& snapshotFingerprint) {
     const QString messageId = fromUtf8(message.id);
-    const QByteArray fingerprint = storedMessageFingerprint(message);
+    const QByteArray fingerprint = snapshotFingerprint.isEmpty() ? storedMessageFingerprint(message) : snapshotFingerprint;
     if (message.completed != 0 && runtime_->messageFingerprints.value(messageId) == fingerprint) return false;
     runtime_->messageFingerprints.insert(messageId, fingerprint);
     runtime_->messageShapes.insert(messageId, storedMessageShape(message));
@@ -4180,6 +4264,9 @@ bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QSt
                            "border:1px solid #d4d4d4;border-radius:8px;}"));
         preview->setFixedSize(previewSize);
         auto* cover = new QLabel(preview);
+        // Reserve the pending delivery as well as any current pixmap; saved
+        // pages are re-sampled before subsequent admissions/evictions.
+        cover->setProperty("maichatRetainedPixelBytes", quint64(previewSize.width()) * previewSize.height() * 4);
         if (video) {
             cover->setObjectName(QStringLiteral("agentMediaVideoCover"));
             UiPalette::setStyleSheet(cover, QStringLiteral("background:#171717;"));

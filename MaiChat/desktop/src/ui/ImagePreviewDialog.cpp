@@ -123,14 +123,21 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     // 纯白衬底会让白底透明图与背景融合；改用浅灰保证任何图片都有轮廓。
     canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
     setObjectName(QStringLiteral("imagePreviewDialog"));
-    // Media canvases remain independent of the app panel palette.
+    // The shell is white independently of the media backing. Keep its existing
+    // frame width so preview/thumbnail animation endpoints do not move.
     setProperty("maichatFixedDark", true);
-    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:%4px solid %3;} QLabel {color:%2;}")
-                      .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff"),
-                           UiPalette::popupBorder(!transparent).name()).arg(TypographyTokens::kPopupBorderWidth));
+    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:#ffffff;border:%2px solid #ffffff;} QLabel {color:%1;}")
+                      .arg(transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff"))
+                      .arg(TypographyTokens::kPopupBorderWidth));
 
     imageLabel_ = new ImagePreviewCanvas(image_, this);
     imageLabel_->setObjectName(QStringLiteral("imagePreviewCanvas"));
+    // The custom paint path draws source pixels only; QWidget fills the same
+    // opaque/alpha backing before that paint, without recoloring the image.
+    QPalette canvasPalette = imageLabel_->palette();
+    canvasPalette.setColor(QPalette::Window, canvasColor_);
+    imageLabel_->setPalette(canvasPalette);
+    imageLabel_->setAutoFillBackground(true);
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     // 鼠标交互由对话框统一处理；原生手势/滚轮若发给子视口也走同一入口。

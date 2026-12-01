@@ -65,6 +65,7 @@
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
+#include <psapi.h>
 #else
 #include <signal.h>
 #include <unistd.h>
@@ -102,6 +103,14 @@
 // 滤掉的话它会永远挂在闸门上等一个不会来的点头。
 
 namespace {
+qint64 fixturePrivateBytes() {
+#if defined(Q_OS_WIN)
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                               sizeof(counters))) return static_cast<qint64>(counters.PrivateUsage);
+#endif
+    return -1;
+}
 
 // 走普通 MIME 插入入口，不读取或覆盖操作系统剪贴板。
 class MimeComposer final : public ComposerTextEdit {
@@ -733,10 +742,12 @@ private slots:
     void consecutiveToolsShareDisclosureWithoutChangingReceipts();
     void busyComposerAcceptsOrderedSteeringWithoutStopping();
     void historyOpensLatestPageAndPrependsWithoutMovingReadingAnchor();
+    void sessionSwitchRetainsUnchangedRenderedMessages_data();
     void sessionSwitchRetainsUnchangedRenderedMessages();
     void cachedSessionAddsBackgroundMessagesWithoutReplacingHistory();
     void clearedCachedSessionDoesNotRestoreRemovedHistory();
     void boundedSessionPagesPreserveComposerDrafts();
+    void pageBudgetReleasesOversizedPendingMediaWithoutLosingDraft();
     void answeredCachedQuestionDoesNotReclaimComposer();
     void emptyCachedSessionCanLoadEarlierBackgroundHistory();
     void changedCompletedMessageRefreshesItsCachedPage();
@@ -2554,7 +2565,7 @@ void AgentPanelSessionTest::restoringDraftDoesNotDismissFailure() {
     QSignalSpy idle(&controller, &AgentController::turnFinished);
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned request outside composer.")));
     QTRY_COMPARE_WITH_TIMEOUT(idle.count(), 1, 5000);
-    for (int index = 0; index < (evictPage ? 3 : 1); ++index)
+    for (int index = 0; index < (evictPage ? 20 : 1); ++index)
         panel.openSession(controller.createSession(directory.path()));
     panel.openSession(session);
     QCOMPARE(editor->toPlainText(), draft);
@@ -6009,11 +6020,24 @@ void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadin
 
 // A rich latest page is bounded by messages, yet contains hundreds of tool
 // controls. Revisiting it must retain those controls instead of recreating them.
+void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages_data() {
+    QTest::addColumn<int>("sessionCount");
+    QTest::newRow("warm-two") << 2;
+    QTest::newRow("rotation-five") << 5;
+    QTest::newRow("text-twenty") << 20;
+}
+
 void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
+    QFETCH(int, sessionCount);
+    const int messageCount = sessionCount == 20 ? 8 : 80;
+    const int toolsPerAnswer = sessionCount == 20 ? 0 : 12;
+    const QString latestId = QStringLiteral("msg_ses_switch_a_%1").arg(messageCount - 1, 4, 10, QLatin1Char('0'));
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
     const QString database = storage.filePath(QStringLiteral("switch-history.db"));
-    const QStringList sessions{QStringLiteral("ses_switch_a"), QStringLiteral("ses_switch_b")};
+    QStringList sessions;
+    for (int index = 0; index < sessionCount; ++index)
+        sessions.append(QStringLiteral("ses_switch_%1").arg(QChar('a' + index)));
     {
         auto opened = makeMaiSqliteStore(database.toStdString());
         QVERIFY(opened);
@@ -6024,7 +6048,7 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
             session.directory = storage.path().toStdString();
             session.created = session.updated = 1;
             store->putSession(session);
-            for (int index = 0; index < 80; ++index) {
+            for (int index = 0; index < messageCount; ++index) {
                 MaiMessage message;
                 message.id = QStringLiteral("msg_%1_%2").arg(id).arg(index, 4, 10, QLatin1Char('0')).toStdString();
                 message.role = index % 2 == 0 ? MaiRole::User : MaiRole::Assistant;
@@ -6042,7 +6066,7 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
                                   "```cpp\nfor (int item = 0; item < 10; ++item) {\n    consume(item);\n}\n```\n");
                 message.parts.push_back({"prt_" + message.id, MaiTextPart{text.toStdString()}, index + 1});
                 if (message.role == MaiRole::Assistant) {
-                    for (int toolIndex = 0; toolIndex < 12; ++toolIndex) {
+                    for (int toolIndex = 0; toolIndex < toolsPerAnswer; ++toolIndex) {
                         MaiToolPart tool;
                         tool.callId = "call_" + message.id + "_" + std::to_string(toolIndex);
                         tool.tool = "exec_command";
@@ -6063,10 +6087,11 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     QElapsedTimer timer;
+    const qint64 memoryBefore = fixturePrivateBytes();
     timer.start();
     const auto page = controller.agent().listMessagesPage(sessions[0].toStdString(), {}, 40);
     const qint64 readUs = timer.nsecsElapsed() / 1000;
-    QCOMPARE(page.size(), std::size_t(40));
+    QCOMPARE(page.size(), std::size_t(qMin(40, messageCount)));
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 coldUs = timer.nsecsElapsed() / 1000;
@@ -6074,10 +6099,12 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     const qint64 coldPaintUs = timer.nsecsElapsed() / 1000;
     QPointer<QPushButton> original;
     for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
-        if (button->property("messageId").toString() == QStringLiteral("msg_ses_switch_a_0079")) original = button;
+        if (button->property("messageId").toString() == latestId) original = button;
     QVERIFY(original);
-    panel.openSession(sessions[1]);
-    QCoreApplication::processEvents();
+    for (int index = 1; index < sessions.size(); ++index) {
+        panel.openSession(sessions[index]);
+        QCoreApplication::processEvents();
+    }
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 revisitUs = timer.nsecsElapsed() / 1000;
@@ -6085,8 +6112,15 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     const qint64 revisitPaintUs = timer.nsecsElapsed() / 1000;
     qInfo("switch_fixture read_us=%lld cold_us=%lld cold_paint_us=%lld revisit_us=%lld revisit_paint_us=%lld", readUs,
           coldUs, coldPaintUs, revisitUs, revisitPaintUs);
-    QVERIFY2(original, "Switching to another session destroyed the unchanged rendered message");
+    qInfo("switch_fixture sessions=%d retained=%d", sessionCount, original ? 1 : 0);
+    qInfo("switch_fixture private_before=%lld private_after=%lld", memoryBefore, fixturePrivateBytes());
+    QVERIFY2(original, "The reported five-session working set must reuse its unchanged rendered page");
     QVERIFY(original->isVisible());
+    bool latestVisible = false;
+    for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
+        latestVisible |= button->isVisible() &&
+            button->property("messageId").toString() == latestId;
+    QVERIFY(latestVisible);
     QVERIFY(captureAgentFixture(panel, QStringLiteral("session-switch-retained-rich-page")));
 }
 
@@ -6142,10 +6176,40 @@ void AgentPanelSessionTest::clearedCachedSessionDoesNotRestoreRemovedHistory() {
     QVERIFY(welcome->isVisible());
 }
 
+void AgentPanelSessionTest::pageBudgetReleasesOversizedPendingMediaWithoutLosingDraft() {
+    AgentController controller(std::make_unique<SilentModel>(), QString());
+    const QString first = controller.createSession(QDir::currentPath());
+    const QString second = controller.createSession(QDir::currentPath());
+    AgentChatPanel panel(controller);
+    panel.resize(850, 600);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    panel.openSession(first);
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(editor && view);
+    editor->setPlainText(QStringLiteral("Draft survives memory eviction"));
+    // Owned renderer pressure: reserve a pending decoded-media delivery, with
+    // no huge allocation or user file. This is not a real media-loader test.
+    QPointer<QLabel> pending = new QLabel;
+    pending->setProperty("maichatRetainedPixelBytes", 300ULL * 1024 * 1024);
+    view->addWidget(QStringLiteral("owned-memory-pressure"), pending);
+    bool delivered = false;
+    QTimer::singleShot(0, pending, [&] { delivered = true; });
+    panel.openSession(second);
+    QVERIFY2(pending.isNull(), "An oversized inactive page must be released before reaching the page-count cap");
+    QCoreApplication::processEvents();
+    QVERIFY(!delivered);
+    QCOMPARE(panel.sessionId(), second);
+    panel.openSession(first);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Draft survives memory eviction"));
+    QVERIFY(!view->contains(QStringLiteral("owned-memory-pressure")));
+}
+
 void AgentPanelSessionTest::boundedSessionPagesPreserveComposerDrafts() {
     AgentController controller(std::make_unique<SilentModel>(), QString());
     QStringList sessions;
-    for (int index = 0; index < 4; ++index) {
+    for (int index = 0; index < 21; ++index) {
         sessions << controller.createSession(QDir::currentPath());
         QVERIFY(controller.sendPrompt(sessions.back(), QStringLiteral("Page fixture %1").arg(index)));
         controller.agent().waitIdle();
@@ -6175,9 +6239,12 @@ void AgentPanelSessionTest::boundedSessionPagesPreserveComposerDrafts() {
     QCoreApplication::processEvents();
     QVERIFY(firstQuote && firstQuote->isVisible());
     QCOMPARE(editor->toPlainText(), QStringLiteral("Draft belongs to the first page"));
-    panel.openSession(sessions[3]);
+    for (int index = 3; index < sessions.size(); ++index) {
+        if (index < 20) QVERIFY(secondQuote);
+        panel.openSession(sessions[index]);
+    }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QVERIFY2(secondQuote.isNull(), "The least recently used fourth page must release retained widgets");
+    QVERIFY2(secondQuote.isNull(), "The least recently used twenty-first page must release retained widgets");
     panel.openSession(sessions[0]);
     QCOMPARE(editor->toPlainText(), QStringLiteral("Draft belongs to the first page"));
     QVERIFY(firstQuote && firstQuote->isVisible());

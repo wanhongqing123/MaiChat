@@ -109,6 +109,9 @@ public:
     class PageState;
     std::shared_ptr<PageState> takePage();
     void restorePage(const std::shared_ptr<PageState>& page);
+    // Conservative inactive-page cost for an owning UI's LRU, not process RAM.
+    // Reads retained objects only: no parsing, layout, decoding or pixel copy.
+    static quint64 estimatedRetainedBytes(const std::shared_ptr<PageState>& page);
 
     void clear();
     bool isEmpty() const;
