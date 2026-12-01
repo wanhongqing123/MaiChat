@@ -320,9 +320,6 @@ private:
     void showToast(const QString& text, int fontPx, int durationMs);
     // 远程桌面入口：可用性随会话选中状态与 TRTC 是否编译进来变化。
     void requestRemoteDesktop();
-    // 「更多」菜单。这个按钮此前只被 addWidget 进布局，没有任何 connect——
-    // 菜单是从这里才开始存在的。
-    void showMoreMenu();
     void requestRemoteDiagnostics();
     void refreshDiagnosticsStatus();
     void updateRemoteDesktopButton();
@@ -383,7 +380,6 @@ private:
     std::function<void()> logoutHandler_;
     RemoteDiagnosticsController* diagnostics_ = nullptr;
     QLabel* diagnosticsStatusLabel_ = nullptr;
-    QPushButton* moreButton_ = nullptr;
     QPushButton* selfProfileButton_ = nullptr;
     QWidget* navRail_ = nullptr;
     QWidget* windowCaptionControls_ = nullptr;

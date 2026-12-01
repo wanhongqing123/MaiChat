@@ -13,6 +13,7 @@
 //
 // install() 会接管 Qt 的消息处理器，因此**所有** qDebug / qInfo / qWarning /
 // qCritical（包括 Qt 自身发出的）都会自动进这个文件，不需要改调用方。
+// 消息内的 CR/LF 以可见转义保存，每条 Qt 消息始终只占一条物理记录。
 //
 // 文件命名与留存：
 //
@@ -39,5 +40,20 @@ QString filePath();
 
 // 日志目录。出问题时让用户整个目录打包发过来最省事。
 QString directoryPath();
+
+struct ReadResult {
+    bool available = false;
+    QString text;
+    int lineCount = 0;
+    bool truncated = false;
+    int redactedRecords = 0;
+};
+
+// 在工作线程读取本进程正在使用的日志文件；只读取本次打开后追加的记录，
+// 排除此前同日运行留下的旧格式内容。打开偏移会随跨日或大小轮转重新设置。
+// 不隐式安装日志器、不创建目录、不扫描轮转文件，也不接受任意文件路径。
+// 最多读取该范围的64KiB尾部、返回至多200行；舍弃不完整记录，含凭据标记的
+// 整条消息（含转义后的多行内容）脱敏。不请求对端日志、不读取账号数据库、不自动发送。
+ReadResult readCurrentTail(int maximumLines = 100);
 
 }  // namespace AppLog

@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QSemaphore>
 #include <QScopeGuard>
+#include <QStandardPaths>
 #include <QThreadPool>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -31,12 +32,14 @@
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
+#include "logging/AppLog.h"
 
 class MaiChatHostToolsTest : public QObject {
   Q_OBJECT
 
 private slots:
   void registersMaiChatReadAndWriteTools();
+  void diagnosticsReaderHasStrictLocalScopeAndCancellation();
   void nicknameToolUsesTheAccountUpdater();
   void accountToolsExposeOnlyPublicProfileAndGateAvatarWrites();
   void readsContactsMessagesSearchAndUnreadState();
@@ -57,6 +60,7 @@ private slots:
   void groupToolsUseTheSameApplicationFlowAndApprovalRules();
   void groupMessageToolWaitsForInitialHistoryInsteadOfReportingEmpty();
   void createGroupToolReturnsExistingPendingGroupWithoutDuplicating();
+  void diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWholeRecords();
 };
 
 void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
@@ -71,7 +75,8 @@ void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
         "maichat_list_conversations", "maichat_get_messages", "maichat_search_messages",
         "maichat_get_unread_summary", "maichat_send_text", "maichat_send_media",
         "maichat_reply_message", "maichat_broadcast_text", "maichat_list_groups",
-        "maichat_create_group", "maichat_get_group_messages", "maichat_send_group_text"}) {
+        "maichat_create_group", "maichat_get_group_messages", "maichat_send_group_text",
+        "maichat_read_diagnostics"}) {
     QVERIFY2(registry.find(name) != nullptr, name);
   }
   QVERIFY(!registry.find("maichat_list_contacts")->requiresApproval("{}"));
@@ -97,6 +102,106 @@ void MaiChatHostToolsTest::registersMaiChatReadAndWriteTools() {
   QVERIFY(!registry.find("maichat_get_group_messages")->requiresApproval("{}"));
   QVERIFY(registry.find("maichat_create_group")->requiresPerCallApproval("{}"));
   QVERIFY(registry.find("maichat_send_group_text")->requiresPerCallApproval("{}"));
+}
+
+void MaiChatHostToolsTest::diagnosticsReaderHasStrictLocalScopeAndCancellation() {
+  RemoteIMApplication app(QStringLiteral("owned-reader"), std::make_unique<FakeRemoteIMClient>());
+  MaiToolRegistry registry;
+  registerMaiChatHostTools(registry, app);
+  auto* tool = registry.find("maichat_read_diagnostics");
+  QVERIFY(tool);
+  QVERIFY(!tool->requiresApproval("{}"));
+  MaiToolContext context;
+  for (const char* args : {R"({"path":"other.log"})", R"({"peer_id":"other-device"})",
+                           R"({"max_lines":0})", R"({"max_lines":201})", R"({"max_lines":2.5})",
+                           R"({"max_lines":true})"})
+    QVERIFY2(tool->execute(args, context).hasError(), args);
+  std::atomic_bool canceled{true};
+  context.cancel = &canceled;
+  const auto result = tool->execute("{}", context);
+  QVERIFY(result.hasError());
+  QCOMPARE(result.error().code(), MaiErrorCode::Canceled);
+}
+
+void MaiChatHostToolsTest::diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWholeRecords() {
+  QStandardPaths::setTestModeEnabled(true);
+  const QString oldOrganization = QCoreApplication::organizationName();
+  const QString oldApplication = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("MaiChatDiagnosticsTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("owned-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+  const auto restore = qScopeGuard([&] {
+    QCoreApplication::setOrganizationName(oldOrganization);
+    QCoreApplication::setApplicationName(oldApplication);
+  });
+  const QString directory = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                                .filePath(QStringLiteral("logs"));
+  QVERIFY(!QFileInfo::exists(directory));
+  RemoteIMApplication app(QStringLiteral("owned-log-reader"), std::make_unique<FakeRemoteIMClient>());
+  MaiToolRegistry registry;
+  registerMaiChatHostTools(registry, app);
+  auto* tool = registry.find("maichat_read_diagnostics");
+  QVERIFY(tool);
+  const auto read = [&](const char* arguments) {
+    return std::async(std::launch::async, [=] { return tool->execute(arguments, MaiToolContext{}); }).get();
+  };
+  const auto unopened = read("{}");
+  QVERIFY(!unopened.hasError());
+  QVERIFY(!QJsonDocument::fromJson(QByteArray::fromStdString(unopened.output())).object().value("available").toBool());
+  QVERIFY(!QFileInfo::exists(directory)); // A read must not install, create or scan a logger.
+  // An older run may have written unframed multiline messages into today's
+  // append-only file. The new reader must not trust those legacy boundaries.
+  const QString activePath = AppLog::filePath();
+  QFile legacy(activePath);
+  QVERIFY(legacy.open(QIODevice::WriteOnly));
+  legacy.write("2026-12-01 00:00:00.000 [W] Authorization:\n"
+               "2026-12-01 00:00:00.001 [I] owned-legacy-opaque-value\n");
+  legacy.close();
+  AppLog::install();
+  qInfo("owned-reader-visible-before");
+  qWarning("owned multiline record\n{\n\"token\":\n\"owned-secret-must-disappear\"\n}");
+  qWarning("Authorization:\nBearer owned-proof-must-disappear");
+  // A timestamp-shaped continuation belongs to the same Qt message. Its value
+  // intentionally contains no credential keyword that could mask a framing bug.
+  qWarning("Authorization:\n2026-12-01 00:00:00.002 [I] owned-forged-opaque-value");
+  qWarning("{\n\"token\"\n:\n\"owned-split-key-opaque-value\"\n}");
+  qInfo("owned-benign-first\r\n2026-12-01 00:00:00.003 [I] owned-benign-continuation");
+  qInfo("owned-reader-visible-after");
+  QFile framed(activePath);
+  QVERIFY(framed.open(QIODevice::ReadOnly));
+  const QByteArray written = framed.readAll();
+  framed.close();
+  QVERIFY(written.contains("Authorization:\\n2026-12-01 00:00:00.002 [I] owned-forged-opaque-value"));
+  QVERIFY(written.contains("owned-benign-first\\r\\n2026-12-01 00:00:00.003 [I] owned-benign-continuation"));
+  QFile other(QDir(directory).filePath(QStringLiteral("other.log")));
+  QVERIFY(other.open(QIODevice::WriteOnly));
+  other.write("owned-other-file-must-not-be-read"); other.close();
+  const auto result = read(R"({"max_lines":100})");
+  QVERIFY(!result.hasError());
+  const auto object = QJsonDocument::fromJson(QByteArray::fromStdString(result.output())).object();
+  QCOMPARE(object.value("source").toString(), QStringLiteral("current_app_log"));
+  QVERIFY(object.value("available").toBool());
+  const QString text = object.value("text").toString();
+  QVERIFY(text.contains(QStringLiteral("owned-reader-visible-after")));
+  QVERIFY(!text.contains(QStringLiteral("owned-secret-must-disappear")));
+  QVERIFY(!text.contains(QStringLiteral("owned-proof-must-disappear")));
+  QVERIFY(!text.contains(QStringLiteral("owned-forged-opaque-value")));
+  QVERIFY(!text.contains(QStringLiteral("owned-split-key-opaque-value")));
+  QVERIFY(!text.contains(QStringLiteral("owned-legacy-opaque-value")));
+  QVERIFY(text.contains(QStringLiteral("owned-benign-first\\r\\n2026-12-01 00:00:00.003 [I] owned-benign-continuation")));
+  QVERIFY(!text.contains(QStringLiteral("owned-other-file-must-not-be-read")));
+  QVERIFY(object.value("redacted_records").toInt() >= 4);
+  QVERIFY(object.value("line_count").toInt() <= 100);
+  QVERIFY(text.toUtf8().size() <= 65536);
+  // Exercise the real writer: a second QFile would invalidate the logger's
+  // cached append position on Windows and would not model a normal App record.
+  qInfo().noquote() << QString(70000, QLatin1Char('x'));
+  qInfo("owned-reader-bounded-final");
+  const auto bounded = read(R"({"max_lines":1})");
+  QVERIFY(!bounded.hasError());
+  const auto last = QJsonDocument::fromJson(QByteArray::fromStdString(bounded.output())).object();
+  QVERIFY(last.value("truncated").toBool());
+  QCOMPARE(last.value("line_count").toInt(), 1);
+  QVERIFY(last.value("text").toString().contains(QStringLiteral("owned-reader-bounded-final")));
 }
 
 void MaiChatHostToolsTest::accountToolsExposeOnlyPublicProfileAndGateAvatarWrites() {

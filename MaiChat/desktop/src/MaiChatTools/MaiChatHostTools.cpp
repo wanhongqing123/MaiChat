@@ -38,6 +38,7 @@
 #include "app/RemoteIMApplication.h"
 #include "model/MessageQuote.h"
 #include "model/MessageSearch.h"
+#include "logging/AppLog.h"
 
 namespace {
 
@@ -48,6 +49,7 @@ enum class HostToolKind {
   ListConversations,
   GetMessages,
   SearchMessages,
+  ReadDiagnostics,
   GetUnreadSummary,
   SendText,
   SendMedia,
@@ -268,6 +270,7 @@ public:
       return sendMedia(arguments, context);
     if (mKind == HostToolKind::SearchMessages || mKind == HostToolKind::GetMessages)
       return queryMessages(arguments, context, mKind == HostToolKind::SearchMessages);
+    if (mKind == HostToolKind::ReadDiagnostics) return readDiagnostics(arguments, context);
     return onApplicationThread(mApp, [&](RemoteIMApplication &app) {
       switch (mKind) {
       case HostToolKind::ListContacts:
@@ -281,6 +284,7 @@ public:
       case HostToolKind::GetMessages:
         break;
       case HostToolKind::SearchMessages:
+      case HostToolKind::ReadDiagnostics:
         break;
       case HostToolKind::GetUnreadSummary:
         return unreadSummary(app);
@@ -307,6 +311,30 @@ public:
   }
 
 private:
+  static MaiToolResult readDiagnostics(const QJsonObject& arguments, const MaiToolContext& context) {
+    for (auto it = arguments.begin(); it != arguments.end(); ++it)
+      if (it.key() != QStringLiteral("max_lines"))
+        return invalidInput(QStringLiteral("only max_lines is supported; paths and peers are not accepted"));
+    int limit = 100;
+    if (arguments.contains(QStringLiteral("max_lines"))) {
+      const auto value = arguments.value(QStringLiteral("max_lines"));
+      const double number = value.toDouble();
+      if (!value.isDouble() || !std::isfinite(number) || number != std::floor(number) || number < 1 || number > 200)
+        return invalidInput(QStringLiteral("max_lines must be an integer from 1 to 200"));
+      limit = int(number);
+    }
+    if (context.isCanceled())
+      return MaiToolResult::failure(MaiErrorCode::Canceled, "diagnostics read canceled");
+    if (QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread())
+      return invalidInput(QStringLiteral("local diagnostics reads require an Agent worker thread"));
+    const auto read = AppLog::readCurrentTail(limit);
+    if (context.isCanceled())
+      return MaiToolResult::failure(MaiErrorCode::Canceled, "diagnostics read canceled");
+    return jsonResult({{QStringLiteral("source"), QStringLiteral("current_app_log")},
+                       {QStringLiteral("available"), read.available}, {QStringLiteral("text"), read.text},
+                       {QStringLiteral("line_count"), read.lineCount}, {QStringLiteral("truncated"), read.truncated},
+                       {QStringLiteral("redacted_records"), read.redactedRecords}});
+  }
   MaiToolResult requestFriend(RemoteIMApplication &app,
                               const QJsonObject &arguments) const {
     const QString account = arguments.value(QStringLiteral("account")).toString().trimmed();
@@ -926,6 +954,13 @@ void addTool(MaiToolRegistry &registry, HostToolKind kind, const char *name,
 // 桌面宿主工具按读写能力注册；有外部副作用的工具必须经过审批，名称与 Schema 供模型发现。
 void registerMaiChatHostTools(MaiToolRegistry &registry,
                               RemoteIMApplication &app) {
+  addTool(registry, HostToolKind::ReadDiagnostics, "maichat_read_diagnostics",
+          "Read a bounded redacted tail of this running MaiChat app's active local log file. "
+          "Use only for the user's requested MaiChat troubleshooting. No arbitrary path, "
+          "account database, other log file or remote-device access; never sends data. "
+          "Only records appended since this process opened the active file are eligible; earlier runs are excluded. "
+          "Unavailable does not permit a directory scan.",
+          R"({"type":"object","properties":{"max_lines":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false})", app);
   const QPointer<RemoteIMApplication> accountHost(&app);
   registry.add(
       makeMaiCurrentAccountTool([accountHost](const std::string &, const MaiToolContext &context) {

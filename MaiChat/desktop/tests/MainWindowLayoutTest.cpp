@@ -301,6 +301,7 @@ class MainWindowLayoutTest : public QObject {
 
 private slots:
     void agentSessionSwitchReusesTheExistingPage();
+    void ordinaryImSwitchMeasuresItsOwnRenderingPath();
     void agentCaptureStopEntryLivesAboveBothConversationPanes();
     void agentCommonCaptureStopSurvivesSessionAndOwnerPageChanges();
     void groupMenuCreatesAndOpensTextConversation();
@@ -1462,10 +1463,11 @@ void MainWindowLayoutTest::windowsCaptionStaysInTitleBarAbovePageActions() {
     QVERIFY(mapped(controls).top() > mapped(titleBar).top());
     const QRect originalCaption = mapped(controls);
     auto* chatHeader = window.findChild<QWidget*>(QStringLiteral("chatHeader"));
-    auto* chatMore = window.findChild<QPushButton*>(QStringLiteral("moreButton"));
-    QVERIFY(chatHeader && chatMore);
+    auto* chatRemote = window.findChild<QPushButton*>(QStringLiteral("remoteDesktopButton"));
+    QVERIFY(chatHeader && chatRemote);
+    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("moreButton")) == nullptr);
     QTRY_VERIFY(mapped(chatHeader).top() > mapped(controls).bottom());
-    QVERIFY(mapped(chatMore).top() > mapped(titleBar).bottom());
+    QVERIFY(mapped(chatRemote).top() > mapped(titleBar).bottom());
 
     window.findChild<QPushButton*>(QStringLiteral("agentNavButton"))->click();
     auto* title = window.findChild<QWidget*>(QStringLiteral("agentContextSummary"));
@@ -2201,6 +2203,67 @@ void MainWindowLayoutTest::agentCommonCaptureStopSurvivesSessionAndOwnerPageChan
     QTRY_COMPARE(probe->stops.load(), 2);
     QTRY_VERIFY(!control.isStopping() && !control.captureState().capturing);
     window.setSessionSyncCoordinator(nullptr);
+}
+
+// Ordinary friend IM is deliberately measured independently from Agent page reuse.
+// Only owned in-memory messages are used; no account database or external media.
+void MainWindowLayoutTest::ordinaryImSwitchMeasuresItsOwnRenderingPath() {
+    ScopedMessageHeaderFont productFonts;
+    RemoteIMApplication app(QStringLiteral("owned-im-switch"), std::make_unique<FakeRemoteIMClient>());
+    QStringList peers;
+    for (int peer = 0; peer < 5; ++peer) {
+        const QString id = QStringLiteral("owned-peer-%1").arg(peer);
+        peers.append(id);
+        app.addContact(id, id);
+        for (int index = 0; index < 80; ++index) {
+            RemoteIMMessage message;
+            message.id = QStringLiteral("%1-%2").arg(id).arg(index);
+            message.fromUserId = id;
+            message.toUserId = app.chatState().ownerUserId();
+            message.createdAtMillis = 1000 + index;
+            message.text = QStringLiteral("## Owned message %1\n\n").arg(index)
+                + QStringLiteral("Formatted **text** and `code` for an independent IM fixture.\n\n").repeated(8)
+                + QStringLiteral("| Item | Result |\n| --- | --- |\n| Local data | Preserved |\n");
+            app.chatState().appendMessageForRestore(message);
+        }
+    }
+    MainWindow window(app);
+    window.resize(1300, 850);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+    auto* scroll = window.findChild<QScrollArea*>(QStringLiteral("messageScroll"));
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("messageEditor"));
+    QVERIFY(list && scroll && editor);
+    for (int round = 0; round < 2; ++round) {
+        for (const QString& peer : peers) {
+            QListWidgetItem* target = nullptr;
+            for (int row = 0; row < list->count(); ++row)
+                if (list->item(row)->data(Qt::UserRole).toString() == peer) target = list->item(row);
+            QVERIFY(target);
+            list->scrollToItem(target);
+            QElapsedTimer timer;
+            timer.start();
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                             list->visualItemRect(target).center(), 0);
+            const qint64 clickUs = timer.nsecsElapsed() / 1000;
+            QCOMPARE(app.chatState().selectedPeerId(), peer);
+            QCoreApplication::processEvents();
+            const QPixmap firstFrame = scroll->viewport()->grab();
+            QVERIFY(!firstFrame.isNull());
+            const qint64 paintUs = timer.nsecsElapsed() / 1000;
+            QTRY_COMPARE_WITH_TIMEOUT(scroll->widget()->findChildren<QWidget*>(QStringLiteral("messageRowIncoming")).size(), 30, 5000);
+            qInfo("ordinary_im_switch round=%d click_us=%lld paint_us=%lld complete_us=%lld",
+                  round, clickUs, paintUs, timer.nsecsElapsed() / 1000);
+            if (round == 1) QCOMPARE(editor->toPlainText(), QStringLiteral("draft-%1").arg(peer));
+            editor->setPlainText(QStringLiteral("draft-%1").arg(peer));
+        }
+    }
+    const QString output = qEnvironmentVariable("MAICHAT_SESSION_SWITCH_CAPTURE_DIR");
+    if (!output.isEmpty()) {
+        QVERIFY(QDir().mkpath(output));
+        QVERIFY(window.grab().save(QDir(output).filePath(QStringLiteral("ordinary-im-switch.png"))));
+    }
 }
 
 void MainWindowLayoutTest::agentSessionSwitchReusesTheExistingPage() {
@@ -6727,7 +6790,8 @@ void MainWindowLayoutTest::renamedHeaderButtonsKeepTheirCompactAppearance() {
     MainWindow window(app);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
-    for (const auto* name : {"remoteDesktopButton", "moreButton"}) {
+    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("moreButton")) == nullptr);
+    for (const auto* name : {"remoteDesktopButton"}) {
         auto* button = window.findChild<QPushButton*>(QString::fromLatin1(name));
         QVERIFY(button);
         QCOMPARE(button->size(), QSize(UiZoom::s(28), UiZoom::s(28)));

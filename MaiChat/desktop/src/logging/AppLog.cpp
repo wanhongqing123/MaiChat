@@ -13,6 +13,8 @@
 #include <QLockFile>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRegularExpression>
+#include <QStringList>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextStream>
@@ -88,6 +90,13 @@ qint64& writtenBytes() {
     return value;
 }
 
+// Only this open lifetime has the one-message-per-line framing guarantee.
+// Older bytes in the daily append file may contain ambiguous raw continuations.
+qint64& readableStartOffset() {
+    static qint64 value = -1;
+    return value;
+}
+
 QDate& openedDate() {
     static QDate value;
     return value;
@@ -121,6 +130,7 @@ void openLocked() {
     file.setFileName(pathFor(fileNameFor(openedDate())));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) return;
     writtenBytes() = file.size();
+    readableStartOffset() = writtenBytes();
 }
 
 void rollBySizeLocked() {
@@ -180,11 +190,16 @@ struct RestoreMessageHandler {
 };
 
 void handler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+    // A payload must not forge another timestamp-prefixed record. Preserve its
+    // line breaks as visible escapes while writing one physical line per Qt message.
+    QString framedMessage = message;
+    framedMessage.replace(QLatin1Char('\r'), QStringLiteral("\\r"));
+    framedMessage.replace(QLatin1Char('\n'), QStringLiteral("\\n"));
     const QString line = QStringLiteral("%1 [%2] %3")
                              .arg(QDateTime::currentDateTime().toString(
                                  QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")))
                              .arg(QLatin1Char(levelTag(type)))
-                             .arg(message);
+                             .arg(framedMessage);
 
     {
         QMutexLocker locker(&mutex());
@@ -247,5 +262,73 @@ QString filePath() {
 }
 
 QString directoryPath() { return directory(); }
+
+ReadResult readCurrentTail(int maximumLines) {
+    ReadResult result;
+    QByteArray tail;
+    {
+        // 与flush/轮转共用锁。锁内不能写Qt日志，否则会重入handler。
+        QMutexLocker locker(&mutex());
+        QFile& active = logFile();
+        if (!active.isOpen()) return result;
+        const QFileInfo info(active.fileName());
+        if (!info.isFile() || info.isSymLink()) return result;
+        QFile input(info.absoluteFilePath());
+        if (!input.open(QIODevice::ReadOnly)) return result;
+        constexpr qint64 maximumBytes = 64 * 1024;
+        const qint64 size = input.size();
+        const qint64 readableStart = readableStartOffset();
+        if (readableStart < 0 || size < readableStart) return result;
+        const qint64 start = qMax(readableStart, size - maximumBytes);
+        if (!input.seek(start)) return result;
+        tail = input.read(qMin(maximumBytes, size - start));
+        result.available = true;
+        result.truncated = start > 0;
+        if (start > readableStart) {
+            const auto newline = tail.indexOf('\n');
+            tail = newline < 0 ? QByteArray() : tail.mid(newline + 1);
+        }
+        // A failed/partial write must not publish an unterminated record whose
+        // credential marker could have appeared after the successfully written bytes.
+        if (!tail.isEmpty() && !tail.endsWith('\n')) {
+            tail = tail.left(tail.lastIndexOf('\n') + 1);
+            result.truncated = true;
+        }
+    }
+    // Only messages written after this open are eligible. Their escaped CR/LF
+    // keep multiline credentials inside one record, even when a continuation
+    // resembles a timestamp. Never infer legacy multiline record boundaries.
+    static const QRegularExpression recordStart(
+        QStringLiteral(R"(^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} \[[DIWEF]\] )"));
+    static const QRegularExpression sensitive(
+        QStringLiteral(R"(authorization|bearer|api[_ -]?key|auth[_ -]?proof|credential|password|secret|access[_ -]?token|refresh[_ -]?token|user[_ -]?sig|session[_ -]?key|token["']?\s*[:=]|-----BEGIN[^\r\n]*PRIVATE KEY|https?://)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList lines;
+    for (QString line : QString::fromUtf8(tail).split(QLatin1Char('\n'))) {
+        if (line.endsWith(QLatin1Char('\r'))) line.chop(1); // Windows physical CRLF delimiter.
+        if (line.isEmpty()) continue;
+        if (!recordStart.match(line).hasMatch()) { result.truncated = true; continue; }
+        // Inspect escaped line breaks as whitespace too, so a generic JSON
+        // "token" key separated from its colon still redacts the complete message.
+        QString inspection = line;
+        inspection.replace(QStringLiteral("\\r"), QStringLiteral("\r"));
+        inspection.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
+        if (sensitive.match(inspection).hasMatch()) {
+            line = line.left(28) + QStringLiteral("[redacted diagnostic record]");
+            ++result.redactedRecords;
+        }
+        lines.append(line);
+    }
+    const int limit = qBound(1, maximumLines, 200);
+    if (lines.size() > limit) { lines = lines.mid(lines.size() - limit); result.truncated = true; }
+    // Invalid UTF-8 may expand during decoding. Preserve the output byte budget
+    // without cutting a Unicode sequence or publishing an oversized single line.
+    while (!lines.isEmpty() && lines.join(QLatin1Char('\n')).toUtf8().size() > 64 * 1024) {
+        lines.removeFirst(); result.truncated = true;
+    }
+    result.text = lines.join(QLatin1Char('\n'));
+    result.lineCount = lines.size();
+    return result;
+}
 
 }  // namespace AppLog

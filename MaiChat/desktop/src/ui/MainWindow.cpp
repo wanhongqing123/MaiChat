@@ -2553,11 +2553,8 @@ void MainWindow::buildUi() {
   connect(remoteViewerReturnButton_, &QPushButton::clicked, this,
           &MainWindow::showRemotePage);
   headerLayout->addWidget(remoteViewerReturnButton_);
-  moreButton_ =
-      makeHeaderIconButton(LineIconKind::More, QStringLiteral("更多"), header);
-  moreButton_->setObjectName(QStringLiteral("moreButton"));
-  connect(moreButton_, &QPushButton::clicked, this, &MainWindow::showMoreMenu);
-  headerLayout->addWidget(moreButton_);
+  // The removed peer-diagnostics action was the only More item. Local log
+  // troubleshooting now belongs to Creation; retain the independent remote desktop action.
 
   messageScroll_ = new QScrollArea(chatContentPane);
   messageScroll_->setObjectName(QStringLiteral("messageScroll"));
@@ -9190,28 +9187,6 @@ void MainWindow::handleRemoteDesktopConsent(const QString &fromUserId) {
                                     RemoteDesktop::kConsentTimeoutMs, this);
   const bool accepted = dialog.exec() == QDialog::Accepted;
   remoteDesktop_->resolveConsent(accepted);
-}
-
-void MainWindow::showMoreMenu() {
-  // 菜单跟着当前会话走，和远程桌面按钮同一套逻辑：正在跟谁聊天就排查谁。
-  const QString peerId = app_.chatState().selectedPeerId();
-  QMenu menu(this);
-  QAction *diagnose = menu.addAction(QStringLiteral("远程排障"));
-  // 没有选中会话、或排障已在进行时不可用。让菜单项灰着而不是点了没反应——
-  // 后者会让人以为程序卡了。
-  diagnose->setEnabled(!peerId.isEmpty() &&
-                       (diagnostics_ == nullptr || !diagnostics_->isRunning()));
-  connect(diagnose, &QAction::triggered, this,
-          &MainWindow::requestRemoteDiagnostics);
-  if (diagnostics_ && diagnostics_->isRunning()) {
-    QAction *cancel = menu.addAction(QStringLiteral("取消远程排障"));
-    cancel->setEnabled(!diagnostics_->isSending());
-    connect(cancel, &QAction::triggered, this, [this] {
-      if (diagnostics_)
-        diagnostics_->cancel();
-    });
-  }
-  menu.exec(moreButton_->mapToGlobal(QPoint(0, moreButton_->height())));
 }
 
 // 作用：收集当前远程桌面诊断信息并请求导出。
