@@ -34,6 +34,14 @@ Final restored ordinary App/build-for-testing: exit 0, 27.078s. Formal AppUITest
 - [x] Receive the physical reference and verify a minimal before/after layout reproduction.
 - [x] Import only the four identified product-file hunks, with manifests and unchanged action/navigation bindings.
 - [x] Normal simulator App build, focused existing AI/IM regressions and actual light/dark tile inspection; keep temporary host code out of ordinary sources and artifacts.
-- [ ] Commit exact product source; prepare a same-source signed package. Keep installed df86 as the immediate signed rollback alongside the two older backups. Installation and physical UI acceptance remain unverified for these new changes.
+- [x] Commit exact product source d4a554fd4b0cd470b80f707b2dc8c55124655db6; build and install its signed package. Keep df86 as the immediate signed rollback alongside the two older backups. Physical UI interaction remains unverified this round; distinguish it from the successful installation/process checks below.
 
-No edits to global tokens, other page layout, capabilities, account data or transfer/model actions are authorized by this follow-up. The currently installed phone is unchanged during source investigation.
+No edits to global tokens, other page layout, capabilities, account data or transfer/model actions are authorized by this follow-up. The phone was unchanged during source investigation.
+
+## Device installation
+
+Mac matched the exact four Git blobs and unchanged shared inputs after preserving its overlay and fast-forwarding to d4a554fd. Ordinary device Release build passed in 104.487s; strict signature verification exit 0. Bundle/version remain com.kongshang.maichat, 4.0.4/239, with the existing Team/profile/keychain groups. Six embedded skills matched source bytes; the signed bundle has 105 file fingerprints. Executable SHA256: `c64391dc88cd360cf6f7071998b001ed19889733840f76d72c6c11bdd31373c3`. Root verified all seven candidate-proof members, outer ZIP SHA256 `3d5afa511319d5c56f6bf66ccc06c8151033cdac8ea717dff3a669c69f08ba9e`.
+
+Under the continuing UI trial installation authorization, with no new active-transfer evidence, same-bundle update succeeded in 55.866s and normal launch in 0.396s. PID13994 replaced PID13943. Launch executable path matched the newly installed bundle; after 3 seconds and another 5 seconds the same PID/path remained alive. Root verified all 14 installation-proof members and outer ZIP SHA256 `7e0642df8a5cdc5da7c201ce13357bb0256e35edf31ab76d80978cc091e6b630`.
+
+No uninstall, container clearing, transfer/model/task action, user database access, physical UI interaction or device screenshot was performed during this update. Actual appearance checks above are simulator/product-component evidence. This does not claim a full physical UI acceptance test. The signed df86 package (executable SHA256 df2541949f6309928f130878f44c6c22b8a0abb667228a3a69611fae30499f79), 841 and older239 packages remain preserved. The user was informed that the new build is installed and available to inspect. Detailed local proofs are in `.cache/ios-folder-attachment-20261201/`.
