@@ -1304,8 +1304,9 @@ QString navIconResource(LineIconKind kind) {
 }
 
 QColor navIconColor() {
-  // 导航统一品牌蓝，选择状态只由空心/实心形态表达，不使用灰色或分类色。
-  return UiPalette::resolveColor(QColor(QStringLiteral("#171717")));
+  // Inactive navigation stays neutral. The selected instance adds its own
+  // blue ramp below; shared line icons and Send keep their existing colors.
+  return UiPalette::secondary();
 }
 
 QIcon makeNavIcon(LineIconKind kind, const QColor &color, bool filled = false) {
@@ -1351,7 +1352,19 @@ void applyNavButtonIcon(QPushButton *button, bool selected) {
   if (!rawKind.isValid())
     return;
   const LineIconKind kind = lineIconKindFromValue(rawKind.toInt());
-  button->setIcon(makeNavIcon(kind, navIconColor(), selected));
+  if (!selected) {
+    button->setIcon(makeNavIcon(kind, navIconColor(), false));
+    return;
+  }
+  QPixmap glyph = makeNavIcon(kind, Qt::white, true).pixmap(QSize(48, 48));
+  QLinearGradient ramp(0, 0, 0, glyph.height() / glyph.devicePixelRatioF());
+  ramp.setColorAt(0, QColor(QStringLiteral("#1597d4")));
+  ramp.setColorAt(1, QColor(QStringLiteral("#2563db")));
+  QPainter painter(&glyph);
+  painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+  painter.fillRect(glyph.rect(), ramp);
+  painter.end();
+  button->setIcon(QIcon(glyph));
 }
 
 // 聊天标题栏使用飞书式无边框图标按钮。

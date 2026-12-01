@@ -380,8 +380,8 @@ private slots:
     void leftNavigationRailIsResizableAndWider();
     void navigationIconsSitNearTopEdge();
     void cloudDriveNavigationUsesMainPageInRequestedOrder();
-    void navigationUsesNeutralInkWithHollowAndFilledStates_data();
-    void navigationUsesNeutralInkWithHollowAndFilledStates();
+    void navigationUsesSelectedBlueGradientAndInactiveGray_data();
+    void navigationUsesSelectedBlueGradientAndInactiveGray();
     void cloudNavigationSelectedIconIsFilled();
     void removesRedundantChromeLabels();
     void conversationListsUseDelegateItemsForSmoothScrolling();
@@ -4332,7 +4332,7 @@ void MainWindowLayoutTest::cloudDriveNavigationUsesMainPageInRequestedOrder() {
     if (!capture.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(capture)));
 }
 
-void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates_data() {
+void MainWindowLayoutTest::navigationUsesSelectedBlueGradientAndInactiveGray_data() {
     QTest::addColumn<QString>("buttonName");
     QTest::addColumn<QString>("pageName");
     QTest::newRow("messages") << QStringLiteral("messagesNavButton") << QStringLiteral("messagesPage");
@@ -4343,7 +4343,7 @@ void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates_dat
     QTest::newRow("preferences") << QStringLiteral("preferencesNavButton") << QStringLiteral("settingsPage");
 }
 
-void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates() {
+void MainWindowLayoutTest::navigationUsesSelectedBlueGradientAndInactiveGray() {
     QFETCH(QString, buttonName);
     QFETCH(QString, pageName);
     ScopedNotificationSettings settings;
@@ -4362,16 +4362,23 @@ void MainWindowLayoutTest::navigationUsesNeutralInkWithHollowAndFilledStates() {
     QVERIFY(button->property("selected").toBool());
     const QImage filled = button->icon().pixmap(QSize(48, 48)).toImage().convertToFormat(QImage::Format_ARGB32);
     QVERIFY(hollow != filled);
-    for (const QImage& image : {hollow, filled}) {
+    for (int state = 0; state < 2; ++state) {
+        const QImage& image = state ? filled : hollow;
         int opaque = 0;
+        QSet<QRgb> selectedColors;
         for (int y = 0; y < image.height(); ++y) for (int x = 0; x < image.width(); ++x) {
             const QColor color = image.pixelColor(x, y);
             // 只比较完全不透明笔画；SVG抗锯齿边缘的预乘/反预乘会产生1级RGB舍入。
             if (color.alpha() != 255) continue;
             ++opaque;
-            QCOMPARE(color.rgb(), QColor(QStringLiteral("#171717")).rgb());
+            if (!state) QCOMPARE(color.rgb(), UiPalette::secondary().rgb());
+            else {
+                QVERIFY(color.blue() > color.red() + 80 && color.blue() > color.green() + 40);
+                selectedColors.insert(color.rgb());
+            }
         }
         QVERIFY(opaque > 20);
+        if (state) QVERIFY2(selectedColors.size() > 8, "Selected glyph must contain an actual vertical blue ramp");
     }
     const QString output = qEnvironmentVariable("MAICHAT_NAV_STATES_CAPTURE");
     if (!output.isEmpty()) QVERIFY(window.grab().save(QDir(output).filePath(QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png"))));

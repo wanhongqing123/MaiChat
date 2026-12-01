@@ -54,8 +54,8 @@ void LoginDialog::buildUi() {
     root->addStretch();
     auto* panel = new QWidget(this);
     panel->setObjectName(QStringLiteral("loginPanel"));
-    panel->setProperty("maichatPopupSurface", true);
-    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
+    // Login content is part of the page, not a second popup shell. Keep the
+    // QR's white quiet zone and individual input borders independently below.
     panel->setFixedWidth(400);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -156,7 +156,7 @@ void LoginDialog::applyStyle() {
         #loginModeButton { background: transparent; border: 0; color: #171717;
             font-size: @detail; padding: 6px 8px; }
         #loginModeButton:hover { color: #171717; }
-        #qrFrame { background: #ffffff; border: 1px solid #dedede; border-radius: 16px; }
+        #qrFrame { background: #ffffff; border: 0; border-radius: 16px; }
         #loginQr { color: #737373; font-size: @detail; border: 0; }
         #loginCode { color: #404040; font-size: @body; font-weight: 600; }
         #loginStatus { color: #171717; font-size: @body; font-weight: 600; }

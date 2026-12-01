@@ -204,7 +204,6 @@ struct AgentSessionTaskDialog::Runtime {
     QPushButton* advanced = nullptr;
     QWidget* advancedPanel = nullptr;
     QLabel* repeatPrefix = nullptr;
-    QLabel* boundary = nullptr;
     QPointer<QWidget> shade;
     QPointer<QWidget> anchor;
     QJsonObject cancelCandidate;
@@ -486,10 +485,6 @@ AgentSessionTaskDialog::AgentSessionTaskDialog(const QString& ownerTitle, Reques
     UiPalette::setStyleSheet(runtime_->error, QStringLiteral("color:#c62828;"));
     runtime_->error->hide();
     root->addWidget(runtime_->error);
-    auto* boundary = new QLabel(QStringLiteral("需设备运行、唤醒且在线 · 可能消耗额度"), this);
-    boundary->setToolTip(QStringLiteral("任务在会话所属设备执行，沿用该会话的模型与审批策略。关闭应用或系统挂起时不能保证准时执行。时间按本机时区显示；固定间隔重复不是日历规则。"));
-    runtime_->boundary = boundary;
-    root->addWidget(boundary);
     connect(runtime_->create, &QPushButton::clicked, this, [this] { showEditor(); });
     const auto openItem = [this](QListWidgetItem* item) {
         if (item && runtime_->pages->currentIndex() == 0) showEditor(item->data(Qt::UserRole).toJsonObject());
@@ -714,9 +709,7 @@ void AgentSessionTaskDialog::updatePagePresentation() {
         const int margin = UiZoom::s(editing ? 24 : 16);
         root->setContentsMargins(margin, UiZoom::s(editing ? 24 : 14), margin, UiZoom::s(editing ? 20 : 12));
     }
-    // Keep the concise execution boundary visible; full details remain in the
-    // advanced section/tool tip instead of competing with the editor fields.
-    runtime_->boundary->setVisible(true);
+    // Supported execution conditions remain in Advanced, without a repeated footer.
     updateEditorShade();
     positionForAnchor();
 }
