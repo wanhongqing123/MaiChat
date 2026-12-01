@@ -95,7 +95,10 @@ QIcon cloudActionIcon(QStyle::StandardPixmap action) {
     pixels.fill(Qt::transparent);
     QPainter painter(&pixels);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))), 1.8, Qt::SolidLine,
+    // Cloud actions use their dedicated sky role; delete remains destructive.
+    const QColor ink = action == QStyle::SP_TrashIcon ? UiPalette::danger()
+        : QColor(QString::fromLatin1(TypographyTokens::kCloudActionColor));
+    painter.setPen(QPen(ink, 1.8, Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
     QPainterPath path;
     if (action == QStyle::SP_TrashIcon) {
@@ -296,7 +299,9 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
         "QPushButton:hover{background:#ededed;}"
         "QPushButton:disabled{background:#f5f5f5;color:#a3a3a3;}"
         "QProgressBar{border:0;border-radius:5px;background:#ededed;height:10px;}"
-        "QProgressBar::chunk{border-radius:5px;background:#171717;}"));
+        "QProgressBar::chunk{border-radius:5px;background:#171717;}"
+        "QProgressBar#cloudDriveQuotaBar::chunk{background:%1;}")
+        .arg(QString::fromLatin1(TypographyTokens::kCloudProgressColor)));
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(20, 18, 20, 18);
     root->setSpacing(12);
