@@ -517,6 +517,7 @@ private:
     QStringList renderedMessageIds_;
     QHash<QString, QWidget*> messageRowById_;
     QHash<QString, RemoteIMMessageStatus> renderedStatusById_;
+    QHash<QString, bool> expandedToolCards_;
     // 与消息状态一并决定是否原位重建审批气泡。
     QHash<QString, ApprovalDisplayState> renderedApprovalStateById_;
     // 只保存一次网络请求的瞬时状态；成功状态由已落库的出站审批决定恢复。

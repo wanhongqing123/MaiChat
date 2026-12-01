@@ -78,6 +78,8 @@ struct LocalMessagePersistenceResult {
     bool ok = false;
     bool inserted = false;
     QString error;
+    // Tool upserts may be valid but stale; ordinary metadata receipts keep the default.
+    bool applied = true;
 };
 
 // 本地消息库（SQLite，每账号一个库文件）。
@@ -101,6 +103,18 @@ public:
                                                          const QString& peer);
     LocalMessagePersistenceResult enrichMessageAttachments(const RemoteIMMessage& message,
                                                            const QString& peer);
+    // Raw fragments are stored outside messages; a completed transfer is removed
+    // atomically with its canonical card upsert. Restore does not hydrate UI pages.
+    bool persistToolFrame(const QString& scope, const QString& peer, const RemoteIMMessage& message);
+    QList<RemoteIMMessage> loadToolFrames(const QString& scope) const;
+    // Recent reducer restore window, bounded by actual UTF-8 JSON bytes before
+    // materializing Qt strings; full durable history remains available via pages.
+    QList<RemoteIMMessage> loadToolCards(qint64 maxJsonBytes = 32 * 1024 * 1024) const;
+    // Owner files predate SDK scoping; only cards in the connected account's
+    // stable SDK/owner scope participate in ordinary chat pagination.
+    void setToolScope(const QString& scope) { toolScope_ = scope; }
+    LocalMessagePersistenceResult upsertToolCard(const QString& scope, const QString& peer,
+                                                const QString& transferId, const RemoteIMMessage& message);
 
     // Open only: no schema migration, creation or account data changes. A null
     // reader is an unavailable store, never an authoritative empty search.
@@ -170,4 +184,5 @@ private:
     // 初始化/增量迁移失败时关闭句柄，isOpen() 不会把半迁移的库报告为可用。
     sqlite3* db_ = nullptr;
     QString searchIdentity_;
+    QString toolScope_;
 };

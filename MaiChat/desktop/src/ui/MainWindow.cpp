@@ -164,6 +164,7 @@
 #include "MaiChatTools/DesktopSessionImBindingTools.h"
 #include "MaiSshTool.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -6433,6 +6434,13 @@ void MainWindow::applyIncrementalMessageUpdate(
     if (QWidget *existing = messageRowById_.value(message.id)) {
       resultIds.append(message.id);
       setMessageRowDivider(existing, i > 0);
+      // 工具增量只更新原卡片；保留展开状态、选择和滚动，不重建消息行。
+      if (message.hasToolCard) {
+        if (auto *card = existing->findChild<RemoteIMToolCardWidget *>()) {
+          card->setCard(QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object());
+          continue;
+        }
+      }
       const ApprovalDisplayState approvalState = approvalDisplayState(message);
       if (renderedStatusById_.value(message.id) != message.status ||
           renderedApprovalStateById_.value(message.id) != approvalState) {
@@ -7571,12 +7579,12 @@ QWidget *MainWindow::createQuoteBlock(const RemoteIMMessage &message,
 // 气泡几何尺寸由真实内容和当前宽度确定；附件加载只更新该行，不重建整个消息页。
 QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
   const bool outgoing = message.direction == RemoteIMMessageDirection::Outgoing;
-  const bool expandedTextBubble = message.hasApprovalRequest ||
+  const bool expandedTextBubble = message.hasToolCard || message.hasApprovalRequest ||
                                   (!message.hasImage && !message.hasFile &&
                                    !message.hasVideo && !message.hasVoice &&
                                    (!outgoing || message.text.size() >= 50 ||
                                     message.text.contains(QLatin1Char('\n'))));
-  const bool fullWidthBody = !outgoing;
+  const bool fullWidthBody = !outgoing || message.hasToolCard;
   auto *row = new QWidget(messageContainer_);
   row->setObjectName(outgoing ? QStringLiteral("messageRowOutgoing")
                               : QStringLiteral("messageRowIncoming"));
@@ -7587,20 +7595,20 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
   rowLayout->setSpacing(UiZoom::s(fullWidthBody ? 4 : MessageRowGap));
 
   auto *bubble = new QWidget(row);
-  bubble->setObjectName(outgoing ? QStringLiteral("messageBubbleOutgoing")
-                                 : QStringLiteral("messageBubbleIncoming"));
+  bubble->setObjectName(outgoing && !message.hasToolCard ? QStringLiteral("messageBubbleOutgoing")
+                                                       : QStringLiteral("messageBubbleIncoming"));
   bubble->setProperty("fullWidthBody", fullWidthBody);
   bubble->setProperty("expandedTextBubble", expandedTextBubble);
   // 普通发送正文按真实排版收窄；字数和换行并不代表它一定需要占满整行。
   // 带引用或交互卡片的气泡继续由其完整子布局决定尺寸。
-  bubble->setProperty("compactTextBubble", outgoing && !message.hasQuote &&
+  bubble->setProperty("compactTextBubble", outgoing && !message.hasToolCard && !message.hasQuote &&
       !message.hasApprovalRequest && !message.hasImage && !message.hasFile &&
       !message.hasVideo && !message.hasVoice);
   applyMessageBubbleWidth(bubble, expandedTextBubble);
   bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
   UiZoom::setStyle(bubble,
-      outgoing
+      outgoing && !message.hasToolCard
           ? QStringLiteral("#messageBubbleOutgoing{background:#f0f0f0;border:0;"
                            "border-radius:12px;}")
           : QStringLiteral(
@@ -7618,16 +7626,26 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
 
   const bool inlineDate = !message.hasImage && !message.hasFile &&
                           !message.hasVideo && !message.hasVoice &&
-                          !message.hasApprovalRequest;
+                          !message.hasApprovalRequest && !message.hasToolCard;
 
-  // 以下五条互斥分支只负责气泡主体；时间、投递状态和审批控件在主体之后统一组装。
+  // 工具卡及媒体/文本分支只负责气泡主体；时间、投递状态和审批控件在主体之后统一组装。
   // 附件路径可能暂时没有实体文件，视图要保留可恢复的占位与打开反馈。
   auto *contentRow = new QHBoxLayout();
   contentRow->setContentsMargins(0, 0, 0, 0);
   contentRow->setSpacing(10);
   QLabel *deliveryStatusLabel = nullptr;
 
-  if (message.hasImage) {
+  if (message.hasToolCard) {
+    auto *card = new RemoteIMToolCardWidget(message.id, bubble);
+    card->setCard(QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object());
+    card->setExpanded(expandedToolCards_.value(message.id, false));
+    card->expansionChanged = [this, id = message.id](bool expanded) {
+      expandedToolCards_.insert(id, expanded);
+      // 仅保存界面偏好；完整工具记录由普通消息库持有，不复制到窗口缓存。
+      if (expandedToolCards_.size() > 4096) expandedToolCards_.erase(expandedToolCards_.begin());
+    };
+    contentRow->addWidget(card, 1);
+  } else if (message.hasImage) {
     {
       auto *imageLabel = new ClickableImageLabel(
           message.image.localPath,

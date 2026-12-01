@@ -977,6 +977,10 @@ add_library(maichat_agent
   src/agent/StarterCatalog.cpp
   src/agent/AgentToolGroupWidget.h
   src/agent/AgentToolGroupWidget.cpp
+  src/agent/AgentToolDetailRow.h
+  src/agent/AgentToolDetailRow.cpp
+  src/agent/RemoteIMToolCardWidget.h
+  src/agent/RemoteIMToolCardWidget.cpp
   src/agent/RemoteAgentPanel.h
   src/agent/RemoteAgentPanel.cpp
   src/agent/AgentSessionList.h
