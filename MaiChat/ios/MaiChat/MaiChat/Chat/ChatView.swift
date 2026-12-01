@@ -6421,7 +6421,7 @@ private struct ComposerView: View {
             composerEditMenuState = nil
             setVoiceMode(!isVoiceMode)
         } label: {
-            Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2.fill")
+            Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2")
                 .font(AppTypography.symbol(size: 18, weight: .bold))
                 .frame(width: 44, height: 44)
                 .background(AppAppearance.accentSoft, in: Circle())

@@ -3497,7 +3497,7 @@ private struct AIComposer: View, Equatable {
                     focusController.dismiss()
                     withAnimation(.easeOut(duration: 0.16)) { isVoiceMode.toggle() }
                 } label: {
-                    Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2.fill")
+                    Image(systemName: isVoiceMode ? "keyboard" : "speaker.wave.2")
                         .font(AppTypography.symbol(size: 18, weight: .bold))
                         .frame(width: 44, height: 44)
                         .background(AppAppearance.accentSoft, in: Circle())
