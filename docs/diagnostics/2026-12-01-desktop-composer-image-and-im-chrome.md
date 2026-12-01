@@ -35,4 +35,14 @@ Tooltip 最初 owned QHelpEvent 在离线禁用按钮/OS tooltip 动画条件下
 
 私有打包 exit 0 / 24.210s：staging 与实际 ZIP 解压内容 87 文件字节全等，两个位置在裸 PATH 下 `--smoke` 均 exit 0（1.584s / 1.588s），进程路径与输入 EXE SHA 绑定。App SHA256 `d1441335b6dc4a12e48dec2ea3b66a7bd14307459cb4c79e688dc6cdc1eed0f2`；私有 ZIP SHA256 `f57513af6a59add603f6d5f9edcdfbe51cc45430aeab3db9eac65423bc591829`。三个新增打包文件是正常 windeployqt 带入的 d3dcompiler_47.dll、dxil.dll、vc_redist.x64.exe；未执行 redistributable 安装。
 
-本轮是自有窗口/合成图片复现，未操作用户正在运行的 App、用户库、真实认证/远控/任务；不据此宣称用户原会话与所有 IME/DPI 已实机验收。Mac 普通 consumer 待新 exact；先前 Mac 原生 GUI 环境未通过的七槽仍按旧诊断保留。不改已发布 5.0.1 资产、标签或正文。
+本轮是自有窗口/合成图片复现，未操作用户正在运行的 App、用户库、真实认证/远控/任务；不据此宣称用户原会话与所有 IME/DPI 已实机验收。不改已发布 5.0.1 资产、标签或正文。
+
+## Mac 普通构建与离屏 consumer
+
+收到 20MF safeproof 132,413 B，SHA256 `1d7cd5635d949dba7941410a8b9e05f32636c006041058369a46e2e9ee502e9e`。Root 核验全部 20 项大小/哈希、六个输入的前后 SHA 与 `9d2b2057` committed blobs 全等、四套测试回执相互一致，以及补拍输入图使用同一 Main binary。Consumer HEAD 为 `4bee2025`，Desktop 产品 exact 仍为 `9d2b2057`。原 Mac 790 App/测试缓存已保全。
+
+Mac arm64 正常 Release/min14.4 的实际五 target 构建 exit 0 / 29.094s；原 runner 沿用旧 17-target metadata 标签，已按实际执行参数更正并在 Mac 保全原 JSON，不将其算成 17 目标或额外构建。离屏 Main 10/0、Raster 9/0、Zoom 27/0、Agent 5/0，无 skipped；普通 cache App 在 fresh HOME、deny network/userdata 下 smoke exit 0 / 3.231s，App SHA256 `046af212d22f68420cbb450cfd97453abba69fb6dde3effce8244aa18829e981`，不是新导出包验证。
+
+Mac 修复后 30 键累计：无图按键 0.713ms / 重绘与事件 3.862ms，有图 0.763ms / 3.283ms，resource-reused=true。本轮没有 Mac 旧产品耗时对照，不写成 Mac 前后提速。为实际输入框补图重复了一次已通过的窄槽，不重复计套件数量。Root 已亲看四张 owned 截图。详细记录见 [Mac consumer](2026-12-01-mac-composer-im-chrome-consumer.md)，原包保存在 `.cache/desktop-composer-sidebar-20261201/mac-9d2-proof/`。
+
+这些是正常产物的 offscreen 布局、绘制和输入契约验证，**不是 Cocoa 原生 GUI 或用户 DPI 验收**。先前七个 foreground 相关 Cocoa 未过项及 standalone ActionPopup outside-loop 未重跑、未标绿；其原失败边界继续保留。iOS 安装前 CoreDevice 4016 和 Android 普通 APK 传输属于独立未完成项。

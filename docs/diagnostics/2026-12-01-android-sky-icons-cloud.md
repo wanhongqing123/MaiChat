@@ -17,3 +17,9 @@
 - 只读代码审查未发现动作、路由、状态色或 drawable 生命周期问题。仍需在 ARM 正常 App 上补运行验证；组件图和 Robolectric 不代替该项。
 
 未改已发布 Desktop 5.0.1、iOS 安装产物、用户资料或任何真实权限/任务。
+
+## 普通 APK 传输终态更正
+
+正常双 ABI APK 曾单次调用 `imcli send-file`，CLI 仅返回本地任务接受；起初记录为等待 Mac 落地。随后按接收方要求只读查询该单次发送的原生日志，确认它并未持续上传：消息 7264、attempt 1、文件 1,691,882,224 B；`send:file:rejected` 在 start 后 9ms，`send:file:delivery-failed` 在 14ms。原生 SDK code **2402**，错误为“文件大小超过100M，无法发送”。因此将待接收状态更正为**发送已失败，Mac 未收到普通 APK，ARM App 运行仍未验收**，不将 CLI 接受当投递成功。
+
+仅提取该消息的脱敏状态与相对耗时到 `.cache/android-cloud-sky-20261201/apk-native-send-status.json`，SHA256 `274a277903fe8d0863ee0f82f1283f13eb3d55b308d870cb6783d5b7f3a8dfad`，已送接收方核对。没有重发、重试或修改 APK/JNI/模型。原 APK 及其 SHA 保全；后续需使用适配本机原生限制的传输方式，不能重复同一大文件发送。
