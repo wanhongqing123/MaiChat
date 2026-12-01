@@ -198,8 +198,9 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     setMinimumSize(480, 270);
     setObjectName(QStringLiteral("ffplayVideoDialog"));
     setProperty("maichatFixedDark", true);
+    // Lighten only the outer edge; keep its existing width and viewport bounds.
     setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:%2px solid %1;}")
-                      .arg(UiPalette::popupBorder(true).name()).arg(TypographyTokens::kPopupBorderWidth));
+                      .arg(UiPalette::lightPopupBorder().name()).arg(TypographyTokens::kPopupBorderWidth));
     titleBar_ = new MaiVideoHud(this);
     titleBar_->setObjectName(QStringLiteral("ffplayTitleBar"));
     titleBar_->setStyleSheet(QStringLiteral("QWidget#ffplayTitleBar {background:#101010;}"));
@@ -236,6 +237,7 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     auto* moreMenu = new QMenu(this);
     moreMenu->setObjectName(QStringLiteral("ffplayMoreMenu"));
     moreMenu->setProperty("maichatPopupSurface", true);
+    moreMenu->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     moreMenu->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     moreMenu->setAttribute(Qt::WA_TranslucentBackground);
     moreMenu->setMinimumWidth(112);
@@ -243,8 +245,8 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
         "QMenu {color:#eeeeee;background:#202020;border:%2px solid %1;border-radius:%3px;padding:3px;}"
         "QMenu::item {padding:7px 12px 7px 10px;border-radius:5px;}"
         "QMenu::item:selected {background:#373737;} QMenu::item:disabled {color:#777777;}"
-        "QMenu::separator {height:1px;background:#393939;margin:5px;}").arg(UiPalette::popupBorder(true).name())
-            .arg(TypographyTokens::kPopupBorderWidth).arg(TypographyTokens::kPopupRadius));
+        "QMenu::separator {height:1px;background:#393939;margin:5px;}").arg(UiPalette::lightPopupBorder().name())
+            .arg(UiPalette::kLightPopupBorderWidth).arg(TypographyTokens::kPopupRadius));
     auto* save = moreMenu->addAction(videoControlIcon("save"), QStringLiteral("下载"));
     save->setObjectName(QStringLiteral("videoSaveAction"));
     save->setToolTip(QStringLiteral("保存视频副本"));

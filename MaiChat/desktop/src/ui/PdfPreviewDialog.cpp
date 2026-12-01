@@ -38,6 +38,7 @@ public:
       : QDialog(parent), path_(path) {
     setObjectName(QStringLiteral("pdfPreviewDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("message"));
     UiZoom::setStyle(this, QStringLiteral("QWidget#pdfPreviewDialog{background:#ffffff;}"));
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(displayName);

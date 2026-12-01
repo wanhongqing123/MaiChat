@@ -49,6 +49,7 @@ void RemoteDesktopProxyDialog::buildUi(const Config& config) {
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("remoteDesktopProxyPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     auto* shadow = new QGraphicsDropShadowEffect(panel);
     shadow->setBlurRadius(UiZoom::s(32));
     shadow->setOffset(0, UiZoom::s(10));

@@ -13,11 +13,16 @@
 #include <QScreen>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QDir>
 #include <cstdio>
 #include "markdown/MarkdownLabel.h"
 
 #include "ui/UiZoom.h"
 #include "ui/UiPalette.h"
+#include "ui/AppMessageDialog.h"
+#include "ui/AppTextInputDialog.h"
+#include "ui/FilePreviewDialog.h"
+#include "ui/MessageContextMenu.h"
 
 namespace {
 
@@ -99,6 +104,8 @@ class UiZoomTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void applicationPopupEdgesStayLight_data();
+    void applicationPopupEdgesStayLight();
     void messagePopupOptInKeepsGenericBoundary();
     void configuredStyleMatchesCompiledUiAndMarkdown();
     void styleColorsPreserveAlphaAndResourceFragments();
@@ -119,6 +126,74 @@ private slots:
     void changesExistingEditorsAndMarkdownWithoutLosingDrafts();
     void fontFamilyUpdatesExistingControlsAndMarkdown();
 };
+
+void UiZoomTest::applicationPopupEdgesStayLight_data() {
+    QTest::addColumn<QString>("kind");
+    for (const auto* name : {"action", "menu", "confirm", "input", "file"})
+        QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void UiZoomTest::applicationPopupEdgesStayLight() {
+    QFETCH(QString, kind);
+    std::unique_ptr<QWidget> popup;
+    QWidget* surface = nullptr;
+    if (kind == QStringLiteral("action")) {
+        auto action = std::make_unique<ActionPopup>();
+        action->addAction(QStringLiteral("Owned copy"));
+        action->addAction(QStringLiteral("Owned disabled"))->setEnabled(false);
+        MessageContextMenu::applyStyle(*action);
+        surface = action->surface();
+        popup = std::move(action);
+    } else if (kind == QStringLiteral("menu")) {
+        auto menu = std::make_unique<QMenu>();
+        menu->addAction(QStringLiteral("Owned attachment"));
+        MessageContextMenu::applyStyle(*menu);
+        surface = menu.get();
+        popup = std::move(menu);
+    } else if (kind == QStringLiteral("confirm")) {
+        AppMessageDialog::Options options;
+        options.kind = AppMessageDialog::Kind::Confirm;
+        options.title = QStringLiteral("Owned confirmation");
+        options.body = QStringLiteral("Owned selectable detail");
+        popup = std::make_unique<AppMessageDialog>(options);
+        surface = popup->findChild<QWidget*>(QStringLiteral("appMessagePanel"));
+    } else if (kind == QStringLiteral("input")) {
+        AppTextInputDialog::Options options;
+        options.title = QStringLiteral("Owned input");
+        options.initialText = QStringLiteral("Owned draft");
+        popup = std::make_unique<AppTextInputDialog>(options);
+        surface = popup->findChild<QWidget*>(QStringLiteral("appTextInputPanel"));
+    } else {
+        popup = std::make_unique<FilePreviewDialog>(QStringLiteral("Owned preview.md"),
+            QStringLiteral("# Owned preview\n\nRetained original text"), nullptr, FilePreviewDialog::ContentFormat::Markdown);
+        surface = popup->findChild<QWidget*>(QStringLiteral("filePreviewPanel"));
+    }
+    QVERIFY(surface);
+    for (qreal factor : {1.0, 2.0, 1.0}) {
+        UiZoom::setFactor(factor);
+        UiZoom::refreshText();
+        popup->adjustSize();
+        popup->move(60, 60);
+        popup->show();
+        QVERIFY(QTest::qWaitForWindowExposed(popup.get()));
+        QCoreApplication::processEvents();
+        const QPixmap pixels = surface->grab();
+        const QImage image = pixels.toImage();
+        const int x = image.width() / 2;
+        const QColor edge = image.pixelColor(x, 0);
+        qInfo() << "POPUP_EDGE" << kind << factor << edge;
+        QCOMPARE(edge, QColor(QString::fromLatin1(TypographyTokens::kBorderColor)));
+        // Sample just inside the 1-logical-pixel scaled edge, away from content.
+        const int innerY = qCeil(UiZoom::s(1) * pixels.devicePixelRatioF());
+        QCOMPARE(image.pixelColor(x, innerY), QColor(Qt::white));
+        const QString evidence = qEnvironmentVariable("MAICHAT_POPUP_EVIDENCE_DIR");
+        if (!evidence.isEmpty()) {
+            QVERIFY(QDir().mkpath(evidence));
+            QVERIFY(popup->grab().save(QDir(evidence).filePath(QStringLiteral("popup-%1-%2.png").arg(kind).arg(factor))));
+        }
+        popup->hide();
+    }
+}
 
 void UiZoomTest::configuredStyleMatchesCompiledUiAndMarkdown() {
     const auto read = [](const QString& name) {

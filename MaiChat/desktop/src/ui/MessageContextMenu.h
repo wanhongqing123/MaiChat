@@ -49,6 +49,7 @@ inline QIcon icon(Icon kind, const QColor& color = UiPalette::resolveColor(QColo
 inline void applyStyle(QMenu& menu) {
   if (menu.objectName().isEmpty()) menu.setObjectName(QStringLiteral("messageActionMenu"));
   menu.setProperty("maichatPopupSurface", true);
+  menu.setProperty("maichatPopupRole", QStringLiteral("message"));
   menu.setWindowFlags(menu.windowFlags() | Qt::FramelessWindowHint |
                       Qt::NoDropShadowWindowHint);
   menu.setAttribute(Qt::WA_TranslucentBackground);
@@ -86,6 +87,7 @@ inline void applyStyle(QMenu& menu) {
 inline void applyStyle(ActionPopup& menu) {
     menu.setProperty("maichatPopupSurface", false);
     menu.surface()->setProperty("maichatPopupSurface", true);
+    menu.surface()->setProperty("maichatPopupRole", QStringLiteral("message"));
     menu.surface()->setProperty("maichatPopupRadiusFactor", 0.875);
     menu.setAttribute(Qt::WA_TranslucentBackground);
     menu.layout()->setContentsMargins(UiZoom::s(10), UiZoom::s(8), UiZoom::s(10), UiZoom::s(16));

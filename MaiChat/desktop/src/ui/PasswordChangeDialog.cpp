@@ -29,6 +29,7 @@ PasswordChangeDialog::PasswordChangeDialog(const QString& account, Submit submit
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("passwordChangePanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     root->addWidget(panel);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(28, 26, 28, 24);

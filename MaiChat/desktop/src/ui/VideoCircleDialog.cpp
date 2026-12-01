@@ -181,6 +181,7 @@ VideoCircleDialog::VideoCircleDialog(AccessProvider access, AccountIdProvider ac
       accountIdProvider_(std::move(accountId)), play_(std::move(play)) {
     setObjectName(QStringLiteral("videoCircleDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     setWindowTitle(QStringLiteral("AI 视频圈"));
     setMinimumSize(620, 570);
     resize(760, 690);

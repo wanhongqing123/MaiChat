@@ -864,6 +864,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->actionPanel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
     runtime_->actionPanel->setObjectName(QStringLiteral("remoteAgentActionPanel"));
     runtime_->actionPanel->setProperty("maichatPopupSurface", true);
+    runtime_->actionPanel->setProperty("maichatPopupRole", QStringLiteral("message"));
     runtime_->actionPanel->setFixedWidth(UiZoom::s(288));
     UiZoom::setStyle(runtime_->actionPanel, QStringLiteral(
         "QFrame#remoteAgentActionPanel{background:#ffffff;border:1px solid #dedede;border-radius:12px;}"

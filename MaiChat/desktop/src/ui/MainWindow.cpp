@@ -3864,6 +3864,7 @@ void MainWindow::bindSignals() {
     auto *menu = new QMenu(addContactButton_);
     menu->setObjectName(QStringLiteral("conversationAddMenu"));
   menu->setProperty("maichatPopupSurface", true);
+  menu->setProperty("maichatPopupRole", QStringLiteral("message"));
     menu->setAccessibleName(QStringLiteral("添加会话或好友"));
     applyMessageContextMenuStyle(*menu);
     menu->setMinimumWidth(UiZoom::s(192));
@@ -5111,6 +5112,7 @@ void MainWindow::openSessionBindingDialog() {
   auto* panel = new QFrame(dialog);
   panel->setObjectName(QStringLiteral("imSessionBindingPanel"));
   panel->setProperty("maichatPopupSurface", true);
+  panel->setProperty("maichatPopupRole", QStringLiteral("message"));
   rootLayout->addWidget(panel);
   auto* layout = new QVBoxLayout(panel);
   layout->setContentsMargins(UiZoom::s(28), UiZoom::s(24), UiZoom::s(28), UiZoom::s(22));
@@ -6640,6 +6642,7 @@ void MainWindow::openCreateGroupDialog() {
   QDialog dialog(this);
   dialog.setObjectName(QStringLiteral("createGroupDialog"));
   dialog.setProperty("maichatPopupSurface", true);
+  dialog.setProperty("maichatPopupRole", QStringLiteral("dialog"));
   UiZoom::setStyle(&dialog, QString());
   dialog.setWindowTitle(QStringLiteral("发起群聊"));
   dialog.resize(UiZoom::s(410), UiZoom::s(500));
@@ -6756,6 +6759,7 @@ void MainWindow::openFriendRequestsDialog() {
   auto* dialog = new QDialog(this);
   dialog->setObjectName(QStringLiteral("friendRequestsDialog"));
   dialog->setProperty("maichatPopupSurface", true);
+  dialog->setProperty("maichatPopupRole", QStringLiteral("dialog"));
   UiZoom::setStyle(dialog, QString());
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setWindowTitle(QStringLiteral("好友申请"));

@@ -62,6 +62,7 @@ DesktopMusicPlayerDialog::DesktopMusicPlayerDialog(QWidget* parent, const QStrin
     setFixedWidth(440);
     setObjectName(QStringLiteral("desktopMusicPlayer"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     UiZoom::setStyle(this, QStringLiteral("QDialog#desktopMusicPlayer{background:#ffffff;}"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(28, 22, 28, 22);

@@ -34,6 +34,10 @@ inline QColor danger() { return QColor(QString::fromLatin1(TypographyTokens::kDa
 inline QColor popupBorder(bool dark = false) {
     return QColor(QString::fromLatin1(dark ? TypographyTokens::kPopupBorderDarkColor : TypographyTokens::kPopupBorderColor));
 }
+// Explicit application-popup opt-ins; do not change input focus or the
+// generated generic palette contract when lightening a painted outer edge.
+inline constexpr qreal kLightPopupBorderWidth = 1.0;
+inline QColor lightPopupBorder() { return QColor(QString::fromLatin1(TypographyTokens::kBorderColor)); }
 
 // Mark the painted surface, not a transparent carrier or dimming layer. This
 // shared rule is reapplied by UiZoom so every application popup keeps a visible
@@ -45,12 +49,13 @@ inline QString decorateStyle(QWidget* owner, QString source) {
         if (!surface->property("maichatPopupSurface").toBool() || surface->objectName().isEmpty()) continue;
         const QVariant radiusFactor = surface->property("maichatPopupRadiusFactor");
         const double radius = TypographyTokens::kPopupRadius * (radiusFactor.isValid() ? radiusFactor.toDouble() : 1.0);
-        // Conversation surfaces opt into the user's lighter edge; generic
-        // dialogs retain the existing configured high-contrast boundary.
-        const bool message = surface->property("maichatPopupRole").toString() == QStringLiteral("message");
+        // Only explicitly marked popup chrome opts into the lighter edge.
+        // Untagged surfaces retain the configured generic boundary contract.
+        const QString role = surface->property("maichatPopupRole").toString();
+        const bool light = role == QStringLiteral("message") || role == QStringLiteral("dialog");
         source += QStringLiteral("\nQWidget#%1[maichatPopupSurface=\"true\"]{border:%2px solid %3;border-radius:%4px;}\n")
-                      .arg(surface->objectName()).arg(message ? 1.0 : TypographyTokens::kPopupBorderWidth)
-                      .arg(QString::fromLatin1(message ? TypographyTokens::kBorderColor : TypographyTokens::kPopupBorderColor))
+                      .arg(surface->objectName()).arg(light ? kLightPopupBorderWidth : TypographyTokens::kPopupBorderWidth)
+                      .arg(QString::fromLatin1(light ? TypographyTokens::kBorderColor : TypographyTokens::kPopupBorderColor))
                       .arg(radius);
     }
     return source;

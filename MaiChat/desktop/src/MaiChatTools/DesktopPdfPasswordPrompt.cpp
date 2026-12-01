@@ -65,6 +65,7 @@ void showPrompt(const std::shared_ptr<PromptState>& state) {
     auto* panel = new QFrame(dialog);
     panel->setObjectName(QStringLiteral("pdfPasswordPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("message"));
     root->addWidget(panel);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(28, 26, 28, 24);

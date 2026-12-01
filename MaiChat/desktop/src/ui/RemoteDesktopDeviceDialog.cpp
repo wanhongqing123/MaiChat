@@ -17,6 +17,7 @@ RemoteDesktopDeviceDialog::RemoteDesktopDeviceDialog(RemoteDesktopController &co
     : QDialog(parent), controller_(&controller), peerId_(std::move(peerId)) {
     setObjectName(QStringLiteral("remoteDesktopDeviceDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     UiZoom::setStyle(this, QStringLiteral("QWidget#remoteDesktopDeviceDialog{background:#ffffff;}"));
     setWindowTitle(QStringLiteral("选择远程电脑"));
     setModal(true);

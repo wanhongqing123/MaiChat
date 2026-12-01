@@ -285,6 +285,7 @@ CloudDriveDialog::CloudDriveDialog(AccessProvider access, AccountIdProvider acco
       relocate_(std::move(relocate)), embedded_(embedded) {
     setObjectName(QStringLiteral("cloudDriveDialog"));
     setProperty("maichatPopupSurface", !embedded_);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     if (embedded_) setWindowFlags(Qt::Widget);
     setWindowTitle(QStringLiteral("我的云盘"));
     resize(740, 640);

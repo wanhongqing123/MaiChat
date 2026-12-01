@@ -824,6 +824,7 @@ void applyAgentMenuStyle(QMenu* menu) {
     // Mark the actual menu surface so zoom refreshes retain the shared outline.
     if (menu->objectName().isEmpty()) menu->setObjectName(QStringLiteral("agentComposerMenu"));
     menu->setProperty("maichatPopupSurface", true);
+    menu->setProperty("maichatPopupRole", QStringLiteral("message"));
     UiZoom::setStyle(menu, QStringLiteral(R"(
         QMenu {
             background: #ffffff;
@@ -2177,6 +2178,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->actionPanel = actionPanel;
     actionPanel->setObjectName(QStringLiteral("agentActionPanel"));
     actionPanel->setProperty("maichatPopupSurface", true);
+    actionPanel->setProperty("maichatPopupRole", QStringLiteral("message"));
     actionPanel->setFixedWidth(UiZoom::s(288));
     UiZoom::setStyle(actionPanel, QStringLiteral(R"(
         QFrame#agentActionPanel { background:#ffffff; border:1px solid #dedede; border-radius:12px; }

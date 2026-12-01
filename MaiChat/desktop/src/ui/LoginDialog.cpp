@@ -55,6 +55,7 @@ void LoginDialog::buildUi() {
     auto* panel = new QWidget(this);
     panel->setObjectName(QStringLiteral("loginPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     panel->setFixedWidth(400);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);

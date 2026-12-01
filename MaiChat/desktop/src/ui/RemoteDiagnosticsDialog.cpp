@@ -39,6 +39,7 @@ void RemoteDiagnosticsDialog::buildUi(const QString& faultyPeerName,
                                       const QList<RemoteIMContact>& candidates) {
     setObjectName(QStringLiteral("remoteDiagnosticsDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     setWindowTitle(QStringLiteral("远程排障"));
     setModal(true);
 

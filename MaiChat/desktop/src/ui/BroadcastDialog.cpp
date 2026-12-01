@@ -74,6 +74,7 @@ void BroadcastDialog::buildUi(const QList<RemoteIMContact>& contacts,
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("broadcastPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     rootLayout->addWidget(panel);
 
     auto* layout = new QVBoxLayout(panel);

@@ -102,10 +102,11 @@ protected:
         // 自绘背景保留逐像素 alpha 和圆角，内容由 QWidgetAction 的真实控件绘制。
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(UiPalette::popupBorder(true), TypographyTokens::kPopupBorderWidth));
+        // The media backing stays inverse; only the painted outline is light.
+        painter.setPen(QPen(UiPalette::lightPopupBorder(), UiPalette::kLightPopupBorderWidth));
         painter.setBrush(QColor(QStringLiteral("#262626")));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(TypographyTokens::kPopupBorderWidth / 2, TypographyTokens::kPopupBorderWidth / 2,
-                -TypographyTokens::kPopupBorderWidth / 2, -TypographyTokens::kPopupBorderWidth / 2),
+        painter.drawRoundedRect(QRectF(rect()).adjusted(UiPalette::kLightPopupBorderWidth / 2, UiPalette::kLightPopupBorderWidth / 2,
+                -UiPalette::kLightPopupBorderWidth / 2, -UiPalette::kLightPopupBorderWidth / 2),
                 TypographyTokens::kPopupRadius * 0.75, TypographyTokens::kPopupRadius * 0.75);
     }
 

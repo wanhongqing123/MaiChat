@@ -149,6 +149,7 @@ DesktopCameraDialog::DesktopCameraDialog(QWidget* parent, const QString& destina
     cameraOwner() = this;
     setObjectName(QStringLiteral("desktopCameraDialog"));
     setProperty("maichatPopupSurface", true);
+    setProperty("maichatPopupRole", QStringLiteral("dialog"));
     UiZoom::setStyle(this, QStringLiteral("QWidget#desktopCameraDialog{background:#ffffff;}"));
     setWindowTitle(QStringLiteral("拍照"));
     setMinimumSize(640, 520);

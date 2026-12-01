@@ -3372,6 +3372,9 @@ void AgentPanelSessionTest::localSessionMenuOffersDelete() {
                       QPoint(row.right() - UiZoom::s(24), row.center().y()));
     auto* menu = list.findChild<QMenu*>(QStringLiteral("agentSessionMenu"));
     QTRY_VERIFY(menu != nullptr && menu->isVisible());
+    const QImage menuPixels = menu->grab().toImage();
+    QCOMPARE(menuPixels.pixelColor(menuPixels.width() / 2, 0),
+             QColor(QString::fromLatin1(TypographyTokens::kBorderColor)));
     if (qEnvironmentVariableIsSet("MAICHAT_SESSION_MENU_SCREENSHOT"))
         QVERIFY(menu->grab().save(qEnvironmentVariable("MAICHAT_SESSION_MENU_SCREENSHOT")));
     QCOMPARE(menu->actions().size(), 1);

@@ -372,8 +372,12 @@ void AgentSessionList::showRemoteSessionMenu(const QJsonObject& session, const Q
     if (!session.value(QStringLiteral("online")).toBool()) return;
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentRemoteSessionMenu"));
+    menu->setProperty("maichatPopupSurface", true);
+    menu->setProperty("maichatPopupRole", QStringLiteral("message"));
+    menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    menu->setAttribute(Qt::WA_TranslucentBackground);
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu{background:#ffffff;border:1px solid #dedede;border-radius:16px;padding:4px;}"
         "QMenu::item{color:#c62828;padding:8px 16px;border-radius:5px;}"
         "QMenu::item:selected{background:#f5f5f5;}"));
     QAction* remove = menu->addAction(QStringLiteral("删除对话"));
@@ -388,8 +392,12 @@ void AgentSessionList::showRemoteDeviceMenu(const QJsonObject& device, const QPo
     if (!device.value(QStringLiteral("online")).toBool()) return;
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentRemoteDeviceMenu"));
+    menu->setProperty("maichatPopupSurface", true);
+    menu->setProperty("maichatPopupRole", QStringLiteral("message"));
+    menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    menu->setAttribute(Qt::WA_TranslucentBackground);
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu{background:#ffffff;border:1px solid #dedede;border-radius:16px;padding:4px;}"
         "QMenu::item{color:#171717;padding:8px 16px;border-radius:5px;}"
         "QMenu::item:selected{background:#f5f5f5;color:#171717;}"));
     QAction* create = menu->addAction(QStringLiteral("在此设备新建对话"));
@@ -404,8 +412,12 @@ void AgentSessionList::showLocalSessionMenu(const QString& sessionId,
                                             const QPoint& position) {
     auto* menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("agentSessionMenu"));
+    menu->setProperty("maichatPopupSurface", true);
+    menu->setProperty("maichatPopupRole", QStringLiteral("message"));
+    menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    menu->setAttribute(Qt::WA_TranslucentBackground);
     UiZoom::setStyle(menu, QStringLiteral(
-        "QMenu{background:#ffffff;border:2px solid #737373;border-radius:16px;padding:4px;}"
+        "QMenu{background:#ffffff;border:1px solid #dedede;border-radius:16px;padding:4px;}"
         "QMenu::item{color:#c62828;padding:8px 16px;border-radius:5px;}"
         "QMenu::item:selected{background:#f5f5f5;}"));
     QAction* remove = menu->addAction(QStringLiteral("删除对话"));

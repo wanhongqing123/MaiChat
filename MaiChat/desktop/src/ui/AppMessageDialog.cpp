@@ -54,6 +54,7 @@ void AppMessageDialog::buildUi(const Options& options) {
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("appMessagePanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     rootLayout->addWidget(panel);
 
     auto* layout = new QVBoxLayout(panel);

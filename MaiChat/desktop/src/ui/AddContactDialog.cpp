@@ -73,6 +73,7 @@ void AddContactDialog::buildUi() {
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("addContactPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("dialog"));
     auto* shadow = new QGraphicsDropShadowEffect(panel);
     shadow->setBlurRadius(32);
     shadow->setOffset(0, 12);

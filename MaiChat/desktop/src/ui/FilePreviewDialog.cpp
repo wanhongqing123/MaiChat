@@ -182,6 +182,7 @@ void FilePreviewDialog::buildUi(const QString& displayName, const QString& conte
     auto* panel = new QFrame(this);
     panel->setObjectName(QStringLiteral("filePreviewPanel"));
     panel->setProperty("maichatPopupSurface", true);
+    panel->setProperty("maichatPopupRole", QStringLiteral("message"));
     rootLayout->addWidget(panel);
     panel_ = panel;
     // 缩放判定带跨在面板边线两侧：外圈是对话框自己的透明区，内侧几像素落在
