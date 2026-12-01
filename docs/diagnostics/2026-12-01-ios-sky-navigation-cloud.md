@@ -32,4 +32,14 @@ Mac 私有 owned UI fixture 的两 theme / nativeBack / plus 开关 / Chat 返�
 
 回执记录正常 device Release exit 0 / 108.433s（iphoneos27.1 / arm64 / min16），strict signature exit 0，原 profile/keychain groups 一致，私有 fixture 标记 absent。签名包内可执行文件 99,200,480 B，SHA256 `249c932c2972e2e4ce720d9f1b6c64986ec1bcb5c2464f03217e698a32ad6387`；旧 197 回退可执行文件 SHA256 `de81eb6ea5a77eabbfb2f2758e036795850a5b07f90f8b21ef5187f3b3062101`。105 项 bundle 文件的清单 SHA256 为 `9d643112427fa5ce75fccbebebe40c435211f98a39412796fac1e1c45ced92f1`；此包只提供该清单摘要和 Mac 签名核验回执，完整签名包仍在 Mac 保全，不将其描述为 Root 独立逐文件核验了全部 105 项。
 
-安装前 immediate apps 只读检查 exit 1 / CoreDevice 4016：trusted remoteServiceDiscovery / power / services assertion 不可用。因此**没有执行 install，没有停止或替换手机 App，当前仍是已安装的 197**。Mac 已请求恢复 USB 连接/解锁条件；明确恢复后复用本次签好包，在新日志目录继续安装与启动验证。保全原失败，期间不重复 probe、不重签、不卸载清库。尚无本轮 install/launch/PID-path 成功回执。
+首次安装前 immediate apps 只读检查 exit 1 / CoreDevice 4016：trusted remoteServiceDiscovery / power / services assertion 不可用。因此当时没有执行 install，没有停止或替换手机 App，手机仍为 197。Mac 请求恢复 USB 连接/解锁条件；等待期间保全原失败、不重复 probe、不重签、不卸载清库。该前置阻点随后恢复，成功回执见下一节，原失败没有改写。
+
+## 真机覆盖安装与普通启动已闭合
+
+收到用户再次明确“安装到真机”后，Mac 做一次新受保护前置并复用同一签名包，未重建/重签。最终 safeproof 7,859 B、18MF，SHA256 `a5b4a396216149353a59a26a0cf7d0d7b32f5e1c2d0d1b66be6ea5459eb10314`。Root 核验全部 payload 大小/哈希、exact 三棵源码树、候选摘要与此前已核 ready 包完全一致，以及安装/启动/两次进程记录的交叉绑定。
+
+新前置 exit 0；同 bundle 覆盖安装 exit 0 / 63.450s，安装路径变化，输入可执行文件仍为已保全的 `249c932c...`。普通启动 exit 0 / 0.711s，返回路径匹配新安装路径；启动后 3 秒及再过 5 秒的独立查询均命中新路径与 PID **16155**。安装前后版本仍为 4.0.4/239，更新依据是产物 SHA、实际 install/launch、新路径和进程绑定，不依赖版本号。
+
+没有卸载或清库，旧 197/D4/979 签包与原 4016 失败保全；未读取用户 DB/内容/密钥/进程内存，也未逐字节审计用户容器，不宣称所有用户数据已做完整性审计。**当前真机已更新到 4bee**。此项验收覆盖正常更新与启动，新的云盘背景视觉反馈另行等待原话/具体区域，不因安装成功而记为视觉反馈已解决。
+
+完整 Mac 记录见 [真机安装回执](2026-12-01-ios-4bee-device-install.md)，Root 核收文件位于 `.cache/ios-navigation-cloud-sky-20261201/device-installed-4bee/root-verified/`。

@@ -43,3 +43,13 @@ Mac 随后明确确认 manifest、8MiB pilot 及本地 GGUF 实收/流式 SHA �
 确认段 1/2 的原生成功后，依原窗口继续段 3–5；所有五段各 `sendCalls=1`，没有重发。最终原生 `code0` 分别为：段1/msg7298 25.047s，段2/msg7299 31.654s，段3/msg7302 21.620s，段4/msg7303 30.063s，段5/msg7304 13.238s。段 3/4 同样有 15.001s 包装层超时，原事件保留；段5没有该超时。Root 用原生日志 start/resolved 绝对时间区间独立计算，最大在途数为 **2**。
 
 脱敏发送端终态 `.cache/android-cloud-sky-20261201/transport-pilot-v1/remaining-window-native-final-safe.json` 的 SHA256 为 `2bb7180077f96ef96a4f6ba9a3cd49f076e5dfa29afb32ce77a0c9d077cc91f5`，已送 Mac。这里只闭合发送端；尚待 Mac 余段实收 SHA、complement SHA、恢复原 APK 的完整 SHA 和 apksigner 验证。未得到该双闭合回执前不安装，不写成 Android ARM App 已验收；未整件重发、重包、重签或修改源。
+
+## Mac ARM 普通 APK 还原、安装及未登录启动已闭合
+
+最终 consumer 包 108,908 B、17MF，SHA256 `b0fb9beb137a3c31073f743405bff91044d4741e193a8f6142beb2b85668c6c6`。Root 核验全部 payload 大小/哈希、接收方原 manifest 与发送方清单语义全等、六段各项大小/SHA、complement `e047...`、完整原 APK 1,691,882,224 B / `6f9159...`、共享 GGUF SHA 及原发送端拒绝/分段事件语义等值。还原未重包、重签、剥 JNI/模型或改入口。
+
+Mac 曾在还原进程未完成、ZIP 尾尚未写入时过早启动验签，exit 1 / EOCD not found。该编排顺序错误的原记录保全，当时未安装；待完整大小/SHA 核验后重验 apksigner exit 0 / 1.159s，v2 true、signer1，之后才安装，不把早验失败归作完成产物损坏。
+
+独立 owned ARM64 AVD（API37、16KiB 页）正常 APK 流式安装 exit 0 / 6.004s，guest 已安装 `base.apk` SHA 独立与原包 `6f9159...` 精等。普通 MainActivity 冷启 exit 0，Activity Manager `TotalTime=1098ms`（命令外层 elapsed 1.144s）；PID **5890** 在 3 秒及再过 5 秒两次独立查询中存活。取样见 Agent/llama/FFplay/LiteAV 原生库映射，启动 fatal-pattern 计数0；Root 与原 APK ZIP 清单核对 692 entries、26 个 arm64 JNI、15 个 armv7 JNI 和原 1,396,198,496 B GGUF 均一致，因此不是去 JNI 的组件宿主。
+
+Root 亲看正常 App 首屏图，实际为手机号登录页。**本项仅闭合普通 ARM App 安装、未登录冷启动及原生库加载，不冒作导航/云盘登录后真实功能 E2E**；相关合成配色仍使用此前独立组件图与 21/0 作为证据。没有真实认证、推理或 Cloud 传输。详细记录见 [ARM 普通 App consumer](2026-12-01-android-normal-arm-consumer.md)，核收文件位于 `.cache/android-cloud-sky-20261201/mac-arm-consumer/root-verified/`。
