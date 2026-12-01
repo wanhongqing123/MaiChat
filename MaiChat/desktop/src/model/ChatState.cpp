@@ -157,6 +157,7 @@ void ChatState::selectPeer(const QString& userId) {
     selectedPeerId_ = peerId;
     // 打开（选中）会话即视为已读，红点清零。
     unreadCounts_.remove(peerId);
+    for (const auto& id : messageIdsByPeer_.value(peerId)) unreadToolCardIds_.remove(id);
 }
 
 RemoteIMMessage ChatState::queueOutgoingText(const QString& text,
@@ -498,6 +499,11 @@ bool ChatState::adoptMessageId(const QString& oldId, const QString& newId) {
 }
 
 void ChatState::appendMessageForRestore(const RemoteIMMessage& message) {
+    if (message.hasToolFrame) return;
+    if (message.hasToolCard) {
+        upsertToolCard(message, false);
+        return;
+    }
     // 本地库加载与 SDK 漫游补充共用此入口：按消息 id 去重，重复直接丢弃
     // （展示顺序由 messagesWith 的稳定排序保证，无需在此排序）。
     if (messageIds_.contains(message.id)) {
@@ -535,6 +541,8 @@ void ChatState::appendDatabaseHistoryPage(const QList<RemoteIMMessage>& page) {
 }
 
 bool ChatState::appendLiveMessage(const RemoteIMMessage& message) {
+    if (message.hasToolFrame) return false;
+    if (message.hasToolCard) return upsertToolCard(message, true);
     const bool isNew = !messageIds_.contains(message.id);
     appendMessageForRestore(message);
     // 只有真正首次入内存的入站消息计红点；漫游重投/去重命中不重复累计。
@@ -542,6 +550,39 @@ bool ChatState::appendLiveMessage(const RemoteIMMessage& message) {
         bumpUnreadIfBackground(clean(message.fromUserId));
     }
     return isNew;
+}
+
+bool ChatState::upsertToolCard(const RemoteIMMessage& message, bool live, bool countUnread) {
+    if (!message.hasToolCard || message.toolCardJson.isEmpty() || message.id.isEmpty() ||
+        message.hasToolFrame) return false;
+    const int index = messageIndexById_.value(message.id, -1);
+    if (index >= 0 && index < messages_.size()) {
+        auto& previous = messages_[index];
+        if (!previous.hasToolCard || peerIdForMessage(previous) != peerIdForMessage(message)) return false;
+        // Completion and deltas do not move the original call to the end of the conversation.
+        const qint64 created = previous.createdAtMillis;
+        previous = message;
+        previous.createdAtMillis = created;
+        return false;
+    }
+    appendTracked(message);
+    if (live && countUnread && message.direction == RemoteIMMessageDirection::Incoming) {
+        bumpUnreadIfBackground(clean(message.fromUserId));
+        if (clean(message.fromUserId) != selectedPeerId_) unreadToolCardIds_.insert(message.id);
+    }
+    return true;
+}
+
+void ChatState::removeToolCards() {
+    for (const auto& message : messages_) {
+        if (message.hasToolCard && unreadToolCardIds_.remove(message.id)) {
+            const auto peer = peerIdForMessage(message);
+            unreadCounts_[peer] = qMax(0, unreadCounts_.value(peer) - 1);
+        }
+    }
+    messages_.erase(std::remove_if(messages_.begin(), messages_.end(),
+        [](const RemoteIMMessage& message) { return message.hasToolCard; }), messages_.end());
+    rebuildMessageIndexes();
 }
 
 void ChatState::appendTracked(const RemoteIMMessage& message) {
@@ -600,6 +641,7 @@ void ChatState::rebuildMessageIndexes() {
         insertMessageIntoConversation(messageId);
     }
     databaseHistoryMessageIds_.intersect(messageIds_);
+    unreadToolCardIds_.intersect(messageIds_);
 }
 
 void ChatState::bumpUnreadIfBackground(const QString& peerId) {

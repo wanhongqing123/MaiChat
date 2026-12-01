@@ -1,5 +1,6 @@
 // 文件作用：验证桌面端消息去重、时间排序、分页和重启后的持久化。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
+#include "RemoteToolTestData.h"
 #include <QSet>
 #include <QElapsedTimer>
 #include <QCoreApplication>
@@ -93,6 +94,8 @@ class LocalMessageDatabaseTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void toolRestoreWindowUsesCumulativeUtf8BudgetWithoutDeletingHistory();
+    void toolCardsAndFragmentsPersistWithoutEnteringAgentSearch();
     void metadataReceiptPrecedesReadyAndEnrichesSameRow();
     void metadataFailureIsNotReportedAsDuplicate();
     void insertsAndDeduplicatesById();
@@ -1322,6 +1325,111 @@ void LocalMessageDatabaseTest::metadataFailureIsNotReportedAsDuplicate() {
                                   RemoteIMMessageDirection::Incoming, 1000, QStringLiteral("owned"));
     const auto failed = database.persistMessageMetadata(message, QStringLiteral("peer"));
     QVERIFY(!failed.ok && !failed.inserted && !failed.error.isEmpty());
+}
+
+
+// Exercise the production writer, lazy page reader and model-search reader on
+// one private SQLite file, then reopen it; no UI-only state substitutes for DB proof.
+void LocalMessageDatabaseTest::toolCardsAndFragmentsPersistWithoutEnteringAgentSearch() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("tools.db");
+    const QString scope = "stable-account-scope";
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.isOpen());
+        database.setToolScope(scope);
+        const auto frame = remoteToolFrames(remoteToolEvent("tool_started", 0), "transfer").first();
+        QVERIFY(!database.persistMessageMetadata(frame, "peer").ok);
+        QVERIFY(database.persistToolFrame(scope, "peer", frame));
+        QCOMPARE(database.loadRecentMessages("peer", 10).size(), 0);
+        QCOMPARE(database.loadToolFrames(scope).size(), 1);
+        QCOMPARE(database.loadToolFrames("other-account").size(), 0);
+
+        auto card = remoteToolCard(scope, "tool-card:one", 0);
+        auto receipt = database.upsertToolCard(scope, "peer", "transfer", card);
+        QVERIFY2(receipt.ok, qPrintable(receipt.error));
+        QVERIFY(receipt.inserted && receipt.applied);
+        QCOMPARE(database.loadToolFrames(scope).size(), 0);
+
+        card = remoteToolCard(scope, "tool-card:one", 2, true);
+        receipt = database.upsertToolCard(scope, "peer", {}, card);
+        QVERIFY2(receipt.ok, qPrintable(receipt.error));
+        QVERIFY(!receipt.inserted && receipt.applied);
+        receipt = database.upsertToolCard(scope, "peer", {}, remoteToolCard(scope, "tool-card:one", 1));
+        QVERIFY2(receipt.ok, qPrintable(receipt.error));
+        QVERIFY(!receipt.applied);
+        QCOMPARE(database.loadRecentMessages("peer", 10).size(), 1);
+        QVERIFY(database.loadRecentMessages("peer", 10).first().hasToolCard);
+        database.setToolScope("other-account");
+        QCOMPARE(database.loadRecentMessages("peer", 10).size(), 0);
+        database.setToolScope(scope);
+
+        const auto ordinary = makeTextMessage("ordinary", "peer", "owner", RemoteIMMessageDirection::Incoming,
+                                              2000, "[tool] printf marker");
+        QVERIFY(database.insertMessageIfAbsent(ordinary, "peer"));
+        auto reader = database.createSearchReader();
+        QVERIFY(reader);
+        LocalMessageSearchRequest request;
+        request.peerId = "peer";
+        request.query = "printf";
+        const auto search = reader->search(request, std::make_shared<std::atomic_bool>(false));
+        QVERIFY2(search.errorCode.isEmpty(), qPrintable(search.errorCode));
+        QCOMPARE(search.matches.size(), 1);
+        QCOMPARE(search.matches.first().id, QString("ordinary"));
+    }
+    LocalMessageDatabase reopened(path);
+    QVERIFY(reopened.isOpen());
+    reopened.setToolScope(scope);
+    const auto cards = reopened.loadToolCards();
+    QCOMPARE(cards.size(), 1);
+    QVERIFY(cards.first().hasToolCard);
+    QVERIFY(QJsonDocument::fromJson(cards.first().toolCardJson.toUtf8()).object().value("completed").toBool());
+    QCOMPARE(reopened.loadToolFrames(scope).size(), 0);
+}
+
+
+// A small injected budget exercises the same bound as the production 32 MiB
+// window without allocating hundreds of MiB in a regression test.
+void LocalMessageDatabaseTest::toolRestoreWindowUsesCumulativeUtf8BudgetWithoutDeletingHistory() {
+    QTemporaryDir directory;
+    const auto path = directory.filePath("bounded-tools.db");
+    const QString scope = "restore-budget-account";
+    QList<qint64> bytes;
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.isOpen());
+        database.setToolScope(scope);
+        for (int index = 0; index < 3; ++index) {
+            auto card = remoteToolCard(scope, QStringLiteral("tool-card:budget-%1").arg(index), 0, true);
+            card.createdAtMillis = 1000 + index;
+            auto object = QJsonDocument::fromJson(card.toolCardJson.toUtf8()).object();
+            object[QStringLiteral("output")] = QString::fromUtf8("中文😀").repeated(80) + QString::number(index);
+            card.toolCardJson = QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+            bytes.append(card.toolCardJson.toUtf8().size());
+            QVERIFY(bytes.last() > card.toolCardJson.size()); // UTF-8 bytes, not UTF-16/SQL character count.
+            const auto receipt = database.upsertToolCard(scope, QStringLiteral("peer"), {}, card);
+            QVERIFY2(receipt.ok && receipt.inserted, qPrintable(receipt.error));
+        }
+        const qint64 budget = bytes.at(2) + bytes.at(1);
+        const auto window = database.loadToolCards(budget);
+        QCOMPARE(window.size(), 2);
+        QCOMPARE(window.at(0).id, QStringLiteral("tool-card:budget-1"));
+        QCOMPARE(window.at(1).id, QStringLiteral("tool-card:budget-2"));
+        qint64 actual = 0;
+        for (const auto& card : window) actual += card.toolCardJson.toUtf8().size();
+        QCOMPARE(actual, budget);
+        QVERIFY(database.loadToolCards(bytes.at(2) - 1).isEmpty());
+        QVERIFY(database.loadToolCards(0).isEmpty());
+        QVERIFY(database.loadToolCards(-1).isEmpty());
+        QCOMPARE(database.loadToolCards().size(), 3);
+        QCOMPARE(database.loadRecentMessages(QStringLiteral("peer"), 10).size(), 3);
+        QCOMPARE(database.loadMessagesBefore(QStringLiteral("peer"), 9999, QStringLiteral("~"), 10).size(), 3);
+    }
+    LocalMessageDatabase reopened(path);
+    QVERIFY(reopened.isOpen());
+    reopened.setToolScope(scope);
+    QCOMPARE(reopened.loadToolCards().size(), 3);
+    QCOMPARE(reopened.loadRecentMessages(QStringLiteral("peer"), 10).size(), 3);
 }
 
 #include "LocalMessageDatabaseTest.moc"

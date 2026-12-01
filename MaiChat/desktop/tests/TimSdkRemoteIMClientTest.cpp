@@ -1,5 +1,6 @@
 // 文件作用：验证桌面端腾讯 IM SDK 发收消息、附件字段和状态同步。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
+#include "RemoteToolTestData.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -183,7 +184,13 @@ public:
         historyConversationId = conversationId;
         historyConversationType = conversationType;
         historyRequest = jsonRequest;
-        if (completion) completion(0, QString(), historyPayload);
+        historyRequests.append(QJsonDocument::fromJson(jsonRequest.toUtf8()).object());
+        if (holdHistoryCallbacks) {
+            heldHistoryCallbacks.append(std::move(completion));
+        } else if (completion) {
+            const auto payload = historyPayloads.isEmpty() ? historyPayload : historyPayloads.takeFirst();
+            completion(0, QString(), payload);
+        }
         return 0;
     }
 
@@ -246,6 +253,10 @@ public:
     int historyConversationType = 0;
     QString historyRequest;
     QString historyPayload;
+    QList<QString> historyPayloads;
+    QList<QJsonObject> historyRequests;
+    QList<TimSdkCompletion> heldHistoryCallbacks;
+    bool holdHistoryCallbacks = false;
     bool logoutCalled = false;
     bool uninitCalled = false;
     TimSdkReceiveMessagesCallback receiveCallback;
@@ -269,6 +280,11 @@ class TimSdkRemoteIMClientTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void toolHistoryFetchesMissingPartsAcrossPagesWithOriginalSdkAnchor();
+    void historyWithoutMissingToolPartsStaysSinglePage();
+    void toolHistoryRejectsOldCallbacksAfterAccountOrProfileChange();
+    void toolHistoryStopsAtRepeatedAnchorPageAndUtf8ByteBudgets();
+    void toolCustomFramesStaySeparateInLiveAndRoamingPaths();
     void avatarUpdateWaitsForSdkAndRejectsOldLoginCallbacks();
     void loadsAndUpdatesOwnAvatarWithoutAddingSelfAsContact();
     void sparseSelfUpdateDoesNotDiscardInitialAvatar();
@@ -2058,6 +2074,190 @@ void TimSdkRemoteIMClientTest::rawMetadataBoundaryPrecedesQueuedParseAndComplete
     QCOMPARE(finished.size(), 1);
     QCOMPARE(finished.first().at(0).toULongLong(), boundary.sequence);
     QCOMPARE(ready.size(), 0); // No URL/local file: metadata fence never waits on a download.
+}
+
+
+void TimSdkRemoteIMClientTest::toolCustomFramesStaySeparateInLiveAndRoamingPaths() {
+    auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+    const auto frame = remoteToolFrames(remoteToolEvent("tool_started", 0), "start").first();
+    QJsonObject wire{{"message_sender", "peer"}, {"message_conv_id", "peer"}, {"message_conv_type", 1},
+        {"message_msg_id", "sdk-tool-id"}, {"message_server_time", 1700000000},
+        {"message_elem_array", QJsonArray{
+            QJsonObject{{"elem_type", 3}, {"custom_elem_data", frame.toolFrameJson}},
+            QJsonObject{{"elem_type", 0}, {"text_elem_content", "must not become an Agent prompt"}}}}};
+    fake->conversationListPayload = QString::fromUtf8(QJsonDocument(QJsonArray{
+        QJsonObject{{"conv_id", "peer"}, {"conv_type", 1}}
+    }).toJson(QJsonDocument::Compact));
+    fake->historyPayload = QString::fromUtf8(QJsonDocument(QJsonArray{wire}).toJson(QJsonDocument::Compact));
+    TimSdkRemoteIMClient client(std::move(api));
+    QSignalSpy live(&client, &RemoteIMClient::liveMessagesReceived);
+    QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+    QSignalSpy announced(&client, &RemoteIMClient::liveMessageAnnounced);
+    QSignalSpy activity(&client, &RemoteIMClient::activityReceived);
+    client.connectToService(123456, "owner", "test-signature", {});
+    QVERIFY(!history.isEmpty());
+    const auto historical = history.last().at(0).value<QList<RemoteIMMessage>>();
+    QCOMPARE(historical.size(), 1); QVERIFY(historical.first().hasToolFrame);
+    QVERIFY(historical.first().text.isEmpty());
+    QVERIFY(historical.first().toolFrameGeneration > 0);
+    fake->emitMessages({wire});
+    QCOMPARE(live.count(), 1);
+    const auto received = live.first().at(0).value<QList<RemoteIMMessage>>();
+    QCOMPARE(received.size(), 1); QVERIFY(received.first().hasToolFrame);
+    QCOMPARE(received.first().toolFrameJson, frame.toolFrameJson);
+    QCOMPARE(received.first().id, historical.first().id);
+    QCOMPARE(announced.count(), 0); QCOMPARE(activity.count(), 0);
+}
+
+
+namespace {
+QJsonObject toolHistorySdkMessage(const RemoteIMMessage& frame, int order) {
+    return QJsonObject{{"message_sender", "peer"}, {"message_conv_id", "peer"}, {"message_conv_type", 1},
+        {"message_msg_id", QStringLiteral("tool-history-%1").arg(order)},
+        {"message_server_time", 1700000000 + order}, {"message_seq", order + 1},
+        {"message_elem_array", QJsonArray{QJsonObject{{"elem_type", 3}, {"custom_elem_data", frame.toolFrameJson}}}}};
+}
+QString toolHistoryPayload(const QJsonArray& messages) {
+    return QString::fromUtf8(QJsonDocument(messages).toJson(QJsonDocument::Compact));
+}
+void enableToolHistoryConversation(FakeTimSdkApi* fake) {
+    fake->conversationListPayload = toolHistoryPayload(QJsonArray{
+        QJsonObject{{"conv_id", "peer"}, {"conv_type", 1}}
+    });
+}
+RemoteIMMessage incompleteHistoryFrame() {
+    auto frame = remoteToolFrames(remoteToolEvent("tool_completed", 1), "incomplete").first();
+    auto object = QJsonDocument::fromJson(frame.toolFrameJson.toUtf8()).object();
+    object["partCount"] = 128;
+    frame.toolFrameJson = QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+    return frame;
+}
+}
+
+void TimSdkRemoteIMClientTest::toolHistoryFetchesMissingPartsAcrossPagesWithOriginalSdkAnchor() {
+    auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+    enableToolHistoryConversation(fake);
+    const auto frames = remoteToolFrames(remoteToolEvent("tool_completed", 2,
+        QString(220 * 1024, QChar('x'))), "large-completed");
+    QVERIFY(frames.size() > 40 && frames.size() <= 128);
+    QJsonArray newestFirst;
+    for (int index = frames.size() - 1; index >= 0; --index)
+        newestFirst.append(toolHistorySdkMessage(frames.at(index), index));
+    for (int offset = 0; offset < newestFirst.size(); offset += 20) {
+        QJsonArray page;
+        for (int index = offset; index < qMin(offset + 20, int(newestFirst.size())); ++index)
+            page.append(newestFirst.at(index));
+        fake->historyPayloads.append(toolHistoryPayload(page));
+    }
+    TimSdkRemoteIMClient client(std::move(api));
+    QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+    client.connectToService(123456, "owner", "test-signature", {});
+    QTRY_COMPARE(fake->historyRequests.size(), 3);
+    QTRY_COMPARE(history.count(), 3);
+    QVERIFY(!fake->historyRequests.first().contains("msg_getmsglist_param_last_msg"));
+    QCOMPARE(fake->historyRequests.at(1).value("msg_getmsglist_param_last_msg").toObject(),
+             newestFirst.at(19).toObject());
+    QCOMPARE(fake->historyRequests.at(2).value("msg_getmsglist_param_last_msg").toObject(),
+             newestFirst.at(39).toObject());
+    QSet<int> indices;
+    int total = 0;
+    for (const auto& call : history) {
+        for (const auto& message : call.at(0).value<QList<RemoteIMMessage>>()) {
+            QVERIFY(message.hasToolFrame);
+            const auto frame = QJsonDocument::fromJson(message.toolFrameJson.toUtf8()).object();
+            const int index = frame.value("partIndex").toInt(-1);
+            QVERIFY(index >= 0 && index < frames.size());
+            QCOMPARE(message.toolFrameJson, frames.at(index).toolFrameJson);
+            indices.insert(index); ++total;
+        }
+    }
+    QCOMPARE(total, frames.size());
+    QCOMPARE(indices.size(), frames.size());
+    QCoreApplication::processEvents();
+    QCOMPARE(fake->historyRequests.size(), 3); // all envelope parts found, not an unbounded history sync
+}
+
+void TimSdkRemoteIMClientTest::historyWithoutMissingToolPartsStaysSinglePage() {
+    for (bool tool : {false, true}) {
+        auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+        enableToolHistoryConversation(fake);
+        auto wire = toolHistorySdkMessage(remoteToolFrames(remoteToolEvent("tool_completed", 0), "one-part").first(), 0);
+        if (!tool) wire["message_elem_array"] = QJsonArray{QJsonObject{{"elem_type", 0}, {"text_elem_content", "ordinary text"}}};
+        fake->historyPayloads = {toolHistoryPayload(QJsonArray{wire}), toolHistoryPayload(QJsonArray{wire})};
+        TimSdkRemoteIMClient client(std::move(api));
+        QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+        client.connectToService(123456, "owner", "test-signature", {});
+        QCoreApplication::processEvents();
+        QCOMPARE(fake->historyRequests.size(), 1);
+        QCOMPARE(history.count(), 1);
+        QCOMPARE(fake->historyPayloads.size(), 1);
+    }
+}
+
+void TimSdkRemoteIMClientTest::toolHistoryRejectsOldCallbacksAfterAccountOrProfileChange() {
+    for (const auto& nextOwner : {QStringLiteral("owner"), QStringLiteral("other-owner")}) {
+        auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+        enableToolHistoryConversation(fake); fake->holdHistoryCallbacks = true;
+        TimSdkRemoteIMClient client(std::move(api));
+        QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+        client.connectToService(123456, "owner", "test-signature", {});
+        QCOMPARE(fake->heldHistoryCallbacks.size(), 1);
+        auto old = fake->heldHistoryCallbacks.takeFirst();
+        client.disconnectFromService({});
+        client.connectToService(123456, nextOwner, "new-test-signature", {});
+        QCOMPARE(fake->historyRequests.size(), 2);
+        old(0, {}, toolHistoryPayload(QJsonArray{toolHistorySdkMessage(incompleteHistoryFrame(), 0)}));
+        QCoreApplication::processEvents();
+        QCOMPARE(history.count(), 0);
+        QCOMPARE(fake->historyRequests.size(), 2);
+        QCOMPARE(fake->heldHistoryCallbacks.size(), 1);
+        auto current = fake->heldHistoryCallbacks.takeFirst();
+        current(0, {}, QStringLiteral("[]"));
+    }
+}
+
+void TimSdkRemoteIMClientTest::toolHistoryStopsAtRepeatedAnchorPageAndUtf8ByteBudgets() {
+    const auto frame = incompleteHistoryFrame();
+    {
+        auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+        enableToolHistoryConversation(fake);
+        fake->historyPayload = toolHistoryPayload(QJsonArray{toolHistorySdkMessage(frame, 0)});
+        TimSdkRemoteIMClient client(std::move(api));
+        QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+        client.connectToService(123456, "owner", "test-signature", {});
+        QTRY_COMPARE(fake->historyRequests.size(), 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(fake->historyRequests.size(), 2);
+        QCOMPARE(history.count(), 2);
+    }
+    {
+        auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+        enableToolHistoryConversation(fake);
+        for (int index = 0; index < 12; ++index)
+            fake->historyPayloads.append(toolHistoryPayload(QJsonArray{toolHistorySdkMessage(frame, index)}));
+        TimSdkRemoteIMClient client(std::move(api));
+        QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+        client.connectToService(123456, "owner", "test-signature", {});
+        QTRY_COMPARE(fake->historyRequests.size(), 8);
+        QCoreApplication::processEvents();
+        QCOMPARE(fake->historyRequests.size(), 8);
+        QCOMPARE(history.count(), 8);
+        QCOMPARE(fake->historyPayloads.size(), 4);
+    }
+    {
+        auto api = std::make_unique<FakeTimSdkApi>(); auto* fake = api.get();
+        enableToolHistoryConversation(fake);
+        const QString overBudget(4 * 1024 * 1024 / 3 + 1, QChar(0x4e2d));
+        QVERIFY(overBudget.toUtf8().size() > 4 * 1024 * 1024);
+        fake->historyPayloads = {toolHistoryPayload(QJsonArray{toolHistorySdkMessage(frame, 0)}), overBudget};
+        TimSdkRemoteIMClient client(std::move(api));
+        QSignalSpy history(&client, &RemoteIMClient::messagesReceived);
+        client.connectToService(123456, "owner", "test-signature", {});
+        QTRY_COMPARE(fake->historyRequests.size(), 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(fake->historyRequests.size(), 2);
+        QCOMPARE(history.count(), 1); // budget-exceeding response is never decoded/delivered as complete
+    }
 }
 
 QTEST_MAIN(TimSdkRemoteIMClientTest)

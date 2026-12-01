@@ -490,8 +490,22 @@ void pathReplacementIsPreventedOrRejected() {
 
 }  // namespace
 
+
+void desktopToolCardsAreExcludedWithoutRequiringTheNewColumnOnOldStores() {
+    Fixture fixture;
+    execute(fixture.writer, "ALTER TABLE messages ADD COLUMN tool_card_json TEXT NOT NULL DEFAULT ''");
+    fixture.desktop("ordinary", 1);
+    fixture.desktop("tool-card", 2, 0, "peer", "private tool output");
+    execute(fixture.writer, "UPDATE messages SET tool_card_json='{}' WHERE id='tool-card'");
+    auto reader = fixture.open();
+    auto page = reader->read();
+    CHECK(page && page.value().records.size() == 1);
+    CHECK(page.value().records.front().rowId == "ordinary");
+}
+
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"Desktop tool cards excluded", desktopToolCardsAreExcludedWithoutRequiringTheNewColumnOnOldStores},
         {"more than200 and both directions", moreThanTwoHundredOrderedRowsAndBothDirections},
         {"real pinned WAL snapshot", pinnedWalSnapshotDoesNotAdoptWritesOrTimestampChanges},
         {"Android owner partition and remote id", androidPartitionRemoteIdAndMetadata},

@@ -17,6 +17,7 @@
 #include "model/ChatState.h"
 #include "storage/LocalMessageDatabase.h"
 
+class MaiRemoteToolEvents;
 class QTimer;
 class QThreadPool;
 
@@ -74,6 +75,7 @@ public:
                         std::unique_ptr<RemoteIMClient> client,
                         std::unique_ptr<LocalMessageDatabase> database = nullptr,
                         QObject* parent = nullptr);
+    ~RemoteIMApplication() override;
 
     const ChatState& chatState() const;
     ChatState& chatState();
@@ -314,6 +316,14 @@ private:
     // 漫游/历史（live=false，不计红点）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live);
+    QString currentToolScope() const;
+    bool isToolContextCurrent(quint64 generation, const QString& scope) const;
+    // False means restoration failed or its connection context became stale;
+    // it does not convert a local tool-storage failure into an SDK login failure.
+    bool restoreToolEvents(const QString& scope);
+    void ingestToolFrame(const RemoteIMMessage& message, bool live);
+    bool applyToolCard(const QString& scope, const QString& peer, const RemoteIMMessage& source,
+                       const QString& cardKey, const QString& cardJson, bool isNewCard, bool live);
     void mergeGroup(const RemoteIMGroup& group);
     void ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live);
     void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence);
@@ -346,6 +356,10 @@ private:
     QString selectedGroupId_;
     std::unique_ptr<RemoteIMClient> client_;
     std::unique_ptr<LocalMessageDatabase> database_;
+    // Keep the shared reducer private; UI consumers need only the Qt message DTO.
+    std::unique_ptr<MaiRemoteToolEvents> toolEvents_;
+    QString restoredToolScope_;
+    QString displayedToolScope_;
     // Dedicated bounded pool: unrelated avatar/media jobs cannot starve queries.
     QThreadPool* messageQueryPool_ = nullptr;
     int pendingMessageQueries_ = 0;

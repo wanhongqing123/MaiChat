@@ -1,5 +1,6 @@
 // 文件作用：验证桌面端聊天消息排序、状态更新和入站内容还原。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
+#include "RemoteToolTestData.h"
 #include <QtTest/QtTest>
 
 #include "model/ChatState.h"
@@ -8,6 +9,7 @@ class ChatStateTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void toolCardsUpdateOneRowAndUnreadOnce();
     void queuesOutgoingText();
     void removesAicliProtocolPrefixFromIncomingText();
     void removesAicliProtocolPrefixFromRestoredIncomingText();
@@ -412,6 +414,34 @@ void ChatStateTest::maintainsConversationIndexesAcrossMutations() {
     QVERIFY(!state.latestMessageWith(QStringLiteral("peer-a"), &latest));
     QCOMPARE(state.messageCountWith(QStringLiteral("peer-b")), 1);
     QCOMPARE(state.messagesWith(QStringLiteral("peer-b")).first().id, QStringLiteral("peer-b-only"));
+}
+
+
+void ChatStateTest::toolCardsUpdateOneRowAndUnreadOnce() {
+    ChatState state("owner");
+    state.selectPeer("other");
+    const auto partial = remoteToolFrames(remoteToolEvent("tool_started", 0), "start").first();
+    QVERIFY(!state.appendLiveMessage(partial));
+    QCOMPARE(state.messageCountWith("peer"), 0);
+    auto card = remoteToolCard("scope", "tool-card:one", 0);
+    QVERIFY(state.upsertToolCard(card, true));
+    QCOMPARE(state.unreadCount("peer"), 1);
+    card.toolCardJson = "updated output"; card.createdAtMillis = 9999;
+    QVERIFY(!state.upsertToolCard(card, true));
+    QCOMPARE(state.messageCountWith("peer"), 1);
+    QCOMPARE(state.unreadCount("peer"), 1);
+    QCOMPARE(state.messagesWith("peer").first().createdAtMillis, qint64(1000));
+    QCOMPARE(state.messagesWith("peer").first().toolCardJson, QString("updated output"));
+    state.receiveText("peer", "ordinary message");
+    QCOMPARE(state.unreadCount("peer"), 2);
+    state.removeToolCards();
+    QCOMPARE(state.messageCountWith("peer"), 1);
+    QCOMPARE(state.unreadCount("peer"), 1);
+    QVERIFY(state.upsertToolCard(card, true));
+    state.selectPeer("peer");
+    QCOMPARE(state.unreadCount("peer"), 0);
+    state.removeToolCards();
+    QCOMPARE(state.unreadCount("peer"), 0);
 }
 
 QTEST_MAIN(ChatStateTest)

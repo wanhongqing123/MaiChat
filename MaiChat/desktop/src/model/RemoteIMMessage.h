@@ -203,6 +203,13 @@ struct RemoteIMMessage {
     bool hasQuote = false;
     bool hasApprovalRequest = false;
     bool hasApprovalDecision = false;
+    // Custom tool frames are transport-only control data. Only merged canonical
+    // cards enter chat history; neither representation is Agent input.
+    QString toolFrameJson;
+    bool hasToolFrame = false;
+    quint64 toolFrameGeneration = 0;
+    QString toolCardJson;
+    bool hasToolCard = false;
 };
 
 Q_DECLARE_METATYPE(RemoteIMMessage)

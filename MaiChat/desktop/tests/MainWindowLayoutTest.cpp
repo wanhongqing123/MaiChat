@@ -69,6 +69,8 @@
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopScreenCaptureControl.h"
 #include "agent/RemoteAgentPanel.h"
+#include "agent/RemoteIMToolCardWidget.h"
+#include "RemoteToolTestData.h"
 #include "MaiSqliteStore.h"
 #include "markdown/MarkdownView.h"
 #include <QTextBlock>
@@ -300,6 +302,7 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void agentSessionSwitchReusesTheExistingPage();
     void ordinaryImSwitchMeasuresItsOwnRenderingPath();
     void agentCaptureStopEntryLivesAboveBothConversationPanes();
@@ -6800,6 +6803,102 @@ void MainWindowLayoutTest::renamedHeaderButtonsKeepTheirCompactAppearance() {
         const auto corner = image.pixelColor(0, 0);
         QCOMPARE(corner.alpha(), 0);
     }
+}
+
+
+// 走实际App/ChatState/主窗口，不直接调用卡片setCard绕过消息归并和会话切换。
+void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() {
+    ScopedNotificationSettings settings;
+    QTemporaryDir directory;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("tool-ui.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("工具展示测试"));
+    app.addContact("other", QStringLiteral("另一会话"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    // 录屏只覆盖本测试窗口，显式放进主屏，避免系统自动位置落到屏幕边界外。
+    if (auto* screen = QGuiApplication::primaryScreen())
+        window.move(screen->availableGeometry().topLeft() + QPoint(40, 40));
+    QCoreApplication::processEvents();
+    const bool recordVideo = qEnvironmentVariableIsSet("MAICHAT_TOOL_CARD_VIDEO_QA");
+    if (recordVideo) QTest::qWait(4000);
+    const QString screenshots = qEnvironmentVariable("MAICHAT_TOOL_CARD_CAPTURE_DIR");
+    const auto capture = [&](const QString& name) {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QCoreApplication::processEvents();
+        QTest::qWait(recordVideo ? 700 : 100);
+        if (screenshots.isEmpty()) return true;
+        QDir().mkpath(screenshots);
+        return window.grab().save(QDir(screenshots).filePath(name + ".png"));
+    };
+    auto start = remoteToolEvent("tool_started", 0);
+    auto item = start["item"].toObject();
+    item["command"] = QStringLiteral("python3 -c \"print('工具😀 output')\"");
+    start["item"] = item;
+    emit fake->liveMessagesReceived(remoteToolFrames(start, "ui-start"));
+    QTRY_COMPARE(window.findChildren<RemoteIMToolCardWidget*>().size(), 1);
+    QPointer<RemoteIMToolCardWidget> card = window.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card); QVERIFY(!card->isExpanded());
+    QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+    QVERIFY(capture("tool-running-collapsed"));
+    QVERIFY(card->isVisible());
+    QVERIFY(card->height() < UiZoom::s(80));
+    QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
+    QVERIFY(card->isExpanded());
+    emit fake->liveMessagesReceived(remoteToolFrames(remoteToolEvent("tool_output_delta", 1,
+        QStringLiteral("工具😀 第一段\n")), "ui-output"));
+    QTRY_VERIFY(card->card().value("output").toString().contains(QStringLiteral("第一段")));
+    QCOMPARE(window.findChild<RemoteIMToolCardWidget*>(), card.data());
+    QVERIFY(card->isExpanded());
+    QLabel* output = nullptr;
+    for (auto* label : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+        if (label->property("detailField").toString() == "output") output = label;
+    QVERIFY(output); QCOMPARE(output->textFormat(), Qt::PlainText);
+    QVERIFY(output->textInteractionFlags() & Qt::TextSelectableByMouse);
+    output->setSelection(0, 2);
+    const QString selected = output->selectedText();
+    QVERIFY(capture("tool-running-expanded"));
+    auto done = remoteToolEvent("tool_completed", 2, QStringLiteral("工具😀 第一段\n检查完成：退出码 7\n"));
+    item["status"] = "failed"; item["exitCode"] = 7; item["durationMs"] = 420;
+    item["aggregatedOutput"] = QStringLiteral("工具😀 第一段\n检查完成：退出码 7\n");
+    done["item"] = item;
+    emit fake->liveMessagesReceived(remoteToolFrames(done, "ui-completed"));
+    QTRY_COMPARE(card->card().value("phase").toString(), QStringLiteral("failed"));
+    QCOMPARE(window.findChild<RemoteIMToolCardWidget*>(), card.data());
+    QCOMPARE(output->selectedText(), selected);
+    QVERIFY(card->isExpanded());
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("运行失败")));
+    QVERIFY(card->findChild<QLabel*>("remoteAgentToolDetail")->text().contains(QStringLiteral("退出码 7")));
+    QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+    QVERIFY(capture("tool-failed-expanded"));
+    QVERIFY(card->height() > UiZoom::s(100));
+    app.selectPeer("other");
+    QTRY_VERIFY(window.findChildren<RemoteIMToolCardWidget*>().isEmpty());
+    app.selectPeer("peer");
+    QTRY_COMPARE(window.findChildren<RemoteIMToolCardWidget*>().size(), 1);
+    card = window.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card->isExpanded());
+    if (!recordVideo) window.resize(940, 650);
+    QCoreApplication::processEvents();
+    QVERIFY(card->width() <= window.width());
+    QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
+    QVERIFY(!card->isExpanded());
+    QVERIFY(capture("tool-failed-collapsed"));
+    QVERIFY(card->height() < UiZoom::s(80));
+    if (recordVideo) QTest::qWait(5000);
+    RemoteIMToolCardWidget tooltipProbe("owned-tooltip");
+    tooltipProbe.setCard({{"toolType", "commandExecution"}, {"phase", "running"},
+        {"item", QJsonObject{{"command", "echo a & <img src=file:///private/owned-fixture>"}}}});
+    const QString tooltip = tooltipProbe.disclosureButton()->toolTip();
+    QVERIFY(tooltip.contains(QStringLiteral("&lt;img")));
+    QVERIFY(!tooltip.contains(QStringLiteral("<img")));
 }
 
 // 实际标题栏取证与正常 App 使用相同 DPI 配置，避免默认 QtTest 的 96 DPI/1x 图标路径。

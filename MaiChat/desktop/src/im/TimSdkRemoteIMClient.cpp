@@ -54,6 +54,16 @@ constexpr auto kMetadataNamespace = "multi-ai-code";
 constexpr int kMetadataVersion = 2;
 constexpr auto kActivityNamespace = "multi-ai-code-activity";
 constexpr int kActivityVersion = 2;
+constexpr auto kToolNamespace = "multi-ai-code-tool";
+
+QString toolFrameData(const QJsonObject& element) {
+    const QString data = element.value(QStringLiteral("custom_elem_data")).toString();
+    const auto object = QJsonDocument::fromJson(data.toUtf8()).object();
+    // Recognize the namespace even for unsupported versions. Such control data
+    // must be rejected by the shared parser, never treated as a chat/Agent prompt.
+    return object.value(QStringLiteral("namespace")).toString() == QLatin1String(kToolNamespace)
+        ? data : QString();
+}
 // 引用块字段的长度上限。对端可以往 metadata 里塞任意长的串，
 // 不设上限等于让别人决定我们的内存占用和渲染耗时。
 constexpr int kQuoteFieldLimit = 256;
@@ -483,6 +493,63 @@ struct TimSdkRemoteIMClient::MetadataIngress {
     quint64 generation = 0;
     std::mutex posting;
     std::atomic<quint64> received{0};
+};
+
+// A request owns only bounded paging metadata. Payload decoding/assembly stays
+// in MaiRemoteToolEvents; the SDK layer merely discovers missing envelope parts.
+struct TimSdkRemoteIMClient::RecentHistoryPull {
+    struct Transfer {
+        int partCount = 0;
+        QSet<int> parts;
+    };
+    RemoteDiagnostics::AccountTag account;
+    quint64 profileSession = 0;
+    QString conversationId;
+    int conversationType = 0;
+    int pages = 0;
+    qint64 rawBytes = 0;
+    QJsonObject anchor;
+    QSet<QByteArray> anchors;
+    QHash<QString, Transfer> transfers;
+    bool transferLimitReached = false;
+
+    void observe(const QJsonArray& messages) {
+        for (const auto& raw : messages) {
+            const auto message = raw.toObject();
+            for (const auto& value : message.value(QStringLiteral("message_elem_array")).toArray()) {
+                const auto element = value.toObject();
+                if (element.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;
+                const auto data = toolFrameData(element);
+                if (data.isEmpty() || data.toUtf8().size() > 8192) continue;
+                const auto frame = QJsonDocument::fromJson(data.toUtf8()).object();
+                const int count = frame.value(QStringLiteral("partCount")).toInt(-1);
+                const int index = frame.value(QStringLiteral("partIndex")).toInt(-1);
+                const auto source = frame.value(QStringLiteral("sourceSessionId")).toString();
+                const auto transfer = frame.value(QStringLiteral("transferId")).toString();
+                if (frame.value(QStringLiteral("version")).toInt(-1) != 1 || count < 1 || count > 128 ||
+                    index < 0 || index >= count || source.isEmpty() || transfer.isEmpty() ||
+                    source.toUtf8().size() > 512 || transfer.toUtf8().size() > 512) continue;
+                const bool fromSelf = message.value(QStringLiteral("message_is_from_self")).toBool();
+                const auto sender = fromSelf ? account.ownerUserId : firstNonEmpty(message,
+                    {QStringLiteral("message_sender"), QStringLiteral("message_conv_id")});
+                const auto key = QString::fromUtf8(QJsonDocument(QJsonArray{
+                    sender, fromSelf, source, transfer
+                }).toJson(QJsonDocument::Compact));
+                auto found = transfers.find(key);
+                if (found == transfers.end()) {
+                    if (transfers.size() >= 64) { transferLimitReached = true; continue; }
+                    found = transfers.insert(key, Transfer{count, {}});
+                }
+                if (found->partCount == count) found->parts.insert(index);
+            }
+        }
+    }
+
+    bool hasMissingParts() const {
+        for (const auto& transfer : transfers)
+            if (transfer.parts.size() < transfer.partCount) return true;
+        return false;
+    }
 };
 
 quint64 TimSdkRemoteIMClient::liveMetadataSequence() const {
@@ -1658,26 +1725,82 @@ void TimSdkRemoteIMClient::fetchConversationList() {
 }
 
 void TimSdkRemoteIMClient::fetchRecentMessages(const QString& conversationId, int conversationType) {
-    if (conversationId.trimmed().isEmpty()) return;
+    if (conversationId.trimmed().isEmpty() || !connected_) return;
+    auto pull = std::make_shared<RecentHistoryPull>();
+    pull->account = currentAccount();
+    pull->profileSession = profileSession_;
+    pull->conversationId = conversationId;
+    pull->conversationType = conversationType;
+    fetchRecentMessagePage(pull);
+}
+
+void TimSdkRemoteIMClient::fetchRecentMessagePage(const std::shared_ptr<RecentHistoryPull>& pull) {
+    constexpr int kMaximumPages = 8;
+    constexpr qint64 kMaximumRawBytes = 4 * 1024 * 1024;
+    if (!connected_ || currentAccount() != pull->account || profileSession_ != pull->profileSession ||
+        pull->pages >= kMaximumPages || pull->rawBytes >= kMaximumRawBytes) return;
     QJsonObject request;
     request[QStringLiteral("msg_getmsglist_param_count")] = 20;
     request[QStringLiteral("msg_getmsglist_param_is_ramble")] = true;
     request[QStringLiteral("msg_getmsglist_param_is_forward")] = false;
+    // C2C continuation uses the untouched SDK Message object, unlike group
+    // sequence paging. See vendored TIMMessageManager.h kTIMMsgGetMsgListParamLastMsg.
+    if (!pull->anchor.isEmpty()) request[QStringLiteral("msg_getmsglist_param_last_msg")] = pull->anchor;
+    ++pull->pages;
     const QPointer<TimSdkRemoteIMClient> self(this);
-    const auto account = currentAccount();
-    api_->getMessageList(conversationId, conversationType, compactJson(request),
-                         [self, account, conversationId](int code, const QString& description,
+    api_->getMessageList(pull->conversationId, pull->conversationType, compactJson(request),
+                         [self, pull](int code, const QString& description,
                                                          const QString& jsonPayload) {
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, account, conversationId, code, description, jsonPayload] {
-            if (!self || self->currentAccount() != account) return;
+        QMetaObject::invokeMethod(self, [self, pull, code, description, jsonPayload] {
+            if (!self || !self->connected_ || self->currentAccount() != pull->account ||
+                self->profileSession_ != pull->profileSession) return;
             if (code != 0) {
                 qWarning().noquote()
                     << QStringLiteral("[im] fetch history failed: conv=%1 code=%2 %3")
-                           .arg(conversationId).arg(code).arg(description);
+                           .arg(pull->conversationId).arg(code).arg(description);
                 return;
             }
+            // UTF-8 is at least as long as a valid QString's UTF-16 unit count;
+            // reject obviously oversized replies before allocating a conversion.
+            if (jsonPayload.size() > kMaximumRawBytes - pull->rawBytes) {
+                qWarning() << "[im] tool history remains partial: raw byte budget reached";
+                return;
+            }
+            const qint64 bytes = jsonPayload.toUtf8().size();
+            if (bytes > kMaximumRawBytes - pull->rawBytes) {
+                qWarning() << "[im] tool history remains partial: raw byte budget reached";
+                return;
+            }
+            pull->rawBytes += bytes;
+            const auto raw = arrayPayload(jsonPayload);
+            pull->observe(raw);
             if (!jsonPayload.trimmed().isEmpty()) self->handleHistoryMessagesPayload(jsonPayload);
+            // Observers may log out/reconnect while a page is delivered. Never
+            // start another request or accept an old callback in the new profile.
+            if (!self || !self->connected_ || self->currentAccount() != pull->account ||
+                self->profileSession_ != pull->profileSession || !pull->hasMissingParts()) return;
+            if (pull->transferLimitReached || pull->pages >= kMaximumPages || pull->rawBytes >= kMaximumRawBytes) {
+                qWarning() << "[im] tool history remains partial: paging budget reached";
+                return;
+            }
+            if (raw.isEmpty() || !raw.last().isObject()) return;
+            const auto oldest = raw.last().toObject();
+            const auto id = sdkMessageId(oldest);
+            const QByteArray identity = id.isEmpty()
+                ? QCryptographicHash::hash(QJsonDocument(oldest).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256)
+                : QByteArray("id:") + id.toUtf8();
+            if (pull->anchors.contains(identity)) {
+                qWarning() << "[im] tool history remains partial: repeated SDK anchor";
+                return;
+            }
+            pull->anchors.insert(identity);
+            pull->anchor = oldest;
+            // No recursive/self-owning std::function; each bounded request owns
+            // a state value, and queued continuation lets account changes revoke it.
+            QTimer::singleShot(0, self, [self, pull] {
+                if (self) self->fetchRecentMessagePage(pull);
+            });
         }, Qt::AutoConnection);
     });
 }
@@ -1848,6 +1971,21 @@ void TimSdkRemoteIMClient::handleHistoryMessagesPayload(const QString& jsonPaylo
             message.createdAtMillis = orderedMessageTime(peerId, sdkTimeMillis);
             return message;
         };
+
+        bool hasToolFrames = false;
+        for (int index = 0; index < elems.size(); ++index) {
+            const auto elem = elems.at(index).toObject();
+            if (elem.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;
+            const QString frame = toolFrameData(elem);
+            if (frame.isEmpty()) continue;
+            auto message = makeBase(index);
+            message.hasToolFrame = true;
+            message.toolFrameJson = frame;
+            message.toolFrameGeneration = profileSession_;
+            messages.append(message);
+            hasToolFrames = true;
+        }
+        if (hasToolFrames) continue;
 
         bool captionConsumed = false;
         for (int elemIndex = 0; elemIndex < elems.size(); ++elemIndex) {
@@ -2062,6 +2200,22 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
     };
 
     const QJsonArray elems = message.value(QStringLiteral("message_elem_array")).toArray();
+    QList<RemoteIMMessage> toolFrames;
+    for (int index = 0; index < elems.size(); ++index) {
+        const auto elem = elems.at(index).toObject();
+        if (elem.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;
+        const QString frame = toolFrameData(elem);
+        if (frame.isEmpty()) continue;
+        auto value = baseMessage(index);
+        value.hasToolFrame = true;
+        value.toolFrameJson = frame;
+        value.toolFrameGeneration = profileSession_;
+        toolFrames.append(value);
+    }
+    if (!toolFrames.isEmpty()) {
+        emitReceivedMessages(toolFrames, true, currentAccount());
+        return;
+    }
     for (const QJsonValue& value : elems) {
         const QJsonObject elem = value.toObject();
         if (elem.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;

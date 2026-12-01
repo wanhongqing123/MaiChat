@@ -330,6 +330,9 @@ struct MaiIMHistorySnapshot::Impl {
     Clock::time_point expires, pageDeadline;
     MaiError failure;
     bool hasCursor = false, finished = false;
+    // Optional Desktop extension: old schemas remain readable, while display
+    // cards from new clients never become model conversation history.
+    bool desktopHasToolCards = false;
     std::int64_t lastTime = 0;
     std::string lastId;
     std::uint64_t sequence = 0;
@@ -390,6 +393,8 @@ struct MaiIMHistorySnapshot::Impl {
             s += "sdk_app_id=? AND owner_user_id=? AND (CASE WHEN peer_user_id IS NULL OR "
                  "peer_user_id='' THEN CASE WHEN from_user=owner_user_id THEN to_user ELSE "
                  "from_user END ELSE peer_user_id END)=? AND group_id IS NULL";
+        if (options.profile == MaiIMHistoryProfile::Desktop && desktopHasToolCards)
+            s += " AND COALESCE(tool_card_json,'')=''";
         // OR 负责同毫秒的稳定分页；显式下界让 SQLite 从复合索引游标起点查找，
         // 避免每一页重新扫描该好友全部更早的历史。下界不改变原严格 keyset 语义。
         if (hasCursor)
@@ -456,6 +461,18 @@ MaiResult<std::unique_ptr<MaiIMHistorySnapshot>> MaiIMHistorySnapshot::open(cons
     code = sqlite3_step(pin);
     sqlite3_finalize(pin);
     if (code != SQLITE_ROW && code != SQLITE_DONE) return p->sqlError(code);
+    if (o.profile == MaiIMHistoryProfile::Desktop) {
+        sqlite3_stmt* info = nullptr;
+        code = sqlite3_prepare_v2(p->database, "PRAGMA table_info(messages)", -1, &info, nullptr);
+        if (code != SQLITE_OK) return p->sqlError(code);
+        while ((code = sqlite3_step(info)) == SQLITE_ROW) {
+            const auto* name = sqlite3_column_text(info, 1);
+            if (name && std::string(reinterpret_cast<const char*>(name)) == "tool_card_json")
+                p->desktopHasToolCards = true;
+        }
+        sqlite3_finalize(info);
+        if (code != SQLITE_DONE) return p->sqlError(code);
+    }
     // Validate all fixed profile columns inside the same actual pinned snapshot.
     sqlite3_stmt* schema = nullptr;
     code = sqlite3_prepare_v2(p->database, p->query().c_str(), -1, &schema, nullptr);

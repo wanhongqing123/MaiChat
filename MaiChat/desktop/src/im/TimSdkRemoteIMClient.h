@@ -107,6 +107,8 @@ private:
     void fetchFriendList();
     void fetchConversationList();
     void fetchRecentMessages(const QString& conversationId, int conversationType);
+    struct RecentHistoryPull;
+    void fetchRecentMessagePage(const std::shared_ptr<RecentHistoryPull>& pull);
     void handleFriendListPayload(const QString& jsonPayload);
     void handleConversationListPayload(const QString& jsonPayload, bool includeDirectChats = true);
     void handleHistoryMessagesPayload(const QString& jsonPayload);

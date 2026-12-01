@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPair>
 #include <QScopeGuard>
@@ -104,6 +105,14 @@ public:
         }
     }
     QVariant value(const QString& name) const { return value(columns_.value(name, -1)); }
+    qint64 utf8TextBytes(const QString& name) const {
+        const int column = columns_.value(name, -1);
+        if (!currentRow_ || column < 0 || sqlite3_column_type(statement_, column) != SQLITE_TEXT) return -1;
+        // Force UTF-8 conversion before counting. SQL length(TEXT) counts Unicode
+        // characters; neither that nor database page size bounds QString payloads.
+        if (!sqlite3_column_text(statement_, column)) return -1;
+        return sqlite3_column_bytes(statement_, column);
+    }
     int numRowsAffected() const { return affected_; }
     bool succeeded() const { return valid_; }
 
@@ -177,6 +186,9 @@ RemoteIMMessage messageFromQuery(const Statement& query) {
                             : RemoteIMMessageDirection::Incoming;
     message.status = static_cast<RemoteIMMessageStatus>(query.value(QStringLiteral("status")).toInt());
     message.text = query.value(QStringLiteral("text")).toString();
+    message.toolCardJson = query.value(QStringLiteral("tool_card_json")).toString();
+    message.hasToolCard = !message.toolCardJson.isEmpty();
+    if (message.hasToolCard) message.origin = RemoteIMMessageOrigin::Machine;
     message.createdAtMillis = query.value(QStringLiteral("created_at")).toLongLong();
     message.hasImage = query.value(QStringLiteral("has_image")).toInt() != 0;
     message.captionAbove = query.value(QStringLiteral("caption_above")).toInt() != 0;
@@ -365,7 +377,7 @@ LocalMessageSearchResult LocalMessageSearchReader::search(
             "CASE WHEN has_image != 0 THEN 'image' WHEN has_video != 0 THEN 'video' "
             "WHEN has_voice != 0 THEN 'voice' WHEN has_file != 0 THEN 'file' ELSE 'text' END");
         QString sql = QStringLiteral("SELECT id,peer,from_user,direction,text,created_at,") + kindSql +
-                      QStringLiteral(" AS kind FROM messages WHERE 1=1");
+                      QStringLiteral(" AS kind FROM messages WHERE COALESCE(tool_card_json,'') = ''");
         if (!request.peerId.isEmpty()) sql += QStringLiteral(" AND peer = ?");
         if (request.sinceMillis) sql += QStringLiteral(" AND created_at >= ?");
         if (request.untilMillis) sql += QStringLiteral(" AND created_at <= ?");
@@ -447,6 +459,8 @@ QString LocalMessageDatabase::historyDatabasePath() const {
 
 LocalMessagePersistenceResult LocalMessageDatabase::enrichMessageAttachments(
     const RemoteIMMessage& message, const QString& peer) {
+    if (message.hasToolFrame || message.hasToolCard)
+        return {false, false, QStringLiteral("Tool control data cannot enrich ordinary message metadata")};
     if (!db_ || message.id.isEmpty() || peer.isEmpty())
         return {false, false, QStringLiteral("Local message attachment storage is unavailable")};
     Transaction transaction(db_);
@@ -599,7 +613,9 @@ bool LocalMessageDatabase::migrate() {
         {QStringLiteral("quote_msg_id"), QStringLiteral("TEXT")},
         {QStringLiteral("quote_sender"), QStringLiteral("TEXT")},
         {QStringLiteral("quote_digest"), QStringLiteral("TEXT")},
-        {QStringLiteral("quote_kind"), QStringLiteral("TEXT")}
+        {QStringLiteral("quote_kind"), QStringLiteral("TEXT")},
+        {QStringLiteral("tool_card_json"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("tool_card_scope"), QStringLiteral("TEXT NOT NULL DEFAULT ''")}
     };
     for (const auto& column : optionalColumns) {
         if (messageColumns.contains(column.first)) continue;
@@ -615,6 +631,13 @@ bool LocalMessageDatabase::migrate() {
     if (!query.exec(QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_messages_page ON messages(created_at, id)"))) return false;
     if (!query.exec(QStringLiteral("DROP INDEX IF EXISTS idx_messages_peer_time"))) return false;
+    // Wire fragments are control data, never paged chat messages or model history.
+    if (!query.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS tool_event_frames (scope TEXT NOT NULL, peer TEXT NOT NULL,"
+        "session_id TEXT NOT NULL, transfer_id TEXT NOT NULL, part_index INTEGER NOT NULL,"
+        "frame_json TEXT NOT NULL, message_id TEXT NOT NULL, from_user TEXT NOT NULL,"
+        "to_user TEXT NOT NULL, created_at INTEGER NOT NULL, received_at INTEGER NOT NULL,"
+        "PRIMARY KEY(scope,peer,session_id,transfer_id,part_index))"))) return false;
     if (!query.exec(QStringLiteral(
         "CREATE TABLE IF NOT EXISTS im_groups ("
         "group_id TEXT PRIMARY KEY, name TEXT NOT NULL, member_count INTEGER NOT NULL,"
@@ -646,7 +669,8 @@ void LocalMessageDatabase::loadInto(ChatState& state) const {
     }
 
     Statement messageQuery(db_);
-    messageQuery.exec(QStringLiteral("SELECT * FROM messages ORDER BY created_at, id"));
+    messageQuery.prepare(QStringLiteral("SELECT * FROM messages WHERE tool_card_json='' OR tool_card_scope=? ORDER BY created_at, id"));
+    messageQuery.addBindValue(toolScope_); messageQuery.exec();
     while (messageQuery.next()) {
         state.appendMessageForRestore(messageFromQuery(messageQuery));
     }
@@ -690,8 +714,10 @@ QList<RemoteIMMessage> LocalMessageDatabase::loadRecentMessages(const QString& p
     if (!isOpen() || peer.isEmpty() || limit <= 0) return result;
     Statement query(db_);
     query.prepare(QStringLiteral(
-        "SELECT * FROM messages WHERE peer = ? ORDER BY created_at DESC, id DESC LIMIT ?"));
+        "SELECT * FROM messages WHERE peer = ? AND (tool_card_json='' OR tool_card_scope=?) "
+        "ORDER BY created_at DESC, id DESC LIMIT ?"));
     query.addBindValue(peer);
+    query.addBindValue(toolScope_);
     query.addBindValue(limit);
     query.exec();
     while (query.next()) result.prepend(messageFromQuery(query));
@@ -708,9 +734,10 @@ QList<RemoteIMMessage> LocalMessageDatabase::loadMessagesBefore(const QString& p
     Statement query(db_);
     query.prepare(QStringLiteral(
         "SELECT * FROM messages"
-        " WHERE peer = ? AND (created_at < ? OR (created_at = ? AND id < ?))"
+        " WHERE peer = ? AND (tool_card_json='' OR tool_card_scope=?) AND (created_at < ? OR (created_at = ? AND id < ?))"
         " ORDER BY created_at DESC, id DESC LIMIT ?"));
     query.addBindValue(peer);
+    query.addBindValue(toolScope_);
     query.addBindValue(beforeCreatedAt);
     query.addBindValue(beforeCreatedAt);
     query.addBindValue(beforeId);
@@ -720,6 +747,140 @@ QList<RemoteIMMessage> LocalMessageDatabase::loadMessagesBefore(const QString& p
         result.prepend(messageFromQuery(query));  // DESC 取出，prepend 还原为升序
     }
     return result;
+}
+
+bool LocalMessageDatabase::persistToolFrame(const QString& scope, const QString& peer,
+                                           const RemoteIMMessage& message) {
+    if (!isOpen() || scope.isEmpty() || peer.isEmpty() || !message.hasToolFrame ||
+        message.toolFrameJson.toUtf8().size() > 8192) return false;
+    const auto frame = QJsonDocument::fromJson(message.toolFrameJson.toUtf8()).object();
+    const QString session = frame.value(QStringLiteral("sourceSessionId")).toString();
+    const QString transfer = frame.value(QStringLiteral("transferId")).toString();
+    const int index = frame.value(QStringLiteral("partIndex")).toInt(-1);
+    const int count = frame.value(QStringLiteral("partCount")).toInt(0);
+    if (frame.value(QStringLiteral("namespace")).toString() != QStringLiteral("multi-ai-code-tool") ||
+        frame.value(QStringLiteral("version")).toInt() != 1 || session.isEmpty() || transfer.isEmpty() ||
+        count < 1 || count > 128 || index < 0 || index >= count) return false;
+    Transaction transaction(db_);
+    if (!transaction) return false;
+    Statement prune(db_);
+    prune.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE received_at < ?"));
+    prune.addBindValue(QDateTime::currentMSecsSinceEpoch() - 120000);
+    if (!prune.exec()) return false;
+    Statement budget(db_);
+    if (!budget.exec(QStringLiteral("SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(frame_json AS BLOB))),0) FROM tool_event_frames")) ||
+        !budget.next() || budget.value(0).toLongLong() >= 8192 || budget.value(1).toLongLong() > 8 * 1024 * 1024)
+        return false;
+    Statement query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO tool_event_frames(scope,peer,session_id,transfer_id,part_index,"
+        "frame_json,message_id,from_user,to_user,created_at,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"));
+    query.addBindValue(scope); query.addBindValue(peer); query.addBindValue(session);
+    query.addBindValue(transfer); query.addBindValue(index); query.addBindValue(message.toolFrameJson);
+    query.addBindValue(message.id); query.addBindValue(message.fromUserId); query.addBindValue(message.toUserId);
+    query.addBindValue(message.createdAtMillis); query.addBindValue(QDateTime::currentMSecsSinceEpoch());
+    if (!query.exec()) return false;
+    // Conflicting reuse of one part identity is not an idempotent retransmission.
+    Statement verify(db_);
+    verify.prepare(QStringLiteral("SELECT frame_json FROM tool_event_frames WHERE scope=? AND peer=? "
+                                   "AND session_id=? AND transfer_id=? AND part_index=?"));
+    verify.addBindValue(scope); verify.addBindValue(peer); verify.addBindValue(session);
+    verify.addBindValue(transfer); verify.addBindValue(index);
+    return verify.exec() && verify.next() && verify.value(0).toString() == message.toolFrameJson && transaction.commit();
+}
+
+QList<RemoteIMMessage> LocalMessageDatabase::loadToolFrames(const QString& scope) const {
+    QList<RemoteIMMessage> result;
+    if (!isOpen() || scope.isEmpty()) return result;
+    Statement query(db_);
+    query.prepare(QStringLiteral("SELECT * FROM tool_event_frames WHERE scope=? AND received_at>=? "
+                                  "ORDER BY received_at,session_id,transfer_id,part_index LIMIT 8192"));
+    query.addBindValue(scope); query.addBindValue(QDateTime::currentMSecsSinceEpoch() - 120000);
+    if (!query.exec()) return result;
+    while (query.next()) {
+        RemoteIMMessage message;
+        message.id = query.value(QStringLiteral("message_id")).toString();
+        message.fromUserId = query.value(QStringLiteral("from_user")).toString();
+        message.toUserId = query.value(QStringLiteral("to_user")).toString();
+        message.createdAtMillis = query.value(QStringLiteral("created_at")).toLongLong();
+        message.hasToolFrame = true;
+        message.toolFrameJson = query.value(QStringLiteral("frame_json")).toString();
+        result.append(message);
+    }
+    return result;
+}
+
+QList<RemoteIMMessage> LocalMessageDatabase::loadToolCards(qint64 maxJsonBytes) const {
+    QList<RemoteIMMessage> result;
+    const qint64 budget = qBound(qint64(0), maxJsonBytes, qint64(32 * 1024 * 1024));
+    if (!isOpen() || budget == 0) return result;
+    Statement query(db_);
+    query.prepare(QStringLiteral("SELECT * FROM messages WHERE tool_card_json<>'' AND tool_card_scope=? "
+                                  "ORDER BY created_at DESC,id DESC LIMIT 4096"));
+    query.addBindValue(toolScope_);
+    if (!query.exec()) return result;
+    qint64 loadedBytes = 0;
+    while (query.next()) {
+        const qint64 bytes = query.utf8TextBytes(QStringLiteral("tool_card_json"));
+        if (bytes < 0) continue;
+        // Keep a contiguous recent window and stop before copying the first row
+        // that does not fit. This does not remove/modify any paginated history.
+        if (bytes > budget - loadedBytes) break;
+        result.prepend(messageFromQuery(query));
+        loadedBytes += bytes;
+    }
+    return result;
+}
+
+LocalMessagePersistenceResult LocalMessageDatabase::upsertToolCard(
+    const QString& scope, const QString& peer, const QString& transferId, const RemoteIMMessage& message) {
+    if (!isOpen() || scope.isEmpty() || peer.isEmpty() || !message.hasToolCard || message.hasToolFrame ||
+        message.toolCardJson.isEmpty() || message.id.isEmpty() || message.fromUserId.isEmpty() || message.toUserId.isEmpty())
+        return {false, false, QStringLiteral("Tool card identity is invalid")};
+    const auto card = QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object();
+    if (card.value(QStringLiteral("schema")).toString() != QStringLiteral("multi-ai-code-tool-card") ||
+        card.value(QStringLiteral("scopeKey")).toString() != scope ||
+        card.value(QStringLiteral("peerId")).toString() != peer ||
+        card.value(QStringLiteral("cardKey")).toString() != message.id)
+        return {false, false, QStringLiteral("Tool card scope is invalid")};
+    Transaction transaction(db_);
+    if (!transaction) return {false, false, QStringLiteral("Tool card transaction could not start")};
+    Statement previous(db_);
+    previous.prepare(QStringLiteral("SELECT peer,from_user,to_user,tool_card_json FROM messages WHERE id=?"));
+    previous.addBindValue(message.id);
+    if (!previous.exec()) return {false, false, QStringLiteral("Tool card lookup failed")};
+    const bool inserted = !previous.next();
+    if (!inserted && (previous.value(0).toString() != peer ||
+        previous.value(1).toString() != message.fromUserId || previous.value(2).toString() != message.toUserId ||
+        previous.value(3).toString().isEmpty()))
+        return {false, false, QStringLiteral("Tool card conflicts with another message")};
+    const auto old = QJsonDocument::fromJson(previous.value(3).toString().toUtf8()).object();
+    const bool applied = inserted || (!old.value(QStringLiteral("completed")).toBool() &&
+        old.value(QStringLiteral("sequence")).toDouble(-1) < card.value(QStringLiteral("sequence")).toDouble(-1));
+    Statement write(db_);
+    if (applied && inserted) {
+        write.prepare(QStringLiteral("INSERT INTO messages(id,from_user,to_user,peer,direction,status,text,created_at,tool_card_json,tool_card_scope) "
+                                      "VALUES(?,?,?,?,?,?,?,?,?,?)"));
+        write.addBindValue(message.id); write.addBindValue(message.fromUserId); write.addBindValue(message.toUserId);
+        write.addBindValue(peer); write.addBindValue(message.direction == RemoteIMMessageDirection::Outgoing ? 1 : 0);
+        write.addBindValue(static_cast<int>(message.status)); write.addBindValue(message.text);
+        write.addBindValue(message.createdAtMillis); write.addBindValue(message.toolCardJson);
+        write.addBindValue(scope);
+    } else if (applied) {
+        write.prepare(QStringLiteral("UPDATE messages SET tool_card_json=?,text=?,status=? WHERE id=?"));
+        write.addBindValue(message.toolCardJson); write.addBindValue(message.text);
+        write.addBindValue(static_cast<int>(message.status)); write.addBindValue(message.id);
+    }
+    if (applied && !write.exec()) return {false, false, QStringLiteral("Tool card upsert failed")};
+    if (!transferId.isEmpty()) {
+        Statement clear(db_);
+        clear.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE scope=? AND peer=? AND session_id=? AND transfer_id=?"));
+        clear.addBindValue(scope); clear.addBindValue(peer);
+        clear.addBindValue(card.value(QStringLiteral("sourceSessionId")).toString()); clear.addBindValue(transferId);
+        if (!clear.exec()) return {false, false, QStringLiteral("Tool frame completion failed")};
+    }
+    if (!transaction.commit()) return {false, false, QStringLiteral("Tool card commit failed")};
+    return {true, inserted, {}, applied};
 }
 
 void LocalMessageDatabase::upsertContact(const RemoteIMContact& contact) {
@@ -741,10 +902,17 @@ void LocalMessageDatabase::upsertContact(const RemoteIMContact& contact) {
 
 void LocalMessageDatabase::removeMessagesForPeer(const QString& userId) {
     if (!isOpen()) return;
+    Transaction transaction(db_);
+    if (!transaction) return;
     Statement deleteMessages(db_);
     deleteMessages.prepare(QStringLiteral("DELETE FROM messages WHERE peer = ?"));
     deleteMessages.addBindValue(userId);
-    deleteMessages.exec();
+    if (!deleteMessages.exec()) return;
+    Statement frames(db_);
+    frames.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE peer=?"));
+    frames.addBindValue(userId);
+    if (!frames.exec()) return;
+    transaction.commit();
 }
 
 QStringList LocalMessageDatabase::contactGroups() const {
@@ -855,6 +1023,11 @@ void LocalMessageDatabase::removeContactCascade(const QString& userId) {
     deleteMessages.addBindValue(userId);
     if (!deleteMessages.exec()) return;
 
+    Statement frames(db_);
+    frames.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE peer=?"));
+    frames.addBindValue(userId);
+    if (!frames.exec()) return;
+
     Statement deleteContact(db_);
     deleteContact.prepare(QStringLiteral("DELETE FROM contacts WHERE user_id = ?"));
     deleteContact.addBindValue(userId);
@@ -865,6 +1038,8 @@ void LocalMessageDatabase::removeContactCascade(const QString& userId) {
 // 作用：以稳定消息标识写入新记录并避免重复消息。
 LocalMessagePersistenceResult LocalMessageDatabase::persistMessageMetadata(const RemoteIMMessage& message, const QString& peer) {
     RemoteDiagnostics::PerformanceSpan performance("history-write");
+    if (message.hasToolFrame || message.hasToolCard)
+        return {false, false, QStringLiteral("Tool control data requires its dedicated persistence entry")};
     if (!isOpen() || message.id.isEmpty() || message.fromUserId.isEmpty() || message.toUserId.isEmpty() || peer.isEmpty())
         return {false, false, QStringLiteral("Local message metadata storage is unavailable or identity is invalid")};
     Transaction transaction(db_);

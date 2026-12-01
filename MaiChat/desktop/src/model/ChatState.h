@@ -96,6 +96,10 @@ public:
     // 实时推送入口（liveMessagesReceived 通道）：复用恢复通道的 id 去重/时间校正，
     // 区别是真正的新入站消息会计未读红点。返回是否为新消息。
     bool appendLiveMessage(const RemoteIMMessage& message);
+    // Stable tool-card identity updates the existing row in place. Only a new
+    // durable live incoming card may increment unread, never each output chunk.
+    bool upsertToolCard(const RemoteIMMessage& message, bool live, bool countUnread = true);
+    void removeToolCards();
 
 private:
     QString requireSelectedPeer() const;
@@ -122,4 +126,5 @@ private:
     QHash<QString, QList<QString>> messageIdsByPeer_;
     QHash<QString, int> messageIndexById_;
     QHash<QString, int> unreadCounts_;
+    QSet<QString> unreadToolCardIds_;
 };

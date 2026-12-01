@@ -58,6 +58,7 @@
 #include <cmath>
 
 #include "agent/AgentToolGroupWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/UiZoom.h"
@@ -337,8 +338,7 @@ bool hasVisibleActivity(const QJsonObject& message) {
 }
 
 QString toolDetailKey(const QJsonObject& tool) {
-    return tool.value(QStringLiteral("messageId")).toString() + QChar(0x1f) +
-           tool.value(QStringLiteral("id")).toString();
+    return AgentToolDetailRow::detailKey(tool);
 }
 
 bool validDetailRevision(const QString& revision) {
@@ -347,140 +347,8 @@ bool validDetailRevision(const QString& revision) {
 }
 
 const QStringList& toolDetailFields() {
-    static const QStringList fields{QStringLiteral("input"), QStringLiteral("output"), QStringLiteral("error")};
-    return fields;
+    return AgentToolDetailRow::fields();
 }
-
-// A tool keeps the same quiet metadata row as the local card. Its selectable
-// plain-text fields have their own disclosure, separate from the answer Markdown.
-class RemoteToolDetailRow final : public QWidget {
-public:
-    std::function<void(const QJsonObject&, const QString&)> activated;
-    explicit RemoteToolDetailRow(QWidget* parent = nullptr) : QWidget(parent) {
-        auto* column = new QVBoxLayout(this);
-        column->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
-        column->setSpacing(UiZoom::s(5));
-        auto* head = new QHBoxLayout;
-        metadata_ = new QLabel(this);
-        metadata_->setObjectName(QStringLiteral("remoteAgentToolDetail"));
-        metadata_->setTextFormat(Qt::PlainText);
-        metadata_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-        metadata_->setWordWrap(true);
-        UiZoom::setFont(metadata_, UiZoom::TextRole::Detail, metadata_->font());
-        UiZoom::setStyle(metadata_, QStringLiteral("QLabel{background:transparent;color:#737373;font-size:@detail;}"));
-        head->addWidget(metadata_, 1);
-        disclosure_ = new QPushButton(QStringLiteral("›"), this);
-        disclosure_->setObjectName(QStringLiteral("remoteAgentToolDisclosure"));
-        disclosure_->setAccessibleName(QStringLiteral("展开工具参数、输出与错误"));
-        disclosure_->setCursor(Qt::PointingHandCursor);
-        disclosure_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
-        UiPalette::setStyleSheet(disclosure_, QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;padding:0;}"));
-        head->addWidget(disclosure_);
-        column->addLayout(head);
-        body_ = new QWidget(this);
-        auto* fields = new QVBoxLayout(body_);
-        fields->setContentsMargins(UiZoom::s(9), UiZoom::s(7), UiZoom::s(9), UiZoom::s(7));
-        fields->setSpacing(UiZoom::s(5));
-        body_->setObjectName(QStringLiteral("remoteAgentToolFields"));
-        UiPalette::setStyleSheet(body_, QStringLiteral("QWidget#remoteAgentToolFields{background:#f5f5f5;border:1px solid #d4d4d4;border-radius:7px;}"));
-        note_ = new QLabel(body_);
-        note_->setWordWrap(true);
-        UiZoom::setFont(note_, UiZoom::TextRole::Detail, note_->font());
-        fields->addWidget(note_);
-        for (const QString& field : toolDetailFields()) {
-            auto* section = new QWidget(body_);
-            auto* layout = new QVBoxLayout(section);
-            layout->setContentsMargins(0, 0, 0, 0);
-            layout->setSpacing(UiZoom::s(3));
-            const QString title = field == QStringLiteral("input") ? QStringLiteral("参数")
-                                  : field == QStringLiteral("output") ? QStringLiteral("输出") : QStringLiteral("错误");
-            auto* label = new QLabel(title, section);
-            UiZoom::setFont(label, UiZoom::TextRole::Detail, label->font());
-            UiPalette::setStyleSheet(label, QStringLiteral("color:#737373;background:transparent;"));
-            layout->addWidget(label);
-            auto* text = new QLabel(section);
-            text->setObjectName(QStringLiteral("remoteAgentToolFieldText"));
-            text->setProperty("detailField", field);
-            text->setTextFormat(Qt::PlainText);
-            text->setWordWrap(true);
-            text->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-            text->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-            UiZoom::setFont(text, UiZoom::TextRole::Detail, text->font());
-            UiPalette::setStyleSheet(text, QStringLiteral("color:#525252;background:transparent;"));
-            layout->addWidget(text);
-            auto* more = new QPushButton(section);
-            more->setObjectName(QStringLiteral("remoteAgentToolFieldMore"));
-            more->setProperty("detailField", field);
-            more->setCursor(Qt::PointingHandCursor);
-            UiPalette::setStyleSheet(more, QStringLiteral("QPushButton{background:transparent;border:none;color:#171717;text-align:left;padding:2px 0;}"));
-            layout->addWidget(more, 0, Qt::AlignLeft);
-            texts_.insert(field, text);
-            more_.insert(field, more);
-            fields->addWidget(section);
-            QObject::connect(more, &QPushButton::clicked, this, [this, field] {
-                if (activated) activated(tool_, field);
-            });
-        }
-        body_->hide();
-        column->addWidget(body_);
-        QObject::connect(disclosure_, &QPushButton::clicked, this, [this] {
-            if (activated) activated(tool_, {});
-        });
-    }
-
-    void setTool(const QJsonObject& tool) {
-        tool_ = tool;
-        refreshMetadata(tool);
-        setProperty("detailKey", toolDetailKey(tool));
-    }
-
-    const QJsonObject& tool() const { return tool_; }
-
-    void refresh(const QJsonObject& presentation) {
-        auto metadata = tool_;
-        if (presentation.contains(QStringLiteral("state")))
-            metadata.insert(QStringLiteral("state"), presentation.value(QStringLiteral("state")));
-        refreshMetadata(metadata);
-        const bool expanded = presentation.value(QStringLiteral("expanded")).toBool();
-        body_->setVisible(expanded);
-        disclosure_->setText(expanded ? QStringLiteral("⌄") : QStringLiteral("›"));
-        const QString note = presentation.value(QStringLiteral("note")).toString();
-        note_->setText(note);
-        note_->setVisible(!note.isEmpty());
-        for (const QString& field : toolDetailFields()) {
-            const auto value = presentation.value(field).toObject();
-            QLabel* text = texts_.value(field);
-            const QString content = value.value(QStringLiteral("text")).toString();
-            if (text->text() != content) text->setText(content);
-            text->setToolTip(value.value(QStringLiteral("invalidUtf8")).toBool()
-                                 ? QStringLiteral("原文包含无效 UTF-8；显示替换字符，源字节按原样分页保留") : QString());
-            QPushButton* more = more_.value(field);
-            more->setText(value.value(QStringLiteral("button")).toString());
-            more->setVisible(value.value(QStringLiteral("canLoad")).toBool());
-            more->setEnabled(value.value(QStringLiteral("enabled")).toBool());
-        }
-        updateGeometry();
-    }
-
-private:
-    void refreshMetadata(const QJsonObject& tool) {
-        QString name = tool.value(QStringLiteral("tool")).toString().trimmed();
-        if (name.isEmpty()) name = QStringLiteral("工具");
-        QString detail = name + QStringLiteral(" · ") + agentToolStateText(tool.value(QStringLiteral("state")).toString());
-        if (name == QStringLiteral("curl") && tool.value(QStringLiteral("state")) == QStringLiteral("error")) {
-            const QString summary = tool.value(QStringLiteral("error")).toString();
-            if (!summary.isEmpty()) detail += QLatin1Char('\n') + summary;
-        }
-        if (metadata_->text() != detail) metadata_->setText(detail);
-    }
-    QJsonObject tool_;
-    QLabel* metadata_ = nullptr;
-    QPushButton* disclosure_ = nullptr;
-    QWidget* body_ = nullptr;
-    QLabel* note_ = nullptr;
-    QHash<QString, QLabel*> texts_;
-    QHash<QString, QPushButton*> more_;
-};
 
 class RemoteToolGroupCard final : public AgentToolGroupWidget {
 public:
@@ -502,9 +370,9 @@ public:
             const QString state = tool.value(QStringLiteral("state")).toString();
             states.append(state);
             names.append(tool.value(QStringLiteral("tool")).toString());
-            RemoteToolDetailRow* row = rows_.value(id, nullptr);
+            AgentToolDetailRow* row = rows_.value(id, nullptr);
             if (!row) {
-                row = new RemoteToolDetailRow;
+                row = new AgentToolDetailRow;
                 row->activated = [this](const QJsonObject& tool, const QString& field) {
                     if (activated) activated(tool, field);
                 };
@@ -554,7 +422,7 @@ private:
         setSizePolicy(policy, QSizePolicy::Fixed);
         updateGeometry();
     }
-    QHash<QString, RemoteToolDetailRow*> rows_;
+    QHash<QString, AgentToolDetailRow*> rows_;
 };
 
 QIcon actionIcon(bool stop, const QColor& color) {
