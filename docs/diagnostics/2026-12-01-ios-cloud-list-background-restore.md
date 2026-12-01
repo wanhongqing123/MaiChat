@@ -23,7 +23,7 @@ raw review ZIP 18,058 B，SHA256 `07d50e9c30281abbefda63139b07fe0186bca61fdf2130
 
 ## 交付边界
 
-Android tree `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a` 保持 dbbd 冻结，Desktop 产品亦不变。当前真机仍为已安装 4bee，作为回退保全；本轮 exact 交 Mac 后继续正常 device Release、签名核验及同 bundle 更新。未收到新 install/launch 绑定前不宣称背景修正版已装机。模拟器使用 owned 样本，无真实云盘上传下载、认证或付费任务。
+Android tree `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a` 保持 dbbd 冻结，Desktop 产品亦不变。模拟器验收结束时真机为已安装 4bee，并作为回退保全；随后按 exact 正常 device Release、签名核验及同 bundle 更新，最终安装结果见末节。模拟器使用 owned 样本，无真实云盘上传下载、认证或付费任务。
 
 ## fc559806 设备前置阶段回执
 
@@ -31,6 +31,16 @@ Android tree `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a` 保持 dbbd 冻结，Des
 
 正常 arm64 device Release exit0 / 100.941s（iphoneos27.1 / min16）；strict signature exit0，原 profile/keychain groups 一致。签包内可执行文件 99,199,616 B，SHA256 `dd8dc4abcefdb3b977b41b099977d49dae9075b515c98860ce0f9c1faa03cb74`。105 个 bundle 文件的清单摘要 SHA256 `a10236dc9c3fc77bfaf38eba144f951ec47696451d5265613ad329465cd8e742`；该摘要和 Mac 回执已核收，完整签名产物在 Mac 保全，不称 Root 独立审计了全部 105 文件。
 
-安装前目标应用查询 exit1 / CoreDevice4016，受信任连接/设备服务不可用。配对记录存在，但 tunnel unavailable，USB 检查未识别目标。**此次未调用 install/launch，最后已验证实装仍为 4bee**，回退可执行文件 SHA `249c932c...` 与既有回执一致。Mac 已请用户接线解锁；待明确恢复后复用本次签好包，在新日志中继续，不重复 probe、不重建/重签，也不卸载清库。Android 仍冻结。
+首次安装前目标应用查询 exit1 / CoreDevice4016，受信任连接/设备服务不可用。配对记录存在，但 tunnel unavailable，USB 检查未识别目标。因此该次未调用 install/launch，当时最后已验证实装仍为 4bee，回退可执行文件 SHA `249c932c...` 与既有回执一致。Mac 请用户接线解锁；等待期间不重复 probe、不重建/重签，也不卸载清库。Android 仍冻结，原失败记录保全。
 
 Mac 原始阶段说明见 [设备前置记录](2026-12-01-ios-cloud-list-device-preflight.md)，完整核收文件在 `.cache/ios-cloud-list-background-20261201/device-preflight/root-verified/`。
+
+## 真机覆盖安装与普通启动通过
+
+用户再次明确要求安装后，Mac 复用上述 `dd8dc4ab...` 原签名包，做一次新受保护前置并同 bundle 覆盖更新。最终 proof 8,391 B、17MF，SHA256 `c43a101933bf0737a589e7200b000ad2697283522b4109776caafd274150ba83`。Root 核验全部 payload 大小/哈希、exact 三棵 Git 树、post SHA，以及候选/构建摘要与前置阶段记录语义精等；回退 SHA 与此前已核 4bee 安装产物一致。
+
+新前置 exit0。安装 exit0 / **56.955s**，普通启动 exit0 / **0.368s**，输入可执行文件 SHA `dd8dc4abcefdb3b977b41b099977d49dae9075b515c98860ce0f9c1faa03cb74`。安装路径已变化，启动返回路径匹配新目标，启动后 3 秒及再过 5 秒两次独立查询均命中新路径和 PID **16241**。安装前后仍为 4.0.4/239，以产物 SHA、安装/启动、新路径和 PID 绑定作为更新证据。
+
+**当前真机已更新到 fc559806，列表背景修正版的正常安装与启动已闭合。** 原 4bee 签包及首次 4016 前置失败继续保全。没有卸载清库、真实上传/模型任务或读取用户云盘文件；未做用户容器逐字节审计。颜色/根目录/子目录验收来自同场景模拟器图，真机本轮验证覆盖更新与普通启动，不冒作真实云盘数据功能 E2E。
+
+Mac 完整记录见 [底色修正版真机安装](2026-12-01-ios-cloud-list-background-install.md)，核收文件在 `.cache/ios-cloud-list-background-20261201/device-installed/root-verified/`。Android 仍为 dbbd 冻结，本次未改产品源或重建 Android。
