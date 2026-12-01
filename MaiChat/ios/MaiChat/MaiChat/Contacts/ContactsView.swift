@@ -528,6 +528,21 @@ private struct ContactList: View {
 
 }
 
+// The primary profile action uses a slightly deeper sky blue in light mode so
+// its white title remains legible across the entire gradient.
+private struct FriendMessageButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(AppAppearance.onAccent)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .background(LinearGradient(
+                colors: [AppAppearance.color(0x087bb7, 0x67d4f5), AppNavigationIconStyle.bottom],
+                startPoint: .top, endPoint: .bottom), in: Capsule())
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
+
 private struct FriendProfileView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @Environment(\.dismiss) private var dismiss
@@ -572,6 +587,7 @@ private struct FriendProfileView: View {
                         if !accountID.isEmpty {
                             Button { UIPasteboard.general.string = accountID } label: {
                                 Text("复制").font(AppTypography.body).fixedSize()
+                                    .foregroundStyle(AppAppearance.cloudAction)
                             }
                             .accessibilityIdentifier("friend-profile-copy")
                         }
@@ -583,9 +599,9 @@ private struct FriendProfileView: View {
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Button(action: onMessage) {
-                    Text("发消息").font(AppTypography.body).foregroundStyle(AppAppearance.onAccent).frame(maxWidth: .infinity)
+                    Text("发消息").font(AppTypography.body)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(FriendMessageButtonStyle())
                 .accessibilityIdentifier("friend-profile-message")
 
                 // 字体落在实际按钮标签上，避免原生 ButtonStyle 覆盖统一正文环境。

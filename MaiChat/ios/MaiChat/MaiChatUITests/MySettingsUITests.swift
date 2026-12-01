@@ -76,7 +76,7 @@ final class MySettingsUITests: XCTestCase {
         let image = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 10))
         XCTAssertTrue(image.isHittable)
-        let header = app.buttons["chatMoreMenu"]
+        let header = app.buttons["chatRemoteDesktop"]
         XCTAssertTrue(header.exists)
         let visibleImage = image.frame.intersection(CGRect(
             x: app.frame.minX, y: header.frame.maxY + 8,

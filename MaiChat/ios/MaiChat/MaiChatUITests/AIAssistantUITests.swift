@@ -4431,10 +4431,10 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(conversation.waitForExistence(timeout: 15))
         XCTAssertTrue(placeholder.waitForExistence(timeout: 15))
         conversation.tap()
-        let menu = app.buttons["chatMoreMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        let remoteDesktop = app.buttons["chatRemoteDesktop"]
+        XCTAssertTrue(remoteDesktop.waitForExistence(timeout: 15))
         XCTAssertTrue(conversation.isHittable)
-        XCTAssertLessThan(conversation.frame.maxX, menu.frame.minX)
+        XCTAssertLessThan(conversation.frame.maxX, remoteDesktop.frame.minX)
     }
 
     @MainActor func testIMGroupReadingKeepsPositionAcrossAppendAndReturn() throws {
@@ -4502,7 +4502,7 @@ final class AIAssistantUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow,
                     thenHoldForDuration: 0)
         XCTAssertTrue(conversation.isHittable, "消息列表右滑不能打开好友聊天")
-        XCTAssertFalse(app.buttons["chatMoreMenu"].exists)
+        XCTAssertFalse(app.buttons["chatRemoteDesktop"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "im-list-after-right-swipe"; shot.lifetime = .keepAlways; add(shot)
         // 保留原左滑清空入口；这里只取消确认，不清除任何样本消息。
@@ -4530,7 +4530,7 @@ final class AIAssistantUITests: XCTestCase {
             predicate: NSPredicate(format: "hittable == true"), object: conversation)],
             timeout: 5), .completed)
         conversation.tap()
-        XCTAssertTrue(app.buttons["chatMoreMenu"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["chatRemoteDesktop"].waitForExistence(timeout: 10),
                       "真正点击好友仍应进入聊天")
         #else
         throw XCTSkip("仅使用模拟器自有消息，不操作用户会话")
@@ -4555,8 +4555,8 @@ final class AIAssistantUITests: XCTestCase {
         app.swipeDown()
         XCTAssertTrue(conversation.isHittable)
         conversation.tap()
-        let menu = app.buttons["chatMoreMenu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let remoteDesktop = app.buttons["chatRemoteDesktop"]
+        XCTAssertTrue(remoteDesktop.waitForExistence(timeout: 10))
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "im-before-real-right-swipe"; before.lifetime = .keepAlways; add(before)
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.45))
@@ -4571,7 +4571,7 @@ final class AIAssistantUITests: XCTestCase {
         // 再进入缓存聊天页，从正文中间滑动，并覆盖带输入草稿的返回。
         for withKeyboard in [false, true] {
             conversation.tap()
-            XCTAssertTrue(menu.waitForExistence(timeout: 10))
+            XCTAssertTrue(remoteDesktop.waitForExistence(timeout: 10))
             let composer = app.textViews["message-composer-text-view"]
             if withKeyboard {
                 composer.tap()
@@ -4586,7 +4586,7 @@ final class AIAssistantUITests: XCTestCase {
                 timeout: 5), .completed)
             if withKeyboard {
                 conversation.tap()
-                XCTAssertTrue(menu.waitForExistence(timeout: 10))
+                XCTAssertTrue(remoteDesktop.waitForExistence(timeout: 10))
                 XCTAssertEqual(composer.value as? String, "Keep swipe draft")
             }
         }
@@ -4604,7 +4604,8 @@ final class AIAssistantUITests: XCTestCase {
         let conversation = app.buttons["im-conversation-im-test-peer"]
         XCTAssertTrue(conversation.waitForExistence(timeout: 15))
         conversation.tap()
-        XCTAssertTrue(app.buttons["chatMoreMenu"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["chatRemoteDesktop"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["chatMoreMenu"].exists, "移除唯一排障项后收起更多菜单")
         XCTAssertFalse(conversation.isHittable)
         let detail = XCTAttachment(screenshot: app.screenshot())
         detail.name = "im-detail-status-and-header-background"

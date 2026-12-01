@@ -419,6 +419,68 @@ private final class MaiFfplayMetalView: UIView {
 
 }
 
+// The native slider supplies the thumb, track, keyboard and VoiceOver actions.
+// Direct touches use the finger position: UIKit's high-velocity thumb animation
+// can otherwise request additional frames after the finger is lifted.
+private final class MaiVideoSeekTrack: UIControl {
+    let slider = UISlider()
+    private(set) var isScrubbing = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = false
+        addSubview(slider)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: CGSize { slider.intrinsicContentSize }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        slider.frame = bounds
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        super.hitTest(point, with: event) == nil ? nil : self
+    }
+
+    private func follow(_ touch: UITouch, preview: Bool = true) {
+        let bounds = slider.bounds
+        let track = slider.trackRect(forBounds: bounds)
+        let start = slider.thumbRect(forBounds: bounds, trackRect: track, value: slider.minimumValue).midX
+        let end = slider.thumbRect(forBounds: bounds, trackRect: track, value: slider.maximumValue).midX
+        guard start != end else { return }
+        let fraction = min(1, max(0, (touch.location(in: slider).x - start) / (end - start)))
+        let target = slider.minimumValue + Float(fraction) * (slider.maximumValue - slider.minimumValue)
+        if slider.value != target {
+            slider.value = target
+            if preview { sendActions(for: .valueChanged) }
+        }
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        isScrubbing = true
+        follow(touch)
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard isScrubbing else { return false }
+        follow(touch)
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        guard isScrubbing else { return }
+        if let touch { follow(touch, preview: false) }
+        discardDrag()
+        sendActions(for: .editingDidEnd)
+    }
+
+    func discardDrag() { isScrubbing = false }
+}
+
 @MainActor
 final class MaiFfplayVideoController: UIViewController {
     private let path: String
@@ -431,7 +493,8 @@ final class MaiFfplayVideoController: UIViewController {
     var controlsInteractionChanged: ((Bool) -> Void)?
     private let metalView = MaiFfplayMetalView()
     private let pauseButton = UIButton(type: .system)
-    private let seekSlider = UISlider()
+    private let seekTrack = MaiVideoSeekTrack()
+    private var seekSlider: UISlider { seekTrack.slider }
     private let timeLabel = UILabel()
     private let errorLabel = UILabel()
     private let saveButton = UIButton(type: .system)
@@ -449,6 +512,8 @@ final class MaiFfplayVideoController: UIViewController {
     private var controlsVisible = true
     private var controlsPlaying = true
     private var controlsSeeking = false
+    private var pendingPreviewFraction: Double?
+    private var scrubPreviewTask: Task<Void, Never>?
     private var controlTouches = 0
     private var hostActive = false
     private var controlsHideTask: Task<Void, Never>?
@@ -515,14 +580,16 @@ final class MaiFfplayVideoController: UIViewController {
         seekSlider.minimumTrackTintColor = .white
         seekSlider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.35)
         seekSlider.thumbTintColor = .white
-        seekSlider.addTarget(self, action: #selector(seekReleased), for: .touchUpInside)
+        seekTrack.addTarget(self, action: #selector(seekChanged), for: .valueChanged)
+        seekSlider.addTarget(self, action: #selector(seekReleased), for: .valueChanged)
+        seekTrack.addTarget(self, action: #selector(clearScrubPreview), for: .touchCancel)
+        seekTrack.addTarget(self, action: #selector(seekReleased), for: .editingDidEnd)
         seekSlider.accessibilityIdentifier = "ffplay-seek"
-        seekSlider.addTarget(self, action: #selector(seekReleased), for: .touchUpOutside)
         timeLabel.text = "0:00 / 0:00"
         timeLabel.accessibilityIdentifier = "ffplay-time"
         timeLabel.textColor = .white
         timeLabel.font = AppTypography.uiFont(.detail, weight: .medium, monospacedDigits: true)
-        let timeline = UIStackView(arrangedSubviews: [timeLabel, seekSlider])
+        let timeline = UIStackView(arrangedSubviews: [timeLabel, seekTrack])
         timeline.axis = .vertical
         timeline.spacing = 1
         let controls = UIStackView(arrangedSubviews: [pauseButton, timeline])
@@ -735,10 +802,11 @@ final class MaiFfplayVideoController: UIViewController {
         // 等本次新队列时钟生效再跟随真实进度，避免旧时钟把滑块拉回去。
         let position = min(max(status.seeking != 0 ? status.seek_target_us : status.position_us, 0),
                            status.duration_us)
-        if !seekSlider.isTracking {
+        // 手指按住时，滑块和时间都由 valueChanged 驱动。解码反馈可能仍属于上个落点。
+        if !seekTrack.isScrubbing {
             seekSlider.value = Float(Double(position) / Double(status.duration_us))
+            showTime(position, duration: status.duration_us)
         }
-        timeLabel.text = "\(Self.timestamp(position)) / \(Self.timestamp(status.duration_us))"
         if status.seeking == 0 { playing = status.paused == 0 }
         if controlsSeeking != (status.seeking != 0) {
             controlsSeeking = status.seeking != 0
@@ -757,6 +825,7 @@ final class MaiFfplayVideoController: UIViewController {
 
     func stop() {
         hostActive = false
+        clearScrubPreview()
         orientation.restore()
         controlTouches = 0
         controlsHideTask?.cancel()
@@ -770,6 +839,7 @@ final class MaiFfplayVideoController: UIViewController {
 
     func freezeForPaging() {
         hostActive = false
+        clearScrubPreview()
         controlTouches = 0
         controlsHideTask?.cancel()
         controlsHideTask = nil
@@ -819,6 +889,7 @@ final class MaiFfplayVideoController: UIViewController {
     }
 
     func replay() -> Bool {
+        clearScrubPreview()
         guard metalView.replayFromBeginning() else { return false }
         playing = true
         seekSlider.value = 0
@@ -831,6 +902,7 @@ final class MaiFfplayVideoController: UIViewController {
     }
 
     func setSpeed(_ speed: Double) -> Bool {
+        if speed != playbackSpeed { clearScrubPreview() }
         guard metalView.setSpeed(speed) else { return false }
         playbackSpeed = speed
         speedButton.setTitle("\(speed)×", for: .normal)
@@ -910,7 +982,50 @@ final class MaiFfplayVideoController: UIViewController {
     }
 
     @objc private func togglePause() { _ = sendCommand("toggle_pause") }
-    @objc private func seekReleased() { _ = seekPercent(Double(seekSlider.value)) }
+    private func showTime(_ position: Int64, duration: Int64) {
+        timeLabel.text = "\(Self.timestamp(position)) / \(Self.timestamp(duration))"
+    }
+
+    @objc private func seekChanged() {
+        guard hostActive, let status = metalView.playbackStatus(), status.duration_us > 0 else { return }
+        let fraction = Double(seekSlider.value)
+        showTime(Int64(fraction * Double(status.duration_us)), duration: status.duration_us)
+        pendingPreviewFraction = fraction
+        guard scrubPreviewTask == nil else { return }
+        submitScrubPreviewIfReady()
+        // 与桌面一致，首帧立即请求；之后每 150ms 只预览最新位置。较慢的云端
+        // seek 完成前允许手指继续更新时间，但不会积压或不断打断解码请求。
+        scrubPreviewTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                guard self.pendingPreviewFraction != nil else {
+                    self.scrubPreviewTask = nil
+                    return
+                }
+                self.submitScrubPreviewIfReady()
+            }
+        }
+    }
+
+    private func submitScrubPreviewIfReady() {
+        guard let fraction = pendingPreviewFraction, let status = metalView.playbackStatus(),
+              status.seeking == 0, metalView.seekPercent(fraction) else { return }
+        pendingPreviewFraction = nil
+    }
+
+    @objc private func clearScrubPreview() {
+        seekTrack.discardDrag()
+        scrubPreviewTask?.cancel()
+        scrubPreviewTask = nil
+        pendingPreviewFraction = nil
+    }
+
+    @objc private func seekReleased() {
+        clearScrubPreview()
+        // 最终落点走现有精确 seek，即使上一帧的请求还在解码也应以松手位置为准。
+        _ = seekPercent(Double(seekSlider.value))
+    }
     @objc private func closeTapped() { close() }
 
     private func refreshPlayButton() {

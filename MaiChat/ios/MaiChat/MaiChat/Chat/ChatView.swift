@@ -2681,7 +2681,6 @@ private struct ChatDetailHeader: View {
     @ObservedObject var session: RemoteDesktopSession
     let showRemoteDesktop: () -> Void
     @EnvironmentObject private var appState: RemoteIMAppState
-    @State private var showRemoteDiagnostics = false
     @State private var showRemoteDevices = false
     @State private var remoteOwnDevices = false
 
@@ -2730,17 +2729,7 @@ private struct ChatDetailHeader: View {
             .background(remoteButtonBackground, in: RoundedRectangle(cornerRadius: 8))
             .disabled(!canUseRemoteButton)
             .accessibilityLabel(remoteButtonAccessibilityLabel)
-
-            Menu {
-                Button { showRemoteDiagnostics = true } label: {
-                    Label("远程排障", systemImage: "stethoscope")
-                }
-            } label: {
-                Image(systemName: "ellipsis").frame(width: 34, height: 34)
-                    .foregroundStyle(AppNavigationIconStyle.gradient)
-            }
-            .accessibilityLabel("更多")
-            .accessibilityIdentifier("chatMoreMenu")
+            .accessibilityIdentifier("chatRemoteDesktop")
 
         }
         .padding(.horizontal, 10)
@@ -2802,13 +2791,6 @@ private struct ChatDetailHeader: View {
                     }
                     .task { await session.discoverDevices(peerUserID: remoteOwnDevices ? appState.chatState.ownerUserID : contact.userID) }
                 }
-            }
-        }
-        .sheet(isPresented: $showRemoteDiagnostics) {
-            AppSheetSurface {
-                RemoteDiagnosticsView(peer: contact, contacts: appState.chatState.contacts,
-                    ownerUserID: appState.chatState.ownerUserID, connected: appState.connectionState == .connected,
-                    coordinator: appState.remoteDiagnostics)
             }
         }
     }

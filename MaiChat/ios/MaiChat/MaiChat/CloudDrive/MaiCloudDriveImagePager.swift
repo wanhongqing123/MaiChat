@@ -111,6 +111,9 @@ final class MaiCloudDriveMediaPagerController: UIViewController,
         pager.didMove(toParent: self)
         pager.dataSource = self
         pager.delegate = self
+        // Deliver the initial touch to video controls before the paging pan can
+        // claim a horizontal drag. The active page then suspends paging until up.
+        pagingScrollView?.delaysContentTouches = false
         buildControls()
         if let first = page(at: index) {
             pager.setViewControllers([first], direction: .forward, animated: false)
