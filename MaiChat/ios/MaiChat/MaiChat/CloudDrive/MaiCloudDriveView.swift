@@ -1,11 +1,36 @@
 // Account-private media cloud drive. The page never exposes an upload publicly.
 import SwiftUI
 
-// Cloud-only functional accents; text, cards and other tabs keep the shared neutral palette.
+// Cloud-only sky surfaces keep the entertainment page airy without changing
+// message/permission palettes, transfer state, media pixels or source backing.
 private enum CloudDriveStyle {
     static let action = AppAppearance.cloudAction
     static let progress = AppAppearance.cloudProgress
-    static let iconBackground = action.opacity(0.08)
+    static let page = AppAppearance.color(0xeef8ff, 0x0d1d2a)
+    static let card = AppAppearance.color(0xffffff, 0x142c3d)
+    static let soft = AppAppearance.color(0xdfeffb, 0x1d3d53)
+    static let outline = AppAppearance.color(0xc9e2f4, 0x325268)
+    static let iconBackground = soft
+}
+
+// Decoration stays behind the existing card, preserving its padding, swipe
+// gesture and action hit targets. Only the quota card gets a soft sky wash.
+private struct CloudDriveCardSurface: View {
+    let cornerRadius: CGFloat
+    var emphasized = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(LinearGradient(colors: emphasized
+                ? [CloudDriveStyle.soft, CloudDriveStyle.card]
+                : [CloudDriveStyle.card, CloudDriveStyle.card],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(CloudDriveStyle.outline, lineWidth: 1)
+            }
+            .allowsHitTesting(false)
+    }
 }
 
 private struct MaiCloudDrivePreview: Identifiable {
@@ -56,7 +81,7 @@ private struct MaiCloudThumbnail: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 12)
-                .fill(AppAppearance.accentSoft)
+                .fill(CloudDriveStyle.soft)
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -64,7 +89,7 @@ private struct MaiCloudThumbnail: View {
             } else {
                 Image(systemName: media.isImage ? "photo" : "play.fill")
                     .font(AppTypography.symbol(size: 18, weight: .semibold))
-                    .foregroundStyle(AppAppearance.accent)
+                    .foregroundStyle(CloudDriveStyle.action)
             }
             if image != nil && !media.isImage {
                 Image(systemName: "play.fill")
@@ -254,7 +279,7 @@ struct MaiCloudDriveView: View {
                                 .foregroundStyle(RemoteIMStyle.textPrimary)
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(AppAppearance.accentSoft,
+                                .background(CloudDriveStyle.soft,
                                             in: RoundedRectangle(cornerRadius: 12))
                         }
                         if !model.localTasks.isEmpty {
@@ -278,7 +303,7 @@ struct MaiCloudDriveView: View {
                             VStack(spacing: 12) {
                                 Image(systemName: "photo.on.rectangle.angled")
                                     .font(AppTypography.symbol(size: 36, weight: .light))
-                                    .foregroundStyle(AppAppearance.accent)
+                                    .foregroundStyle(CloudDriveStyle.action)
                                 Text(model.currentFolderID == nil ? "还没有图片或视频" : "文件夹是空的")
                                     .font(AppTypography.heading)
                                 Text(model.currentFolderID == nil
@@ -333,7 +358,8 @@ struct MaiCloudDriveView: View {
                     "cloud-drive-directory-navigation-top", anchor: .top)
             }
         }
-        .background(AppAppearance.groupedPage)
+        .background(CloudDriveStyle.page)
+        .tint(CloudDriveStyle.action)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         // 手机端只保留浏览与已有任务控制；上传由 Agent 复用普通 model API 发起。
@@ -463,11 +489,10 @@ struct MaiCloudDriveView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
                     .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(AppAppearance.secondary)
+                    .foregroundStyle(CloudDriveStyle.action)
             }
             .padding(12)
-            .background(AppAppearance.panel,
-                        in: RoundedRectangle(cornerRadius: 14))
+            .background(CloudDriveCardSurface(cornerRadius: 14))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(folder.name)
@@ -498,8 +523,7 @@ struct MaiCloudDriveView: View {
             }
         }
         .padding(17)
-        .background(AppAppearance.panel,
-                    in: RoundedRectangle(cornerRadius: 16))
+        .background(CloudDriveCardSurface(cornerRadius: 16, emphasized: true))
         .accessibilityIdentifier("cloud-drive-quota")
     }
 
@@ -544,6 +568,7 @@ struct MaiCloudDriveView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
+                            .foregroundStyle(CloudDriveStyle.action)
                             .frame(width: 36, height: 36)
                     }
                 }
@@ -563,8 +588,7 @@ struct MaiCloudDriveView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppAppearance.panel,
-                    in: RoundedRectangle(cornerRadius: 14))
+        .background(CloudDriveCardSurface(cornerRadius: 14))
         .accessibilityIdentifier("cloud-drive-upload-task-\(task.id)")
     }
 
@@ -619,8 +643,7 @@ struct MaiCloudDriveView: View {
             }
         }
         .padding(12)
-        .background(AppAppearance.panel,
-                    in: RoundedRectangle(cornerRadius: 14))
+        .background(CloudDriveCardSurface(cornerRadius: 14))
     }
 
     private func open(_ media: MaiCloudDriveVideo) {

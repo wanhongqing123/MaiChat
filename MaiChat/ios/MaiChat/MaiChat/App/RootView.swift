@@ -15,6 +15,47 @@ enum AppTab {
     case me
 }
 
+// Only navigation glyphs opt into this sky gradient. Existing bar backgrounds,
+// titles, separators, inactive icons and inherited control tints stay unchanged.
+enum AppNavigationIconStyle {
+    static let top = AppAppearance.color(0x1597d4, 0x67d4f5)
+    static let bottom = AppAppearance.color(0x2563db, 0x79a9f7)
+    static let gradient = LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+
+    // Native back buttons keep UIKit's text and hit container; only their glyph
+    // is masked with the same vertical ramp. Asset variants preserve both themes.
+    @MainActor static func backIndicatorImage() -> UIImage? {
+        guard let glyph = UIImage(systemName: "chevron.backward",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)) else { return nil }
+        let asset = UIImageAsset()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = UIScreen.main.scale
+        for (style, endpoints) in [
+            (UIUserInterfaceStyle.light, [UIColor(red: 21.0 / 255, green: 151.0 / 255, blue: 212.0 / 255, alpha: 1),
+                                         UIColor(red: 37.0 / 255, green: 99.0 / 255, blue: 219.0 / 255, alpha: 1)]),
+            (UIUserInterfaceStyle.dark, [UIColor(red: 103.0 / 255, green: 212.0 / 255, blue: 245.0 / 255, alpha: 1),
+                                        UIColor(red: 121.0 / 255, green: 169.0 / 255, blue: 247.0 / 255, alpha: 1)])
+        ] {
+            let image = UIGraphicsImageRenderer(size: glyph.size, format: format).image { context in
+                glyph.withTintColor(.white, renderingMode: .alwaysOriginal).draw(at: .zero)
+                context.cgContext.setBlendMode(.sourceIn)
+                guard let ramp = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: endpoints.map(\.cgColor) as CFArray, locations: [0, 1]) else { return }
+                context.cgContext.drawLinearGradient(ramp, start: .zero,
+                    end: CGPoint(x: 0, y: glyph.size.height), options: [])
+            }.withRenderingMode(.alwaysOriginal)
+            asset.register(image, with: UITraitCollection(traitsFrom: [
+                UITraitCollection(userInterfaceStyle: style), UITraitCollection(displayScale: format.scale)
+            ]))
+        }
+        // Preserve the UIImageAsset association so UIKit resolves later trait
+        // changes; the registered images are already always-original.
+        return asset.image(with: UITraitCollection(traitsFrom: [
+            UITraitCollection(userInterfaceStyle: .light), UITraitCollection(displayScale: format.scale)
+        ]))
+    }
+}
+
 extension RemoteIMStyle {
     static let barBackground = AppAppearance.page.opacity(0.9)
     static let conversationBarOpacity = 0.97
@@ -57,6 +98,10 @@ private enum RemoteIMBarAppearance {
         navigation.shadowColor = UIColor(AppAppearance.border)
         navigation.titleTextAttributes = [.foregroundColor: UIColor.label]
         navigation.largeTitleTextAttributes = [.foregroundColor: UIColor.label]
+        if let backGlyph = AppNavigationIconStyle.backIndicatorImage() {
+            navigation.setBackIndicatorImage(backGlyph,
+                transitionMaskImage: backGlyph.withRenderingMode(.alwaysTemplate))
+        }
         let navigationBar = UINavigationBar.appearance()
         navigationBar.tintColor = UIColor(AppAppearance.accent)
         navigationBar.isTranslucent = true
@@ -794,12 +839,12 @@ private struct CompactTabBar: View {
     @EnvironmentObject private var appState: RemoteIMAppState
 
     var body: some View {
-        // 底部导航统一用品牌蓝表达选中状态，切换页面时保持一致的视觉反馈。
+        // 仅选中导航图标使用天空蓝渐变，原背景、未选中灰色及命中范围保持不变。
         HStack(spacing: 8) {
             TabButton(
                 title: "消息",
                 imageName: "NavMessages",
-                accent: AppAppearance.accent,
+                accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .messages,
                 badgeCount: appState.totalUnreadCount
             ) {
@@ -808,7 +853,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "云盘",
                 imageName: "",
-                accent: AppAppearance.accent,
+                accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .cloudDrive,
                 systemImageName: "icloud"
             ) {
@@ -817,7 +862,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "创作中心",
                 imageName: "NavAssistant",
-                accent: AppAppearance.accent,
+                accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .assistant
             ) {
                 openAssistant()
@@ -825,7 +870,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "好友列表",
                 imageName: "NavContacts",
-                accent: AppAppearance.accent,
+                accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .contacts
             ) {
                 selectedTab = .contacts
@@ -833,7 +878,7 @@ private struct CompactTabBar: View {
             TabButton(
                 title: "我的",
                 imageName: "NavProfile",
-                accent: AppAppearance.accent,
+                accent: AppNavigationIconStyle.gradient,
                 selected: selectedTab == .me
             ) {
                 selectedTab = .me
@@ -855,7 +900,7 @@ private struct CompactTabBar: View {
 private struct TabButton: View {
     let title: String
     let imageName: String
-    let accent: Color
+    let accent: LinearGradient
     let selected: Bool
     var badgeCount = 0
     var systemImageName: String? = nil
@@ -886,7 +931,7 @@ private struct TabButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(selected ? accent : AppAppearance.secondary)
+        .foregroundStyle(selected ? AnyShapeStyle(accent) : AnyShapeStyle(AppAppearance.secondary))
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityValue)
     }

@@ -854,7 +854,7 @@ private struct HeaderView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(AppTypography.symbol(size: 20, weight: .medium))
-                        .foregroundStyle(AppAppearance.text)
+                        .foregroundStyle(AppNavigationIconStyle.gradient)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1461,6 +1461,7 @@ private struct GroupChatDetailView: View {
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
+            .foregroundStyle(AppNavigationIconStyle.gradient)
             .accessibilityLabel("返回会话列表")
             VStack(alignment: .leading, spacing: 2) {
                 Text(currentGroup.name)
@@ -2694,7 +2695,7 @@ private struct ChatDetailHeader: View {
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(AppAppearance.text)
+            .foregroundStyle(AppNavigationIconStyle.gradient)
             .accessibilityLabel("返回会话列表")
 
             Text(contact.displayName)
@@ -2725,7 +2726,7 @@ private struct ChatDetailHeader: View {
                 .frame(width: 36, height: 34)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(remoteButtonColor)
+            .foregroundStyle(remoteButtonStyle)
             .background(remoteButtonBackground, in: RoundedRectangle(cornerRadius: 8))
             .disabled(!canUseRemoteButton)
             .accessibilityLabel(remoteButtonAccessibilityLabel)
@@ -2736,6 +2737,7 @@ private struct ChatDetailHeader: View {
                 }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 34, height: 34)
+                    .foregroundStyle(AppNavigationIconStyle.gradient)
             }
             .accessibilityLabel("更多")
             .accessibilityIdentifier("chatMoreMenu")
@@ -2814,6 +2816,18 @@ private struct ChatDetailHeader: View {
     private var canUseRemoteButton: Bool {
         session.state.isActive ||
             (appState.connectionState == .connected && session.canStart)
+    }
+
+    // Pending/disabled colors still come from the existing state presentation.
+    private var remoteButtonStyle: AnyShapeStyle {
+        switch session.state {
+        case .viewing:
+            return AnyShapeStyle(AppNavigationIconStyle.gradient)
+        case .idle, .failed:
+            return canUseRemoteButton ? AnyShapeStyle(AppNavigationIconStyle.gradient) : AnyShapeStyle(remoteButtonColor)
+        case .inviting, .connecting:
+            return AnyShapeStyle(remoteButtonColor)
+        }
     }
 
     private var remoteButtonColor: Color {

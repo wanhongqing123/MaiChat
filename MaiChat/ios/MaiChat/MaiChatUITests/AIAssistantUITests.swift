@@ -1288,7 +1288,12 @@ final class AIAssistantUITests: XCTestCase {
         app.buttons["创作中心"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@", "历史消息 79")).firstMatch.waitForExistence(timeout: 15))
-        let assistant = app.scrollViews.firstMatch
+        // The retained offscreen drawer can be first in the accessibility tree.
+        // Keep all safe-area/gesture assertions on the exposed conversation.
+        let assistant = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.first {
+            $0.isHittable && $0.identifier != "ai-session-drawer" &&
+                $0.frame.width > app.frame.width * 0.8
+        }, "The visible conversation scroll view must remain reachable")
         assertBottomCoverage(assistant)
         assistant.swipeDown()
         capture("real-root-assistant-composer-and-tab-safe-area")

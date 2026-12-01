@@ -881,6 +881,7 @@ struct AIAssistantView: View {
                     } label: {
                         Image(systemName: "square.and.pencil")
                             .font(AppTypography.symbol(size: 18, weight: .medium))
+                            .foregroundStyle(AppNavigationIconStyle.gradient)
                             .frame(width: 32, height: 32)
                     }
                     .disabled(model.isSubmitting || model.isCreatingConversation)
@@ -1364,7 +1365,7 @@ private struct AIHeaderButton: View {
                 .frame(width: 34, height: 34)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(AppAppearance.text).accessibilityLabel(label)
+        }.buttonStyle(.plain).foregroundStyle(AppNavigationIconStyle.gradient).accessibilityLabel(label)
     }
 }
 
