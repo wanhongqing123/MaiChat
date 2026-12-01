@@ -1063,20 +1063,27 @@ void AgentPanelSessionTest::taskManagementEntryUsesOrdinaryApiAndClosesOnSession
     Harness harness;
     auto* tasks = harness.panel->findChild<QPushButton*>(QStringLiteral("agentTasksButton"));
     QVERIFY(tasks);
-    QVERIFY(tasks->isEnabled());
+    QVERIFY(!tasks->isVisible());
+    QJsonObject created;
+    harness.controller->manageSessionTasks(harness.mine,
+        {{"action", "session_task_create"}, {"requestId", "owned-entry-create"}, {"title", "Owned task"},
+         {"instruction", "Owned scheduled instruction"},
+         {"execute_at_utc_ms", double(QDateTime::currentMSecsSinceEpoch() + 3600000)}},
+        this, [&](const QJsonObject& result) { created = result; });
+    QTRY_VERIFY(created.value("ok").toBool());
+    QTRY_VERIFY(tasks->isVisible() && tasks->isEnabled());
     tasks->click();
     auto* dialog = harness.panel->findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
-    QVERIFY(dialog);
-    QVERIFY(dialog->isVisible());
+    QVERIFY(dialog && dialog->isVisible());
     auto* list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
     QVERIFY(list);
-    QTRY_VERIFY(dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
-    QCOMPARE(list->count(), 0);
-    QVERIFY(dialog->findChild<QLabel*>(QStringLiteral("agentScheduledTaskError"))->text().isEmpty());
+    QTRY_COMPARE(list->count(), 1);
+    QVERIFY(!dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew")));
     QVERIFY(harness.controller->agent().listMessages(harness.mine.toStdString()).empty());
     harness.panel->openSession(harness.other);
     QTRY_VERIFY(harness.panel->findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog")) == nullptr);
     QVERIFY(harness.controller->agent().listMessages(harness.other.toStdString()).empty());
+    QVERIFY(!tasks->isVisible());
 }
 
 void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget_data() {

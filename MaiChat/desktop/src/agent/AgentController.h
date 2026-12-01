@@ -205,6 +205,8 @@ public:
 
 signals:
     void contextStatusChanged(const QString& sessionId);
+    // A management client can add the first task while the owner page is already visible.
+    void sessionTaskCreated(const QString& sessionId);
     // Core 已受理并登记活动轮次；所有输入入口统一通知，不依赖首 token 或本地发送按钮。
     // GUI 消费时还须核对 activeTurnId，过期的开始事件不能恢复已结束/被替换的等待状态。
     void turnStarted(const QString& sessionId, const QString& turnId);

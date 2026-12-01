@@ -279,11 +279,24 @@ void deliverModelReceipt(RemoteAgentPanel& panel, const QJsonObject& owner,
 // Existing scenarios model prompts/questions, so their fake owner explicitly
 // answers the newly added configuration read before retaining the same business
 // command counts. Model-selection tests below observe that exchange themselves.
-void setBusinessCommandHandler(RemoteAgentPanel& panel, RemoteAgentPanel::CommandHandler handler) {
-    panel.setCommandHandler([&panel, handler = std::move(handler)](
+void setBusinessCommandHandler(RemoteAgentPanel& panel, RemoteAgentPanel::CommandHandler handler,
+                               bool taskPresence = false, bool handlePresence = true) {
+    panel.setCommandHandler([&panel, handler = std::move(handler), taskPresence, handlePresence](
         const QJsonObject& owner, const QJsonObject& command, RemoteAgentPanel::Completion completion) {
         if (command.value(QStringLiteral("action")) == QStringLiteral("get_session")) {
             deliverModelReceipt(panel, owner, command, modelReceipt(owner, QStringLiteral("deepseek-flash")));
+            completion({});
+            return;
+        }
+        if (handlePresence && command.value("action") == QStringLiteral("session_task_list") &&
+            command.value("limit").toInt() == 1) {
+            QJsonArray tasks;
+            if (taskPresence) tasks.append(QJsonObject{{"task_id", "owned_presence"}, {"title", "Owned task"},
+                {"status", "scheduled"}, {"revision", 1}, {"execute_at_utc_ms", 2000000000000LL},
+                {"repeat_interval_seconds", 0}, {"last_finished_at_utc_ms", 0}, {"last_outcome", ""},
+                {"error", ""}, {"message_id", ""}});
+            deliverModelReceipt(panel, owner, command, {{"ok", true}, {"requestId", command.value("requestId")},
+                {"session_id", owner.value("id")}, {"tasks", tasks}, {"has_more", false}, {"next_offset", 0}});
             completion({});
             return;
         }
@@ -586,24 +599,17 @@ void DesktopSessionSyncHostTest::remoteTaskEntryWaitsForOwnerAndReadsCompleteIns
             owners.append(owner);
             commands.append(command);
             completion({});
-        });
+        }, false, false);
     auto owner = modelOwner(QStringLiteral("ses_tasks_entry"));
     owner.insert(QStringLiteral("busy"), true);
     panel.openSession(owner);
     panel.show();
     auto* entry = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentTasksButton"));
-    QVERIFY(entry && entry->isVisible() && entry->isEnabled());
-    QTest::mouseClick(entry, Qt::LeftButton);
-    QTRY_COMPARE_WITH_TIMEOUT(commands.size(), 1, 5000);
-    QCOMPARE(commands.first().value("action").toString(), QStringLiteral("session_task_list"));
-    QCOMPARE(owners.first(), owner);
-    auto* dialog = panel.findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
-    QVERIFY(dialog && dialog->isVisible());
-    auto* list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
-    QVERIFY(list);
-    QCOMPARE(list->count(), 0);  // Forwarding alone must not produce a successful empty list.
-    auto* create = dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"));
-    QVERIFY(create && !create->isEnabled());
+    QVERIFY(entry && !entry->isVisible());
+    QTRY_COMPARE(commands.size(), 1);
+    const auto probe = commands.takeFirst();
+    QCOMPARE(probe.value("limit").toInt(), 1);
+    QCOMPARE(owners.takeFirst(), owner);
     const QJsonObject task{{"task_id", "task_owned_entry"},
                            {"title", "Owned periodic instruction"},
                            {"status", "scheduled"},
@@ -614,14 +620,28 @@ void DesktopSessionSyncHostTest::remoteTaskEntryWaitsForOwnerAndReadsCompleteIns
                            {"last_outcome", ""},
                            {"error", ""},
                            {"message_id", ""}};
+    auto oldOwner = owner;
+    oldOwner.insert("login_session_id", "old-task-login");
+    const QJsonObject presence{{"ok", true}, {"requestId", probe.value("requestId")},
+        {"session_id", owner.value("id")}, {"tasks", QJsonArray{task}}, {"next_offset", 0}, {"has_more", false}};
+    deliverModelReceipt(panel, oldOwner, probe, presence);
+    QVERIFY(!entry->isVisible());
+    deliverModelReceipt(panel, owner, probe, presence);
+    QTRY_VERIFY(entry->isVisible() && entry->isEnabled());
+    QTest::mouseClick(entry, Qt::LeftButton);
+    QTRY_COMPARE(commands.size(), 1);
+    auto* dialog = panel.findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
+    QVERIFY(dialog && dialog->isVisible());
+    auto* list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 0);
+    QVERIFY(!dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew")));
     const QJsonObject listed{{"ok", true},
                              {"requestId", commands.first().value("requestId")},
                              {"session_id", owner.value("id")},
                              {"tasks", QJsonArray{task}},
                              {"next_offset", 0},
                              {"has_more", false}};
-    auto oldOwner = owner;
-    oldOwner.insert("login_session_id", "old-task-login");
     deliverModelReceipt(panel, oldOwner, commands.first(), listed);
     QCOMPARE(list->count(), 0);
     deliverModelReceipt(panel, owner, commands.first(), listed);
@@ -771,7 +791,7 @@ void DesktopSessionSyncHostTest::remoteTaskDialogClosesOnOwnerScopeTransportAndO
         setBusinessCommandHandler(*panel,
                                   [&](const QJsonObject&, const QJsonObject&, RemoteAgentPanel::Completion completion) {
                                       transports.append(completion);
-                                  });
+                                  }, true);
     };
     install();
     auto owner = modelOwner(QStringLiteral("ses_task_lifetime"));

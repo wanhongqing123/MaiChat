@@ -50,6 +50,8 @@ private:
     void showSessionModelFailure(const QString& ownerKey, const QString& message);
     void invalidateReplacedModelOwner(const QJsonObject& owner);
     void updateSessionModelControls();
+    void showEvent(QShowEvent* event) override;
+    void refreshTaskEntry();
     void openSessionTasks();
     bool sessionTasksAvailable() const;
     void invalidateSessionTasks();

@@ -11,6 +11,9 @@
 // 完整指令按源字节分页后才允许编辑；窗口销毁或隐藏后不再处理迟到回执。
 class AgentSessionTaskDialog final : public QDialog {
 public:
+    // A successful empty list also retires the toolbar entry for this owner.
+    static constexpr int EmptyList = QDialog::Accepted + 1;
+
     using Completion = std::function<void(const QJsonObject&)>;
     using Request = std::function<void(const QJsonObject&, Completion)>;
 
@@ -30,7 +33,7 @@ private:
     struct Runtime;
     std::unique_ptr<Runtime> runtime_;
     void loadList(bool append = false);
-    void showEditor(const QJsonObject& task = {});
+    void showEditor(const QJsonObject& task);
     void loadInstruction(const QString& taskId, qint64 revision, qint64 offset, quint64 generation);
     void saveTask();
     void cancelTask();

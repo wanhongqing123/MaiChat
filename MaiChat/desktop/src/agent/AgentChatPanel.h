@@ -232,6 +232,8 @@ private:
     void clearQuote();
     void appendNotice(const QString& text, bool isError);
     void setRunning(bool running);
+    void showEvent(QShowEvent* event) override;
+    void refreshTaskEntry();
     void updateWelcomeVisibility();
     void scrollToBottom();
     void refreshContextSize();

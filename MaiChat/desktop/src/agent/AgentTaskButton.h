@@ -1,9 +1,13 @@
 // A quiet toolbar entry for the existing ordinary session-task dialog.
-// Only presentation lives here; callers retain accessibility, owner-state
-// tooltips and their original clicked handlers.
+// The owner supplies the ordinary list request. Only a confirmed nonempty list
+// exposes this entry; changing sessions invalidates old replies.
 #pragma once
 
+#include "agent/AgentSessionTaskDialog.h"
 #include "ui/UiPalette.h"
+#include <QJsonArray>
+#include <QPointer>
+#include <QUuid>
 #include <QPainter>
 #include <QPushButton>
 
@@ -12,6 +16,7 @@
 class AgentTaskButton final : public QPushButton {
 public:
     explicit AgentTaskButton(QWidget* parent = nullptr) : QPushButton(parent) {
+        hide();
         QPixmap source(48, 48);
         source.fill(Qt::transparent);
         QPainter painter(&source);
@@ -35,4 +40,24 @@ public:
             "QPushButton:focus{border-color:#b3b3b3;}"
             "QPushButton:disabled{background:transparent;}"));
     }
+
+    void forgetTasks() {
+        ++readGeneration_;
+        hide();
+    }
+
+    void refreshTasks(const AgentSessionTaskDialog::Request& read) {
+        const quint64 generation = ++readGeneration_;
+        const QPointer<AgentTaskButton> guard(this);
+        read({{"action", "session_task_list"}, {"limit", 1}, {"offset", 0},
+              {"requestId", QUuid::createUuid().toString(QUuid::WithoutBraces)}},
+             [guard, generation](const QJsonObject& reply) {
+                 if (guard && generation == guard->readGeneration_ && reply.value("ok").toBool() &&
+                     reply.value("tasks").isArray())
+                     guard->setVisible(!reply.value("tasks").toArray().isEmpty());
+             });
+    }
+
+private:
+    quint64 readGeneration_ = 0;
 };

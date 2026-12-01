@@ -471,7 +471,7 @@ struct RemoteAgentPanel::Runtime {
         quint64 attempt = 0;
         std::function<void(const QJsonObject&)> completion;
     };
-    QPushButton* tasks = nullptr;
+    AgentTaskButton* tasks = nullptr;
     QPointer<AgentSessionTaskDialog> taskDialog;
     QHash<QString, TaskRequest> taskRequests;
     quint64 taskGeneration = 0;
@@ -1091,6 +1091,7 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     updateContextUsage();
     runtime_->command = std::move(handler);
     runtime_->tasks->setEnabled(sessionTasksAvailable());
+    refreshTaskEntry();
     requestSessionModel();
 }
 void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 generation) {
@@ -1123,7 +1124,20 @@ bool RemoteAgentPanel::sessionTasksAvailable() const {
     return true;
 }
 
+void RemoteAgentPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    refreshTaskEntry();
+}
+
+void RemoteAgentPanel::refreshTaskEntry() {
+    if (!isVisible() || !sessionTasksAvailable()) return;
+    runtime_->tasks->refreshTasks([this](const QJsonObject& request, AgentSessionTaskDialog::Completion done) {
+        manageSessionTasks(request, std::move(done));
+    });
+}
+
 void RemoteAgentPanel::invalidateSessionTasks() {
+    runtime_->tasks->forgetTasks();
     ++runtime_->taskGeneration;
     runtime_->taskRequests.clear();
     const auto dialog = runtime_->taskDialog;
@@ -1138,7 +1152,8 @@ void RemoteAgentPanel::openSessionTasks() {
         return;
     }
     const auto owner = runtime_->session;
-    invalidateSessionTasks();
+    ++runtime_->taskGeneration;
+    runtime_->taskRequests.clear();
     const auto generation = runtime_->taskGeneration;
     const QPointer<RemoteAgentPanel> guard(this);
     auto* dialog = new AgentSessionTaskDialog(
@@ -1152,8 +1167,9 @@ void RemoteAgentPanel::openSessionTasks() {
         this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     runtime_->taskDialog = dialog;
-    connect(dialog, &QDialog::finished, this, [this, dialog] {
+    connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
         if (runtime_->taskDialog != dialog) return;
+        if (result == AgentSessionTaskDialog::EmptyList) runtime_->tasks->forgetTasks();
         runtime_->taskDialog.clear();
         ++runtime_->taskGeneration;
         runtime_->taskRequests.clear();
@@ -1667,6 +1683,7 @@ void RemoteAgentPanel::observeOwnerBusy(bool busy) {
     const bool finished = runtime_->contextOwnerBusy && !busy;
     runtime_->contextOwnerBusy = busy;
     if (!finished) return;
+    refreshTaskEntry();
     // One authoritative read per observed completion covers old transports
     // which do not yet forward usage room-state. Never poll while idle.
     requestContextRefresh();
@@ -1895,6 +1912,7 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
     runtime_->owners.insert(next, remote);
     dispatchQueued();
     updateControls();
+    refreshTaskEntry();
     if (previous == next && !runtime_->messages.isEmpty()) {
         requestSessionModel();
         return;
@@ -1946,6 +1964,7 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
         // WebSocket 断线期间的消息可能没收到；重新上线后补最近一页。
         refreshHistory();
         requestSessionModel();
+        refreshTaskEntry();
     }
 }
 

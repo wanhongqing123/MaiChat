@@ -1682,7 +1682,7 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
 
     QLabel* contextSize = nullptr;
     QLabel* modelProvider = nullptr;
-    QPushButton* tasksButton = nullptr;
+    AgentTaskButton* tasksButton = nullptr;
     QPointer<AgentSessionTaskDialog> taskDialog;
     QProgressBar* contextUsageBar = nullptr;
     QLabel* compactionNotice = nullptr;
@@ -1857,6 +1857,9 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     tasksButton->setToolTip(QStringLiteral("请先选择或创建一个会话"));
     tasksButton->setEnabled(false);
     rightRow->addWidget(tasksButton);
+    connect(&controller, &AgentController::sessionTaskCreated, this, [this](const QString& owner) {
+        if (owner == runtime_->sessionId) refreshTaskEntry();
+    });
     connect(tasksButton, &QPushButton::clicked, this, [this] {
         const auto ownerSession = runtime_->sessionId;
         if (ownerSession.isEmpty()) return;
@@ -1875,6 +1878,10 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         runtime_->taskDialog = dialog;
+        connect(dialog, &QDialog::finished, this, [this, ownerSession, dialog](int result) {
+            if (result == AgentSessionTaskDialog::EmptyList && runtime_->taskDialog == dialog &&
+                runtime_->sessionId == ownerSession) runtime_->tasksButton->forgetTasks();
+        });
         dialog->openAnchored(runtime_->tasksButton);
     });
     rightRow->addWidget(moreButton);
@@ -2658,6 +2665,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         }
         clearPendingThinking();
         setRunning(false);
+        refreshTaskEntry();
         refreshTurnFailureNotice();
         emit sessionListChanged();
         flushAnswers();
@@ -2684,6 +2692,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         }
         clearPendingThinking();
         setRunning(false);
+        refreshTaskEntry();
         flushAnswers();
         refreshTurnFailureNotice(&message);
     });
@@ -2931,6 +2940,20 @@ void AgentChatPanel::updateApprovalPolicyUi() {
     }
 }
 
+void AgentChatPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    refreshTaskEntry();
+}
+
+void AgentChatPanel::refreshTaskEntry() {
+    if (!isVisible() || runtime_->sessionId.isEmpty()) return;
+    const QString owner = runtime_->sessionId;
+    runtime_->tasksButton->refreshTasks([this, owner](const QJsonObject& request,
+                                                      AgentSessionTaskDialog::Completion done) {
+        runtime_->controller->manageSessionTasks(owner, request, this, std::move(done));
+    });
+}
+
 void AgentChatPanel::openSession(const QString& sessionId) {
     openSessionInternal(sessionId, false);
 }
@@ -2951,6 +2974,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
     ++runtime_->historyGeneration;
     std::shared_ptr<ConversationState> retained;
     if (runtime_->sessionId != nextSession) {
+        runtime_->tasksButton->forgetTasks();
         if (runtime_->taskDialog) runtime_->taskDialog->close();
         // Remove the destination before saving the current page: at capacity,
         // the requested page must not be evicted while making room for this one.
@@ -2977,6 +3001,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         }
     }
 
+    refreshTaskEntry();
     profile.mark("leave_page");
     if (retained) {
         static_cast<ConversationState&>(*runtime_) = std::move(*retained);
@@ -5503,6 +5528,7 @@ void AgentChatPanel::setRunning(bool running) {
     runtime_->modelChip->setEnabled(!running && runtime_->modelConfigured);
     if (runtime_->moreButton) runtime_->moreButton->setEnabled(!running);
     if (runtime_->tasksButton) {
+        if (runtime_->sessionId.isEmpty()) runtime_->tasksButton->forgetTasks();
         runtime_->tasksButton->setEnabled(!runtime_->sessionId.isEmpty());
         runtime_->tasksButton->setToolTip(runtime_->sessionId.isEmpty()
                                               ? QStringLiteral("请先选择或创建一个会话")

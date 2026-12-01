@@ -679,12 +679,14 @@ void AgentController::manageSessionTasks(const QString& sessionId, const QJsonOb
                                          SessionTaskCompletion completion) {
     if (!context || !completion) return;
     const QPointer<QObject> recipient(context);
-    const auto deliver = [this, recipient, completion = std::move(completion)](QJsonObject result) {
+    const bool createsTask = request.value(QStringLiteral("action")).toString() == QStringLiteral("session_task_create");
+    const auto deliver = [this, sessionId, createsTask, recipient, completion = std::move(completion)](QJsonObject result) {
         // Posting targets this Controller, which owns and joins the worker.
         // Context validity is inspected only back on the GUI thread.
         QMetaObject::invokeMethod(
             this,
-            [recipient, completion, result = std::move(result)] {
+            [this, sessionId, createsTask, recipient, completion, result = std::move(result)] {
+                if (createsTask && result.value(QStringLiteral("ok")).toBool()) emit sessionTaskCreated(sessionId);
                 if (recipient) completion(result);
             },
             Qt::QueuedConnection);

@@ -35,7 +35,8 @@ QJsonObject metadata(qint64 revision = 1) {
 
 bool openTaskDetails(QWidget& view) {
     auto* list = view.findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
-    if (!list || !list->currentItem()) return false;
+    if (!list || !list->count()) return false;
+    if (!list->currentItem()) list->setCurrentRow(0);
     QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
                       list->visualItemRect(list->currentItem()).center());
     return true;
@@ -47,6 +48,28 @@ QJsonObject listed(const QJsonArray& tasks = {}) {
             {QStringLiteral("next_offset"), tasks.size()},
             {QStringLiteral("has_more"), false}};
 }
+// Populate an existing task as if created through a conversation tool.
+bool readFixtureTask(const QJsonObject& request, const AgentSessionTaskDialog::Completion& done) {
+    const auto action = request.value("action").toString();
+    if (action == QStringLiteral("session_task_list")) {
+        done(listed({metadata()}));
+        return true;
+    }
+    if (action == QStringLiteral("session_task_get")) {
+        const QByteArray instruction("Owned instruction");
+        done({{"ok", true}, {"task", metadata()}, {"instruction_total_bytes", instruction.size()},
+              {"instruction_base64", QString::fromLatin1(instruction.toBase64())},
+              {"next_offset_bytes", 0}, {"complete", true}});
+        return true;
+    }
+    return false;
+}
+
+bool hasTaskRow(QWidget& dialog) {
+    const auto* list = dialog.findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
+    return list && list->count() > 0;
+}
+
 bool captureTaskFixture(QWidget& widget, const QString& name) {
     const auto directory = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
     if (directory.isEmpty()) return true;
@@ -91,10 +114,10 @@ void AgentSessionTaskDialogTest::anchoredCarrierDoesNotCoverEntryAndContainsShad
     owner.show();
     QVERIFY(QTest::qWaitForWindowExposed(&owner));
     AgentSessionTaskDialog dialog(QStringLiteral("Owned session"),
-        [](const QJsonObject&, AgentSessionTaskDialog::Completion done) { done(listed()); }, &owner);
+        [](const QJsonObject& req, AgentSessionTaskDialog::Completion done) { readFixtureTask(req, done); }, &owner);
     dialog.openAnchored(anchor);
     QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-    QTRY_VERIFY(dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
+    QTRY_VERIFY(hasTaskRow(dialog));
     const QRect entry(anchor->mapToGlobal(QPoint()), anchor->size());
     QVERIFY2(!dialog.frameGeometry().intersects(entry),
              "The native transparent carrier must not intercept toolbar re-clicks");
@@ -126,14 +149,12 @@ void AgentSessionTaskDialogTest::centeredEditorShadeAndAdvancedKeepDraftAndRelea
     int mutations = 0;
     AgentSessionTaskDialog dialog(QStringLiteral("Owned session"),
         [&](const QJsonObject& request, AgentSessionTaskDialog::Completion done) {
-            if (request.value(QStringLiteral("action")) != QStringLiteral("session_task_list")) ++mutations;
-            done(listed());
+            if (!readFixtureTask(request, done)) ++mutations;
         }, &owner);
     dialog.show();
-    auto* create = dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"));
-    QTRY_VERIFY(create->isEnabled());
+    QTRY_VERIFY(hasTaskRow(dialog));
     const int listWidth = dialog.width();
-    create->click();
+    QVERIFY(openTaskDetails(dialog));
     auto* title = dialog.findChild<QLineEdit*>(QStringLiteral("agentScheduledTaskTitle"));
     auto* content = dialog.findChild<QTextEdit*>(QStringLiteral("agentScheduledTaskInstruction"));
     title->setText(QStringLiteral("Owned retained title"));
@@ -271,15 +292,15 @@ void AgentSessionTaskDialogTest::listDismissesOutsideButEditorAndCalendarKeepDra
     owner.show();
     QVERIFY(QTest::qWaitForWindowExposed(&owner));
     AgentSessionTaskDialog dialog(QStringLiteral("Owned session"),
-        [](const QJsonObject&, AgentSessionTaskDialog::Completion done) { done(listed()); }, &owner);
+        [](const QJsonObject& req, AgentSessionTaskDialog::Completion done) { readFixtureTask(req, done); }, &owner);
     dialog.show();
     dialog.move(owner.geometry().topRight() + QPoint(30, 0));
     QVERIFY(QTest::qWaitForWindowExposed(&dialog));
-    QTRY_VERIFY(dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
+    QTRY_VERIFY(hasTaskRow(dialog));
     QTest::mouseClick(owner.windowHandle(), Qt::LeftButton, Qt::NoModifier, QPoint(10, 10));
     QTRY_VERIFY(!dialog.isVisible());
     dialog.show();
-    dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->click();
+    QVERIFY(openTaskDetails(dialog));
     auto* title = dialog.findChild<QLineEdit*>(QStringLiteral("agentScheduledTaskTitle"));
     title->setText(QStringLiteral("Keep this editor draft"));
     auto* due = dialog.findChild<QDateTimeEdit*>(QStringLiteral("agentScheduledTaskTime"));
@@ -304,11 +325,12 @@ void AgentSessionTaskDialogTest::noFetchUntilVisible() {
         });
     QCoreApplication::processEvents();
     QCOMPARE(calls, 0);
-    QVERIFY(!dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
+    QVERIFY(!dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew")));
     dialog.show();
     QTRY_COMPARE(calls, 1);
     QVERIFY(dialog.findChild<QLabel*>(QStringLiteral("agentScheduledTaskError"))->text().isEmpty());
-    QVERIFY(captureTaskFixture(dialog, QStringLiteral("task-list-empty")));
+    QTRY_VERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), AgentSessionTaskDialog::EmptyList);
 }
 
 void AgentSessionTaskDialogTest::originalUtf8IsReassembledBeforeEditing() {
@@ -376,16 +398,14 @@ void AgentSessionTaskDialogTest::failedSavePreservesDraftAndRetryIdentity() {
     QList<QJsonObject> writes;
     AgentSessionTaskDialog dialog(
         QStringLiteral("Owned session"), [&](const QJsonObject& request, AgentSessionTaskDialog::Completion done) {
-            if (request.value(QStringLiteral("action")) == QStringLiteral("session_task_list")) {
-                done(listed());
-                return;
-            }
+            if (readFixtureTask(request, done)) return;
+            QCOMPARE(request.value("action").toString(), QStringLiteral("session_task_update"));
             writes.append(request);
             done({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Owned failure")}});
         });
     dialog.show();
-    QTRY_VERIFY(dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->isEnabled());
-    dialog.findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew"))->click();
+    QTRY_VERIFY(hasTaskRow(dialog));
+    QVERIFY(openTaskDetails(dialog));
     auto* title = dialog.findChild<QLineEdit*>(QStringLiteral("agentScheduledTaskTitle"));
     auto* instruction = dialog.findChild<QTextEdit*>(QStringLiteral("agentScheduledTaskInstruction"));
     title->setText(QStringLiteral("Owned title"));
