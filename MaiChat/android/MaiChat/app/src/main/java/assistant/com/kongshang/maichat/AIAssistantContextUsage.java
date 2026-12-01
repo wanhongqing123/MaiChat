@@ -8,11 +8,13 @@ import org.json.JSONObject;
 final class AIAssistantContextUsage {
     final String text, detail;
     final int usedPercent;
+    final boolean visible;
 
-    private AIAssistantContextUsage(String text, String detail, int usedPercent) {
+    private AIAssistantContextUsage(String text, String detail, int usedPercent, boolean visible) {
         this.text = text;
         this.detail = detail;
         this.usedPercent = usedPercent;
+        this.visible = visible;
     }
 
     /** 每次按当前选中会话重建，拒绝旧会话/未知协议；不在 UI 上缓存最近一次有效占用。 */
@@ -25,7 +27,7 @@ final class AIAssistantContextUsage {
                 || !session.equals(usage.optString("session_id")))
             return missing(detail);
         if (!usage.optBoolean("available", true))
-            return new AIAssistantContextUsage("上下文用量读取失败", detail + "计量源暂不可读，请稍后重试。", -1);
+            return new AIAssistantContextUsage("上下文用量读取失败", detail + "计量源暂不可读，请稍后重试。", -1, true);
         if (usage.optInt("version") != 1) return missing(detail);
         JSONObject latest = usage.optJSONObject("latest_sampling");
         Count total = count(latest, "total_tokens");
@@ -68,11 +70,13 @@ final class AIAssistantContextUsage {
         if ("compaction".equals(usage.optString("latest_operation")))
             detail.append("最近一条记录为压缩请求；其消耗计入累计，不能覆盖主请求窗口占用。\n");
         detail.append("计数无前缀为服务端提供；“推算”仅为已知计数的算术结果。缺失值不代表零。");
-        return new AIAssistantContextUsage(text, detail.toString(), used);
+        // Keep missing/invalid-sample diagnostics internally, without a waiting
+        // placeholder occupying the ordinary composer. Real counts/errors remain visible.
+        return new AIAssistantContextUsage(text, detail.toString(), used, valid && total.known());
     }
 
     private static AIAssistantContextUsage missing(StringBuilder detail) {
-        return new AIAssistantContextUsage("服务端未提供上下文用量", detail + "服务端计量：未提供；模型窗口：未知。", -1);
+        return new AIAssistantContextUsage("服务端未提供上下文用量", detail + "服务端计量：未提供；模型窗口：未知。", -1, false);
     }
     private static String number(long value) { return NumberFormat.getIntegerInstance(Locale.US).format(value); }
     // JSON 数字须为非负整数；字符串、浮点和溢出值不能冒充服务端实测零值。

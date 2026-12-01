@@ -699,7 +699,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         contextUsage.setText(next.contextUsage.text);
         contextUsage.setContentDescription("上下文用量：" + next.contextUsage.text + "；点击查看明细");
-        contextUsage.setVisibility(next.selected.isEmpty() ? GONE : VISIBLE);
+        contextUsage.setVisibility(next.selected.isEmpty() || !next.contextUsage.visible ? GONE : VISIBLE);
         contextUsageBar.setVisibility(!next.selected.isEmpty() && next.contextUsage.usedPercent >= 0 ? VISIBLE : GONE);
         if (next.contextUsage.usedPercent >= 0) contextUsageBar.setProgress(next.contextUsage.usedPercent);
         applyOutgoingRecovery();

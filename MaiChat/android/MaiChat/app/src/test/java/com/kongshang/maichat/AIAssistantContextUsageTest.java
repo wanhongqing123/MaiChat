@@ -10,6 +10,7 @@ public final class AIAssistantContextUsageTest {
         AIAssistantContextUsage value = AIAssistantContextUsage.from(null, "s");
         assertEquals("服务端未提供上下文用量", value.text);
         assertEquals(-1, value.usedPercent);
+        assertFalse(value.visible);
         assertTrue(value.detail.contains("未提供"));
     }
 
@@ -18,6 +19,7 @@ public final class AIAssistantContextUsageTest {
         AIAssistantContextUsage value = AIAssistantContextUsage.from(usage, "s");
         assertEquals("100% left (0 used / 65,536)", value.text);
         assertEquals(0, value.usedPercent);
+        assertTrue(value.visible);
         assertTrue(value.detail.contains("缓存命中：未提供"));
         usage.getJSONObject("latest_sampling").put("total_tokens", JSONObject.NULL)
             .put("total_tokens_source", "missing");
@@ -45,6 +47,7 @@ public final class AIAssistantContextUsageTest {
         usage.put("sampling_valid", false);
         value = AIAssistantContextUsage.from(usage, "s");
         assertEquals("上下文：等待新的服务端用量", value.text);
+        assertFalse(value.visible);
         assertEquals(-1, value.usedPercent);
         assertTrue(value.detail.contains("900,000"));
         assertFalse(value.detail.contains("最近主请求总量：32,111"));
@@ -73,6 +76,7 @@ public final class AIAssistantContextUsageTest {
         JSONObject usage = usage("s", 133, 65536, 100).put("model", "old-model");
         AIAssistantContextUsage value = AIAssistantContextUsage.from(usage, "s", "new-model");
         assertEquals("上下文：等待新的服务端用量", value.text);
+        assertFalse(value.visible);
         assertEquals(-1, value.usedPercent);
         assertTrue(value.detail.contains("会话累计（已记录部分）：133"));
     }
