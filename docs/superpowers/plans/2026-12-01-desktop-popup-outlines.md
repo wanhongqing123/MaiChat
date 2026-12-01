@@ -1,0 +1,7 @@
+# Desktop popup outline implementation plan
+
+1. Audit exact painted surfaces and bypass paths against the Mac declaration inventory; record other page areas without changing their layout. Validate real entry points and avoid focus/grip/media false positives.
+2. Extend an ordinary native component regression to sample ActionPopup inner card, composer QMenu, common confirm/input and file preview after1→2→1 zoom. Run against unchanged product source and preserve RED. Extend direct-painted media checks at real menu entry points.
+3. Add explicit `dialog` role support while preserving the untagged generic contract. Mark existing app-owned popup panels, including message roles for IM/creation surfaces. Lighten the three existing conversation menus and direct-painted video borders locally; preserve video shell frame dimensions.
+4. Build the normal App and relevant ordinary tests. Run the new edge regression and existing keyboard/action/owner/disabled, confirm/input, local/remote configuration, preview/resize, password and video menu/volume/speed/fullscreen cases. Inspect owned native captures.
+5. Record actual results, failures and limits under diagnostics. Verify compiled source hashes and private stage/actual-ZIP startup, then commit only owned source/tests/docs on main and provide an exact small delta for Mac ordinary consumer verification. No installed-App replacement or5.0.1 asset changes.
