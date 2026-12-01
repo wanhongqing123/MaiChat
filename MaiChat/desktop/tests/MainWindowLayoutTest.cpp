@@ -3,6 +3,7 @@
 #include <httplib.h>
 #include "MaiSqliteStore.h"
 #include "markdown/TypographyTokens.h"
+#include "ui/UiPalette.h"
 
 #include <QAbstractButton>
 #include <QBuffer>
@@ -1830,6 +1831,21 @@ void MainWindowLayoutTest::sessionBindingReplacesIndependentReplySuggestions() {
     QCOMPARE(binding->parentWidget(), editor);
     QTRY_VERIFY(binding->x() + binding->width() <= command->x());
     QVERIFY(!binding->icon().isNull());
+    // Inspect the actual resource-backed glyph, including SVG rasterization;
+    // a stylesheet palette cannot neutralize colors embedded in an SVG.
+    const QImage bindingIcon = binding->icon().pixmap(binding->iconSize()).toImage();
+    bool hasBindingInk = false;
+    for (int y = 0; y < bindingIcon.height(); ++y) {
+        for (int x = 0; x < bindingIcon.width(); ++x) {
+            const QColor pixel = bindingIcon.pixelColor(x, y);
+            if (pixel.alpha() < 32) continue;
+            hasBindingInk = true;
+            QVERIFY2(qAbs(pixel.red() - pixel.green()) <= 2 &&
+                     qAbs(pixel.green() - pixel.blue()) <= 2,
+                     "Session binding SVG must use neutral ink");
+        }
+    }
+    QVERIFY(hasBindingInk);
     const QString draft = QStringLiteral("Owned draft stays in this conversation.");
     editor->setPlainText(draft);
     QTimer::singleShot(0, &window, [&] {
@@ -6602,6 +6618,8 @@ int main(int argc, char* argv[]) {
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 #endif
     QApplication application(argc, argv);
+    // Exercise the same native-control palette and Fusion style as the App.
+    UiPalette::apply(application);
     MainWindowLayoutTest test;
     return QTest::qExec(&test, argc, argv);
 }
