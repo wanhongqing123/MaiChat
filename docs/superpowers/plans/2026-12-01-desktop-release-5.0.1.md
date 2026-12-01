@@ -4,12 +4,12 @@ The user explicitly authorized Windows/macOS GitHub Release publication and sele
 
 - [x] Read current release conventions and live GitHub state: latest v4.0.4, eight assets; no v5.0.1 tag. Preserve existing releases/tags/assets.
 - [x] Identify one Desktop version source and prepare specific user-facing notes; do not change iOS/Android versions.
-- [ ] Commit/push common freeze on main; match both normal build source identities and component trees. Preserve Root dirty Qt and cache overlays before using the existing normal consumer.
-- [ ] Windows normal Release build/deploy, focused affected suites through the official wrapper, runtime/model/skill/resource gates.
-- [ ] Use fresh contained output directories; produce ZIP/NSIS Setup, extract actual archives and installer payload without executing the installer, verify inventories/dependency closure. Run stage/ZIP/installer bare-PATH smokes with fresh owned profiles.
-- [ ] Mac same-source normal Release build, focused tests, App/DMG/ZIP runtime and strict signing checks, isolated smokes; report arm64/14.4/ad-hoc/non-notarized boundaries truthfully.
-- [ ] Freeze two platform manifests/checksums and eight asset names/sizes/SHA256 values. Root creates an annotated source tag and private draft, uploads verified assets, checks remote digests and actual downloaded metadata/Mac binaries before publication.
-- [ ] Publish normal latest release; verify public release/latest, peeled tag, all eight assets and unchanged old releases. Report public download link and limitations.
+- [x] Commit/push common freeze on main; match both normal build source identities and component trees. Preserve Root dirty Qt and cache overlays before using the existing normal consumer.
+- [x] Windows normal Release build/deploy, focused affected suites through the official wrapper, runtime/model/skill/resource gates. Preserve offscreen failures separately from passing native Windows/Fusion evidence.
+- [x] Use fresh contained output directories; produce ZIP/NSIS Setup, extract actual archives and installer payload without executing the installer, verify inventories/dependency closure. Run stage/ZIP/installer bare-PATH smokes with fresh owned profiles.
+- [x] Mac same-source normal Release build, focused tests, App/DMG/ZIP runtime and strict signing checks, isolated smokes; report arm64/14.4/ad-hoc/non-notarized boundaries truthfully.
+- [x] Freeze two platform manifests/checksums and eight asset names/sizes/SHA256 values. Root created annotated final tag5ec/draft464184940 and verified remote digests plus actually downloaded metadata/Mac binaries. Mac upload transport failed; Root restored original Mac archives byte-exact from verified baselines/forward deltas and uploaded them without repackaging/resigning.
+- [x] Publish normal latest release; verify anonymous public release/latest, peeled tag, all eight asset downloads, four metadata bodies and unchanged20 older public releases/prior tag objects. User notified with the public link and signing/platform limitations.
 
 Use the existing authenticated gh workflow because the GitHub connector has no Release creation/upload/publication interface. No model requests, user database reads, installer execution or existing desktop App replacement is required. iOS979 remains a separately preserved candidate awaiting its disconnected phone, without blocking desktop preparation.
 
