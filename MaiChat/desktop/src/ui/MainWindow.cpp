@@ -7615,8 +7615,15 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
                 "#messageBubbleIncoming{background:transparent;border:0;}"));
 
   auto *bubbleLayout = new QVBoxLayout(bubble);
+  const int verticalPadding = UiZoom::s(8);
+  // The Markdown line box includes leading below the visible text. Share
+  // that space between both sides of an ordinary outgoing text bubble.
+  const int opticalInset = bubble->property("compactTextBubble").toBool()
+      ? qMin(verticalPadding, qRound(UiZoom::textPixels(UiZoom::TextRole::Body)
+                                     * TypographyTokens::kLineGapRatio / 2)) : 0;
   bubbleLayout->setContentsMargins(fullWidthBody ? 0 : UiZoom::s(14),
-                                   UiZoom::s(8), UiZoom::s(14), UiZoom::s(8));
+                                   verticalPadding + opticalInset, UiZoom::s(14),
+                                   verticalPadding - opticalInset);
   bubbleLayout->setSpacing(7);
 
   // 引用块在正文之上，和聊天软件的惯例一致：先看到「在回复什么」，再看到回复内容。
