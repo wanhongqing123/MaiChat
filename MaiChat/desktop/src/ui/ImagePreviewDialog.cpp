@@ -151,16 +151,19 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     layout->addWidget(imageLabel_);
 
     if (!image_.isNull()) {
-        QSize initialSize = (QSizeF(image_.size()) / image_.devicePixelRatioF()).toSize();
+        QSizeF viewport = QSizeF(image_.size()) / image_.devicePixelRatioF();
+        // Fit the media inside the canvas, then add the shell. Fitting the
+        // outer dialog instead leaves narrow dark gutters on opaque images.
+        const QSize shell(2 * frame, 2 * frame);
         QScreen* targetScreen =
             parent && parent->windowHandle() ? parent->windowHandle()->screen() : QGuiApplication::primaryScreen();
         if (targetScreen) {
-            const QSize available = targetScreen->availableGeometry().size() - QSize(80, 100);
-            if (initialSize.width() > available.width() || initialSize.height() > available.height()) {
-                initialSize.scale(available, Qt::KeepAspectRatio);
-            }
+            const QSize available = (targetScreen->availableGeometry().size() - QSize(80, 100) - shell)
+                                        .expandedTo(QSize(1, 1));
+            if (viewport.width() > available.width() || viewport.height() > available.height())
+                viewport.scale(available, Qt::KeepAspectRatio);
         }
-        resize(initialSize);
+        resize(viewport.toSize() + shell);
     } else {
         resize(320, 240);
     }

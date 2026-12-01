@@ -6030,6 +6030,17 @@ void MainWindowLayoutTest::imageBubbleUsesNativePixmapPreview() {
     QTRY_VERIFY(!label->pixmap().isNull());
     QCOMPARE(label->pixmap().toImage().pixelColor(0, 0), QColor(Qt::red));
     QVERIFY(label->findChild<QWidget*>(QStringLiteral("maiGraphicsImageOverlay")) == nullptr);
+
+    ImagePreviewDialog preview(QPixmap::fromImage(original), &window);
+    preview.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&preview));
+    auto* canvas = preview.findChild<QLabel*>(QStringLiteral("imagePreviewCanvas"));
+    QVERIFY(canvas);
+    const QSizeF fitted = QSizeF(original.size()).scaled(canvas->size(), Qt::KeepAspectRatio);
+    // Only integer size rounding can separate the initial viewport from the
+    // fitted image. The white shell belongs outside that viewport.
+    QVERIFY(canvas->width() - fitted.width() <= 1);
+    QVERIFY(canvas->height() - fitted.height() <= 1);
 }
 
 // 放大与缩回全程只由同一可见窗口承载像素，不在末尾移交给另一个原生窗口。
