@@ -7,14 +7,16 @@ On 2026-12-01, the user divided the UI into seven areas and explicitly limited t
 | Area | Scope of subsequent changes |
 | --- | --- |
 | 1 Navigation | Keep the accepted baseline |
-| 2 Message display (IM + creation center) | Local shared canvas, bubbles and Markdown styling |
+| 2 Message display (IM + creation center) | Local shared canvas, bubbles, Markdown and message-associated app-owned menus/overlays/dialogs |
 | 3 Message input (IM + creation center) | Local shared composer and plus-panel styling |
 | 4 Friend list | Keep the accepted baseline |
 | 5 Settings | Keep the accepted baseline |
 | 6 Friend profile | Keep the accepted baseline |
 | 7 Cloud drive | Keep the accepted baseline |
 
-Reproduction/acceptance for the next concrete visual change: open both an IM conversation and the creation center, inspect their message viewport and composer/plus panel in the supported themes, and verify the agreed local style is consistent between those two entry points. Navigation, contacts, settings, profiles and Cloud must retain their current appearance and behavior. Do not change global Root tint/page roles, recolor media or infer new features from this area list. Do not roll back accepted changes outside areas2/3 without a separate instruction.
+The user subsequently explicitly included message-associated app-owned menus, overlays and dialogs in area2. This includes scheduled-task lists, create/edit forms, calendar, advanced options and cancellation confirmation. Apply the same local visual language within IM/creation-center conversation flows; this clarification does not authorize new task capabilities, state-machine/API changes or changes to unrelated dialogs across the application.
+
+Reproduction/acceptance for the next concrete visual change: open both an IM conversation and the creation center, inspect their message viewport, associated app-owned menus/dialogs and composer/plus panel in the supported themes, and verify the agreed local style is consistent between those two entry points. For scheduled-task styling, inspect the existing list, create/edit form, calendar, advanced options and cancellation confirmation while preserving their handlers, navigation and draft-retention behavior. Navigation, contacts, settings, profiles and Cloud must retain their current appearance and behavior. Do not change global Root tint/page roles, recolor media or infer new features from this area list. Do not roll back accepted changes outside areas2/3 without a separate instruction.
 
 The earlier QR-login local restoration at c0fa8afd remains an independent fix. Its phone installation and the earlier979 candidate still await restored device connectivity; coordinate a single update from the latest mobile source afterward. Desktop5.0.1 publication is complete and is outside this next visual-work scope. This scope clarification introduces no product-code change or new build/installation/publication action by itself.
 
