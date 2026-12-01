@@ -23,3 +23,13 @@
 正常双 ABI APK 曾单次调用 `imcli send-file`，CLI 仅返回本地任务接受；起初记录为等待 Mac 落地。随后按接收方要求只读查询该单次发送的原生日志，确认它并未持续上传：消息 7264、attempt 1、文件 1,691,882,224 B；`send:file:rejected` 在 start 后 9ms，`send:file:delivery-failed` 在 14ms。原生 SDK code **2402**，错误为“文件大小超过100M，无法发送”。因此将待接收状态更正为**发送已失败，Mac 未收到普通 APK，ARM App 运行仍未验收**，不将 CLI 接受当投递成功。
 
 仅提取该消息的脱敏状态与相对耗时到 `.cache/android-cloud-sky-20261201/apk-native-send-status.json`，SHA256 `274a277903fe8d0863ee0f82f1283f13eb3d55b308d870cb6783d5b7f3a8dfad`，已送接收方核对。没有重发、重试或修改 APK/JNI/模型。原 APK 及其 SHA 保全；后续需使用适配本机原生限制的传输方式，不能重复同一大文件发送。
+
+## 有界原字节 pilot 窗口
+
+接收方有 SHA 精等的 GGUF，要求先只读测量共享 payload 备用通道。实测 GGUF 为 ZIP_STORED，data offset `186114568`、1,396,198,496 B、SHA256 `57a1085840f497d764a7fc5d346922dbde961efb54cc792ea81d694fd846a1d8`；APK 没有建议的 `lama_fp32.onnx`。只移出 GGUF 后，原字节 complement 是 295,683,728 B，gzip level6 仍为 293,150,216 B，无法作为 <100M 单件发送。测量未修改 APK，未产生或发送整 carrier。
+
+接收方随后明确只开放首段 8MiB pilot：Root 生成六段连续 complement manifest（首段 8,388,608 B，后四段各 64,000,000 B，末段 31,295,120 B），逐段 SHA 与原 APK 区间映射齐全；跨 GGUF 洞的段记录两个 source ranges。Complement 整体 SHA256 `e047a7aa475414fa0fe5c5b02eb12f8b8f6706b059fd7c593b3c9a297818de01`。恢复要求是插回精等 GGUF 的原字节，最终整 APK SHA 与 apksigner 均通过后才安装，禁止 ZIP 重包、重签、剥 JNI/模型或改入口。
+
+仅发送 manifest 与 pilot 各一次：manifest 3,663 B，SHA256 `07fc6b905323eeb9e47eaae565503e33b660987f188ff82558ec2801fda59416`，原生消息 7294 `resolved code0` / 509ms；pilot logical offset0 / 8,388,608 B，SHA256 `218021db16f0b7e3e199f5882d140992b53c38d6dc0087d0f571ebf88f99fff0`，原生消息 7295 attempt1 `resolved code0` / 1931ms。完整本地清单、首段与脱敏 SDK 终态在 `.cache/android-cloud-sky-20261201/transport-pilot-v1/`。
+
+此时只确认 SDK 发送终态，**尚待 Mac 实际接收并核验首段 SHA**；其余五段未物化或发送，不能在接收方开新窗口前继续。完整 APK 尚未恢复，Android ARM 普通运行仍待验。此前整件 SDK2402 失败记录保留，不因 pilot 成功而改写。
