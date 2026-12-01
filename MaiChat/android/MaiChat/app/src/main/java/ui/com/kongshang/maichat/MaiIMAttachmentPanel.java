@@ -2,7 +2,6 @@
 package com.kongshang.maichat;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -31,7 +30,7 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
         this.listener = Objects.requireNonNull(listener);
         setTag("im-attachment-panel");
         setOrientation(VERTICAL);
-        setBackgroundColor(MaiChatTheme.PAGE);
+        setBackgroundColor(MaiChatTheme.GROUPED_PAGE);
         // Cell margins complete the iOS 18dp outer inset and 12dp column spacing.
         setPadding(dp(12), dp(18), dp(12), dp(20));
         addView(row(Action.ALBUM, Action.CAMERA, Action.FILE, Action.VOICE_INPUT),
@@ -77,22 +76,24 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
         tile.setOnClickListener(view -> {
             if (view.isEnabled()) listener.accept(action);
         });
-        int color = color(action);
-        FrameLayout iconBox = new FrameLayout(getContext());
-        iconBox.setBackground(MaiChatTheme.rounded(Color.argb(23, Color.red(color),
-            Color.green(color), Color.blue(color)), 13, getContext()));
+        FrameLayout iconBox = new FrameLayout(getContext()) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int edge = Math.min(dp(64), View.MeasureSpec.getSize(widthSpec));
+                super.onMeasure(View.MeasureSpec.makeMeasureSpec(edge, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(edge, View.MeasureSpec.EXACTLY));
+            }
+        };
+        // Match the installed iOS IM grid: the square belongs to the tile,
+        // not the icon's intrinsic aspect ratio; action callbacks stay unchanged.
+        iconBox.setBackground(MaiChatTheme.rounded(MaiChatTheme.PANEL, 16, getContext()));
         iconBox.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         ImageView icon = new ImageView(getContext());
         icon.setImageResource(icon(action));
-        icon.setColorFilter(color, PorterDuff.Mode.SRC_IN);
-        int inset = action == Action.SESSION_BINDING ? 0 : dp(2);
-        icon.setPadding(inset, inset, inset, inset);
+        icon.setColorFilter(MaiChatTheme.SECONDARY, PorterDuff.Mode.SRC_IN);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        // 绑定入口沿用 iOS 旧回复入口的三颗星、25dp 图标及同一紫色背景，不保留旧独立回复能力。
-        int iconSize = action == Action.SESSION_BINDING ? dp(25) : LayoutParams.MATCH_PARENT;
-        iconBox.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
-        tile.addView(iconBox, new LayoutParams(dp(36), dp(36)));
+        iconBox.addView(icon, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+        tile.addView(iconBox, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         TextView label = MaiChatTheme.text(getContext(), title(action), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
@@ -132,17 +133,6 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
             case FILE: return R.drawable.ic_ai_file;
             case VOICE_INPUT: return R.drawable.ic_im_attachment_voice;
             case SESSION_BINDING: return R.drawable.ic_ai_sparkles;
-            default: throw new IllegalArgumentException("Unknown IM attachment action");
-        }
-    }
-
-    private static int color(Action action) {
-        switch (action) {
-            case ALBUM: return MaiChatTheme.ACCENT;
-            case CAMERA: return MaiChatTheme.ACCENT;
-            case FILE: return MaiChatTheme.ACCENT;
-            case VOICE_INPUT: return MaiChatTheme.ACCENT;
-            case SESSION_BINDING: return MaiChatTheme.ACCENT;
             default: throw new IllegalArgumentException("Unknown IM attachment action");
         }
     }

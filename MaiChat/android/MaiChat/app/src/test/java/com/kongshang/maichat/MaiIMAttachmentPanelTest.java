@@ -63,8 +63,8 @@ public class MaiIMAttachmentPanelTest {
         assertThrows(IllegalArgumentException.class, () -> MaiIMAttachmentPanel.Action.valueOf("AI_REPLY"));
         ImageView icon = (ImageView) ((ViewGroup) tile.getChildAt(0)).getChildAt(0);
         assertEquals(R.drawable.ic_ai_sparkles, Shadows.shadowOf(icon.getDrawable()).getCreatedFromResId());
-        assertEquals(25, icon.getLayoutParams().width);
-        assertEquals(25, icon.getLayoutParams().height);
+        assertEquals(28, icon.getLayoutParams().width);
+        assertEquals(28, icon.getLayoutParams().height);
     }
 
     @Test public void independentReplyBackendAndSuggestionStateAreRemoved() {

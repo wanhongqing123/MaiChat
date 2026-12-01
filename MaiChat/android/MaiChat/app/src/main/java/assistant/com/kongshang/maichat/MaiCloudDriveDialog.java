@@ -161,7 +161,7 @@ final class MaiCloudDriveDialog {
             page.setClipToOutline(true);
         }
         page.setContentDescription("云盘页面");
-        page.addView(navigationBar(), new LinearLayout.LayoutParams(-1, dp(56)));
+        page.addView(navigationBar(), new LinearLayout.LayoutParams(-1, dp(54)));
         ScrollView scroll = embedded ? new ScrollView(activity) : new CappedScrollView(activity,
             (int) (activity.getResources().getDisplayMetrics().heightPixels * .68f));
         scroll.setFillViewport(true);
@@ -224,7 +224,7 @@ final class MaiCloudDriveDialog {
     private View quotaCard() {
         LinearLayout card = card();
         card.setPadding(dp(17), dp(17), dp(17), dp(17));
-        card.setBackground(MaiCloudColors.surface(activity, MaiCloudColors.card(), 16));
+        card.setBackground(MaiCloudColors.quotaSurface(activity, 16));
         card.setContentDescription("云盘空间");
         LinearLayout heading = new LinearLayout(activity);
         heading.setGravity(Gravity.CENTER_VERTICAL);

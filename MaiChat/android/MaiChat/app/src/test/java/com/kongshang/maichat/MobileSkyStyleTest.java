@@ -80,8 +80,10 @@ public final class MobileSkyStyleTest {
             assertEquals("Cloud progress must use its dedicated blue role",
                 dark ? MaiChatTypographyTokens.CLOUDPROGRESS_DARK_COLOR : MaiChatTypographyTokens.CLOUDPROGRESS_COLOR,
                 meter.getProgressTintList().getDefaultColor());
-            assertEquals(dark ? 0xff142c3d : 0xffffffff,
-                ((GradientDrawable) quota.getBackground()).getColor().getDefaultColor());
+            assertEquals("The list background follows the ordinary grouped page, not the sky wash",
+                MaiChatTheme.GROUPED_PAGE, MaiCloudColors.page());
+            assertArrayEquals(new int[]{MaiCloudColors.soft(), MaiCloudColors.card()},
+                ((GradientDrawable) quota.getBackground()).getColors());
             AtomicInteger actions = new AtomicInteger();
             Button resume = ReflectionHelpers.callInstanceMethod(cloud, "button",
                 ReflectionHelpers.ClassParameter.from(String.class, "继续上传"),
