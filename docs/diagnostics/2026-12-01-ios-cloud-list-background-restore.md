@@ -24,3 +24,13 @@ raw review ZIP 18,058 B，SHA256 `07d50e9c30281abbefda63139b07fe0186bca61fdf2130
 ## 交付边界
 
 Android tree `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a` 保持 dbbd 冻结，Desktop 产品亦不变。当前真机仍为已安装 4bee，作为回退保全；本轮 exact 交 Mac 后继续正常 device Release、签名核验及同 bundle 更新。未收到新 install/launch 绑定前不宣称背景修正版已装机。模拟器使用 owned 样本，无真实云盘上传下载、认证或付费任务。
+
+## fc559806 设备前置阶段回执
+
+产品 exact `fc5598068b429e1ed577c9e4be48b73ef3ce6172`，iOS tree `da93b30e6d076d65eb4c5ad3d9597e92689ff538`。阶段包 4,750 B、8MF，SHA256 `e5033e912e0bc7c06d7c3642e5e3bd11f6a10f5aef81a36719cfd358a2e8e322`；Root 核验全部 payload 大小/哈希、三棵 Git 源码树、单文件 afterSHA、6 Skills 对 exact Git 原文的大小/哈希，以及回退可执行文件对已核 4bee 安装回执的绑定。
+
+正常 arm64 device Release exit0 / 100.941s（iphoneos27.1 / min16）；strict signature exit0，原 profile/keychain groups 一致。签包内可执行文件 99,199,616 B，SHA256 `dd8dc4abcefdb3b977b41b099977d49dae9075b515c98860ce0f9c1faa03cb74`。105 个 bundle 文件的清单摘要 SHA256 `a10236dc9c3fc77bfaf38eba144f951ec47696451d5265613ad329465cd8e742`；该摘要和 Mac 回执已核收，完整签名产物在 Mac 保全，不称 Root 独立审计了全部 105 文件。
+
+安装前目标应用查询 exit1 / CoreDevice4016，受信任连接/设备服务不可用。配对记录存在，但 tunnel unavailable，USB 检查未识别目标。**此次未调用 install/launch，最后已验证实装仍为 4bee**，回退可执行文件 SHA `249c932c...` 与既有回执一致。Mac 已请用户接线解锁；待明确恢复后复用本次签好包，在新日志中继续，不重复 probe、不重建/重签，也不卸载清库。Android 仍冻结。
+
+Mac 原始阶段说明见 [设备前置记录](2026-12-01-ios-cloud-list-device-preflight.md)，完整核收文件在 `.cache/ios-cloud-list-background-20261201/device-preflight/root-verified/`。
