@@ -3656,7 +3656,9 @@ private struct AIComposer: View, Equatable {
                     },
                     openScreenShare: screenShareAction,
                     screenShareTitle: screenCapture.isSharing ? "停止共享" : "共享屏幕",
-                    showsVoiceInput: false
+                    showsVoiceInput: false,
+                    // Use IM's tile surface while keeping AI actions and capabilities.
+                    usesWhiteIconTiles: true
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
