@@ -12,4 +12,16 @@ raw ZIP 265,685 B，SHA256 `e537623783bb7d6fd0380aa6d9a87e52edf0643fe8eca8770014
 
 终态已还原原测试源，MySettingsUITests SHA256 `6a54ed418017efb2eb9c206a8dadde14a7f2922e5a8d960a66d5f29924ad0abb` 与 Root Git 精等。普通 build exit0 / 18.093s；既有 `testConversationBarsCoverBottomSafeAreaWithLongContent` exit0 / 34.820s，XCTest 1过0失败（case32.459s，重复摘要行不多计用例）。采集用例与最终普通回归分列，不据此宣称真机已更新。
 
-源包与同场景证据保存在 `.cache/ios-composer-hollow-speaker-20261201/`。整合后交 Mac 正常 device Release、签名核验、同 bundle 更新及 install/launch/两次进程路径绑定；当前真机仍为 fc559806，保全该签包作回退。未收到新安装回执前不计新图标已装机，Android/Cloud 背景/导航渐变及 Desktop 产品不变。
+源包与同场景证据保存在 `.cache/ios-composer-hollow-speaker-20261201/`。模拟器验收结束时真机为 fc559806，保全该签包作回退；整合后交 Mac 正常 device Release、签名核验、同 bundle 更新及 install/launch/两次进程路径绑定，结果见下一节。Android/Cloud 背景/导航渐变及 Desktop 产品不变。
+
+## 真机安装与普通启动通过
+
+产品 exact `376a5d1d06c96c6ba7dd9d010152e126689c080e`，iOS tree `4c524cbe9e0f616eb2c8e8c016b75bd7c81f580e`。最终 safeproof 6,543 B、13MF，SHA256 `fbc2c835067f721ee5fd438553ae0df2cca85c31cf4038c41d6614457f145e12`。Root 核验全部 payload 大小/哈希、三棵 Git 树与两处 committed post、6 Skills 对 exact Git 原文大小/哈希、新签名可执行文件与安装输入/摘要绑定，以及 fc 回退 SHA 对此前已核安装记录的关联。
+
+正常 arm64 device Release exit0 / 109.164s，strict signature exit0，原 team/profile/keychain groups 一致，私有 host 标记 absent；输入可执行文件 99,199,616 B，SHA256 `9f5ec8f7bc586bed7548b952dbd8f0416076b7689c381d6d82653faac28003aa`。此前 fc 可执行文件 SHA256 `dd8dc4abcefdb3b977b41b099977d49dae9075b515c98860ce0f9c1faa03cb74` 的签包已保全。
+
+同 bundle 覆盖安装 exit0 / **56.167s**，普通启动 exit0 / **0.451s**。安装路径变化，启动返回路径匹配新安装位置，两次进程查询回执均命中新路径和 PID **16274**。安装前后版本仍为 4.0.4/239，更新证据使用可执行文件 SHA、install/launch、新路径与 PID，不以版本号代证。
+
+**当前真机已更新到 376a5d1d。** 图标空心效果和两个入口语音/键盘切换的验证来自此前两 theme 模拟器实图与用例；本轮真机验收覆盖安装和普通启动，不宣称真机已复测全部语音流程。未卸载清库、未触发真实录音/消息/模型/上传任务，未读取用户容器内容或做逐字节数据审计。Android tree 保持 `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a`，对应 dbbd 冻结。
+
+完整 Mac 记录见 [空心喇叭真机回执](2026-12-01-ios-composer-speakers-device.md)；核收文件在 `.cache/ios-composer-hollow-speaker-20261201/device-installed/root-verified/`。
