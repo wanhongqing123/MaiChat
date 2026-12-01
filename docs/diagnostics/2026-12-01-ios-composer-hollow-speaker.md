@@ -22,6 +22,6 @@ raw ZIP 265,685 B，SHA256 `e537623783bb7d6fd0380aa6d9a87e52edf0643fe8eca8770014
 
 同 bundle 覆盖安装 exit0 / **56.167s**，普通启动 exit0 / **0.451s**。安装路径变化，启动返回路径匹配新安装位置，两次进程查询回执均命中新路径和 PID **16274**。安装前后版本仍为 4.0.4/239，更新证据使用可执行文件 SHA、install/launch、新路径与 PID，不以版本号代证。
 
-**当前真机已更新到 376a5d1d。** 图标空心效果和两个入口语音/键盘切换的验证来自此前两 theme 模拟器实图与用例；本轮真机验收覆盖安装和普通启动，不宣称真机已复测全部语音流程。未卸载清库、未触发真实录音/消息/模型/上传任务，未读取用户容器内容或做逐字节数据审计。Android tree 保持 `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a`，对应 dbbd 冻结。
+该轮真机更新到 376a5d1d；后续仅恢复 iOS 资料页、scrub 和菜单整合的 `254e1fa6` 已完成覆盖安装，继承两处空心图标，最新状态见 [iOS 三项恢复交付](2026-12-01-ios-three-ui-resume.md)。图标空心效果和两个入口语音/键盘切换的验证来自此前两 theme 模拟器实图与用例；本轮真机验收覆盖安装和普通启动，不宣称真机已复测全部语音流程。未卸载清库、未触发真实录音/消息/模型/上传任务，未读取用户容器内容或做逐字节数据审计。Android tree 保持 `8b1fe34eccfcabdd8d84c946c1bb134a6f145e5a`，对应 dbbd 冻结。
 
 完整 Mac 记录见 [空心喇叭真机回执](2026-12-01-ios-composer-speakers-device.md)；核收文件在 `.cache/ios-composer-hollow-speaker-20261201/device-installed/root-verified/`。

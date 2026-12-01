@@ -26,4 +26,16 @@ Root 在应用前后对暂停快照内 15 个工作文件重新核 SHA，全等�
 
 ## 交付
 
-原归档及 Root 核验、七个 post 全文保存在 `.cache/ios-resumed-three-20261201/`，整合绑定为 `integration-binding.json`。交 Mac 按正常 Release、签名/profile/Skills、同 bundle 覆盖更新及两次新路径/PID 复核，保全当前 376 签包。未收到安装结果前，最近已验证实装仍为 376。Android/Qt/新 Skill 的暂停不因此解除，不分发或安装其新版本。
+原归档及 Root 核验、七个 post 全文保存在 `.cache/ios-resumed-three-20261201/`，整合绑定为 `integration-binding.json`。交 Mac 按正常 Release、签名/profile/Skills、同 bundle 覆盖更新及两次新路径/PID 复核，保全 376 签包。整合时最近已验证实装为 376，后续成功结果见下一节。Android/Qt/新 Skill 的暂停不因此解除，不分发或安装其新版本。
+
+## 真机更新与普通启动已完成
+
+产品 exact `254e1fa613457d3500eec6edc490cbaab618f291`，iOS tree `aa7f1c68b1ef3f64ad7eed760654c67e43ecf5cd`。最终 safeproof 7,964 B、15MF，SHA256 `2923195b2391de139ca7ead86f9cbf798a0c927e54492a08149d69c17dc0d541`。Root 核验全部 payload 大小/哈希、三棵 Git 树、七个 committed posts 与整合绑定全等、6 Skills 对该 exact Git 原文大小/哈希、376 回退产物与此前已核回执一致。内嵌 builtin-files 仍为原 5,993 B / `2f9eda6a...`，未包含暂停的 WIP Skill。
+
+普通 arm64 Release exit0 / 114.688s，strict signature exit0，原 team/profile/keychain groups 一致；输入可执行文件 98,974,976 B，SHA256 `66d79d21df3b82fc14d6a9a79d5568b381cb2a23d5cf16701434a888fe233e2a`。105 文件的 bundle 清单摘要 SHA256 `3de9eebca9e651c0966cc17f7a9e0f7712a093046ce6ddeac2b9173c5c171362` 由 Mac 核验，本包提供该摘要与回执，不称 Root 独立逐文件审计了完整签包。
+
+同 bundle 覆盖安装 exit0 / **59.134s**，普通启动 exit0 / **0.444s**；输入签名可执行文件与 install/launch 摘要绑定一致，安装路径已变化，启动返回新路径匹配。随后两次独立 process 查询均命中新路径和 PID **16425**，原生回执与脱敏结果相互一致。安装前后仍为 4.0.4/239，未以版本号代替产物与运行进程绑定。
+
+**当前 iPhone 已更新到 254e1fa6。** 376 原签包及早先失败记录保留；没有卸载清库、读取用户 DB/内容/密钥/进程内存或执行真实模型/上传任务，未做用户容器逐字节审计。视觉与交互证据保持上述模拟器范围，真机本轮覆盖正常安装与启动。Android、Qt、新共享 Skill 仍暂停，Root 再核暂停快照 15 个源文件 SHA 全等，未编译、分发或安装这些 WIP。
+
+完整 Mac 说明见 [三项 iOS 真机安装](2026-12-01-ios-scrub-profile-menu-device-install.md)，核收文件在 `.cache/ios-resumed-three-20261201/device-installed/root-verified/`。
