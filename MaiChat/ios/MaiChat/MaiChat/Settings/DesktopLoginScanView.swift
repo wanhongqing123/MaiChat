@@ -88,7 +88,7 @@ struct DesktopLoginApprovalView: View {
                        alignment: landscape && isConfirming ? .center : .top)
             }
         }
-        .background(AppAppearance.groupedPage.ignoresSafeArea())
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .appNavigationTitle("扫码登录电脑")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -164,9 +164,9 @@ struct DesktopLoginApprovalView: View {
         VStack(spacing: compact ? 8 : 24) {
             Image(systemName: info.platform == "mac" ? "laptopcomputer" : "desktopcomputer")
                 .font(AppTypography.symbol(size: compact ? 38 : 52, weight: .light))
-                .foregroundStyle(AppAppearance.accent)
+                .foregroundStyle(.blue)
                 .frame(width: compact ? 70 : 96, height: compact ? 70 : 96)
-                .background(AppAppearance.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
             VStack(spacing: 8) {
                 Text("确认电脑登录")
                     .font((compact ? AppTypography.heading : AppTypography.title))
@@ -209,13 +209,15 @@ struct DesktopLoginApprovalView: View {
                 decide(id: id, info: info, expiresAt: expiresAt, approve: true)
             } label: {
                 HStack(spacing: 8) {
-                    if isDeciding && approving { ProgressView().tint(AppAppearance.onAccent) }
+                    if isDeciding && approving { ProgressView().tint(.white) }
                     Text(isDeciding && approving ? "正在确认…" : "确认登录")
                 }
                 .font(AppTypography.body.weight(.semibold))
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, minHeight: compact ? 44 : 54)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.blue)
             .disabled(isDeciding)
             .accessibilityIdentifier("desktop-login-approve")
 
@@ -241,7 +243,7 @@ struct DesktopLoginApprovalView: View {
             } else {
                 Image(systemName: symbol)
                     .font(AppTypography.symbol(size: 58, weight: .light))
-                    .foregroundStyle(title == "已允许电脑登录" ? AppAppearance.success : AppAppearance.accent)
+                    .foregroundStyle(title == "已允许电脑登录" ? Color.green : Color.blue)
                     .frame(height: 70)
             }
             Text(title)
@@ -252,15 +254,18 @@ struct DesktopLoginApprovalView: View {
                 .foregroundStyle(RemoteIMStyle.textSecondary)
                 .multilineTextAlignment(.center)
             if let actionTitle {
-                Button(actionTitle) {
+                Button {
                     if actionTitle == "重新扫码" {
                         generation &+= 1
                         onRescan()
                     } else {
                         dismiss()
                     }
+                } label: {
+                    Text(actionTitle).foregroundStyle(.white)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.blue)
                 .frame(minHeight: 54)
                 .padding(.top, 8)
             }
