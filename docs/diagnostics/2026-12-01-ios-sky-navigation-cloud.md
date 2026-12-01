@@ -22,4 +22,12 @@ Mac 私有 owned UI fixture 的两 theme / nativeBack / plus 开关 / Chat 返�
 
 最终正常回执包 8,842 B，SHA256 `3ee2da6da2c88ed63ecb53e09d0283f6a9c31c13269c8c2b7967d97574290e6a`，Root 核验 12MF 和五个 post 与已审 proposal 全等。三个原正常 UI 槽一起执行 exit 0 / 79.160s（XCTest 3/0，case total 75.589s）：完整 bars 安全区/滑动/composer/tab 32.207s；Cloud 与联系人动作两 theme 24.061s；快速 tab 取消 19.320s。正常 App debug dylib SHA256 `94537d0b12358282ec13ed7f959b145ad9aa6e6cfc130c6bdb3bc8ddec0f2b67`，UITest binary `fd991c1ed421b83d590504d35697dfd0b7d061e5179dd3195d3dafa9be5374ca`，均无私有 fixture 符号；完整回执与 Mac 诊断原文保存在 `icon-only-final/`。
 
-此时真机新签装尚未开始，随后按已授权同 bundle 更新流程核对 exact 源、正常 device Release、签名、install/launch 与进程路径。此前 197 同 bundle 安装及旧 D4/979/失败证据保持保全，不以未变的 4.0.4/239 版本号代替输入产物绑定。用户原会话、真实云盘传输及付费任务不在这些 owned 样本验收范围内。
+此前 197 同 bundle 安装及旧 D4/979/失败证据保持保全，不以未变的 4.0.4/239 版本号代替输入产物绑定。用户原会话、真实云盘传输及付费任务不在这些 owned 样本验收范围内。
+
+## 真机更新：安装前设备服务阻点
+
+新产品 exact 为 `4bee2025bad0f45a8e02ea51fc15c6b8823915f2`，iOS tree `be09971f5d5d9f2ad597444d66ff912b4a5dedef`。Root 核对五个 committed blobs 与已审 post 全等；MaiAgent / Network 树与 197 全等。
+
+Mac 阶段报告：正常 device Release exit 0 / 108.433s，strict signature exit 0，原 profile/keychain groups、6 Skills 与 105MF 核验通过；签好 input App 已保全，报告 SHA256 `249c932c2972e2e4ce720d9f1b6c64986ec1bcb5c2464f03217e698a32ad6387`。这些新真机产物明细待 safeproof 核收，不把阶段消息当成 Root 已逐条核包。
+
+安装前 immediate apps 只读检查 exit 1 / CoreDevice 4016：trusted remoteServiceDiscovery / power / services assertion 不可用。因此**没有执行 install，没有停止或替换手机 App，当前仍是已安装的 197**。Mac 已请求恢复 USB 连接/解锁条件；明确恢复后复用本次签好包，在新日志目录继续安装与启动验证。保全原失败，期间不重复 probe、不重签、不卸载清库。尚无本轮 install/launch/PID-path 成功回执。
