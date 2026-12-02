@@ -3551,8 +3551,10 @@ void MainWindow::applyStyle() {
         #contactProfileAccountTitle { color: #737373; font-size: @metadata; }
         #contactProfileAccountId { color: #171717; font-size: @detail; }
         #contactProfileCopyButton { color: #171717; border: 0; background: transparent; }
+        /* Match the iOS profile action; the deeper sky start preserves white text contrast. */
         #contactProfileMessageButton {
-            background: #171717; color: #ffffff; border: 0;
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #087bb7, stop:1 #2563db);
+            color: #ffffff; border: 0;
             border-radius: 12px; min-height: 44px; font-weight: 600;
         }
         #contactProfileDeleteButton {
