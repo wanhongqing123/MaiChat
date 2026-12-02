@@ -639,12 +639,11 @@ struct AIAssistantView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    if let status {
-                        HStack(spacing: 4) {
-                            Circle().fill(online == true ? AppAppearance.success : Color.gray)
-                                .frame(width: 5, height: 5)
-                            AppText(status).font(AppTypography.metadata)
-                        }
+                    if let online {
+                        // The header's accessibility label retains the state while the visible badge stays compact.
+                        Circle().fill(online ? Color.green : Color.gray)
+                            .frame(width: 4, height: 4)
+                            .accessibilityHidden(true)
                     }
                     if count > 0 { AppText("\(count)").font(AppTypography.metadata) }
                 }

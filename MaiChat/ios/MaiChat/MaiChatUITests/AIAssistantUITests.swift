@@ -4312,6 +4312,35 @@ final class AIAssistantUITests: XCTestCase {
         }
     }
 
+    @MainActor func testDevicePresenceDotsKeepAccessibleStatus() throws {
+        let cases: [(arguments: [String], device: String, status: String)] = [
+            (["--ai-ui-test", "--ai-session-switch-ui-test"], "mac:fixturemac", "离线"),
+            (["--ai-ui-test", "--ai-steering-ui-test", "--ai-question-remote-echo-ui-test"],
+             "mac:owned-question-peer", "在线"),
+        ]
+        for fixture in cases {
+            let app = XCUIApplication()
+            app.launchArguments = fixture.arguments + ["-maichat.notification-preprompt-dismissed", "YES"]
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launch()
+            defer { app.terminate() }
+            if !app.buttons["对话列表"].exists {
+                XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
+                app.buttons["创作中心"].tap()
+            }
+            let drawer = app.buttons["对话列表"]
+            XCTAssertTrue(drawer.waitForExistence(timeout: 10))
+            drawer.tap()
+            let device = app.buttons["ai-session-device-\(fixture.device)"]
+            XCTAssertTrue(device.waitForExistence(timeout: 10))
+            XCTAssertTrue(device.label.contains(fixture.status))
+            let image = XCTAttachment(screenshot: device.screenshot())
+            image.name = "device-presence-dot-\(fixture.status)"
+            image.lifetime = .keepAlways
+            add(image)
+        }
+    }
+
     func testRemoteSessionShowsOwnerAndPreservesCurrentConversationWhenOffline() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--ai-session-switch-ui-test"]
