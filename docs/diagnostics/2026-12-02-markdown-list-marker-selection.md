@@ -17,3 +17,7 @@
 复用现有 MSVC Release 构建目录，通过项目 Windows 测试包装脚本，以原生 windows QPA 串行运行：排版整套24／0、Label整套14／0、View整套36／0，包含表格、代码横向滚动、选择与复制等既有用例。旧失败记录与本轮回执位于 `.cache/markdown-marker-selection-20261202/windows/`。
 
 另在消费者测试文件加入私有鼠标拖选探针，以原生 QPA 鼠标事件正向／反向选择无序和有序列表正文。该槽3／0，选中文字均为 active_token，标记列与未选中时逐像素相同；已查看自有标签的实际截图。私有探针保存作证据并从消费者源码撤回。公开5.0.4资产不回写，Mac的几何、底色、媒体chrome和新增复制图标hunk不在本修复范围。
+
+共享修复提交为 `65c096dc542e9ee253f32ecd7ba5686f3d142239`。撤回消费者覆盖后从该提交构建正常 Windows App，完整 staging 和实际 ZIP 解压的 87 个文件、37 个 PE 依赖均核齐，两个裸 PATH `--smoke` 退出0。EXE SHA256 `6859a78d05a4258c148c11a2ec910e61605f90a659fe3f18c5acb896e7f2c58b`，私有 ZIP SHA256 `221b3da4255c44f52be3bcbe8b6e2395285deb8b14aadff61fdfe4407e7cf258`。版本字段仍为5.0.4，未作为新公开版本发布。
+
+正常构建回执位于 `.cache/markdown-marker-selection-20261202/windows-normal/`。验证后清理展开目录和临时profiles；私有ZIP保留供本轮核对／后续补丁接入，红绿日志、源码覆盖哈希和自有截图保留。没有更换用户运行中的App、修改Android播放覆盖或暂停Skill草稿。
