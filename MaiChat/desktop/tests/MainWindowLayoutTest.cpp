@@ -5796,7 +5796,10 @@ void MainWindowLayoutTest::imagePreviewZoomConvergesWhileClosing() {
     QTest::mouseClick(source, Qt::LeftButton);
     QPointer<ImagePreviewDialog> preview = window.findChild<ImagePreviewDialog*>(QStringLiteral("imagePreviewDialog"));
     QVERIFY(preview && preview->isVisible());
-    QTRY_COMPARE(preview->size(), QSize(640, 480));
+    auto* canvas = preview->findChild<QLabel*>(QStringLiteral("imagePreviewCanvas"));
+    QVERIFY(canvas);
+    // The animation starts with a full-size media canvas inside the white shell.
+    QTRY_COMPARE(canvas->size(), QSize(640, 480));
     QTest::qWait(30);
     const WId identity = preview->winId();
     const QPointF anchor(preview->width() / 4.0, preview->height() / 4.0);
@@ -5902,7 +5905,10 @@ void MainWindowLayoutTest::imagePreviewCloseProgressContinuesWhenGeometryStops()
     QTest::mouseClick(source, Qt::LeftButton);
     QPointer<ImagePreviewDialog> preview = window.findChild<ImagePreviewDialog*>(QStringLiteral("imagePreviewDialog"));
     QVERIFY(preview && preview->isVisible());
-    QTRY_COMPARE(preview->size(), QSize(640, 480));
+    auto* canvas = preview->findChild<QLabel*>(QStringLiteral("imagePreviewCanvas"));
+    QVERIFY(canvas);
+    // The shell added around the media is outside the animated canvas.
+    QTRY_COMPARE(canvas->size(), QSize(640, 480));
     QTest::qWait(30);
     const WId identity = preview->winId();
     const qint64 sourceCacheKey = preview->sourceImage().cacheKey();

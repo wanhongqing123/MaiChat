@@ -1072,12 +1072,16 @@ void AgentPanelSessionTest::taskManagementEntryUsesOrdinaryApiAndClosesOnSession
         this, [&](const QJsonObject& result) { created = result; });
     QTRY_VERIFY(created.value("ok").toBool());
     QTRY_VERIFY(tasks->isVisible() && tasks->isEnabled());
+    harness.panel->raise();
+    harness.panel->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(harness.panel.get()));
     tasks->click();
-    auto* dialog = harness.panel->findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
+    QPointer<QDialog> dialog = harness.panel->findChild<QDialog*>(QStringLiteral("agentSessionTaskDialog"));
     QVERIFY(dialog && dialog->isVisible());
-    auto* list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
+    QPointer<QListWidget> list = dialog->findChild<QListWidget*>(QStringLiteral("agentScheduledTaskList"));
     QVERIFY(list);
-    QTRY_COMPARE(list->count(), 1);
+    // Native focus changes can dismiss a tool window while this asynchronous read completes.
+    QTRY_VERIFY(list && list->count() == 1);
     QVERIFY(!dialog->findChild<QPushButton*>(QStringLiteral("agentScheduledTaskNew")));
     QVERIFY(harness.controller->agent().listMessages(harness.mine.toStdString()).empty());
     harness.panel->openSession(harness.other);
