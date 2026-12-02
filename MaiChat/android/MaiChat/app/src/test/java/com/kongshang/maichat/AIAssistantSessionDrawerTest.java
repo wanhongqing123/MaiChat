@@ -136,8 +136,42 @@ public final class AIAssistantSessionDrawerTest {
         named(panel, "打开对话列表").performClick(); settle(); layout();
         assertNotNull("The same device_name is displayed on iOS, with presence from either catalog projection",
             named(panel, "hongqingwan，在线，1 个对话"));
+        assertDeviceHeaderPresence("hongqingwan，在线，1 个对话", android.graphics.Color.rgb(52, 199, 89));
         assertFalse("Display aggregation must not grant a new command lease to a stale device catalog",
             named(panel, "在hongqingwan上新建对话").isEnabled());
+        remote.put("online", false);
+        panel.onState(new AIAssistantController.State(data, null, "", "", "deepseek-flash",
+            "on-request", "", "", "", 0, false, true));
+        layout();
+        assertDeviceHeaderPresence("hongqingwan，离线，1 个对话", MaiChatTheme.SECONDARY);
+    }
+
+    // Inspect the real header Views: presence is a geometric dot, count stays neutral,
+    // and the existing name accessibility description still conveys the status and count.
+    private void assertDeviceHeaderPresence(String description, int color) {
+        View label = named(panel, description);
+        assertNotNull(label);
+        ViewGroup header = (ViewGroup) label.getParent();
+        View dot = header.getChildAt(1);
+        assertFalse("Presence must not depend on font glyphs", dot instanceof TextView);
+        assertEquals(4, dot.getLayoutParams().width);
+        assertEquals(4, dot.getLayoutParams().height);
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, dot.getImportantForAccessibility());
+        android.graphics.drawable.GradientDrawable shape =
+            (android.graphics.drawable.GradientDrawable) dot.getBackground();
+        assertEquals(android.graphics.drawable.GradientDrawable.OVAL, shape.getShape());
+        assertEquals(color, shape.getColor().getDefaultColor());
+        TextView count = (TextView) header.getChildAt(2);
+        assertEquals("1", count.getText().toString());
+        assertEquals(MaiChatTheme.SECONDARY, count.getCurrentTextColor());
+        for (int i = 0; i < header.getChildCount(); ++i) {
+            View child = header.getChildAt(i);
+            if (!(child instanceof TextView)) continue;
+            String visible = ((TextView) child).getText().toString();
+            assertFalse(visible.contains("在线"));
+            assertFalse(visible.contains("离线"));
+            assertFalse(visible.contains("●"));
+        }
     }
 
     @Test public void remoteCreateUsesTheIOSBlueActionColor() {

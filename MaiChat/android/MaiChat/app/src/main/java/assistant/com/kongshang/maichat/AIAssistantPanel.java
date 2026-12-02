@@ -2315,9 +2315,23 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             refreshSessionDrawer();
         });
         header.addView(label, new LayoutParams(0, dp(34), 1));
-        TextView status = text((device == null ? "" : online ? "● 在线  " : "● 离线  ")
-            + (count > 0 ? count : ""), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        header.addView(status, new LayoutParams(-2, -2));
+        if (device != null) {
+            // Presence uses a quiet geometric 4dp dot, independent of text scaling.
+            // The name's accessibility description carries the status; counts stay neutral.
+            View presence = new View(activity);
+            android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
+            dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            dot.setColor(online ? Color.rgb(52, 199, 89) : MaiChatTheme.SECONDARY);
+            presence.setBackground(dot);
+            presence.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LayoutParams presenceParams = new LayoutParams(dp(4), dp(4));
+            presenceParams.setMarginStart(dp(4));
+            presenceParams.setMarginEnd(dp(6));
+            header.addView(presence, presenceParams);
+        }
+        TextView sessionCount = text(count > 0 ? String.valueOf(count) : "",
+            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        header.addView(sessionCount, new LayoutParams(-2, -2));
         if (device != null) {
             ImageButton create = headerIcon(R.drawable.ic_ai_add, "在" + name + "上新建对话", v -> {
                 if (sessionActionsBlocked()) return;

@@ -97,16 +97,15 @@ public:
             int textRight = badge.left() - UiZoom::s(8);
             if (remote) {
                 const bool online = index.data(Qt::UserRole + 6).toBool();
-                const QRect status(textRight - UiZoom::s(38), card.top(),
-                                   UiZoom::s(38), card.height());
-                painter->setPen(online ? UiPalette::resolveColor(QColor(QStringLiteral("#737373"))) :
-                                         UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
-                font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
-                font.setBold(false);
-                painter->setFont(font);
-                painter->drawText(status, Qt::AlignVCenter | Qt::AlignRight,
-                                  online ? QStringLiteral("在线") : QStringLiteral("离线"));
-                textRight = status.left() - UiZoom::s(5);
+                // Presence is a small semantic dot, separate from the neutral count.
+                const int diameter = UiZoom::s(4);
+                const QRect status(textRight - diameter, centerY - diameter / 2,
+                                   diameter, diameter);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(online ? QColor(QStringLiteral("#34c759")) :
+                    UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
+                painter->drawEllipse(status);
+                textRight = status.left() - UiZoom::s(8);
                 if (online) textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
             } else {
                 textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
@@ -446,7 +445,10 @@ void AgentSessionList::refresh() {
         item->setData(Qt::UserRole + 7, remote);
         item->setData(Qt::UserRole + 8, collapsed);
         item->setData(Qt::UserRole + 9, device);
-        if (!remote || online) item->setToolTip(QStringLiteral("点 + 可在此设备新建对话"));
+        const QString presence = remote ? (online ? QStringLiteral("在线") : QStringLiteral("离线")) : QStringLiteral("本机");
+        item->setData(Qt::AccessibleTextRole,
+            QStringLiteral("%1，%2，%3 个对话").arg(label, presence).arg(count));
+        item->setToolTip(!remote || online ? presence + QStringLiteral("；点 + 可在此设备新建对话") : presence);
         item->setFlags(Qt::ItemIsEnabled);
         item->setSizeHint(QSize(0, UiZoom::s(42)));
         runtime_->list->addItem(item);
