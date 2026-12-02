@@ -3385,6 +3385,12 @@ void MainWindow::applyStyle() {
             color: #171717;
             font-size: @detail;
         }
+        /* Qt adds left padding to every tooltip margin, so keep its CSS box small. */
+        QToolTip {
+            font-family: @font;
+            font-size: @metadata;
+            padding: 2px 1px;
+        }
         #navLogoContainer {
             background: transparent;
         }
@@ -3757,6 +3763,10 @@ void MainWindow::applyStyle() {
         }
         QSplitter::handle:hover {
             background: transparent;
+        }
+        /* Distinguish the conversation column without widening its drag handle. */
+        QSplitter#contentSplitter::handle:horizontal {
+            background: #dedede;
         }
     )");
 #ifdef Q_OS_MACOS

@@ -353,6 +353,7 @@ private slots:
     void composerDraftAndQuoteStayWithTheirContact();
     void attachmentDraftStaysWithItsContact();
     void inlineImageTypingReusesDecodedResource();
+    void remoteHoverTooltipUsesLightOutline_data();
     void remoteHoverTooltipUsesLightOutline();
     void sentImageDoesNotReturnAsDraftDuringConversationChange();
     void contactsCurrentSelectionDoesNotLeaveContactsPage();
@@ -1989,6 +1990,15 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
     QVERIFY(gap > 0);
     auto* handle = splitter->handle(1);
     QVERIFY(handle != nullptr);
+    if (name == QStringLiteral("contentSplitter")) {
+        const QPixmap capture = window.grab();
+        const QPoint sample = handle->mapTo(&window, handle->contentsRect().center());
+        const qreal dpr = capture.devicePixelRatioF();
+        QCOMPARE(capture.toImage().pixelColor(qRound(sample.x() * dpr), qRound(sample.y() * dpr)),
+                 UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))));
+        const QString evidence = qEnvironmentVariable("MAICHAT_CAPTURE_SIDEBAR");
+        if (!evidence.isEmpty() && qFuzzyCompare(zoom, 1.0)) QVERIFY(capture.save(evidence));
+    }
     // Qt 会把 1px 分隔条的鼠标区域扩展到相邻控件；
     // 可见细线不能因此变成只有一像素宽的拖动目标。
     const int grabSize = horizontal ? handle->width() : handle->height();
@@ -3151,7 +3161,30 @@ void MainWindowLayoutTest::composerDraftAndQuoteStayWithTheirContact() {
     QVERIFY(replyBar->isVisible());
 }
 
+void MainWindowLayoutTest::remoteHoverTooltipUsesLightOutline_data() {
+    QTest::addColumn<qreal>("zoom");
+    QTest::addColumn<QString>("preset");
+    QTest::newRow("small") << 0.8 << QStringLiteral("small");
+    QTest::newRow("standard") << 1.0 << QStringLiteral("standard");
+    QTest::newRow("large") << 1.5 << QStringLiteral("large");
+    QTest::newRow("extraLarge") << 2.0 << QStringLiteral("extraLarge");
+}
+
 void MainWindowLayoutTest::remoteHoverTooltipUsesLightOutline() {
+    QFETCH(qreal, zoom);
+    QFETCH(QString, preset);
+    const qreal oldZoom = UiZoom::factor();
+    const QString oldPreset = UiZoom::textPreset();
+    const QFont oldFont = QApplication::font();
+    const auto restore = qScopeGuard([=] {
+        UiZoom::setFactor(oldZoom);
+        UiZoom::setTextPreset(oldPreset);
+        UiZoom::refreshText();
+        QApplication::setFont(oldFont);
+    });
+    UiZoom::setFactor(zoom);
+    UiZoom::setTextPreset(preset);
+    UiZoom::refreshText();
     RemoteIMApplication app(QStringLiteral("owned-tooltip"), std::make_unique<FakeRemoteIMClient>());
     app.addContact(QStringLiteral("owned-peer"), QStringLiteral("Owned peer"));
     app.selectPeer(QStringLiteral("owned-peer"));
@@ -3187,9 +3220,20 @@ void MainWindowLayoutTest::remoteHoverTooltipUsesLightOutline() {
     };
     const auto hide = qScopeGuard([] { QToolTip::hideText(); });
     QTRY_VERIFY(locate());
+    qInfo() << "HOVER_GEOMETRY" << tooltip->size() << "font" << tooltip->font().pixelSize()
+            << "metadata" << UiZoom::textPixels(UiZoom::TextRole::Metadata)
+            << "fontHeight" << tooltip->fontMetrics().height()
+            << "margin" << qobject_cast<QLabel*>(tooltip)->margin()
+            << "contents" << tooltip->contentsMargins();
+    QCOMPARE(tooltip->font().pixelSize(), UiZoom::textPixels(UiZoom::TextRole::Metadata));
+    QVERIFY(tooltip->height() <= tooltip->fontMetrics().height() + qMax(16, UiZoom::s(16)));
     const QImage pixels = tooltip->grab().toImage();
     const QByteArray capture = qgetenv("MAICHAT_CAPTURE_TOOLTIP");
-    if (!capture.isEmpty()) QVERIFY(pixels.save(QString::fromUtf8(capture)));
+    if (!capture.isEmpty()) {
+        const QFileInfo file(QString::fromUtf8(capture));
+        const QString name = file.completeBaseName() + '-' + QString::fromLatin1(QTest::currentDataTag()) + ".png";
+        QVERIFY(pixels.save(QDir(file.absolutePath()).filePath(name)));
+    }
     const int middle = pixels.width() / 2;
     QCOMPARE(pixels.pixelColor(middle, 0), QColor(QStringLiteral("#dedede")));
     QCOMPARE(pixels.pixelColor(middle, pixels.height() - 3), QColor(Qt::white));
