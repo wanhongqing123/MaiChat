@@ -1996,6 +1996,12 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
         const qreal dpr = capture.devicePixelRatioF();
         QCOMPARE(capture.toImage().pixelColor(qRound(sample.x() * dpr), qRound(sample.y() * dpr)),
                  UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))));
+        auto* headerDivider = window.findChild<QFrame*>(QStringLiteral("conversationHeaderDivider"));
+        QVERIFY(headerDivider);
+        QCOMPARE(headerDivider->height(), 1);
+        const QPoint headerSample = headerDivider->mapTo(&window, headerDivider->rect().center());
+        QCOMPARE(capture.toImage().pixelColor(qRound(headerSample.x() * dpr), qRound(headerSample.y() * dpr)),
+                 UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))));
         const QString evidence = qEnvironmentVariable("MAICHAT_CAPTURE_SIDEBAR");
         if (!evidence.isEmpty() && qFuzzyCompare(zoom, 1.0)) QVERIFY(capture.save(evidence));
     }

@@ -2532,6 +2532,10 @@ void MainWindow::buildUi() {
       new ConversationListDelegate(conversationList_));
 
   conversationLayout->addLayout(conversationHeader);
+  auto *conversationHeaderDivider = new QFrame(conversationPane);
+  conversationHeaderDivider->setObjectName(QStringLiteral("conversationHeaderDivider"));
+  conversationHeaderDivider->setFixedHeight(1);
+  conversationLayout->addWidget(conversationHeaderDivider);
   conversationLayout->addWidget(conversationList_, 1);
 
   chatConversationStack_ = new QStackedWidget(messagesPage_);
@@ -3469,6 +3473,7 @@ void MainWindow::applyStyle() {
             background: #fafafa;
             border: 0;
         }
+        #conversationHeaderDivider {background:#dedede;border:0;}
         #conversationSectionTitle {
             color: #171717;
             font-size: @title;
