@@ -54,6 +54,8 @@ private slots:
     void codeViewportScrollsLocallyAndPreservesSourceOffsets();
     void paintsWithoutTouchingOutsideTheClip();
     void listMarkersStayOutOfTheCopiedText();
+    void decorativeMarkersIgnoreTextSelection_data();
+    void decorativeMarkersIgnoreTextSelection();
     void deepIndentStopsGrowing();
 };
 
@@ -421,6 +423,40 @@ void MarkdownLayoutTest::paintsWithoutTouchingOutsideTheClip() {
             QCOMPARE(below.pixel(x, y), qRgb(255, 255, 255));
         }
     }
+}
+
+void MarkdownLayoutTest::decorativeMarkersIgnoreTextSelection_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::newRow("bullet") << QStringLiteral("- Prefix\n- `active_token`");
+    QTest::newRow("number") << QStringLiteral("10. Prefix\n11. `active_token`");
+}
+
+void MarkdownLayoutTest::decorativeMarkersIgnoreTextSelection() {
+    QFETCH(QString, markdown);
+    auto theme = MarkdownTheme::standard(1.0);
+    theme.listMarkerWidth = 48;
+    theme.selection = QColor(QStringLiteral("#55ccff"));
+    MarkdownLayout layout;
+    layout.layout(MarkdownDocument::parse(markdown), theme, 500);
+    const auto render = [&] {
+        QImage image(500, qCeil(layout.height()), QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        layout.paint(&painter, QPointF(0, 0));
+        return image;
+    };
+    const QImage before = render();
+    const int start = layout.selectableText().indexOf(QStringLiteral("active_token"));
+    QVERIFY(start > 0);
+    layout.setSelection(start, start + 12);
+    QCOMPARE(layout.selectedText(), QStringLiteral("active_token"));
+    const QImage selected = render();
+    // Selecting the next item's body must not recolor the preceding marker.
+    const QRect gutter(0, 0, theme.listMarkerWidth, before.height());
+    QCOMPARE(selected.copy(gutter), before.copy(gutter));
+    QVERIFY(selected != before); // The body really is highlighted.
+    layout.clearSelection();
+    QCOMPARE(layout.positionAt(QPointF(theme.listMarkerWidth - 1, theme.bodyPixelSize / 2.0)), 0);
 }
 
 void MarkdownLayoutTest::listMarkersStayOutOfTheCopiedText() {

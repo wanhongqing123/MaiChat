@@ -25,7 +25,9 @@ struct TextRun {
     qreal width = 0;
     qreal height = 0;
     int codeBlock = -1;
-    // 这段文字在 selectableText 里的起点，选区和复制都按这个换算。
+    // Decorative markers paint normally but have no position in selectableText.
+    bool selectable = true;
+    // Selectable runs use this offset for selection and copying.
     int textStart = 0;
     struct Link {
         int start = 0;
@@ -335,6 +337,7 @@ private:
         run.layout = std::make_unique<QTextLayout>(layoutText, base);
         run.position = QPointF(x, y);
         run.width = qMax<qreal>(avail, 1);
+        run.selectable = selectable;
         run.textStart = out_.text.size();
         run.links = links;
 
@@ -905,7 +908,7 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
         if (clipped && !clip.intersects(code ? codeClip : bounds)) continue;
 
         QVector<QTextLayout::FormatRange> selections;
-        if (to > from) {
+        if (run.selectable && to > from) {
             const int length = run.layout->text().size();
             const int start = qMax(0, from - run.textStart);
             const int end = qMin(length, to - run.textStart);
@@ -969,6 +972,8 @@ int MarkdownLayout::positionAt(const QPointF& point, const QHash<int, qreal>& co
     const TextRun* best = nullptr;
     qreal bestDistance = 0;
     for (const TextRun& run : impl_->runs) {
+        // A marker shares the following body's offset but is never a cursor target.
+        if (!run.selectable) continue;
         // Selecting by y alone sends every column of a table row to its first
         // cell. Use the nearest content rectangle in both axes; blank space
         // between rows still selects the nearest text instead of losing a drag.
