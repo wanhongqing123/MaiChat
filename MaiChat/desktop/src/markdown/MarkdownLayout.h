@@ -22,6 +22,8 @@ struct MarkdownCodeBlockViewport {
     QRectF viewport;
     qreal contentWidth = 0;
     qreal zoom = 1;
+    QRectF copyButton;
+    QString copyText;
 
     qreal maximumOffset() const { return qMax<qreal>(0, contentWidth - viewport.width()); }
     QRectF scrollTrack() const {

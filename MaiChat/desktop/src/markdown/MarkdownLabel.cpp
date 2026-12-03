@@ -15,11 +15,13 @@
 #include "markdown/MarkdownLayout.h"
 #include "markdown/MarkdownLayoutCache.h"
 #include "markdown/MarkdownCodeScrollState.h"
+#include "markdown/MarkdownCodeCopyButtons.h"
 
 struct MarkdownLabel::Runtime {
     MarkdownTheme theme = MarkdownTheme::standard(1.0);
     MarkdownDocument document;
     MarkdownCodeScrollState codeScroll;
+    MarkdownCodeCopyButtons copyButtons;
 
     QString noteText;
     QColor noteColor;
@@ -113,6 +115,7 @@ void MarkdownLabel::setTrailingNote(const QString& text, const QColor& color, in
 // 一条消息光是建起来就要排四次，三次是白排的（两次在错的宽度上，一次被下一次
 // 覆盖）。现在等到真要用的时候（量高度或者绘制）再排，那时宽度也定了。
 void MarkdownLabel::invalidate() {
+    runtime_->copyButtons.clear();
     returnLayoutToCache();
     runtime_->laidOutWidth = -1;
     runtime_->probedWidth = -1;
@@ -308,6 +311,10 @@ void MarkdownLabel::paintEvent(QPaintEvent* event) {
     // 这里直接画就会按 120 折行：一句话被切成好几行，右边大片空白。
     // 缓存命中时这一句是免费的。
     ensureLayout(qMax(width(), kMinimumLayoutWidth));
+
+    QVector<MarkdownCodeCopyTarget> targets;
+    MarkdownCodeCopyButtons::appendTargets(runtime_->layout, QPointF(), visibleRegion().boundingRect(), targets);
+    runtime_->copyButtons.update(this, targets, runtime_->theme);
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);

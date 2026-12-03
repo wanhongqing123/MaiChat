@@ -5,8 +5,10 @@
 #include <QClipboard>
 #include <QTest>
 #include <QWidget>
+#include <QToolButton>
 #include <QWindow>
 #include <QtMath>
+#include <algorithm>
 
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownDocument.h"
@@ -22,6 +24,7 @@ class MarkdownLabelTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void codeCopyButtonsKeepWholeBlocksAndFollowReplacement();
     void reportsTallerWhenNarrower();
     void measuringAnotherWidthDoesNotStickToIt();
     void trailingNoteStaysOnTheLastLine();
@@ -50,6 +53,52 @@ QString longText() {
 }
 
 }  // namespace
+
+void MarkdownLabelTest::codeCopyButtonsKeepWholeBlocksAndFollowReplacement() {
+    const QString first = QStringLiteral("    first\n\n\tindented tail\n");
+    const QString second = QStringLiteral("HEAD_") + QStringLiteral("0123456789").repeated(30)
+        + QStringLiteral("_TAIL\n");
+    MarkdownLabel label;
+    label.setTheme(theme());
+    label.setMarkdown(QStringLiteral("```cpp\n") + first + QStringLiteral("```\n\n```text\n")
+                      + second + QStringLiteral("```"));
+    label.resize(340, label.heightForWidth(340));
+    label.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&label));
+    label.grab(); // Materialize visible copy controls on the actual rendered label.
+    auto buttons = label.findChildren<QToolButton*>(QStringLiteral("markdownCodeCopyButton"));
+    QCOMPARE(buttons.size(), 2);
+    std::sort(buttons.begin(), buttons.end(), [](auto* a, auto* b) { return a->y() < b->y(); });
+    for (auto* button : buttons) {
+        QVERIFY(button->isVisible());
+        QVERIFY(label.rect().contains(button->geometry()));
+        QCOMPARE(button->accessibleName(), QStringLiteral("复制代码"));
+    }
+    const QString capture = qEnvironmentVariable("MAICHAT_CODE_COPY_LABEL_IMAGE");
+    if (!capture.isEmpty()) QVERIFY(label.grab().save(capture));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+        label.selectAll();
+        const auto selection = label.selectedText();
+        for (int index = 0; index < buttons.size(); ++index) {
+            if (index == 0) QTest::mouseClick(buttons[index], Qt::LeftButton);
+            else QTest::keyClick(buttons[index], Qt::Key_Space);
+            QCOMPARE(QApplication::clipboard()->text(), index == 0 ? first : second);
+            QCOMPARE(buttons[index]->accessibleName(), QStringLiteral("代码已复制"));
+            QCOMPARE(label.selectedText(), selection);
+        }
+    }
+    label.setMarkdown(QStringLiteral("Replacement without code"));
+    QCoreApplication::processEvents();
+    for (auto* button : buttons) QVERIFY(!button->isVisible());
+    label.setMarkdown(QStringLiteral("```text\nnew block\n```"));
+    label.grab();
+    QTRY_VERIFY(buttons.first()->isVisible());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+        QTest::mouseClick(buttons.first(), Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("new block\n"));
+        QTRY_COMPARE(buttons.first()->accessibleName(), QStringLiteral("复制代码"));
+    }
+}
 
 void MarkdownLabelTest::reportsTallerWhenNarrower() {
     MarkdownLabel label;

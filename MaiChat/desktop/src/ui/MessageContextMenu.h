@@ -11,6 +11,7 @@
 #include <QGraphicsDropShadowEffect>
 
 #include "ui/UiZoom.h"
+#include "ui/CopyIcon.h"
 #include "widgets/ActionPopup.h"
 
 namespace MessageContextMenu {
@@ -19,17 +20,14 @@ enum class Icon { Copy, SelectAll, Reply };
 
 // Keep the same 48px source geometry as the existing IM line icons.
 inline QIcon icon(Icon kind, const QColor& color = UiPalette::resolveColor(QColor(QStringLiteral("#525252")))) {
+    if (kind == Icon::Copy) return makeCopyIcon(color);
     QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(QPen(color, 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
-    if (kind == Icon::Copy) {
-        painter.drawRoundedRect(QRectF(16, 9, 22, 22), 5, 5);
-        painter.setBrush(Qt::white);
-        painter.drawRoundedRect(QRectF(10, 16, 22, 22), 5, 5);
-    } else if (kind == Icon::SelectAll) {
+    if (kind == Icon::SelectAll) {
         QPen pen(color, 4, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
         pen.setDashPattern({2.4, 2.4});
         painter.setPen(pen);

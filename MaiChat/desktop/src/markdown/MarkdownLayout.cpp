@@ -540,7 +540,10 @@ private:
         const qreal top = y;
         const auto firstRun = out_.runs.size();
         const qreal innerX = x + theme_.codePadding;
-        const qreal innerAvail = qMax<qreal>(avail - 2 * theme_.codePadding, 1);
+        // Reserve a control lane so copying remains available beside long code.
+        const qreal copySize = qMin<qreal>(24 * theme_.zoom, qMax<qreal>(0, avail - 2 * theme_.codePadding));
+        const qreal copyGap = copySize > 0 ? 4 * theme_.zoom : 0;
+        const qreal innerAvail = qMax<qreal>(avail - 2 * theme_.codePadding - copySize - copyGap, 1);
         y += theme_.codePadding;
 
         const QFont font = codeFont();
@@ -576,9 +579,12 @@ private:
             out_.runs[run].codeBlock = index;
             contentWidth = qMax(contentWidth, out_.runs[run].layout->maximumWidth());
         }
+        const qreal buttonSide = qMin(copySize, qMax<qreal>(0, y - top - 8 * theme_.zoom));
+        const QRectF copyButton(x + avail - theme_.codePadding - buttonSide,
+                               top + 4 * theme_.zoom, buttonSide, buttonSide);
         out_.codeBlocks.push_back({background.rect,
             QRectF(innerX, top + theme_.codePadding, innerAvail, y - top - 2 * theme_.codePadding),
-            contentWidth, theme_.zoom});
+            contentWidth, theme_.zoom, copyButton, block.copyCode.isNull() ? block.code : block.copyCode});
         return y;
     }
 

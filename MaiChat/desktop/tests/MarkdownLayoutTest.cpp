@@ -36,6 +36,7 @@ class MarkdownLayoutTest : public QObject {
 
 private slots:
     void typographyDoesNotInheritPlatformApplicationFonts();
+    void codeCopyControlsStayInsideBlocksAndOutsideSourceViewport();
     void emptyDocumentTakesNoSpace();
     void narrowerWidthWrapsTaller();
     void chatSourceLinesStayOnDistinctVisualLines();
@@ -58,6 +59,23 @@ private slots:
     void decorativeMarkersIgnoreTextSelection();
     void deepIndentStopsGrowing();
 };
+
+void MarkdownLayoutTest::codeCopyControlsStayInsideBlocksAndOutsideSourceViewport() {
+    const QString code = QStringLiteral("    a = 1;\n\n\treturn a;\n");
+    for (qreal zoom : {0.8, 1.0, 1.5, 2.0}) {
+        MarkdownLayout layout;
+        layout.layout(MarkdownDocument::parse(QStringLiteral("> > ```cpp\n> > ")
+                      + code.split(QLatin1Char('\n')).join(QStringLiteral("\n> > "))
+                      + QStringLiteral("```")), MarkdownTheme::standard(zoom), 320 * zoom);
+        QCOMPARE(layout.codeBlocks().size(), 1);
+        const auto block = layout.codeBlocks().first();
+        QCOMPARE(block.copyText, code);
+        QVERIFY(!block.copyButton.isEmpty());
+        QVERIFY(block.bounds.contains(block.copyButton));
+        QVERIFY(!block.viewport.intersects(block.copyButton));
+        QVERIFY(!block.scrollTrack().intersects(block.copyButton));
+    }
+}
 
 void MarkdownLayoutTest::typographyDoesNotInheritPlatformApplicationFonts() {
     const QFont original = QApplication::font();

@@ -30,6 +30,7 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownLayout.h"
 #include "markdown/MarkdownCodeScrollState.h"
+#include "markdown/MarkdownCodeCopyButtons.h"
 
 // 一条内容。位置都在**内容坐标系**里：y 从整片的顶上算起，和滚动位置无关。
 struct MarkdownViewItem {
@@ -75,8 +76,7 @@ using Item = MarkdownViewItem;
 // 调用方 setFixedHeight 之后它一点不变——工具卡展开了这儿还按旧高度留位，
 // 卡片就会盖住下一条消息。这里按 Qt 布局的规矩来：先问 heightForWidth，
 // 没有就用 sizeHint，最后夹到 [minimumHeight, maximumHeight] 之间。
-// 给它留多宽。不想撑满的部件（工具卡：横向策略 Fixed / Maximum）按自己的
-// sizeHint 走，靠左摆——撑满会让一条注记看起来比回答还重要。
+// Fixed / Maximum 部件按 sizeHint 靠左布局，Expanding 部件使用会话列的可用宽度。
 int widgetSlotWidth(const QWidget* widget, int available) {
     const QSizePolicy::Policy policy = widget->sizePolicy().horizontalPolicy();
     if (policy != QSizePolicy::Fixed && policy != QSizePolicy::Maximum) return available;
@@ -109,6 +109,7 @@ struct MarkdownView::Runtime {
     int batchDepth = 0;
     bool layoutDirty = false;
     QString draggingCodeItem;
+    MarkdownCodeCopyButtons copyButtons;
 
     // 贴底跟随。用户自己往上滚过就停掉——正在看历史却被拽回底部很烦。
     bool stickToBottom = true;
@@ -444,6 +445,8 @@ std::shared_ptr<MarkdownView::PageState> MarkdownView::takePage() {
     // but an abandoned drag must never continue onto another session's items.
     runtime_->selecting = false;
     runtime_->draggingCodeItem.clear();
+    // A detached session must not leave active copy controls on the next page.
+    runtime_->copyButtons.clear();
     for (const auto& item : runtime_->items) {
         item->codeScroll.release();
         if (!item->widget) continue;
@@ -524,6 +527,7 @@ void MarkdownView::restorePage(const std::shared_ptr<PageState>& page) {
 }
 
 void MarkdownView::clear() {
+    runtime_->copyButtons.clear();
     for (const std::unique_ptr<Item>& item : runtime_->items) {
         if (item->widget == nullptr) continue;
         // deleteLater 要等下一轮事件循环才真正销毁；不先 hide 的话，这段窗口期里
@@ -669,8 +673,13 @@ void MarkdownView::updateScrollRange() {
 
 void MarkdownView::positionWidgets() {
     const int offset = verticalScrollBar()->value();
+    const QRectF visibleArea(0, 0, viewport()->width(), viewport()->height());
+    QVector<MarkdownCodeCopyTarget> targets;
     for (const std::unique_ptr<Item>& item : runtime_->items) {
-        if (item->widget == nullptr) continue;
+        if (item->widget == nullptr) {
+            MarkdownCodeCopyButtons::appendTargets(item->layout, item->origin - QPointF(0, offset), visibleArea, targets);
+            continue;
+        }
         const QRectF frame = item->frame.translated(0, -offset);
         // 滚出可见区就藏起来：Qt 不会自己裁部件，留着会盖在别的东西上面。
         const bool visible = frame.bottom() >= 0 && frame.top() <= viewport()->height();
@@ -678,6 +687,7 @@ void MarkdownView::positionWidgets() {
         if (!visible) continue;
         item->widget->setGeometry(frame.toRect());
     }
+    runtime_->copyButtons.update(viewport(), targets, runtime_->theme);
 }
 
 void MarkdownView::paintEvent(QPaintEvent* event) {

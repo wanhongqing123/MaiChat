@@ -28,6 +28,10 @@ private slots:
     void parsesParagraphsAndHeadings();
     void stacksInlineStyles();
     void keepsCodeBlockVerbatim();
+    void keepsCodeCopyIndentation_data();
+    void keepsCodeCopyIndentation();
+    void replacesNullCodeForCopy();
+    void limitsCodeCopyInPreview();
     void keepsFencedCodeInsideListItem();
     void flattensNestedLists();
     void readsTaskListsAndOrderedNumbers();
@@ -142,27 +146,99 @@ void MarkdownDocumentTest::stacksInlineStyles() {
 }
 
 void MarkdownDocumentTest::keepsCodeBlockVerbatim() {
-    // 代码块要一个字符都不改：复制按钮复制的就是它。
-    const MarkdownDocument document = MarkdownDocument::parse(
-        QStringLiteral("```cpp\nint main() {\n    return **0**;\n}\n```"));
+    // 代码内容不解析行内语法，渲染及复制各自保留相应的缩进表示。
+    const MarkdownDocument document =
+        MarkdownDocument::parse(QStringLiteral("```cpp\nint main() {\n    return **0**;\n}\n```"));
     QCOMPARE(document.blocks().size(), 1);
     const MarkdownBlock& block = document.blocks()[0];
     QCOMPARE(block.kind, MarkdownBlockKind::Code);
     QCOMPARE(block.language, QStringLiteral("cpp"));
     // 里面的 ** 不是粗体，是代码。缩进也要原样保留。
     QCOMPARE(block.code, QStringLiteral("int main() {\n    return **0**;\n}\n"));
+    QVERIFY(block.copyCode.isNull());
+}
+
+void MarkdownDocumentTest::keepsCodeCopyIndentation_data() {
+    QTest::addColumn<QString>("markdown");
+    QTest::addColumn<QString>("rendered");
+    QTest::addColumn<QString>("copied");
+    QTest::newRow("fenced-tabs") << QStringLiteral("```text\n\talpha\n\t\tbeta\n \tspace\n```")
+                                 << QStringLiteral("    alpha\n        beta\n    space\n")
+                                 << QStringLiteral("\talpha\n\t\tbeta\n \tspace\n");
+    QTest::newRow("quoted-tabs") << QStringLiteral("> ```\n> \talpha\n> \t\tbeta\n> ```")
+                                 << QStringLiteral("  alpha\n      beta\n") << QStringLiteral("\talpha\n\t\tbeta\n");
+    QTest::newRow("nested-quoted-tab") << QStringLiteral("> > ```\n> > \talpha\n> > ```")
+                                       << QStringLiteral("    alpha\n") << QStringLiteral("\talpha\n");
+    QTest::newRow("quote-consumes-part-of-tab")
+        << QStringLiteral("> ```\n>\talpha\n> ```") << QStringLiteral("  alpha\n") << QStringLiteral("  alpha\n");
+    QTest::newRow("fence-indent-and-partial-tab")
+        << QStringLiteral("  ```\n  \talpha\n\tbeta\n  ```") << QStringLiteral("  alpha\n  beta\n")
+        << QStringLiteral("\talpha\n  beta\n");
+    QTest::newRow("indented-code-tabs") << QStringLiteral("\t\talpha\n\t    beta\n")
+                                        << QStringLiteral("    alpha\n    beta\n")
+                                        << QStringLiteral("\talpha\n    beta\n");
+    QTest::newRow("blank-lines-around-and-between-source-lines")
+        << QStringLiteral("```\n\t\n\talpha\n \t\n\tbeta\n\t\n```")
+        << QStringLiteral("    \n    alpha\n    \n    beta\n    \n")
+        << QStringLiteral("\t\n\talpha\n \t\n\tbeta\n\t\n");
+    QTest::newRow("quoted-blank-lines") << QStringLiteral("> ```\n> \t\n> \talpha\n> \t\n> ```")
+                                        << QStringLiteral("  \n  alpha\n  \n") << QStringLiteral("\t\n\talpha\n\t\n");
+    // 全为空白的代码块没有源正文回调，保留规范化空白及行数，不猜测围栏位置。
+    QTest::newRow("only-blank-lines-without-source-anchor")
+        << QStringLiteral("```\n\t\n \t\n```") << QStringLiteral("    \n    \n") << QStringLiteral("    \n    \n");
+    QTest::newRow("crlf-source-lines") << QStringLiteral("```\r\n\t\r\n\talpha\r\n\t\r\n```\r\n")
+                                       << QStringLiteral("    \n    alpha\n    \n")
+                                       << QStringLiteral("\t\n\talpha\n\t\n");
+    QTest::newRow("unfinished-fence-at-eof")
+        << QStringLiteral("```\n\talpha") << QStringLiteral("    alpha\n") << QStringLiteral("\talpha\n");
+}
+
+void MarkdownDocumentTest::keepsCodeCopyIndentation() {
+    QFETCH(QString, markdown);
+    QFETCH(QString, rendered);
+    QFETCH(QString, copied);
+    const auto document = MarkdownDocument::parse(markdown);
+    QCOMPARE(document.blocks().size(), 1);
+    const auto& block = document.blocks().first();
+    QCOMPARE(block.kind, MarkdownBlockKind::Code);
+    QCOMPARE(block.code, rendered);
+    QCOMPARE(block.copyCode.isNull() ? block.code : block.copyCode, copied);
+    if (copied != rendered) QVERIFY(!block.copyCode.isNull());
+    QCOMPARE(document.source(), markdown);
+}
+
+void MarkdownDocumentTest::replacesNullCodeForCopy() {
+    const QString markdown =
+        QStringLiteral("```\n\t") + QChar(0) + QStringLiteral("x\n\t") + QChar(0) + QStringLiteral("\n\talpha\n```");
+    const auto document = MarkdownDocument::parse(markdown);
+    QCOMPARE(document.blocks().size(), 1);
+    const auto& block = document.blocks().first();
+    QCOMPARE(block.code, QStringLiteral("    \ufffdx\n    \ufffd\n    alpha\n"));
+    QCOMPARE(block.copyCode, QStringLiteral("\t\ufffdx\n\t\ufffd\n\talpha\n"));
+    QVERIFY(!block.copyCode.contains(QChar(0)));
+    QVERIFY(block.spans.isEmpty());
+}
+
+void MarkdownDocumentTest::limitsCodeCopyInPreview() {
+    const auto document = MarkdownDocument::parse(QStringLiteral("```\n\talpha\n\tbeta\n```"));
+    const auto complete = document.prefixForPreview(1, 100);
+    QCOMPARE(complete.blocks().first().copyCode, document.blocks().first().copyCode);
+    const auto clipped = document.prefixForPreview(1, 5);
+    QCOMPARE(clipped.blocks().first().code, QStringLiteral("    a"));
+    QVERIFY(clipped.blocks().first().copyCode.isNull());
+    QCOMPARE(document.blocks().first().copyCode, QStringLiteral("\talpha\n\tbeta\n"));
 }
 
 void MarkdownDocumentTest::keepsFencedCodeInsideListItem() {
-    const MarkdownDocument document = MarkdownDocument::parse(QStringLiteral(
-        "1. 调用驱动接口：\n\n"
-        "   ```cpp\n"
-        "   do {\n"
-        "       submit();\n"
-        "   } while (busy());\n"
-        "   ```\n\n"
-        "   代码块之后的说明仍属于这个列表项。\n\n"
-        "2. 第二项"));
+    const MarkdownDocument document =
+        MarkdownDocument::parse(QStringLiteral("1. 调用驱动接口：\n\n"
+                                               "   ```cpp\n"
+                                               "   do {\n"
+                                               "       submit();\n"
+                                               "   } while (busy());\n"
+                                               "   ```\n\n"
+                                               "   代码块之后的说明仍属于这个列表项。\n\n"
+                                               "2. 第二项"));
 
     QCOMPARE(document.blocks().size(), 1);
     const MarkdownBlock& list = document.blocks().first();

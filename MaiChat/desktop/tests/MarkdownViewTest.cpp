@@ -10,6 +10,7 @@
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QWindow>
+#include <QToolButton>
 #include <QtTest>
 #include <QtMath>
 #include <functional>
@@ -63,6 +64,7 @@ class MarkdownViewTest : public QObject {
 private slots:
     void actionPopupShadowMarginDismissesWithoutChoosing();
     void initTestCase();
+    void codeCopyButtonsFollowScrollAndRetainedPages();
     void retainedCostTracksOnlyItsOwnTextAndLatePixels();
     void selectsAcrossMessages();
     void shortBubbleIsNarrowerThanLongOne();
@@ -96,6 +98,51 @@ private slots:
 private:
     void prepare(MarkdownView& view);
 };
+
+void MarkdownViewTest::codeCopyButtonsFollowScrollAndRetainedPages() {
+    MarkdownView view;
+    prepare(view);
+    const QString code = QStringLiteral("    retained code\n\nlast line\n");
+    const QString source = QStringLiteral("```text\n") + code + QStringLiteral("```");
+    view.addItem(QStringLiteral("code"), MarkdownView::Style::Document, source);
+    auto visibleButtons = [&] {
+        QList<QToolButton*> result;
+        for (auto* button : view.findChildren<QToolButton*>(QStringLiteral("markdownCodeCopyButton")))
+            if (button->isVisible()) result.append(button);
+        return result;
+    };
+    QTRY_COMPARE(visibleButtons().size(), 1);
+    const QString capture = qEnvironmentVariable("MAICHAT_CODE_COPY_VIEW_IMAGE");
+    if (!capture.isEmpty()) QVERIFY(view.grab().save(capture));
+    for (int iteration = 0; iteration < 5; ++iteration) {
+        auto page = view.takePage();
+        QCOMPARE(visibleButtons().size(), 0); // No previous-session copy target remains active.
+        view.addItem(QStringLiteral("other"), MarkdownView::Style::Document,
+                     QStringLiteral("```text\ndifferent page\n```"));
+        QTRY_COMPARE(visibleButtons().size(), 1);
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+            QTest::mouseClick(visibleButtons().first(), Qt::LeftButton);
+            QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("different page\n"));
+        }
+        view.restorePage(page);
+        QTRY_COMPARE(visibleButtons().size(), 1);
+        QCOMPARE(view.findChildren<QToolButton*>(QStringLiteral("markdownCodeCopyButton")).size(), 1);
+    }
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+        QTest::mouseClick(visibleButtons().first(), Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), code);
+    }
+    view.addItem(QStringLiteral("spacer"), MarkdownView::Style::Document,
+                 QStringLiteral("Owned scrolling line\n\n").repeated(80));
+    view.scrollToBottom();
+    QTRY_COMPARE(visibleButtons().size(), 0);
+    view.verticalScrollBar()->setValue(0);
+    QTRY_COMPARE(visibleButtons().size(), 1);
+    view.updateItem(QStringLiteral("code"), QStringLiteral("No code remains"));
+    QTRY_COMPARE(visibleButtons().size(), 0);
+    view.clear();
+    QCOMPARE(visibleButtons().size(), 0);
+}
 
 void MarkdownViewTest::actionPopupShadowMarginDismissesWithoutChoosing() {
     QWidget owner;

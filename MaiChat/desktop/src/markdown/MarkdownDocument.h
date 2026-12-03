@@ -91,9 +91,12 @@ struct MarkdownBlock {
     // Heading 用，1..6。
     int headingLevel = 0;
 
-    // Code 用。code 是**原文**，不做任何转义——绘制层要按等宽字体逐行画，
-    // 而且「复制」按钮复制的就是它。
+    // Code 用。code 保留 md4c 的换行和缩进规范化结果，供绘制及选区使用。
     QString code;
+    // 复制时保留语法缩进之外的完整 tab；被语法缩进切开的 tab 仍使用剩余空格。
+    // null 表示没有原文替代（例如截短的预览），调用方应回退到 code。
+    // 没有正文源指针的全空白块无法定位原始行，其空白仍沿用 md4c 的规范化结果。
+    QString copyCode;
     QString language;
 
     // List 用。

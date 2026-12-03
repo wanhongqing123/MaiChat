@@ -23,6 +23,24 @@ namespace {
 struct Builder {
     QVector<MarkdownBlock> blocks;
 
+    // md4c 将代码行缩进单独回调为空格，正文片段仍指向本次解析的 UTF-8 输入。
+    // 只借用这些位置恢复复制用的 tab，不重新识别围栏、引用或缩进代码语法。
+    const char* source = nullptr;
+    qsizetype sourceSize = 0;
+    struct CodeCopyLine {
+        QString text;
+        int indent = 0;
+        qsizetype bodyOffset = -1;
+        qsizetype contentBytes = 0;
+        bool contentStarted = false;
+    };
+    QVector<CodeCopyLine> codeCopyLines;
+    CodeCopyLine codeCopyLine;
+
+    void recordCodeText(const MD_CHAR* text, MD_SIZE size);
+    void recordCodeNull();
+    void finishCodeCopy();
+
     // 正在攒的块。leave_block 时才 push 进 blocks——
     // 因为要等它的所有 span 和 text 都到齐。
     MarkdownBlock current;
@@ -227,6 +245,113 @@ QString fromMd(const MD_CHAR* text, MD_SIZE size) {
     return QString::fromUtf8(text, static_cast<int>(size));
 }
 
+namespace CodeCopy {
+
+bool isLineBreak(char character) {
+    return character == '\r' || character == '\n';
+}
+
+qsizetype lineStart(const char* source, qsizetype offset) {
+    while (offset > 0 && !isLineBreak(source[offset - 1])) --offset;
+    return offset;
+}
+
+qsizetype lineEnd(const char* source, qsizetype size, qsizetype offset) {
+    while (offset < size && !isLineBreak(source[offset])) ++offset;
+    return offset;
+}
+
+QString indentation(const char* source, qsizetype start, qsizetype body, int indent) {
+    qsizetype whitespace = body;
+    while (whitespace > start && (source[whitespace - 1] == ' ' || source[whitespace - 1] == '\t')) --whitespace;
+
+    // tab stop 按原始行的列号计算，引用标记前的列也会影响 tab 的宽度。
+    qsizetype column = 0;
+    for (qsizetype index = start; index < whitespace; ++index)
+        column = source[index] == '\t' ? (column + 4) & ~qsizetype(3) : column + 1;
+    const qsizetype firstColumn = column;
+    for (qsizetype index = whitespace; index < body; ++index)
+        column = source[index] == '\t' ? (column + 4) & ~qsizetype(3) : column + 1;
+    const qsizetype cut = column - indent;
+    if (cut < firstColumn) return QString(indent, QLatin1Char(' '));
+
+    QString result;
+    column = firstColumn;
+    for (qsizetype index = whitespace; index < body; ++index) {
+        const qsizetype next = source[index] == '\t' ? (column + 4) & ~qsizetype(3) : column + 1;
+        if (column >= cut)
+            result += QLatin1Char(source[index]);
+        else if (next > cut)
+            result += QString(next - cut, QLatin1Char(' '));
+        column = next;
+    }
+    return result;
+}
+
+}  // namespace CodeCopy
+
+void Builder::recordCodeText(const MD_CHAR* text, MD_SIZE size) {
+    const quintptr address = reinterpret_cast<quintptr>(text);
+    const quintptr begin = reinterpret_cast<quintptr>(source);
+    const bool fromSource =
+        address >= begin && address - begin <= quintptr(sourceSize) && size <= quintptr(sourceSize) - (address - begin);
+    if (fromSource) {
+        // NUL 替代回调没有源指针；后续正文的位置仍能锚定该行的最初正文位置。
+        if (codeCopyLine.bodyOffset < 0)
+            codeCopyLine.bodyOffset = qsizetype(address - begin) - codeCopyLine.contentBytes;
+        codeCopyLine.contentBytes += size;
+        codeCopyLine.contentStarted = true;
+        codeCopyLine.text += fromMd(text, size);
+    } else if (size == 1 && text[0] == '\n') {
+        codeCopyLines.push_back(std::move(codeCopyLine));
+        codeCopyLine = CodeCopyLine{};
+    } else if (!codeCopyLine.contentStarted) {
+        codeCopyLine.indent += size;
+    }
+}
+
+void Builder::recordCodeNull() {
+    codeCopyLine.text += QChar(0xfffd);
+    ++codeCopyLine.contentBytes;
+    codeCopyLine.contentStarted = true;
+}
+
+void Builder::finishCodeCopy() {
+    current.copyCode = QStringLiteral("");
+    QVector<qsizetype> starts(codeCopyLines.size(), -1);
+    for (qsizetype index = 0; index < codeCopyLines.size(); ++index) {
+        if (codeCopyLines[index].bodyOffset < 0) continue;
+        starts[index] = CodeCopy::lineStart(source, codeCopyLines[index].bodyOffset);
+        // md4c 的代码行按源顺序连续发出；由正文锚点定位空白行，无需解析容器标记。
+        for (qsizetype previous = index; previous > 0 && starts[previous] > 0; --previous) {
+            qsizetype end = starts[previous];
+            if (source[end - 1] == '\n') --end;
+            if (end > 0 && source[end - 1] == '\r') --end;
+            starts[previous - 1] = CodeCopy::lineStart(source, end);
+        }
+        for (qsizetype next = index + 1; next < starts.size(); ++next) {
+            qsizetype end = CodeCopy::lineEnd(source, sourceSize, starts[next - 1]);
+            if (end >= sourceSize) break;
+            if (source[end++] == '\r' && end < sourceSize && source[end] == '\n') ++end;
+            starts[next] = end;
+        }
+        break;
+    }
+    for (qsizetype index = 0; index < codeCopyLines.size(); ++index) {
+        const auto& line = codeCopyLines[index];
+        QString indent(line.indent, QLatin1Char(' '));
+        if (starts[index] >= 0) {
+            const qsizetype body = line.bodyOffset >= 0
+                                       ? line.bodyOffset
+                                       : CodeCopy::lineEnd(source, sourceSize, starts[index]) - line.contentBytes;
+            if (body >= starts[index]) indent = CodeCopy::indentation(source, starts[index], body, line.indent);
+        }
+        current.copyCode += indent + line.text + QLatin1Char('\n');
+    }
+    if (current.copyCode == current.code) current.copyCode = QString();
+    codeCopyLines.clear();
+}
+
 QString attributeText(const MD_ATTRIBUTE& attribute) {
     return attribute.text == nullptr ? QString() : fromMd(attribute.text, attribute.size);
 }
@@ -275,6 +400,8 @@ int enterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
             }
             builder->current = MarkdownBlock{};
             builder->current.kind = MarkdownBlockKind::Code;
+            builder->codeCopyLines.clear();
+            builder->codeCopyLine = Builder::CodeCopyLine{};
             auto* codeDetail = static_cast<MD_BLOCK_CODE_DETAIL*>(detail);
             builder->current.language = attributeText(codeDetail->lang);
             builder->inBlock = true;
@@ -379,6 +506,7 @@ int leaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata) {
                 if (builder->code > 0) --builder->code;
                 break;
             }
+            builder->finishCodeCopy();
             builder->emitBlock(builder->current);
             builder->inBlock = false;
             break;
@@ -492,10 +620,16 @@ int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) 
     auto* builder = static_cast<Builder*>(userdata);
     switch (type) {
         case MD_TEXT_CODE:
-            // 代码块的正文按行给，行尾是 '\n'。**原样存**，一个字符都不能改——
-            // 复制按钮复制的就是它。
+            // 渲染保留 md4c 的规范化缩进；复制另外恢复源行中未被语法消费的 tab。
             if (builder->inBlock && builder->current.kind == MarkdownBlockKind::Code) {
+                // 当前内置 md4c 在 NULLCHAR 回调后还会把已替换的 NUL 放在
+                // 后续 CODE 片段开头；跳过该重复字节，保留前面唯一的替代字符。
+                while (size > 0 && text[0] == '\0') {
+                    ++text;
+                    --size;
+                }
                 builder->current.code += fromMd(text, size);
+                builder->recordCodeText(text, size);
                 break;
             }
             if (builder->listCodeBlockDepth > 0) {
@@ -531,6 +665,11 @@ int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) 
             break;
 
         case MD_TEXT_NULLCHAR:
+            if (builder->inBlock && builder->current.kind == MarkdownBlockKind::Code) {
+                builder->current.code += QChar(0xfffd);
+                builder->recordCodeNull();
+                break;
+            }
             builder->flushPendingCallout();
             builder->addText(QStringLiteral("�"));
             break;
@@ -579,6 +718,8 @@ MarkdownDocument MarkdownDocument::parse(const QString& markdown) {
     parser.text = onText;
 
     const QByteArray utf8 = markdown.toUtf8();
+    builder.source = utf8.constData();
+    builder.sourceSize = utf8.size();
     md_parse(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), &parser, &builder);
 
     document.mBlocks = builder.blocks;
@@ -619,6 +760,8 @@ MarkdownDocument MarkdownDocument::prefixForPreview(int maxBlocks, int maxCharac
         switch (original.kind) {
             case MarkdownBlockKind::Code:
                 block.code = takeText(original.code);
+                // 截短预览不能携带原块完整的复制文本，未截短的块继续共用原文替代。
+                if (block.code.size() < original.code.size()) block.copyCode = QString();
                 break;
             case MarkdownBlockKind::List:
                 block.items.clear();
