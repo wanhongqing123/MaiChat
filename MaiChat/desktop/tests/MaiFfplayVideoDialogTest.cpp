@@ -681,9 +681,9 @@ void MaiFfplayVideoDialogTest::macInitialWindowRestoreDoesNotReenterFullscreen()
 
 // 窗口态也应把栏位叠在完整视频视口上；首次尺寸采用源比例，切速不覆盖用户尺寸。
 void MaiFfplayVideoDialogTest::windowedVideoFillsViewportAndKeepsUserSize() {
-    const QString file = QFileInfo(QStringLiteral(MAICHAT_FFPLAY_VIDEO_FIXTURE))
+    const QString file = qEnvironmentVariable("MAICHAT_MEDIA_VIEWPORT_SOURCE", QFileInfo(QStringLiteral(MAICHAT_FFPLAY_VIDEO_FIXTURE))
                              .dir()
-                             .filePath(QStringLiteral("../../../desktop/tests/fixtures/video-circle-61s.mp4"));
+                             .filePath(QStringLiteral("../../../desktop/tests/fixtures/video-circle-61s.mp4")));
     MaiFfplayVideoDialog player(file);
     showOwnTestWindow(&player);
     QTRY_VERIFY_WITH_TIMEOUT(player.presentedFrames() > 0, 5000);
@@ -707,6 +707,12 @@ void MaiFfplayVideoDialogTest::windowedVideoFillsViewportAndKeepsUserSize() {
                              5000);
     QCOMPARE(player.geometry(), userGeometry);
     QCOMPARE(surface->geometry(), player.rect());
+    const QString evidence = qEnvironmentVariable("MAICHAT_MEDIA_VIEWPORT_IMAGE");
+    if (!evidence.isEmpty()) {
+        const QPixmap pixels = captureOwnTestWindow(&player);
+        QVERIFY(!pixels.isNull());
+        QVERIFY(pixels.save(evidence));
+    }
     player.close();
 }
 

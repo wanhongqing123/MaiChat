@@ -32,3 +32,10 @@
 日志及小截图保留在 `.cache/desktop-toolbar-media-20261202/`，初次和修正后截图分别在 `images/`、`images-fixed/`。构建仍提示既有 libmp3lame 对象的 deployment target 警告，此记录不作为 macOS 14 真机兼容性证明。
 
 桌面代码块复制与 iOS 后续改动独立提交。当前验收仅声明上述 Mac 范围，Windows 结果由该端按同源独立记录。
+
+
+## 补充实际视频画面
+
+2026-12-04 在相同正常目标构建上增加自有彩条素材（系统已有 ffmpeg lavfi 生成、无音轨、不加入产品依赖），实际运行 `windowedVideoFillsViewportAndKeepsUserSize` 3/0。已查看 `video-bright-full-viewport.png`，彩条直达内容视口边缘，resize 后仅保留原视频比例需要的黑边，无白框。新增可选 `MAICHAT_MEDIA_VIEWPORT_SOURCE` 和 `MAICHAT_MEDIA_VIEWPORT_IMAGE` 仅用于现有测试的自有素材及截图。
+
+额外录制槽 `recordsOwnedPlayerInteractionEvidence` 本轮为 2/1，失败在 04-fullscreen 的前台/无遮挡条件（日志记录 false/false），采样主动拒绝，不作为完整全屏录屏通过。原失败日志、窗口态播放/暂停seek/菜单截图保留；窗口态定点随后独立通过，没有放宽前台条件。默认 `video-circle-61s.mp4` 的解码首帧本身为黑色，未把该素材的黑图误报为渲染失败。
