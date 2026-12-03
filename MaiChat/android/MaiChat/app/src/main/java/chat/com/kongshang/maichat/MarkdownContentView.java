@@ -3,6 +3,8 @@
 package com.kongshang.maichat;
 
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.Color;
 import android.text.Selection;
 import android.text.Spannable;
@@ -12,8 +14,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import io.noties.markwon.Markwon;
 import io.noties.markwon.core.spans.CodeBlockSpan;
 import java.util.ArrayList;
@@ -37,7 +42,6 @@ public final class MarkdownContentView extends LinearLayout {
             setFocusable(false);
             setHorizontalScrollBarEnabled(true);
             setScrollbarFadingEnabled(false);
-            setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.BORDER, 8, context));
         }
         void preservePositionForLayout() { if (pendingScroll < 0) pendingScroll = getScrollX(); }
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
@@ -76,6 +80,7 @@ public final class MarkdownContentView extends LinearLayout {
         final TextView text;
         final View root;
         final CodeViewport viewport;
+        final ImageButton copy;
         Row(Context context, boolean code) {
             this.code = code;
             text = MaiChatTypography.body(context);
@@ -92,9 +97,43 @@ public final class MarkdownContentView extends LinearLayout {
                 viewport = new CodeViewport(context);
                 viewport.addView(text, new HorizontalScrollView.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                root = viewport;
+                LinearLayout card = new LinearLayout(context);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackground(MaiChatTheme.bordered(MaiChatTheme.PAGE, MaiChatTheme.BORDER, 8, context));
+                LinearLayout actions = new LinearLayout(context);
+                actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                actions.setPadding(MaiChatTheme.dp(context, 4), 0, MaiChatTheme.dp(context, 4), 0);
+                copy = new ImageButton(context);
+                copy.setImageResource(R.drawable.ic_ui_copy);
+                copy.setColorFilter(MaiChatTheme.SECONDARY);
+                copy.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+                int iconPadding = MaiChatTheme.dp(context, 8);
+                copy.setPadding(iconPadding, iconPadding, iconPadding, iconPadding);
+                copy.setBackground(MaiChatTheme.rounded(Color.TRANSPARENT, 6, context));
+                copy.setContentDescription("复制代码");
+                copy.setEnabled(false);
+                // Read this stable row's current literal at click time. A streamed
+                // code update must never leave an older captured payload behind.
+                copy.setOnClickListener(ignored -> {
+                    ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                    try {
+                        if (clipboard == null) throw new IllegalStateException("Clipboard service unavailable");
+                        clipboard.setPrimaryClip(ClipData.newPlainText("代码", text.getText().toString()));
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show();
+                    } catch (RuntimeException unavailable) {
+                        Toast.makeText(context, "复制失败，请重试", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                int actionSize = MaiChatTheme.dp(context, 36);
+                actions.addView(copy, new LinearLayout.LayoutParams(actionSize, actionSize));
+                card.addView(actions, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, actionSize));
+                card.addView(viewport, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                root = card;
             } else {
                 viewport = null;
+                copy = null;
                 root = text;
             }
         }
@@ -152,7 +191,10 @@ public final class MarkdownContentView extends LinearLayout {
             if (row.viewport != null) row.viewport.preservePositionForLayout();
             // Code is literal: native selectable-text movement must not be
             // replaced by the body plugin's link/table movement handler.
-            if (row.code) row.text.setText(chunk.text, TextView.BufferType.SPANNABLE);
+            if (row.code) {
+                row.text.setText(chunk.text, TextView.BufferType.SPANNABLE);
+                row.copy.setEnabled(row.text.length() > 0);
+            }
             else markwon.setParsedMarkdown(row.text, chunk.text);
             if (anchor >= 0 && cursor >= 0 && row.text.getText() instanceof Spannable) {
                 int length = row.text.length();

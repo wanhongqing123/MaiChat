@@ -4,9 +4,14 @@
 package com.kongshang.maichat;
 
 import android.os.Looper;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.widget.TextView;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.view.View;
+import android.view.ViewGroup;
 import android.text.Spanned;
 import android.text.Spannable;
 import android.text.Selection;
@@ -18,12 +23,140 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class MarkdownRendererTest {
+    private static <T extends View> T descendant(View root, Class<T> type) {
+        if (type.isInstance(root)) return type.cast(root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); ++index) {
+                T found = descendant(group.getChildAt(index), type);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static HorizontalScrollView codeViewport(View block) {
+        HorizontalScrollView viewport = descendant(block, HorizontalScrollView.class);
+        assertNotNull("Code retains its own native horizontal viewport", viewport);
+        return viewport;
+    }
+
+    private static List<ImageButton> copyButtons(View root) {
+        List<ImageButton> found = new ArrayList<>();
+        if (root instanceof ImageButton && android.text.TextUtils.equals("复制代码", root.getContentDescription()))
+            found.add((ImageButton) root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); ++index)
+                found.addAll(copyButtons(group.getChildAt(index)));
+        }
+        return found;
+    }
+
+    private static void assertCopied(Context context, ImageButton button, String expected) {
+        assertTrue("Copy is an enabled action", button.isEnabled());
+        assertNotNull("Copy action has a visible icon", button.getDrawable());
+        assertTrue(button.performClick());
+        ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData copied = clipboard.getPrimaryClip();
+        assertNotNull(copied);
+        assertEquals(1, copied.getItemCount());
+        assertEquals(expected, copied.getItemAt(0).coerceToText(context).toString());
+        assertEquals("已复制", org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+    }
+
+    @Test public void codeBlockCopyActionsCopyOnlyTheirDisplayedLiteral() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        MarkdownRenderer.initialize(context);
+        String first = "    alpha<>&\n\n\t保留代码缩进 ┌─┴─┐\n";
+        String second = "  literal &amp; <tag>\n";
+        // The renderer already normalizes CRLF to LF. Copy preserves the
+        // displayed code literal, not the enclosing fences or message body.
+        String source = "Body `inline` text.\n\n```text\r\n" + first.replace("\n", "\r\n")
+            + "```\n\nBetween blocks.\n\n~~~html\n" + second + "~~~\n\nBody after.";
+        prepareReady(source);
+        MarkdownContentView content = new MarkdownContentView(context);
+        MarkdownRenderer.bind(content, source);
+        List<ImageButton> buttons = copyButtons(content);
+        assertEquals("Only actual blocks get copy actions", 2, buttons.size());
+        assertEquals(first, ((TextView) codeViewport(content.getChildAt(1)).getChildAt(0)).getText().toString());
+        assertEquals(second, ((TextView) codeViewport(content.getChildAt(3)).getChildAt(0)).getText().toString());
+        String beforeBody = ((TextView) content.getChildAt(0)).getText().toString();
+        assertTrue(copyButtons(content.getChildAt(0)).isEmpty());
+        assertCopied(context, buttons.get(0), first);
+        assertCopied(context, buttons.get(1), second);
+        assertEquals(beforeBody, ((TextView) content.getChildAt(0)).getText().toString());
+        assertEquals(source, content.getMarkdown());
+
+        String plain = "Only `inline` code and normal body.";
+        prepareReady(plain);
+        MarkdownRenderer.bind(content, plain);
+        assertTrue("Rebinding to body text removes obsolete actions", copyButtons(content).isEmpty());
+    }
+
+    @Test public void codeBlockCopyReadsLatestStreamWithoutResettingViewportOrSelection() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        MarkdownRenderer.initialize(context);
+        String code = "  HEAD_" + String.join("", Collections.nCopies(20, "0123456789"));
+        String source = "```text\n" + code;
+        String nextCode = code + "_TAIL";
+        String next = source + "_TAIL";
+        prepareReady(source);
+        prepareReady(next);
+        MarkdownContentView content = new MarkdownContentView(context);
+        MarkdownRenderer.bind(content, source);
+        View card = content.getChildAt(0);
+        HorizontalScrollView viewport = codeViewport(card);
+        TextView literal = (TextView) viewport.getChildAt(0);
+        List<ImageButton> buttons = copyButtons(card);
+        assertEquals(1, buttons.size());
+        ImageButton copy = buttons.get(0);
+        literal.setMinimumWidth(2400);
+        Runnable layout = () -> {
+            content.measure(View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            content.layout(0, 0, content.getMeasuredWidth(), content.getMeasuredHeight());
+        };
+        layout.run();
+        viewport.scrollTo(80, 0);
+        int anchor = literal.getText().toString().indexOf("HEAD");
+        Selection.setSelection((Spannable) literal.getText(), anchor, anchor + 4);
+        MarkdownRenderer.bindStreaming(content, next);
+        layout.run();
+        assertSame(card, content.getChildAt(0));
+        assertSame(viewport, codeViewport(card));
+        assertSame(literal, viewport.getChildAt(0));
+        assertSame(copy, copyButtons(card).get(0));
+        assertEquals(80, viewport.getScrollX());
+        assertEquals(anchor, literal.getSelectionStart());
+        assertEquals(anchor + 4, literal.getSelectionEnd());
+        assertCopied(context, copy, nextCode + "\n");
+        assertEquals(80, viewport.getScrollX());
+        assertEquals(anchor, literal.getSelectionStart());
+        assertEquals(anchor + 4, literal.getSelectionEnd());
+
+        String closed = next + "\n```\n\nStreamed body after the code.";
+        prepareReady(closed);
+        MarkdownRenderer.bindStreaming(content, closed);
+        layout.run();
+        assertSame(card, content.getChildAt(0));
+        assertSame(viewport, codeViewport(card));
+        assertSame(literal, viewport.getChildAt(0));
+        assertSame(copy, copyButtons(card).get(0));
+        assertEquals(80, viewport.getScrollX());
+        assertEquals(anchor, literal.getSelectionStart());
+        assertEquals(anchor + 4, literal.getSelectionEnd());
+        assertCopied(context, copy, nextCode + "\n");
+    }
+
     @Test public void codeUpdateYieldsToNewScrollBeforeItsPendingLayout() throws Exception {
         MarkdownRenderer.initialize(ApplicationProvider.getApplicationContext());
         String source = "```text\nAn open fenced code block", next = source + " with appended text";
@@ -31,7 +164,7 @@ public class MarkdownRendererTest {
         prepareReady(next);
         MarkdownContentView content = new MarkdownContentView(ApplicationProvider.getApplicationContext());
         MarkdownRenderer.bind(content, source);
-        HorizontalScrollView viewport = (HorizontalScrollView) content.getChildAt(0);
+        HorizontalScrollView viewport = codeViewport(content.getChildAt(0));
         TextView code = (TextView) viewport.getChildAt(0);
         // Explicit geometry makes this a scroll-state test, independent of the
         // legacy Robolectric glyph layout that cannot prove code wrapping.
@@ -46,7 +179,7 @@ public class MarkdownRendererTest {
         viewport.scrollTo(80, 0);
         assertEquals(80, viewport.getScrollX());
         MarkdownRenderer.bindStreaming(content, next); // Captures 80 for pending layout.
-        assertSame(viewport, content.getChildAt(0));
+        assertSame(viewport, codeViewport(content.getChildAt(0)));
         viewport.scrollTo(180, 0); // New explicit intent wins over the cached position.
         assertEquals(180, viewport.getScrollX());
         layout.run();
@@ -64,14 +197,14 @@ public class MarkdownRendererTest {
         assertEquals(source, content.getMarkdown());
         assertEquals(3, content.getChildCount());
         assertTrue(content.getChildAt(0) instanceof TextView);
-        assertTrue(content.getChildAt(1) instanceof HorizontalScrollView);
+        assertNotNull(codeViewport(content.getChildAt(1)));
         assertTrue(content.getChildAt(2) instanceof TextView);
         TextView body = (TextView) content.getChildAt(0);
         assertTrue(body.isTextSelectable());
         Spanned bodyText = (Spanned) body.getText();
         assertEquals(1, bodyText.getSpans(0, bodyText.length(), URLSpan.class).length);
         assertEquals(1, bodyText.getSpans(0, bodyText.length(), io.noties.markwon.core.spans.CodeSpan.class).length);
-        HorizontalScrollView viewport = (HorizontalScrollView) content.getChildAt(1);
+        HorizontalScrollView viewport = codeViewport(content.getChildAt(1));
         TextView literal = (TextView) viewport.getChildAt(0);
         assertTrue(literal.isTextSelectable());
         assertEquals(code, literal.getText().toString()); // No synthesized padding or rewritten spaces/LF.
@@ -80,7 +213,7 @@ public class MarkdownRendererTest {
         String next = source + "\n\nA streamed follow-up.";
         prepareReady(next);
         MarkdownRenderer.bindStreaming(content, next);
-        assertSame(viewport, content.getChildAt(1));
+        assertSame(viewport, codeViewport(content.getChildAt(1)));
         assertSame(literal, viewport.getChildAt(0));
         assertEquals(start, literal.getSelectionStart());
         assertEquals(start + 11, literal.getSelectionEnd());

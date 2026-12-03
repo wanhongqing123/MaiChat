@@ -129,10 +129,12 @@ Java_com_kongshang_maichat_MaiFfplayVideoView_nativePlaybackStatus(
     if (!handle) return nullptr;
     MaiFfplayPlaybackStatus status{};
     if (!maiFfplayGetPlaybackStatus(&status)) return nullptr;
+    // Append async seek feedback; existing position/running/pause/rate indices stay stable.
     const jlong values[] = {status.position_us, status.duration_us,
-                            status.running, status.paused, status.speed_percent};
-    jlongArray result = env->NewLongArray(5);
-    if (result) env->SetLongArrayRegion(result, 0, 5, values);
+                            status.running, status.paused, status.speed_percent,
+                            status.seeking, status.seek_target_us};
+    jlongArray result = env->NewLongArray(7);
+    if (result) env->SetLongArrayRegion(result, 0, 7, values);
     return result;
 }
 

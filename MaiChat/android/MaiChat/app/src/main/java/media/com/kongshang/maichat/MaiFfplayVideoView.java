@@ -12,6 +12,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.widget.Button;
@@ -54,14 +55,16 @@ public final class MaiFfplayVideoView extends FrameLayout {
     private final FrameLayout.LayoutParams speedChoicesLayout;
     private final SeekBar seekBar;
     private final TextView timeLabel;
-    private boolean seeking;
+    private final MaiVideoScrubController scrubber;
+    private boolean seekTouchActive, cancelSeekTouch;
+    private long seekTouchGeneration, playbackGeneration;
     private final Runnable refreshProgress = new Runnable() {
         @Override public void run() {
-            if (playbackHandle == 0) return;
-            long[] status = nativePlaybackStatus(playbackHandle);
+            if (playbackHandle == 0 || active.get() != MaiFfplayVideoView.this) return;
+            long[] status = playbackStatus();
             if (status != null && status.length >= 4 && status[1] > 0) {
-                long position = Math.max(0, Math.min(status[0], status[1]));
-                if (!seeking) seekBar.setProgress((int) (position * 1000 / status[1]));
+                long position = scrubber.displayPositionUs(status);
+                if (!scrubber.isDragging()) seekBar.setProgress((int) (position * 1000 / status[1]));
                 timeLabel.setText(timestamp(position) + " / " + timestamp(status[1]));
                 playing = status[3] == 0;
                 playButton.setImageResource(playing ? android.R.drawable.ic_media_pause
@@ -72,7 +75,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
                     speedButton.setText(formatSpeed(speed));
                 }
             }
-            MAIN.postDelayed(this, 500);
+            MAIN.postDelayed(this, scrubber.isDragging() || MaiVideoScrubController.isSeeking(status) ? 150 : 500);
             updateOrientationDescription();
         }
     };
@@ -146,16 +149,47 @@ public final class MaiFfplayVideoView extends FrameLayout {
         seekBar.setMax(1000);
         seekBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
         seekBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {}
-            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                seeking = false;
-                seekPercent(bar.getProgress() / 1000.0);
-            }
-        });
         timeLabel = MaiChatTypography.text(context);
         timeLabel.setText("0:00 / 0:00");
+        scrubber = new MaiVideoScrubController(new MaiVideoScrubController.Playback() {
+            public long[] status() { return playbackStatus(); }
+            public boolean seek(double fraction) { return seekPercent(fraction); }
+        }, new MaiVideoScrubController.Scheduler() {
+            public void postDelayed(Runnable task, long delay) { MAIN.postDelayed(task, delay); }
+            public void removeCallbacks(Runnable task) { MAIN.removeCallbacks(task); }
+        }, SystemClock::uptimeMillis);
+        // SeekBar invokes onStopTrackingTouch for CANCEL too. Keep the touch's
+        // playback generation until its end so an old finger cannot seek a new clip.
+        seekBar.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                seekTouchActive = true; cancelSeekTouch = false;
+                seekTouchGeneration = playbackGeneration;
+            } else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) cancelSeekTouch = true;
+            return false;
+        });
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser) return;
+                if (seekTouchActive) {
+                    if (seekTouchGeneration != playbackGeneration || cancelSeekTouch) return;
+                    if (!scrubber.isDragging()) scrubber.begin();
+                    scrubber.moveTo(value / 1000.0);
+                } else {
+                    // Accessibility/keyboard changes use the same exact seek path.
+                    scrubber.finish(value / 1000.0);
+                }
+                updateSeekTime();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { scrubber.begin(); }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                if (seekTouchGeneration == playbackGeneration && scrubber.isDragging()) {
+                    if (cancelSeekTouch) scrubber.cancel();
+                    else scrubber.finish(bar.getProgress() / 1000.0);
+                }
+                seekTouchActive = false; cancelSeekTouch = false;
+                updateSeekTime();
+            }
+        });
         timeLabel.setTextColor(Color.WHITE);
         MaiChatTypography.apply(timeLabel, MaiChatTypographyTokens.Role.DETAIL);
         timeLabel.setTypeface(Typeface.MONOSPACE);
@@ -257,6 +291,22 @@ public final class MaiFfplayVideoView extends FrameLayout {
         return String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
     }
 
+    private long[] playbackStatus() {
+        return playbackHandle != 0 && active.get() == this ? nativePlaybackStatus(playbackHandle) : null;
+    }
+
+    private void updateSeekTime() {
+        long[] status = playbackStatus();
+        if (status != null && status.length >= 2 && status[1] > 0)
+            timeLabel.setText(timestamp(scrubber.displayPositionUs(status)) + " / " + timestamp(status[1]));
+    }
+
+    private void invalidateScrubbing() {
+        ++playbackGeneration;
+        scrubber.cancel();
+        // Leave an existing finger tagged with its old generation until UP/CANCEL.
+    }
+
     private static String formatSpeed(double rate) {
         return rate == 1.0 ? "1×" : String.format(Locale.US, "%s×", rate);
     }
@@ -281,6 +331,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
     }
 
     public void setVideoPath(String path, long startPositionUs) {
+        invalidateScrubbing();
         if (playbackHandle != 0 && !java.util.Objects.equals(videoPath, path)) stop();
         videoPath = path;
         this.startPositionUs = Math.max(0, startPositionUs);
@@ -301,6 +352,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
 
     private void start(long viewId) {
         if (playbackHandle != 0 || videoPath == null || videoPath.isEmpty()) return;
+        invalidateScrubbing();
         LocalMusicPlayer.closeActive();
         graphicsViewId = viewId;
         MaiFfplayVideoView previous = active.get();
@@ -347,7 +399,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
     }
 
     public boolean seekPercent(double fraction) {
-        return playbackHandle != 0 && nativeSeekPercent(playbackHandle, fraction);
+        return playbackHandle != 0 && active.get() == this && nativeSeekPercent(playbackHandle, fraction);
     }
 
     public boolean seekSeconds(double seconds) {
@@ -361,6 +413,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
 
     public boolean replay() {
         if (graphicsViewId == 0 || videoPath == null || videoPath.isEmpty()) return false;
+        invalidateScrubbing();
         long previous = playbackHandle;
         playbackHandle = 0;
         if (previous != 0) nativeDestroy(previous);
@@ -372,6 +425,8 @@ public final class MaiFfplayVideoView extends FrameLayout {
         playButton.setImageResource(android.R.drawable.ic_media_pause);
         playButton.setContentDescription("暂停视频");
         seekBar.setProgress(0);
+        MAIN.removeCallbacks(refreshProgress);
+        MAIN.post(refreshProgress);
         return true;
     }
 
@@ -380,6 +435,7 @@ public final class MaiFfplayVideoView extends FrameLayout {
             requested != 1.5 && requested != 2.0) return false;
         if (playbackHandle == 0 || graphicsViewId == 0) return false;
         if (requested == speed) return true;
+        invalidateScrubbing();
         long[] status = nativePlaybackStatus(playbackHandle);
         long position = status == null ? 0 : Math.max(0, status[0]);
         boolean wasPlaying = playing;
@@ -396,11 +452,18 @@ public final class MaiFfplayVideoView extends FrameLayout {
             return false;
         }
         playing = true;
-        if (!wasPlaying) MAIN.postDelayed(() -> command("pause"), 150);
+        final long expectedGeneration = playbackGeneration, expectedHandle = playbackHandle;
+        if (!wasPlaying) MAIN.postDelayed(() -> {
+            if (playbackGeneration == expectedGeneration && playbackHandle == expectedHandle && active.get() == this)
+                command("pause");
+        }, 150);
+        MAIN.removeCallbacks(refreshProgress);
+        MAIN.post(refreshProgress);
         return true;
     }
 
     public void stop() {
+        invalidateScrubbing();
         MAIN.removeCallbacks(refreshProgress);
         long handle = playbackHandle;
         playbackHandle = 0;
