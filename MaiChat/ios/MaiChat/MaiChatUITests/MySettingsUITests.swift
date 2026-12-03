@@ -3,6 +3,72 @@ import XCTest
 import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testMarkdownCodeCopyAndSuccessfulMessageStatusInNormalTabs() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-copy-status-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED STATUS received"))
+            .firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.images["im-message-status-pending"].exists)
+        XCTAssertTrue(app.images["im-message-status-failed"].exists)
+        XCTAssertFalse(app.images["im-message-status-sent"].exists)
+        XCTAssertFalse(app.images["im-message-status-received"].exists)
+        capture(app, "copy-status-im-states")
+        let copies = app.buttons.matching(identifier: "markdown-code-copy")
+        XCTAssertEqual(copies.count, 2)
+        if !copies.element(boundBy: 0).isHittable { app.scrollViews["im-message-timeline"].swipeDown() }
+        let first = copies.element(boundBy: 0)
+        XCTAssertTrue(first.isHittable)
+        XCTAssertGreaterThanOrEqual(first.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(first.frame.height, 44)
+        first.tap()
+        XCTAssertEqual(first.label, "代码已复制")
+        XCTAssertEqual(copies.element(boundBy: 1).label, "复制代码")
+        capture(app, "copy-status-im-copied")
+        app.buttons["返回会话列表"].tap()
+        app.buttons["创作中心"].tap()
+        let composer = app.textViews["ai-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        // 通过产品的受信任粘贴控件验证刚复制的自有代码，不读取主机/真实用户剪贴板。
+        // 空输入框首次点击聚焦，再次点击才显示产品编辑条；长按用于语音输入。
+        composer.tap()
+        composer.tap()
+        let paste = app.buttons["composer-custom-paste-control"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let expected = "func greeting() {\n\tprint(\"Hello 你好\")\n\n    return\n}\n"
+        XCTAssertEqual(composer.value as? String, expected)
+        capture(app, "copy-status-creation-pasted-code")
+        // 新启动仍使用同一份自有样本；另一个代码块应只复制自己的正文。
+        app.terminate()
+        app.launch()
+        app.buttons["创作中心"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let creationCopies = app.buttons.matching(identifier: "markdown-code-copy")
+        XCTAssertEqual(creationCopies.count, 2)
+        creationCopies.element(boundBy: 1).tap()
+        XCTAssertEqual(creationCopies.element(boundBy: 1).label, "代码已复制")
+        XCTAssertEqual(creationCopies.element(boundBy: 0).label, "复制代码")
+        capture(app, "copy-status-creation-copied")
+        composer.tap()
+        composer.tap()
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertEqual(composer.value as? String, "  second block only")
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "复制代码"),
+            object: creationCopies.element(boundBy: 1))
+        XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 4), .completed)
+        capture(app, "copy-status-creation-second-pasted")
+    }
+
     @MainActor func testCloudRootAndContactActionRemainReadableInBothThemes() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

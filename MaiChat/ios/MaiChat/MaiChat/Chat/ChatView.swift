@@ -3693,7 +3693,9 @@ private struct MessageBubbleView: View {
             .background(isVisualMedia ? Color.clear : bubbleBackground,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            if message.direction == .outgoing {
+            // 成功状态不创建子视图，避免透明/空图标仍占用气泡旁的 HStack 间距。
+            if message.direction == .outgoing,
+               message.status == .pending || message.status == .failed {
                 StatusIcon(status: message.status)
                     .padding(.bottom, 4)
             }
@@ -4959,6 +4961,7 @@ private struct StatusIcon: View {
             .font(AppTypography.symbol(size: 16, weight: .semibold))
             .foregroundStyle(color)
             .accessibilityLabel(accessibilityText)
+            .accessibilityIdentifier("im-message-status-" + status.rawValue)
     }
 
     private var systemName: String {
@@ -5387,6 +5390,8 @@ private struct MarkdownCodeBlock: View {
     let language: String
     let code: String
     let lineCount: Int
+    @State private var copied = false
+    @State private var copyFeedbackID: UUID?
     @Environment(\.markdownAssistantTypography) private var assistantTypography
 
     var body: some View {
@@ -5399,11 +5404,27 @@ private struct MarkdownCodeBlock: View {
                 Spacer(minLength: 8)
                 Text("\(lineCount) 行")
                     .foregroundStyle(RemoteIMStyle.textSecondary)
+                Button {
+                    // IM 与创作中心共用此块；只写入解析后的正文，保留缩进、空行和换行。
+                    UIPasteboard.general.string = code
+                    copied = true
+                    copyFeedbackID = UUID()
+                    UIAccessibility.post(notification: .announcement, argument: "代码已复制")
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(AppTypography.symbol(size: 14, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "代码已复制" : "复制代码")
+                .accessibilityHint("复制此代码块的全部内容")
+                .accessibilityIdentifier("markdown-code-copy")
             }
             .font(AppTypography.metadata.weight(.medium))
             .foregroundStyle(AppAppearance.heading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AppAppearance.tableHeader)
 
@@ -5422,6 +5443,18 @@ private struct MarkdownCodeBlock: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(RemoteIMStyle.border.opacity(0.7), lineWidth: 0.5)
         )
+        .onChange(of: code) { _ in
+            copied = false
+            copyFeedbackID = nil
+        }
+        // 每次点击重新计时；内容变化或消息离开视图时取消旧反馈任务。
+        .task(id: copyFeedbackID) {
+            guard copyFeedbackID != nil else { return }
+            do {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                copied = false
+            } catch {}
+        }
     }
 }
 

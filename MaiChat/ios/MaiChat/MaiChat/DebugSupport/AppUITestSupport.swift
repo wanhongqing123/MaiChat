@@ -414,6 +414,14 @@ private struct AppBarsLayoutUITestRoot: View {
                 if ProcessInfo.processInfo.arguments.contains("--typography-ui-test"), markdown != nil {
                     markdown! += "\n\n# 标题 Heading\n\n你好 Hello，正文与 **加粗 Bold**、*斜体 Italic*。\n\n- 列表正文 List body\n- 保留 `inline code`\n\n> [!NOTE]\n> 引用 Quote\n\n```swift\nlet greeting = \"Hello 你好\"\n```"
                 }
+                let ownsCopyStatusFixture = ProcessInfo.processInfo.arguments.contains("--markdown-copy-status-ui-test")
+                    && markdown != nil
+                    && ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil
+                if ownsCopyStatusFixture {
+                    // 独立模拟器中的自有正文同时覆盖命名/无语言代码块、制表符、空行及尾换行。
+                    messages.removeAll()
+                    markdown = "```swift\nfunc greeting() {\n\tprint(\"Hello 你好\")\n\n    return\n}\n\n```\n\n```\n  second block only\n```"
+                }
                 if ProcessInfo.processInfo.arguments.contains("--menu-font-ui-test") ||
                    ProcessInfo.processInfo.arguments.contains("--im-list-font-ui-test") {
                     markdown = "偏好设置"
@@ -422,6 +430,14 @@ private struct AppBarsLayoutUITestRoot: View {
                     messages.append(RemoteIMMessage(fromUserID: "bars-peer-34", toUserID: owner,
                         text: markdown, direction: .incoming, status: .sent,
                         createdAt: Date(timeIntervalSince1970: 1000)))
+                }
+                if ownsCopyStatusFixture {
+                    // 只注入内存状态，不发送消息；成功状态应完全不占气泡旁的图标/间距。
+                    for (index, status) in [RemoteIMMessageStatus.pending, .failed, .sent, .received].enumerated() {
+                        messages.append(RemoteIMMessage(fromUserID: owner, toUserID: "bars-peer-34",
+                            text: "OWNED STATUS " + status.rawValue, direction: .outgoing, status: status,
+                            createdAt: Date(timeIntervalSince1970: Double(1001 + index))))
+                    }
                 }
                 // Only this isolated Simulator scenario adds owned image/history
                 // samples; production message loading and actions stay unchanged.
