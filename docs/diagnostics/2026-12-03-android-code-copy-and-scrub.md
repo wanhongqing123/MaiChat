@@ -35,3 +35,11 @@
 最终正常触摸用例1/0，正式只保留 UiAutomation 的一条系统触摸注入路径，没有回调或另一种注入的回退。普通与已选中文字两阶段共4个 DOWN／UP 事件均送达按钮，两个阶段复制精确正文，既有选区和实际2460横滚偏移均保留。已查看正常手机宽度的自有组件图：长行尾端 TAIL_MARKER 可见，复制图标固定右上，正文正常换行，另一代码块也有独立按钮。测试 APK 最终1732362字节，SHA256 `b83894bef96e1778649629362a783bd891ff59a9a78e240059edda29f7238f19`。本次产品验证合计15项JVM、10项实机（含上述独立回调检查），未触发付费模型任务。
 
 边界：复制 UI 验证的是 IM／创作中心共用的真实原生 Markdown 组件与当前生产绑定代码，未以两个真实 IM 账号运行线上会话；Cloud 是本机小文件 TLS 夹具。Android ARM32 仅构建，不作 ARM32 实机验收；Mac／iOS 当前关机，未用 Android 结果代替其验收。
+
+## 普通包交付
+
+产品源码 `06893728ab8466d5aef08f2a864ec0e8fb86c17f` 已推 main。正常完整 Debug APK `com.kongshang.maichat` 4.0.4(292)，无 isolated 后缀、`USE_LOCAL_UI_AUTH=false`，1691808913字节，SHA256 `d365c6d7b6307b7a9a7e310ef4219b50e937b3078ef7cc93dc39b70d9d122d13`。构建、源码输入、签名、两ABI各6份正式Skill均已核对，暂停中的 builtin-files 草稿已恢复原字节／mtime。
+
+在同一 PKD130 真机先核291旧APK摘要 `f1b9838dc0b34154c187f4ba704214debece908248632769bd2dc8aa040fcfe3` 和同一签名，再用 install -r 覆盖；没有卸载或清除日常应用数据。安装后读取的292版本／base.apk SHA 与本地产物精等。普通 MainActivity 冷启动 `Status: ok`、1964ms；启动后3秒与再5秒均为同一PID27927，包所属进程崩溃缓冲未见 fatal。没有读取正常账号文件或当前聊天内容；功能手势验收使用上述同产品源码的独立实机包。
+
+自有界面图和回执取回后，已按已安装APK SHA逐项核对并卸载本次新建的 `.isolated` 与 `.isolated.test`，删除专属设备XML，adb reverse清单为空。正式292 APK和小证据保留。Android模拟器没有ARM原生运行环境，本轮不宣称模拟器原生播放验收；桌面公开5.0.4资产未被此Android测试版替换。
