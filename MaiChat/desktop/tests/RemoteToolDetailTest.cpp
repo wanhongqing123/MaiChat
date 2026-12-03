@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QImage>
 #include <QPushButton>
 #include <QProgressBar>
 #include <QTemporaryDir>
@@ -17,6 +18,7 @@
 #include <QToolButton>
 #include <QScrollBar>
 #include <QtTest>
+#include <memory>
 
 #include "agent/RemoteAgentPanel.h"
 #include "MaiSessionRecordCodec.h"
@@ -24,6 +26,7 @@
 #include "agent/AgentToolGroupWidget.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "markdown/MarkdownView.h"
+#include "ui/UiZoom.h"
 
 namespace {
 bool captureReplyFixture(QWidget& widget, const QString& name) {
@@ -204,6 +207,8 @@ private slots:
     void ownerContextCommandRejectsOldModelAndCoalescesToolBatches();
     void groupSummaryCategories_data();
     void groupSummaryCategories();
+    void groupChevronCentersAndRoutesClicks_data();
+    void groupChevronCentersAndRoutesClicks();
     void legacyGroupSummaryKeepsStatusPriority();
     void unifiedExecDetailsKeepNativeFields_data();
     void unifiedExecDetailsKeepNativeFields();
@@ -553,16 +558,17 @@ void RemoteToolDetailTest::groupSummaryCategories() {
     QAbstractButton* button = nullptr;
     QTRY_VERIFY((button = f.groupButton()) != nullptr);
     QCOMPARE(button->text(), QStringLiteral("⌘  %1").arg(title));
-    auto* arrow = button->findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
+    auto* arrow = button->findChild<QWidget*>(QStringLiteral("agentToolGroupChevron"));
     QVERIFY(arrow);
-    QCOMPARE(arrow->text(), QStringLiteral("›"));
+    auto* group = static_cast<AgentToolGroupWidget*>(button->parentWidget());
+    QVERIFY(!group->isExpanded());
     button->click();
     QCOMPARE(button->text(), QStringLiteral("⌘  %1").arg(title));
-    QCOMPARE(arrow->text(), QStringLiteral("⌄"));
+    QVERIFY(group->isExpanded());
     QCOMPARE(f.reads.size(), 0);
     button->click();
     QCOMPARE(button->text(), QStringLiteral("⌘  %1").arg(title));
-    QCOMPARE(arrow->text(), QStringLiteral("›"));
+    QVERIFY(!group->isExpanded());
     f.panel.resize(560, 700);
     QCoreApplication::processEvents();
     QVERIFY(button->isVisible());
@@ -576,8 +582,113 @@ void RemoteToolDetailTest::groupSummaryCategories() {
     }
 }
 
+void RemoteToolDetailTest::groupChevronCentersAndRoutesClicks_data() {
+    QTest::addColumn<qreal>("factor");
+    QTest::addColumn<bool>("remote");
+    for (const qreal factor : {0.8, 1.0, 1.3, 2.0}) {
+        const QByteArray suffix = QByteArray::number(qRound(factor * 100));
+        QTest::newRow(("local-" + suffix).constData()) << factor << false;
+        QTest::newRow(("remote-" + suffix).constData()) << factor << true;
+    }
+}
+
+void RemoteToolDetailTest::groupChevronCentersAndRoutesClicks() {
+    QFETCH(qreal, factor);
+    QFETCH(bool, remote);
+    struct RestoreZoom {
+        qreal previous = UiZoom::factor();
+        ~RestoreZoom() {
+            UiZoom::setFactor(previous);
+        }
+    } restoreZoom;
+    UiZoom::setFactor(factor);
+
+    std::unique_ptr<Fixture> remoteFixture;
+    AgentToolGroupWidget local(QStringLiteral("owned-centered-group"));
+    AgentToolGroupWidget* group = &local;
+    QAbstractButton* button = nullptr;
+    if (remote) {
+        remoteFixture = std::make_unique<Fixture>();
+        QTRY_VERIFY((button = remoteFixture->groupButton()) != nullptr);
+        group = static_cast<AgentToolGroupWidget*>(button->parentWidget());
+    } else {
+        local.setTitle(QStringLiteral("Owned tool summary"));
+        local.addDetail(new QLabel(QStringLiteral("Owned detail")));
+        local.resize(UiZoom::s(600), UiZoom::s(180));
+        local.show();
+        button = local.disclosureButton();
+    }
+    QVERIFY(QTest::qWaitForWindowExposed(button->window()));
+    auto* arrow = button->findChild<QWidget*>(QStringLiteral("agentToolGroupChevron"));
+    QVERIFY(arrow);
+    QVERIFY(arrow->testAttribute(Qt::WA_TransparentForMouseEvents));
+    QCoreApplication::processEvents();
+
+    // Measure the painted mark itself, so font baselines cannot pass merely
+    // because the indicator widget's rectangle happens to be centered.
+    const auto inkBounds = [arrow] {
+        const QImage image = arrow->grab().toImage();
+        QRect ink;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor color = image.pixelColor(x, y);
+                if (color.alpha() > 32 && color.red() < 190 && color.green() < 190 && color.blue() < 190)
+                    ink = ink.united(QRect(x, y, 1, 1));
+            }
+        }
+        const qreal ratio = image.devicePixelRatio();
+        return QRectF(ink.x() / ratio, ink.y() / ratio, ink.width() / ratio, ink.height() / ratio);
+    };
+    const QRect originalButton = button->geometry();
+    const QString originalTitle = button->text();
+    const QPoint originalClick = arrow->mapTo(button, arrow->rect().center());
+    const QPoint originalGlobalClick = button->mapToGlobal(originalClick);
+    QVERIFY(button->rect().contains(originalClick));
+    QVERIFY(!button->childAt(originalClick));
+    QSignalSpy clicks(button, &QAbstractButton::clicked);
+    QPointF firstCenter;
+    for (int state = 0; state < 3; ++state) {
+        QCOMPARE(group->isExpanded(), state == 1);
+        const QRectF ink = inkBounds();
+        QVERIFY(!ink.isEmpty());
+        QVERIFY(qMax(ink.width(), ink.height()) >= UiZoom::s(9));
+        const QPointF center = ink.center();
+        const QPointF expected = QRectF(arrow->rect()).center();
+        QVERIFY2(qAbs(center.x() - expected.x()) <= 1 && qAbs(center.y() - expected.y()) <= 1,
+                 "Both chevrons must paint around the original indicator center.");
+        if (state == 0)
+            firstCenter = center;
+        else
+            QVERIFY(qAbs(center.x() - firstCenter.x()) <= 1 && qAbs(center.y() - firstCenter.y()) <= 1);
+        const QPointF buttonCenter = QPointF(arrow->mapTo(button, QPoint())) + center;
+        QVERIFY(button->rect().contains(buttonCenter.toPoint()));
+        QVERIFY(qAbs(buttonCenter.y() - QRectF(button->rect()).center().y()) <= 1);
+        QCOMPARE(button->geometry(), originalButton);
+        QCOMPARE(button->mapToGlobal(originalClick), originalGlobalClick);
+        QCOMPARE(button->text(), originalTitle);
+        if (state == 2) break;
+        const QString capture = qEnvironmentVariable("MAICHAT_TOOL_GROUP_CAPTURE_DIR");
+        if (!capture.isEmpty()) {
+            QVERIFY(QDir().mkpath(capture));
+            const QString name = QStringLiteral("chevron-%1-%2.png")
+                                     .arg(QString::fromLatin1(QTest::currentDataTag()),
+                                          state == 1 ? QStringLiteral("expanded") : QStringLiteral("collapsed"));
+            QVERIFY(button->window()->grab().save(QDir(capture).filePath(name)));
+        }
+        // Dispatch through the window at the same physical button location in
+        // both states; the decorative child must never take the click itself.
+        auto* window = button->window();
+        QTest::mouseClick(window->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                          window->mapFromGlobal(button->mapToGlobal(originalClick)));
+        QCoreApplication::processEvents();
+        QCOMPARE(clicks.count(), state + 1);
+    }
+    if (remoteFixture) QCOMPARE(remoteFixture->reads.size(), 0);
+}
+
 void RemoteToolDetailTest::legacyGroupSummaryKeepsStatusPriority() {
-    QCOMPARE(agentToolGroupTitle({"completed", "error", "pending", "running"}), QStringLiteral("工具调用 4 次 · 运行中"));
+    QCOMPARE(agentToolGroupTitle({"completed", "error", "pending", "running"}),
+             QStringLiteral("工具调用 4 次 · 运行中"));
     QCOMPARE(agentToolGroupTitle({"completed", "error", "pending"}), QStringLiteral("工具调用 3 次 · 等待授权"));
     QCOMPARE(agentToolGroupTitle({"canceled", "error"}), QStringLiteral("工具调用 2 次 · 有失败"));
     QCOMPARE(agentToolGroupTitle({"completed", "canceled"}), QStringLiteral("工具调用 2 次 · 部分取消"));

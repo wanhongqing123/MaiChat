@@ -1135,9 +1135,9 @@ void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget() {
     QVERIFY(QTest::qWaitForWindowExposed(&group));
     auto* button = group.disclosureButton();
     QCOMPARE(button->font().family(), UiZoom::fontFamilies().first());
-    auto* arrow = group.findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
+    auto* arrow = group.findChild<QWidget*>(QStringLiteral("agentToolGroupChevron"));
     QVERIFY(arrow);
-    QVERIFY(arrow->font().pixelSize() >= UiZoom::s(20));
+    QVERIFY(arrow->width() >= UiZoom::s(24));
     QVERIFY(arrow->testAttribute(Qt::WA_TransparentForMouseEvents));
     QVERIFY(button->height() >= UiZoom::s(30));
     QVERIFY(!group.isExpanded());
@@ -5961,12 +5961,13 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
     const auto buttons = panel.findChildren<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     for (int i = 0; i < buttons.size(); ++i) {
         QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1").arg(expected[i]));
-        auto* arrow = buttons[i]->findChild<QLabel*>(QStringLiteral("agentToolGroupChevron"));
+        auto* arrow = buttons[i]->findChild<QWidget*>(QStringLiteral("agentToolGroupChevron"));
         QVERIFY(arrow);
-        QCOMPARE(arrow->text(), QStringLiteral("›"));
+        auto* group = static_cast<AgentToolGroupWidget*>(buttons[i]->parentWidget());
+        QVERIFY(!group->isExpanded());
         buttons[i]->click();
         QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1").arg(expected[i]));
-        QCOMPARE(arrow->text(), QStringLiteral("⌄"));
+        QVERIFY(group->isExpanded());
         buttons[i]->click();
     }
     QVERIFY(captureAgentFixture(panel, QStringLiteral("tool-categories-local-owned")));

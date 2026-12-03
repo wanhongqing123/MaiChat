@@ -7,8 +7,8 @@
 #include <QStringList>
 
 class QPushButton;
-class QLabel;
 class QVBoxLayout;
+class AgentToolGroupChevron;
 
 QString agentToolStateText(const QString& state);
 // Names correspond to the same group as states. Older snapshots without names
@@ -41,7 +41,7 @@ private:
     QString id_;
     QString title_;
     QPushButton* summary_ = nullptr;
-    QLabel* arrow_ = nullptr;
+    AgentToolGroupChevron* arrow_ = nullptr;
     QWidget* details_ = nullptr;
     QVBoxLayout* detailsLayout_ = nullptr;
     bool expanded_ = false;

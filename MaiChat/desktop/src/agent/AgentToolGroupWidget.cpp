@@ -3,11 +3,13 @@
 #include "agent/AgentToolGroupWidget.h"
 
 #include <QPushButton>
-#include <QLabel>
 #include <QHBoxLayout>
+#include <QPainter>
+#include <QPainterPath>
 #include <QSet>
 #include <QVBoxLayout>
 
+#include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 
 namespace {
@@ -26,6 +28,45 @@ bool isShellProcessTool(const QString& tool) {
     return tools.contains(tool);
 }
 }  // namespace
+
+// Both orientations use the same geometric center. Text glyphs have different
+// baselines and leave the expanded mark below the original disclosure target.
+class AgentToolGroupChevron final : public QWidget {
+public:
+    explicit AgentToolGroupChevron(QWidget* parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFixedWidth(UiZoom::s(28));
+    }
+
+    void setExpanded(bool expanded) {
+        expanded_ = expanded;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        const qreal scale = width() / 28.0;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(QRectF(rect()).center());
+        painter.setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))), 2 * scale, Qt::SolidLine,
+                            Qt::RoundCap, Qt::RoundJoin));
+        QPainterPath chevron;
+        if (expanded_) {
+            chevron.moveTo(-5 * scale, -2.5 * scale);
+            chevron.lineTo(0, 2.5 * scale);
+            chevron.lineTo(5 * scale, -2.5 * scale);
+        } else {
+            chevron.moveTo(-2.5 * scale, -5 * scale);
+            chevron.lineTo(2.5 * scale, 0);
+            chevron.lineTo(-2.5 * scale, 5 * scale);
+        }
+        painter.drawPath(chevron);
+    }
+
+private:
+    bool expanded_ = false;
+};
 
 QString agentToolStateText(const QString& state) {
     const QString value = state.trimmed().toLower();
@@ -81,6 +122,8 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(UiZoom::s(4));
+    // Extra height must not move the disclosure when its details open/close.
+    column->setAlignment(Qt::AlignTop);
     summary_ = new QPushButton(this);
     summary_->setObjectName(QStringLiteral("agentToolGroupDisclosure"));
     summary_->setCursor(Qt::PointingHandCursor);
@@ -92,16 +135,12 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
                                               "color:#737373;font-size: @metadata;text-align:left;"
                                               "min-height:26px;padding:3px 34px 3px 0;}"
                                               "QPushButton:hover{color:#171717;}"));
-    // 独立字号放大箭头，保留摘要文字的密度；指示器不截获原按钮的点击。
+    // 箭头只绘制，不截获原按钮的点击；两态共用同一个几何中心。
     auto* summaryRow = new QHBoxLayout(summary_);
     summaryRow->setContentsMargins(0, 0, UiZoom::s(2), 0);
     summaryRow->addStretch(1);
-    arrow_ = new QLabel(summary_);
+    arrow_ = new AgentToolGroupChevron(summary_);
     arrow_->setObjectName(QStringLiteral("agentToolGroupChevron"));
-    arrow_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    arrow_->setAlignment(Qt::AlignCenter);
-    arrow_->setFixedWidth(UiZoom::s(28));
-    UiZoom::setStyle(arrow_, QStringLiteral("QLabel{color:#737373;font-size:22px;font-weight:600;}"));
     summaryRow->addWidget(arrow_);
     // 详情可能很宽；摘要按钮按自身内容布局，避免把箭头推到整张卡片的右边。
     column->addWidget(summary_, 0, Qt::AlignLeft);
@@ -160,5 +199,5 @@ void AgentToolGroupWidget::disclosureClicked() {}
 
 void AgentToolGroupWidget::refreshTitle() {
     summary_->setText(QStringLiteral("⌘  %1").arg(title_));
-    arrow_->setText(expanded_ ? QStringLiteral("⌄") : QStringLiteral("›"));
+    arrow_->setExpanded(expanded_);
 }
