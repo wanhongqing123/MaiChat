@@ -348,6 +348,10 @@ private slots:
     void commandOrControlReturnInsertsNewlineInComposer();
     void sendsMultilineTextWithoutFlatteningReturns();
     void rendersSentMessageFromTopWithMetadata();
+    void outgoingDeliveryIndicatorsFollowStatusTransitions_data();
+    void outgoingDeliveryIndicatorsFollowStatusTransitions();
+    void restoredOutgoingDeliveryIndicators_data();
+    void restoredOutgoingDeliveryIndicators();
     void rendersRelativeMessageDates();
     void contactsNavigationShowsProfileBeforeChat();
     void composerDraftAndQuoteStayWithTheirContact();
@@ -2858,7 +2862,7 @@ void MainWindowLayoutTest::sendsMultilineTextWithoutFlatteningReturns() {
     QVERIFY(markdownView->plainText().contains(QStringLiteral("line 2")));
 }
 
-// 发送消息的元信息在气泡内完整可见，长文本换行不应把时间和状态挤出可视区。
+// 发送消息的时间仍在正文末尾；成功态不再生成回执图标或在气泡右侧保留空位。
 void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
@@ -2899,28 +2903,225 @@ void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     // 这里就会出现换行。所以「整条没有换行」正好卡住那个退化。
     QVERIFY2(!markdown->plainText().contains(QLatin1Char('\n')),
              qPrintable(QStringLiteral("时间戳另起了一行：") + markdown->plainText()));
-    auto* statusLabel = window.findChild<QLabel*>(QStringLiteral("messageStatusLabel"));
-    QVERIFY(statusLabel != nullptr);
-    QCOMPARE(statusLabel->text(), QStringLiteral("✓"));
-    QCOMPARE(statusLabel->alignment(), Qt::AlignCenter);
-    QCOMPARE(statusLabel->minimumWidth(), 16);
-    QCOMPARE(statusLabel->minimumHeight(), 16);
-    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("border: 1px solid %1")
-        .arg(QString::fromLatin1(TypographyTokens::kMessageSentColor))));
-    QVERIFY(statusLabel->styleSheet().contains(QStringLiteral("background: transparent")));
-    // 状态图标要和气泡平级挂在消息行上，不能落进气泡内部。
-    // 必须从 statusLabel 反查所在行，不能用 window.findChild 直接找气泡：pending→sent
-    // 是「建新行 + 旧行 deleteLater + 插入新行」，旧 pending 行在事件循环真正销毁前仍留在
-    // 对象树里，findChild 可能拿到那条旧气泡。而 Pending 态不生成状态图标，statusLabel
-    // 只可能来自新行——拿旧气泡和新行的图标比祖先关系恒为假，断言会假通过，退回旧实现照样绿。
-    QWidget* statusRow = statusLabel->parentWidget();
-    QVERIFY(statusRow != nullptr);
-    QCOMPARE(statusRow->objectName(), QStringLiteral("messageRowOutgoing"));
-    QCOMPARE(statusRow, messageLayout->itemAt(1)->widget());
-    // 气泡应当是同一行里的兄弟节点。父子关系已被上面的 parentWidget 断言锁死，
-    // 再补一条 isAncestorOf 是恒真的废断言，故不写。
-    QVERIFY(statusRow->findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing"), Qt::FindDirectChildrenOnly) !=
-            nullptr);
+    window.resize(1280, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    // pending→sent 会替换消息行，始终从当前布局取对象，避免检查 deleteLater 的旧行。
+    auto* sentRow = messageLayout->itemAt(1)->widget();
+    QVERIFY(sentRow != nullptr);
+    QVERIFY(sentRow->findChild<QLabel*>(QStringLiteral("messageStatusLabel")) == nullptr);
+    auto* sentBubble = sentRow->findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing"),
+                                                  Qt::FindDirectChildrenOnly);
+    QVERIFY(sentBubble != nullptr);
+    QTRY_COMPARE(sentBubble->mapTo(sentRow, QPoint(sentBubble->width() - 1, 0)).x(),
+                 sentRow->contentsRect().right());
+    auto* sentBody = sentBubble->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    QVERIFY(sentBody != nullptr);
+    QVERIFY(sentBubble->layout() != nullptr);
+    const QMargins padding = sentBubble->layout()->contentsMargins();
+    const int bodyHeight = qMax(UiZoom::s(20), sentBody->heightForWidth(sentBody->width()));
+    const int expectedBubbleHeight = bodyHeight + padding.top() + padding.bottom();
+    // 初始窄宽度下的 HFW 不能留成消息行的尺寸提示；最终单行气泡只需正文与内边距。
+    qInfo() << "DELIVERY_HEIGHT_PROBE_INITIAL"
+            << "row" << sentRow->geometry() << "hint" << sentRow->sizeHint()
+            << "min" << sentRow->minimumSize() << "max" << sentRow->maximumSize()
+            << "hfw" << sentRow->heightForWidth(sentRow->width())
+            << "bubble" << sentBubble->geometry() << "hint" << sentBubble->sizeHint()
+            << "min" << sentBubble->minimumSize() << "max" << sentBubble->maximumSize()
+            << "hfw" << sentBubble->heightForWidth(sentBubble->width())
+            << "body" << sentBody->geometry() << "hint" << sentBody->sizeHint()
+            << "min" << sentBody->minimumSize() << "max" << sentBody->maximumSize()
+            << "hfw" << bodyHeight << "padding" << padding << "expectedBubbleHeight" << expectedBubbleHeight;
+    const auto expectedCurrentHeight = [&] {
+        const QMargins currentPadding = sentBubble->layout()->contentsMargins();
+        return qMax(UiZoom::s(20), sentBody->heightForWidth(sentBody->width())) +
+               currentPadding.top() + currentPadding.bottom();
+    };
+    // Window exposure precedes the posted content-layout pass. Wait for this
+    // known single line to receive real width and remeasure HFW after each pass;
+    // an initial 8px body must not freeze the expected multiline height.
+    QTRY_VERIFY2(sentBody->width() >= UiZoom::s(100) &&
+                     qAbs(sentBubble->height() - expectedCurrentHeight()) <= UiZoom::s(2),
+                 qPrintable(QStringLiteral("Unsettled sent bubble: body width %1, bubble height %2, current HFW plus padding %3")
+                                .arg(sentBody->width()).arg(sentBubble->height()).arg(expectedCurrentHeight())));
+    qInfo() << "DELIVERY_HEIGHT_PROBE_SETTLED" << "row" << sentRow->geometry()
+            << "bubble" << sentBubble->geometry() << "body" << sentBody->geometry()
+            << "bodyHfw" << sentBody->heightForWidth(sentBody->width())
+            << "expectedBubbleHeight" << expectedCurrentHeight();
+    const QString evidence = qEnvironmentVariable("MAICHAT_DELIVERY_STATUS_EVIDENCE_DIR");
+    if (!evidence.isEmpty()) {
+        QVERIFY(QDir().mkpath(evidence));
+        QVERIFY(window.grab().save(QDir(evidence).filePath(QStringLiteral("metadata-sent-settled.png"))));
+    }
+}
+
+namespace {
+
+// 检查当前布局中的真实消息行；附件自己的时间保留，成功回执和其尾部空位必须一起消失。
+QString outgoingDeliveryRowProblem(MainWindow& window, bool failed) {
+    auto* layout = window.findChild<QVBoxLayout*>(QStringLiteral("messageLayout"));
+    if (!layout || layout->count() <= 1 || !layout->itemAt(1)->widget())
+        return QStringLiteral("No current outgoing message row");
+    auto* row = layout->itemAt(1)->widget();
+    if (row->objectName() != QStringLiteral("messageRowOutgoing") || !row->isVisible())
+        return QStringLiteral("Current outgoing message row is not visible");
+    auto* bubble = row->findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing"),
+                                           Qt::FindDirectChildrenOnly);
+    if (!bubble || !bubble->isVisible()) return QStringLiteral("Outgoing bubble is not visible");
+    if (auto* body = bubble->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"))) {
+        // Owned text fixtures are a known single line. Their first layout pass
+        // can still have an 8px body; wait for real width before capturing any
+        // status, rather than mistaking that transient HFW for stable padding.
+        const QMargins padding = bubble->layout()->contentsMargins();
+        const int expected = qMax(UiZoom::s(20), body->heightForWidth(body->width())) +
+                             padding.top() + padding.bottom();
+        if (body->width() < UiZoom::s(100) || qAbs(bubble->height() - expected) > UiZoom::s(2))
+            return QStringLiteral("Text layout not settled: body width %1, bubble height %2, expected %3")
+                .arg(body->width()).arg(bubble->height()).arg(expected);
+    }
+    const auto indicators = row->findChildren<QLabel*>(QStringLiteral("messageStatusLabel"));
+    if (indicators.size() != (failed ? 1 : 0))
+        return QStringLiteral("Unexpected status object count: %1 (failed=%2)").arg(indicators.size()).arg(failed);
+    QWidget* last = bubble;
+    if (auto* date = row->findChild<QLabel*>(QStringLiteral("messageTimeLabel"), Qt::FindDirectChildrenOnly)) {
+        if (!date->isVisible() || date->property("messageTimestamp").toString().isEmpty())
+            return QStringLiteral("Attachment timestamp is missing");
+        last = date;
+    }
+    if (failed) {
+        auto* indicator = indicators.first();
+        if (indicator->text() != QStringLiteral("!") || indicator->parentWidget() != row || !indicator->isVisible())
+            return QStringLiteral("Failure indicator must remain visible beside its bubble");
+        last = indicator;
+    }
+    const int right = last->mapTo(row, QPoint(last->width() - 1, 0)).x();
+    if (right != row->contentsRect().right())
+        return QStringLiteral("Trailing gap after message content: %1 px").arg(row->contentsRect().right() - right);
+    return {};
+}
+
+void captureDeliveryStatusFixture(MainWindow& window, const QString& suffix) {
+    const QString directory = qEnvironmentVariable("MAICHAT_DELIVERY_STATUS_EVIDENCE_DIR");
+    if (directory.isEmpty()) return;
+    QVERIFY(QDir().mkpath(directory));
+    QVERIFY(window.grab().save(QDir(directory).filePath(
+        QString::fromLatin1(QTest::currentDataTag()) + QLatin1Char('-') + suffix + QStringLiteral(".png"))));
+}
+
+}  // namespace
+
+void MainWindowLayoutTest::outgoingDeliveryIndicatorsFollowStatusTransitions_data() {
+    QTest::addColumn<bool>("image");
+    QTest::addColumn<bool>("failDelivery");
+    QTest::newRow("text-sent") << false << false;
+    QTest::newRow("image-sent") << true << false;
+    QTest::newRow("text-failed-then-sent") << false << true;
+    QTest::newRow("image-failed-then-sent") << true << true;
+}
+
+// 使用正式 App/ChatState 的发送和刷新路径，延迟的 Fake 回执不接触账号或网络。
+void MainWindowLayoutTest::outgoingDeliveryIndicatorsFollowStatusTransitions() {
+    QFETCH(bool, image);
+    QFETCH(bool, failDelivery);
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const QString imagePath = fixture.filePath(QStringLiteral("delivery-fixture.png"));
+    QImage pixels(120, 80, QImage::Format_RGB32);
+    pixels.fill(QColor(QStringLiteral("#d9edff")));
+    QVERIFY(pixels.save(imagePath));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fakeClient = client.get();
+    RemoteIMApplication app(QStringLiteral("delivery-fixture-user"), std::move(client));
+    app.addContact(QStringLiteral("delivery-fixture-peer"), QStringLiteral("Delivery fixture"));
+    app.selectPeer(QStringLiteral("delivery-fixture-peer"));
+    MainWindow window(app);
+    window.resize(1280, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    fakeClient->deferNextSend();
+    if (image) app.sendImage(imagePath);
+    else app.sendText(QStringLiteral("Owned outgoing delivery fixture"));
+    const auto messages = [&] { return app.chatState().messagesWith(QStringLiteral("delivery-fixture-peer")); };
+    QTRY_COMPARE(messages().size(), 1);
+    QCOMPARE(messages().first().status, RemoteIMMessageStatus::Pending);
+    QTRY_VERIFY2(outgoingDeliveryRowProblem(window, false).isEmpty(),
+                 qPrintable(outgoingDeliveryRowProblem(window, false)));
+    captureDeliveryStatusFixture(window, QStringLiteral("pending"));
+
+    if (failDelivery) {
+        fakeClient->failNext(QStringLiteral("Owned fixture delivery failure"));
+        confirmNextContactDeletion();  // 只关闭本用例的发送失败模态提示。
+    }
+    fakeClient->finishDeferredSend();
+    QTRY_COMPARE(messages().first().status,
+                 failDelivery ? RemoteIMMessageStatus::Failed : RemoteIMMessageStatus::Sent);
+    QTRY_VERIFY2(outgoingDeliveryRowProblem(window, failDelivery).isEmpty(),
+                 qPrintable(outgoingDeliveryRowProblem(window, failDelivery)));
+    captureDeliveryStatusFixture(window, failDelivery ? QStringLiteral("failed") : QStringLiteral("sent"));
+    if (!failDelivery) return;
+
+    auto* layout = window.findChild<QVBoxLayout*>(QStringLiteral("messageLayout"));
+    QVERIFY(layout && layout->count() > 1);
+    auto* indicator = layout->itemAt(1)->widget()->findChild<QLabel*>(QStringLiteral("messageStatusLabel"));
+    QVERIFY(indicator != nullptr);
+    QSignalSpy removed(indicator, &QObject::destroyed);
+    // 模拟既有状态恢复入口确认成功；必须替换旧失败行，不能只把 ! 隐藏留下对象与空位。
+    QVERIFY(app.chatState().updateMessageStatus(messages().first().id, RemoteIMMessageStatus::Sent));
+    emit app.stateChanged();
+    QTRY_VERIFY2(outgoingDeliveryRowProblem(window, false).isEmpty(),
+                 qPrintable(outgoingDeliveryRowProblem(window, false)));
+    QTRY_COMPARE(removed.count(), 1);
+    captureDeliveryStatusFixture(window, QStringLiteral("reconciled-sent"));
+}
+
+void MainWindowLayoutTest::restoredOutgoingDeliveryIndicators_data() {
+    QTest::addColumn<bool>("image");
+    QTest::addColumn<int>("status");
+    for (const bool image : {false, true}) {
+        for (const auto value : {RemoteIMMessageStatus::Pending, RemoteIMMessageStatus::Sent,
+                                RemoteIMMessageStatus::Failed}) {
+            const QString tag = QStringLiteral("restored-%1-%2").arg(image ? QStringLiteral("image") : QStringLiteral("text"))
+                                    .arg(value == RemoteIMMessageStatus::Pending ? QStringLiteral("pending") :
+                                         value == RemoteIMMessageStatus::Sent ? QStringLiteral("sent") : QStringLiteral("failed"));
+            QTest::newRow(qPrintable(tag)) << image << static_cast<int>(value);
+        }
+    }
+}
+
+// 历史消息首帧也遵守同一显示规则，不依赖本轮恰好收到一次发送回调。
+void MainWindowLayoutTest::restoredOutgoingDeliveryIndicators() {
+    QFETCH(bool, image);
+    QFETCH(int, status);
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const QString imagePath = fixture.filePath(QStringLiteral("restored-delivery.png"));
+    QImage pixels(120, 80, QImage::Format_RGB32);
+    pixels.fill(QColor(QStringLiteral("#d9edff")));
+    QVERIFY(pixels.save(imagePath));
+    RemoteIMApplication app(QStringLiteral("delivery-fixture-user"), std::make_unique<FakeRemoteIMClient>());
+    app.addContact(QStringLiteral("delivery-fixture-peer"), QStringLiteral("Delivery fixture"));
+    app.selectPeer(QStringLiteral("delivery-fixture-peer"));
+    RemoteIMMessage message;
+    message.fromUserId = QStringLiteral("delivery-fixture-user");
+    message.toUserId = QStringLiteral("delivery-fixture-peer");
+    message.direction = RemoteIMMessageDirection::Outgoing;
+    message.status = static_cast<RemoteIMMessageStatus>(status);
+    message.text = image ? QString() : QStringLiteral("Owned restored delivery fixture");
+    message.hasImage = image;
+    if (image) message.image = {imagePath, pixels.width(), pixels.height(), QFileInfo(imagePath).size()};
+    app.chatState().appendMessageForRestore(message);
+    MainWindow window(app);
+    window.resize(1280, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const bool failed = message.status == RemoteIMMessageStatus::Failed;
+    QTRY_VERIFY2(outgoingDeliveryRowProblem(window, failed).isEmpty(),
+                 qPrintable(outgoingDeliveryRowProblem(window, failed)));
+    captureDeliveryStatusFixture(window, QStringLiteral("restored"));
 }
 
 void MainWindowLayoutTest::rendersRelativeMessageDates() {

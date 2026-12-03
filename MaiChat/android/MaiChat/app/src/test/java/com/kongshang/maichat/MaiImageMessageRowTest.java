@@ -1,4 +1,4 @@
-// 文件作用：通过真实 View 测量验证图片消息包裹自身、窄屏等比收缩及日期和状态不出界。
+// 文件作用：通过真实 View 测量验证图片消息包裹自身、窄屏等比收缩及日期和待发状态不出界。
 package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
@@ -57,7 +57,9 @@ public class MaiImageMessageRowTest {
             row.addView(date, dateParams);
             status = outgoing ? new TextView(activity) : null;
             if (status != null) {
-                status.setText("\u2713");
+                // Exercise the remaining pending-state width budget; successful sends have no status child.
+                status.setText("\u25f7");
+                status.setContentDescription("发送中");
                 LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(18, 24);
                 statusParams.leftMargin = 8;
                 row.addView(status, statusParams);

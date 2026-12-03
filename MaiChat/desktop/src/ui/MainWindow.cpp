@@ -1479,13 +1479,11 @@ QList<SlashCommandDefinition> slashCommandDefinitions() {
 QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
   switch (status) {
   case RemoteIMMessageStatus::Pending:
-    return QString();
   case RemoteIMMessageStatus::Sent:
-    return QStringLiteral("✓");
-  case RemoteIMMessageStatus::Failed:
-    return QStringLiteral("!");
   case RemoteIMMessageStatus::Received:
     return QString();
+  case RemoteIMMessageStatus::Failed:
+    return QStringLiteral("!");
   }
   return QString();
 }
@@ -8052,14 +8050,14 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
 
   const QString status =
       outgoing ? deliveryStatusIndicator(message.status) : QString();
-  // 投递指示只属于本机发出的消息；收到的消息不凭本地状态补一个假回执。
+  // 仅发出失败时创建提示；成功消息不生成回执控件，也不预留其尾部宽度。
+  // 收到的消息不凭本地状态补一个假回执。
   if (!status.isEmpty()) {
     deliveryStatusLabel = new QLabel(status, row);
     deliveryStatusLabel->setObjectName(QStringLiteral("messageStatusLabel"));
     deliveryStatusLabel->setAlignment(Qt::AlignCenter);
     deliveryStatusLabel->setFixedSize(UiZoom::s(16), UiZoom::s(16));
-    const QString receiptColor = status == QStringLiteral("✓")
-        ? QString::fromLatin1(TypographyTokens::kMessageSentColor) : QStringLiteral("#737373");
+    const QString receiptColor = QStringLiteral("#737373");
     UiZoom::setStyle(deliveryStatusLabel, QStringLiteral(R"(
             QLabel#messageStatusLabel {
                 border: 1px solid %1;

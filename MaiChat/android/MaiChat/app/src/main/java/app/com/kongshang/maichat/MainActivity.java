@@ -2968,10 +2968,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             LinearLayout.LayoutParams dateParams = wrapWrap(); dateParams.setMargins(dp(6), 0, 0, dp(11));
             outer.addView(date, dateParams);
         }
-        if (outgoing) {
-            String icon = message.status() == RemoteIMMessage.Status.SENT ? "✓"
-                    : message.status() == RemoteIMMessage.Status.FAILED   ? "!"
-                                                                          : "◷";
+        // Successful sends have no receipt view or width slot; pending and failed indicators remain.
+        if (outgoing && (message.status() == RemoteIMMessage.Status.PENDING
+                || message.status() == RemoteIMMessage.Status.FAILED)) {
+            String icon = message.status() == RemoteIMMessage.Status.FAILED ? "!" : "◷";
             TextView status = MaiChatTheme.label(this, icon, MaiChatTypographyTokens.Role.DETAIL, statusColor(message.status()));
             status.setContentDescription(statusText(message.status()));
             LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(dp(18), dp(24));
