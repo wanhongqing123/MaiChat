@@ -1239,7 +1239,10 @@ public:
         icon_ = makeLabel(QStringLiteral("⌘"), UiZoom::TextRole::Metadata, kInkFaint);
         icon_->setWordWrap(false);
         name_ = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkSoft);
+        name_->setObjectName(QStringLiteral("agentToolTitle"));
         name_->setWordWrap(false);
+        name_->setMinimumWidth(0);
+        name_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         QFont nameFont = name_->font();
         nameFont.setWeight(QFont::DemiBold);
         UiZoom::setFont(name_, UiZoom::TextRole::Metadata, nameFont);
@@ -1256,8 +1259,9 @@ public:
                                             "QPushButton:hover{background:#f5f5f5;color:#171717;}")));
         expand_->hide();
         head->addWidget(icon_);
-        head->addWidget(name_);
-        head->addStretch(1);
+        // The title owns the flexible slot; a separate stretch would give an
+        // Ignored label zero width even when the card itself fills the column.
+        head->addWidget(name_, 1);
         head->addWidget(state_);
         head->addWidget(expand_);
         column->addLayout(head);
@@ -3876,7 +3880,7 @@ AgentChatPanel::ToolCard* AgentChatPanel::toolCardFor(const QString& partId, con
 
     ToolGroupCard* group = toolGroupFor(partId, message);
     auto* card = new ToolCard(group);
-    card->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     group->addCard(card);
     runtime_->toolCards.insert(partId, card);
     runtime_->toolCardGroups.insert(partId, group);

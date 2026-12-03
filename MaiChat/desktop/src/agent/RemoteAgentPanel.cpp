@@ -690,7 +690,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     layout->setSpacing(0);
     auto* header = new QWidget(this);
     header->setObjectName(QStringLiteral("remoteAgentHeader"));
-    header->setFixedHeight(UiZoom::s(53));
+    header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(UiZoom::s(16), 0, UiZoom::s(16), 0);
     headerLayout->addSpacing(UiZoom::s(34));
@@ -855,7 +855,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     divider->setObjectName(QStringLiteral("remoteAgentHeaderDivider"));
     divider->setFixedHeight(qMax(1, UiZoom::s(1)));
     UiPalette::setStyleSheet(divider, QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#dedede;}"));
-    layout->addWidget(divider);
+    layout->insertWidget(1, divider);
 
     runtime_->older = new AgentHistoryButton(QStringLiteral("查看更早消息"), this, true);
     runtime_->older->hide();

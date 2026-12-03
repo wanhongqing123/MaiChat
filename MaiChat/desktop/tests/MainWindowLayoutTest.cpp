@@ -1618,23 +1618,50 @@ void MainWindowLayoutTest::windowsCaptionPreservesNativeWindowActions() {
 void MainWindowLayoutTest::conversationSidebarUsesLighterBackground() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
+    app.addContact(QStringLiteral("owned-toolbar-a"), QStringLiteral("Owned Alpha"));
+    app.addContact(QStringLiteral("owned-toolbar-b"), QStringLiteral("Owned Beta"));
+    app.chatState().receiveText(QStringLiteral("owned-toolbar-a"), QStringLiteral("Owned preview A"));
+    app.chatState().receiveText(QStringLiteral("owned-toolbar-b"), QStringLiteral("Owned preview B"));
+    app.selectPeer(QStringLiteral("owned-toolbar-a"));
     MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
 
     auto* navRail = window.findChild<QWidget*>(QStringLiteral("navRail"));
     auto* conversationPane = window.findChild<QWidget*>(QStringLiteral("conversationPane"));
     auto* contactsDirectoryPane = window.findChild<QWidget*>(QStringLiteral("contactsDirectoryPane"));
+    auto* toolbar = window.findChild<QWidget*>(QStringLiteral("conversationToolbar"));
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
     QVERIFY(navRail != nullptr);
     QVERIFY(conversationPane != nullptr);
     QVERIFY(contactsDirectoryPane != nullptr);
+    QVERIFY(toolbar && list);
 
     const QColor navBackground = navRail->palette().color(QPalette::Window);
     const QColor sidebarBackground = conversationPane->palette().color(QPalette::Window);
     QCOMPARE(sidebarBackground, QColor(QStringLiteral("#fafafa")));
     QCOMPARE(contactsDirectoryPane->palette().color(QPalette::Window), sidebarBackground);
-    QVERIFY2(sidebarBackground.lightness() > navBackground.lightness(),
-             "The conversation sidebar should be lighter than the navigation rail");
-    QVERIFY2(sidebarBackground.lightness() < QColor(Qt::white).lightness(),
-             "The conversation sidebar should remain distinct from white content");
+    const QPixmap toolbarImage = toolbar->grab();
+    const QPixmap listImage = list->viewport()->grab();
+    const QColor toolbarColor = toolbarImage.toImage().pixelColor(3, 3);
+    const QColor listColor = listImage.toImage().pixelColor(3, listImage.height() - 4);
+    QCOMPARE(toolbarColor, QColor(QStringLiteral("#dedede")));
+    QCOMPARE(listColor, QColor(Qt::white));
+    QVERIFY(listColor.lightness() - toolbarColor.lightness() >= 30);
+    QVERIFY(list->currentItem());
+    const QRect selectedRow = list->visualItemRect(list->currentItem());
+    const qreal listDpr = listImage.devicePixelRatioF();
+    const QColor selectedColor = listImage.toImage().pixelColor(qRound(4 * listDpr),
+        qRound(selectedRow.center().y() * listDpr));
+    QVERIFY(selectedColor.lightness() - toolbarColor.lightness() >= 18);
+    QVERIFY(listColor.lightness() > navBackground.lightness());
+    auto* rightHeader = window.findChild<QWidget*>(QStringLiteral("chatHeader"));
+    QVERIFY(rightHeader);
+    QCOMPARE(list->mapTo(&window, QPoint()).y(),
+             rightHeader->mapTo(&window, QPoint(0, rightHeader->height())).y());
+    const QString capture = qEnvironmentVariable("MAICHAT_CAPTURE_TOOLBAR");
+    if (!capture.isEmpty()) QVERIFY(window.grab().save(capture));
 }
 
 void MainWindowLayoutTest::windowsWindowBoundaryDoesNotConsumeLayoutOrInput() {
@@ -1955,7 +1982,7 @@ void MainWindowLayoutTest::conversationPreviewUsesPlainMarkdown() {
 void MainWindowLayoutTest::compactSplittersKeepDragTargets_data() {
     QTest::addColumn<QString>("name");
     QTest::addColumn<qreal>("zoom");
-    for (const char* name : {"contentSplitter", "messageComposerSplitter"}) {
+    for (const char* name : {"contentSplitter", "messageComposerSplitter", "agentContentSplitter"}) {
         for (const qreal zoom : {0.8, 1.0, 1.5, 2.0}) {
             const QByteArray row = QByteArray(name) + '-' + QByteArray::number(zoom);
             QTest::newRow(row.constData()) << QString::fromLatin1(name) << zoom;
@@ -1979,6 +2006,11 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
     window.resize(1800, 1200);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
+    if (name == QStringLiteral("agentContentSplitter")) {
+        auto* creation = window.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
+        QVERIFY(creation);
+        creation->click();
+    }
     auto* splitter = window.findChild<QSplitter*>(name);
     QVERIFY(splitter != nullptr);
     QCOMPARE(splitter->count(), 2);
@@ -1990,6 +2022,19 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
     QVERIFY(gap > 0);
     auto* handle = splitter->handle(1);
     QVERIFY(handle != nullptr);
+    if (name == QStringLiteral("agentContentSplitter")) {
+        auto* leftDivider = window.findChild<QWidget*>(QStringLiteral("agentSessionHeaderDivider"));
+        auto* localHeader = window.findChild<QWidget*>(QStringLiteral("agentHeader"));
+        auto* entries = window.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
+        auto* remoteHeader = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeader"));
+        auto* remoteDivider = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeaderDivider"));
+        QVERIFY(leftDivider && localHeader && entries && remoteHeader && remoteDivider);
+        QCOMPARE(leftDivider->mapTo(&window, leftDivider->rect().bottomLeft()).y(),
+                 localHeader->mapTo(&window, localHeader->rect().bottomLeft()).y());
+        QCOMPARE(entries->mapTo(&window, QPoint()).y(),
+                 localHeader->mapTo(&window, QPoint(0, localHeader->height())).y());
+        QCOMPARE(remoteHeader->height() + remoteDivider->height(), localHeader->height());
+    }
     if (name == QStringLiteral("contentSplitter")) {
         const QPixmap capture = window.grab();
         const QPoint sample = handle->mapTo(&window, handle->contentsRect().center());
@@ -1999,6 +2044,11 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
         auto* headerDivider = window.findChild<QFrame*>(QStringLiteral("conversationHeaderDivider"));
         QVERIFY(headerDivider);
         QCOMPARE(headerDivider->height(), 1);
+        auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+        auto* chatHeader = window.findChild<QWidget*>(QStringLiteral("chatHeader"));
+        QVERIFY(list && chatHeader);
+        QCOMPARE(list->mapTo(&window, QPoint()).y(),
+                 chatHeader->mapTo(&window, QPoint(0, chatHeader->height())).y());
         const QPoint headerSample = headerDivider->mapTo(&window, headerDivider->rect().center());
         QCOMPARE(capture.toImage().pixelColor(qRound(headerSample.x() * dpr), qRound(headerSample.y() * dpr)),
                  UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))));
@@ -6044,9 +6094,10 @@ void MainWindowLayoutTest::imagePreviewUsesLightGrayCanvasOnlyForActualTranspare
         const QPixmap capture = preview.grab();
         const QImage pixels = capture.toImage();
         const qreal dpr = capture.devicePixelRatioF();
-        // The application frame is white for either media backing; the source
-        // image and its opaque/alpha canvas keep their independent pixels.
-        QCOMPARE(pixels.pixelColor(0, qRound(120 * dpr)), QColor(Qt::white));
+        auto* viewport = preview.findChild<QLabel*>(QStringLiteral("imagePreviewCanvas"));
+        QVERIFY(viewport);
+        QCOMPARE(viewport->geometry(), preview.rect());
+        QCOMPARE(pixels.pixelColor(0, qRound(120 * dpr)), canvas);
         QCOMPARE(pixels.pixelColor(qRound(6 * dpr), qRound(6 * dpr)), canvas);
         QCOMPARE(pixels.pixelColor(qRound(180 * dpr), qRound(120 * dpr)), foreground);
         QCOMPARE(preview.sourceImage().toImage(), before);
@@ -6094,7 +6145,7 @@ void MainWindowLayoutTest::imageBubbleUsesNativePixmapPreview() {
     QVERIFY(canvas);
     const QSizeF fitted = QSizeF(original.size()).scaled(canvas->size(), Qt::KeepAspectRatio);
     // Only integer size rounding can separate the initial viewport from the
-    // fitted image. The white shell belongs outside that viewport.
+    // fitted image reaches the borderless window bounds.
     QVERIFY(canvas->width() - fitted.width() <= 1);
     QVERIFY(canvas->height() - fitted.height() <= 1);
 }

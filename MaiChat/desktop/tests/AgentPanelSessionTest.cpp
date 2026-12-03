@@ -5928,6 +5928,8 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
             tool.tool = name;
             tool.callId = "call_owned_" + std::to_string(message.parts.size());
             tool.state = state;
+            if (name == "exec_command")
+                tool.input = R"({"command":"printf '%s' 'Owned long command used to verify a consistent card width across different tool groups'"})";
             tool.output = "Owned synthetic result; no tool was executed.";
             message.parts.push_back({"prt_owned_" + std::to_string(message.parts.size()), std::move(tool), 2});
         };
@@ -5968,6 +5970,26 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
         buttons[i]->click();
     }
     QVERIFY(captureAgentFixture(panel, QStringLiteral("tool-categories-local-owned")));
+    for (auto* button : buttons) button->click();
+    const auto cards = panel.findChildren<QFrame*>(QStringLiteral("agentToolCard"));
+    QCOMPARE(cards.size(), 7);
+    for (int width : {1000, 680}) {
+        panel.resize(width, 820);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(cards.first()->width() > panel.width() / 2);
+        const int cardWidth = cards.first()->width();
+        const int left = cards.first()->mapTo(&panel, QPoint()).x();
+        for (auto* card : cards) {
+            QCOMPARE(card->width(), cardWidth);
+            QCOMPARE(card->mapTo(&panel, QPoint()).x(), left);
+            QVERIFY(left + cardWidth <= panel.width());
+            auto* title = card->findChild<QLabel*>(QStringLiteral("agentToolTitle"));
+            QVERIFY(title && !title->text().isEmpty());
+            QVERIFY(title->isVisible());
+            QVERIFY(title->width() > UiZoom::s(100));
+        }
+        QVERIFY(captureAgentFixture(panel, QStringLiteral("uniform-tool-cards-%1").arg(width)));
+    }
 }
 
 void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadingAnchor() {

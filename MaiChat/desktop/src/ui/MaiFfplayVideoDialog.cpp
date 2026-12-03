@@ -198,9 +198,7 @@ MaiFfplayVideoDialog::MaiFfplayVideoDialog(const QString& path, QWidget* parent,
     setMinimumSize(480, 270);
     setObjectName(QStringLiteral("ffplayVideoDialog"));
     setProperty("maichatFixedDark", true);
-    // Lighten only the outer edge; keep its existing width and viewport bounds.
-    setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:%2px solid %1;}")
-                      .arg(UiPalette::lightPopupBorder().name()).arg(TypographyTokens::kPopupBorderWidth));
+    setStyleSheet(QStringLiteral("QDialog#ffplayVideoDialog {background:#000000;border:0;}"));
     titleBar_ = new MaiVideoHud(this);
     titleBar_->setObjectName(QStringLiteral("ffplayTitleBar"));
     titleBar_->setStyleSheet(QStringLiteral("QWidget#ffplayTitleBar {background:#101010;}"));
@@ -606,17 +604,16 @@ void MaiFfplayVideoDialog::updateControlLayout() {
 #elif defined(Q_OS_WIN)
     shown = shown && !windowsOwnerMapping_;
 #endif
-    // Keep the neutral window outline outside the video/HUD viewports; fullscreen stays edge to edge.
-    const int frame = isFullScreen() ? 0 : static_cast<int>(std::ceil(TypographyTokens::kPopupBorderWidth));
-    const int contentWidth = std::max(1, width() - 2 * frame);
-    const QPoint origin = mapToGlobal(QPoint(frame, frame));
+    // Windowed and fullscreen playback use the complete content bounds.
+    const int contentWidth = std::max(1, width());
+    const QPoint origin = mapToGlobal(QPoint());
     titleBar_->setGeometry(QRect(origin, QSize(contentWidth, 46)));
     titleBar_->setStyleSheet(
         QStringLiteral("QWidget#ffplayTitleBar {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
                        "stop:0 rgba(0,0,0,210),stop:1 rgba(0,0,0,15));}"));
     // 保持 Graphics 自己的 fit 规则：任意窗口比例下只保留必要的 letterbox，不裁剪或拉伸视频。
-    surface_->setGeometry(rect().adjusted(frame, frame, -frame, -frame));
-    overlay_->setGeometry(QRect(origin + QPoint(0, height() - 2 * frame - controlsHeight), QSize(contentWidth, controlsHeight)));
+    surface_->setGeometry(rect());
+    overlay_->setGeometry(QRect(origin + QPoint(0, height() - controlsHeight), QSize(contentWidth, controlsHeight)));
     overlay_->setStyleSheet(QStringLiteral("QWidget#ffplayOverlay {background:transparent;}"));
     if (auto* panel = findChild<QWidget*>(QStringLiteral("ffplayControlPanel")))
         panel->setStyleSheet(

@@ -5,6 +5,7 @@
 #include "agent/AgentSessionList.h"
 
 #include <QDir>
+#include <QFrame>
 #include <QHash>
 #include <QLabel>
 #include <QListWidget>
@@ -228,6 +229,17 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
+
+    // Device groups begin below the same toolbar boundary as their conversation.
+    auto* toolbar = new QWidget(this);
+    toolbar->setObjectName(QStringLiteral("agentSessionToolbar"));
+    toolbar->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
+    column->addWidget(toolbar);
+    auto* divider = new QFrame(this);
+    divider->setObjectName(QStringLiteral("agentSessionHeaderDivider"));
+    divider->setFixedHeight(qMax(1, UiZoom::s(1)));
+    UiPalette::setStyleSheet(divider, QStringLiteral("background:#dedede;border:0;"));
+    column->addWidget(divider);
 
     // ---- 会话 ----
     runtime_->list = new QListWidget(this);

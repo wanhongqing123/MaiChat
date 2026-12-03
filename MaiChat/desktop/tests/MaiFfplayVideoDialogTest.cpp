@@ -93,7 +93,8 @@ void stopFfplayTestSaveCancel(void* token);
 #endif
 
 namespace {
-bool popupHasLightEdge(QWidget& popup, const QString& name, bool includeChildren = true) {
+bool popupEdgeEquals(QWidget& popup, const QString& name, bool includeChildren = true,
+                     QColor expected = QColor(QString::fromLatin1(TypographyTokens::kBorderColor))) {
     const qreal dpr = popup.devicePixelRatioF();
     QImage image(popup.size() * dpr, QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(dpr);
@@ -105,7 +106,7 @@ bool popupHasLightEdge(QWidget& popup, const QString& name, bool includeChildren
     const QString directory = qEnvironmentVariable("MAICHAT_POPUP_EVIDENCE_DIR");
     if (!directory.isEmpty() && (!QDir().mkpath(directory) ||
         !image.save(QDir(directory).filePath(name + QStringLiteral(".png"))))) return false;
-    return edge == QColor(QString::fromLatin1(TypographyTokens::kBorderColor));
+    return edge == expected;
 }
 
 std::atomic<bool> sSawFiniteSeek{false};
@@ -451,7 +452,7 @@ void MaiFfplayVideoDialogTest::initTestCase() {
 void MaiFfplayVideoDialogTest::usesSharedFramelessPlayerChrome() {
     const QString path = QStringLiteral(MAICHAT_FFPLAY_VIDEO_FIXTURE);
     MaiFfplayVideoDialog player(path);
-    QVERIFY(popupHasLightEdge(player, QStringLiteral("video-shell-background"), false));
+    QVERIFY(popupEdgeEquals(player, QStringLiteral("video-shell-background"), false, QColor(Qt::black)));
     QVERIFY(player.isWindow());
     QVERIFY2(player.windowFlags().testFlag(Qt::FramelessWindowHint), "video preview still has a native title bar");
     auto* header = player.findChild<QWidget*>(QStringLiteral("ffplayTitleBar"));
@@ -1936,7 +1937,7 @@ void MaiFfplayVideoDialogTest::volumePopupKeepsVerticalReadoutAndKeyboardControl
         const auto dismiss = qScopeGuard([&] { menu->close(); });
         QTRY_VERIFY_WITH_TIMEOUT(menu->isVisible() && popupHasVisibleHitTarget(menu), 2000);
         QVERIFY(menu->width() <= 80 && menu->height() >= menu->width() * 2);
-        QVERIFY(popupHasLightEdge(*menu, QStringLiteral("video-volume")));
+        QVERIFY(popupEdgeEquals(*menu, QStringLiteral("video-volume")));
         QVERIFY(menu->screen()->availableGeometry().contains(menu->geometry()));
         QVERIFY(menu->geometry().bottom() < button->mapToGlobal(QPoint()).y());
         QVERIFY(readout->mapToGlobal(readout->rect().bottomLeft()).y() < volume->mapToGlobal(QPoint()).y());
@@ -2021,7 +2022,7 @@ void MaiFfplayVideoDialogTest::opensCompactMenusWithoutChangingPlayback() {
         // Cocoa may have painted a popup before WindowServer registers its hit
         // region. Observe real readiness rather than sampling once after 150 ms.
         if (moreOpenedBelow || menuWait.elapsed() > 3000) {
-            if (moreOpenedBelow) moreLight = popupHasLightEdge(*moreMenu, QStringLiteral("video-more"));
+            if (moreOpenedBelow) moreLight = popupEdgeEquals(*moreMenu, QStringLiteral("video-more"));
 #if defined(Q_OS_MAC)
             qInfo() << "[owned-more-menu] ready" << moreOpenedBelow << moreMenu->geometry()
                     << ffplayTestNativeState(&player);
@@ -2064,7 +2065,7 @@ void MaiFfplayVideoDialogTest::opensCompactMenusWithoutChangingPlayback() {
     QTimer::singleShot(150, speed, [&] {
         auto* menu = player.findChild<QMenu*>(QStringLiteral("ffplaySpeedMenu"));
         if (!menu || !menu->isVisible()) return;
-        speedLight = popupHasLightEdge(*menu, QStringLiteral("video-speed"));
+        speedLight = popupEdgeEquals(*menu, QStringLiteral("video-speed"));
         speedOpenedAbove = menu->screen() && menu->screen()->availableGeometry().contains(menu->geometry()) &&
                            menu->geometry().bottom() <= speed->mapToGlobal(QPoint()).y();
         for (auto* action : menu->actions()) {

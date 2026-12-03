@@ -2491,14 +2491,18 @@ void MainWindow::buildUi() {
   conversationPane->setObjectName(QStringLiteral("conversationPane"));
   conversationPane->setMinimumWidth(UiZoom::s(220));
   auto *conversationLayout = new QVBoxLayout(conversationPane);
-  // The delegate already provides avatar/text padding; avoid a second leading gutter.
-  conversationLayout->setContentsMargins(0, 18, 0, 16);
-  conversationLayout->setSpacing(14);
+  // Row padding belongs to the delegate; the toolbar meets the viewport directly.
+  conversationLayout->setContentsMargins(0, 0, 0, 0);
+  conversationLayout->setSpacing(0);
 
   // 会话栏不再展示手动搜索，联系人和消息检索统一由 AI 助手完成。
   // 暂保留内部搜索对象供迁移期兼容旧回调，但不展示也不绑定快捷键。
-  auto *conversationHeader = new QHBoxLayout();
-  conversationHeader->setContentsMargins(0, 0, 16, 0);
+  auto *conversationToolbar = new QWidget(conversationPane);
+  conversationToolbar->setObjectName(QStringLiteral("conversationToolbar"));
+  // The following one-pixel divider completes the same height as chatHeader.
+  conversationToolbar->setFixedHeight(UiZoom::s(44) - 1);
+  auto *conversationHeader = new QHBoxLayout(conversationToolbar);
+  conversationHeader->setContentsMargins(0, 0, UiZoom::s(16), 0);
   conversationHeader->setSpacing(8);
   navSearchInput_ = new QLineEdit(conversationPane);
   navSearchInput_->setObjectName(QStringLiteral("globalSearchBox"));
@@ -2508,7 +2512,7 @@ void MainWindow::buildUi() {
       makeLineIcon(LineIconKind::Search, UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3")))),
       QLineEdit::LeadingPosition);
   navSearchInput_->hide();
-  addContactButton_ = new QPushButton(conversationPane);
+  addContactButton_ = new QPushButton(conversationToolbar);
   addContactButton_->setObjectName(QStringLiteral("addConversationButton"));
   addContactButton_->setIcon(
       makeLineIcon(LineIconKind::Add, UiPalette::resolveColor(QColor(QStringLiteral("#525252")))));
@@ -2531,7 +2535,7 @@ void MainWindow::buildUi() {
   conversationList_->setItemDelegate(
       new ConversationListDelegate(conversationList_));
 
-  conversationLayout->addLayout(conversationHeader);
+  conversationLayout->addWidget(conversationToolbar);
   auto *conversationHeaderDivider = new QFrame(conversationPane);
   conversationHeaderDivider->setObjectName(QStringLiteral("conversationHeaderDivider"));
   conversationHeaderDivider->setFixedHeight(1);
@@ -3473,6 +3477,7 @@ void MainWindow::applyStyle() {
             background: #fafafa;
             border: 0;
         }
+        #conversationToolbar {background:#dedede;}
         #conversationHeaderDivider {background:#dedede;border:0;}
         #conversationSectionTitle {
             color: #171717;
@@ -3519,7 +3524,7 @@ void MainWindow::applyStyle() {
         #addConversationButton:pressed { background: #ededed; }
         #addConversationButton:focus { border: 1px solid #d4d4d4; }
         #conversationList {
-            background: transparent;
+            background: #ffffff;
             outline: 0;
         }
         #conversationList::item {
@@ -3694,7 +3699,7 @@ void MainWindow::applyStyle() {
         }
         #chatHeader {
             background: #ffffff;
-            border-bottom: 1px solid #f0f0f0;
+            border-bottom: 1px solid #dedede;
         }
         #chatTitle {
             color: #171717;
@@ -8448,6 +8453,18 @@ void MainWindow::applyScaledFixedGeometry() {
     header->layout()->setContentsMargins(UiZoom::s(28), UiZoom::s(8),
                                          UiZoom::s(28), UiZoom::s(8));
   }
+  if (auto *toolbar = findChild<QWidget *>(QStringLiteral("conversationToolbar"))) {
+    toolbar->setFixedHeight(UiZoom::s(44) - 1);
+    toolbar->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
+  }
+  for (auto* header : findChildren<QWidget*>(QStringLiteral("agentHeader")))
+    header->setFixedHeight(UiZoom::s(54));
+  for (const char* name : {"remoteAgentHeader", "agentSessionToolbar"})
+    for (auto* header : findChildren<QWidget*>(QString::fromLatin1(name)))
+      header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
+  for (const char* name : {"remoteAgentHeaderDivider", "agentSessionHeaderDivider"})
+    for (auto* divider : findChildren<QWidget*>(QString::fromLatin1(name)))
+      divider->setFixedHeight(qMax(1, UiZoom::s(1)));
 #ifdef Q_OS_WIN
   for (const char* name : {"profileHeader", "settingsHeader"}) {
     if (auto* header = findChild<QWidget*>(QString::fromLatin1(name))) {

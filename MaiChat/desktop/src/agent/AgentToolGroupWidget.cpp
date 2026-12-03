@@ -77,7 +77,7 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools)
 
 AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) : QFrame(parent), id_(id) {
     setObjectName(QStringLiteral("agentToolGroup"));
-    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(UiZoom::s(4));

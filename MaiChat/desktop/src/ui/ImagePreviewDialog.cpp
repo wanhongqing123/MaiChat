@@ -123,12 +123,10 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     // 纯白衬底会让白底透明图与背景融合；改用浅灰保证任何图片都有轮廓。
     canvasColor_ = transparent ? QColor(QStringLiteral("#ededed")) : QColor(10, 10, 10);
     setObjectName(QStringLiteral("imagePreviewDialog"));
-    // The shell is white independently of the media backing. Keep its existing
-    // frame width so preview/thumbnail animation endpoints do not move.
+    // The media canvas reaches the window edge, including transparent artwork.
     setProperty("maichatFixedDark", true);
-    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:#ffffff;border:%2px solid #ffffff;} QLabel {color:%1;}")
-                      .arg(transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff"))
-                      .arg(TypographyTokens::kPopupBorderWidth));
+    UiPalette::setStyleSheet(this, QStringLiteral("QDialog#imagePreviewDialog {background:%1;border:0;} QLabel {color:%2;}")
+                      .arg(canvasColor_.name(), transparent ? QStringLiteral("#171717") : QStringLiteral("#ffffff")));
 
     imageLabel_ = new ImagePreviewCanvas(image_, this);
     imageLabel_->setObjectName(QStringLiteral("imagePreviewCanvas"));
@@ -145,25 +143,21 @@ ImagePreviewDialog::ImagePreviewDialog(const QPixmap& image, QWidget* parent) : 
     imageLabel_->installEventFilter(this);
 
     auto* layout = new QVBoxLayout(this);
-    // The shell stays outside the media viewport, including white-on-alpha artwork.
-    const int frame = static_cast<int>(std::ceil(TypographyTokens::kPopupBorderWidth));
-    layout->setContentsMargins(frame, frame, frame, frame);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(imageLabel_);
 
     if (!image_.isNull()) {
         QSizeF viewport = QSizeF(image_.size()) / image_.devicePixelRatioF();
-        // Fit the media inside the canvas, then add the shell. Fitting the
-        // outer dialog instead leaves narrow dark gutters on opaque images.
-        const QSize shell(2 * frame, 2 * frame);
+        // Initial window and media viewport share the source aspect ratio.
         QScreen* targetScreen =
             parent && parent->windowHandle() ? parent->windowHandle()->screen() : QGuiApplication::primaryScreen();
         if (targetScreen) {
-            const QSize available = (targetScreen->availableGeometry().size() - QSize(80, 100) - shell)
+            const QSize available = (targetScreen->availableGeometry().size() - QSize(80, 100))
                                         .expandedTo(QSize(1, 1));
             if (viewport.width() > available.width() || viewport.height() > available.height())
                 viewport.scale(available, Qt::KeepAspectRatio);
         }
-        resize(viewport.toSize() + shell);
+        resize(viewport.toSize());
     } else {
         resize(320, 240);
     }
