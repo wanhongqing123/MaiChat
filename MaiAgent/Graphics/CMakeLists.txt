@@ -44,6 +44,8 @@ if(APPLE AND NOT IOS)
   set(ffmpeg_runtime_dir ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-runtime)
   set(ffmpeg_runtime_script
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build-ffmpeg-runtime.sh)
+  set(ffmpeg_deployment_stamp
+    ${ffmpeg_runtime_dir}/macos-deployment-target.stamp)
   set(ffmpeg_runtime_archives
     ${ffmpeg_runtime_dir}/libmaifftools.a
     ${ffmpeg_runtime_dir}/libavdevice/libavdevice.a
@@ -58,7 +60,11 @@ if(APPLE AND NOT IOS)
     ${ffmpeg_runtime_dir}/vendor-install/lib/libmp3lame.a)
   add_custom_command(OUTPUT ${ffmpeg_runtime_archives}
     ${ffmpeg_runtime_dir}/install/include/libavutil/avconfig.h
-    COMMAND bash ${ffmpeg_runtime_script} ${ffmpeg_source} ${ffmpeg_runtime_dir}
+    ${ffmpeg_deployment_stamp}
+    # 外部构建不会继承 CMake 的目标编译选项，必须向每个 codec 编译器及功能探测传递部署目标。
+    COMMAND ${CMAKE_COMMAND} -E env
+      "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+      bash ${ffmpeg_runtime_script} ${ffmpeg_source} ${ffmpeg_runtime_dir}
       ${CMAKE_C_COMPILER} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_AR} ${CMAKE_RANLIB}
     DEPENDS ${ffmpeg_source}/configure ${ffmpeg_runtime_script}
       ${ffmpeg_source}/../build-media-codecs.sh
@@ -74,7 +80,8 @@ if(APPLE AND NOT IOS)
     VERBATIM)
   add_custom_target(maiagent_ffmpeg_runtime
     DEPENDS ${ffmpeg_runtime_archives}
-      ${ffmpeg_runtime_dir}/install/include/libavutil/avconfig.h)
+      ${ffmpeg_runtime_dir}/install/include/libavutil/avconfig.h
+      ${ffmpeg_deployment_stamp})
   add_library(maiagent_embedded_fftools STATIC IMPORTED GLOBAL)
   set_target_properties(maiagent_embedded_fftools PROPERTIES
     IMPORTED_LOCATION ${ffmpeg_runtime_dir}/libmaifftools.a)
