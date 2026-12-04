@@ -99,6 +99,40 @@ bool decodeBase64(const std::string& input, std::string* output) {
     return !output->empty() && output->size() <= kPartBytes;
 }
 
+// 本地缓存保存原始分片字节；分片可以切开UTF-8标量，不能按文本重新编码。
+std::string encodeBase64(const std::string& bytes) {
+    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    encoded.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t at = 0; at < bytes.size(); at += 3) {
+        const auto a = static_cast<unsigned char>(bytes[at]);
+        const auto b = at + 1 < bytes.size() ? static_cast<unsigned char>(bytes[at + 1]) : 0;
+        const auto c = at + 2 < bytes.size() ? static_cast<unsigned char>(bytes[at + 2]) : 0;
+        encoded.push_back(alphabet[a >> 2]);
+        encoded.push_back(alphabet[((a & 3) << 4) | (b >> 4)]);
+        encoded.push_back(at + 1 < bytes.size() ? alphabet[((b & 15) << 2) | (c >> 6)] : '=');
+        encoded.push_back(at + 2 < bytes.size() ? alphabet[c & 63] : '=');
+    }
+    return encoded;
+}
+
+bool pendingTimeValid(std::int64_t started, std::int64_t now, std::int64_t ttl) {
+    return started >= 0 && started <= now && ttl > 0 && now - started < ttl;
+}
+
+std::size_t saturatingAdd(std::size_t left, std::size_t right) {
+    return right > std::numeric_limits<std::size_t>::max() - left
+        ? std::numeric_limits<std::size_t>::max() : left + right;
+}
+
+std::size_t pendingSnapshotByteLimit(const Events::Limits& limits) {
+    // Base64最多扩展到4/3；余量覆盖JSON转义后的有界身份与128个分片槽。
+    const auto transferOverhead = limits.maxPendingTransfers > std::numeric_limits<std::size_t>::max() / 10000
+        ? std::numeric_limits<std::size_t>::max() : limits.maxPendingTransfers * 10000;
+    return saturatingAdd(saturatingAdd(limits.maxPendingBytes, limits.maxPendingBytes / 2),
+                         saturatingAdd(transferOverhead, 32768));
+}
+
 bool continuation(unsigned char value) { return (value & 0xc0) == 0x80; }
 
 std::string prefixUtf8(const std::string& text, std::size_t bytes) {
@@ -483,6 +517,114 @@ MaiRemoteToolEvents::Result MaiRemoteToolEvents::restoreCard(
         value["title"] = title(value["item"], field(value, "toolType"));
         return impl_->save(key, scope, peer, std::move(value));
     } catch (...) { return result(Status::Invalid); }
+}
+
+std::string MaiRemoteToolEvents::exportPendingSnapshot(const std::string& scope, std::int64_t now) const {
+    try {
+        if (!nonempty(scope, 4096) || now < 0 || static_cast<std::uint64_t>(now) > kMaxSafeInteger) return {};
+        Json transfers = Json::array();
+        for (const auto& entry : impl_->pending) {
+            const auto& transfer = entry.second;
+            if (transfer.scope != scope || !pendingTimeValid(transfer.started, now, impl_->limits.transferTtlMs)) continue;
+            const auto identity = parseJson(entry.first);
+            if (!identity.is_array() || identity.size() != 4 || !identity[3].is_string()) return {};
+            Json parts = Json::array();
+            for (const auto& part : transfer.parts) {
+                if (part) parts.push_back(encodeBase64(*part));
+                else parts.push_back(nullptr);
+            }
+            transfers.push_back({{"peerId", transfer.peer}, {"sourceSessionId", transfer.source},
+                {"transferId", identity[3]}, {"startedMs", transfer.started}, {"parts", std::move(parts)}});
+        }
+        return Json{{"schema", "maichat-remote-tool-pending"}, {"version", 1},
+            {"trustedScope", scope}, {"transfers", std::move(transfers)}}.dump();
+    } catch (...) { return {}; }
+}
+
+bool MaiRemoteToolEvents::restorePendingSnapshot(
+    const std::string& scope, const std::string& raw, std::int64_t now) {
+    try {
+        if (!nonempty(scope, 4096) || now < 0 || static_cast<std::uint64_t>(now) > kMaxSafeInteger ||
+            raw.size() > pendingSnapshotByteLimit(impl_->limits)) return false;
+        const auto snapshot = parseJson(raw);
+        std::uint64_t version = 0;
+        const auto transfers = snapshot.find("transfers");
+        if (!snapshot.is_object() || field(snapshot, "schema") != "maichat-remote-tool-pending" ||
+            !integer(snapshot, "version", &version) || version != 1 || field(snapshot, "trustedScope") != scope ||
+            transfers == snapshot.end() || !transfers->is_array() ||
+            transfers->size() > impl_->limits.maxPendingTransfers) return false;
+
+        // 临时核心只验证不完整传输，所有存在的分片必须返回Partial；完整集合不能借恢复
+        // 路径绕过普通事件归并/持久化。开始时间保留原值，重启不能延长片段TTL。
+        MaiRemoteToolEvents validated(impl_->limits);
+        for (const auto& transfer : *transfers) {
+            std::uint64_t started = 0;
+            const auto parts = transfer.find("parts");
+            const auto peer = field(transfer, "peerId");
+            const auto source = field(transfer, "sourceSessionId");
+            const auto transferId = field(transfer, "transferId");
+            if (!transfer.is_object() || !validScope(scope, peer) || !nonempty(source) || !nonempty(transferId) ||
+                !integer(transfer, "startedMs", &started) ||
+                !pendingTimeValid(static_cast<std::int64_t>(started), now, impl_->limits.transferTtlMs) ||
+                parts == transfer.end() || !parts->is_array() || parts->size() < 2 || parts->size() > kMaxParts) return false;
+            std::size_t received = 0;
+            for (std::size_t index = 0; index < parts->size(); ++index) {
+                const auto& part = (*parts)[index];
+                if (part.is_null()) continue;
+                if (!part.is_string()) return false;
+                const Json frame{{"namespace", "multi-ai-code-tool"}, {"version", 1},
+                    {"sourceSessionId", source}, {"transferId", transferId},
+                    {"partIndex", index}, {"partCount", parts->size()}, {"data", part}};
+                if (validated.processFrame(scope, peer, frame.dump(), static_cast<std::int64_t>(started)).status != Status::Partial)
+                    return false;
+                ++received;
+            }
+            if (!received || received == parts->size()) return false;
+        }
+        // 同一transfer重复声明（即便各声明互补）不构成规范快照。
+        if (validated.impl_->pending.size() != transfers->size() || validated.cardCount()) return false;
+
+        auto pending = impl_->pending;
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (it->second.scope == scope && !pendingTimeValid(it->second.started, now, impl_->limits.transferTtlMs))
+                it = pending.erase(it);
+            else ++it;
+        }
+        for (const auto& entry : validated.impl_->pending) {
+            const auto seen = impl_->seen.find(entry.first);
+            if (seen != impl_->seen.end() && pendingTimeValid(seen->second.at, now, impl_->limits.transferTtlMs)) continue;
+            const auto existing = pending.find(entry.first);
+            if (existing == pending.end()) {
+                pending.emplace(entry.first, entry.second);
+                continue;
+            }
+            auto& merged = existing->second;
+            const auto& incoming = entry.second;
+            if (merged.parts.size() != incoming.parts.size()) return false;
+            for (std::size_t index = 0; index < merged.parts.size(); ++index) {
+                const auto& part = incoming.parts[index];
+                if (!part) continue;
+                if (merged.parts[index]) {
+                    if (*merged.parts[index] != *part) return false;
+                } else {
+                    merged.parts[index] = *part;
+                    merged.bytes += part->size();
+                    ++merged.received;
+                }
+            }
+            if (merged.received == merged.parts.size() || merged.bytes > kEventBytes) return false;
+            merged.started = std::min(merged.started, incoming.started);
+        }
+        std::size_t bytes = 0;
+        if (pending.size() > impl_->limits.maxPendingTransfers) return false;
+        for (const auto& entry : pending) {
+            if (entry.second.bytes > impl_->limits.maxPendingBytes - std::min(bytes, impl_->limits.maxPendingBytes)) return false;
+            bytes += entry.second.bytes;
+        }
+        impl_->pending.swap(pending);
+        impl_->pendingBytes = bytes;
+        return true;
+    } catch (...) { return false; }
 }
 
 void MaiRemoteToolEvents::clear() {

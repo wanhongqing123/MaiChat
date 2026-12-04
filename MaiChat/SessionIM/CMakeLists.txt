@@ -7,7 +7,7 @@ else()
     set(MAI_SESSION_IM_TEST_DEFAULT OFF)
 endif()
 
-add_library(mai_session_im STATIC MaiSessionIMRouter.cpp MaiRemoteToolEvents.cpp)
+add_library(mai_session_im STATIC MaiSessionIMRouter.cpp MaiRemoteToolEvents.cpp MaiRemoteToolEventsC.cpp)
 add_library(MaiChat::SessionIM ALIAS mai_session_im)
 target_include_directories(mai_session_im PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/nlohmann)
@@ -28,4 +28,9 @@ if(MAI_SESSION_IM_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/nlohmann)
     target_link_libraries(mai_remote_tool_events_test PRIVATE mai_session_im)
     add_test(NAME mai_remote_tool_events_test COMMAND mai_remote_tool_events_test)
+    add_executable(mai_remote_tool_events_c_test tests/MaiRemoteToolEventsCTest.cpp)
+    target_include_directories(mai_remote_tool_events_c_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/nlohmann)
+    target_link_libraries(mai_remote_tool_events_c_test PRIVATE mai_session_im)
+    add_test(NAME mai_remote_tool_events_c_test COMMAND mai_remote_tool_events_c_test)
 endif()

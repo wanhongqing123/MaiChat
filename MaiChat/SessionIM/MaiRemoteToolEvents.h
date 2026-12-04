@@ -42,6 +42,13 @@ public:
     // 恢复本核心输出的卡片，不把不受信任的普通消息正文当成工具记录；scope/peer 必须匹配。
     Result restoreCard(const std::string& scopeKey, const std::string& peerId,
                        const std::string& cardJson);
+    // 仅供宿主持久化未完成传输；不是网络协议，也不含卡片或已完成transfer。
+    // nowMs须为非负JSON安全整数；导出过滤过期/未来片段，空串表示参数无效。
+    // 恢复经同一processFrame校验后原子合并；
+    // 任何冲突/预算/完整transfer均失败且不改变原状态，不能在恢复中生成聊天卡片。
+    std::string exportPendingSnapshot(const std::string& scopeKey, std::int64_t nowMs) const;
+    bool restorePendingSnapshot(const std::string& scopeKey, const std::string& snapshotJson,
+                                std::int64_t nowMs);
     void clear();
     void clearScope(const std::string& scopeKey);
     void clearPeer(const std::string& scopeKey, const std::string& peerId);
