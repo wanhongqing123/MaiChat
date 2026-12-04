@@ -1,0 +1,84 @@
+// 文件作用：以原生文字披露规范远端工具的命令和结果；展示过程不执行命令、读取路径或发请求。
+package com.kongshang.maichat;
+
+import android.content.Context;
+import android.text.TextUtils;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.util.HashMap;
+import java.util.Map;
+
+final class RemoteIMToolCardView extends LinearLayout {
+    static final String TAG = "remote-im-tool-card";
+    static final class State {
+        boolean expanded;
+        final Map<String, Integer> limits = new HashMap<>();
+    }
+    private final State state;
+    private final TextView summary, metadata, note;
+    private final LinearLayout details;
+    private final Map<String, TextView> texts = new HashMap<>(), buttons = new HashMap<>();
+    private final Map<String, LinearLayout> fields = new HashMap<>();
+    private RemoteIMToolCard card;
+
+    RemoteIMToolCardView(Context context, RemoteIMToolCard card, State state) {
+        super(context); this.state = state;
+        setTag(TAG); setOrientation(VERTICAL);
+        summary = disclosure(context);
+        summary.setOnClickListener(ignored -> { state.expanded = !state.expanded; refresh(); });
+        addView(summary, new LayoutParams(-1, -2));
+        details = new LinearLayout(context); details.setOrientation(VERTICAL);
+        addView(details, new LayoutParams(-1, -2));
+        metadata = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        details.addView(metadata, new LayoutParams(-1, -2));
+        note = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        details.addView(note, new LayoutParams(-1, -2));
+        for (String field : new String[] {"input", "output", "error"}) {
+            LinearLayout block = new LinearLayout(context); block.setOrientation(VERTICAL);
+            block.setPadding(0, dp(7), 0, dp(4));
+            TextView heading = MaiChatTheme.text(context, field.equals("input") ? "参数" : field.equals("output") ? "输出" : "错误",
+                MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+            block.addView(heading, new LayoutParams(-1, -2));
+            TextView text = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
+            text.setTypeface(MarkdownRenderer.codeTypeface(context)); text.setTextIsSelectable(true);
+            block.addView(text, new LayoutParams(-1, -2)); texts.put(field, text);
+            TextView more = MaiChatTheme.text(context, "显示更多", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.LINK);
+            more.setMinHeight(dp(44)); more.setOnClickListener(ignored -> {
+                state.limits.put(field, state.limits.getOrDefault(field, 8192) + 8192); refresh();
+            });
+            block.addView(more, new LayoutParams(-1, -2)); buttons.put(field, more);
+            details.addView(block, new LayoutParams(-1, -2)); fields.put(field, block);
+        }
+        setCard(card);
+    }
+    static TextView disclosure(Context context) {
+        TextView view = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+        view.setSingleLine(true); view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        view.setMinHeight(MaiChatTheme.dp(context, 44));
+        view.setPadding(0, MaiChatTheme.dp(context, 4), 0, MaiChatTheme.dp(context, 4));
+        view.setFocusable(true); view.setClickable(true);
+        return view;
+    }
+    void setCard(RemoteIMToolCard value) { card = value; refresh(); }
+    private void refresh() {
+        summary.setText("⌘  " + card.title + (state.expanded ? "  ⌄" : "  ›"));
+        summary.setContentDescription(card.title + (state.expanded ? "，收起详情" : "，展开详情"));
+        details.setVisibility(state.expanded ? VISIBLE : GONE);
+        metadata.setText(card.metadata); metadata.setVisibility(card.metadata.isEmpty() ? GONE : VISIBLE);
+        note.setText(card.note); note.setVisibility(card.note.isEmpty() ? GONE : VISIBLE);
+        for (String field : new String[] {"input", "output", "error"}) {
+            String value = field.equals("input") ? card.input : field.equals("output") ? card.output : card.error;
+            fields.get(field).setVisibility(value.isEmpty() ? GONE : VISIBLE);
+            // Hidden calls retain only their canonical snapshot. Populate bounded text
+            // when disclosed; a large output never mounts a full unbounded TextView.
+            if (!state.expanded) continue;
+            int end = Math.min(state.limits.getOrDefault(field, 8192), value.length());
+            if (end > 0 && end < value.length() && Character.isHighSurrogate(value.charAt(end - 1))) end--;
+            String shown = value.substring(0, end);
+            TextView text = texts.get(field); if (!shown.contentEquals(text.getText())) text.setText(shown);
+            buttons.get(field).setVisibility(end < value.length() ? VISIBLE : GONE);
+        }
+    }
+    private int dp(int value) { return MaiChatTheme.dp(getContext(), value); }
+}

@@ -2525,8 +2525,16 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         renderedChatUserId = userId;
         waitingForChatEntry = true;
         content.addView(chatDetailHeader(peer), match(dp(52)));
-        currentMessageList = new ChatMessageList(this, message -> messageBubble(message, contact(userId),
-            RemoteIMApprovalDisplayPolicy.stateFor(message.approvalRequest(), visibleApprovalStates)));
+        currentMessageList = new ChatMessageList(this, new ChatMessageList.Renderer() {
+            @Override public View messageView(RemoteIMMessage message) {
+                return messageBubble(message, contact(userId),
+                    RemoteIMApprovalDisplayPolicy.stateFor(message.approvalRequest(), visibleApprovalStates));
+            }
+            @Override public View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
+                return messageBubble(message, contact(userId),
+                    RemoteIMApprovalDisplayPolicy.stateFor(message.approvalRequest(), visibleApprovalStates), card, state);
+            }
+        });
         currentMessageList.setPadding(dp(12), dp(8), dp(12), dp(8));
         currentMessageList.setClipToPadding(false);
         if (messageSearchTargetId != null) currentMessageList.showMessage(messageSearchTargetId);
@@ -2760,7 +2768,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         for (int index = Math.max(0, values.size() - 20); index < values.size(); index++)
             needed.add(values.get(index).text());
         List<MarkdownRenderer.Presentation> sources = new ArrayList<>();
-        for (RemoteIMMessage message : values) if (needed.contains(message.text())) {
+        for (RemoteIMMessage message : values) if (needed.contains(message.text()) && message.toolCardJson().isEmpty()) {
                 sources.add(new MarkdownRenderer.Presentation(
                         message.text(), usesInlineDate(message) ? message.createdAtMillis() : null));
         }
@@ -2769,7 +2777,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             RemoteIMActivitySignal activity = session.activity(peer);
             visibleApprovalStates = RemoteIMApprovalDisplayPolicy.statesFor(values);
             list.update(values, activity,
-                    java.util.Objects.hash(visibleApprovalStates, playingMessageId, session.mediaRevision()));
+                    java.util.Objects.hash(visibleApprovalStates, playingMessageId, session.mediaRevision()),
+                    session.toolCardScopeKey(), session.chatState().ownerUserId(), peer);
             list.setVisibility(View.VISIBLE);
             if (diagnostics != null)
                 diagnostics.context("chat rows=" + list.getCount() + " peerHash=" + peer.hashCode());
@@ -2895,6 +2904,18 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         RemoteIMContact peer,
         RemoteIMApprovalDisplayPolicy.State approvalState
     ) {
+        return messageBubble(message, peer, approvalState, null, null);
+    }
+
+    // The list supplies only a scoped canonical card. Keep its original message
+    // shell, quote and actions while the read-only tool body owns disclosure.
+    private View messageBubble(
+        RemoteIMMessage message,
+        RemoteIMContact peer,
+        RemoteIMApprovalDisplayPolicy.State approvalState,
+        RemoteIMToolCard toolCard,
+        RemoteIMToolCardView.State toolState
+    ) {
         boolean outgoing = message.direction() == RemoteIMMessage.Direction.OUTGOING;
         boolean imageMessage = message.imageAttachment() != null;
         LinearLayout outer = imageMessage ? new MaiImageMessageRow(this) : new LinearLayout(this);
@@ -2939,6 +2960,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             bubble.addView(videoMessageContent(message.videoAttachment()), matchWrap());
         } else if (message.fileAttachment() != null) {
             bubble.addView(fileMessageContent(message.fileAttachment()), matchWrap());
+        } else if (toolCard != null) {
+            bubble.addView(new RemoteIMToolCardView(this, toolCard, toolState), matchWrap());
         } else {
             MarkdownContentView body = new MarkdownContentView(this);
             MarkdownRenderer.bind(body, message.text(), usesInlineDate(message) ? message.createdAtMillis() : null);
@@ -2958,12 +2981,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
         bubble.setOnLongClickListener(view -> { showMessageCopyDialog(message); return true; });
         boolean compact =
-                outgoing && usesInlineDate(message) && !message.text().contains("\n") && message.text().length() < 100;
+                toolCard == null && outgoing && usesInlineDate(message) && !message.text().contains("\n") && message.text().length() < 100;
         LinearLayout.LayoutParams bubbleParams = imageMessage || compact
             ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         outer.addView(bubble, bubbleParams);
-        if (!usesInlineDate(message)) {
+        if (!usesInlineDate(message) || toolCard != null) {
             TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             LinearLayout.LayoutParams dateParams = wrapWrap(); dateParams.setMargins(dp(6), 0, 0, dp(11));
             outer.addView(date, dateParams);

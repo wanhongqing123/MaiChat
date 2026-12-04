@@ -35,6 +35,9 @@ public final class RemoteIMMessage {
     private final RemoteIMApprovalDecision approvalDecision;
     private boolean captionAbove;
     private RemoteIMQuote quote;
+    // 仅共享只读归并器输出的规范卡片；普通文本和 SDK 分片不能设置这些字段。
+    private String toolCardScope = "";
+    private String toolCardJson = "";
 
     public RemoteIMMessage(
         String fromUserId,
@@ -254,6 +257,8 @@ public final class RemoteIMMessage {
             video, origin, approvalRequest, approvalDecision);
         copy.captionAbove = captionAbove;
         copy.quote = quote;
+        copy.toolCardScope = toolCardScope;
+        copy.toolCardJson = toolCardJson;
         return copy;
     }
 
@@ -341,6 +346,13 @@ public final class RemoteIMMessage {
         this.quote = quote;
     }
 
+    public String toolCardScope() { return toolCardScope; }
+    public String toolCardJson() { return toolCardJson; }
+    public void setToolCard(String scope, String canonicalJson) {
+        toolCardScope = scope == null ? "" : scope;
+        toolCardJson = canonicalJson == null ? "" : canonicalJson;
+    }
+
     private static String clean(String value) {
         return value == null ? "" : value.trim();
     }
@@ -364,6 +376,8 @@ public final class RemoteIMMessage {
             && Objects.equals(videoAttachment, that.videoAttachment)
             && captionAbove == that.captionAbove
             && Objects.equals(quote, that.quote)
+            && toolCardScope.equals(that.toolCardScope)
+            && toolCardJson.equals(that.toolCardJson)
             && origin == that.origin
             && Objects.equals(approvalRequest, that.approvalRequest)
             && Objects.equals(approvalDecision, that.approvalDecision);
@@ -386,6 +400,8 @@ public final class RemoteIMMessage {
             videoAttachment,
             captionAbove,
             quote,
+            toolCardScope,
+            toolCardJson,
             origin,
             approvalRequest,
             approvalDecision

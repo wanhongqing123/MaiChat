@@ -155,6 +155,11 @@ public final class ChatState {
         );
     }
 
+    /** 已验证 SDK 身份轮换后仅移除其他 scope 的工具卡，保留普通窗口、联系人、分组和选择。 */
+    void retainToolCardScope(String scope) {
+        messages.removeIf(message -> !message.toolCardJson().isEmpty() && !scope.equals(message.toolCardScope()));
+    }
+
     public void selectPeer(String userId) {
         String cleanUserId = clean(userId);
         if (cleanUserId.isEmpty()) {

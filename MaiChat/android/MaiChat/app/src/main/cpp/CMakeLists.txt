@@ -8,6 +8,7 @@ add_subdirectory(../../../../../../MobileAgentAdapter mobile)
 add_library(maichat_agent SHARED MaiAgentJni.cpp MaiChatAuthJni.cpp
   MaiAndroidNetworkRouteJni.cpp
   MaiAppStorageJni.cpp
+  MaiRemoteToolEventsJni.cpp
   MaiPdfSecurityJni.cpp
   MaiChatAttachmentDownloadJni.cpp MaiCloudDriveJni.cpp MaiCloudVodJni.cpp MaiGraphicsViewJni.cpp
   MaiSessionSyncJni.cpp MaiVideoCircleJni.cpp
@@ -19,8 +20,9 @@ target_include_directories(maichat_agent PRIVATE
   ../../../../../../Portrait
   ../../../../../../Media/FfplayCompat
   ../../../../../../SessionSync
+  ../../../../../../../MaiAgent/third_party/nlohmann
   ../../../../../../../MaiAgent/include)
-target_link_libraries(maichat_agent PRIVATE maichat_mobile mai_curl_download
+target_link_libraries(maichat_agent PRIVATE maichat_mobile mai_session_im mai_curl_download
   mai_video_circle_client mai_cloud_drive_client mai_cloud_vod mai_avatar_client CURL::libcurl maichat_ffplay_hosted
   jnigraphics android log)
 if(TARGET maiagent_obs_gles)

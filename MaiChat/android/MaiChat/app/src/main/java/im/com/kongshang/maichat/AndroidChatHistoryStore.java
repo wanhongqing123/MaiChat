@@ -19,10 +19,12 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
     private static final String DATABASE_NAME = "maichat-history.db";
-    private static final int DATABASE_VERSION = 9;
+    private static final int DATABASE_VERSION = 10;
     private static final String TAG = "MaiChat.im";
     // 筛选和结果必须采用同一份存储元数据语义，旧路径能否恢复不应改变返回的 kind。
     private static final String HISTORY_KIND_SQL = "CASE WHEN m.image_path <> '' THEN 'image'"
@@ -35,6 +37,10 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
     private final java.util.LinkedHashMap<String, HistoryCursor> historyCursors = new java.util.LinkedHashMap<>();
     private SQLiteDatabase historyDatabase;
     private Object historyInstance;
+    // 普通历史只读取当前稳定账号范围内的卡片；登录代际由宿主另外校验。
+    private volatile String toolScope = "";
+
+    public void setToolScope(String scope) { toolScope = scope == null ? "" : scope; }
 
     private static final class HistoryCursor {
         final String owner, loginScope, id;
@@ -126,7 +132,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         }
         List<String> args = new ArrayList<>();
         args.add(owner);
-        StringBuilder where = new StringBuilder("m.owner_id = ? AND m.peer_id <> ''");
+        StringBuilder where = new StringBuilder("m.owner_id = ? AND m.peer_id <> '' AND m.tool_card_json = ''");
         if (!query.peerId.isEmpty()) { where.append(" AND m.peer_id = ?"); args.add(query.peerId); }
         if (query.query != null) {
             // 保留 instr 的文字匹配：%/_ 不是通配符，lower 只折叠 ASCII 大小写。
@@ -201,7 +207,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             }
             for (Map.Entry<String, String> item : owned.entrySet()) if (!shared.contains(item.getKey()))
                 MaiChatAcceptedAccountCleanup.deleteMedia(mediaPaths.root(), item.getValue());
-            for (String table : new String[]{"messages", "contacts", "contact_groups", "im_groups", "group_messages"})
+            for (String table : new String[]{"messages", "contacts", "contact_groups", "im_groups", "group_messages", "tool_event_frames", "tool_scope_cache"})
                 database.delete(table, "owner_id=?", new String[]{owner});
             database.setTransactionSuccessful();
         } finally { database.endTransaction(); }
@@ -265,6 +271,9 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
                 + "quote_sender TEXT NOT NULL DEFAULT '',"
                 + "quote_digest TEXT NOT NULL DEFAULT '',"
                 + "quote_kind TEXT NOT NULL DEFAULT '',"
+                + "tool_card_json TEXT NOT NULL DEFAULT '',"
+                + "tool_card_scope TEXT NOT NULL DEFAULT '',"
+                + "tool_card_completed INTEGER NOT NULL DEFAULT 1,"
                 + "PRIMARY KEY(owner_id, id))"
         );
         database.execSQL(
@@ -277,6 +286,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         createOwnerHistoryIndex(database);
         createGroupTables(database);
         createGroupRemoteUniqueIndex(database);
+        createToolFrameTable(database);
     }
 
     @Override
@@ -320,6 +330,13 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         if (version < 9) {
             createOwnerHistoryIndex(database);
             version = 9;
+        }
+        if (version < 10) {
+            database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_json TEXT NOT NULL DEFAULT ''");
+            database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_scope TEXT NOT NULL DEFAULT ''");
+            database.execSQL("ALTER TABLE messages ADD COLUMN tool_card_completed INTEGER NOT NULL DEFAULT 1");
+            createToolFrameTable(database);
+            version = 10;
         }
         if (version != newVersion) {
             // 只有在没有可用迁移路径时才重建。重建会清空用户本地聊天记录，
@@ -693,12 +710,14 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         List<RemoteIMMessage> messages = new ArrayList<>();
         String sql = "SELECT " + columns("m")
             + " FROM messages m"
-            + " WHERE m.owner_id = ?"
+            + " WHERE m.owner_id = ? AND (m.tool_card_json='' OR m.tool_card_scope=?)"
             + " AND m.id = (SELECT i.id FROM messages i"
             + " WHERE i.owner_id = m.owner_id AND i.peer_id = m.peer_id"
+            + " AND (i.tool_card_json='' OR i.tool_card_scope=?)"
             + " ORDER BY i.created_at DESC, i.id DESC LIMIT 1)"
             + " ORDER BY m.created_at ASC, m.id ASC";
-        try (Cursor cursor = getReadableDatabase().rawQuery(sql, new String[]{clean(ownerId)})) {
+        String scope = toolScope;
+        try (Cursor cursor = getReadableDatabase().rawQuery(sql, new String[]{clean(ownerId), scope, scope})) {
             while (cursor.moveToNext()) messages.add(readMessage(cursor));
         }
         return messages;
@@ -715,7 +734,8 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         ArrayList<String> arguments = new ArrayList<>();
         arguments.add(clean(ownerId));
         arguments.add(clean(peerId));
-        StringBuilder where = new StringBuilder("owner_id = ? AND peer_id = ?");
+        StringBuilder where = new StringBuilder("owner_id = ? AND peer_id = ? AND (tool_card_json='' OR tool_card_scope=?)");
+        arguments.add(toolScope);
         if (beforeCreatedAt != null && beforeMessageId != null) {
             where.append(" AND (created_at < ? OR (created_at = ? AND id < ?))");
             arguments.add(String.valueOf(beforeCreatedAt));
@@ -756,13 +776,13 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         if (cleanOwnerId.isEmpty() || cleanQuery.isEmpty()) return Collections.emptyList();
 
         String sql = "SELECT " + columns("m") + ",m.peer_id FROM messages m"
-            + " WHERE m.owner_id = ? AND m.body <> ''"
+            + " WHERE m.owner_id = ? AND m.body <> '' AND (m.tool_card_json='' OR m.tool_card_scope=?)"
             + " AND instr(lower(m.body), lower(?)) > 0"
             + " ORDER BY m.created_at DESC, m.id DESC LIMIT ?";
         List<RemoteIMMessageSearchHit> hits = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
             sql,
-            new String[]{cleanOwnerId, cleanQuery, String.valueOf(safeLimit)}
+            new String[]{cleanOwnerId, toolScope, cleanQuery, String.valueOf(safeLimit)}
         )) {
             while (cursor.moveToNext()) {
                 String peerUserId = clean(cursor.getString(columnNames().length));
@@ -802,6 +822,35 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         }
     }
 
+    /** 普通引用仍以 SDK ID 定位；仅完整规范卡片允许以稳定 cardKey 定位，不能扩成普通本地 ID 搜索。 */
+    public RemoteIMMessage findQuotedMessage(String owner, String peer, String quoteKey, String scope) {
+        RemoteIMMessage ordinary = messageWithRemoteId(owner, peer, quoteKey);
+        if (ordinary != null && ordinary.toolCardJson().isEmpty()) return ordinary;
+        if (quoteKey == null || !quoteKey.startsWith("tool-card:") || scope == null || scope.isEmpty()) return null;
+        try (Cursor rows = getReadableDatabase().query("messages", columnNames(),
+                "owner_id=? AND peer_id=? AND id=? AND tool_card_scope=? AND tool_card_json<>''",
+                new String[]{owner, peer, quoteKey, scope}, null, null, null, "1")) {
+            if (!rows.moveToFirst()) return null;
+            RemoteIMMessage card = readMessage(rows);
+            return isQuotedToolCard(card, owner, peer, quoteKey, scope) ? card : null;
+        }
+    }
+
+    static boolean isQuotedToolCard(RemoteIMMessage message, String owner, String peer, String key, String scope) {
+        if (scope == null || scope.isEmpty() || !scope.equals(message.toolCardScope()) || message.toolCardJson().isEmpty()
+                || !key.equals(message.id()) || message.origin() != RemoteIMOrigin.MACHINE
+                || !owner.equals(message.toUserId()) || !peer.equals(message.fromUserId())) return false;
+        try {
+            JSONObject card = new JSONObject(message.toolCardJson());
+            if (!"multi-ai-code-tool-card".equals(card.optString("schema")) || card.optInt("version") != 1
+                    || !key.equals(card.optString("cardKey")) || !scope.equals(card.optString("scopeKey"))
+                    || !peer.equals(card.optString("peerId"))) return false;
+            for (String field : new String[]{"sourceSessionId", "threadId", "turnId", "itemId"})
+                if (!(card.opt(field) instanceof String) || card.getString(field).trim().isEmpty()) return false;
+            return true;
+        } catch (Exception invalid) { return false; }
+    }
+
     /** 普通入站第一阶段：事务中判断真实 SDK ID 是否已存在，只插入安全元数据，不把重复当新消息。 */
     public RemoteIMIngress.Stored insertInitialMetadata(String ownerId, RemoteIMMessage initial) {
         String owner = clean(ownerId), peer = initial.fromUserId();
@@ -836,6 +885,12 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
 
     // 作用：按账号和消息稳定标识插入或更新本地记录。
     public void upsertMessage(String ownerId, RemoteIMMessage message) {
+        if (!message.toolCardJson().isEmpty() || !message.toolCardScope().isEmpty())
+            throw new IllegalArgumentException("Tool cards require canonical persistence");
+        writeMessage(ownerId, message);
+    }
+
+    private void writeMessage(String ownerId, RemoteIMMessage message) {
         String owner = clean(ownerId);
         String peerId = message.fromUserId().equals(owner)
             ? message.toUserId()
@@ -896,20 +951,234 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
         values.put("quote_digest", quote == null ? "" : quote.digest());
         values.put("quote_kind", quote == null ? "" : quote.kind());
         values.put("origin", message.origin().wireValue());
-        getWritableDatabase().insertWithOnConflict(
+        values.put("tool_card_json", message.toolCardJson());
+        values.put("tool_card_scope", message.toolCardScope());
+        values.put("tool_card_completed", toolCardCompleted(message));
+        long written = getWritableDatabase().insertWithOnConflict(
             "messages",
             null,
             values,
             SQLiteDatabase.CONFLICT_REPLACE
         );
+        if (written == -1) throw new IllegalStateException("Message persistence failed");
+    }
+
+    private static void createToolFrameTable(SQLiteDatabase database) {
+        // 传输片段不进入 messages，因而不会成为普通聊天、未读或模型历史输入。
+        database.execSQL("CREATE TABLE IF NOT EXISTS tool_event_frames (owner_id TEXT NOT NULL,scope TEXT NOT NULL,"
+            + "peer_id TEXT NOT NULL,source_id TEXT NOT NULL,transfer_id TEXT NOT NULL,part_index INTEGER NOT NULL,"
+            + "frame_json TEXT NOT NULL,message_id TEXT NOT NULL,created_at INTEGER NOT NULL,received_at INTEGER NOT NULL,"
+            + "PRIMARY KEY(owner_id,scope,peer_id,source_id,transfer_id,part_index))");
+        database.execSQL("CREATE INDEX IF NOT EXISTS messages_tool_restore_idx "
+            + "ON messages(owner_id,tool_card_scope,tool_card_completed,created_at DESC,id DESC)");
+        // 只缓存已经过账号凭据验证的公开 SDKAppID/owner；不保存凭据或授予 SDK 登录能力。
+        database.execSQL("CREATE TABLE IF NOT EXISTS tool_scope_cache (owner_id TEXT PRIMARY KEY,scope TEXT NOT NULL)");
+    }
+
+    public void rememberToolScope(String owner, String scope) {
+        if (!isToolScopeForOwner(scope, owner)) throw new IllegalArgumentException("Invalid verified display scope");
+        ContentValues values = new ContentValues(); values.put("owner_id", owner); values.put("scope", scope);
+        if (getWritableDatabase().insertWithOnConflict("tool_scope_cache", null, values, SQLiteDatabase.CONFLICT_REPLACE) == -1)
+            throw new IllegalStateException("Verified display scope could not be persisted");
+    }
+
+    public String loadToolScope(String owner) {
+        try (Cursor rows = getReadableDatabase().query("tool_scope_cache", new String[]{"scope"}, "owner_id=?",
+                new String[]{owner}, null, null, null, "1")) {
+            if (!rows.moveToFirst()) return "";
+            String scope = rows.getString(0); return isToolScopeForOwner(scope, owner) ? scope : "";
+        }
+    }
+
+    static boolean isToolScopeForOwner(String scope, String owner) {
+        if (scope == null || scope.isEmpty() || owner == null || owner.isEmpty()) return false;
+        try {
+            org.json.JSONArray fields = new org.json.JSONArray(scope);
+            if (fields.length() != 2 || !(fields.opt(0) instanceof String) || !(fields.opt(1) instanceof String)
+                    || !owner.equals(fields.getString(1))) return false;
+            int sdk = Integer.parseInt(fields.getString(0));
+            return sdk > 0 && String.valueOf(sdk).equals(fields.getString(0));
+        } catch (Exception invalid) { return false; }
+    }
+
+    private static int toolCardCompleted(RemoteIMMessage message) {
+        if (message.toolCardJson().isEmpty()) return 1;
+        try { return new JSONObject(message.toolCardJson()).getBoolean("completed") ? 1 : 0; }
+        catch (Exception invalid) { throw new IllegalArgumentException("Invalid canonical card phase", invalid); }
+    }
+
+    public static final class ToolFrame {
+        public final String peer, remoteId, json;
+        public final long createdAtMs, receivedAtMs;
+        ToolFrame(String peer, String remoteId, String json, long createdAtMs, long receivedAtMs) {
+            this.peer = peer; this.remoteId = remoteId; this.json = json; this.createdAtMs = createdAtMs; this.receivedAtMs = receivedAtMs;
+        }
+    }
+
+    public static final class ToolCardReceipt {
+        public final boolean applied, inserted;
+        public final RemoteIMMessage message;
+        ToolCardReceipt(boolean applied, boolean inserted, RemoteIMMessage message) {
+            this.applied = applied; this.inserted = inserted; this.message = message;
+        }
+    }
+
+    /** 仅在共享核心接受为 Partial/Updated 后保存；此处只维护传输身份、预算和可恢复性。 */
+    public void persistToolFrame(String owner, String scope, String peer, byte[] raw,
+            String remoteId, long createdAt, long now) throws Exception {
+        persistToolFrame(owner, scope, peer, raw, remoteId, createdAt, now, () -> true);
+    }
+
+    void persistToolFrame(String owner, String scope, String peer, byte[] raw,
+            String remoteId, long createdAt, long now, java.util.function.BooleanSupplier current) throws Exception {
+        checkToolContext(current);
+        if (owner.isEmpty() || scope.isEmpty() || peer.isEmpty() || raw == null || raw.length > 8192 || now < 0)
+            throw new IllegalArgumentException("Invalid tool frame identity");
+        String text = new String(raw, StandardCharsets.UTF_8);
+        JSONObject frame = new JSONObject(text);
+        String source = frame.optString("sourceSessionId"), transfer = frame.optString("transferId");
+        int count = frame.optInt("partCount", 0), index = frame.optInt("partIndex", -1);
+        if (!"multi-ai-code-tool".equals(frame.optString("namespace")) || frame.optInt("version") != 1
+                || source.isEmpty() || transfer.isEmpty() || source.length() > 256 || transfer.length() > 256
+                || count < 1 || count > 128 || index < 0 || index >= count)
+            throw new IllegalArgumentException("Invalid tool frame envelope");
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransactionNonExclusive();
+        try {
+            database.delete("tool_event_frames", "received_at<?", new String[]{String.valueOf(now - 120000L)});
+            String where = "owner_id=? AND scope=? AND peer_id=? AND source_id=? AND transfer_id=? AND part_index=?";
+            String[] identity = {owner, scope, peer, source, transfer, String.valueOf(index)};
+            try (Cursor previous = database.query("tool_event_frames", new String[]{"frame_json"}, where,
+                    identity, null, null, null)) {
+                if (previous.moveToFirst()) {
+                    if (!text.equals(previous.getString(0))) throw new IllegalArgumentException("Conflicting tool frame part");
+                    checkToolContext(current); database.setTransactionSuccessful(); return;
+                }
+            }
+            try (Cursor budget = database.rawQuery("SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(frame_json AS BLOB))),0) FROM tool_event_frames", null)) {
+                budget.moveToFirst();
+                if (budget.getLong(0) >= 8192 || budget.getLong(1) + raw.length > 8L * 1024 * 1024)
+                    throw new IllegalStateException("Tool frame storage budget exceeded");
+            }
+            ContentValues values = new ContentValues();
+            values.put("owner_id", owner); values.put("scope", scope); values.put("peer_id", peer);
+            values.put("source_id", source); values.put("transfer_id", transfer); values.put("part_index", index);
+            values.put("frame_json", text); values.put("message_id", remoteId); values.put("created_at", createdAt);
+            values.put("received_at", now);
+            database.insertOrThrow("tool_event_frames", null, values);
+            checkToolContext(current);
+            database.setTransactionSuccessful();
+        } finally { database.endTransaction(); }
+    }
+
+    public List<ToolFrame> loadToolFrames(String owner, String scope, long now) {
+        List<ToolFrame> frames = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().query("tool_event_frames",
+                new String[]{"peer_id", "message_id", "frame_json", "created_at", "received_at"},
+                "owner_id=? AND scope=? AND received_at>=?", new String[]{owner, scope, String.valueOf(now - 120000L)},
+                null, null, "received_at,source_id,transfer_id,part_index", "8192")) {
+            while (rows.moveToNext()) frames.add(new ToolFrame(rows.getString(0), rows.getString(1), rows.getString(2), rows.getLong(3), rows.getLong(4)));
+        }
+        return frames;
+    }
+
+    public List<RemoteIMMessage> loadToolCards(String owner, String scope) {
+        List<RemoteIMMessage> cards = new ArrayList<>();
+        long bytes = 0;
+        try (Cursor rows = getReadableDatabase().query("messages", columnNames(),
+                "owner_id=? AND tool_card_scope=? AND tool_card_json<>''", new String[]{owner, scope},
+                null, null, "tool_card_completed ASC,created_at DESC,id DESC", "4096")) {
+            while (rows.moveToNext()) {
+                RemoteIMMessage card = readMessage(rows);
+                long size = card.toolCardJson().getBytes(StandardCharsets.UTF_8).length;
+                // 未完成卡优先，防止大量较新的已完成历史挤掉正在累积输出的基线。
+                // 恢复窗口遵守共享核心 4096 张/32 MiB 预算；完整历史仍由普通消息分页查询。
+                if (size > 32L * 1024 * 1024 - bytes) break;
+                bytes += size; cards.add(card);
+            }
+        }
+        Collections.reverse(cards);
+        return cards;
+    }
+
+    /** 卡片和分片删除同一事务提交；终态/序列屏障也覆盖 reducer 窗口淘汰后的重放。 */
+    public ToolCardReceipt upsertToolCard(String owner, String scope, String peer, String transferId,
+            RemoteIMMessage candidate) throws Exception {
+        return upsertToolCard(owner, scope, peer, transferId, candidate, () -> true);
+    }
+
+    ToolCardReceipt upsertToolCard(String owner, String scope, String peer, String transferId,
+            RemoteIMMessage candidate, java.util.function.BooleanSupplier current) throws Exception {
+        checkToolContext(current);
+        JSONObject card = new JSONObject(candidate.toolCardJson());
+        if (owner.isEmpty() || scope.isEmpty() || peer.isEmpty() || !scope.equals(candidate.toolCardScope())
+                || !owner.equals(candidate.toUserId()) || !peer.equals(candidate.fromUserId())
+                || candidate.direction() != RemoteIMMessage.Direction.INCOMING || !candidate.remoteId().isEmpty()
+                || !"multi-ai-code-tool-card".equals(card.optString("schema")) || card.optInt("version") != 1
+                || !scope.equals(card.optString("scopeKey")) || !peer.equals(card.optString("peerId"))
+                || !candidate.id().equals(card.optString("cardKey")))
+            throw new IllegalArgumentException("Tool card scope is invalid");
+        org.json.JSONArray identity = new org.json.JSONArray().put(scope).put(peer);
+        for (String field : new String[]{"sourceSessionId", "threadId", "turnId", "itemId"}) {
+            String value = card.optString(field);
+            if (value.trim().isEmpty()) throw new IllegalArgumentException("Tool card identity is incomplete");
+            identity.put(value);
+        }
+        org.json.JSONArray keyIdentity = candidate.id().startsWith("tool-card:")
+            ? new org.json.JSONArray(candidate.id().substring("tool-card:".length())) : new org.json.JSONArray();
+        if (keyIdentity.length() != identity.length()) throw new IllegalArgumentException("Invalid canonical card key");
+        for (int index = 0; index < identity.length(); index++)
+            if (!identity.getString(index).equals(keyIdentity.getString(index))) throw new IllegalArgumentException("Invalid canonical card key");
+        if (!(card.opt("sequence") instanceof Number)
+                || !(card.opt("completed") instanceof Boolean)) throw new IllegalArgumentException("Invalid canonical tool card");
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransactionNonExclusive();
+        try {
+            RemoteIMMessage previous = null;
+            try (Cursor rows = database.query("messages", columnNames(), "owner_id=? AND id=?",
+                    new String[]{owner, candidate.id()}, null, null, null, "1")) {
+                if (rows.moveToFirst()) previous = readMessage(rows);
+            }
+            if (previous != null && (!scope.equals(previous.toolCardScope()) || previous.toolCardJson().isEmpty()
+                    || !peer.equals(previous.fromUserId()) || !owner.equals(previous.toUserId())))
+                throw new IllegalArgumentException("Tool card conflicts with existing message");
+            JSONObject old = previous == null ? null : new JSONObject(previous.toolCardJson());
+            boolean applied = old == null || (!old.optBoolean("completed") && old.getLong("sequence") < card.getLong("sequence"));
+            RemoteIMMessage canonical = previous;
+            if (applied) {
+                canonical = new RemoteIMMessage(candidate.id(), "", peer, owner, "[工具] " + card.optString("title"),
+                    RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED,
+                    previous == null ? candidate.createdAtMillis() : previous.createdAtMillis(),
+                    null, null, null, null, RemoteIMOrigin.MACHINE);
+                canonical.setToolCard(scope, candidate.toolCardJson());
+                writeMessage(owner, canonical);
+            }
+            if (transferId != null && !transferId.isEmpty()) database.delete("tool_event_frames",
+                "owner_id=? AND scope=? AND peer_id=? AND source_id=? AND transfer_id=?",
+                new String[]{owner, scope, peer, card.getString("sourceSessionId"), transferId});
+            checkToolContext(current);
+            database.setTransactionSuccessful();
+            return new ToolCardReceipt(applied, previous == null, canonical);
+        } finally { database.endTransaction(); }
+    }
+
+    public void deleteToolFrames(String owner, String peer) {
+        getWritableDatabase().delete("tool_event_frames", "owner_id=? AND peer_id=?", new String[]{owner, peer});
+    }
+
+    private static void checkToolContext(java.util.function.BooleanSupplier current) {
+        if (!current.getAsBoolean()) throw new java.util.concurrent.CancellationException("Tool history identity changed");
     }
 
     public void deleteConversation(String ownerId, String peerId) {
-        getWritableDatabase().delete(
-            "messages",
-            "owner_id = ? AND peer_id = ?",
-            new String[]{clean(ownerId), clean(peerId)}
-        );
+        SQLiteDatabase database = getWritableDatabase();
+        database.beginTransactionNonExclusive();
+        try {
+            String[] identity = {clean(ownerId), clean(peerId)};
+            database.delete("messages", "owner_id=? AND peer_id=?", identity);
+            database.delete("tool_event_frames", "owner_id=? AND peer_id=?", identity);
+            database.setTransactionSuccessful();
+        } finally { database.endTransaction(); }
     }
 
     private static String[] columnNames() {
@@ -922,7 +1191,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             "video_height", "video_size", "approval_request_token",
             "approval_request_actions", "approval_decision_token",
             "approval_decision_action", "caption_above", "quote_msg_id", "quote_sender",
-            "quote_digest", "quote_kind"
+            "quote_digest", "quote_kind", "tool_card_json", "tool_card_scope"
         };
     }
 
@@ -1015,6 +1284,7 @@ public final class AndroidChatHistoryStore extends SQLiteOpenHelper {
             approvalDecision
         );
         message.setCaptionAbove(cursor.getInt(29) != 0);
+        message.setToolCard(cursor.getString(35), cursor.getString(34));
         String quoteDigest = clean(cursor.getString(32));
         if (!quoteDigest.isEmpty()) {
             try {

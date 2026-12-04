@@ -104,6 +104,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     private final LocalChatHistoryStore legacyHistoryStore;
     private final AndroidChatHistoryStore historyStore;
     private final AndroidIMIngressWriter ingressWriter;
+    private final AndroidRemoteToolEvents toolEvents;
     private final TencentIMClient client;
     private final RemoteIMGroupCreationCoordinator groupCreation;
     private final RemoteDesktopController remoteDesktop;
@@ -119,6 +120,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
 
     private volatile RemoteIMSettings settings;
     private volatile MaiChatAuthClient.Credential imCredential;
+    private volatile String knownToolScope = "";
     private volatile ChatState chatState;
     private volatile boolean destroyed;
     // 密码等账号绑定写入也会在 worker 开始前检查代际，切号必须对该线程立即可见。
@@ -159,7 +161,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.Set<String> loadingPeers = new java.util.HashSet<>();
     private final Map<String, Integer> pageRequests = new HashMap<>();
-    private final Map<String, Integer> peerEpochs = new HashMap<>();
+    // 工具 writer 在落库前读取同一个撤销代际；主线程清空历史后不能由迟到片段复活。
+    private final Map<String, Integer> peerEpochs = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<String> acceptedFriendUserIds = new java.util.HashSet<>();
     private volatile java.util.Set<String> bindingFriendSnapshot = Collections.emptySet();
     private volatile boolean acceptedFriendsLoaded;
@@ -230,6 +233,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         this.legacyHistoryStore = historyStore;
         this.historyStore = null;
         this.ingressWriter = null;
+        this.toolEvents = null;
         this.client = null;
         this.groupCreation = null;
         this.remoteDesktop = null;
@@ -251,6 +255,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         this.legacyHistoryStore = null;
         this.historyStore = new AndroidChatHistoryStore(applicationContext);
         this.ingressWriter = new AndroidIMIngressWriter(this.historyStore, ioExecutor);
+        this.toolEvents = new AndroidRemoteToolEvents(this.historyStore);
         this.listener = listener;
         this.mainHandler = new Handler(Looper.getMainLooper());
         this.productionMode = true;
@@ -294,7 +299,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             if (authClient.hasSession()) {
                 RemoteIMSettings cached = loadSettings();
                 try {
-                    restoredSettings = new RemoteIMSettings(authClient.credential().userId);
+                    MaiChatAuthClient.Credential credential = authClient.credential();
+                    restoredSettings = new RemoteIMSettings(credential.userId);
+                    historyStore.rememberToolScope(credential.userId, toolScope(credential.sdkAppId, credential.userId));
                     if (!restoredSettings.equals(cached)) settingsStore.save(restoredSettings);
                 } catch (Exception ignored) {
                     // 断网可显示已验证会话的本地记录，但 IM 连接仍须先领取服务端凭证。
@@ -355,6 +362,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         selfAvatarUrl = null;
         settings = next;
         imCredential = null;
+        knownToolScope = "";
+        historyStore.setToolScope("");
         acceptedFriendUserIds.clear();
         bindingFriendSnapshot = Collections.emptySet(); acceptedFriendsLoaded = false;
         pendingFriendSyncUserIds.clear();
@@ -392,6 +401,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             connectionDetail = "未连接";
         }
         enqueueIO(() -> {
+            toolEvents.reset();
             settingsStore.save(next);
             if (next.requiresLogin()) return;
             ChatState restored = readProductionChatState(next);
@@ -1349,6 +1359,28 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             ? credential.userSig : "";
     }
 
+    /** UI 只读身份；稳定 scope 不包含可变登录代际，登出不显示任何工具记录。 */
+    public String toolCardScopeKey() {
+        if (requiresLogin()) return "";
+        MaiChatAuthClient.Credential credential = imCredential;
+        String owner = settings.loginUserId();
+        if (credential != null && credential.sdkAppId > 0 && owner.equals(credential.userId))
+            return toolScope(credential.sdkAppId, owner);
+        String cached = knownToolScope;
+        return AndroidChatHistoryStore.isToolScopeForOwner(cached, owner) ? cached : "";
+    }
+
+    private static String toolScope(int sdk, String owner) {
+        return new org.json.JSONArray().put(String.valueOf(sdk)).put(owner).toString();
+    }
+
+    private void acceptVerifiedToolCredential(MaiChatAuthClient.Credential credential) {
+        imCredential = credential;
+        knownToolScope = toolScope(credential.sdkAppId, credential.userId);
+        historyStore.setToolScope(knownToolScope);
+        chatState.retainToolCardScope(knownToolScope);
+    }
+
     public int currentSdkAppId() {
         MaiChatAuthClient.Credential credential = imCredential;
         return credential == null ? 0 : credential.sdkAppId;
@@ -1721,6 +1753,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                 if (generation != accountGeneration) return;
                 if (result != null) { reportError(result); return; }
                 acceptedFriendUserIds.remove(cleanUserId);
+                peerEpochs.put(cleanUserId, peerEpochs.getOrDefault(cleanUserId, 0) + 1);
+                String owner = chatState.ownerUserId();
+                enqueueIO(() -> { toolEvents.reset(); historyStore.deleteToolFrames(owner, cleanUserId); });
                 pendingFriendSyncUserIds.remove(cleanUserId);
                 friendAccountByIm.remove(cleanUserId);
                 friendDisplayByIm.remove(cleanUserId);
@@ -1792,6 +1827,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     public void clearHistory(String userId) {
         String cleanUserId = clean(userId);
         if (!productionMode) {
+            peerEpochs.put(cleanUserId, peerEpochs.getOrDefault(cleanUserId, 0) + 1);
             chatState.removeMessagesWith(cleanUserId);
             try {
                 saveChatState();
@@ -1801,16 +1837,17 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             return;
         }
         String ownerUserId = chatState.ownerUserId();
+        int clearGeneration = accountGeneration;
         client.clearHistory(cleanUserId, new TencentIMClient.OperationCompletion() {
             @Override
             public void onSuccess() {
                 runOnMain(() -> {
-                    if (!ownerUserId.equals(chatState.ownerUserId())) return;
+                    if (clearGeneration != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                     chatState.removeMessagesWith(cleanUserId);
                     peerEpochs.put(cleanUserId, peerEpochs.getOrDefault(cleanUserId, 0) + 1);
                     pageRequests.put(cleanUserId, pageRequests.getOrDefault(cleanUserId, 0) + 1);
                     loadingPeers.remove(cleanUserId);
-                    enqueueIO(() -> historyStore.deleteConversation(ownerUserId, cleanUserId));
+                    enqueueIO(() -> { toolEvents.reset(); historyStore.deleteConversation(ownerUserId, cleanUserId); });
                     unreadByUserId.remove(cleanUserId);
                     hasEarlierByUserId.put(cleanUserId, false);
                     oldestLoadedCreatedAtByUserId.remove(cleanUserId);
@@ -2382,7 +2419,12 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         String cleanRemoteId = clean(remoteId);
         if (cleanPeerId.isEmpty() || cleanRemoteId.isEmpty()) return null;
         RemoteIMMessage inMemory = chatState.messageWithRemoteId(cleanRemoteId);
-        if (inMemory != null) return inMemory;
+        String owner = chatState.ownerUserId(), scope = toolCardScopeKey();
+        if (inMemory != null && inMemory.toolCardJson().isEmpty()
+                && ((owner.equals(inMemory.toUserId()) && cleanPeerId.equals(inMemory.fromUserId()))
+                    || (owner.equals(inMemory.fromUserId()) && cleanPeerId.equals(inMemory.toUserId())))) return inMemory;
+        for (RemoteIMMessage message : chatState.messages())
+            if (AndroidChatHistoryStore.isQuotedToolCard(message, owner, cleanPeerId, cleanRemoteId, scope)) return message;
         if (!productionMode) return null;
         return null;
     }
@@ -2393,10 +2435,13 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         if (cached != null || !productionMode) { completion.accept(cached); return; }
         String owner = chatState.ownerUserId();
         int generation = accountGeneration;
+        String scope = toolCardScopeKey();
+        int peerEpoch = peerEpochs.getOrDefault(clean(peer), 0);
         enqueueIO(() -> {
-            RemoteIMMessage stored = historyStore.messageWithRemoteId(owner, clean(peer), clean(remoteId));
+            RemoteIMMessage stored = historyStore.findQuotedMessage(owner, clean(peer), clean(remoteId), scope);
             runOnMain(() -> {
-                if (generation != accountGeneration) return;
+                if (generation != accountGeneration || peerEpoch != peerEpochs.getOrDefault(clean(peer), 0)
+                        || !scope.equals(toolCardScopeKey())) return;
                 if (stored != null) chatState.mergeMessages(Collections.singletonList(stored));
                 completion.accept(stored);
             });
@@ -2445,7 +2490,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         destroyed = true;
         messageHistoryExecutor.shutdownNow();
         client.destroy();
-        ioExecutor.execute(historyStore::close);
+        ioExecutor.execute(() -> { toolEvents.close(); historyStore.close(); });
         ioExecutor.shutdown();
     }
 
@@ -2463,6 +2508,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                 credential = authClient.credential();
                 if (!expectedUser.equals(credential.userId))
                     throw new IOException("当前 MaiChat 账号与本机 IM 账号不一致");
+                if (destroyed || generation != accountGeneration || !expectedUser.equals(settings.loginUserId())) return;
+                historyStore.rememberToolScope(expectedUser, toolScope(credential.sdkAppId, expectedUser));
             } catch (Exception failure) {
                 error = failure.getMessage();
             }
@@ -2480,7 +2527,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                     notifyStateChanged();
                     return;
                 }
-                imCredential = signed;
+                acceptVerifiedToolCredential(signed);
                 try {
                     client.connect(signed.sdkAppId, expectedUser, signed.userSig);
                 } catch (RuntimeException failure) {
@@ -2538,6 +2585,108 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
 
     private void receive(RemoteIMMessage incoming) { receive(incoming, null); }
 
+    private boolean toolContextCurrent(RemoteIMIngress.Scope scope, String stableScope, int generation) {
+        return productionMode && !destroyed && !requiresLogin() && generation == accountGeneration
+            && scope.ownerId.equals(settings.loginUserId()) && stableScope.equals(toolCardScopeKey())
+            && currentSdkAppId() == scope.sdkAppId
+            && client != null && client.isIngressScopeCurrent(scope);
+    }
+
+    private void receiveToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw, String remoteId, long createdAt,
+            java.util.function.BooleanSupplier admitted) {
+        String stableScope = toolCardScopeKey();
+        int generation = accountGeneration, peerEpoch = peerEpochs.getOrDefault(peer, 0);
+        Map<String, Integer> publicationEpochs = new HashMap<>(peerEpochs);
+        java.util.function.BooleanSupplier current = () -> toolContextCurrent(scope, stableScope, generation)
+            && peerEpoch == peerEpochs.getOrDefault(peer, 0) && admitted.getAsBoolean();
+        if (!current.getAsBoolean()) return;
+        ioExecutor.execute(() -> {
+            if (!current.getAsBoolean()) return;
+            try {
+                historyStore.setToolScope(stableScope);
+                List<AndroidRemoteToolEvents.Publication> cards = toolEvents.ingest(scope.ownerId, stableScope, peer,
+                    raw, remoteId, createdAt, System.currentTimeMillis(), current);
+                runHistoryCompletion(() -> {
+                    if (!current.getAsBoolean()) return;
+                    publishToolPublications(cards, publicationEpochs);
+                });
+            } catch (Exception | LinkageError failure) {
+                runHistoryCompletion(() -> {
+                    if (current.getAsBoolean()) reportError(failure instanceof AndroidRemoteToolEvents.RestoreBudgetException
+                        ? "工具详情超出本机恢复窗口，已保留原有记录" : "工具消息未能保存到本地，请检查本机存储");
+                });
+            }
+        });
+    }
+
+    private void publishToolCard(AndroidRemoteToolEvents.Publication publication) {
+        RemoteIMMessage card = publication.message;
+        String peer = card.fromUserId();
+        boolean known = contactExists(peer);
+        if (!known) { chatState.upsertContact(new RemoteIMContact(peer, peer)); persistContact(findContact(peer)); }
+        boolean replaced = chatState.enrichPersistedMessage(card);
+        if (!replaced && (publication.inserted || !publication.live)) chatState.addRestoredMessage(card);
+        if (publication.inserted && publication.live) {
+            if (!visibleConversationUserId.equals(peer)) unreadByUserId.put(peer, unreadByUserId.getOrDefault(peer, 0) + 1);
+            if (listener != null) listener.onNewIncomingMessage(card, visibleConversationUserId.equals(peer));
+        }
+        if (!visibleConversationUserId.equals(peer)) chatState.retainRecentMessages(peer, 20);
+        if (!known) refreshContactMetadata(Collections.singletonList(peer));
+        notifyStateChanged();
+    }
+
+    /** 单条入站也会首次恢复其他 peer；每个回执必须保留 writer 开始前各自的撤销边界。 */
+    void publishToolPublications(List<AndroidRemoteToolEvents.Publication> publications, Map<String, Integer> epochs) {
+        for (AndroidRemoteToolEvents.Publication publication : publications) {
+            String peer = publication.message.fromUserId();
+            if (epochs.getOrDefault(peer, 0).equals(peerEpochs.getOrDefault(peer, 0))) publishToolCard(publication);
+        }
+    }
+
+    private void restoreToolHistory() {
+        if (requiresLogin() || currentSdkAppId() <= 0) return;
+        RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(currentSdkAppId(), settings.loginUserId(), client.sessionIMLoginEpoch());
+        String stableScope = toolCardScopeKey(), visiblePeer = chatState.selectedPeerId();
+        int generation = accountGeneration;
+        Map<String, Integer> restoredPeerEpochs = new HashMap<>(peerEpochs);
+        java.util.function.BooleanSupplier current = () -> toolContextCurrent(scope, stableScope, generation);
+        ioExecutor.execute(() -> {
+            if (!current.getAsBoolean()) return;
+            try {
+                historyStore.setToolScope(stableScope);
+                toolEvents.reset();
+                List<AndroidRemoteToolEvents.Publication> recovered = toolEvents.restore(scope.ownerId, stableScope,
+                    System.currentTimeMillis(), current);
+                if (!current.getAsBoolean()) return;
+                List<RemoteIMMessage> summaries = historyStore.loadConversationSummaries(scope.ownerId);
+                List<RemoteIMMessage> visible = visiblePeer == null || visiblePeer.isEmpty() ? Collections.emptyList()
+                    : historyStore.loadConversationPage(scope.ownerId, visiblePeer, null, null, 20).messages();
+                runHistoryCompletion(() -> {
+                    if (!current.getAsBoolean()) return;
+                    publishToolPublications(recovered, restoredPeerEpochs);
+                    publishRestoredToolMessages(summaries, restoredPeerEpochs);
+                    publishRestoredToolMessages(visible, restoredPeerEpochs);
+                    notifyStateChanged();
+                });
+            } catch (Exception | LinkageError failure) {
+                runHistoryCompletion(() -> { if (current.getAsBoolean()) reportError(failure instanceof AndroidRemoteToolEvents.RestoreBudgetException
+                    ? "工具详情超出本机恢复窗口，已保留原有记录" : "工具历史暂时无法恢复，请检查本机存储"); });
+            }
+        });
+    }
+
+    /** 必须在主线程逐 peer 核对加载前的撤销代际；重连恢复不能重新插入已经清空的历史。 */
+    void publishRestoredToolMessages(List<RemoteIMMessage> messages, Map<String, Integer> epochs) {
+        String owner = chatState.ownerUserId();
+        for (RemoteIMMessage message : messages) {
+            String peer = owner.equals(message.toUserId()) ? message.fromUserId()
+                : owner.equals(message.fromUserId()) ? message.toUserId() : "";
+            if (peer.isEmpty() || !epochs.getOrDefault(peer, 0).equals(peerEpochs.getOrDefault(peer, 0))) continue;
+            if (!contactExists(peer)) chatState.upsertContact(new RemoteIMContact(peer, peer));
+            if (!chatState.enrichPersistedMessage(message)) chatState.addRestoredMessage(message);
+        }
+    }
+
     private boolean ingressCurrent(RemoteIMIngress.Metadata metadata, int generation, long authGeneration) {
         return productionMode && !destroyed && !requiresLogin() && generation == accountGeneration && authClient != null
             && authGeneration == authClient.accountSessionGeneration() && settings.loginUserId().equals(metadata.scope.ownerId)
@@ -2581,6 +2730,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     }
 
     private void receive(RemoteIMMessage incoming, TencentIMClient.LiveAdmission admission) {
+        if (incoming != null && !incoming.toolCardJson().isEmpty()) {
+            if (admission != null) admission.abandoned(); return;
+        }
         if (admission instanceof TencentIMClient.IncomingTicket) {
             receiveTracked(incoming, (TencentIMClient.IncomingTicket) admission); return;
         }
@@ -2772,7 +2924,13 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
 
     private ChatState readProductionChatState(RemoteIMSettings account) {
         String ownerUserId = account.requiresLogin() ? FALLBACK_OWNER_USER_ID : account.loginUserId();
-        if (account.requiresLogin()) return new ChatState(ownerUserId);
+        if (account.requiresLogin()) { knownToolScope = ""; historyStore.setToolScope(""); return new ChatState(ownerUserId); }
+        String displayScope = historyStore.loadToolScope(ownerUserId);
+        MaiChatAuthClient.Credential credential = imCredential;
+        if (credential != null && credential.sdkAppId > 0 && ownerUserId.equals(credential.userId))
+            displayScope = toolScope(credential.sdkAppId, ownerUserId);
+        knownToolScope = displayScope;
+        historyStore.setToolScope(displayScope);
         ChatState state = new ChatState(ownerUserId);
         state.setContactGroups(historyStore.loadContactGroups(ownerUserId));
         for (RemoteIMContact contact : historyStore.loadContacts(ownerUserId)) {
@@ -2915,6 +3073,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                     return;
                 }
                 if (state == TencentIMClient.ConnectionState.CONNECTED) {
+                    restoreToolHistory();
                     final int generation = accountGeneration;
                     final String owner = settings.loginUserId();
                     client.getSelfProfile(owner,
@@ -2969,6 +3128,27 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                 }
                 scheduleActivityExpiry();
             });
+        }
+
+        @Override public void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
+                String remoteId, long createdAtMillis) {
+            onIncomingToolFrame(scope, peer, raw, remoteId, createdAtMillis, () -> true);
+        }
+
+        @Override public void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
+                String remoteId, long createdAtMillis, java.util.function.BooleanSupplier earliestGuard) {
+            java.util.function.BooleanSupplier callbackGuard = captureToolFrameGuard(scope, peer);
+            java.util.function.BooleanSupplier admitted = () -> earliestGuard != null
+                && earliestGuard.getAsBoolean() && callbackGuard.getAsBoolean();
+            runOnMain(() -> {
+                if (admitted.getAsBoolean()) receiveToolFrame(scope, peer, raw, remoteId, createdAtMillis, admitted);
+            });
+        }
+
+        @Override public java.util.function.BooleanSupplier captureToolFrameGuard(RemoteIMIngress.Scope scope, String peer) {
+            String stableScope = toolCardScopeKey();
+            int generation = accountGeneration, peerEpoch = peerEpochs.getOrDefault(peer, 0);
+            return () -> toolContextCurrent(scope, stableScope, generation) && peerEpoch == peerEpochs.getOrDefault(peer, 0);
         }
 
         @Override

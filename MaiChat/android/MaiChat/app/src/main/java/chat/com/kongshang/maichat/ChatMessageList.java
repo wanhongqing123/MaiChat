@@ -16,10 +16,18 @@ import java.util.Objects;
 
 /** Recycles rows, preserves a visible message anchor, and only scrolls on explicit intent. */
 final class ChatMessageList extends ListView {
-    interface Renderer { View messageView(RemoteIMMessage message); }
+    interface Renderer {
+        View messageView(RemoteIMMessage message);
+        default View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
+            return messageView(message);
+        }
+    }
     private final Renderer renderer;
     private final Rows adapter = new Rows();
     private List<RemoteIMMessage> messages = new ArrayList<>();
+    private final ChatMessageRows projection = new ChatMessageRows();
+    private final Map<String, RemoteIMToolCardView.State> toolStates = new HashMap<>();
+    private String toolScope = "", owner = "", peer = "";
     private RemoteIMActivitySignal activity;
     private final Map<String, Long> stableIds = new HashMap<>();
     private long nextId;
@@ -59,6 +67,7 @@ final class ChatMessageList extends ListView {
         position = Position.MESSAGE_BOTTOM; targetId = id; intentGeneration++;
     }
     void showMessage(String id) {
+        if (projection.reveal(id)) refreshProjection();
         position = Position.SEARCH; targetId = id; intentGeneration++; requestLayout();
     }
     long cancelPositionIntent() { position = Position.NONE; targetId = null; return ++intentGeneration; }
@@ -66,7 +75,7 @@ final class ChatMessageList extends ListView {
     String firstVisibleMessageId() {
         if (getChildCount() == 0) return null;
         Object tag = getChildAt(0).getTag();
-        if (tag instanceof Binding && ((Binding) tag).message != null) return ((Binding) tag).message.id();
+        if (tag instanceof Binding && ((Binding) tag).row != null) return ((Binding) tag).row.anchor();
         return null;
     }
     int firstVisibleOffset() { return getChildCount() > 0 ? getChildAt(0).getTop() - getPaddingTop() : 0; }
@@ -76,7 +85,10 @@ final class ChatMessageList extends ListView {
     private int targetPosition() {
         if (position == Position.LATEST) return adapter.getCount() - 1;
         for (int index = 0; index < adapter.getCount(); index++)
-            if (rowStableKeyAt(index).equals(targetId))
+            if (rowStableKeyAt(index).equals(targetId)
+                || (index < projection.rows().size() && projection.rows().get(index).group != null
+                    && !projection.rows().get(index).group.expanded
+                    && projection.rows().get(index).group.contains(targetId)))
                 return index;
         return -1;
     }
@@ -109,7 +121,7 @@ final class ChatMessageList extends ListView {
             View row = getChildAt(target - getFirstVisiblePosition());
             if (row != null) {
                 int bottomReserve = getPaddingBottom();
-                if (requested == Position.MESSAGE_BOTTOM && target == messages.size() - 1 && activity != null) {
+                if (requested == Position.MESSAGE_BOTTOM && target == projection.rows().size() - 1 && activity != null) {
                     bottomReserve += Math.round(48 * getResources().getDisplayMetrics().density);
                 }
                 int y = getHeight() - bottomReserve - getPaddingTop() - row.getHeight();
@@ -120,13 +132,23 @@ final class ChatMessageList extends ListView {
         // 两次布局都在绘制前完成，不产生可见的第二次延迟滚动。
     }
     void update(List<RemoteIMMessage> values, RemoteIMActivitySignal nextActivity, int revision) {
-        String anchor = firstVisibleMessageId();
+        update(values, nextActivity, revision, "", "", "");
+    }
+    void update(List<RemoteIMMessage> values, RemoteIMActivitySignal nextActivity, int revision,
+                String scope, String owner, String peer) {
+        ChatMessageRows.Group anchorGroup = null;
+        if (getChildCount() > 0 && getChildAt(0).getTag() instanceof Binding) {
+            Binding binding = (Binding) getChildAt(0).getTag();
+            if (binding.row != null) anchorGroup = binding.row.group;
+        }
+        String anchor = anchorGroup == null ? firstVisibleMessageId() : anchorGroup.key;
         int offset = firstVisibleOffset();
         boolean sameActivity = activity == null ? nextActivity == null : nextActivity != null
             && activity.activityId.equals(nextActivity.activityId) && activity.kind == nextActivity.kind
             && activity.startedAtMs == nextActivity.startedAtMs
             && activity.taskStartedAtMs == nextActivity.taskStartedAtMs;
-        boolean changed = !messages.equals(values) || !sameActivity || bindingRevision != revision;
+        boolean scopeChanged = !Objects.equals(toolScope, scope) || !Objects.equals(this.owner, owner) || !Objects.equals(this.peer, peer);
+        boolean changed = !messages.equals(values) || !sameActivity || bindingRevision != revision || scopeChanged;
         if (changed) {
             // 空闲时预留下一条回复的位置。显示“正在输入”行时用该行替换占位，
             // 不推移历史消息，也不额外滚动。
@@ -136,13 +158,25 @@ final class ChatMessageList extends ListView {
             messages = new ArrayList<>();
             for (RemoteIMMessage message : values) messages.add(message.snapshot());
             activity = nextActivity; bindingRevision = revision;
-            Map<String, Long> ids = new HashMap<>();
-            for (int i = 0; i < adapter.getCount(); i++) {
-                String key = rowStableKeyAt(i);
-                ids.put(key, stableIds.containsKey(key) ? stableIds.get(key) : ++nextId);
+            toolScope = scope; this.owner = owner; this.peer = peer;
+            if (scopeChanged) { toolStates.clear(); stableIds.clear(); }
+            java.util.Set<String> present = new java.util.HashSet<>();
+            for (RemoteIMMessage message : messages) present.add(message.id());
+            toolStates.keySet().retainAll(present);
+            projection.update(messages, scope, owner, peer);
+            if (position == Position.SEARCH) projection.reveal(targetId);
+            refreshProjection();
+            if (scopeChanged) anchor = null;
+            else if (anchorGroup != null) {
+                // A summary and its first original message are different viewport
+                // anchors. Earlier history may rename the summary; follow its old
+                // member to the new header rather than scrolling that header away.
+                String member = anchorGroup.members.get(0).id();
+                anchor = member;
+                for (ChatMessageRows.Row row : projection.rows()) if (row.group != null && row.group.contains(member)) {
+                    anchor = row.key(); break;
+                }
             }
-            stableIds.clear(); stableIds.putAll(ids);
-            adapter.notifyDataSetChanged();
         }
         if (pinsKeyboard() && keyboardAnchor != null && position == Position.NONE) {
             position = Position.MESSAGE_BOTTOM; targetId = keyboardAnchor; requestLayout();
@@ -151,9 +185,32 @@ final class ChatMessageList extends ListView {
         } else if (position != Position.NONE) requestLayout();
     }
     private String rowStableKeyAt(int position) {
-        return position < messages.size() ? messages.get(position).id() : "activity:" + activity.activityId;
+        return position < projection.rows().size() ? projection.rows().get(position).key() : "activity:" + activity.activityId;
+    }
+    private void refreshProjection() {
+        Map<String, Long> ids = new HashMap<>();
+        // Hidden originals retain their row IDs across disclosure and live updates.
+        for (RemoteIMMessage message : messages)
+            ids.put(message.id(), stableIds.containsKey(message.id()) ? stableIds.get(message.id()) : ++nextId);
+        for (int i = 0; i < adapter.getCount(); i++) {
+            String key = rowStableKeyAt(i);
+            ids.put(key, stableIds.containsKey(key) ? stableIds.get(key) : ids.containsKey(key) ? ids.get(key) : ++nextId);
+        }
+        stableIds.clear(); stableIds.putAll(ids);
+        adapter.notifyDataSetChanged();
+    }
+    private void toggleGroup(String key) {
+        String anchor = firstVisibleMessageId(); int offset = firstVisibleOffset();
+        if (getChildCount() > 0 && getChildAt(0).getTag() instanceof Binding) {
+            Binding binding = (Binding) getChildAt(0).getTag();
+            if (binding.row != null) anchor = binding.row.key();
+        }
+        if (!projection.toggle(key)) return;
+        refreshProjection();
+        if (anchor != null && position == Position.NONE) restoreMessage(anchor, offset);
     }
     private static final class Binding {
+        ChatMessageRows.Row row;
         RemoteIMMessage message;
         RemoteIMActivitySignal.Kind activityKind;
         String activityId;
@@ -161,27 +218,56 @@ final class ChatMessageList extends ListView {
         int revision;
     }
     private final class Rows extends BaseAdapter {
-        @Override public int getCount() { return messages.size() + (activity == null ? 0 : 1); }
+        @Override public int getCount() { return projection.rows().size() + (activity == null ? 0 : 1); }
         @Override
         public Object getItem(int position) {
-            return position < messages.size() ? messages.get(position) : activity;
+            if (position >= projection.rows().size()) return activity;
+            ChatMessageRows.Row row = projection.rows().get(position);
+            return row.group == null ? row.message : row.group;
         }
         @Override public long getItemId(int position) { return stableIds.getOrDefault(rowStableKeyAt(position), -1L); }
         @Override public boolean hasStableIds() { return true; }
-        @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int position) { return position < messages.size() ? 0 : 1; }
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int position) {
+            return position >= projection.rows().size() ? 1 : projection.rows().get(position).group == null ? 0 : 2;
+        }
         @Override public boolean isEnabled(int position) { return true; }
         @Override public View getView(int position, View convertView, ViewGroup parent) {
             Binding previous = convertView != null && convertView.getTag() instanceof Binding
                     ? (Binding) convertView.getTag()
                     : null;
             Binding next = new Binding(); next.revision = bindingRevision;
-            if (position < messages.size()) {
-                next.message = messages.get(position);
+            if (position < projection.rows().size()) {
+                next.row = projection.rows().get(position);
+                if (next.row.group != null) {
+                    ChatMessageRows.Group group = next.row.group;
+                    android.widget.TextView summary = convertView instanceof android.widget.TextView
+                        ? (android.widget.TextView) convertView : RemoteIMToolCardView.disclosure(getContext());
+                    summary.setText("⌘  " + group.title + (group.expanded ? "  ⌄" : "  ›"));
+                    summary.setContentDescription(group.title + (group.expanded ? "，收起工具调用" : "，展开工具调用"));
+                    summary.setOnClickListener(ignored -> toggleGroup(group.key));
+                    summary.setTag(next); return summary;
+                }
+                next.message = next.row.message;
                 if (previous != null && Objects.equals(previous.message, next.message)
                         && previous.revision == next.revision)
                     return convertView;
-                convertView = renderer.messageView(next.message);
+                RemoteIMToolCardView cardView = convertView == null ? null : convertView.findViewWithTag(RemoteIMToolCardView.TAG);
+                if (next.row.card != null && previous != null && previous.row != null && previous.row.card != null
+                    && next.row.card.groups(next.message) && previous.row.card.groups(previous.message)
+                    && previous.message.id().equals(next.message.id()) && previous.message.status() == next.message.status()
+                    && previous.message.text().equals(next.message.text())
+                    && previous.message.direction() == next.message.direction()
+                    && previous.message.createdAtMillis() == next.message.createdAtMillis() && previous.revision == next.revision
+                    && Objects.equals(previous.message.quote(), next.message.quote()) && cardView != null) {
+                    // Output-only updates retain the mounted disclosure and output pages.
+                    // A changed text must rebind the shell's original-message actions.
+                    cardView.setCard(next.row.card);
+                } else {
+                    convertView = next.row.card == null ? renderer.messageView(next.message)
+                        : renderer.toolView(next.message, next.row.card,
+                            toolStates.computeIfAbsent(next.message.id(), ignored -> new RemoteIMToolCardView.State()));
+                }
             } else {
                 next.activityKind = activity.kind; next.activityId = activity.activityId;
                 next.activityStartedAtMs = activity.startedAtMs;

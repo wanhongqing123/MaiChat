@@ -60,14 +60,29 @@ public class AndroidMessageHistoryPerformanceTest {
         try {
             try (AndroidChatHistoryStore original = new AndroidChatHistoryStore(context, name)) {
                 SQLiteDatabase database = original.getWritableDatabase();
+                String oldSchema;
+                try (Cursor schema = database.rawQuery("SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'", null)) {
+                    assertTrue(schema.moveToFirst());
+                    oldSchema = schema.getString(0)
+                        .replace("tool_card_json TEXT NOT NULL DEFAULT '',", "")
+                        .replace("tool_card_scope TEXT NOT NULL DEFAULT '',", "")
+                        .replace("tool_card_completed INTEGER NOT NULL DEFAULT 1,", "");
+                }
+                assertFalse(oldSchema.contains("tool_card_"));
+                // 当前 helper 只提供旧列的真实建表约束；必须重建成 v8，不能把 v10 表直接标为 v8。
+                database.execSQL("DROP TABLE messages");
+                database.execSQL("DROP TABLE tool_event_frames");
+                database.execSQL("DROP TABLE tool_scope_cache");
+                database.execSQL(oldSchema);
+                database.execSQL("CREATE INDEX messages_conversation_idx ON messages(owner_id,peer_id,created_at DESC,id DESC)");
+                database.execSQL("CREATE INDEX messages_remote_idx ON messages(owner_id,remote_id)");
                 database.execSQL("INSERT INTO messages(owner_id,id,peer_id,from_id,to_id,body,direction,status,created_at)"
                     + " VALUES('synthetic-owner','retained','peer','peer','synthetic-owner','common','INCOMING','RECEIVED',1)");
-                database.execSQL("DROP INDEX messages_owner_order_idx");
                 database.setVersion(8);
             }
             try (AndroidChatHistoryStore upgraded = new AndroidChatHistoryStore(context, name)) {
                 SQLiteDatabase database = upgraded.getReadableDatabase();
-                assertEquals(9, database.getVersion());
+                assertEquals(10, database.getVersion());
                 assertEquals("retained", upgraded.queryMessages("synthetic-owner", "login-1", query("peer", "common", ""),
                     new CancellationSignal()).rows.get(0).id);
                 assertTrue(explain(database, false).contains("messages_owner_order_idx"));

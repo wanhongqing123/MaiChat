@@ -118,6 +118,18 @@ public final class TencentIMClient {
         }
         default void onRawPersistenceFailure(RemoteIMIngress.Scope scope) { }
         default void onIncomingActivity(String sender, String recipient, RemoteIMActivitySignal signal) { }
+        // 非活动 CUSTOM 保留原始字节，独立于普通消息、Agent admission 与媒体准备。
+        default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
+                String remoteId, long createdAtMillis) { }
+        default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
+                String remoteId, long createdAtMillis, java.util.function.BooleanSupplier earliestGuard) {
+            if (earliestGuard != null && earliestGuard.getAsBoolean())
+                onIncomingToolFrame(scope, peer, raw, remoteId, createdAtMillis);
+        }
+        // SDK 原始回调入队前捕获宿主撤销边界；不能等 SDK/main 队列排空后再取新代际。
+        default java.util.function.BooleanSupplier captureToolFrameGuard(RemoteIMIngress.Scope scope, String peer) {
+            return () -> true;
+        }
         default void onVideoMediaUpdated(
                 String sender, String recipient, String remoteId, RemoteIMVideoAttachment attachment) {}
         void onProfilesUpdated(List<RemoteIMContact> contacts);
@@ -242,15 +254,17 @@ public final class TencentIMClient {
         public void onRecvNewMessage(V2TIMMessage message) {
             String owner = currentUserId;
             long epoch = selfProfileEpoch.get();
+            java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(message);
             IncomingTicket ticket;
             try { ticket = captureRawIncoming(message); }
             catch (RuntimeException invalid) { return; }
             if (ticket == null) sdkHandler.post(() -> {
-                if (!closed && epoch == selfProfileEpoch.get() && owner.equals(currentUserId)) handleIncomingMessage(message, null);
+                if (!closed && epoch == selfProfileEpoch.get() && owner.equals(currentUserId)
+                        && toolGuard.getAsBoolean()) handleIncomingMessage(message, null, toolGuard);
             });
             else ticket.stored.whenComplete((record, failure) -> {
                 if (failure == null) sdkHandler.post(() -> {
-                    if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(message, ticket);
+                    if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(message, ticket, toolGuard);
                     else ticket.abandoned();
                 });
             });
@@ -417,6 +431,17 @@ public final class TencentIMClient {
         Integer sdk = initializedSdkAppId;
         return scope != null && !closed && sdk != null && sdk == scope.sdkAppId
             && scope.loginEpoch == selfProfileEpoch.get() && scope.ownerId.equals(currentUserId);
+    }
+
+    private java.util.function.BooleanSupplier captureQueuedToolFrameGuard(V2TIMMessage message) {
+        if (message == null || message.getElemType() != V2TIMMessage.V2TIM_ELEM_TYPE_CUSTOM
+                || !clean(message.getGroupID()).isEmpty()) return () -> true;
+        Integer sdk = initializedSdkAppId;
+        if (sdk == null) return () -> false;
+        RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(sdk, currentUserId, selfProfileEpoch.get());
+        String sender = clean(message.getSender()); if (sender.isEmpty()) sender = clean(message.getUserID());
+        java.util.function.BooleanSupplier host = listener.captureToolFrameGuard(scope, sender);
+        return () -> isIngressScopeCurrent(scope) && host != null && host.getAsBoolean();
     }
 
     public RemoteIMIngress.Fence captureIngressFence(RemoteIMIngress.Scope scope) {
@@ -1520,19 +1545,21 @@ public final class TencentIMClient {
     }
 
     void handleIncomingMessage(V2TIMMessage sdkMessage) {
+        java.util.function.BooleanSupplier toolGuard = captureQueuedToolFrameGuard(sdkMessage);
         IncomingTicket ticket;
         try { ticket = captureRawIncoming(sdkMessage); }
         catch (RuntimeException invalid) { return; }
-        if (ticket == null) handleIncomingMessage(sdkMessage, null);
+        if (ticket == null) { if (toolGuard.getAsBoolean()) handleIncomingMessage(sdkMessage, null, toolGuard); }
         else ticket.stored.whenComplete((record, failure) -> {
             if (failure == null) sdkHandler.post(() -> {
-                if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(sdkMessage, ticket);
+                if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(sdkMessage, ticket, toolGuard);
                 else ticket.abandoned("canceled");
             });
         });
     }
 
-    private void handleIncomingMessage(V2TIMMessage sdkMessage, IncomingTicket ticket) {
+    private void handleIncomingMessage(V2TIMMessage sdkMessage, IncomingTicket ticket,
+            java.util.function.BooleanSupplier earliestToolGuard) {
         if (sdkMessage == null) {
             Log.w(TAG, "recv: null message from SDK; dropped");
             return;
@@ -1556,10 +1583,18 @@ public final class TencentIMClient {
             return;
         }
         if (sdkMessage.getElemType() == V2TIMMessage.V2TIM_ELEM_TYPE_CUSTOM) {
-            RemoteIMActivitySignal signal = sdkMessage.getCustomElem() == null ? null
-                : RemoteIMActivitySignal.decode(sdkMessage.getCustomElem().getData());
+            byte[] raw = sdkMessage.getCustomElem() == null ? null : sdkMessage.getCustomElem().getData();
+            RemoteIMActivitySignal signal = raw == null ? null : RemoteIMActivitySignal.decode(raw);
             if (signal != null && clean(sdkMessage.getGroupID()).isEmpty()) {
                 listener.onIncomingActivity(fromUserId, currentUserId, signal);
+            } else if (raw != null && raw.length <= 8192 && initializedSdkAppId != null) {
+                RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(initializedSdkAppId, currentUserId, selfProfileEpoch.get());
+                if (isIngressScopeCurrent(scope)) {
+                    long seconds = sdkMessage.getTimestamp();
+                    long timestamp = seconds > 0 && seconds <= Long.MAX_VALUE / 1000L ? seconds * 1000L : System.currentTimeMillis();
+                    // 不能把 getData/解码之前捕获的旧边界替换为这里的新代际。
+                    listener.onIncomingToolFrame(scope, fromUserId, raw.clone(), clean(sdkMessage.getMsgID()), timestamp, earliestToolGuard);
+                }
             }
             return;
         }

@@ -12,8 +12,18 @@ public final class MessageQuote {
 
     public static RemoteIMQuote from(RemoteIMMessage message) {
         if (message == null) throw new IllegalArgumentException("message is required");
+        String id = message.remoteId();
+        if (!message.toolCardJson().isEmpty()) {
+            boolean incoming = message.direction() == RemoteIMMessage.Direction.INCOMING;
+            RemoteIMToolCard card = RemoteIMToolCard.read(message, message.toolCardScope(),
+                incoming ? message.toUserId() : message.fromUserId(),
+                incoming ? message.fromUserId() : message.toUserId());
+            // A canonical card is a logical message assembled from several SDK
+            // frames. Its stable cardKey, rather than any one frame, owns quotes.
+            if (card != null && !card.identity.isEmpty()) id = message.id();
+        }
         return new RemoteIMQuote(
-            message.remoteId(),
+            id,
             message.fromUserId(),
             digest(message),
             kind(message)
