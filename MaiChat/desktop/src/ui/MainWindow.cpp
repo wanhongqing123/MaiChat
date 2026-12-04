@@ -3482,7 +3482,7 @@ void MainWindow::applyStyle() {
             background: #fafafa;
             border: 0;
         }
-        #conversationToolbar {background:#dedede;}
+        #conversationToolbar {background:#f5f5f5;}
         #conversationHeaderDivider {background:#dedede;border:0;}
         #conversationSectionTitle {
             color: #171717;

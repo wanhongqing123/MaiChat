@@ -1655,15 +1655,16 @@ void MainWindowLayoutTest::conversationSidebarUsesLighterBackground() {
     const QPixmap listImage = list->viewport()->grab();
     const QColor toolbarColor = toolbarImage.toImage().pixelColor(3, 3);
     const QColor listColor = listImage.toImage().pixelColor(3, listImage.height() - 4);
-    QCOMPARE(toolbarColor, QColor(QStringLiteral("#dedede")));
+    QCOMPARE(toolbarColor, QColor(QStringLiteral("#f5f5f5")));
     QCOMPARE(listColor, QColor(Qt::white));
-    QVERIFY(listColor.lightness() - toolbarColor.lightness() >= 30);
+    // 工具栏与下方白色、选中行保持接近的浅灰层次。
+    QVERIFY(listColor.lightness() - toolbarColor.lightness() <= 10);
     QVERIFY(list->currentItem());
     const QRect selectedRow = list->visualItemRect(list->currentItem());
     const qreal listDpr = listImage.devicePixelRatioF();
     const QColor selectedColor = listImage.toImage().pixelColor(qRound(4 * listDpr),
         qRound(selectedRow.center().y() * listDpr));
-    QVERIFY(selectedColor.lightness() - toolbarColor.lightness() >= 18);
+    QVERIFY(qAbs(selectedColor.lightness() - toolbarColor.lightness()) <= 10);
     QVERIFY(listColor.lightness() > navBackground.lightness());
     auto* rightHeader = window.findChild<QWidget*>(QStringLiteral("chatHeader"));
     QVERIFY(rightHeader);
