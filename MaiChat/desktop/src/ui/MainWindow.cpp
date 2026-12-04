@@ -164,6 +164,7 @@
 #include "MaiChatTools/DesktopSessionImBindingTools.h"
 #include "MaiSshTool.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/AgentToolGroupWidget.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
@@ -226,6 +227,12 @@ void setMessageRowDivider(QWidget *row, bool visible) {
   row->style()->unpolish(row);
   row->style()->polish(row);
   row->update();
+}
+
+QString imToolGroupMemberKey(const QString &owner, const QString &peer,
+                             const QString &messageId) {
+  return QString::fromUtf8(QJsonDocument(QJsonArray{owner, peer, messageId})
+                              .toJson(QJsonDocument::Compact));
 }
 
 QString formatActivityDuration(qint64 seconds) {
@@ -4571,6 +4578,7 @@ void MainWindow::highlightMessage(const QString &messageId) {
   clearMessageSearchHighlight();
   // 命中可能在渲染窗口之外（更早的消息）：先把窗口扩到覆盖它，再谈定位。
   ensureMessageRendered(messageId);
+  expandImToolGroupForMessage(messageId);
   QWidget *row = messageRowById_.value(messageId);
   if (!row)
     return;
@@ -4580,6 +4588,18 @@ void MainWindow::highlightMessage(const QString &messageId) {
   row->style()->polish(row);
   if (messageScroll_)
     messageScroll_->ensureWidgetVisible(row, 0, UiZoom::s(60));
+  // Opening a folded run changes its height in the next layout pass. Recheck
+  // only this owner/peer's original target after the rows have become visible.
+  const QString owner = app_.chatState().ownerUserId();
+  const QString peer = app_.chatState().selectedPeerId();
+  QTimer::singleShot(0, this, [this, owner, peer, messageId] {
+    if (app_.chatState().ownerUserId() != owner ||
+        app_.chatState().selectedPeerId() != peer ||
+        messageSearchHighlightedId_ != messageId)
+      return;
+    if (QWidget *target = messageRowById_.value(messageId))
+      messageScroll_->ensureWidgetVisible(target, 0, UiZoom::s(60));
+  });
 }
 
 void MainWindow::clearMessageSearchHighlight() {
@@ -6279,6 +6299,7 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     }
   }
   messageLayout_->addStretch(1);
+  reconcileImToolGroups(messages);
   updateActivityBubble();
   updateLoadEarlierVisibility();
 
@@ -6374,6 +6395,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   renderedMessageIds_ = newIds + renderedMessageIds_;
   renderedWindowByPeer_.insert(app_.chatState().selectedPeerId(),
                                renderedMessageIds_.size());
+  reconcileImToolGroups(messages);
   updateLoadEarlierVisibility();
 
   if (!keepViewport)
@@ -6416,6 +6438,275 @@ bool MainWindow::ensureMessageRendered(const QString &messageId) {
     }
   }
   return false;
+}
+
+QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
+  const QString owner = app_.chatState().ownerUserId();
+  const QString peer = app_.chatState().selectedPeerId();
+  if (imToolCardPresentationOwner_ != owner || imToolCardPresentationPeer_ != peer) {
+    imToolCardPresentationById_.clear();
+    imToolCardPresentationOwner_ = owner;
+    imToolCardPresentationPeer_ = peer;
+  }
+  auto found = imToolCardPresentationById_.find(message.id);
+  if (found != imToolCardPresentationById_.end() && found->json == message.toolCardJson)
+    return found->card;
+
+  ImToolCardPresentation presentation;
+  presentation.json = message.toolCardJson;
+  presentation.card = QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object();
+  const auto &card = presentation.card;
+  const QStringList fields{QStringLiteral("scopeKey"), QStringLiteral("peerId"),
+                           QStringLiteral("sourceSessionId"), QStringLiteral("threadId"),
+                           QStringLiteral("turnId")};
+  QJsonArray identity;
+  bool canonical = card.value(QStringLiteral("schema")).toString() ==
+                       QStringLiteral("multi-ai-code-tool-card") &&
+                   card.value(QStringLiteral("version")).toInt() == 1 &&
+                   card.value(QStringLiteral("cardKey")).toString() == message.id &&
+                   card.value(QStringLiteral("peerId")).toString() == peer;
+  for (const QString &field : fields) {
+    const QString value = card.value(field).toString();
+    canonical &= !value.trimmed().isEmpty();
+    identity.append(value);
+  }
+  // Legacy or incomplete identity remains a standalone card. Command text and
+  // timestamps cannot establish ownership or the boundary of a tool run.
+  if (canonical) {
+    presentation.identity = QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
+    presentation.taskId = card.value(QStringLiteral("taskId")).toString();
+  }
+  imToolCardPresentationById_.insert(message.id, presentation);
+  return presentation.card;
+}
+
+void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
+  const QString owner = app_.chatState().ownerUserId();
+  const QString peer = app_.chatState().selectedPeerId();
+  if (renderedPeerId_ != peer) return;
+  if (imToolCardPresentationOwner_ != owner || imToolCardPresentationPeer_ != peer) {
+    imToolCardPresentationById_.clear();
+    imToolCardPresentationOwner_ = owner;
+    imToolCardPresentationPeer_ = peer;
+  }
+  struct Run {
+    QString identity;
+    QString taskId;
+    QStringList members;
+    QStringList states;
+    QStringList tools;
+    bool deliveryFailed = false;
+  };
+  QList<Run> runs;
+  Run run;
+  const auto finishRun = [&] {
+    if (run.members.size() >= 2) runs.append(run);
+    run = {};
+  };
+  QSet<QString> presentCards;
+  for (const RemoteIMMessage &message : messages) {
+    if (message.hasToolCard) presentCards.insert(message.id);
+    const bool owned = message.direction == RemoteIMMessageDirection::Incoming
+        ? message.fromUserId == peer && message.toUserId == owner
+        : message.fromUserId == owner && message.toUserId == peer;
+    if (!owned || !message.hasToolCard || message.hasToolFrame ||
+        message.origin != RemoteIMMessageOrigin::Machine || message.hasImage ||
+        message.hasFile || message.hasVoice || message.hasVideo || message.hasQuote ||
+        message.hasApprovalRequest || message.hasApprovalDecision) {
+      finishRun();
+      continue;
+    }
+    const QJsonObject card = cachedImToolCardData(message);
+    const auto found = imToolCardPresentationById_.constFind(message.id);
+    if (found == imToolCardPresentationById_.cend() || found->identity.isEmpty()) {
+      finishRun();
+      continue;
+    }
+    const QString identity = QString::fromUtf8(QJsonDocument(QJsonArray{
+        found->identity, QString::number(static_cast<int>(message.direction)),
+        message.fromUserId, message.toUserId}).toJson(QJsonDocument::Compact));
+    // Remember the known task for the whole run: A, missing, B must not bridge
+    // two explicit tasks. Missing taskId alone does not reject older cards.
+    if (!run.members.isEmpty() &&
+        (run.identity != identity || (!run.taskId.isEmpty() &&
+         !found->taskId.isEmpty() && run.taskId != found->taskId)))
+      finishRun();
+    if (run.members.isEmpty()) run.identity = identity;
+    if (run.taskId.isEmpty()) run.taskId = found->taskId;
+    run.members.append(message.id);
+    run.deliveryFailed |= message.direction == RemoteIMMessageDirection::Outgoing &&
+                          message.status == RemoteIMMessageStatus::Failed;
+    QString phase = card.value(QStringLiteral("phase")).toString();
+    run.states.append(phase == QStringLiteral("failed") ? QStringLiteral("error") : phase);
+    const QString type = card.value(QStringLiteral("toolType")).toString();
+    QString tool = type == QStringLiteral("commandExecution")
+        ? QStringLiteral("exec_command")
+        : card.value(QStringLiteral("item")).toObject().value(QStringLiteral("tool")).toString();
+    run.tools.append(tool.isEmpty() ? type : tool);
+  }
+  finishRun();
+  for (auto it = imToolCardPresentationById_.begin(); it != imToolCardPresentationById_.end();) {
+    if (!presentCards.contains(it.key())) it = imToolCardPresentationById_.erase(it);
+    else ++it;
+  }
+
+  const auto previousGroups = imToolGroups_;
+  const auto previousMembership = imToolGroupByMessageId_;
+  imToolGroups_.clear();
+  imToolGroupByMessageId_.clear();
+  QSet<AgentToolGroupWidget *> retainedHeaders;
+  QSet<QString> activeMemoryMembers;
+  for (const Run &value : runs) {
+    ImToolGroup group;
+    group.key = QString::fromUtf8(QJsonDocument(QJsonArray{
+        owner, peer, value.identity, value.taskId, value.members.first()})
+        .toJson(QJsonDocument::Compact));
+    group.members = value.members;
+    ImToolGroupDisclosure disclosure = imToolGroupDisclosureByKey_.value(group.key);
+    for (const QString &id : group.members) {
+      const QString member = imToolGroupMemberKey(owner, peer, id);
+      activeMemoryMembers.insert(member);
+      const QString priorKey = imToolGroupKeyByMember_.value(member);
+      const auto prior = imToolGroupDisclosureByKey_.constFind(priorKey);
+      if (prior != imToolGroupDisclosureByKey_.cend() && prior->revision > disclosure.revision)
+        disclosure = prior.value();
+      if (messageRowById_.contains(id)) group.renderedMembers.append(id);
+    }
+    imToolGroupDisclosureByKey_.insert(group.key, disclosure);
+    for (const QString &id : group.members) {
+      imToolGroupByMessageId_.insert(id, group.key);
+      imToolGroupKeyByMember_.insert(imToolGroupMemberKey(owner, peer, id), group.key);
+    }
+    if (!group.renderedMembers.isEmpty()) {
+      auto previous = previousGroups.constFind(group.key);
+      if (previous != previousGroups.cend()) group.header = previous->header;
+      // A prepended page may move the logical anchor and the first rendered
+      // member. Reparent the existing header; never reparent or rebuild cards.
+      if (!group.header) {
+        for (const QString &id : group.members) {
+          previous = previousGroups.constFind(previousMembership.value(id));
+          if (previous != previousGroups.cend() && previous->header &&
+              !retainedHeaders.contains(previous->header.data())) {
+            group.header = previous->header;
+            break;
+          }
+        }
+      }
+      QWidget *row = messageRowById_.value(group.renderedMembers.first());
+      if (!group.header) {
+        group.header = new AgentToolGroupWidget(group.key, row);
+        group.header->setObjectName(QStringLiteral("remoteImToolGroup"));
+        group.header->disclosureButton()->setObjectName(QStringLiteral("remoteImToolGroupSummary"));
+        const QPointer<AgentToolGroupWidget> header = group.header;
+        connect(group.header->disclosureButton(), &QPushButton::clicked, this,
+                [this, owner, peer, header] {
+          if (!header || app_.chatState().ownerUserId() != owner ||
+              app_.chatState().selectedPeerId() != peer || renderedPeerId_ != peer)
+            return;
+          setImToolGroupExpanded(header->property("toolGroupKey").toString(), header->isExpanded());
+        });
+      }
+      retainedHeaders.insert(group.header.data());
+      if (group.header->parentWidget() != row) {
+        if (QWidget *parent = group.header->parentWidget())
+          if (parent->layout()) parent->layout()->removeWidget(group.header);
+        group.header->setParent(row);
+      }
+      auto *layout = static_cast<QBoxLayout *>(row->layout());
+      if (layout->indexOf(group.header) < 0) layout->insertWidget(0, group.header, 0, Qt::AlignLeft);
+      group.header->setProperty("toolGroupKey", group.key);
+      QString title = agentToolGroupTitle(value.states, value.tools);
+      // Execution completion is distinct from message delivery. Keep an outer
+      // send failure visible even while its original receipt row is folded.
+      if (value.deliveryFailed) title += QStringLiteral(" · 发送失败");
+      group.header->setTitle(title);
+    }
+    imToolGroups_.insert(group.key, group);
+  }
+  for (const ImToolGroup &previous : previousGroups) {
+    if (!previous.header || retainedHeaders.contains(previous.header.data())) continue;
+    if (QWidget *parent = previous.header->parentWidget())
+      if (parent->layout()) parent->layout()->removeWidget(previous.header);
+    previous.header->hide();
+    previous.header->deleteLater();
+  }
+  // Match the existing per-card preference bound. Active groups/members are
+  // retained first; background disclosure preferences may age out of memory.
+  while (imToolGroupDisclosureByKey_.size() > 4096) {
+    auto it = imToolGroupDisclosureByKey_.begin();
+    while (it != imToolGroupDisclosureByKey_.end() && imToolGroups_.contains(it.key())) ++it;
+    if (it == imToolGroupDisclosureByKey_.end()) break;
+    imToolGroupDisclosureByKey_.erase(it);
+  }
+  while (imToolGroupKeyByMember_.size() > 8192) {
+    auto it = imToolGroupKeyByMember_.begin();
+    while (it != imToolGroupKeyByMember_.end() && activeMemoryMembers.contains(it.key())) ++it;
+    if (it == imToolGroupKeyByMember_.end()) break;
+    imToolGroupKeyByMember_.erase(it);
+  }
+  applyImToolGroupVisibility();
+}
+
+void MainWindow::applyImToolGroupVisibility() {
+  for (const QString &id : renderedMessageIds_) {
+    QWidget *row = messageRowById_.value(id);
+    if (!row || !row->findChild<RemoteIMToolCardWidget *>()) continue;
+    const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(id));
+    const bool grouped = group != imToolGroups_.cend();
+    const bool expanded = grouped && imToolGroupDisclosureByKey_.value(group->key).expanded;
+    const bool first = grouped && !group->renderedMembers.isEmpty() && group->renderedMembers.first() == id;
+    // Keep one top-level row per original message ID. Only visibility changes,
+    // so layout indices, unread accounting, card selection and pages stay intact.
+    row->setVisible(!grouped || expanded || first);
+    const auto contents = row->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+    for (QWidget *content : contents) {
+      if (content->objectName() != QStringLiteral("remoteImToolGroup"))
+        content->setVisible(!grouped || expanded);
+    }
+  }
+  for (const ImToolGroup &group : imToolGroups_) {
+    if (!group.header) continue;
+    const bool expanded = imToolGroupDisclosureByKey_.value(group.key).expanded;
+    group.header->setExpanded(expanded);
+    auto *button = group.header->disclosureButton();
+    button->setProperty("toolGroupCount", group.members.size());
+    button->setProperty("toolGroupExpanded", expanded);
+    button->setAccessibleName(button->text());
+    button->setAccessibleDescription(expanded ? QStringLiteral("工具组已展开") : QStringLiteral("工具组已收起"));
+    group.header->show();
+  }
+}
+
+void MainWindow::setImToolGroupExpanded(const QString &key, bool expanded) {
+  auto found = imToolGroups_.constFind(key);
+  if (found == imToolGroups_.cend()) return;
+  const QString owner = app_.chatState().ownerUserId();
+  const QString peer = app_.chatState().selectedPeerId();
+  if (peer != renderedPeerId_) return;
+  const QStringList members = found->members;
+  const QPointer<AgentToolGroupWidget> header = found->header;
+  QWidget *viewport = messageScroll_ ? messageScroll_->viewport() : nullptr;
+  const int headerY = header && viewport ? header->mapTo(viewport, QPoint()).y() : 0;
+  imToolGroupDisclosureByKey_[key] = {expanded, ++imToolGroupDisclosureRevision_};
+  // Expanding materializes only this already-loaded run, through the normal
+  // render-window helper. It never requests a database page or wire history.
+  if (expanded && !members.isEmpty()) ensureMessageRendered(members.first());
+  applyImToolGroupVisibility();
+  updateMessageBubbleWidths();
+  if (header && viewport) QTimer::singleShot(0, this, [this, owner, peer, header, headerY] {
+    if (!header || app_.chatState().ownerUserId() != owner ||
+        app_.chatState().selectedPeerId() != peer || renderedPeerId_ != peer)
+      return;
+    QScrollBar *bar = messageScroll_->verticalScrollBar();
+    const int currentY = header->mapTo(messageScroll_->viewport(), QPoint()).y();
+    bar->setValue(bar->value() + currentY - headerY);
+  });
+}
+
+void MainWindow::expandImToolGroupForMessage(const QString &messageId) {
+  const QString key = imToolGroupByMessageId_.value(messageId);
+  if (!key.isEmpty() && !imToolGroupDisclosureByKey_.value(key).expanded)
+    setImToolGroupExpanded(key, true);
 }
 
 // 以消息稳定标识比较新旧集合，仅替换发生变化的消息行。
@@ -6470,7 +6761,7 @@ void MainWindow::applyIncrementalMessageUpdate(
       // 工具增量只更新原卡片；保留展开状态、选择和滚动，不重建消息行。
       if (message.hasToolCard) {
         if (auto *card = existing->findChild<RemoteIMToolCardWidget *>()) {
-          card->setCard(QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object());
+          card->setCard(cachedImToolCardData(message));
           continue;
         }
       }
@@ -6527,6 +6818,7 @@ void MainWindow::applyIncrementalMessageUpdate(
       appended = true;
   }
   renderedMessageIds_ = resultIds;
+  reconcileImToolGroups(messages);
   // 活动状态不是历史消息，它永远属于当前这一轮。实时追加消息时按消息索引插入，
   // 会把既有状态行挤到新消息前面；增量更新结束后把它重新锚定到末尾弹簧之前。
   if (activityBubble_) {
@@ -7677,7 +7969,7 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
 
   if (message.hasToolCard) {
     auto *card = new RemoteIMToolCardWidget(message.id, bubble);
-    card->setCard(QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object());
+    card->setCard(cachedImToolCardData(message));
     card->setExpanded(expandedToolCards_.value(message.id, false));
     card->expansionChanged = [this, id = message.id](bool expanded) {
       expandedToolCards_.insert(id, expanded);

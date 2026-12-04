@@ -303,6 +303,11 @@ class MainWindowLayoutTest : public QObject {
 
 private slots:
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
+    void remoteImToolCommandsGroupAndCollapseByDefault();
+    void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
+    void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
+    void remoteImToolGroupExpansionMaterializesTheKnownRun();
+    void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
     void agentSessionSwitchReusesTheExistingPage();
     void ordinaryImSwitchMeasuresItsOwnRenderingPath();
     void agentCaptureStopEntryLivesAboveBothConversationPanes();
@@ -7225,6 +7230,411 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     const QString tooltip = tooltipProbe.disclosureButton()->toolTip();
     QVERIFY(tooltip.contains(QStringLiteral("&lt;img")));
     QVERIFY(!tooltip.contains(QStringLiteral("<img")));
+}
+
+namespace {
+
+// 每个命令同时拥有独立的 wire itemId、item.id 和消息/传输标识，避免把更新同一张卡误当成分组。
+QJsonObject imToolGroupFixtureEvent(const QString& kind, const QString& itemId, int sequence,
+                                  const QString& turn = QStringLiteral("owned-turn"),
+                                  const QString& output = QStringLiteral("owned command output\n")) {
+    auto event = remoteToolEvent(kind, sequence, output);
+    event["itemId"] = itemId;
+    event["turnId"] = turn;
+    event["messageId"] = QStringLiteral("group-event-%1-%2-%3").arg(turn, itemId).arg(sequence);
+    if (event.contains("item")) {
+        auto item = event["item"].toObject();
+        item["id"] = itemId;
+        item["command"] = QStringLiteral("printf '%1 owned fixture'").arg(itemId);
+        event["item"] = item;
+    }
+    return event;
+}
+
+void deliverImToolGroupFixture(FakeRemoteIMClient* client, const QJsonObject& event, const QString& transfer,
+                               const QString& peer = QStringLiteral("peer")) {
+    auto frames = remoteToolFrames(event, transfer);
+    for (auto& frame : frames) frame.fromUserId = peer;
+    emit client->liveMessagesReceived(frames);
+}
+
+QList<QWidget*> currentImToolRows(MainWindow& window) {
+    QList<QWidget*> rows;
+    auto* layout = window.findChild<QVBoxLayout*>(QStringLiteral("messageLayout"));
+    if (!layout) return rows;
+    for (int index = 0; index < layout->count(); ++index) {
+        auto* row = layout->itemAt(index)->widget();
+        if (row && row->findChild<RemoteIMToolCardWidget*>()) rows.append(row);
+    }
+    return rows;
+}
+
+QList<RemoteIMToolCardWidget*> currentImToolCards(MainWindow& window) {
+    QList<RemoteIMToolCardWidget*> cards;
+    for (auto* row : currentImToolRows(window)) cards.append(row->findChild<RemoteIMToolCardWidget*>());
+    return cards;
+}
+
+QList<QPushButton*> currentImToolGroupSummaries(MainWindow& window) {
+    QList<QPushButton*> summaries;
+    for (auto* row : currentImToolRows(window))
+        summaries.append(row->findChildren<QPushButton*>(QStringLiteral("remoteImToolGroupSummary")));
+    return summaries;
+}
+
+bool captureImToolGroupFixture(MainWindow& window, const QString& name) {
+    const QString directory = qEnvironmentVariable("MAICHAT_IM_TOOL_GROUP_CAPTURE_DIR");
+    if (directory.isEmpty()) return true;
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    QCoreApplication::processEvents();
+    return QDir().mkpath(directory) && window.grab().save(QDir(directory).filePath(name + QStringLiteral(".png")));
+}
+
+}  // namespace
+
+// 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
+void MainWindowLayoutTest::remoteImToolCommandsGroupAndCollapseByDefault() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("group-default.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned tool group"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int index = 1; index <= 3; ++index) {
+        const QString id = QStringLiteral("default-call-%1").arg(index);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_completed", id, 1), id + "-done");
+    }
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 3);
+    QTRY_COMPARE(currentImToolRows(window).size(), 3);
+    QTRY_COMPARE(currentImToolCards(window).size(), 3);
+    const auto cards = currentImToolCards(window);
+    QStringList ids;
+    for (auto* card : cards) {
+        ids.append(card->id());
+        const auto metadata = card->card();
+        for (const QString& field : {QStringLiteral("scopeKey"), QStringLiteral("peerId"),
+                                     QStringLiteral("sourceSessionId"), QStringLiteral("threadId"),
+                                     QStringLiteral("turnId")})
+            QVERIFY2(!metadata.value(field).toString().isEmpty(), qPrintable(field));
+    }
+    ids.removeDuplicates();
+    QCOMPARE(ids.size(), 3);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    auto* summary = currentImToolGroupSummaries(window).first();
+    QTRY_VERIFY(summary->isVisible() && summary->width() >= UiZoom::s(100));
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 3);
+    QVERIFY(summary->property("toolGroupExpanded").isValid());
+    QVERIFY(!summary->property("toolGroupExpanded").toBool());
+    QVERIFY(currentImToolRows(window).first()->isAncestorOf(summary));
+    for (auto* card : cards) QVERIFY(!card->isVisible());
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("same-turn-default-collapsed")));
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(summary->property("toolGroupExpanded").toBool());
+    QCOMPARE(currentImToolCards(window), cards);
+    for (auto* card : cards) {
+        QTRY_VERIFY(card->isVisible() && card->width() >= UiZoom::s(100));
+        QVERIFY(!card->isExpanded());  // 分组展开与单张卡片详情是各自独立的披露状态。
+    }
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("same-turn-expanded-original-cards")));
+}
+
+// 新命令及原命令输出增量不能重建汇总或已有卡片，也不能把用户已经展开的内容重新收起。
+void MainWindowLayoutTest::remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("group-incremental.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned incremental group"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    for (int index = 1; index <= 3; ++index) {
+        const QString id = QStringLiteral("incremental-call-%1").arg(index);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+    }
+    QTRY_COMPARE(currentImToolCards(window).size(), 3);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QPointer<QPushButton> summary = currentImToolGroupSummaries(window).first();
+    QTRY_VERIFY(summary->isVisible() && summary->width() >= UiZoom::s(100));
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(summary->property("toolGroupExpanded").toBool());
+    const auto originals = currentImToolCards(window);
+    QPointer<RemoteIMToolCardWidget> first = originals.first();
+    QTRY_VERIFY(first->isVisible());
+    QTest::mouseClick(first->disclosureButton(), Qt::LeftButton);
+    QTRY_VERIFY(first->isExpanded());
+    deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", "incremental-call-4", 0),
+                              QStringLiteral("incremental-fourth-start"));
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 4);
+    QTRY_COMPARE(currentImToolRows(window).size(), 4);
+    QTRY_COMPARE(currentImToolCards(window).size(), 4);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QVERIFY(summary);
+    QCOMPARE(currentImToolGroupSummaries(window).first(), summary.data());
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 4);
+    QVERIFY(summary->property("toolGroupExpanded").toBool());
+    const auto afterAppend = currentImToolCards(window);
+    for (int index = 0; index < originals.size(); ++index) QCOMPARE(afterAppend.at(index), originals.at(index));
+    deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_output_delta", "incremental-call-1", 1,
+        QStringLiteral("owned-turn"), QStringLiteral("owned incremental output marker\n")),
+        QStringLiteral("incremental-first-output"));
+    QTRY_VERIFY(first && first->card().value("output").toString().contains(QStringLiteral("owned incremental output marker")));
+    QCOMPARE(currentImToolCards(window).first(), first.data());
+    QCOMPARE(currentImToolGroupSummaries(window).first(), summary.data());
+    QVERIFY(first->isExpanded());
+    QVERIFY(summary->property("toolGroupExpanded").toBool());
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 4);
+    for (auto* card : currentImToolCards(window)) QTRY_VERIFY(card->isVisible());
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("fourth-command-and-output-preserve-expanded-state")));
+}
+
+// 普通消息结束相邻命令段，turn 与 peer 都是明确边界；切换会话不会把其他会话的汇总带进来。
+void MainWindowLayoutTest::remoteImToolGroupsRespectTextTurnAndPeerBoundaries() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("group-boundaries.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned first peer"));
+    app.addContact("other", QStringLiteral("Owned other peer"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto sendPair = [&](const QString& prefix, const QString& turn, const QString& peer) {
+        for (int index = 1; index <= 2; ++index) {
+            const QString id = prefix + QString::number(index);
+            deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0, turn), id + "-start", peer);
+        }
+    };
+    sendPair("before-text-", "owned-turn", "peer");
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 2);
+    fake->emitIncomingText("peer", QStringLiteral("Owned ordinary message boundary"));
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 3);
+    sendPair("after-text-", "owned-turn", "peer");
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 5);
+    sendPair("next-turn-", "different-owned-turn", "peer");
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 7);
+    QTRY_COMPARE(currentImToolCards(window).size(), 6);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 3);
+    for (auto* summary : currentImToolGroupSummaries(window)) {
+        QCOMPARE(summary->property("toolGroupCount").toInt(), 2);
+        QVERIFY(!summary->property("toolGroupExpanded").toBool());
+    }
+    const auto ordinaryVisible = [&] {
+        for (auto* body : window.findChildren<MarkdownLabel*>(QStringLiteral("messageMarkdownView")))
+            if (body->isVisible() && body->plainText().contains(QStringLiteral("Owned ordinary message boundary")))
+                return true;
+        return false;
+    };
+    const auto ordinaryVisibilityDiagnostic = [&] {
+        const auto bodies = window.findChildren<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+        const auto messages = app.chatState().messagesWith("peer");
+        qInfo() << "IM_TOOL_BOUNDARY_DIAGNOSTIC" << "bodies" << bodies.size()
+                << "toolRows" << currentImToolRows(window).size()
+                << "groups" << currentImToolGroupSummaries(window).size() << "messages" << messages.size();
+        for (auto* body : bodies) {
+            qInfo() << "IM_TOOL_BOUNDARY_BODY" << body->objectName() << "geometry" << body->geometry()
+                    << "visible" << body->isVisible() << "hidden" << body->isHidden()
+                    << "plainText" << body->plainText();
+            for (auto* ancestor = body->parentWidget(); ancestor; ancestor = ancestor->parentWidget())
+                qInfo() << "IM_TOOL_BOUNDARY_ANCESTOR" << ancestor->objectName()
+                        << "geometry" << ancestor->geometry() << "visible" << ancestor->isVisible()
+                        << "hidden" << ancestor->isHidden();
+        }
+        for (int index = 0; index < messages.size(); ++index) {
+            const auto& message = messages.at(index);
+            qInfo() << "IM_TOOL_BOUNDARY_MODEL" << index << "id" << message.id
+                    << "tool" << message.hasToolCard << "direction" << static_cast<int>(message.direction)
+                    << "text" << message.text;
+        }
+        return QStringLiteral("Owned ordinary boundary text must remain visible with its complete plain text; see IM_TOOL_BOUNDARY diagnostics");
+    };
+    // 新增工具行会再派发一次内容布局；仍要求完整正文可见，但每轮都重新取实际视图与排版文本。
+    QTRY_VERIFY2(ordinaryVisible(), qPrintable(ordinaryVisibilityDiagnostic()));
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("ordinary-text-and-turn-boundaries")));
+    sendPair("other-peer-", "owned-turn", "other");
+    QTRY_COMPARE(app.chatState().messageCountWith("other"), 2);
+    QCOMPARE(currentImToolCards(window).size(), 6);
+    app.selectPeer("other");
+    QTRY_COMPARE(currentImToolCards(window).size(), 2);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QCOMPARE(currentImToolGroupSummaries(window).first()->property("toolGroupCount").toInt(), 2);
+    for (auto* card : currentImToolCards(window)) QCOMPARE(card->card().value("peerId").toString(), QStringLiteral("other"));
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("other-peer-only-owned-group")));
+    app.selectPeer("peer");
+    QTRY_COMPARE(currentImToolCards(window).size(), 6);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 3);
+    QCOMPARE(app.chatState().messageCountWith("peer"), 7);
+    // 旧历史只有卡片外壳而缺少 thread/turn 身份时，保留独立可见卡片，不能猜成同轮命令。
+    const QString scope = currentImToolCards(window).first()->card().value("scopeKey").toString();
+    QVERIFY(!scope.isEmpty());
+    for (int index = 1; index <= 2; ++index) {
+        auto legacy = remoteToolCard(scope, QStringLiteral("legacy-group-card-%1").arg(index), 0);
+        legacy.createdAtMillis = QDateTime::currentMSecsSinceEpoch() + index;
+        const auto data = QJsonDocument::fromJson(legacy.toolCardJson.toUtf8()).object();
+        QVERIFY(data.value("threadId").toString().isEmpty());
+        QVERIFY(data.value("turnId").toString().isEmpty());
+        app.chatState().appendMessageForRestore(legacy);
+    }
+    emit app.stateChanged();
+    QTRY_COMPARE(currentImToolCards(window).size(), 8);
+    QCOMPARE(currentImToolGroupSummaries(window).size(), 3);
+    int visibleLegacy = 0;
+    for (auto* card : currentImToolCards(window))
+        if (card->id().startsWith(QStringLiteral("legacy-group-card-")) && card->isVisible()) ++visibleLegacy;
+    QCOMPARE(visibleLegacy, 2);
+}
+
+// 分组统计已知的完整逻辑命令段，默认仍保留 6/30 行渲染预算；显式展开才把这一段补齐。
+void MainWindowLayoutTest::remoteImToolGroupExpansionMaterializesTheKnownRun() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("group-render-window.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned long tool group"));
+    app.selectPeer("peer");
+    for (int index = 1; index <= 36; ++index) {
+        const QString id = QStringLiteral("long-call-%1").arg(index);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+    }
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 36);
+    const auto known = app.chatState().messagesWith("peer");
+    MainWindow window(app);
+    QCOMPARE(currentImToolCards(window).size(), 6);  // 构造同步路径，尚未轮转补排版定时器。
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_COMPARE(currentImToolCards(window).size(), 30);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QPointer<QPushButton> summary = currentImToolGroupSummaries(window).first();
+    QTRY_VERIFY(summary->isVisible() && summary->width() >= UiZoom::s(100));
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 36);
+    QVERIFY(!summary->property("toolGroupExpanded").toBool());
+    const auto originals = currentImToolCards(window);
+    QCOMPARE(originals.first()->id(), known.at(6).id);
+    QVERIFY(currentImToolRows(window).first()->isAncestorOf(summary));
+    for (auto* card : originals) QVERIFY(!card->isVisible());
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("known-36-rendered-30-collapsed")));
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_COMPARE(currentImToolCards(window).size(), 36);
+    QTRY_COMPARE(currentImToolRows(window).size(), 36);
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QVERIFY(summary);
+    QCOMPARE(currentImToolGroupSummaries(window).first(), summary.data());
+    QVERIFY(summary->property("toolGroupExpanded").toBool());
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 36);
+    const auto all = currentImToolCards(window);
+    QCOMPARE(all.first()->id(), known.first().id);
+    QVERIFY(currentImToolRows(window).first()->isAncestorOf(summary));
+    for (int index = 0; index < originals.size(); ++index) QCOMPARE(all.at(index + 6), originals.at(index));
+    for (auto* card : all) QTRY_VERIFY(card->isVisible());
+    auto* earlier = window.findChild<QPushButton*>(QStringLiteral("loadEarlierButton"));
+    QVERIFY(earlier && earlier->isHidden());
+    QCOMPARE(app.chatState().messageCountWith("peer"), 36);
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("known-36-expanded-with-original-cards")));
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(!summary->property("toolGroupExpanded").toBool());
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(summary->property("toolGroupExpanded").toBool());
+    QCOMPARE(currentImToolCards(window), all);
+}
+
+// 点真实引用块走现有 jump/highlight 路径：目标既在折叠组内，又在初始渲染窗口外。
+void MainWindowLayoutTest::clickingQuoteExpandsAndFindsAHiddenToolGroupMember() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont font;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("group-quote-target.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned quoted tool group"));
+    app.selectPeer("peer");
+    for (int index = 1; index <= 36; ++index) {
+        const QString id = QStringLiteral("quoted-call-%1").arg(index);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+    }
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 36);
+    const auto target = app.chatState().messagesWith("peer").first();
+    RemoteIMQuote quote;
+    quote.msgId = target.id;
+    quote.senderId = QStringLiteral("peer");
+    quote.digest = QStringLiteral("Owned first command quoted from the folded run");
+    quote.kind = QStringLiteral("text");
+    app.sendText(QStringLiteral("Owned quote navigation fixture"), quote, true);
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 37);
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_COMPARE(currentImToolCards(window).size(), 29);  // 另一个渲染位置由末尾的普通引用回复占据。
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QCOMPARE(currentImToolGroupSummaries(window).first()->property("toolGroupCount").toInt(), 36);
+    QVERIFY(!currentImToolGroupSummaries(window).first()->property("toolGroupExpanded").toBool());
+    const auto targetCard = [&]() -> RemoteIMToolCardWidget* {
+        for (auto* card : currentImToolCards(window)) if (card->id() == target.id) return card;
+        return nullptr;
+    };
+    QVERIFY(targetCard() == nullptr);
+    auto* block = window.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
+    auto* scroll = window.findChild<QScrollArea*>(QStringLiteral("messageScroll"));
+    QVERIFY(block && scroll);
+    QCOMPARE(block->property("quoteMsgId").toString(), target.id);
+    QTRY_VERIFY(block->isVisible() && block->height() > 0);
+    scroll->ensureWidgetVisible(block);
+    QTRY_VERIFY(QRect(block->mapTo(scroll->viewport(), QPoint()), block->size()).intersects(scroll->viewport()->rect()));
+    QTest::mouseClick(block, Qt::LeftButton);
+    QTRY_COMPARE(currentImToolCards(window).size(), 36);
+    QTRY_VERIFY(currentImToolGroupSummaries(window).first()->property("toolGroupExpanded").toBool());
+    QTRY_VERIFY(targetCard() && targetCard()->isVisible());
+    QWidget* targetRow = nullptr;
+    int highlighted = 0;
+    for (auto* row : currentImToolRows(window)) {
+        if (!row->property("searchHit").toBool()) continue;
+        ++highlighted;
+        targetRow = row;
+    }
+    QCOMPARE(highlighted, 1);
+    QVERIFY(targetRow != nullptr);
+    QCOMPARE(targetRow->findChild<RemoteIMToolCardWidget*>(), targetCard());
+    QTRY_VERIFY(QRect(targetRow->mapTo(scroll->viewport(), QPoint()), targetRow->size()).intersects(scroll->viewport()->rect()));
+    QCOMPARE(app.chatState().messageCountWith("peer"), 37);
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("quoted-hidden-member-expanded-and-highlighted")));
 }
 
 // 实际标题栏取证与正常 App 使用相同 DPI 配置，避免默认 QtTest 的 96 DPI/1x 图标路径。

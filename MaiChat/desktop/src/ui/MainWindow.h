@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QSet>
 #include <QLabel>
 #include <QListWidget>
@@ -41,6 +42,7 @@ class SharingIndicatorBar;
 class AgentController;
 class MaiToolRegistry;
 class AgentChatPanel;
+class AgentToolGroupWidget;
 class AgentSessionList;
 class DesktopSessionSyncCoordinator;
 class DesktopSessionImBridge;
@@ -184,6 +186,11 @@ private:
     // 渲染窗口（只画尾部一批，更早的由「加载更早」分批补；见 cpp 里的成本记录）。
     void prependRenderWindow(const QList<RemoteIMMessage>& messages, int newHeadIndex, bool keepViewport);
     bool ensureMessageRendered(const QString& messageId);
+    QJsonObject cachedImToolCardData(const RemoteIMMessage& message);
+    void reconcileImToolGroups(const QList<RemoteIMMessage>& messages);
+    void applyImToolGroupVisibility();
+    void setImToolGroupExpanded(const QString& key, bool expanded);
+    void expandImToolGroupForMessage(const QString& messageId);
     void updateLoadEarlierVisibility();
     void updateActivityBubble();
     void scrollMessagesToBottom();
@@ -518,6 +525,34 @@ private:
     QHash<QString, QWidget*> messageRowById_;
     QHash<QString, RemoteIMMessageStatus> renderedStatusById_;
     QHash<QString, bool> expandedToolCards_;
+    struct ImToolCardPresentation {
+        QString json;
+        QJsonObject card;
+        QString identity;
+        QString taskId;
+    };
+    // Output deltas can refresh every card in the conversation. Parse only a
+    // changed canonical card, and retain this cache for the current owner/peer.
+    QHash<QString, ImToolCardPresentation> imToolCardPresentationById_;
+    QString imToolCardPresentationOwner_;
+    QString imToolCardPresentationPeer_;
+    struct ImToolGroup {
+        QString key;
+        QStringList members;
+        QStringList renderedMembers;
+        QPointer<AgentToolGroupWidget> header;
+    };
+    struct ImToolGroupDisclosure {
+        bool expanded = false;
+        quint64 revision = 0;
+    };
+    QHash<QString, ImToolGroup> imToolGroups_;
+    QHash<QString, QString> imToolGroupByMessageId_;
+    // Group anchors can move when an earlier history page extends a run. Member
+    // identities migrate the last explicit disclosure choice, not the widgets.
+    QHash<QString, ImToolGroupDisclosure> imToolGroupDisclosureByKey_;
+    QHash<QString, QString> imToolGroupKeyByMember_;
+    quint64 imToolGroupDisclosureRevision_ = 0;
     // 与消息状态一并决定是否原位重建审批气泡。
     QHash<QString, ApprovalDisplayState> renderedApprovalStateById_;
     // 只保存一次网络请求的瞬时状态；成功状态由已落库的出站审批决定恢复。
