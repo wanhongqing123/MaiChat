@@ -76,6 +76,41 @@ public final class AIAssistantPcParityInstrumentedTest {
     @Test public void ordinaryImToolCardsReuseCreatorsRealDisclosureAndStatusPresentation() throws Exception {
         try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
             assertTrue("Tool presentation must run in the isolated application", owned.original.getPackageName().endsWith(".isolated"));
+            // Run against Android's actual JSON parser before any Activity is launched.
+            // Malformed JSON must remain literal parameters and cannot supply a directory.
+            String parserCommand = "owned-parser-command", parserOutput = "Owned parser output";
+            String validArguments = new JSONObject().put("cmd", parserCommand).put("workdir", "/owned/parser-directory").toString();
+            String[] malformedArguments = {
+                validArguments + "TRAILING",
+                "{\"cmd\":\"owned\ncommand\",\"workdir\":\"/owned/parser-directory\"}",
+                "{\"cmd\":\"owned\tcommand\",\"workdir\":\"/owned/parser-directory\"}",
+                "{\"cmd\":\"owned\\'command\",\"workdir\":\"/owned/parser-directory\"}"
+            };
+            for (String raw : malformedArguments) {
+                JSONObject part = new JSONObject().put("tool", "exec_command").put("input", raw).put("output", parserOutput);
+                String before = part.toString();
+                assertEquals("Android must preserve every malformed input character under parameters",
+                    "参数\n" + raw + "\n\n工作目录\n（未提供）\n\n输出\n" + parserOutput,
+                    AIAssistantToolDetails.displayText(part, null));
+                assertEquals("Presentation cannot rewrite the original malformed input", before, part.toString());
+            }
+            String receiptDirectory = "/owned/untrusted-receipt-directory";
+            String validReceipt = new JSONObject().put("initial_working_directory", receiptDirectory).toString();
+            String[] malformedReceipts = {
+                validReceipt + "TRAILING",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\noutput\"}",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\toutput\"}",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\\'output\"}"
+            };
+            for (String raw : malformedReceipts) {
+                JSONObject part = new JSONObject().put("tool", "exec_command")
+                    .put("input", new JSONObject().put("cmd", parserCommand).toString()).put("output", raw);
+                String before = part.toString();
+                assertEquals("A malformed receipt cannot claim the actual working directory",
+                    "参数\n" + parserCommand + "\n\n工作目录\n（未提供）\n\n输出\n" + raw,
+                    AIAssistantToolDetails.displayText(part, null));
+                assertEquals("Presentation cannot rewrite the original malformed receipt", before, part.toString());
+            }
             try (ActivityScenario<AIAssistantTestActivity> scenario = launch(owned, model);
                  NativeRemoteToolEvents reducer = new NativeRemoteToolEvents()) {
                 ready(scenario, owned);

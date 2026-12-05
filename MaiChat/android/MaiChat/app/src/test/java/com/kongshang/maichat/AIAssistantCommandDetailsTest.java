@@ -62,7 +62,9 @@ public final class AIAssistantCommandDetailsTest {
     }
     @Test public void malformedOrTrailingArgumentTextIsNeverHiddenByPermissiveJsonParsing() throws Exception {
         for (String raw : new String[] {"{\"cmd\":\"pwd\",\"workdir\":\"/owned\"}\nTRAILING",
-                "{'cmd':'pwd','workdir':'/owned'}", "{cmd:pwd,workdir:'/owned'}"}) {
+                "{'cmd':'pwd','workdir':'/owned'}", "{cmd:pwd,workdir:'/owned'}",
+                "{\"cmd\":\"pwd\\'\",\"workdir\":\"/owned\"}",
+                "{\"cmd\":\"pwd\nuname\",\"workdir\":\"/owned\"}"}) {
             String text = AIAssistantToolDetails.displayText(part("exec_command", raw, "failed"), null);
             assertTrue(raw, text.startsWith("参数\n" + raw + "\n\n工作目录\n（未提供）"));
         }

@@ -345,6 +345,28 @@ final class AIAssistantToolDetails {
         // Android's JSONObject accepts trailing text and non-JSON syntax. The existing
         // strict streaming reader validates the entire document before projection can
         // remove any argument fields; invalid details must remain visible verbatim.
+        // Gson 2.8's skipValue still permits raw controls and escaped apostrophes
+        // inside strings. Check JSON string syntax before its structural validation.
+        for (int index = 0; index < raw.length(); index++) {
+            if (raw.charAt(index) != '"') continue;
+            boolean closed = false;
+            while (++index < raw.length()) {
+                char value = raw.charAt(index);
+                if (value == '"') { closed = true; break; }
+                if (value < 0x20) throw new IllegalArgumentException("Unescaped control");
+                if (value != '\\') continue;
+                if (++index >= raw.length()) throw new IllegalArgumentException("Missing escape");
+                char escape = raw.charAt(index);
+                if ("\"\\/bfnrt".indexOf(escape) >= 0) continue;
+                if (escape != 'u' || index + 4 >= raw.length()) throw new IllegalArgumentException("Invalid escape");
+                for (int digit = 0; digit < 4; digit++) {
+                    char hex = raw.charAt(++index);
+                    if (!(hex >= '0' && hex <= '9') && !(hex >= 'a' && hex <= 'f') && !(hex >= 'A' && hex <= 'F'))
+                        throw new IllegalArgumentException("Invalid Unicode escape");
+                }
+            }
+            if (!closed) throw new IllegalArgumentException("Unclosed string");
+        }
         try (JsonReader reader = new JsonReader(new StringReader(raw))) {
             reader.setLenient(false);
             if (reader.peek() != JsonToken.BEGIN_OBJECT) throw new IllegalArgumentException("Expected object");
