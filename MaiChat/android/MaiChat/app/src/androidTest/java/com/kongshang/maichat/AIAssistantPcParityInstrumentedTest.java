@@ -623,7 +623,7 @@ public final class AIAssistantPcParityInstrumentedTest {
         try {
             return new JSONObject().put("textSize", view.getTextSize()).put("textColor", view.getCurrentTextColor())
                 .put("typeface", view.getTypeface().toString()).put("gravity", view.getGravity())
-                .put("minimumHeight", view.getMinimumHeight()).put("maxLines", view.getMaxLines())
+                .put("minimumHeight", view.getMinHeight()).put("maxLines", view.getMaxLines())
                 .put("ellipsize", String.valueOf(view.getEllipsize())).put("letterSpacing", view.getLetterSpacing())
                 .put("includeFontPadding", view.getIncludeFontPadding()).put("selectable", view.isTextSelectable());
         } catch (Exception error) { throw new AssertionError(error); }
@@ -648,7 +648,8 @@ public final class AIAssistantPcParityInstrumentedTest {
     private static void parityArrow(TextView view, boolean expanded) {
         assertNotNull(view); String text = view.getText().toString();
         assertTrue(text, text.endsWith(expanded ? "⌄" : "›"));
-        assertTrue("Disclosure keeps its native 44dp target", view.getMinimumHeight() >= MaiChatTheme.dp(view.getContext(), 44));
+        // TextView.setMinHeight is paired with getMinHeight, independently of View's minimum height.
+        assertTrue("Disclosure keeps its native 44dp target", view.getMinHeight() >= MaiChatTheme.dp(view.getContext(), 44));
         assertTrue(view.isClickable()); assertTrue(view.isFocusable());
         assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, view.getEllipsize());
         assertEquals(1, view.getMaxLines()); assertTrue(view.getText() instanceof Spanned);
@@ -679,7 +680,9 @@ public final class AIAssistantPcParityInstrumentedTest {
         scenario.onActivity(activity -> {
             assertSame(owned.context, activity.getBaseContext()); assertTrue(activity.hasWindowFocus());
             Rect bounds = new Rect(); assertTrue(view.getGlobalVisibleRect(bounds));
-            assertTrue("The disclosure touch target is visible", bounds.height() >= MaiChatTheme.dp(activity, 40));
+            int minimum = MaiChatTheme.dp(activity, 44);
+            assertTrue("The laid-out disclosure keeps its native 44dp target", view.getHeight() >= minimum);
+            assertTrue("The complete 44dp disclosure touch target is visible", bounds.height() >= minimum);
             point[0] = bounds.centerX(); point[1] = bounds.centerY();
         });
         long time = SystemClock.uptimeMillis();

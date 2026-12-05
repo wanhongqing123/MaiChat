@@ -30,3 +30,30 @@ IM 保留按需 8192 字分页与选区；分组摘要根只加 bottom4 的轻�
 
 Android 正常版本升 4.0.4(296)。Mac 的 iOS 呈现与队列补记已消费至 `d9a847d1`，
 本次没有重复修改 iOS。后续仅记录实际设备、产物与截图结果。
+
+## 最终产物与设备结果
+
+产品提交 `e532c9f5`，正常合并 Mac 文档修正后以 exact
+`26690e85746b2d800fd8ef6fa14c07d07ee605e0` 构建。正常 4.0.4(296) 为
+1692005597 B，SHA256 `30b6f559e5732526b183e1b6f4a8accb320b868d837816aa947529a1ab88a3c3`。
+非 isolated、无 local auth，两个 ABI 均核对 6 份 Git 规范 Skill，保护草稿未入包。
+保留数据从 295 覆盖安装，同签名、versionCode/设备 APK 摘要读回精等；
+冷启动 PID 30638 在两次检查及测试包清理后均稳定，无启动 fatal。
+
+PKD130 / Android 15 / ARM64 真机：原有两个 IM 分组/展开/定位用例 2/0；
+新增两个真实入口对照定点 1/0（50.045秒），六张窗口 PixelCopy 图已逐一查看。
+对照检查真实 Creator 卡片与生产 MainActivity.messageBubble：METADATA 摘要、
+DETAIL 标题、1.8 倍箭头、44dp 完整触区、状态色标、卡片与详情底色/描边/padding。
+正常包与隔离包两 ABI 的 JNI 库 SHA 相等，所有产品输入在构建期间哈希不变。
+
+首轮对照非零保留：夹具把 TextView.setMinHeight 配套值误用 View.getMinimumHeight 读取。
+修正为 TextView.getMinHeight，并加强实际布局高度和可见触区仍需 >=44dp；
+仅重建小 test APK 后对同一个产品 APK 定点复验，未改产品或放松点击要求。
+首轮缺图的 cat 错误字节不算截图；最终采集校验 PNG 签名/JSON 后才计入证据。
+
+本轮只用隔离账号资源、真实 Android 视图及规范 reducer 生成的测试卡，
+没有向模型或 IM 云端发真实用户内容。未以展示快照替代端到端云端接收验收。
+证据目录 `.cache/android-tool-presentation-20261205/`，`final-proof.json` 汇总。
+已按 APK 摘要核对后卸载两个任务自有测试设备包；仅清三份临时测试 APK
+1695547885 B，留最终正常296原件、六张有效实图、小回执、原失败日志及活动构建目录。
+iOS 的 241 真机安装仍由 Mac 按连接情况完成；公开 5.0.5 tag 与资产不变。
