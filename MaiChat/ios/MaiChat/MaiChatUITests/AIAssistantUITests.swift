@@ -559,12 +559,12 @@ final class AIAssistantUITests: XCTestCase {
     @MainActor func testToolRunsStayBetweenTheirOwnTextDuringStreaming() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--tool-order-ui-test"]
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--tool-order-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
-        print("LOCAL_TOOL_NAV \(app.debugDescription)")
         app.buttons["创作中心"].tap()
         let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "file_read ×1")).firstMatch
         let intro = app.staticTexts["先检查文件，再执行处理。"]
@@ -595,8 +595,20 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["A1 执行结果"].exists)
         completedSecond.tap()
         XCTAssertTrue(app.staticTexts["B1 执行结果"].exists)
+        // Opening B can move A's summary behind the translucent navigation bar.
+        // AX still calls it hittable; scroll its full rectangle back into the canvas.
+        guard let timeline = app.scrollViews.allElementsBoundByIndex.first(where: {
+            $0.isHittable && $0.identifier != "ai-session-drawer" &&
+                $0.frame.width > app.frame.width * 0.8
+        }) else { XCTFail("实际创作中心消息视口不可用"); return }
+        for _ in 0..<8 where first.frame.minY < app.buttons["ai-session-tasks-entry"].frame.maxY + 16 {
+            timeline.swipeDown()
+        }
+        XCTAssertGreaterThanOrEqual(first.frame.minY, app.buttons["ai-session-tasks-entry"].frame.maxY + 16)
         first.tap()
-        XCTAssertFalse(app.staticTexts["A1 执行结果"].exists)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["A1 执行结果"])],
+            timeout: 3), .completed)
         XCTAssertTrue(app.staticTexts["B1 执行结果"].exists, "折叠第一组不能折叠第二组")
         let complete = XCTAttachment(screenshot: app.screenshot())
         complete.name = "tool-order-complete-independent-groups"; complete.lifetime = .keepAlways; add(complete)
@@ -836,6 +848,46 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(ledger["turn_ids"] as? [String])), ["msg_fixture_turn_A"])
         assertSteeringTaskRemainsBusy(app)
         assertComposerShowsOnlyPlus(app)
+    }
+
+    /// 使用正常输入栏、真实持久队列和生产 Pump；仅宿主回执注入明确失败。
+    /// 不触发供应商请求，原失败项保留，后续三项各派发一次且不需要额外 wake。
+    @MainActor func testOutgoingQueueDefinitiveFailureRetainsOriginalAndContinuesThreeInputs() throws {
+        let app = launchSteeringFixture(holdsFirstAcknowledgement: true)
+        defer { app.terminate() }
+        let editor = app.textViews["ai-composer"]
+        let texts = ["收尾拒绝", "后续第二条", "后续第三条", "后续第四条"]
+        for text in texts {
+            editor.tap()
+            editor.typeText(text + "\n")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", ""), object: editor)], timeout: 3), .completed)
+        }
+        let held = try steeringLedger(app)
+        XCTAssertEqual(held["attempts"] as? Int, 1)
+        XCTAssertEqual(held["pending_entries"] as? Int, 4)
+        XCTAssertTrue(app.staticTexts["排队中"].exists)
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "ios-outbox-first-held-and-three-queued"
+        before.lifetime = .keepAlways
+        add(before)
+        app.buttons["steering-release-first-ack"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "已落库 4 · msg_fixture_turn_A"),
+            object: app.staticTexts["steering-receipt"])], timeout: 20), .completed)
+        let final = try steeringLedger(app)
+        XCTAssertEqual(final["texts"] as? [String], texts)
+        XCTAssertEqual(final["attempts"] as? Int, 4)
+        XCTAssertEqual(final["accepted"] as? Int, 3)
+        XCTAssertEqual(final["pending_entries"] as? Int, 1)
+        XCTAssertEqual(Set(try XCTUnwrap(final["request_ids"] as? [String])).count, 4)
+        XCTAssertTrue(app.staticTexts["发送失败，内容已保留"].exists)
+        XCTAssertTrue(app.staticTexts["收尾拒绝"].exists)
+        XCTAssertFalse(app.staticTexts["排队中"].exists)
+        let after = XCTAttachment(screenshot: app.screenshot())
+        after.name = "ios-outbox-failure-retained-and-three-accepted"
+        after.lifetime = .keepAlways
+        add(after)
     }
 
     @MainActor private func steeringLedger(_ app: XCUIApplication) throws -> [String: Any] {

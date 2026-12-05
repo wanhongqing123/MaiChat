@@ -879,10 +879,20 @@ final class MySettingsUITests: XCTestCase {
     @MainActor private func bringIMToolElementIntoView(_ element: XCUIElement,
                                                      app: XCUIApplication, towardTop: Bool) {
         let timeline = app.scrollViews["im-message-timeline"]
-        for _ in 0..<12 where !element.isHittable {
-            if towardTop { timeline.swipeDown() } else { timeline.swipeUp() }
+        let composer = app.textViews["message-composer-text-view"]
+        // AX can report an element behind a translucent navigation/composer bar
+        // as hittable. Require its actual button rectangle inside the visible canvas.
+        for _ in 0..<14 {
+            let top = max(timeline.frame.minY, app.buttons["chatRemoteDesktop"].frame.maxY) + 12
+            let bottom = min(timeline.frame.maxY, composer.frame.minY) - 12
+            if element.exists, element.isHittable,
+               element.frame.minY >= top, element.frame.maxY <= bottom { return }
+            if element.exists, element.frame.minY < top { timeline.swipeDown() }
+            else if element.exists, element.frame.maxY > bottom { timeline.swipeUp() }
+            else if towardTop { timeline.swipeDown() }
+            else { timeline.swipeUp() }
         }
-        XCTAssertTrue(element.isHittable)
+        XCTFail("工具控件必须实际滚到导航栏和输入栏之间，不能点击遮挡区域")
     }
 
     @MainActor private func waitIMToolValue(_ element: XCUIElement, equals value: String) {

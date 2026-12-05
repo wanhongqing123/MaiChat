@@ -1867,19 +1867,9 @@ struct AIMessageRow: View, Equatable {
                     let state = remoteToolStates[tool.id] ?? tool.state
                     VStack(alignment: .leading, spacing: 10) {
                         // 状态仍使用原文；只分开呈现工具名和色标，不改变执行或审批状态。
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(tool.tool ?? "工具")
-                                .font(AssistantMessageFont.detail.weight(.semibold))
-                                .foregroundStyle(AppAppearance.text)
-                            Spacer(minLength: 8)
-                            Text(toolStatus(state))
-                                .font(AssistantMessageFont.metadata.weight(.medium))
-                                .foregroundStyle(toolBadgeColor(state))
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(toolBadgeColor(state).opacity(0.10), in: Capsule())
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityElement(children: .combine)
+                        ToolRecordHeading(title: tool.tool ?? "工具", status: toolStatus(state),
+                                          statusColor: toolBadgeColor(state))
+                            .accessibilityElement(children: .combine)
                         VStack(alignment: .leading, spacing: 8) {
                             if let owner = remoteImageOwner, tool.usesRemoteToolDetails {
                                 if toolParts.count == 1 {
@@ -1909,11 +1899,7 @@ struct AIMessageRow: View, Equatable {
                         .background(AppAppearance.accentSoft,
                                     in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(AppAppearance.border, lineWidth: 1))
+                    .modifier(ToolRecordSurface())
                 }
             }
             .textSelection(.enabled)
@@ -3070,6 +3056,79 @@ private struct AIRemoteToolDetailPane: View {
     }
 }
 
+/// 创作中心和普通 IM 共用工具披露视觉；展开状态仍由各自的消息生命周期持有。
+struct ToolDisclosureIndicator: View {
+    let expanded: Bool
+    var identifier = ""
+
+    var body: some View {
+        // 指示器的无障碍/点击几何固定在方框上，不能跟随 SF glyph 旋转后的光学边界漂移。
+        // 图形只负责绘制，两种状态与创作中心/IM 共用同一触摸中心。
+        ZStack {
+            Color.clear
+            Image(systemName: "chevron.right")
+                .font(AppTypography.symbol(size: 22, weight: .semibold))
+                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .foregroundStyle(AppAppearance.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isImage)
+        .accessibilityLabel(expanded ? "已展开" : "已折叠")
+        .accessibilityIdentifier(identifier)
+        .accessibilityHidden(identifier.isEmpty)
+        .allowsHitTesting(false)
+    }
+
+}
+
+struct ToolDisclosureLabel: View {
+    let title: String
+    let expanded: Bool
+    var indicatorIdentifier = ""
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(AppTypography.detail).lineLimit(1)
+            Spacer(minLength: 8)
+            ToolDisclosureIndicator(expanded: expanded, identifier: indicatorIdentifier)
+        }
+        .foregroundStyle(AppAppearance.secondary)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+struct ToolRecordHeading: View {
+    let title: String
+    let status: String
+    let statusColor: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(AppTypography.detail.weight(.semibold))
+                .foregroundStyle(AppAppearance.text)
+            Spacer(minLength: 8)
+            Text(status).font(AppTypography.metadata.weight(.medium))
+                .foregroundStyle(statusColor)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(statusColor.opacity(0.10), in: Capsule())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct ToolRecordSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(AppAppearance.border, lineWidth: 1))
+    }
+}
+
 private struct AIExpandableBlock<Content: View>: View {
     let title: String
     let identifier: String
@@ -3098,23 +3157,18 @@ private struct AIExpandableBlock<Content: View>: View {
         }
     }
 
-    private var disclosureLabel: some View {
-        HStack(spacing: 8) {
-            Text(title).font(AssistantMessageFont.detail).lineLimit(1)
-            Spacer()
-            // 仅工具披露放大指示器和命中区域；Base64 等披露保留默认外观与命中。
-            if toolStyle {
-                Image(systemName: "chevron.right")
-                    .font(AppTypography.symbol(size: 22, weight: .semibold))
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
-            } else {
+    @ViewBuilder private var disclosureLabel: some View {
+        if toolStyle {
+            ToolDisclosureLabel(title: title, expanded: expanded)
+        } else {
+            HStack(spacing: 8) {
+                Text(title).font(AssistantMessageFont.detail).lineLimit(1)
+                Spacer()
                 Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
             }
+            .foregroundStyle(AppAppearance.secondary)
+            .frame(minHeight: 32)
         }
-        .foregroundStyle(AppAppearance.secondary)
-        .frame(minHeight: toolStyle ? 44 : 32)
     }
 
 }

@@ -3451,22 +3451,6 @@ private struct RemoteIMToolCardPresentation {
     var outputPage = 0
 }
 
-/// 两态图标共用同一个正方形，整个标题行提供至少 44pt 的触摸区域。
-private struct RemoteIMToolDisclosure: View {
-    let expanded: Bool
-    let identifier: String
-
-    var body: some View {
-        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-            .font(AppTypography.symbol(size: 13, weight: .semibold))
-            .foregroundStyle(RemoteIMStyle.textSecondary)
-            .frame(width: 20, height: 20, alignment: .center)
-            .accessibilityLabel(expanded ? "已展开" : "已折叠")
-            .accessibilityIdentifier(identifier)
-            .allowsHitTesting(false)
-    }
-}
-
 private struct RemoteIMToolGroupHeader: View {
     let group: RemoteIMToolMessageGroup
     let expanded: Bool
@@ -3474,43 +3458,24 @@ private struct RemoteIMToolGroupHeader: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(group.summary)
-                        .font(AppTypography.detail.weight(.semibold))
-                        .foregroundStyle(RemoteIMStyle.textPrimary)
-                        .multilineTextAlignment(.leading)
-                    if group.messages.contains(where: { $0.toolCard?.incomplete == true }) {
-                        Text("部分记录不完整")
-                            .font(AppTypography.metadata)
-                            .foregroundStyle(RemoteIMStyle.textSecondary)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                ToolDisclosureLabel(title: group.summary, expanded: expanded,
+                    indicatorIdentifier: "im-tool-group-chevron-" + group.id.uuidString)
+                if group.messages.contains(where: { $0.toolCard?.incomplete == true }) {
+                    Text("部分记录不完整")
+                        .font(AppTypography.metadata)
+                        .foregroundStyle(AppAppearance.secondary)
                 }
-                Spacer(minLength: 4)
-                Color.clear.frame(width: 20, height: 20)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(minHeight: 44)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(RemoteIMStyle.pageBackground, in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(RemoteIMStyle.border.opacity(0.7), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        }
         .accessibilityLabel(group.summary)
         .accessibilityValue(expanded ? "expanded" : "collapsed")
         .accessibilityHint(expanded ? "收起工具记录" : "展开原始工具记录")
         .accessibilityIdentifier("im-tool-group-" + group.id.uuidString)
-        .overlay(alignment: .trailing) {
-            RemoteIMToolDisclosure(expanded: expanded,
-                identifier: "im-tool-group-chevron-" + group.id.uuidString)
-                .padding(.trailing, 12)
-        }
+
     }
 }
 
@@ -3528,6 +3493,13 @@ private struct RemoteIMToolCardView: View {
         case "completed": return "已完成"
         default: return card.completed ? "已完成" : "状态未知"
         }
+    }
+
+    private var statusColor: Color {
+        if card.failed || card.phase.lowercased() == "pending" { return AppAppearance.danger }
+        if card.running { return AppAppearance.link }
+        if card.phase.lowercased() == "completed" { return AppAppearance.success }
+        return AppAppearance.secondary
     }
 
     // 以字符和行数同时限制每页，保留原输出（包括换行）且不截断 Unicode 字符。
@@ -3563,23 +3535,10 @@ private struct RemoteIMToolCardView: View {
             Button {
                 presentation.showsDetails.toggle()
             } label: {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: card.toolType == "commandExecution" ? "terminal" : "wrench.and.screwdriver")
-                        .font(AppTypography.symbol(size: 15, weight: .medium))
-                        .foregroundStyle(AppAppearance.accent)
-                        .frame(width: 22, height: 22)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(card.title)
-                            .font(AppTypography.detail.weight(.semibold))
-                            .foregroundStyle(RemoteIMStyle.textPrimary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Text(status)
-                            .font(AppTypography.metadata)
-                            .foregroundStyle(card.failed ? AppAppearance.danger : RemoteIMStyle.textSecondary)
-                    }
-                    Spacer(minLength: 4)
-                    Color.clear.frame(width: 20, height: 20)
+                HStack(spacing: 8) {
+                    ToolRecordHeading(title: card.title, status: status, statusColor: statusColor)
+                    ToolDisclosureIndicator(expanded: presentation.showsDetails,
+                        identifier: "im-tool-card-chevron-" + messageID.uuidString)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -3589,10 +3548,7 @@ private struct RemoteIMToolCardView: View {
             .accessibilityValue(presentation.showsDetails ? "expanded" : "collapsed")
             .accessibilityHint(presentation.showsDetails ? "收起工具详情" : "展开命令与输出")
             .accessibilityIdentifier("im-tool-card-" + messageID.uuidString)
-            .overlay(alignment: .trailing) {
-                RemoteIMToolDisclosure(expanded: presentation.showsDetails,
-                    identifier: "im-tool-card-chevron-" + messageID.uuidString)
-            }
+
 
             if card.incomplete {
                 Text("记录不完整，部分事件可能尚未送达")
@@ -3607,45 +3563,49 @@ private struct RemoteIMToolCardView: View {
                     .accessibilityIdentifier("im-tool-truncated-" + messageID.uuidString)
             }
             if presentation.showsDetails {
-                Divider()
-                if let command = card.command, !command.isEmpty {
-                    Text("命令原文").font(AppTypography.metadata.weight(.semibold))
-                    Text(verbatim: command)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let command = card.command, !command.isEmpty {
+                        Text("命令原文").font(AppTypography.metadata.weight(.semibold))
+                        Text(verbatim: command)
+                            .font(AppTypography.detailMonospaced)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("im-tool-command-" + messageID.uuidString)
+                    }
+                    Text("输出").font(AppTypography.metadata.weight(.semibold))
+                    Text(verbatim: pages.isEmpty ? (card.running ? "等待工具输出…" : "暂无输出") : pages[page])
                         .font(AppTypography.detailMonospaced)
                         .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("im-tool-command-" + messageID.uuidString)
-                }
-                Text("输出").font(AppTypography.metadata.weight(.semibold))
-                Text(verbatim: pages.isEmpty ? (card.running ? "等待工具输出…" : "暂无输出") : pages[page])
-                    .font(AppTypography.detailMonospaced)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("im-tool-output-" + messageID.uuidString)
-                if pages.count > 1 {
-                    HStack(spacing: 8) {
-                        Button("上一页") { presentation.outputPage = max(0, page - 1) }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .disabled(page == 0)
-                            .accessibilityIdentifier("im-tool-previous-page-" + messageID.uuidString)
-                        Spacer(minLength: 0)
-                        Text("第 \(page + 1) / \(pages.count) 页")
-                            .foregroundStyle(RemoteIMStyle.textSecondary)
-                            .accessibilityIdentifier("im-tool-page-" + messageID.uuidString)
-                        Spacer(minLength: 0)
-                        Button("下一页") { presentation.outputPage = min(pages.count - 1, page + 1) }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .disabled(page == pages.count - 1)
-                            .accessibilityIdentifier("im-tool-next-page-" + messageID.uuidString)
+                        .accessibilityIdentifier("im-tool-output-" + messageID.uuidString)
+                    if pages.count > 1 {
+                        HStack(spacing: 8) {
+                            Button("上一页") { presentation.outputPage = max(0, page - 1) }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .disabled(page == 0)
+                                .accessibilityIdentifier("im-tool-previous-page-" + messageID.uuidString)
+                            Spacer(minLength: 0)
+                            Text("第 \(page + 1) / \(pages.count) 页")
+                                .foregroundStyle(RemoteIMStyle.textSecondary)
+                                .accessibilityIdentifier("im-tool-page-" + messageID.uuidString)
+                            Spacer(minLength: 0)
+                            Button("下一页") { presentation.outputPage = min(pages.count - 1, page + 1) }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .disabled(page == pages.count - 1)
+                                .accessibilityIdentifier("im-tool-next-page-" + messageID.uuidString)
+                        }
+                        .font(AppTypography.metadata)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppAppearance.accent)
                     }
-                    .font(AppTypography.metadata)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppAppearance.accent)
                 }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 10))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(ToolRecordSurface())
     }
 }
 
@@ -3882,7 +3842,15 @@ private struct MessageBubbleView: View {
         } metadata: {
             EmptyView()
         } content: {
-            if usesInlineDate {
+            if message.toolCard != nil {
+                // 工具卡与创作中心一样使用整行宽度；时间另起行，不能挤窄命令与输出面板。
+                VStack(alignment: .leading, spacing: 4) {
+                    messageContent
+                    Text(messageDate).font(AppTypography.metadata)
+                        .foregroundStyle(RemoteIMStyle.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else if usesInlineDate {
                 messageContent
             } else {
                 MarkdownTrailingDate(timestamp: messageDate) { messageContent }
@@ -4077,8 +4045,8 @@ private struct MessageBubbleView: View {
                     .clipped()
                 }
             }
-            .padding(.horizontal, isVisualMedia ? 0 : 13)
-            .padding(.vertical, isVisualMedia ? 0 : 11)
+            .padding(.horizontal, isVisualMedia || message.toolCard != nil ? 0 : 13)
+            .padding(.vertical, isVisualMedia || message.toolCard != nil ? 0 : 11)
             .background(isVisualMedia ? Color.clear : bubbleBackground,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
