@@ -64,6 +64,38 @@ private final class DiagnosticAccountSnapshot: @unchecked Sendable {
 }
 
 // SDK 工作队列不能读取 MainActor 的账号状态；同步镜像让排队中的旧头像写入立即失效。
+// SDK排队到Main期间，清空历史不能把旧工具帧重新写回该peer。
+private final class ToolPeerGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: UUID] = [:]
+    private var clearing: [String: Set<UUID>] = [:]
+    func capture(_ peer: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        if let value = values[peer] { return value }
+        let value = UUID(); values[peer] = value; return value
+    }
+    func isClearing(_ peer: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return clearing[peer]?.isEmpty == false
+    }
+    func beginClear(_ peer: String) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let token = UUID()
+        values[peer] = UUID()
+        clearing[peer, default: []].insert(token)
+        return token
+    }
+    func endClear(_ peer: String, token: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard clearing[peer]?.remove(token) != nil else { return }
+        if clearing[peer]?.isEmpty == true { clearing.removeValue(forKey: peer) }
+        values[peer] = UUID()
+    }
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        values = [:]; clearing = [:]
+    }
+}
 private final class IMProfileAccountSnapshot: @unchecked Sendable {
     struct Session: Sendable, Equatable { let userID: String?; let generation: UUID }
     private let lock = NSLock()
@@ -118,6 +150,8 @@ final class TencentIMClient:
     private nonisolated let persistenceFence = IMIngressPersistenceFence()
     private nonisolated let rawIngressLock = NSLock()
     var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)?
+    var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)?
+    nonisolated private let toolPeerGeneration = ToolPeerGeneration()
     var onIncomingText: ((IncomingRemoteIMText) -> Void)?
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)?
     var onIncomingVoice: ((IncomingRemoteIMVoice) -> Void)?
@@ -143,6 +177,7 @@ final class TencentIMClient:
     func configureRawIngressIdentityForUITest(sdkAppID: Int, owner: String) throws {
         guard ProcessInfo.processInfo.arguments.contains("--im-raw-metadata-ui-test") else { throw CancellationError() }
         profileAccountSnapshot.begin(userID: owner)
+        toolPeerGeneration.reset()
         let tag = RemoteDiagnosticsProtocol.accountTag(sdkAppID: sdkAppID, ownerUserID: owner)
         Self.diagnosticAccountSnapshot.store(tag)
         persistenceFence.activate(accountTag: tag, generation: profileAccountSnapshot.load().generation)
@@ -152,6 +187,7 @@ final class TencentIMClient:
     func connect(sdkAppID: Int, userID: String, userSig: String) async throws {
         attachmentDownloads.cancelAll()
         profileAccountSnapshot.begin(userID: userID)
+        toolPeerGeneration.reset()
         let diagnosticAccount = RemoteDiagnosticsProtocol.accountTag(sdkAppID: sdkAppID, ownerUserID: userID)
         Self.diagnosticAccountSnapshot.store(diagnosticAccount)
         persistenceFence.activate(accountTag: diagnosticAccount, generation: profileAccountSnapshot.load().generation)
@@ -241,6 +277,7 @@ final class TencentIMClient:
         attachmentDownloads.cancelAll()
         persistenceFence.invalidate()
         profileAccountSnapshot.begin(userID: nil)
+        toolPeerGeneration.reset()
         Self.diagnosticAccountSnapshot.store(nil)
         await withCheckedContinuation { continuation in
             let state = lifecycleState
@@ -298,6 +335,7 @@ final class TencentIMClient:
     @objc nonisolated func onKickedOffline() {
         persistenceFence.invalidate()
         profileAccountSnapshot.begin(userID: nil)
+        toolPeerGeneration.reset()
         Self.diagnosticAccountSnapshot.store(nil)
         Self.logSDK(level: .error, event: "sdk-kicked-offline")
     }
@@ -305,6 +343,7 @@ final class TencentIMClient:
     @objc nonisolated func onUserSigExpired() {
         persistenceFence.invalidate()
         profileAccountSnapshot.begin(userID: nil)
+        toolPeerGeneration.reset()
         Self.diagnosticAccountSnapshot.store(nil)
         Self.logSDK(level: .error, event: "sdk-user-sig-expired")
     }
@@ -626,6 +665,149 @@ final class TencentIMClient:
             metadata: ["content_bytes": String(text.lengthOfBytes(using: .utf8))],
             failureDescription: "send group text failed"
         )
+    }
+
+    private nonisolated func toolContextIsCurrent(account: String,
+        login: IMProfileAccountSnapshot.Session, peer: String, epoch: UUID) -> Bool {
+        profileAccountSnapshot.load() == login && Self.diagnosticAccountSnapshot.load() == account &&
+            toolPeerGeneration.capture(peer) == epoch && !toolPeerGeneration.isClearing(peer)
+    }
+
+    private nonisolated func sdkToolContextIsCurrent(account: String,
+        login: IMProfileAccountSnapshot.Session, peer: String, epoch: UUID) -> Bool {
+        dispatchPrecondition(condition: .onQueue(Self.sdkQueue))
+        return toolContextIsCurrent(account: account, login: login, peer: peer, epoch: epoch) &&
+            login.userID != nil && V2TIMManager.sharedInstance().getLoginUser() == login.userID
+    }
+
+    /// MainActor 持久化回调前后都核对 SDK 实际登录者；等待队列期间取消可立即收口。
+    private func validateToolContext(account: String, login: IMProfileAccountSnapshot.Session,
+                                     peer: String, epoch: UUID) async throws {
+        try Task.checkCancellation()
+        let completion = ToolHistoryCompletion<Bool>()
+        let valid = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                completion.attach(continuation)
+                Self.sdkQueue.async { [weak self] in
+                    guard completion.isPending else { return }
+                    let valid = self?.sdkToolContextIsCurrent(account: account, login: login,
+                                                              peer: peer, epoch: epoch) == true
+                    completion.finish(.success(valid))
+                }
+            }
+        } onCancel: { completion.cancel() }
+        try Task.checkCancellation()
+        guard valid, toolContextIsCurrent(account: account, login: login, peer: peer, epoch: epoch) else {
+            throw CancellationError()
+        }
+    }
+
+    // 普通C2C工具历史只进入只读显示路径，不作为新的Human输入或未读。
+    func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage {
+        try Task.checkCancellation()
+        let login = profileAccountSnapshot.load()
+        guard let peer = Self.nonEmpty(peerUserID), let account = Self.diagnosticAccountSnapshot.load(),
+              let owner = login.userID, peer != owner else {
+            throw RemoteIMClientError.operationFailed(code: -1, description: "IM account is unavailable")
+        }
+        let peerEpoch = toolPeerGeneration.capture(peer)
+        let pageSize = min(20, max(1, count))
+        let before = Self.nonEmpty(beforeRemoteID)
+        let completion = ToolHistoryCompletion<SDKCallbackValue<[V2TIMMessage]>>()
+        let raw = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                completion.attach(continuation)
+                // 超时不依赖 SDK 队列可用；迟到 find 回调必须先看 pending 才能继续请求。
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    completion.finish(.failure(RemoteIMClientError.operationFailed(code: -1,
+                        description: "Tool history timed out")))
+                }
+                Self.sdkQueue.async { [weak self] in
+                    guard let self else { completion.cancel(); return }
+                    let admit: @Sendable () -> Bool = {
+                        guard completion.isPending else { return false }
+                        guard self.sdkToolContextIsCurrent(account: account, login: login,
+                                                          peer: peer, epoch: peerEpoch) else {
+                            completion.cancel(); return false
+                        }
+                        return true
+                    }
+                    let fetch: @Sendable (V2TIMMessage?) -> Void = { cursor in
+                        guard admit() else { return }
+                        V2TIMManager.sharedInstance().getC2CHistoryMessageList(userID: peer,
+                            count: Int32(pageSize), lastMsg: cursor, succ: { messages in
+                                let callback = SDKCallbackValue(value: messages ?? [])
+                                Self.sdkQueue.async {
+                                    guard admit() else { return }
+                                    completion.finish(.success(callback))
+                                }
+                            }, fail: { code, description in
+                                Self.sdkQueue.async {
+                                    guard admit() else { return }
+                                    completion.finish(.failure(RemoteIMClientError.operationFailed(code: code,
+                                        description: description ?? "C2C tool history failed")))
+                                }
+                            })
+                    }
+                    guard admit() else { return }
+                    if let before {
+                        V2TIMManager.sharedInstance().findMessages(messageIDList: [before], succ: { values in
+                            let callback = SDKCallbackValue(value: values ?? [])
+                            Self.sdkQueue.async {
+                                guard admit() else { return }
+                                guard let cursor = callback.value.first,
+                                      Self.nonEmpty(cursor.msgID) == before,
+                                      Self.nonEmpty(cursor.groupID) == nil,
+                                      cursor.userID == peer || cursor.sender == peer else {
+                                    completion.finish(.failure(RemoteIMClientError.operationFailed(code: -1,
+                                        description: "Tool history cursor does not match this peer"))); return
+                                }
+                                fetch(cursor)
+                            }
+                        }, fail: { code, description in
+                            Self.sdkQueue.async {
+                                guard admit() else { return }
+                                completion.finish(.failure(RemoteIMClientError.operationFailed(code: code,
+                                    description: description ?? "Tool history cursor was not found")))
+                            }
+                        })
+                    } else { fetch(nil) }
+                }
+            }
+        } onCancel: { completion.cancel() }
+        try await validateToolContext(account: account, login: login, peer: peer, epoch: peerEpoch)
+        let values = raw.value
+        if let before, Self.nonEmpty(values.last?.msgID) == before {
+            throw RemoteIMClientError.operationFailed(code: -1, description: "Tool history did not advance")
+        }
+        for message in values.reversed() {
+            try await validateToolContext(account: account, login: login, peer: peer, epoch: peerEpoch)
+            guard !message.isSelf, Self.nonEmpty(message.groupID) == nil,
+                  let sender = Self.nonEmpty(message.sender) ?? Self.nonEmpty(message.userID), sender == peer,
+                  let data = message.customElem?.data, let frame = String(data: data, encoding: .utf8),
+                  let receive = onIncomingToolFrame else { continue }
+            let sourceID = Self.nonEmpty(message.msgID).map { "sdk:" + $0 } ?? "history:" + UUID().uuidString
+            guard let fence = persistenceFence.begin(accountTag: account, generation: login.generation,
+                peerID: peer, sourceID: sourceID) else { throw CancellationError() }
+            let receipt = await receive(IncomingRemoteIMToolFrame(accountTag: account, fromUserID: peer,
+                frameJSON: frame, remoteID: Self.nonEmpty(message.msgID),
+                createdAt: message.timestamp ?? Date(), isHistory: true))
+            do {
+                try await validateToolContext(account: account, login: login, peer: peer, epoch: peerEpoch)
+            } catch {
+                persistenceFence.cancel(fence)
+                throw error
+            }
+            // activity 等非工具 custom 没有写入义务；取消票据不伪报 DB 成功，也不制造失败债务。
+            guard receipt.recognized else { persistenceFence.cancel(fence); continue }
+            persistenceFence.finish(fence, persisted: receipt.persisted)
+            if !receipt.persisted { throw RemoteIMClientError.operationFailed(code: -1,
+                description: "Tool history could not be persisted") }
+        }
+        try await validateToolContext(account: account, login: login, peer: peer, epoch: peerEpoch)
+        return RemoteIMToolHistoryPage(nextCursor: Self.nonEmpty(values.last?.msgID),
+            hasMore: values.count == pageSize && Self.nonEmpty(values.last?.msgID) != nil,
+            scannedCount: values.count)
     }
 
     func groupHistory(groupID: String, count: Int, beforeRemoteID: String?) async throws
@@ -1172,22 +1354,55 @@ final class TencentIMClient:
     }
 
     func clearHistory(userID: String) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            V2TIMManager.sharedInstance().clearC2CHistoryMessage(
-                userID: userID,
-                succ: {
-                    continuation.resume()
-                },
-                fail: { code, desc in
-                    continuation.resume(
-                        throwing: RemoteIMClientError.operationFailed(
-                            code: code,
-                            description: desc ?? "clear history failed"
-                        )
-                    )
+        try Task.checkCancellation()
+        let login = profileAccountSnapshot.load()
+        guard let peer = Self.nonEmpty(userID), let account = Self.diagnosticAccountSnapshot.load(),
+              let owner = login.userID, peer != owner else { throw CancellationError() }
+        // 清理期间的工具片段不接收；起止都换代，后续完整快照/新历史扫描可恢复。
+        let clearToken = toolPeerGeneration.beginClear(peer)
+        let clearEpoch = toolPeerGeneration.capture(peer)
+        defer { toolPeerGeneration.endClear(peer, token: clearToken) }
+        let completion = ToolHistoryCompletion<Void>()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                completion.attach(continuation)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20) {
+                    completion.finish(.failure(RemoteIMClientError.operationFailed(code: -1,
+                        description: "Clear history timed out")))
                 }
-            )
-        }
+                Self.sdkQueue.async { [weak self] in
+                    guard let self else { completion.cancel(); return }
+                    let admit: @Sendable () -> Bool = {
+                        guard completion.isPending else { return false }
+                        guard self.profileAccountSnapshot.load() == login,
+                              Self.diagnosticAccountSnapshot.load() == account,
+                              self.toolPeerGeneration.capture(peer) == clearEpoch,
+                              V2TIMManager.sharedInstance().getLoginUser() == owner else {
+                            completion.cancel(); return false
+                        }
+                        return true
+                    }
+                    guard admit() else { return }
+                    V2TIMManager.sharedInstance().clearC2CHistoryMessage(userID: peer, succ: {
+                        Self.sdkQueue.async {
+                            guard admit() else { return }
+                            completion.finish(.success(()))
+                        }
+                    }, fail: { code, description in
+                        Self.sdkQueue.async {
+                            guard admit() else { return }
+                            completion.finish(.failure(RemoteIMClientError.operationFailed(code: code,
+                                description: description ?? "clear history failed")))
+                        }
+                    })
+                }
+            }
+        } onCancel: { completion.cancel() }
+        try Task.checkCancellation()
+        guard profileAccountSnapshot.load() == login, Self.diagnosticAccountSnapshot.load() == account,
+              toolPeerGeneration.capture(peer) == clearEpoch else { throw CancellationError() }
+        // 只有本账号、本登录的明确成功能抹去旧义务；失败/取消保留已有真实落库债务。
+        persistenceFence.clearPeer(accountTag: account, generation: login.generation, peerID: peer)
     }
 
     private nonisolated static func makeMessage(
@@ -1441,9 +1656,15 @@ final class TencentIMClient:
         let login = profileAccountSnapshot.load()
         let peer = Self.nonEmpty(msg.sender) ?? Self.nonEmpty(msg.userID) ?? ""
         let direct = Self.nonEmpty(msg.groupID) == nil && !msg.isSelf
+        let toolEpoch = toolPeerGeneration.capture(peer)
+        // 固定原 SDK 到达时的 custom 字节和实际登录者；镜像可能已准备新登录，
+        // 不能等 MainActor 执行时再把旧 SDK 帧解释为新账号的数据。
+        let toolFrameJSON = direct ? msg.customElem?.data.flatMap { String(data: $0, encoding: .utf8) } : nil
+        let toolFrameOwner = toolFrameJSON == nil ? nil : V2TIMManager.sharedInstance().getLoginUser()
         let localID = UUID()
         let sourceID = Self.nonEmpty(msg.msgID).map { "sdk:" + $0 } ?? "local:" + localID.uuidString
         let incomingMessageID = msg.msgID ?? ""
+        let toolFrameCreatedAt = msg.timestamp ?? Date()
         let fenceTicket = direct ? persistenceFence.begin(accountTag: account, generation: login.generation,
             peerID: peer, sourceID: sourceID) : nil
         let captured = IMSessionBindingCaptureRegistry.shared.captureIngress(accountTag: account,
@@ -1460,8 +1681,46 @@ final class TencentIMClient:
         Task { @MainActor [weak self] in
             guard let self, account == Self.diagnosticAccountSnapshot.load(), self.profileAccountSnapshot.load() == login else {
                 IMSessionBindingControl.abandon(ticket)
-                if let fenceTicket { self?.persistenceFence.finish(fenceTicket, persisted: false) }
+                if let fenceTicket { self?.persistenceFence.cancel(fenceTicket) }
                 return
+            }
+            var remainingFenceTicket = fenceTicket
+            // 工具custom帧保留control身份，持久化完成后才结束原SDK持久化栅栏。
+            if direct, let account, let raw = toolFrameJSON {
+                guard fenceTicket != nil, toolFrameOwner == login.userID else {
+                    if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
+                    IMSessionBindingControl.abandon(ticket)
+                    return
+                }
+                do {
+                    try await self.validateToolContext(account: account, login: login, peer: peer, epoch: toolEpoch)
+                } catch {
+                    if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
+                    IMSessionBindingControl.abandon(ticket)
+                    return
+                }
+                if let receive = self.onIncomingToolFrame {
+                    let response = await receive(IncomingRemoteIMToolFrame(accountTag: account,
+                        fromUserID: peer, frameJSON: raw, remoteID: Self.nonEmpty(incomingMessageID),
+                        createdAt: toolFrameCreatedAt, isHistory: false))
+                    do {
+                        try await self.validateToolContext(account: account, login: login, peer: peer, epoch: toolEpoch)
+                    } catch {
+                        if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
+                        IMSessionBindingControl.abandon(ticket)
+                        return
+                    }
+                    if response.recognized {
+                        if let fenceTicket { self.persistenceFence.finish(fenceTicket, persisted: response.persisted) }
+                        IMSessionBindingControl.abandon(ticket)
+                        return
+                    }
+                }
+                if initial == nil {
+                    // 未识别的纯 custom 没有 DB 行；撤销义务后仍允许原 activity 分派。
+                    if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
+                    remainingFenceTicket = nil
+                }
             }
             var receipt: RemoteIMMetadataReceipt?
             if let initial, let fenceTicket, let account, let persist = self.onIncomingMetadata {
@@ -1472,7 +1731,9 @@ final class TencentIMClient:
                 let confirmed = IMSessionBindingControl.persistedInput(ticket, receipt: receipt, remoteID: initial?.remoteID)
                 eligible = eligible && confirmed
             } else if initial != nil { IMSessionBindingControl.abandon(ticket, reason: "persistence_failed") }
-            if let fenceTicket { self.persistenceFence.finish(fenceTicket, persisted: initial == nil || receipt?.persisted == true) }
+            if let remainingFenceTicket {
+                self.persistenceFence.finish(remainingFenceTicket, persisted: initial == nil || receipt?.persisted == true)
+            }
             guard account == Self.diagnosticAccountSnapshot.load(), self.profileAccountSnapshot.load() == login else { return }
             // 重复 SDK delivery 已在普通 DB 核实；不要再启动第二次下载/原 live 输入。
             if initial != nil && (receipt?.persisted != true || receipt?.wasInserted != true) { return }

@@ -1228,6 +1228,189 @@ public enum RemoteIMGitDiffDisplayPolicy {
     }
 }
 
+/// C++ Core 已规范化工具卡的显示快照；网络命名空间、分片和协议校验仍由 Core 负责。
+/// canonicalJSON 是唯一持久化表示，字段只供显示及普通 IM 连续记录的身份比较。
+public struct RemoteIMToolCard: Equatable, Sendable {
+    public let canonicalJSON: String
+    public let cardKey: String
+    public let scopeKey: String
+    public let peerID: String
+    public let sourceSessionID: String
+    public let threadID: String
+    public let turnID: String
+    public let taskID: String?
+    public let toolType: String
+    public let title: String
+    public let phase: String
+    public let output: String
+    public let command: String?
+    public let running: Bool
+    public let failed: Bool
+    public let completed: Bool
+    public let incomplete: Bool
+    public let outputTruncated: Bool
+    public let lastSequence: UInt64
+
+    public init?(canonicalJSON: String) {
+        guard let value = try? JSONDecoder().decode(Canonical.self, from: Data(canonicalJSON.utf8)),
+              value.schema == "multi-ai-code-tool-card", value.version == 1,
+              [value.cardKey, value.scopeKey, value.peerId, value.sourceSessionId,
+               value.threadId, value.turnId, value.toolType, value.phase].allSatisfy({
+                  !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              }),
+              value.taskId.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true
+        else { return nil }
+        self.canonicalJSON = canonicalJSON
+        cardKey = value.cardKey
+        scopeKey = value.scopeKey
+        peerID = value.peerId
+        sourceSessionID = value.sourceSessionId
+        threadID = value.threadId
+        turnID = value.turnId
+        taskID = value.taskId
+        toolType = value.toolType
+        title = value.title
+        phase = value.phase
+        output = value.output
+        command = value.item?.command
+        running = value.running
+        failed = value.failed
+        completed = value.completed
+        incomplete = value.incomplete
+        outputTruncated = value.outputTruncated ?? false
+        lastSequence = value.sequence
+    }
+
+    private struct Canonical: Decodable {
+        let schema: String
+        let version: Int
+        let cardKey: String
+        let scopeKey: String
+        let peerId: String
+        let sourceSessionId: String
+        let threadId: String
+        let turnId: String
+        let taskId: String?
+        let toolType: String
+        let title: String
+        let phase: String
+        let output: String
+        let item: Item?
+        let running: Bool
+        let failed: Bool
+        let completed: Bool
+        let incomplete: Bool
+        let outputTruncated: Bool?
+        let sequence: UInt64
+
+        struct Item: Decodable {
+            let command: String?
+            private enum CodingKeys: String, CodingKey { case command }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                command = try? container.decode(String.self, forKey: .command)
+            }
+        }
+    }
+}
+
+public struct RemoteIMToolMessageGroup: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let messages: [RemoteIMMessage]
+    public let identity: String
+    public let summary: String
+
+    fileprivate init(messages: [RemoteIMMessage], identity: String, summary: String) {
+        id = messages[0].id
+        self.messages = messages
+        self.identity = identity
+        self.summary = summary
+    }
+}
+
+public enum RemoteIMToolTimelineItem: Identifiable, Equatable, Sendable {
+    case message(RemoteIMMessage)
+    case toolGroup(RemoteIMToolMessageGroup)
+
+    public var id: UUID {
+        switch self {
+        case let .message(message): return message.id
+        case let .toolGroup(group): return group.id
+        }
+    }
+}
+
+/// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
+public enum RemoteIMToolTimelineProjection {
+    public static func items(_ messages: [RemoteIMMessage]) -> [RemoteIMToolTimelineItem] {
+        var result: [RemoteIMToolTimelineItem] = []
+        var run: [RemoteIMMessage] = []
+        var identity: String?
+        func finishRun() {
+            if run.count >= 2, let identity {
+                result.append(.toolGroup(RemoteIMToolMessageGroup(
+                    messages: run, identity: identity, summary: summary(run)
+                )))
+            } else {
+                result.append(contentsOf: run.map(RemoteIMToolTimelineItem.message))
+            }
+            run.removeAll(keepingCapacity: true)
+            identity = nil
+        }
+        for message in messages {
+            guard let next = groupingIdentity(message) else {
+                finishRun()
+                result.append(.message(message))
+                continue
+            }
+            if identity != next { finishRun() }
+            identity = next
+            run.append(message)
+        }
+        finishRun()
+        return result
+    }
+
+    private static func groupingIdentity(_ message: RemoteIMMessage) -> String? {
+        guard let card = message.toolCard, message.groupID == nil,
+              message.voiceAttachment == nil, message.imageAttachment == nil,
+              message.fileAttachment == nil, message.videoAttachment == nil,
+              message.approvalRequest == nil, message.approvalDecision == nil,
+              message.quote == nil, message.mediaCaption == nil,
+              !message.fromUserID.isEmpty, !message.toUserID.isEmpty,
+              message.fromUserID != message.toUserID,
+              (message.direction == .incoming ? message.fromUserID : message.toUserID) == card.peerID
+        else { return nil }
+        // JSON 的 null 区分 task 缺失；不能用相同命令、时间或分隔符拼接推测所属任务。
+        let fields: [String?] = [card.scopeKey, card.peerID, card.sourceSessionID,
+            card.threadID, card.turnID, card.taskID, message.direction.rawValue,
+            message.fromUserID, message.toUserID]
+        guard let data = try? JSONEncoder().encode(fields) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func summary(_ messages: [RemoteIMMessage]) -> String {
+        let cards = messages.compactMap(\.toolCard)
+        let shell = cards.filter { $0.toolType == "commandExecution" }.count
+        let builtin = cards.count - shell
+        let rank = cards.map { card -> Int in
+            let phase = card.phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if card.running || phase == "running" { return 0 }
+            if phase == "pending" { return 1 }
+            if card.failed || phase == "failed" || phase == "error" { return 2 }
+            if phase == "canceled" || phase == "cancelled" { return 3 }
+            return phase == "completed" ? 5 : 4
+        }.min() ?? 4
+        let state = ["运行中", "等待授权", "有失败", "部分取消", "状态未知", "已完成"][rank]
+        let title: String
+        if shell == 0 { title = "内置工具调用 \(builtin) 次 · \(state)" }
+        else if builtin == 0 { title = "shell 调用 \(shell) 次 · \(state)" }
+        else { title = "内置工具调用 \(builtin) 次 · shell 调用 \(shell) 次 · \(state)" }
+        let deliveryFailed = messages.contains { $0.direction == .outgoing && $0.status == .failed }
+        return title + (deliveryFailed ? " · 发送失败" : "")
+    }
+}
+
 public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public var remoteID: String?
@@ -1244,6 +1427,7 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
     public var videoAttachment: RemoteIMVideoAttachment?
     public let approvalRequest: RemoteIMApprovalRequest?
     public let approvalDecision: RemoteIMApprovalDecision?
+    public var toolCard: RemoteIMToolCard?
     public let direction: RemoteIMMessageDirection
     public var status: RemoteIMMessageStatus
     public var createdAt: Date
@@ -1264,6 +1448,7 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
         videoAttachment: RemoteIMVideoAttachment? = nil,
         approvalRequest: RemoteIMApprovalRequest? = nil,
         approvalDecision: RemoteIMApprovalDecision? = nil,
+        toolCard: RemoteIMToolCard? = nil,
         direction: RemoteIMMessageDirection,
         status: RemoteIMMessageStatus,
         createdAt: Date
@@ -1283,6 +1468,7 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
         self.videoAttachment = videoAttachment
         self.approvalRequest = approvalRequest
         self.approvalDecision = approvalDecision
+        self.toolCard = toolCard
         self.direction = direction
         self.status = status
         self.createdAt = createdAt
@@ -1304,6 +1490,7 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
         case videoAttachment
         case approvalRequest
         case approvalDecision
+        case toolCardJSON
         case direction
         case status
         case createdAt
@@ -1328,6 +1515,12 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
         videoAttachment = try container.decodeIfPresent(RemoteIMVideoAttachment.self, forKey: .videoAttachment)
         approvalRequest = try container.decodeIfPresent(RemoteIMApprovalRequest.self, forKey: .approvalRequest)
         approvalDecision = try container.decodeIfPresent(RemoteIMApprovalDecision.self, forKey: .approvalDecision)
+        // 损坏的可选显示快照只失去工具身份，不能让原有正文或整页历史解码失败。
+        if let json = try? container.decode(String.self, forKey: .toolCardJSON) {
+            toolCard = RemoteIMToolCard(canonicalJSON: json)
+        } else {
+            toolCard = nil
+        }
         direction = try container.decode(RemoteIMMessageDirection.self, forKey: .direction)
         status = try container.decode(RemoteIMMessageStatus.self, forKey: .status)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -1352,6 +1545,7 @@ public struct RemoteIMMessage: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(videoAttachment, forKey: .videoAttachment)
         try container.encodeIfPresent(approvalRequest, forKey: .approvalRequest)
         try container.encodeIfPresent(approvalDecision, forKey: .approvalDecision)
+        try container.encodeIfPresent(toolCard?.canonicalJSON, forKey: .toolCardJSON)
         try container.encode(direction, forKey: .direction)
         try container.encode(status, forKey: .status)
         try container.encode(createdAt, forKey: .createdAt)
@@ -1394,7 +1588,7 @@ public enum RemoteIMMessageQuotePolicy {
         let digest = digest(for: message)
         guard !digest.isEmpty else { return nil }
         return RemoteIMQuote(
-            messageID: message.remoteID ?? "",
+            messageID: message.toolCard?.cardKey ?? message.remoteID ?? "",
             senderID: message.fromUserID,
             digest: digest,
             kind: kind(for: message)
@@ -1894,6 +2088,47 @@ public struct MasterChatState: Equatable {
 
     public func message(remoteID: String?) -> RemoteIMMessage? {
         existingMessage(remoteID: remoteID)
+    }
+
+    /// 仅接收 Core Updated 且数据库已应用的普通 IM 卡片，UUID 由数据库稳定分配。
+    /// 首次有效插入返回 true；更新、重复或拒绝返回 false，界面刷新不应依赖返回值。
+    /// 未读计数仍由 App 根据数据库 inserted 回执及原会话可见规则维护。
+    @discardableResult
+    public mutating func upsertToolCardMessage(_ message: RemoteIMMessage) -> Bool {
+        guard let card = message.toolCard, !ownerUserID.isEmpty,
+              message.direction == .incoming, message.toUserID == ownerUserID,
+              message.fromUserID == card.peerID,
+              RemoteIMPeerPolicy.isValidPeer(userID: card.peerID, ownerUserID: ownerUserID),
+              message.groupID == nil, message.voiceAttachment == nil,
+              message.imageAttachment == nil, message.fileAttachment == nil,
+              message.videoAttachment == nil, message.approvalRequest == nil,
+              message.approvalDecision == nil, message.quote == nil,
+              message.mediaCaption == nil
+        else { return false }
+        if let index = messageIndexByID[message.id] {
+            let previous = messages[index]
+            guard let oldCard = previous.toolCard, oldCard.cardKey == card.cardKey,
+                  previous.fromUserID == message.fromUserID, previous.toUserID == message.toUserID,
+                  previous.direction == message.direction,
+                  oldCard.scopeKey == card.scopeKey, oldCard.peerID == card.peerID,
+                  oldCard.sourceSessionID == card.sourceSessionID,
+                  oldCard.threadID == card.threadID, oldCard.turnID == card.turnID,
+                  card.lastSequence > oldCard.lastSequence
+            else { return false }
+            var updated = message
+            // 输出增量不能移动原卡片的时间位置或改变其稳定 UUID。
+            updated.createdAt = previous.createdAt
+            messages[index] = updated
+            replaceCachedMessage(previous: previous, updated: updated)
+            return false
+        }
+        // 相同卡片若带来另一 UUID，说明调用方没有使用数据库稳定身份；拒绝产生第二行。
+        guard !messages.contains(where: { $0.toolCard?.cardKey == card.cardKey }),
+              existingMessage(remoteID: message.remoteID) == nil
+        else { return false }
+        registerIncomingPeer(card.peerID)
+        appendMessage(message)
+        return true
     }
 
     /// 将有界历史页或会话摘要合并到内存工作集。

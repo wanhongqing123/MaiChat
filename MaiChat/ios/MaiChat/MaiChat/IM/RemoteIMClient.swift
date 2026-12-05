@@ -18,6 +18,25 @@ struct RemoteIMMetadataReceipt: Sendable, Equatable {
     let message: RemoteIMMessage
 }
 
+// 仅用于普通IM只读工具显示；SDK custom字节仍由共用C++核心校验。
+struct IncomingRemoteIMToolFrame: Sendable {
+    let accountTag: String
+    let fromUserID: String
+    let frameJSON: String
+    let remoteID: String?
+    let createdAt: Date
+    let isHistory: Bool
+}
+struct RemoteIMToolFrameReceipt: Sendable {
+    let recognized: Bool
+    let persisted: Bool
+}
+struct RemoteIMToolHistoryPage: Sendable {
+    let nextCursor: String?
+    let hasMore: Bool
+    let scannedCount: Int
+}
+
 struct IncomingRemoteIMText: Equatable {
     let fromUserID: String
     let text: String
@@ -192,6 +211,7 @@ protocol RemoteIMClient: AnyObject {
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get set }
     var incomingPersistenceFence: IMIngressPersistenceFence? { get }
     var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)? { get set }
+    var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)? { get set }
     var onIncomingText: ((IncomingRemoteIMText) -> Void)? { get set }
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)? { get set }
     var onIncomingVoice: ((IncomingRemoteIMVoice) -> Void)? { get set }
@@ -218,6 +238,7 @@ protocol RemoteIMClient: AnyObject {
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup
     func joinedGroups() async throws -> [RemoteIMGroup]
     func sendGroupText(to groupID: String, text: String) async throws -> RemoteIMSendReceipt
+    func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage
     func groupHistory(groupID: String, count: Int, beforeRemoteID: String?) async throws
         -> RemoteIMGroupHistoryPage
     func sendActivity(
@@ -258,6 +279,13 @@ protocol RemoteIMClient: AnyObject {
 }
 
 extension RemoteIMClient {
+    var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)? {
+        get { nil } set {}
+    }
+    func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage {
+        RemoteIMToolHistoryPage(nextCursor: nil, hasMore: false, scannedCount: 0)
+    }
+
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get { nil } set {} }
     var incomingPersistenceFence: IMIngressPersistenceFence? { nil }
     var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)? { get { nil } set {} }

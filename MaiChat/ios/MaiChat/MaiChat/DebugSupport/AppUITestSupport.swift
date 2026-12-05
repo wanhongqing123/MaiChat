@@ -342,12 +342,105 @@ private struct RemoteIMDNDContractProbe: View {
     }
 }
 
+/// 自有工具卡只进入模拟器内存消息，不经过 SDK、SQLite 或模型执行路径。
+/// 字段与 C++ canonical card 一致；固定消息 UUID 让交互测试始终定位原记录。
+private enum IMToolTimelineUITestFixture {
+    static let peer = "bars-peer-34"
+    static let secondPeer = "bars-peer-33"
+
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ai-ui-test") &&
+            ProcessInfo.processInfo.arguments.contains("--im-tool-timeline-ui-test") &&
+            ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil
+    }
+
+    static var usesLargeRun: Bool {
+        isEnabled && ProcessInfo.processInfo.environment["MAICHAT_IM_TOOL_LARGE_RUN"] == "1"
+    }
+
+    static func messages(owner: String) -> [RemoteIMMessage] {
+        guard isEnabled else { return [] }
+        // 40 条样本沿用正常会话的 36 条可见窗口；只有用户展开摘要才请求补齐 run。
+        let runNumbers = usesLargeRun ? Array(101...140) : [1, 2, 3]
+        var result = runNumbers.enumerated().compactMap { index, number in
+            card(number: number, owner: owner, peer: peer, second: Double(1000 + index))
+        }
+        result += [
+            // 同一 turn 的单卡被普通正文隔开，不能合并进前面的摘要。
+            card(number: 10, owner: owner, peer: peer, second: 2001),
+            card(number: 31, owner: owner, peer: secondPeer, second: 3000),
+            card(number: 32, owner: owner, peer: secondPeer, second: 3001),
+        ].compactMap { $0 }
+        result.append(RemoteIMMessage(
+            id: messageID(20), remoteID: "owned-tool-body-boundary",
+            fromUserID: peer, toUserID: owner, text: "OWNED TOOL BODY BOUNDARY",
+            direction: .incoming, status: .received,
+            createdAt: Date(timeIntervalSince1970: 2000)))
+        result.append(RemoteIMMessage(
+            id: messageID(21), remoteID: "owned-tool-quote-message",
+            fromUserID: peer, toUserID: owner, text: "OWNED TOOL QUOTE MESSAGE",
+            quote: RemoteIMQuote(messageID: usesLargeRun ? "owned-tool-card-105" : "owned-tool-card-2", senderID: peer,
+                                 digest: "OWNED TOOL QUOTE TARGET", kind: "text"),
+            direction: .incoming, status: .received,
+            createdAt: Date(timeIntervalSince1970: 2002)))
+        return result
+    }
+
+    static func fourthMessage(owner: String) -> RemoteIMMessage? {
+        guard isEnabled, !usesLargeRun else { return nil }
+        // 仍排在正文边界之前；追加只改变消息集合，不重建已有行或重置 UI 详情状态。
+        return card(number: 4, owner: owner, peer: peer, second: 1003)
+    }
+
+    private static func messageID(_ number: Int) -> UUID {
+        UUID(uuidString: String(format: "6D672901-0000-4000-8000-%012d", number))!
+    }
+
+    private static func card(number: Int, owner: String, peer: String,
+                             second: TimeInterval) -> RemoteIMMessage? {
+        let scope = "owned-im-tool-" + (ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"] ?? "")
+        let source = "owned-session", thread = "owned-thread", turn = "owned-turn"
+        let itemID = "owned-item-\(number)"
+        let command = "printf 'owned command \(number)\\n'"
+        let running = number == 3
+        let failed = number == 2
+        let phase = running ? "running" : (failed ? "failed" : "completed")
+        let output = number == 1
+            ? (1...180).map { String(format: "OWNED OUTPUT %03d — preserved command output", $0) }.joined(separator: "\n")
+            : "OWNED TOOL OUTPUT \(number)"
+        guard let keyData = try? JSONSerialization.data(withJSONObject: [scope, peer, source, thread, turn, itemID]),
+              let key = String(data: keyData, encoding: .utf8) else { return nil }
+        let value: [String: Any] = [
+            "schema": "multi-ai-code-tool-card", "version": 1,
+            "scopeKey": scope, "peerId": peer, "sourceSessionId": source,
+            "threadId": thread, "turnId": turn, "itemId": itemID,
+            "cardKey": "tool-card:" + key, "toolType": "commandExecution",
+            "title": command, "phase": phase, "output": output,
+            "running": running, "failed": failed, "completed": !running,
+            "incomplete": number == 2 || running, "truncated": number == 2,
+            "outputTruncated": number == 2, "originalBytes": output.utf8.count,
+            "sequence": running ? 1 : 2, "createdAtMs": Int(second * 1000),
+            "updatedAtMs": Int(second * 1000), "messageId": "owned-frame-\(number)",
+            "item": ["id": itemID, "type": "commandExecution", "command": command,
+                     "status": phase, "aggregatedOutput": output],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8),
+              let toolCard = RemoteIMToolCard(canonicalJSON: json) else { return nil }
+        return RemoteIMMessage(id: messageID(number), remoteID: "owned-tool-card-\(number)",
+            fromUserID: peer, toUserID: owner, text: command, toolCard: toolCard,
+            direction: .incoming, status: .received,
+            createdAt: Date(timeIntervalSince1970: second))
+    }
+}
+
 /// Exercise the production RootView and its real tab bar with content that
 /// reaches both system edges, rather than a short list or a placeholder bar.
 private struct AppBarsLayoutUITestRoot: View {
     @StateObject private var appState = RemoteIMAppState(loadedSettings: .empty)
     @State private var prepared = false
     @State private var toolOrderStage = 0
+    @State private var imToolHasFourth = false
     @State private var sessionTaskFixtureStatus = "正在准备任务样本"
 
     var body: some View {
@@ -378,11 +471,24 @@ private struct AppBarsLayoutUITestRoot: View {
                     .accessibilityIdentifier("tool-order-advance")
                     .disabled(toolOrderStage >= 2)
                 }
+                if IMToolTimelineUITestFixture.isEnabled, !IMToolTimelineUITestFixture.usesLargeRun {
+                    Button("追加第四条工具") {
+                        guard let message = IMToolTimelineUITestFixture.fourthMessage(
+                            owner: appState.chatState.ownerUserID) else { return }
+                        appState.chatState.mergeMessages([message])
+                        imToolHasFourth = true
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("fixture-im-tool-append")
+                    .disabled(imToolHasFourth)
+                }
             }
             .onAppear {
                 guard !prepared else { return }
                 prepared = true
-                let owner = "app-bars-ui-test"
+                let owner = IMToolTimelineUITestFixture.isEnabled
+                    ? "owned-im-tools-" + (ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"] ?? "")
+                    : "app-bars-ui-test"
                 var contacts = (0..<35).map { index in
                     RemoteIMContact(userID: "bars-peer-\(index)",
                                     displayName: "边缘测试联系人 \(index)")
@@ -466,6 +572,14 @@ private struct AppBarsLayoutUITestRoot: View {
                             text: "Owned message after the image.", direction: .incoming, status: .sent,
                             createdAt: Date(timeIntervalSince1970: 1003)))
                     }
+                }
+                if IMToolTimelineUITestFixture.isEnabled {
+                    contacts = [
+                        RemoteIMContact(userID: IMToolTimelineUITestFixture.peer, displayName: "自有工具会话"),
+                        RemoteIMContact(userID: IMToolTimelineUITestFixture.secondPeer, displayName: "另一个自有工具会话"),
+                    ]
+                    messages = IMToolTimelineUITestFixture.messages(owner: owner)
+                    markdown = nil
                 }
                 appState.masterUserID = owner
                 appState.chatState = MasterChatState(ownerUserID: owner,
@@ -713,7 +827,8 @@ private struct MaiChatSimulatorUITestEntry: View {
                 AILocalInferenceUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--app-bars-layout-ui-test") ||
                         ProcessInfo.processInfo.arguments.contains("--my-settings-ui-test") ||
-                        ProcessInfo.processInfo.arguments.contains("--markdown-breaks-ui-test") {
+                        ProcessInfo.processInfo.arguments.contains("--markdown-breaks-ui-test") ||
+                        ProcessInfo.processInfo.arguments.contains("--im-tool-timeline-ui-test") {
                 AppBarsLayoutUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--ai-screen-frames-ui-test") {
                 #if DEBUG

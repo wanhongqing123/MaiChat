@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C6A012040000000000000001 /* MaiSessionIMRouter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000011 /* MaiSessionIMRouter.cpp */; };
+		C6A012040000000000000002 /* MaiRemoteToolEvents.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */; };
+		C6A012040000000000000003 /* MaiRemoteToolEventsC.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */; };
 		C6A026111600000000000001 /* DocumentFileCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A026111600000000000002 /* DocumentFileCard.swift */; };
 		02E79EF06353052B990EE9E1 /* AIMobileScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35C33E4A86A3C9C3DBBB7077 /* AIMobileScreenCapture.swift */; };
 		0329ABDC04BBAC38945C24FA /* AIMobileHostToolProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29776A2C7E5D525FFA6CED8D /* AIMobileHostToolProvider.swift */; };
@@ -236,6 +239,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C6A012040000000000000011 /* MaiSessionIMRouter.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiSessionIMRouter.cpp; sourceTree = SOURCE_ROOT; };
+		C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiRemoteToolEvents.cpp; sourceTree = SOURCE_ROOT; };
+		C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = ../../SessionIM/MaiRemoteToolEventsC.cpp; sourceTree = SOURCE_ROOT; };
+		C6A012040000000000000014 /* MaiChatTests-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MaiChatTests-Bridging-Header.h"; sourceTree = "<group>"; };
 		C6A026111600000000000002 /* DocumentFileCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFileCard.swift; sourceTree = "<group>"; };
 		0075BCCB2188B8EB8E6F11FA /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		0194E7C7F438293A088E45E0 /* MarkdownPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownPresentationTests.swift; sourceTree = "<group>"; };
@@ -749,6 +756,10 @@
 		B10C14934159C0FF468D3AB1 /* MaiChatTests */ = {
 			isa = PBXGroup;
 			children = (
+				C6A012040000000000000014 /* MaiChatTests-Bridging-Header.h */,
+				C6A012040000000000000011 /* MaiSessionIMRouter.cpp */,
+				C6A012040000000000000012 /* MaiRemoteToolEvents.cpp */,
+				C6A012040000000000000013 /* MaiRemoteToolEventsC.cpp */,
 				EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */,
 				B3430B039E16E694276340FC /* AccountCodeCooldownTests.swift */,
 				CF418F1F9067998C3B21BA92 /* AILocalModelStoreTests.swift */,
@@ -1169,6 +1180,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C6A012040000000000000001 /* MaiSessionIMRouter.cpp in Sources */,
+				C6A012040000000000000002 /* MaiRemoteToolEvents.cpp in Sources */,
+				C6A012040000000000000003 /* MaiRemoteToolEventsC.cpp in Sources */,
 				2F2940964B7FBF79288CD5AF /* AISessionTasksTests.swift in Sources */,
 				CD25D27FC8230AD4C4EDC8C8 /* AILocalModelStoreTests.swift in Sources */,
 				6F27F3334A1E232B6A80E3E4 /* AIMobileSMSInbox.swift in Sources */,
@@ -1430,7 +1444,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 239;
+				CURRENT_PROJECT_VERSION = 240;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1465,6 +1479,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "MaiChatTests/MaiChatTests-Bridging-Header.h";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1538,6 +1562,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "MaiChatTests/MaiChatTests-Bridging-Header.h";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1607,7 +1641,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 239;
+				CURRENT_PROJECT_VERSION = 240;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

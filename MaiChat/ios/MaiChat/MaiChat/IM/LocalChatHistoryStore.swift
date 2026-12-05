@@ -531,6 +531,13 @@ struct LocalChatIncomingMetadataResult: Sendable {
     let inserted: Bool
 }
 
+struct LocalChatToolFrameResult: Sendable {
+    let message: RemoteIMMessage?
+    let inserted: Bool
+    let applied: Bool
+    let status: String
+}
+
 final class LocalChatHistoryStore {
     private struct StoredChatHistory: Codable {
         let schemaVersion: Int
@@ -554,6 +561,11 @@ final class LocalChatHistoryStore {
     private let fileManager: FileManager
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    // Core 句柄的请求和销毁共用此锁；SQLite 事务再串行化不同 Store 实例的同库写入。
+    private let toolReducerLock = NSLock()
+    private var toolReducer: UnsafeMutableRawPointer?
+    private var loadedToolRevisions: [String: Int64] = [:]
+    private var toolScopeOwners: [String: String] = [:]
 
     init(
         baseDirectoryURL: URL? = nil,
@@ -567,10 +579,253 @@ final class LocalChatHistoryStore {
         self.baseDirectoryURL = baseDirectoryURL ?? Self.defaultBaseDirectoryURL(fileManager: fileManager)
     }
 
+    deinit {
+        toolReducerLock.lock()
+        if let toolReducer { maiRemoteToolEventsDestroy(toolReducer) }
+        toolReducerLock.unlock()
+    }
+
     func prepareDatabase() throws { try withDatabase { _ in () } }
 
     // 可信来源路径只由普通数据库 owner 提供；导入 reader 不接收模型传来的任意文件路径。
     var persistentDatabasePath: String { databaseURL.path }
+
+    // 与桌面 toolAccountScope 一致，SDK 号编码为字符串而非 JSON 数字。
+    static func toolScopeKey(sdkAppID: Int?, ownerUserID: String) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: [String(sdkAppID ?? 0), ownerUserID],
+                                               options: .withoutEscapingSlashes)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 网络字节只交给进程内 Core；卡片和未完成分片快照在同一 SQLite 事务落库。
+    func ingestToolFrame(frameJSON: String, peerUserID: String, remoteID: String?, createdAt: Date,
+                         nowMs: Int64, sdkAppID: Int?, ownerUserID: String) throws -> LocalChatToolFrameResult {
+        let owner = ownerUserID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let peer = peerUserID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty, !peer.isEmpty, peer != owner, nowMs >= 0,
+              nowMs <= 9_007_199_254_740_991, sdkAppID.map({ $0 > 0 }) ?? true,
+              createdAt.timeIntervalSince1970.isFinite
+        else { return LocalChatToolFrameResult(message: nil, inserted: false, applied: false, status: "invalid") }
+        let scope = Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: owner)
+        toolReducerLock.lock()
+        defer { toolReducerLock.unlock() }
+        do {
+            return try withDatabase { database in
+                try execute(database, sql: "BEGIN IMMEDIATE TRANSACTION")
+                do {
+                    let revision = try toolRevision(database, scope: scope)
+                    if loadedToolRevisions[scope] != revision {
+                        try restoreToolScope(database, scope: scope, sdkAppID: sdkAppID, owner: owner, nowMs: nowMs)
+                    }
+                    let request: [String: Any] = ["op": "process", "scopeKey": scope, "peerId": peer,
+                                                  "frameJson": frameJSON, "nowMs": nowMs]
+                    var response = try toolRequest(request)
+                    var stored: RemoteIMMessage?
+                    if response.status == "updated" {
+                        stored = try storedToolMessage(database, sdkAppID: sdkAppID, owner: owner,
+                                                       peer: peer, key: response.cardKey)
+                        if let stored, let prior = stored.toolCard,
+                           response.isNewCard || prior.completed ||
+                            response.card.map({ $0.lastSequence <= prior.lastSequence }) == true {
+                            // 最近页/32MiB预算可能漏掉古老 running 卡。必须先恢复其数据库基线，
+                            // 再重放原片段；不得把从空输出归并的 delta 覆盖累计输出。
+                            try restoreToolScope(database, scope: scope, sdkAppID: sdkAppID,
+                                                 owner: owner, nowMs: nowMs, priority: stored)
+                            response = try toolRequest(request)
+                            if response.status == "updated" && response.isNewCard {
+                                throw StoreError.database("Unable to restore the persisted tool baseline.")
+                            }
+                        }
+                    }
+                    guard ["partial", "duplicate", "updated", "ignored"].contains(response.status) else {
+                        try execute(database, sql: "ROLLBACK")
+                        invalidateToolScope(scope)
+                        return LocalChatToolFrameResult(message: nil, inserted: false, applied: false,
+                                                        status: response.status)
+                    }
+                    var message: RemoteIMMessage?
+                    var applied = false
+                    var inserted = false
+                    if response.status == "updated" {
+                        guard let card = response.card, card.cardKey == response.cardKey,
+                              card.scopeKey == scope, card.peerID == peer else {
+                            throw StoreError.database("Core returned a mismatched tool card.")
+                        }
+                        if stored == nil {
+                            stored = try storedToolMessage(database, sdkAppID: sdkAppID, owner: owner,
+                                                           peer: peer, key: card.cardKey)
+                        }
+                        if let previous = stored?.toolCard,
+                           previous.completed || previous.lastSequence >= card.lastSequence {
+                            throw StoreError.database("Tool update would regress its persisted baseline.")
+                        }
+                        let updated = RemoteIMMessage(id: stored?.id ?? UUID(), remoteID: stored?.remoteID ?? remoteID,
+                            fromUserID: peer, toUserID: owner, text: "[工具] " + card.title, toolCard: card,
+                            direction: .incoming, status: .received, createdAt: stored?.createdAt ?? createdAt)
+                        try insertMessages([updated], into: database, sdkAppID: sdkAppID, ownerUserID: owner)
+                        // insertMessages 可能还更新 revision，不能用最后一条 SQL 的 changes 代替卡片回执。
+                        message = try storedToolMessage(database, sdkAppID: sdkAppID, owner: owner,
+                                                        peer: peer, key: card.cardKey)
+                        guard message?.id == updated.id,
+                              message?.toolCard?.canonicalJSON == card.canonicalJSON else {
+                            throw StoreError.database("Tool card was not applied to its stable row.")
+                        }
+                        applied = true
+                        inserted = stored == nil
+                    }
+                    try saveToolPending(database, scope: scope, sdkAppID: sdkAppID, owner: owner, nowMs: nowMs)
+                    let committedRevision = try toolRevision(database, scope: scope)
+                    try execute(database, sql: "COMMIT")
+                    loadedToolRevisions[scope] = committedRevision
+                    return LocalChatToolFrameResult(message: message, inserted: inserted,
+                                                    applied: applied, status: response.status)
+                } catch {
+                    try? execute(database, sql: "ROLLBACK")
+                    throw error
+                }
+            }
+        } catch {
+            // Core 已消费但未提交的片段不能留在内存；下次由数据库快照恢复后重试原输入。
+            invalidateToolScope(scope)
+            throw error
+        }
+    }
+
+    private struct ToolResponse: Decodable {
+        let status: String
+        let cardKey: String
+        let isNewCard: Bool
+        let cardJson: String?
+        let snapshotJson: String?
+        let restored: Bool?
+        var card: RemoteIMToolCard? { cardJson.flatMap(RemoteIMToolCard.init(canonicalJSON:)) }
+    }
+
+    // 调用者持有 toolReducerLock，包含请求 JSON 的借用期及响应释放期。
+    private func toolRequest(_ request: [String: Any]) throws -> ToolResponse {
+        if toolReducer == nil { toolReducer = maiRemoteToolEventsCreate() }
+        guard let toolReducer else { throw StoreError.database("Unable to create the tool reducer.") }
+        let data = try JSONSerialization.data(withJSONObject: request, options: .withoutEscapingSlashes)
+        let json = String(decoding: data, as: UTF8.self)
+        guard let response = json.withCString({ maiRemoteToolEventsRequest(toolReducer, $0) }) else {
+            throw StoreError.database("Unable to allocate the tool reducer response.")
+        }
+        defer { maiRemoteToolEventsFree(response) }
+        return try JSONDecoder().decode(ToolResponse.self, from: Data(String(cString: response).utf8))
+    }
+
+    private func invalidateToolScope(_ scope: String) {
+        if toolReducer != nil { _ = try? toolRequest(["op": "clear", "scopeKey": scope]) }
+        loadedToolRevisions[scope] = nil
+        toolScopeOwners[scope] = nil
+    }
+
+    private func toolRevision(_ database: OpaquePointer, scope: String) throws -> Int64 {
+        let statement = try prepare(database, sql: "SELECT revision FROM im_tool_pending WHERE scope_key=?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(scope, to: statement, at: 1, database: database)
+        let step = sqlite3_step(statement)
+        if step == SQLITE_DONE { return 0 }
+        guard step == SQLITE_ROW else { throw databaseError(database) }
+        return sqlite3_column_int64(statement, 0)
+    }
+
+    private func advanceToolRevision(_ database: OpaquePointer, scope: String) throws {
+        let statement = try prepare(database, sql: "UPDATE im_tool_pending SET revision=revision+1 WHERE scope_key=?")
+        defer { sqlite3_finalize(statement) }
+        try bindText(scope, to: statement, at: 1, database: database)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError(database) }
+    }
+
+    private func restoreToolScope(_ database: OpaquePointer, scope: String, sdkAppID: Int?, owner: String,
+                                  nowMs: Int64, priority: RemoteIMMessage? = nil) throws {
+        invalidateToolScope(scope)
+        let statement = try prepare(database, sql: """
+            SELECT tool_card_json FROM messages WHERE sdk_app_id=? AND owner_user_id=?
+              AND group_id IS NULL AND tool_card_json IS NOT NULL
+            ORDER BY tool_card_completed ASC,created_at DESC,id DESC LIMIT 4096
+            """)
+        defer { sqlite3_finalize(statement) }
+        try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
+        try bindText(owner, to: statement, at: 2, database: database)
+        var cards: [RemoteIMToolCard] = []
+        var remaining = 32 * 1024 * 1024 - (priority?.toolCard?.canonicalJSON.utf8.count ?? 0)
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw databaseError(database) }
+            let json = textColumn(statement, at: 0)
+            guard json.utf8.count <= remaining, let card = RemoteIMToolCard(canonicalJSON: json),
+                  card.scopeKey == scope, card.cardKey != priority?.toolCard?.cardKey else { continue }
+            cards.append(card)
+            remaining -= json.utf8.count
+        }
+        // 活跃卡在查询预算内优先，所选集合从旧到新恢复，优先基线最后恢复。
+        for card in cards.reversed() {
+            _ = try toolRequest(["op": "restore", "scopeKey": scope, "peerId": card.peerID,
+                                 "cardJson": card.canonicalJSON])
+        }
+        if let card = priority?.toolCard {
+            let restored = try toolRequest(["op": "restore", "scopeKey": scope, "peerId": card.peerID,
+                                            "cardJson": card.canonicalJSON])
+            guard ["updated", "duplicate", "ignored"].contains(restored.status) else {
+                throw StoreError.database("Persisted tool baseline was rejected by Core.")
+            }
+        }
+        let pending = try prepare(database, sql: "SELECT snapshot_json FROM im_tool_pending WHERE scope_key=?")
+        defer { sqlite3_finalize(pending) }
+        try bindText(scope, to: pending, at: 1, database: database)
+        let step = sqlite3_step(pending)
+        if step == SQLITE_ROW {
+            // Core 恢复原 startedAt，重启的 nowMs 只用于 TTL 判定，不给旧片段续期。
+            _ = try toolRequest(["op": "restore_pending", "scopeKey": scope,
+                                 "snapshotJson": textColumn(pending, at: 0), "nowMs": nowMs])
+        } else if step != SQLITE_DONE { throw databaseError(database) }
+        toolScopeOwners[scope] = owner
+        loadedToolRevisions[scope] = try toolRevision(database, scope: scope)
+    }
+
+    private func saveToolPending(_ database: OpaquePointer, scope: String, sdkAppID: Int?, owner: String,
+                                 nowMs: Int64) throws {
+        let response = try toolRequest(["op": "export_pending", "scopeKey": scope, "nowMs": nowMs])
+        guard response.status == "updated", let snapshot = response.snapshotJson else {
+            throw StoreError.database("Unable to export pending tool fragments.")
+        }
+        let statement = try prepare(database, sql: """
+            INSERT INTO im_tool_pending(scope_key,sdk_app_id,owner_user_id,snapshot_json,revision,updated_at_ms)
+            VALUES(?,?,?,?,1,?) ON CONFLICT(scope_key) DO UPDATE SET snapshot_json=excluded.snapshot_json,
+              revision=im_tool_pending.revision+1,updated_at_ms=excluded.updated_at_ms
+            """)
+        defer { sqlite3_finalize(statement) }
+        try bindText(scope, to: statement, at: 1, database: database)
+        try bindText(accountKey(for: sdkAppID), to: statement, at: 2, database: database)
+        try bindText(owner, to: statement, at: 3, database: database)
+        try bindText(snapshot, to: statement, at: 4, database: database)
+        sqlite3_bind_int64(statement, 5, nowMs)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError(database) }
+    }
+
+    private func storedToolMessage(_ database: OpaquePointer, sdkAppID: Int?, owner: String,
+                                   peer: String, key: String) throws -> RemoteIMMessage? {
+        let statement = try prepare(database, sql: """
+            SELECT id,remote_id,from_user,to_user,text,direction,status,created_at,
+              voice_attachment,image_attachment,file_attachment,video_attachment,
+              approval_request,approval_decision,caption_above,quote,media_caption,group_id,tool_card_json
+            FROM messages WHERE sdk_app_id=? AND owner_user_id=? AND peer_user_id=?
+              AND tool_card_key=? AND group_id IS NULL LIMIT 1
+            """)
+        defer { sqlite3_finalize(statement) }
+        for (index, value) in [accountKey(for: sdkAppID), owner, peer, key].enumerated() {
+            try bindText(value, to: statement, at: Int32(index + 1), database: database)
+        }
+        let step = sqlite3_step(statement)
+        if step == SQLITE_DONE { return nil }
+        guard step == SQLITE_ROW, let message = decodeMessage(from: statement),
+              message.fromUserID == peer, message.toUserID == owner, message.direction == .incoming,
+              message.toolCard?.scopeKey == Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: owner)
+        else { throw StoreError.database("Stored tool row does not match its identity.") }
+        return message
+    }
 
     /// 同一写事务完成 remote/local ID 的实际成员检查与首次插入；UI 工作集不能代替数据库回执。
     func insertIncomingMetadata(_ message: RemoteIMMessage, sdkAppID: Int?, ownerUserID: String)
@@ -587,7 +842,7 @@ final class LocalChatHistoryStore {
                 let statement = try prepare(database, sql: """
                     SELECT id,remote_id,from_user,to_user,text,direction,status,created_at,
                            voice_attachment,image_attachment,file_attachment,video_attachment,
-                           approval_request,approval_decision,caption_above,quote,media_caption,group_id
+                           approval_request,approval_decision,caption_above,quote,media_caption,group_id,tool_card_json
                     FROM messages WHERE sdk_app_id=? AND owner_user_id=? AND group_id IS NULL
                       AND \(hasRemote ? "remote_id=?" : "id=?") LIMIT 1
                     """)
@@ -769,6 +1024,8 @@ final class LocalChatHistoryStore {
     }
 
     func purgeAccount(ownerUserID: String, sdkAppID: Int? = nil) throws {
+        toolReducerLock.lock()
+        defer { toolReducerLock.unlock() }
         let owner = ownerUserID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !owner.isEmpty else { return }
         var ownedPaths = Set<String>()
@@ -818,12 +1075,17 @@ final class LocalChatHistoryStore {
                 guard sqlite3_step(groupDeletion) == SQLITE_DONE else {
                     throw databaseError(database)
                 }
+                let pendingDeletion = try prepare(database, sql: "DELETE FROM im_tool_pending WHERE owner_user_id=?")
+                defer { sqlite3_finalize(pendingDeletion) }
+                try bindText(owner, to: pendingDeletion, at: 1, database: database)
+                guard sqlite3_step(pendingDeletion) == SQLITE_DONE else { throw databaseError(database) }
                 try execute(database, sql: "COMMIT")
             } catch {
                 try? execute(database, sql: "ROLLBACK")
                 throw error
             }
         }
+        for scope in toolScopeOwners.filter({ $0.value == owner }).map(\.key) { invalidateToolScope(scope) }
         for path in ownedPaths.subtracting(otherPaths) {
             for category in RemoteIMMediaStorage.Category.allCases {
                 let resolved = RemoteIMMediaStorage.resolvedPath(from: path, category: category)
@@ -865,7 +1127,7 @@ final class LocalChatHistoryStore {
                 sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ?
                   AND peer_user_id = ? AND group_id IS NULL
@@ -934,7 +1196,7 @@ final class LocalChatHistoryStore {
                 sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ? AND peer_user_id = ? AND group_id IS NULL
                 ORDER BY created_at DESC, id DESC
@@ -987,7 +1249,7 @@ final class LocalChatHistoryStore {
             let statement = try prepare(database, sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ? AND group_id = ?
                   \(cursorClause)
@@ -1036,7 +1298,7 @@ final class LocalChatHistoryStore {
             let statement = try prepare(database, sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ? AND group_id = ?
                 ORDER BY created_at DESC, id DESC
@@ -1156,7 +1418,7 @@ final class LocalChatHistoryStore {
                 sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id,
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json,
                        CASE
                            WHEN peer_user_id IS NULL OR peer_user_id = '' THEN
                                CASE WHEN from_user = owner_user_id THEN to_user ELSE from_user END
@@ -1182,7 +1444,7 @@ final class LocalChatHistoryStore {
             while true {
                 switch sqlite3_step(statement) {
                 case SQLITE_ROW:
-                    let peerUserID = textColumn(statement, at: 18)
+                    let peerUserID = textColumn(statement, at: 19)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if !peerUserID.isEmpty, let message = decodeMessage(from: statement) {
                         hits.append(LocalChatHistorySearchHit(
@@ -1254,10 +1516,10 @@ final class LocalChatHistoryStore {
                 sql: """
                 SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
                        voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id
+                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
                 FROM messages
                 WHERE sdk_app_id = ? AND owner_user_id = ?
-                  AND peer_user_id = ? AND remote_id = ? AND group_id IS NULL
+                  AND peer_user_id = ? AND (remote_id = ? OR tool_card_key = ?) AND group_id IS NULL
                 ORDER BY created_at DESC, id DESC
                 LIMIT 1
                 """
@@ -1267,9 +1529,13 @@ final class LocalChatHistoryStore {
             try bindText(cleanOwnerUserID, to: statement, at: 2, database: database)
             try bindText(cleanPeerUserID, to: statement, at: 3, database: database)
             try bindText(cleanRemoteID, to: statement, at: 4, database: database)
+            try bindText(cleanRemoteID, to: statement, at: 5, database: database)
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                return decodeMessage(from: statement)
+                guard let message = decodeMessage(from: statement) else { return nil }
+                if let card = message.toolCard,
+                   card.scopeKey != Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: cleanOwnerUserID) { return nil }
+                return message
             case SQLITE_DONE:
                 return nil
             default:
@@ -1283,6 +1549,8 @@ final class LocalChatHistoryStore {
     func applyMutations(
         _ mutations: [LocalChatHistoryMutation]
     ) throws -> LocalChatHistorySaveResult {
+        toolReducerLock.lock()
+        defer { toolReducerLock.unlock() }
         let startedAt = ProcessInfo.processInfo.systemUptime
         let validMutations = mutations.filter { !$0.account.ownerUserID.isEmpty }
         guard !validMutations.isEmpty else {
@@ -1340,11 +1608,15 @@ final class LocalChatHistoryStore {
                 try execute(database, sql: "COMMIT")
             } catch {
                 try? execute(database, sql: "ROLLBACK")
+                for account in accounts {
+                    invalidateToolScope(Self.toolScopeKey(sdkAppID: account.sdkAppID, ownerUserID: account.ownerUserID))
+                }
                 throw error
             }
         }
 
         for account in accounts {
+            invalidateToolScope(Self.toolScopeKey(sdkAppID: account.sdkAppID, ownerUserID: account.ownerUserID))
             try? fileManager.removeItem(
                 at: legacyFileURL(
                     sdkAppID: account.sdkAppID,
@@ -1386,7 +1658,16 @@ final class LocalChatHistoryStore {
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw databaseError(database)
         }
-        return Int(sqlite3_changes(database))
+        let removed = Int(sqlite3_changes(database))
+        let scope = Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID)
+        let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        if loadedToolRevisions[scope] != (try toolRevision(database, scope: scope)) {
+            try restoreToolScope(database, scope: scope, sdkAppID: sdkAppID, owner: ownerUserID, nowMs: now)
+        }
+        let response = try toolRequest(["op": "clear_peer", "scopeKey": scope, "peerId": cleanPeerUserID])
+        guard response.status == "updated" else { throw StoreError.database("Unable to clear peer tool state.") }
+        try saveToolPending(database, scope: scope, sdkAppID: sdkAppID, owner: ownerUserID, nowMs: now)
+        return removed
     }
 
     private func removeMessage(
@@ -1404,7 +1685,9 @@ final class LocalChatHistoryStore {
         try bindText(ownerUserID, to: statement, at: 2, database: database)
         try bindText(id.uuidString, to: statement, at: 3, database: database)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw databaseError(database) }
-        return Int(sqlite3_changes(database))
+        let removed = Int(sqlite3_changes(database))
+        try advanceToolRevision(database, scope: Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID))
+        return removed
     }
 
     /// 把消息正文和附件元数据写入本地 SQLite。
@@ -1425,7 +1708,7 @@ final class LocalChatHistoryStore {
                   text = excluded.text,
                   direction = excluded.direction,
                   status = excluded.status,
-                  created_at = excluded.created_at,
+                  created_at = CASE WHEN messages.tool_card_json IS NOT NULL THEN messages.created_at ELSE excluded.created_at END,
                   voice_attachment = excluded.voice_attachment,
                   image_attachment = excluded.image_attachment,
                   file_attachment = excluded.file_attachment,
@@ -1436,7 +1719,14 @@ final class LocalChatHistoryStore {
                   quote = excluded.quote,
                   media_caption = excluded.media_caption,
                   peer_user_id = excluded.peer_user_id,
-                  group_id = excluded.group_id
+                  group_id = excluded.group_id,
+                  tool_card_json = excluded.tool_card_json,
+                  tool_card_key = excluded.tool_card_key,
+                  tool_card_sequence = excluded.tool_card_sequence,
+                  tool_card_completed = excluded.tool_card_completed
+              WHERE messages.tool_card_json IS NULL OR
+                  (excluded.tool_card_json IS NOT NULL AND messages.tool_card_key = excluded.tool_card_key
+                   AND messages.tool_card_completed = 0 AND excluded.tool_card_sequence > messages.tool_card_sequence)
               """
             : "DO NOTHING"
         let statement = try prepare(
@@ -1447,14 +1737,22 @@ final class LocalChatHistoryStore {
                 direction, status, created_at,
                 voice_attachment, image_attachment, file_attachment, video_attachment,
                 approval_request, approval_decision, caption_above, quote,
-                media_caption, peer_user_id, group_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                media_caption, peer_user_id, group_id,
+                tool_card_json, tool_card_key, tool_card_sequence, tool_card_completed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(sdk_app_id, owner_user_id, id) \(conflictClause)
             """
         )
         defer { sqlite3_finalize(statement) }
 
         for message in messages {
+            if let card = message.toolCard {
+                guard card.scopeKey == Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID),
+                      card.peerID == message.fromUserID, message.toUserID == ownerUserID,
+                      message.direction == .incoming, message.groupID == nil,
+                      card.lastSequence <= UInt64(Int64.max)
+                else { throw LocalChatMessageQueryError.invalid("Tool card does not match this stored account.") }
+            }
             sqlite3_reset(statement)
             sqlite3_clear_bindings(statement)
             let incoming = message.direction == .incoming
@@ -1541,8 +1839,15 @@ final class LocalChatHistoryStore {
                 try bindText(peerUserID, to: statement, at: 20, database: database)
                 sqlite3_bind_null(statement, 21)
             }
+            try bindOptionalText(message.toolCard?.canonicalJSON, to: statement, at: 22, database: database)
+            try bindOptionalText(message.toolCard?.cardKey, to: statement, at: 23, database: database)
+            sqlite3_bind_int64(statement, 24, Int64(message.toolCard?.lastSequence ?? 0))
+            sqlite3_bind_int(statement, 25, message.toolCard?.completed == true ? 1 : 0)
             guard sqlite3_step(statement) == SQLITE_DONE else {
                 throw databaseError(database)
+            }
+            if message.toolCard != nil && sqlite3_changes(database) > 0 {
+                try advanceToolRevision(database, scope: Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: ownerUserID))
             }
         }
     }
@@ -1650,6 +1955,7 @@ final class LocalChatHistoryStore {
             videoAttachment: videoAttachment,
             approvalRequest: approvalRequest,
             approvalDecision: approvalDecision,
+            toolCard: optionalTextColumn(statement, at: 18).flatMap(RemoteIMToolCard.init(canonicalJSON:)),
             direction: direction,
             status: status,
             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 7))
@@ -1713,6 +2019,10 @@ final class LocalChatHistoryStore {
                 media_caption TEXT,
                 peer_user_id TEXT,
                 group_id TEXT,
+                tool_card_json TEXT,
+                tool_card_key TEXT,
+                tool_card_sequence INTEGER NOT NULL DEFAULT 0,
+                tool_card_completed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (sdk_app_id, owner_user_id, id)
             )
             """
@@ -1762,6 +2072,24 @@ final class LocalChatHistoryStore {
         if try !columnExists("media_caption", in: "messages", database: database) {
             try execute(database, sql: "ALTER TABLE messages ADD COLUMN media_caption TEXT")
         }
+        for (column, type) in [("tool_card_json", "TEXT"), ("tool_card_key", "TEXT"),
+                               ("tool_card_sequence", "INTEGER NOT NULL DEFAULT 0"),
+                               ("tool_card_completed", "INTEGER NOT NULL DEFAULT 0")] {
+            if try !columnExists(column, in: "messages", database: database) {
+                try execute(database, sql: "ALTER TABLE messages ADD COLUMN \(column) \(type)")
+            }
+        }
+        try execute(database, sql: """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_tool_card
+            ON messages(sdk_app_id,owner_user_id,peer_user_id,tool_card_key)
+            WHERE tool_card_key IS NOT NULL
+            """)
+        try execute(database, sql: """
+            CREATE TABLE IF NOT EXISTS im_tool_pending (
+                scope_key TEXT PRIMARY KEY, sdk_app_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+                snapshot_json TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL
+            )
+            """)
         if previousSchemaVersion < 3 {
             try execute(
                 database,
@@ -1803,8 +2131,8 @@ final class LocalChatHistoryStore {
             ON messages(sdk_app_id, owner_user_id, group_id, created_at DESC, id DESC)
             """
         )
-        if previousSchemaVersion < 10 {
-            try execute(database, sql: "PRAGMA user_version = 10")
+        if previousSchemaVersion < 11 {
+            try execute(database, sql: "PRAGMA user_version = 11")
         }
         // 普通启动/写入时一次性建立只读 IM 查询索引；query worker 不改 schema 或 journal。
         try execute(database, sql: """
@@ -2044,6 +2372,12 @@ actor LocalChatHistoryPersistence {
     }
 
     func prepareDatabase() throws { try store.prepareDatabase() }
+
+    func ingestToolFrame(frameJSON: String, peerUserID: String, remoteID: String?, createdAt: Date,
+                         nowMs: Int64, sdkAppID: Int?, ownerUserID: String) throws -> LocalChatToolFrameResult {
+        try store.ingestToolFrame(frameJSON: frameJSON, peerUserID: peerUserID, remoteID: remoteID,
+                                 createdAt: createdAt, nowMs: nowMs, sdkAppID: sdkAppID, ownerUserID: ownerUserID)
+    }
 
     func insertIncomingMetadata(_ message: RemoteIMMessage, sdkAppID: Int?, ownerUserID: String)
         throws -> LocalChatIncomingMetadataResult {

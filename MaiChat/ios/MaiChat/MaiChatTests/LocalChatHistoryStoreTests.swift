@@ -6,6 +6,482 @@ import XCTest
 import SQLite3
 
 final class LocalChatHistoryStoreTests: XCTestCase {
+    private func ownedToolFrames(kind: String = "tool_started", sequence: Int = 0,
+                                 call: String = "owned-call", transfer: String = "owned-transfer",
+                                 output: String = "Owned output", parts: Int = 1) throws -> [String] {
+        var event: [String: Any] = ["protocolVersion": 1, "provider": "codex", "sessionId": "owned-source",
+            "threadId": "owned-thread", "turnId": "owned-turn", "itemId": call,
+            "messageId": "owned-event-\(call)-\(sequence)", "toolType": "commandExecution",
+            "kind": kind, "sequence": sequence]
+        if kind == "tool_output_delta" {
+            event["delta"] = output
+            event["outputKind"] = "output"
+        } else {
+            event["truncated"] = false
+            event["originalBytes"] = 0
+            event["item"] = ["id": call, "type": "commandExecution", "command": "Owned command",
+                "status": kind == "tool_started" ? "inProgress" : "completed",
+                "aggregatedOutput": kind == "tool_started" ? NSNull() : output as Any,
+                "exitCode": kind == "tool_started" ? NSNull() : 0 as Any]
+        }
+        let bytes = try JSONSerialization.data(withJSONObject: event, options: .sortedKeys)
+        let chunk = (bytes.count + parts - 1) / parts
+        return try (0..<parts).map { index in
+            let begin = min(index * chunk, bytes.count), end = min((index + 1) * chunk, bytes.count)
+            let frame: [String: Any] = ["namespace": "multi-ai-code-tool", "version": 1,
+                "transferId": transfer, "sourceSessionId": "owned-source", "partIndex": index,
+                "partCount": parts, "data": bytes.subdata(in: begin..<end).base64EncodedString()]
+            return String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self)
+        }
+    }
+
+    private func ingestOwnedTool(_ frame: String, into store: LocalChatHistoryStore,
+                                  owner: String = "ios-master", peer: String = "target",
+                                  remoteID: String? = "owned-sdk-frame", nowMs: Int64? = nil)
+        throws -> LocalChatToolFrameResult {
+        try store.ingestToolFrame(frameJSON: frame, peerUserID: peer, remoteID: remoteID,
+            createdAt: Date(timeIntervalSince1970: 100),
+            nowMs: nowMs ?? Int64((Date().timeIntervalSince1970 * 1000).rounded()),
+            sdkAppID: 1_600_148_979, ownerUserID: owner)
+    }
+
+    func testToolFrameUpdatesUseOneStableRowAndKeepTerminalSequenceAcrossRestart() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let start = try ownedToolFrames()[0]
+        let first = try ingestOwnedTool(start, into: store)
+        XCTAssertTrue(first.inserted && first.applied)
+        let original = try XCTUnwrap(first.message)
+        XCTAssertEqual(original.toolCard?.scopeKey, "[\"1600148979\",\"ios-master\"]")
+        let duplicate = try ingestOwnedTool(start, into: store)
+        XCTAssertFalse(duplicate.inserted || duplicate.applied)
+        let updateFrame = try ownedToolFrames(kind: "tool_output_delta", sequence: 1, transfer: "owned-delta")[0]
+        let restarted = LocalChatHistoryStore(baseDirectoryURL: root)
+        let delta = try ingestOwnedTool(updateFrame, into: restarted, remoteID: "different-sdk-frame")
+        XCTAssertFalse(delta.inserted)
+        XCTAssertTrue(delta.applied)
+        XCTAssertEqual(delta.message?.id, original.id)
+        XCTAssertEqual(delta.message?.createdAt, original.createdAt)
+        XCTAssertEqual(delta.message?.remoteID, original.remoteID)
+        XCTAssertEqual(delta.message?.toolCard?.output, "Owned output")
+        let finish = try ownedToolFrames(kind: "tool_completed", sequence: 2, transfer: "owned-finish", output: "Owned final")[0]
+        let final = try ingestOwnedTool(finish, into: restarted)
+        XCTAssertEqual(final.message?.id, original.id)
+        XCTAssertTrue(final.message?.toolCard?.completed == true)
+        let late = try ownedToolFrames(kind: "tool_output_delta", sequence: 3, transfer: "owned-late")[0]
+        let ignored = try ingestOwnedTool(late, into: LocalChatHistoryStore(baseDirectoryURL: root))
+        XCTAssertFalse(ignored.applied || ignored.inserted)
+        var reopening = try XCTUnwrap(final.message)
+        var stale = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(XCTUnwrap(reopening.toolCard).canonicalJSON.utf8)) as? [String: Any])
+        stale["sequence"] = 3; stale["phase"] = "running"; stale["running"] = true; stale["completed"] = false
+        reopening.toolCard = RemoteIMToolCard(canonicalJSON: String(decoding:
+            try JSONSerialization.data(withJSONObject: stale), as: UTF8.self))
+        try persist([reopening], in: store)
+        let page = try store.loadConversationPage(sdkAppID: 1_600_148_979, ownerUserID: "ios-master",
+                                                  peerUserID: "target", before: nil, limit: 20)
+        XCTAssertEqual(page.messages.count, 1)
+        XCTAssertEqual(page.messages[0].toolCard?.output, "Owned final")
+        XCTAssertEqual(page.messages[0].toolCard?.lastSequence, 2)
+    }
+
+    func testToolFramePersistenceActorReturnsOnlyCommittedCanonicalRows() async throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = LocalChatHistoryStore(baseDirectoryURL: root).makePersistence()
+        let frames = try ownedToolFrames(parts: 2)
+        let partial = try await writer.ingestToolFrame(frameJSON: frames[0], peerUserID: "target", remoteID: nil,
+            createdAt: Date(timeIntervalSince1970: 100), nowMs: 1000, sdkAppID: 1_600_148_979, ownerUserID: "ios-master")
+        XCTAssertNil(partial.message)
+        XCTAssertFalse(partial.inserted || partial.applied)
+        let complete = try await writer.ingestToolFrame(frameJSON: frames[1], peerUserID: "target", remoteID: nil,
+            createdAt: Date(timeIntervalSince1970: 100), nowMs: 1100, sdkAppID: 1_600_148_979, ownerUserID: "ios-master")
+        XCTAssertTrue(complete.inserted && complete.applied)
+        XCTAssertNotNil(complete.message?.toolCard)
+    }
+
+    func testToolPendingFragmentsSurviveStoreReopenWithoutRenewingTTL() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let frames = try ownedToolFrames(parts: 2)
+        let first = try ingestOwnedTool(frames[0], into: LocalChatHistoryStore(baseDirectoryURL: root), nowMs: 1000)
+        XCTAssertEqual(first.status, "partial")
+        XCTAssertNil(first.message)
+        let complete = try ingestOwnedTool(frames[1], into: LocalChatHistoryStore(baseDirectoryURL: root), nowMs: 1100)
+        XCTAssertTrue(complete.inserted && complete.applied)
+        let expiredFrames = try ownedToolFrames(call: "owned-expired", transfer: "owned-expired-transfer", parts: 2)
+        _ = try ingestOwnedTool(expiredFrames[0], into: LocalChatHistoryStore(baseDirectoryURL: root), nowMs: 2000)
+        let expired = try ingestOwnedTool(expiredFrames[1], into: LocalChatHistoryStore(baseDirectoryURL: root), nowMs: 122_000)
+        XCTAssertEqual(expired.status, "partial")
+        XCTAssertFalse(expired.applied || expired.inserted)
+    }
+
+    func testToolCardAndPendingSnapshotRollbackTogetherAndReplayAfterDatabaseFailure() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let frames = try ownedToolFrames(parts: 2)
+        _ = try ingestOwnedTool(frames[0], into: store)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("messages.sqlite3").path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        defer { sqlite3_close(database) }
+        try executeSQLite(database, sql: """
+            CREATE TRIGGER owned_tool_failure BEFORE INSERT ON messages
+            WHEN NEW.tool_card_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'owned tool failure'); END;
+            """)
+        XCTAssertThrowsError(try ingestOwnedTool(frames[1], into: store))
+        try executeSQLite(database, sql: "DROP TRIGGER owned_tool_failure")
+        let repaired = try ingestOwnedTool(frames[1], into: store)
+        XCTAssertTrue(repaired.inserted && repaired.applied)
+        XCTAssertNotNil(repaired.message?.toolCard)
+    }
+
+    func testToolScopesStayIndependentAndWrongPeerCannotJoinAnotherPeersFragments() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let frames = try ownedToolFrames(parts: 2)
+        _ = try ingestOwnedTool(frames[0], into: store)
+        let otherOwner = try ingestOwnedTool(frames[1], into: store, owner: "other-owner")
+        XCTAssertEqual(otherOwner.status, "partial")
+        let otherPeer = try ingestOwnedTool(frames[1], into: store, peer: "other-peer")
+        XCTAssertEqual(otherPeer.status, "partial")
+        let complete = try ingestOwnedTool(frames[1], into: store)
+        XCTAssertTrue(complete.inserted)
+        XCTAssertEqual(complete.message?.toUserID, "ios-master")
+        let selfPeer = try ingestOwnedTool(frames[0], into: store, peer: "ios-master")
+        XCTAssertEqual(selfPeer.status, "invalid")
+        for raw in ["ordinary custom data", "{}", "{\"namespace\":\"multi-ai-code-tool\"}"] {
+            let rejected = try ingestOwnedTool(raw, into: store)
+            XCTAssertFalse(rejected.inserted || rejected.applied)
+            XCTAssertNil(rejected.message)
+        }
+    }
+
+    func testToolMetadataCannotBeErasedByLegacyNilOrOlderSnapshotsAndCardKeyResolvesQuotes() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let first = try XCTUnwrap(ingestOwnedTool(ownedToolFrames()[0], into: store, remoteID: nil).message)
+        let frame = try ownedToolFrames(kind: "tool_output_delta", sequence: 1, transfer: "owned-update")[0]
+        let updated = try XCTUnwrap(ingestOwnedTool(frame, into: store).message)
+        var legacy = first
+        legacy.toolCard = nil
+        legacy.text = "Owned legacy snapshot"
+        try persist([legacy], in: store)
+        try persist([first], in: store)
+        let found = try store.message(remoteID: XCTUnwrap(updated.toolCard?.cardKey), sdkAppID: 1_600_148_979,
+                                      ownerUserID: "ios-master", peerUserID: "target")
+        XCTAssertEqual(found?.id, first.id)
+        XCTAssertEqual(found?.toolCard?.lastSequence, 1)
+        XCTAssertEqual(found?.toolCard?.output, "Owned output")
+        XCTAssertNil(try store.message(remoteID: XCTUnwrap(updated.toolCard?.cardKey), sdkAppID: 1_600_148_979,
+                                      ownerUserID: "other-owner", peerUserID: "target"))
+    }
+
+    func testToolRevisionReloadsOtherStoreUpdatesBeforeAppendingOutput() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = LocalChatHistoryStore(baseDirectoryURL: root), b = LocalChatHistoryStore(baseDirectoryURL: root)
+        let first = try ingestOwnedTool(ownedToolFrames()[0], into: a)
+        _ = try ingestOwnedTool(ownedToolFrames(kind: "tool_output_delta", sequence: 1, transfer: "owned-one", output: "one")[0], into: b)
+        let second = try ingestOwnedTool(ownedToolFrames(kind: "tool_output_delta", sequence: 2, transfer: "owned-two", output: "two")[0], into: a)
+        XCTAssertEqual(second.message?.id, first.message?.id)
+        XCTAssertEqual(second.message?.toolCard?.output, "onetwo")
+    }
+
+    func testRemovingPeerAndPurgingAccountDoNotReviveCachedPendingFragments() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let a = try ownedToolFrames(call: "owned-a", transfer: "owned-a", parts: 2)
+        let b = try ownedToolFrames(call: "owned-b", transfer: "owned-b", parts: 2)
+        _ = try ingestOwnedTool(a[0], into: store)
+        _ = try ingestOwnedTool(b[0], into: store, peer: "other-peer")
+        _ = try store.applyMutations([.removeConversation(peerUserID: "target", sdkAppID: 1_600_148_979, ownerUserID: "ios-master")])
+        XCTAssertFalse(try ingestOwnedTool(a[1], into: store).applied)
+        XCTAssertTrue(try ingestOwnedTool(b[1], into: store, peer: "other-peer").inserted)
+        try store.purgeAccount(ownerUserID: "ios-master", sdkAppID: 1_600_148_979)
+        XCTAssertFalse(try ingestOwnedTool(a[0], into: store).applied)
+        let page = try store.loadConversationPage(sdkAppID: 1_600_148_979, ownerUserID: "ios-master",
+                                                  peerUserID: "other-peer", before: nil, limit: 20)
+        XCTAssertTrue(page.messages.isEmpty)
+    }
+
+    func testAncientRunningToolKeepsAccumulatedOutputBeyondRecent4096Rows() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        _ = try ingestOwnedTool(ownedToolFrames()[0], into: store)
+        let baseline = try XCTUnwrap(ingestOwnedTool(
+            ownedToolFrames(kind: "tool_output_delta", sequence: 1, transfer: "owned-prefix", output: "prefix")[0], into: store).message)
+        let card = try XCTUnwrap(baseline.toolCard)
+        let canonical = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(card.canonicalJSON.utf8)) as? [String: Any])
+        let newer = try (0..<4096).map { index -> RemoteIMMessage in
+            var value = canonical
+            let item = "owned-newer-\(index)"
+            let keyParts = [card.scopeKey, card.peerID, card.sourceSessionID, card.threadID, card.turnID, item]
+            value["cardKey"] = "tool-card:" + String(decoding: try JSONSerialization.data(withJSONObject: keyParts, options: .withoutEscapingSlashes), as: UTF8.self)
+            value["itemId"] = item
+            var detail = try XCTUnwrap(value["item"] as? [String: Any])
+            detail["id"] = item
+            detail["status"] = "completed"
+            value["item"] = detail
+            value["phase"] = "completed"; value["running"] = false; value["completed"] = true
+            value["output"] = ""
+            let cloned = try XCTUnwrap(RemoteIMToolCard(canonicalJSON: String(decoding:
+                JSONSerialization.data(withJSONObject: value), as: UTF8.self)))
+            return RemoteIMMessage(fromUserID: "target", toUserID: "ios-master", text: "Owned newer tool",
+                toolCard: cloned, direction: .incoming, status: .received,
+                createdAt: Date(timeIntervalSince1970: 200 + Double(index)))
+        }
+        try persist(newer, in: store)
+        let result = try ingestOwnedTool(ownedToolFrames(kind: "tool_output_delta", sequence: 2,
+            transfer: "owned-suffix", output: "suffix")[0], into: LocalChatHistoryStore(baseDirectoryURL: root))
+        XCTAssertTrue(result.applied)
+        XCTAssertFalse(result.inserted)
+        XCTAssertEqual(result.message?.id, baseline.id)
+        XCTAssertEqual(result.message?.toolCard?.output, "prefixsuffix")
+    }
+
+    private func assertMetadataFenceError(_ fence: IMIngressPersistenceFence,
+                                          account: String = "owned", peer: String = "target", code: String,
+                                          file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try fence.capture(accountTag: account, peerID: peer), file: file, line: line) {
+            XCTAssertEqual(($0 as? LocalChatMessageQueryError)?.code, code, file: file, line: line)
+        }
+    }
+
+    func testMetadataFenceCancelRemovesOnlyItsPendingObligation() async throws {
+        let fence = IMIngressPersistenceFence(), generation = UUID()
+        fence.activate(accountTag: "owned", generation: generation)
+        let control = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:control"))
+        let waiting = try fence.capture(accountTag: "owned", peerID: "target")
+        fence.cancel(control)
+        fence.cancel(control)
+        fence.finish(control, persisted: false)
+        try await fence.wait(waiting, deadline: DispatchTime.now().uptimeNanoseconds)
+
+        let failed = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:real-row"))
+        fence.finish(failed, persisted: false)
+        let skippedRetry = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:real-row"))
+        fence.cancel(skippedRetry)
+        fence.cancel(failed)
+        // 撤销不能伪装成成功；被撤销票据的迟到完成也不能修复真实 DB 失败。
+        fence.finish(skippedRetry, persisted: true)
+        assertMetadataFenceError(fence, code: "history_persistence_failed")
+        fence.finish(failed, persisted: true)
+        let repaired = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(repaired, deadline: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    func testMetadataFenceClearPeerInvalidatesOnlyItsOldTicketsAndCapture() async throws {
+        let fence = IMIngressPersistenceFence(), generation = UUID()
+        fence.activate(accountTag: "owned", generation: generation)
+        let old = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:row"))
+        let oldPending = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:old-pending"))
+        let oldCapture = try fence.capture(accountTag: "owned", peerID: "target")
+        let other = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "other", sourceID: "sdk:other"))
+        let otherCapture = try fence.capture(accountTag: "owned", peerID: "other")
+        fence.finish(old, persisted: false)
+        fence.finish(other, persisted: false)
+        fence.clearPeer(accountTag: "previous-owner", generation: generation, peerID: "target")
+        fence.clearPeer(accountTag: "owned", generation: UUID(), peerID: "target")
+        assertMetadataFenceError(fence, code: "history_persistence_failed")
+
+        fence.clearPeer(accountTag: "owned", generation: generation, peerID: "target")
+        let empty = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(empty, deadline: DispatchTime.now().uptimeNanoseconds)
+        do {
+            try await fence.wait(oldCapture, deadline: DispatchTime.now().uptimeNanoseconds)
+            XCTFail("清历史之前的 capture 不能接纳新 peer 代际")
+        } catch let error as LocalChatMessageQueryError { XCTAssertEqual(error.code, "canceled") }
+        let current = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:row"))
+        XCTAssertNotEqual(old.peerGeneration, current.peerGeneration)
+        fence.finish(current, persisted: false)
+        fence.finish(old, persisted: true)
+        fence.finish(oldPending, persisted: false)
+        fence.cancel(oldPending)
+        assertMetadataFenceError(fence, code: "history_persistence_failed")
+        fence.finish(current, persisted: true)
+        let complete = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(complete, deadline: DispatchTime.now().uptimeNanoseconds)
+        assertMetadataFenceError(fence, peer: "other", code: "history_persistence_failed")
+        fence.finish(other, persisted: true)
+        // 另一个 peer 的旧 capture 仍属于当前代际，清理目标 peer 不应取消它。
+        try await fence.wait(otherCapture, deadline: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    func testMetadataFenceOverflowSettlesEachTicketExactlyOnce() async throws {
+        let fence = IMIngressPersistenceFence(), generation = UUID()
+        fence.activate(accountTag: "owned", generation: generation)
+        for index in 0..<4096 {
+            let ticket = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+                peerID: "capacity", sourceID: "sdk:capacity-\(index)"))
+            XCTAssertTrue(ticket.tracked)
+        }
+        let first = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:first-overflow"))
+        let second = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:second-overflow"))
+        XCTAssertFalse(first.tracked)
+        XCTAssertFalse(second.tracked)
+        fence.cancel(first)
+        fence.cancel(first)
+        fence.finish(first, persisted: true)
+        fence.finish(first, persisted: false)
+        assertMetadataFenceError(fence, code: "busy")
+        fence.finish(second, persisted: false)
+        assertMetadataFenceError(fence, code: "history_persistence_failed")
+        fence.finish(second, persisted: true)
+        let complete = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(complete, deadline: DispatchTime.now().uptimeNanoseconds)
+
+        let older = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:same-overflow-row"))
+        let newer = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:same-overflow-row"))
+        fence.finish(newer, persisted: true)
+        fence.finish(newer, persisted: true)
+        assertMetadataFenceError(fence, code: "busy")
+        // 包括 overflow 在内，较新的真实成功会盖住较旧的迟到失败。
+        fence.finish(older, persisted: false)
+        let ordered = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(ordered, deadline: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    func testMetadataFenceOldOverflowCannotSettleNewPeerGeneration() async throws {
+        let fence = IMIngressPersistenceFence(), generation = UUID()
+        fence.activate(accountTag: "owned", generation: generation)
+        for index in 0..<4096 {
+            _ = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+                peerID: "capacity", sourceID: "sdk:capacity-\(index)"))
+        }
+        let old = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:same-row"))
+        XCTAssertFalse(old.tracked)
+        fence.clearPeer(accountTag: "owned", generation: generation, peerID: "target")
+        let current = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "target", sourceID: "sdk:same-row"))
+        XCTAssertFalse(current.tracked)
+        fence.finish(old, persisted: true)
+        fence.finish(old, persisted: false)
+        fence.cancel(old)
+        assertMetadataFenceError(fence, code: "busy")
+        fence.finish(current, persisted: false)
+        fence.finish(old, persisted: true)
+        assertMetadataFenceError(fence, code: "history_persistence_failed")
+        fence.finish(current, persisted: true)
+        let complete = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(complete, deadline: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    func testMetadataFenceClearPeerRemovesItsDebtOverflowWithoutClearingOthers() async throws {
+        let fence = IMIngressPersistenceFence(), generation = UUID()
+        fence.activate(accountTag: "owned", generation: generation)
+        for index in 0...4096 {
+            let ticket = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+                peerID: "target", sourceID: "sdk:failed-\(index)"))
+            fence.finish(ticket, persisted: false)
+        }
+        let other = try XCTUnwrap(fence.begin(accountTag: "owned", generation: generation,
+            peerID: "other", sourceID: "sdk:other-overflow"))
+        fence.finish(other, persisted: false)
+        fence.clearPeer(accountTag: "owned", generation: generation, peerID: "target")
+        let complete = try fence.capture(accountTag: "owned", peerID: "target")
+        try await fence.wait(complete, deadline: DispatchTime.now().uptimeNanoseconds)
+        assertMetadataFenceError(fence, peer: "other", code: "history_persistence_failed")
+        fence.clearPeer(accountTag: "owned", generation: generation, peerID: "other")
+        let otherComplete = try fence.capture(accountTag: "owned", peerID: "other")
+        try await fence.wait(otherComplete, deadline: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    func testToolHistoryCompletionCancelBeforeAttachRetainsCancellation() async throws {
+        let completion = ToolHistoryCompletion<Int>()
+        completion.cancel()
+        XCTAssertFalse(completion.isPending)
+        XCTAssertFalse(completion.finish(.success(7)))
+        do {
+            let _: Int = try await withCheckedThrowingContinuation { completion.attach($0) }
+            XCTFail("注册前的取消不能丢失")
+        } catch is CancellationError {} catch { XCTFail("意外完成结果：\(error)") }
+    }
+
+    func testToolHistoryCompletionSuccessWinsOverLateCancelAndFinish() async throws {
+        let completion = ToolHistoryCompletion<Int>()
+        XCTAssertTrue(completion.isPending)
+        let result: Int = try await withCheckedThrowingContinuation {
+            completion.attach($0)
+            XCTAssertTrue(completion.finish(.success(42)))
+            completion.cancel()
+            XCTAssertFalse(completion.finish(.success(99)))
+            XCTAssertFalse(completion.isPending)
+        }
+        XCTAssertEqual(result, 42)
+        XCTAssertFalse(completion.finish(.failure(CancellationError())))
+    }
+
+    func testToolHistoryCompletionLateCallbackDoesNotStartFollowup() async throws {
+        let completion = ToolHistoryCompletion<Int>()
+        completion.cancel()
+        var followupCount = 0
+        let lateSDKCallback = {
+            guard completion.isPending else { return }
+            followupCount += 1
+        }
+        lateSDKCallback()
+        XCTAssertEqual(followupCount, 0)
+        do {
+            let _: Int = try await withCheckedThrowingContinuation { completion.attach($0) }
+            XCTFail("晚回调不应覆盖取消")
+        } catch is CancellationError {} catch { XCTFail("意外完成结果：\(error)") }
+    }
+
+    func testToolHistoryCancellationHandlerBeforeAttachDoesNotSuspendForever() async {
+        actor AttachmentGate {
+            private var opened = false
+            private var waiter: CheckedContinuation<Void, Never>?
+            func wait() async {
+                guard !opened else { return }
+                await withCheckedContinuation { waiter = $0 }
+            }
+            func open() {
+                opened = true
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+        let gate = AttachmentGate(), completion = ToolHistoryCompletion<Int>()
+        let finished = XCTestExpectation(description: "cancel-before-attach completes")
+        let task = Task {
+            do {
+                let _: Int = try await withTaskCancellationHandler {
+                    await gate.wait()
+                    XCTAssertFalse(completion.isPending)
+                    return try await withCheckedThrowingContinuation { completion.attach($0) }
+                } onCancel: {
+                    completion.cancel()
+                }
+                XCTFail("已取消历史请求不应返回成功")
+            } catch is CancellationError {} catch { XCTFail("意外完成结果：\(error)") }
+            finished.fulfill()
+        }
+        // 即使 task 尚未开始，已取消任务注册 handler 时也会在 operation 前运行 onCancel。
+        task.cancel()
+        await gate.open()
+        let result = await XCTWaiter.fulfillment(of: [finished], timeout: 1)
+        XCTAssertEqual(result, .completed)
+    }
+
     func testSameSDKMessageRetryClearsOnlyItsFailureDebt() async throws {
         let fence = IMIngressPersistenceFence(), generation = UUID()
         fence.activate(accountTag: "owned", generation: generation)
@@ -1000,6 +1476,7 @@ final class LocalChatHistoryStoreTests: XCTestCase {
             )
 
         XCTAssertEqual(page.messages.map(\.text), ["incoming", "outgoing"])
+        XCTAssertTrue(page.messages.allSatisfy { $0.toolCard == nil })
         XCTAssertFalse(page.hasEarlierMessages)
 
         XCTAssertEqual(sqlite3_open(databaseURL.path, &database), SQLITE_OK)
@@ -1013,7 +1490,7 @@ final class LocalChatHistoryStoreTests: XCTestCase {
         let openedVersionStatement = try XCTUnwrap(versionStatement)
         defer { sqlite3_finalize(openedVersionStatement) }
         XCTAssertEqual(sqlite3_step(openedVersionStatement), SQLITE_ROW)
-        XCTAssertEqual(sqlite3_column_int(openedVersionStatement, 0), 10)
+        XCTAssertEqual(sqlite3_column_int(openedVersionStatement, 0), 11)
 
         var columnStatement: OpaquePointer?
         XCTAssertEqual(
@@ -1021,7 +1498,8 @@ final class LocalChatHistoryStoreTests: XCTestCase {
                 migratedDatabase,
                 "SELECT COUNT(*) FROM pragma_table_info('messages') " +
                     "WHERE name IN ('video_attachment', 'approval_decision', " +
-                    "'caption_above', 'media_caption')",
+                    "'caption_above', 'media_caption', 'tool_card_json', 'tool_card_key', " +
+                    "'tool_card_sequence', 'tool_card_completed')",
                 -1,
                 &columnStatement,
                 nil
@@ -1031,7 +1509,7 @@ final class LocalChatHistoryStoreTests: XCTestCase {
         let openedColumnStatement = try XCTUnwrap(columnStatement)
         defer { sqlite3_finalize(openedColumnStatement) }
         XCTAssertEqual(sqlite3_step(openedColumnStatement), SQLITE_ROW)
-        XCTAssertEqual(sqlite3_column_int(openedColumnStatement, 0), 4)
+        XCTAssertEqual(sqlite3_column_int(openedColumnStatement, 0), 8)
 
         var approvalColumnStatement: OpaquePointer?
         XCTAssertEqual(

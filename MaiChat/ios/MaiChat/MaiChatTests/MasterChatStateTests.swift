@@ -13,6 +13,219 @@ final class AppDiagnosticLog: @unchecked Sendable {
 }
 
 final class MasterChatStateTests: XCTestCase {
+    private func ownedToolCard(
+        key: String = "owned-card", sequence: UInt64 = 0,
+        fields: [String: Any] = [:]
+    ) throws -> RemoteIMToolCard {
+        var object: [String: Any] = [
+            "schema": "multi-ai-code-tool-card", "version": 1,
+            "cardKey": key, "scopeKey": "owned-scope", "peerId": "owned-peer",
+            "sourceSessionId": "owned-session", "threadId": "owned-thread", "turnId": "owned-turn",
+            "toolType": "commandExecution", "title": "Owned tool", "phase": "running", "output": "",
+            "running": true, "failed": false, "completed": false, "incomplete": false,
+            "outputTruncated": false, "sequence": NSNumber(value: sequence),
+            "item": ["command": "Owned original command"]
+        ]
+        object.merge(fields) { _, new in new }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys),
+                          as: UTF8.self)
+        return try XCTUnwrap(RemoteIMToolCard(canonicalJSON: json))
+    }
+
+    private func ownedToolMessage(
+        _ card: RemoteIMToolCard?, id: UUID = UUID(), createdAt: TimeInterval = 100,
+        from: String? = nil, to: String = "owned-owner", direction: RemoteIMMessageDirection = .incoming,
+        groupID: String? = nil, quote: RemoteIMQuote? = nil,
+        image: RemoteIMImageAttachment? = nil, file: RemoteIMFileAttachment? = nil,
+        voice: RemoteIMVoiceAttachment? = nil, video: RemoteIMVideoAttachment? = nil,
+        approval: RemoteIMApprovalRequest? = nil, decision: RemoteIMApprovalDecision? = nil
+    ) -> RemoteIMMessage {
+        RemoteIMMessage(id: id, remoteID: card?.cardKey, fromUserID: from ?? card?.peerID ?? "owned-peer",
+                        toUserID: to, groupID: groupID, text: card?.title ?? "Owned ordinary message",
+                        quote: quote, voiceAttachment: voice, imageAttachment: image,
+                        fileAttachment: file, videoAttachment: video, approvalRequest: approval,
+                        approvalDecision: decision, toolCard: card, direction: direction,
+                        status: .received, createdAt: Date(timeIntervalSince1970: createdAt))
+    }
+
+    func testToolCardDecodesCanonicalDisplayFieldsWithoutCreatingLegacyIdentity() throws {
+        let card = try ownedToolCard(sequence: 7, fields: [
+            "taskId": "owned-task", "output": "Owned output", "incomplete": true, "outputTruncated": true
+        ])
+        XCTAssertEqual(card.lastSequence, 7)
+        XCTAssertEqual(card.peerID, "owned-peer")
+        XCTAssertEqual(card.sourceSessionID, "owned-session")
+        XCTAssertEqual(card.threadID, "owned-thread")
+        XCTAssertEqual(card.turnID, "owned-turn")
+        XCTAssertEqual(card.taskID, "owned-task")
+        XCTAssertEqual(card.command, "Owned original command")
+        XCTAssertEqual(card.output, "Owned output")
+        XCTAssertTrue(card.running)
+        XCTAssertTrue(card.incomplete)
+        XCTAssertTrue(card.outputTruncated)
+        XCTAssertFalse(card.failed)
+        XCTAssertFalse(card.completed)
+        XCTAssertNil(RemoteIMToolCard(canonicalJSON: "{\"title\":\"Owned legacy record\"}"))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(card.canonicalJSON.utf8)) as? [String: Any])
+        object["threadId"] = ""
+        let missingIdentity = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        XCTAssertNil(RemoteIMToolCard(canonicalJSON: missingIdentity))
+    }
+
+    func testToolCardMessageCodableStoresOnlyCanonicalJSONAndReadsOlderHistory() throws {
+        let message = ownedToolMessage(try ownedToolCard(sequence: 3))
+        let data = try JSONEncoder().encode(message)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["toolCardJSON"] as? String, message.toolCard?.canonicalJSON)
+        XCTAssertNil(object["toolCard"])
+        XCTAssertNil(object["scopeKey"])
+        XCTAssertEqual(try JSONDecoder().decode(RemoteIMMessage.self, from: data), message)
+        object["toolCardJSON"] = nil
+        let legacy = try JSONDecoder().decode(RemoteIMMessage.self,
+            from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(legacy.toolCard)
+        XCTAssertEqual(legacy.id, message.id)
+        XCTAssertEqual(legacy.text, message.text)
+        let legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(legacy)) as? [String: Any])
+        XCTAssertNil(legacyObject["toolCardJSON"])
+        let damagedValues: [Any] = ["invalid canonical JSON", ["unexpected": true]]
+        for damaged in damagedValues {
+            object["toolCardJSON"] = damaged
+            let restored = try JSONDecoder().decode(RemoteIMMessage.self,
+                from: JSONSerialization.data(withJSONObject: object))
+            XCTAssertNil(restored.toolCard)
+            XCTAssertEqual(restored.text, message.text)
+        }
+    }
+
+    func testToolTimelineGroupsTypedCardsAndKeepsOriginalIDsOrderAndSummary() throws {
+        let first = ownedToolMessage(try ownedToolCard(key: "owned-a"), createdAt: 300)
+        let second = ownedToolMessage(try ownedToolCard(key: "owned-b"), createdAt: 100)
+        let builtin = ownedToolMessage(try ownedToolCard(key: "owned-c", fields: ["toolType": "webSearch"]))
+        let items = RemoteIMToolTimelineProjection.items([first, second, builtin])
+        XCTAssertEqual(items.count, 1)
+        guard case let .toolGroup(group) = items[0] else { return XCTFail("Expected a typed group") }
+        XCTAssertEqual(group.id, first.id)
+        XCTAssertEqual(items[0].id, first.id)
+        XCTAssertEqual(group.messages.map(\.id), [first.id, second.id, builtin.id])
+        XCTAssertEqual(group.summary, "内置工具调用 1 次 · shell 调用 2 次 · 运行中")
+        let appended = ownedToolMessage(try ownedToolCard(key: "owned-d"))
+        let extended = RemoteIMToolTimelineProjection.items([first, second, builtin, appended])
+        guard case let .toolGroup(updated) = extended[0] else { return XCTFail("Expected an extended group") }
+        XCTAssertEqual(updated.id, group.id)
+        XCTAssertEqual(updated.identity, group.identity)
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items([first]), [.message(first)])
+    }
+
+    func testToolTimelineIdentityFieldsAndMissingTaskFormBoundaries() throws {
+        let first = ownedToolMessage(try ownedToolCard(key: "owned-a"))
+        for field in ["scopeKey", "peerId", "sourceSessionId", "threadId", "turnId", "taskId"] {
+            let next = ownedToolMessage(try ownedToolCard(key: "owned-b", fields: [field: "other-owned-value"]))
+            XCTAssertEqual(RemoteIMToolTimelineProjection.items([first, next]), [.message(first), .message(next)], field)
+        }
+        let taskA = ownedToolMessage(try ownedToolCard(key: "owned-task-a", fields: ["taskId": "owned-task-a"]))
+        let taskB = ownedToolMessage(try ownedToolCard(key: "owned-task-b", fields: ["taskId": "owned-task-b"]))
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items([taskA, first, taskB]),
+                       [.message(taskA), .message(first), .message(taskB)])
+        let otherOwner = ownedToolMessage(try ownedToolCard(key: "owned-other-owner"), to: "another-owner")
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items([first, otherOwner]), [.message(first), .message(otherOwner)])
+    }
+
+    func testToolTimelineOrdinaryAttachmentApprovalAndQuoteRowsBreakRuns() throws {
+        let a = ownedToolMessage(try ownedToolCard(key: "owned-a"))
+        let b = try ownedToolCard(key: "owned-boundary")
+        let c = ownedToolMessage(try ownedToolCard(key: "owned-c"))
+        let boundaries = [
+            ownedToolMessage(nil),
+            ownedToolMessage(b, image: RemoteIMImageAttachment(localFilePath: "owned-image")),
+            ownedToolMessage(b, file: RemoteIMFileAttachment(localFilePath: "owned-file", fileName: "owned.txt", mimeType: "text/plain")),
+            ownedToolMessage(b, voice: RemoteIMVoiceAttachment(localFilePath: "owned-voice", durationSeconds: 1)),
+            ownedToolMessage(b, video: RemoteIMVideoAttachment(localPath: "owned-video", durationSeconds: 1, width: 2, height: 2, sizeBytes: 4)),
+            ownedToolMessage(b, quote: RemoteIMQuote(messageID: "owned-quote", senderID: "owned-peer", digest: "Owned quote", kind: "text")),
+            ownedToolMessage(b, approval: RemoteIMApprovalRequest(token: "approval-owned-card", actions: [.approveOnce, .reject])),
+            ownedToolMessage(b, decision: RemoteIMApprovalDecision(token: "approval-owned-card", action: .resolved)),
+            ownedToolMessage(b, groupID: "owned-group")
+        ]
+        for boundary in boundaries {
+            XCTAssertEqual(RemoteIMToolTimelineProjection.items([a, boundary, c]),
+                           [.message(a), .message(boundary), .message(c)])
+        }
+    }
+
+    func testToolGroupSummaryUsesExecutionCategoryAndStatusPriority() throws {
+        let complete = ["phase": "completed", "running": false, "completed": true] as [String: Any]
+        let baseline = ownedToolMessage(try ownedToolCard(key: "owned-complete", fields: complete))
+        for (phase, expected) in [("running", "运行中"), ("pending", "等待授权"), ("failed", "有失败"),
+                                  ("canceled", "部分取消"), ("unknown", "状态未知"), ("completed", "已完成")] {
+            let current = ownedToolMessage(try ownedToolCard(key: "owned-status", fields: [
+                "phase": phase, "running": phase == "running", "failed": phase == "failed", "completed": phase != "running"
+            ]))
+            guard case let .toolGroup(group) = RemoteIMToolTimelineProjection.items([baseline, current])[0]
+            else { return XCTFail("Expected a group") }
+            XCTAssertEqual(group.summary, "shell 调用 2 次 · \(expected)")
+        }
+        let shellNamedBuiltin = ownedToolMessage(try ownedToolCard(key: "owned-builtin-a", fields: [
+            "toolType": "webSearch", "title": "Owned shell wording", "phase": "completed", "running": false, "completed": true
+        ]))
+        let otherBuiltin = ownedToolMessage(try ownedToolCard(key: "owned-builtin-b", fields: ["toolType": "fileChange"]))
+        guard case let .toolGroup(group) = RemoteIMToolTimelineProjection.items([shellNamedBuiltin, otherBuiltin])[0]
+        else { return XCTFail("Expected a built-in group") }
+        XCTAssertEqual(group.summary, "内置工具调用 2 次 · 运行中")
+    }
+
+    func testToolCardUpsertUpdatesStableIDWithoutRepeatingInsertionOrChangingOrder() throws {
+        var state = MasterChatState(ownerUserID: "owned-owner")
+        try state.upsertFriend(userID: "selected-other-peer")
+        state.selectPeer(userID: "selected-other-peer")
+        let first = ownedToolMessage(try ownedToolCard(), createdAt: 100)
+        XCTAssertTrue(state.upsertToolCardMessage(first))
+        XCTAssertEqual(state.selectedPeerID, "selected-other-peer")
+        let update = ownedToolMessage(try ownedToolCard(sequence: 1, fields: ["output": "Owned incremental output"]),
+                                     id: first.id, createdAt: 500)
+        XCTAssertFalse(state.upsertToolCardMessage(update))
+        XCTAssertFalse(state.upsertToolCardMessage(update))
+        XCTAssertFalse(state.upsertToolCardMessage(first))
+        XCTAssertEqual(state.messageCount(with: "owned-peer"), 1)
+        XCTAssertEqual(state.messages.count, 1)
+        XCTAssertEqual(state.messages(with: "owned-peer").first?.id, first.id)
+        XCTAssertEqual(state.messages(with: "owned-peer").first?.createdAt, first.createdAt)
+        XCTAssertEqual(state.message(id: first.id)?.toolCard?.output, "Owned incremental output")
+        XCTAssertFalse(state.upsertToolCardMessage(ownedToolMessage(try ownedToolCard(sequence: 2))))
+        XCTAssertEqual(state.messageCount(with: "owned-peer"), 1)
+    }
+
+    func testToolCardUpsertRejectsWrongOwnerPeerDirectionAndIdentityCollisions() throws {
+        let card = try ownedToolCard()
+        for rejected in [ownedToolMessage(card, from: "other-peer"), ownedToolMessage(card, to: "other-owner"),
+                         ownedToolMessage(card, direction: .outgoing), ownedToolMessage(card, groupID: "owned-group"),
+                         ownedToolMessage(nil)] {
+            var state = MasterChatState(ownerUserID: "owned-owner")
+            XCTAssertFalse(state.upsertToolCardMessage(rejected))
+            XCTAssertTrue(state.messages.isEmpty)
+            XCTAssertTrue(state.contacts.isEmpty)
+        }
+        var state = MasterChatState(ownerUserID: "owned-owner")
+        let original = ownedToolMessage(card)
+        XCTAssertTrue(state.upsertToolCardMessage(original))
+        let foreignScope = ownedToolMessage(try ownedToolCard(sequence: 1, fields: ["scopeKey": "other-scope"]), id: original.id)
+        XCTAssertFalse(state.upsertToolCardMessage(foreignScope))
+        XCTAssertEqual(state.message(id: original.id), original)
+    }
+
+    func testToolCardReloadKeepsStableIdentityAndAcceptsLaterUpdatesWithoutNewRows() throws {
+        let first = ownedToolMessage(try ownedToolCard(sequence: 2))
+        let persisted = try JSONEncoder().encode([first])
+        let restored = try JSONDecoder().decode([RemoteIMMessage].self, from: persisted)
+        var state = MasterChatState(ownerUserID: "owned-owner", contacts: [], messages: restored)
+        let update = ownedToolMessage(try ownedToolCard(sequence: 3, fields: ["output": "Owned restored output"]), id: first.id)
+        XCTAssertFalse(state.upsertToolCardMessage(update))
+        state.mergeMessages(restored)
+        XCTAssertEqual(state.messages.count, 1)
+        XCTAssertEqual(state.message(id: first.id)?.toolCard?.lastSequence, 3)
+        XCTAssertEqual(state.message(remoteID: first.remoteID)?.toolCard?.output, "Owned restored output")
+    }
+
     func testMachineApprovalTerminalEncodesAsResolvedWireFrame() throws {
         for action in [RemoteIMApprovalAction.resolved, .autoDeclined] {
             let metadata = RemoteIMCloudMetadata(origin: .machine,

@@ -2,6 +2,7 @@
 // 会话入口由 ChatNavigationHost 管理；详情页持有消息列表与输入栏的可见状态。
 // 语音悬浮窗只覆盖屏幕，不改变聊天页的可用高度；转写成功后才向 IM 状态层发送文本。
 // 消息加载与网络同步由 RemoteIMAppState 执行，本文件只消费已加载消息并维护视口位置。
+// 工具摘要只投影连续消息；折叠、详情和输出分页保留在列表父层，不修改消息或未读数据。
 import AVFoundation
 import AVKit
 import CoreTransferable
@@ -2861,13 +2862,89 @@ struct RelationBadge: View {
 
 private enum MessageTimelineItem: Identifiable {
     case message(RemoteIMMessage)
+    case toolGroup(RemoteIMToolMessageGroup)
     case activity(RemoteIMActivitySignal)
     var id: String {
         switch self {
         case .message(let message): return message.id.uuidString
+        case .toolGroup(let group): return "tool-group-" + group.id.uuidString
         case .activity(let signal): return "activity-" + signal.activityID
         }
     }
+}
+
+/// 只在用户展开/收起工具组时保留标题的可视位置，不接管手势或最新消息跟随。
+/// 跨页补齐可能改变首 UUID，按任一已有成员复用同一个位置标记。
+@MainActor
+private final class RemoteIMToolHeaderPositions: ObservableObject {
+    private var positions: [UUID: RemoteIMToolHeaderPosition] = [:]
+
+    func position(for group: RemoteIMToolMessageGroup) -> RemoteIMToolHeaderPosition {
+        let members = Set(group.messages.map(\.id))
+        let position = group.messages.compactMap { positions[$0.id] }
+            .first(where: { !$0.members.isDisjoint(with: members) })
+            ?? RemoteIMToolHeaderPosition()
+        // 中途插入普通正文会拆开原组；拆开的两段不能共用同一个几何标记。
+        position.members = members
+        for message in group.messages { positions[message.id] = position }
+        return position
+    }
+}
+
+@MainActor
+private final class RemoteIMToolHeaderPosition {
+    final class Snapshot {
+        weak var scrollView: UIScrollView?
+        let viewportTop: CGFloat
+        init(scrollView: UIScrollView, viewportTop: CGFloat) {
+            self.scrollView = scrollView
+            self.viewportTop = viewportTop
+        }
+    }
+
+    weak var marker: UIView?
+    var members = Set<UUID>()
+
+    private var scrollView: UIScrollView? {
+        var ancestor = marker?.superview
+        while let view = ancestor {
+            if let scrollView = view as? UIScrollView { return scrollView }
+            ancestor = view.superview
+        }
+        return nil
+    }
+
+    func capture() -> Snapshot? {
+        guard let marker, let scrollView else { return nil }
+        let top = marker.convert(.zero, to: scrollView).y - scrollView.contentOffset.y
+        return Snapshot(scrollView: scrollView, viewportTop: top)
+    }
+
+    func restore(_ snapshot: Snapshot?) {
+        guard let snapshot, let marker, let scrollView,
+              snapshot.scrollView === scrollView, scrollView.window != nil,
+              !scrollView.isDragging, !scrollView.isDecelerating else { return }
+        scrollView.layoutIfNeeded()
+        let minimum = -scrollView.adjustedContentInset.top
+        let maximum = max(minimum, scrollView.contentSize.height - scrollView.bounds.height
+                          + scrollView.adjustedContentInset.bottom)
+        let desired = marker.convert(.zero, to: scrollView).y - snapshot.viewportTop
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x,
+                                           y: min(maximum, max(minimum, desired))), animated: false)
+    }
+}
+
+private struct RemoteIMToolHeaderPositionReader: UIViewRepresentable {
+    let position: RemoteIMToolHeaderPosition
+
+    func makeUIView(context: Context) -> UIView {
+        let marker = UIView(frame: .zero)
+        marker.isUserInteractionEnabled = false
+        position.marker = marker
+        return marker
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { position.marker = view }
 }
 
 private struct MessageListView: View {
@@ -2898,6 +2975,11 @@ private struct MessageListView: View {
     @State private var keyboardFollowIntent: Bool?
     @State private var keyboardTransitionOpening: Bool?
     @State private var bottomCorrectionRequest = 0
+    // 组只是消息行的投影。成员 UUID 让补入更早记录后仍能保留展开，
+    // 卡片详情和输出页数由列表持有，收起整组不会销毁用户的阅读状态。
+    @State private var expandedToolMessageIDs = Set<UUID>()
+    @State private var toolCardPresentations: [UUID: RemoteIMToolCardPresentation] = [:]
+    @StateObject private var toolHeaderPositions = RemoteIMToolHeaderPositions()
 
     @EnvironmentObject private var navigationArrival: ChatNavigationArrival
     @State private var lastLoggedHistoryCount = -1
@@ -2926,7 +3008,12 @@ private struct MessageListView: View {
     var body: some View {
         let decisionStates = approvalDecisionStates
         let activity = appState.activity(with: peerUserID)
-        let timeline: [MessageTimelineItem] = messages.map { .message($0) }
+        let timeline: [MessageTimelineItem] = RemoteIMToolTimelineProjection.items(messages).map { item in
+            switch item {
+            case .message(let message): return .message(message)
+            case .toolGroup(let group): return .toolGroup(group)
+            }
+        }
             + (activity.map { [.activity($0)] } ?? [])
         ScrollViewReader { proxy in
             ScrollView {
@@ -2944,86 +3031,13 @@ private struct MessageListView: View {
                     }
                     if !timeline.isEmpty {
                         MessageHistoryStack(items: timeline) { item in
-                            if case let .activity(signal) = item {
+                            switch item {
+                            case .activity(let signal):
                                 RemoteIMActivityBubble(signal: signal)
-                            } else if case let .message(message) = item {
-                            MessageBubbleView(
-                                message: message,
-                                approvalDecisionState: message.approvalRequest.map {
-                                    decisionStates[$0.token] ?? .available
-                                } ?? .available,
-                                isVideoDownloading: appState.isVideoDownloading(
-                                    remoteID: message.remoteID,
-                                    localPath: message.videoAttachment?.localPath ?? ""
-                                ),
-                                isVoicePlaying: voicePlayer.playingMessageID == message.id,
-                                playVoice: {
-                                    voicePlayer.toggle(message: message)
-                                },
-                                previewImage: { imageSize, sourceSnapshot, thumbnailImage in
-                                    guard let nextItem = RemoteIMImagePreviewPolicy.previewItem(
-                                        for: message
-                                    ) else { return }
-                                    presentImagePreview(nextItem, imageSize, sourceSnapshot,
-                                                        thumbnailImage)
-                                },
-                                previewVideo: {
-                                    if let item = RemoteIMVideoPreviewPolicy.previewItem(for: message) {
-                                        let selected = MaiMediaItem(kind: .video,
-                                                                    path: item.localFilePath)
-                                        let sequence = MaiMediaSequence(
-                                            selected: selected,
-                                            items: MaiConversationMedia.items(in: messages))
-                                        appState.agentVideoPresentation = MaiFfplayPresentation(
-                                            sequence: sequence)
-                                    }
-                                },
-                                previewFile: {
-                                    filePreviewItem = RemoteIMFilePreviewItem(message: message)
-                                },
-                                isSelectingText: selectingMessageID == message.id,
-                                finishSelectingText: finishSelectingText,
-                                showActions: { sourceFrame in
-                                    showMessageActions(message, sourceFrame)
-                                },
-                                reply: { replyToMessage(message) },
-                                openQuote: openQuote
-                            )
-                                .padding(searchTargetMessageID == message.id ? 4 : 0)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(
-                                            searchTargetMessageID == message.id
-                                                ? AppAppearance.danger
-                                                : Color.clear,
-                                            lineWidth: 2
-                                        )
-                                }
-                                // 每条消息保留稳定视图标识，翻页时才能定位原阅读锚点。
-                                .padding(.top, message.id == messages.first?.id ? 0 : 14)
-                                .overlay(alignment: .top) {
-                                    if message.id != messages.first?.id {
-                                        Rectangle()
-                                            .fill(RemoteIMStyle.border.opacity(0.8))
-                                            .frame(height: 0.5)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                                .id(message.id)
-                                .onAppear {
-                                    let owner = appState.chatState.ownerUserID
-                                    guard message.fromUserID == owner || message.toUserID == owner else { return }
-                                    let peer = message.direction == .incoming ? message.fromUserID : message.toUserID
-                                        AppDiagnosticLog.shared.record(
-                                            level: .debug, category: "remote-im-ui", event: "row-presented",
-                                            fields: [
-                                                "account": appState.remoteDiagnosticsAccountTag,
-                                        "peer": DiagnosticLogPrivacy.stableTag(peer, prefix: "u"),
-                                                "message": DiagnosticLogPrivacy.stableTag(
-                                                    message.remoteID ?? message.id.uuidString, prefix: "m"),
-                                                "text_bytes": String(message.text.utf8.count)
-                                    ])
-                                }
+                            case .message(let message):
+                                messageRow(message, decisionStates: decisionStates)
+                            case .toolGroup(let group):
+                                toolGroupRow(group, decisionStates: decisionStates)
                             }
                         }
                     }
@@ -3158,7 +3172,7 @@ private struct MessageListView: View {
                 var transaction = Transaction(animation: nil)
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(anchorID, anchor: .top)
+                    scrollToReadingAnchor(anchorID, proxy: proxy, anchor: .top)
                 }
             }
             .onChange(of: hasNewerMessages) { showingOlderWindow in
@@ -3169,7 +3183,7 @@ private struct MessageListView: View {
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
-                        proxy.scrollTo(latestID, anchor: .bottom)
+                        scrollToReadingAnchor(latestID, proxy: proxy, anchor: .bottom)
                     }
                 }
             }
@@ -3206,6 +3220,164 @@ private struct MessageListView: View {
         }
     }
 
+    private func toolCardBinding(for messageID: UUID) -> Binding<RemoteIMToolCardPresentation> {
+        Binding(
+            get: { toolCardPresentations[messageID] ?? RemoteIMToolCardPresentation() },
+            set: {
+                scrollIntent.userDidScroll()
+                toolCardPresentations[messageID] = $0
+            }
+        )
+    }
+
+    private func isToolGroupExpanded(_ group: RemoteIMToolMessageGroup) -> Bool {
+        group.messages.contains { expandedToolMessageIDs.contains($0.id) }
+    }
+
+    @ViewBuilder
+    private func toolGroupRow(_ group: RemoteIMToolMessageGroup,
+                              decisionStates: [String: ApprovalDecisionDisplayState]) -> some View {
+        let expanded = isToolGroupExpanded(group)
+        VStack(alignment: .leading, spacing: 14) {
+            RemoteIMToolGroupHeader(group: group, expanded: expanded) {
+                toggleToolGroup(group)
+            }
+            .background(RemoteIMToolHeaderPositionReader(position: toolHeaderPositions.position(for: group)))
+            .id("tool-group-header-" + group.id.uuidString)
+            if expanded {
+                ForEach(group.messages) { message in
+                    messageRow(message, decisionStates: decisionStates)
+                }
+            }
+        }
+    }
+
+    private func toggleToolGroup(_ group: RemoteIMToolMessageGroup) {
+        let members = Set(group.messages.map(\.id))
+        // 点击详情属于主动阅读，新的输出与跨页补齐不能把用户带回最新消息。
+        scrollIntent.userDidScroll()
+        let generation = scrollIntent.beginPositioning()
+        let position = toolHeaderPositions.position(for: group)
+        let snapshot = position.capture()
+        if isToolGroupExpanded(group) {
+            expandedToolMessageIDs.subtract(members)
+            DispatchQueue.main.async {
+                guard isVisible, scrollIntent.isCurrent(generation) else { return }
+                position.restore(snapshot)
+            }
+            return
+        }
+        guard let first = group.messages.first else { return }
+        // 已知run只开放内存窗口，展开反馈同步完成；滚动校正失效不能取消用户的展开意图。
+        appState.revealToolRun(containing: first.id, with: peerUserID)
+        let current = toolGroup(containing: first.id)
+        expandedToolMessageIDs.formUnion(current?.messages.map(\.id) ?? group.messages.map(\.id))
+        DispatchQueue.main.async {
+            guard isVisible, scrollIntent.isCurrent(generation) else { return }
+            position.restore(snapshot)
+        }
+    }
+
+    private func toolGroup(containing messageID: UUID) -> RemoteIMToolMessageGroup? {
+        for item in RemoteIMToolTimelineProjection.items(appState.visibleMessages(with: peerUserID)) {
+            if case .toolGroup(let group) = item, group.messages.contains(where: { $0.id == messageID }) {
+                return group
+            }
+        }
+        return nil
+    }
+
+    private func scrollToReadingAnchor(_ messageID: UUID, proxy: ScrollViewProxy, anchor: UnitPoint) {
+        if let group = toolGroup(containing: messageID), !isToolGroupExpanded(group) {
+            proxy.scrollTo("tool-group-header-" + group.id.uuidString, anchor: anchor)
+        } else {
+            proxy.scrollTo(messageID, anchor: anchor)
+        }
+    }
+
+    @ViewBuilder
+    private func messageRow(_ message: RemoteIMMessage,
+                            decisionStates: [String: ApprovalDecisionDisplayState]) -> some View {
+        MessageBubbleView(
+            message: message,
+            toolPresentation: toolCardBinding(for: message.id),
+            approvalDecisionState: message.approvalRequest.map {
+                decisionStates[$0.token] ?? .available
+            } ?? .available,
+            isVideoDownloading: appState.isVideoDownloading(
+                remoteID: message.remoteID,
+                localPath: message.videoAttachment?.localPath ?? ""
+            ),
+            isVoicePlaying: voicePlayer.playingMessageID == message.id,
+            playVoice: {
+                voicePlayer.toggle(message: message)
+            },
+            previewImage: { imageSize, sourceSnapshot, thumbnailImage in
+                guard let nextItem = RemoteIMImagePreviewPolicy.previewItem(
+                    for: message
+                ) else { return }
+                presentImagePreview(nextItem, imageSize, sourceSnapshot,
+                                    thumbnailImage)
+            },
+            previewVideo: {
+                if let item = RemoteIMVideoPreviewPolicy.previewItem(for: message) {
+                    let selected = MaiMediaItem(kind: .video,
+                                                path: item.localFilePath)
+                    let sequence = MaiMediaSequence(
+                        selected: selected,
+                        items: MaiConversationMedia.items(in: messages))
+                    appState.agentVideoPresentation = MaiFfplayPresentation(
+                        sequence: sequence)
+                }
+            },
+            previewFile: {
+                filePreviewItem = RemoteIMFilePreviewItem(message: message)
+            },
+            isSelectingText: selectingMessageID == message.id,
+            finishSelectingText: finishSelectingText,
+            showActions: { sourceFrame in
+                showMessageActions(message, sourceFrame)
+            },
+            reply: { replyToMessage(message) },
+            openQuote: openQuote
+        )
+            .padding(searchTargetMessageID == message.id ? 4 : 0)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        searchTargetMessageID == message.id
+                            ? AppAppearance.danger
+                            : Color.clear,
+                        lineWidth: 2
+                    )
+            }
+            // 每条消息保留稳定视图标识，翻页时才能定位原阅读锚点。
+            .padding(.top, message.id == messages.first?.id ? 0 : 14)
+            .overlay(alignment: .top) {
+                if message.id != messages.first?.id {
+                    Rectangle()
+                        .fill(RemoteIMStyle.border.opacity(0.8))
+                        .frame(height: 0.5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .id(message.id)
+            .onAppear {
+                let owner = appState.chatState.ownerUserID
+                guard message.fromUserID == owner || message.toUserID == owner else { return }
+                let peer = message.direction == .incoming ? message.fromUserID : message.toUserID
+                AppDiagnosticLog.shared.record(
+                    level: .debug, category: "remote-im-ui", event: "row-presented",
+                    fields: [
+                        "account": appState.remoteDiagnosticsAccountTag,
+                        "peer": DiagnosticLogPrivacy.stableTag(peer, prefix: "u"),
+                        "message": DiagnosticLogPrivacy.stableTag(
+                            message.remoteID ?? message.id.uuidString, prefix: "m"),
+                        "text_bytes": String(message.text.utf8.count),
+                    ])
+            }
+    }
+
     private func recordHistoryLayout() {
         guard messages.count != lastLoggedHistoryCount, let message = messages.last else { return }
         let owner = appState.chatState.ownerUserID
@@ -3225,10 +3397,19 @@ private struct MessageListView: View {
               appState.chatState.messages(with: peerUserID).contains(where: { $0.id == targetID })
         else { return false }
         let generation = scrollIntent.beginPositioning()
-        DispatchQueue.main.async {
-            guard scrollIntent.isCurrent(generation) else { return }
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(targetID, anchor: .center)
+        Task { @MainActor in
+            // 引用可能指向折叠组中的任意成员，也可能跨过当前的 36 条窗口。
+            // 先补齐并展开同一运行，再让原来的消息 UUID 定位到真实消息行。
+            appState.revealToolRun(containing: targetID, with: peerUserID)
+            guard isVisible, scrollIntent.isCurrent(generation) else { return }
+            if let group = toolGroup(containing: targetID) {
+                expandedToolMessageIDs.formUnion(group.messages.map(\.id))
+            }
+            DispatchQueue.main.async {
+                guard isVisible, scrollIntent.isCurrent(generation) else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(targetID, anchor: .center)
+                }
             }
         }
         return true
@@ -3263,6 +3444,209 @@ private struct MessageListView: View {
         await loadEarlierMessages()
     }
 
+}
+
+private struct RemoteIMToolCardPresentation {
+    var showsDetails = false
+    var outputPage = 0
+}
+
+/// 两态图标共用同一个正方形，整个标题行提供至少 44pt 的触摸区域。
+private struct RemoteIMToolDisclosure: View {
+    let expanded: Bool
+    let identifier: String
+
+    var body: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(AppTypography.symbol(size: 13, weight: .semibold))
+            .foregroundStyle(RemoteIMStyle.textSecondary)
+            .frame(width: 20, height: 20, alignment: .center)
+            .accessibilityLabel(expanded ? "已展开" : "已折叠")
+            .accessibilityIdentifier(identifier)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct RemoteIMToolGroupHeader: View {
+    let group: RemoteIMToolMessageGroup
+    let expanded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(group.summary)
+                        .font(AppTypography.detail.weight(.semibold))
+                        .foregroundStyle(RemoteIMStyle.textPrimary)
+                        .multilineTextAlignment(.leading)
+                    if group.messages.contains(where: { $0.toolCard?.incomplete == true }) {
+                        Text("部分记录不完整")
+                            .font(AppTypography.metadata)
+                            .foregroundStyle(RemoteIMStyle.textSecondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Color.clear.frame(width: 20, height: 20)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(minHeight: 44)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(RemoteIMStyle.pageBackground, in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(RemoteIMStyle.border.opacity(0.7), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .accessibilityLabel(group.summary)
+        .accessibilityValue(expanded ? "expanded" : "collapsed")
+        .accessibilityHint(expanded ? "收起工具记录" : "展开原始工具记录")
+        .accessibilityIdentifier("im-tool-group-" + group.id.uuidString)
+        .overlay(alignment: .trailing) {
+            RemoteIMToolDisclosure(expanded: expanded,
+                identifier: "im-tool-group-chevron-" + group.id.uuidString)
+                .padding(.trailing, 12)
+        }
+    }
+}
+
+private struct RemoteIMToolCardView: View {
+    let card: RemoteIMToolCard
+    let messageID: UUID
+    @Binding var presentation: RemoteIMToolCardPresentation
+
+    private var status: String {
+        if card.failed { return "失败" }
+        if card.running { return "运行中" }
+        switch card.phase.lowercased() {
+        case "pending": return "等待授权"
+        case "cancelled", "canceled", "interrupted": return "已中止"
+        case "completed": return "已完成"
+        default: return card.completed ? "已完成" : "状态未知"
+        }
+    }
+
+    // 以字符和行数同时限制每页，保留原输出（包括换行）且不截断 Unicode 字符。
+    // 分页只影响当前呈现，不重写 Core 保留的输出或截断标记。
+    private var outputPages: [String] {
+        let output = card.output
+        guard !output.isEmpty else { return [] }
+        var result: [String] = []
+        var start = output.startIndex
+        var cursor = start
+        var characters = 0
+        var lines = 0
+        while cursor < output.endIndex {
+            let character = output[cursor]
+            cursor = output.index(after: cursor)
+            characters += 1
+            if character == "\n" || character == "\r\n" { lines += 1 }
+            if characters >= 1200 || lines >= 12 {
+                result.append(String(output[start..<cursor]))
+                start = cursor
+                characters = 0
+                lines = 0
+            }
+        }
+        if start < output.endIndex { result.append(String(output[start...])) }
+        return result
+    }
+
+    var body: some View {
+        let pages = presentation.showsDetails ? outputPages : []
+        let page = min(max(presentation.outputPage, 0), max(pages.count - 1, 0))
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                presentation.showsDetails.toggle()
+            } label: {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: card.toolType == "commandExecution" ? "terminal" : "wrench.and.screwdriver")
+                        .font(AppTypography.symbol(size: 15, weight: .medium))
+                        .foregroundStyle(AppAppearance.accent)
+                        .frame(width: 22, height: 22)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.title)
+                            .font(AppTypography.detail.weight(.semibold))
+                            .foregroundStyle(RemoteIMStyle.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(status)
+                            .font(AppTypography.metadata)
+                            .foregroundStyle(card.failed ? AppAppearance.danger : RemoteIMStyle.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    Color.clear.frame(width: 20, height: 20)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(card.title + "，" + status)
+            .accessibilityValue(presentation.showsDetails ? "expanded" : "collapsed")
+            .accessibilityHint(presentation.showsDetails ? "收起工具详情" : "展开命令与输出")
+            .accessibilityIdentifier("im-tool-card-" + messageID.uuidString)
+            .overlay(alignment: .trailing) {
+                RemoteIMToolDisclosure(expanded: presentation.showsDetails,
+                    identifier: "im-tool-card-chevron-" + messageID.uuidString)
+            }
+
+            if card.incomplete {
+                Text("记录不完整，部分事件可能尚未送达")
+                    .font(AppTypography.metadata)
+                    .foregroundStyle(RemoteIMStyle.textSecondary)
+                    .accessibilityIdentifier("im-tool-incomplete-" + messageID.uuidString)
+            }
+            if card.outputTruncated {
+                Text("输出已截断，仅显示已保留内容")
+                    .font(AppTypography.metadata)
+                    .foregroundStyle(RemoteIMStyle.textSecondary)
+                    .accessibilityIdentifier("im-tool-truncated-" + messageID.uuidString)
+            }
+            if presentation.showsDetails {
+                Divider()
+                if let command = card.command, !command.isEmpty {
+                    Text("命令原文").font(AppTypography.metadata.weight(.semibold))
+                    Text(verbatim: command)
+                        .font(AppTypography.detailMonospaced)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("im-tool-command-" + messageID.uuidString)
+                }
+                Text("输出").font(AppTypography.metadata.weight(.semibold))
+                Text(verbatim: pages.isEmpty ? (card.running ? "等待工具输出…" : "暂无输出") : pages[page])
+                    .font(AppTypography.detailMonospaced)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("im-tool-output-" + messageID.uuidString)
+                if pages.count > 1 {
+                    HStack(spacing: 8) {
+                        Button("上一页") { presentation.outputPage = max(0, page - 1) }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(page == 0)
+                            .accessibilityIdentifier("im-tool-previous-page-" + messageID.uuidString)
+                        Spacer(minLength: 0)
+                        Text("第 \(page + 1) / \(pages.count) 页")
+                            .foregroundStyle(RemoteIMStyle.textSecondary)
+                            .accessibilityIdentifier("im-tool-page-" + messageID.uuidString)
+                        Spacer(minLength: 0)
+                        Button("下一页") { presentation.outputPage = min(pages.count - 1, page + 1) }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(page == pages.count - 1)
+                            .accessibilityIdentifier("im-tool-next-page-" + messageID.uuidString)
+                    }
+                    .font(AppTypography.metadata)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppAppearance.accent)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 private struct RemoteIMActivityBubble: View {
@@ -3471,6 +3855,7 @@ private func dismissKeyboard() {
 private struct MessageBubbleView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     let message: RemoteIMMessage
+    @Binding var toolPresentation: RemoteIMToolCardPresentation
     let approvalDecisionState: ApprovalDecisionDisplayState
     let isVideoDownloading: Bool
     let isVoicePlaying: Bool
@@ -3544,7 +3929,7 @@ private struct MessageBubbleView: View {
     private var usesInlineDate: Bool {
         message.imageAttachment == nil && message.fileAttachment == nil &&
         message.videoAttachment == nil && message.voiceAttachment == nil &&
-        message.approvalRequest == nil
+        message.approvalRequest == nil && message.toolCard == nil
     }
 
     private var attachmentCaption: String? {
@@ -3598,6 +3983,7 @@ private struct MessageBubbleView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(quote.messageID.isEmpty)
+                    .accessibilityIdentifier("im-message-quote-" + message.id.uuidString)
                 }
 
                 Group {
@@ -3665,6 +4051,9 @@ private struct MessageBubbleView: View {
                             decisionState: approvalDecisionState
                         )
                     }
+                } else if let toolCard = message.toolCard, message.approvalDecision == nil {
+                    RemoteIMToolCardView(card: toolCard, messageID: message.id,
+                                         presentation: $toolPresentation)
                 } else {
                     MarkdownLikeText(message.text, trailingTimestamp: messageDate,
                                      bodyFont: ChatTypography.body, assistantTypography: true)

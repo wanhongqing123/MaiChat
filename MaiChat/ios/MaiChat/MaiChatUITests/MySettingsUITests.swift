@@ -1,8 +1,200 @@
-// 文件作用：在模拟器正常 Root 中验收跨页面字体、字号、“我的”、Markdown 表格及确认浮层取消。
+// 文件作用：在模拟器正常 Root 中验收跨页面字体、字号、“我的”、Markdown 表格、IM 工具摘要及确认浮层取消。
 import XCTest
 import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testIMToolSummaryRevealsFortyRecordRunAcrossNormalHistoryWindow() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture(largeRun: true)
+        defer { app.terminate() }
+        let firstID = "6D672901-0000-4000-8000-000000000101"
+        let quotedID = "6D672901-0000-4000-8000-000000000105"
+        let firstCard = app.buttons["im-tool-card-" + firstID]
+        let partialGroup = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "im-tool-group-")).firstMatch
+        XCTAssertTrue(partialGroup.waitForExistence(timeout: 10))
+        XCTAssertEqual(partialGroup.value as? String, "collapsed")
+        XCTAssertFalse(firstCard.exists, "普通 36 条窗口之外的原始记录尚未进入行投影")
+        XCTAssertNotEqual(partialGroup.identifier, "im-tool-group-" + firstID)
+        XCTAssertTrue(partialGroup.isHittable)
+        let previousFrame = partialGroup.frame
+        capture(app, "im-tools-forty-records-before-expansion")
+        partialGroup.tap()
+
+        // 首 UUID 随补齐历史变更，展开状态必须跟随同一个 run，而不是沿用旧窗口的 ID。
+        let completeGroup = app.buttons["im-tool-group-" + firstID]
+        XCTAssertTrue(completeGroup.waitForExistence(timeout: 10))
+        waitIMToolValue(completeGroup, equals: "expanded")
+        let allForty = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "40"), object: completeGroup)
+        XCTAssertEqual(XCTWaiter.wait(for: [allForty], timeout: 5), .completed)
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 5))
+        let headerVisible = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"), object: completeGroup)
+        XCTAssertEqual(XCTWaiter.wait(for: [headerVisible], timeout: 5), .completed,
+                       "展开 40 条记录后应保持摘要阅读位置，不能自动跳到列表底部")
+        let metrics = XCTAttachment(string: "before=\(previousFrame); after=\(completeGroup.frame); first=\(firstCard.frame)")
+        metrics.name = "im-tools-forty-records-expansion-anchor"
+        metrics.lifetime = .keepAlways
+        add(metrics)
+        capture(app, "im-tools-forty-records-complete-run")
+
+        let quote = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@", "OWNED TOOL QUOTE TARGET")).firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        bringIMToolElementIntoView(quote, app: app, towardTop: false)
+        quote.tap()
+        let target = app.buttons["im-tool-card-" + quotedID]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        let positioned = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [positioned], timeout: 5), .completed)
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertGreaterThan(target.frame.midY, timeline.frame.minY)
+        XCTAssertLessThan(target.frame.midY, timeline.frame.maxY)
+        capture(app, "im-tools-forty-records-quote-original-105")
+    }
+
+    @MainActor func testIMToolSummaryKeepsDetailsAndOutputPageAcrossCollapseAndAppend() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture()
+        defer { app.terminate() }
+        let firstID = "6D672901-0000-4000-8000-000000000001"
+        let secondID = "6D672901-0000-4000-8000-000000000002"
+        let fourthID = "6D672901-0000-4000-8000-000000000004"
+        let singleID = "6D672901-0000-4000-8000-000000000010"
+        let group = app.buttons["im-tool-group-" + firstID]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        bringIMToolElementIntoView(group, app: app, towardTop: true)
+        XCTAssertEqual(group.value as? String, "collapsed")
+        XCTAssertGreaterThanOrEqual(group.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(group.frame.height, 44)
+        XCTAssertFalse(app.buttons["im-tool-card-" + secondID].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["im-tool-group-" + singleID].exists,
+                       "普通正文必须切断同一 turn 的工具摘要")
+        capture(app, "im-tools-default-collapsed")
+        let chevron = app.images["im-tool-group-chevron-" + firstID]
+        let foldedChevronOffset: CGPoint? = chevron.exists
+            ? CGPoint(x: chevron.frame.midX - group.frame.minX,
+                      y: chevron.frame.midY - group.frame.midY) : nil
+        group.tap()
+        waitIMToolValue(group, equals: "expanded")
+        if let offset = foldedChevronOffset, chevron.exists {
+            XCTAssertEqual(chevron.frame.midX - group.frame.minX, offset.x, accuracy: 1)
+            XCTAssertEqual(chevron.frame.midY - group.frame.midY, offset.y, accuracy: 1)
+        }
+        let firstCard = app.buttons["im-tool-card-" + firstID]
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 5))
+        bringIMToolElementIntoView(firstCard, app: app, towardTop: true)
+        XCTAssertEqual(firstCard.value as? String, "collapsed")
+        firstCard.tap()
+        let command = app.staticTexts["im-tool-command-" + firstID]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertEqual(command.label, "printf 'owned command 1\\n'")
+        let output = app.staticTexts["im-tool-output-" + firstID]
+        XCTAssertTrue(output.exists)
+        let firstPage = output.label
+        let nextPage = app.buttons["im-tool-next-page-" + firstID]
+        bringIMToolElementIntoView(nextPage, app: app, towardTop: false)
+        XCTAssertTrue(nextPage.isHittable)
+        nextPage.tap()
+        let page = app.staticTexts["im-tool-page-" + firstID]
+        let secondPage = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label BEGINSWITH %@", "第 2 /"), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [secondPage], timeout: 5), .completed)
+        let secondPageText = output.label
+        XCTAssertNotEqual(firstPage, secondPageText)
+        capture(app, "im-tools-second-output-page")
+
+        // 父消息列表持有详情和分页，收起整个摘要不能把原卡片的阅读状态销毁。
+        bringIMToolElementIntoView(group, app: app, towardTop: true)
+        group.tap()
+        XCTAssertEqual(group.value as? String, "collapsed")
+        XCTAssertFalse(firstCard.exists)
+        group.tap()
+        waitIMToolValue(group, equals: "expanded")
+        waitIMToolValue(firstCard, equals: "expanded")
+        XCTAssertTrue(page.label.hasPrefix("第 2 /"))
+        XCTAssertEqual(output.label, secondPageText)
+
+        let append = app.buttons["fixture-im-tool-append"]
+        XCTAssertTrue(append.isHittable)
+        append.tap()
+        let fourthCard = app.buttons["im-tool-card-" + fourthID]
+        XCTAssertTrue(fourthCard.waitForExistence(timeout: 5))
+        XCTAssertEqual(group.value as? String, "expanded")
+        XCTAssertTrue(group.label.contains("4"), "增量第四条必须更新原摘要而不是新增摘要")
+        XCTAssertEqual(firstCard.value as? String, "expanded")
+        XCTAssertEqual(output.label, secondPageText)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
+        capture(app, "im-tools-append-keeps-open-details")
+
+        let secondCard = app.buttons["im-tool-card-" + secondID]
+        bringIMToolElementIntoView(secondCard, app: app, towardTop: false)
+        secondCard.tap()
+        XCTAssertTrue(app.staticTexts["im-tool-incomplete-" + secondID].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["im-tool-truncated-" + secondID].exists)
+        let single = app.buttons["im-tool-card-" + singleID]
+        bringIMToolElementIntoView(single, app: app, towardTop: false)
+        XCTAssertTrue(single.isHittable)
+        XCTAssertEqual(single.value as? String, "collapsed")
+        single.tap()
+        XCTAssertTrue(app.staticTexts["im-tool-command-" + singleID].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["im-tool-command-" + singleID].label,
+                       "printf 'owned command 10\\n'")
+        capture(app, "im-tools-body-boundary-and-standalone-card")
+    }
+
+    @MainActor func testIMToolQuoteRevealsOriginalRecordAndPeerStateStaysSeparate() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture()
+        defer { app.terminate() }
+        let firstID = "6D672901-0000-4000-8000-000000000001"
+        let secondID = "6D672901-0000-4000-8000-000000000002"
+        let otherID = "6D672901-0000-4000-8000-000000000031"
+        let group = app.buttons["im-tool-group-" + firstID]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        XCTAssertEqual(group.value as? String, "collapsed")
+        let quote = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@", "OWNED TOOL QUOTE TARGET")).firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        bringIMToolElementIntoView(quote, app: app, towardTop: false)
+        quote.tap()
+        let target = app.buttons["im-tool-card-" + secondID]
+        XCTAssertTrue(target.waitForExistence(timeout: 5))
+        waitIMToolValue(group, equals: "expanded")
+        let positioned = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"), object: target)
+        XCTAssertEqual(XCTWaiter.wait(for: [positioned], timeout: 5), .completed)
+        XCTAssertTrue(target.isHittable, "引用定位必须先展开摘要，再把原 UUID 对应记录滚入视口")
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertGreaterThan(target.frame.midY, timeline.frame.minY)
+        XCTAssertLessThan(target.frame.midY, timeline.frame.maxY)
+        capture(app, "im-tools-quote-reveals-original-card")
+
+        app.buttons["返回会话列表"].tap()
+        let other = app.buttons["im-conversation-bars-peer-33"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        let otherGroup = app.buttons["im-tool-group-" + otherID]
+        XCTAssertTrue(otherGroup.waitForExistence(timeout: 10))
+        XCTAssertEqual(otherGroup.value as? String, "collapsed")
+        XCTAssertFalse(group.exists)
+        XCTAssertFalse(app.staticTexts["im-tool-command-" + firstID].exists)
+        otherGroup.tap()
+        waitIMToolValue(otherGroup, equals: "expanded")
+        let otherCard = app.buttons["im-tool-card-" + otherID]
+        XCTAssertTrue(otherCard.waitForExistence(timeout: 5))
+        XCTAssertEqual(otherCard.value as? String, "collapsed")
+        otherCard.tap()
+        XCTAssertTrue(app.staticTexts["im-tool-command-" + otherID].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["im-tool-command-" + otherID].label,
+                       "printf 'owned command 31\\n'")
+        XCTAssertFalse(app.staticTexts["im-tool-output-" + firstID].exists)
+        capture(app, "im-tools-other-peer-keeps-separate-state")
+    }
+
     @MainActor func testMarkdownCodeCopyAndSuccessfulMessageStatusInNormalTabs() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -668,6 +860,35 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "my-logout-confirmation")
         dismissSystemPrompt(app)
         XCTAssertTrue(app.navigationBars["我的"].exists)
+    }
+
+    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-tool-timeline-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_TOOL_LARGE_RUN"] = largeRun ? "1" : "0"
+        app.launch()
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        return app
+    }
+
+    @MainActor private func bringIMToolElementIntoView(_ element: XCUIElement,
+                                                     app: XCUIApplication, towardTop: Bool) {
+        let timeline = app.scrollViews["im-message-timeline"]
+        for _ in 0..<12 where !element.isHittable {
+            if towardTop { timeline.swipeDown() } else { timeline.swipeUp() }
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+
+    @MainActor private func waitIMToolValue(_ element: XCUIElement, equals value: String) {
+        let updated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", value), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
     }
 
     @MainActor private func dismissSystemPrompt(_ app: XCUIApplication) {
