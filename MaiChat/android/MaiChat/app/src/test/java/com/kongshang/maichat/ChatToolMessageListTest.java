@@ -182,7 +182,7 @@ public final class ChatToolMessageListTest {
         json.getJSONObject("item").put("command", command).put("durationMs", 1234).put("exitCode", 0);
         json.put("output", output).put("incomplete", true); value.setToolCard(SCOPE, json.toString());
         RemoteIMToolCard card = RemoteIMToolCard.read(value, SCOPE, "owner", "peer");
-        assertNotNull(card); assertTrue(card.title.contains("<tag> & hello"));
+        assertNotNull(card); assertEquals("已运行 Shell", card.title);
         assertEquals(command + "\n\n工作目录：/owned", card.input); assertEquals(output, card.output);
         RemoteIMToolCardView.State state = new RemoteIMToolCardView.State();
         RemoteIMToolCardView view = new RemoteIMToolCardView(ApplicationProvider.getApplicationContext(), card, state);

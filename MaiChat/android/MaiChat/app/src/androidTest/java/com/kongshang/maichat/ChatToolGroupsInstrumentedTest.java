@@ -17,6 +17,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Selection;
+import android.text.Spannable;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -217,6 +220,136 @@ public final class ChatToolGroupsInstrumentedTest {
                 () -> list.getCount() == 5 && visibleCards().size() == 3 && shownText(list, BOUNDARY) != null);
     }
 
+    /** A real native snapshot keeps a long command only in selectable detail and owned SQLite. */
+    @Test public void longCommandStaysOnlyInExpandedDetail() throws Exception {
+        String marker = "OWNED_LONG_PYTHON_SCRIPT";
+        StringBuilder source = new StringBuilder("python3 - <<'PY'\n# " + marker + "\n\n")
+                .append("def render_owned_rows():\n\tmessage = \"中文 😀\"\n\n");
+        for (int index = 0; index < 28; ++index) {
+            source.append("\tprint(message, \"owned row ").append(index)
+                    .append(" preserves tabs, blank lines, Unicode and the complete Python input\")\n");
+        }
+        String script = source.append("\nrender_owned_rows()\nPY\n").toString();
+        assertTrue("The entire fixture fits the first native detail disclosure", script.length() < 8192);
+        assertTrue("The complete UTF-8 command remains below the fixture budget",
+                script.getBytes(StandardCharsets.UTF_8).length < 8192);
+        assertTrue("The command is long enough to expose accidental title duplication", script.length() > 2500);
+        String cwd = "/owned/python-workspace";
+        String itemId = "owned-long-python-call";
+        JSONObject item = new JSONObject().put("id", itemId).put("type", "commandExecution")
+                .put("command", script).put("cwd", cwd).put("status", "completed")
+                .put("aggregatedOutput", "Owned Python result").put("exitCode", 0).put("durationMs", 25);
+        JSONObject event = new JSONObject().put("protocolVersion", 1).put("provider", "codex")
+                .put("sessionId", SOURCE).put("threadId", "owned-long-thread").put("turnId", "owned-long-turn")
+                .put("itemId", itemId).put("messageId", "owned-long-event").put("sequence", 0)
+                .put("toolType", "commandExecution").put("kind", "tool_completed")
+                .put("truncated", false).put("originalBytes", item.toString().getBytes(StandardCharsets.UTF_8).length)
+                .put("item", item);
+        byte[] raw = event.toString().getBytes(StandardCharsets.UTF_8);
+        NativeRemoteToolEvents.Result result = null;
+        int frameCount = (raw.length + 5119) / 5120;
+        for (int index = 0; index < frameCount; ++index) {
+            JSONObject frame = new JSONObject().put("namespace", "multi-ai-code-tool").put("version", 1)
+                    .put("transferId", "owned-long-transfer").put("sourceSessionId", SOURCE)
+                    .put("partIndex", index).put("partCount", frameCount)
+                    .put("data", Base64.getEncoder().encodeToString(Arrays.copyOfRange(raw,
+                            index * 5120, Math.min(raw.length, (index + 1) * 5120))));
+            result = reducer.processFrame(SCOPE, PEER, frame.toString().getBytes(StandardCharsets.UTF_8), CREATED_AT);
+            if (index + 1 < frameCount) assertFalse("Partial frames cannot create a presentation", result.updated());
+        }
+        assertNotNull(result);
+        assertTrue("Real native frames produce the canonical long-command card", result.updated());
+        assertTrue(result.isNewCard);
+        String canonicalJson = result.cardJson;
+        JSONObject canonical = new JSONObject(canonicalJson);
+        String rawTitle = canonical.getString("title");
+        assertFalse(rawTitle.isEmpty());
+        assertEquals(script, canonical.getJSONObject("item").getString("command"));
+        RemoteIMMessage candidate = new RemoteIMMessage(result.cardKey, "", PEER, OWNER, rawTitle,
+                RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, CREATED_AT,
+                null, null, null, null, RemoteIMOrigin.MACHINE);
+        candidate.setToolCard(SCOPE, canonicalJson);
+        String databaseName = prefix + "long-command.db";
+        try {
+            try (AndroidChatHistoryStore store = new AndroidChatHistoryStore(new OwnedContext(target), databaseName)) {
+                store.setToolScope(SCOPE);
+                AndroidChatHistoryStore.ToolCardReceipt saved = store.upsertToolCard(
+                        OWNER, SCOPE, PEER, "owned-long-transfer", candidate);
+                assertTrue(saved.applied); assertTrue(saved.inserted);
+            }
+            RemoteIMMessage persisted = persistedToolMessage(databaseName);
+            assertEquals(canonicalJson, persisted.toolCardJson());
+            assertEquals(script, new JSONObject(persisted.toolCardJson()).getJSONObject("item").getString("command"));
+            onMain(() -> list.update(Collections.singletonList(persisted), null, 1, SCOPE, OWNER, PEER));
+            awaitState("A single real long-command card has one collapsed heading",
+                    () -> list.getCount() == 1 && visibleCards().size() == 1
+                            && visibleMessageRow(persisted.id()) != null && shownText(list, "已运行 Shell") != null);
+            TextView[] heading = new TextView[1];
+            onMain(() -> {
+                RemoteIMToolCardView card = visibleCards().get(0);
+                assertSame(card, visibleMessageRow(persisted.id()).findViewWithTag(RemoteIMToolCardView.TAG));
+                heading[0] = (TextView) card.getChildAt(0);
+                assertEquals("已运行 Shell  ›", heading[0].getText().toString());
+                assertEquals("已运行 Shell，展开详情", heading[0].getContentDescription().toString());
+                assertEquals(1, heading[0].getMaxLines()); assertEquals(1, heading[0].getLineCount());
+                assertEquals(TextUtils.TruncateAt.MIDDLE, heading[0].getEllipsize());
+                assertTrue(heading[0].getMinHeight() >= MaiChatTheme.dp(activity, 44));
+                assertFalse(heading[0].getText().toString().contains(marker));
+                assertFalse(heading[0].getText().toString().contains(rawTitle));
+                assertEquals(0, shownTextCount(list, marker));
+            });
+            capture("long-command-01-collapsed");
+            tap(heading[0]);
+            awaitState("A real disclosure tap mounts the complete original command only once",
+                    () -> shownText(list, marker) != null && shownText(list, marker).getLayout() != null);
+            onMain(() -> {
+                assertEquals("已运行 Shell  ⌄", heading[0].getText().toString());
+                assertEquals(1, heading[0].getLineCount());
+                assertEquals("Only the actual parameter TextView contains the script", 1, shownTextCount(list, marker));
+                TextView input = shownText(list, marker);
+                assertTrue(input.isTextSelectable());
+                assertEquals(script + "\n\n工作目录：" + cwd, input.getText().toString());
+                assertArrayEquals(script.getBytes(StandardCharsets.UTF_8),
+                        input.getText().subSequence(0, script.length()).toString().getBytes(StandardCharsets.UTF_8));
+            });
+            capture("long-command-02-expanded");
+            onMain(() -> {
+                TextView input = shownText(list, marker);
+                assertTrue(input.getText() instanceof Spannable);
+                assertTrue("Selection stays inside the owned native input", input.requestFocus());
+                // Exercise the mounted TextView's selection without reading or writing the system clipboard.
+                Selection.setSelection((Spannable) input.getText(), 0, script.length());
+                assertEquals(0, input.getSelectionStart()); assertEquals(script.length(), input.getSelectionEnd());
+                String selected = input.getText().subSequence(input.getSelectionStart(), input.getSelectionEnd()).toString();
+                assertEquals(script, selected);
+                assertArrayEquals(script.getBytes(StandardCharsets.UTF_8), selected.getBytes(StandardCharsets.UTF_8));
+            });
+            capture("long-command-03-selected");
+            RemoteIMMessage after = persistedToolMessage(databaseName);
+            assertEquals("Displaying and selecting cannot rewrite persisted canonical JSON", canonicalJson, after.toolCardJson());
+            assertEquals(rawTitle, new JSONObject(after.toolCardJson()).getString("title"));
+            assertEquals(script, new JSONObject(after.toolCardJson()).getJSONObject("item").getString("command"));
+            writeEvidence("long-command", new JSONObject().put("scope", SCOPE).put("messageId", persisted.id())
+                    .put("itemId", itemId).put("commandCharacters", script.length())
+                    .put("commandUtf8Bytes", script.getBytes(StandardCharsets.UTF_8).length).put("frames", frameCount)
+                    .put("collapsedHeading", "已运行 Shell  ›").put("headingLines", 1).put("scriptTextViews", 1)
+                    .put("selectionStart", 0).put("selectionEnd", script.length()).put("selectedBytesEqual", true)
+                    .put("canonicalJsonUnchanged", true).put("persistedCommandUnchanged", true)
+                    .put("boundary", "isolated APK; actual native reducer, production IM row and owned SQLite; owned list PixelCopy only; selection set on actual TextView and extracted in-process; no clipboard, command execution, provider, account or original-user data access"));
+        } finally {
+            if (target.getDatabasePath(databaseName).exists()) assertTrue(target.deleteDatabase(databaseName));
+        }
+    }
+
+    private RemoteIMMessage persistedToolMessage(String databaseName) throws Exception {
+        try (AndroidChatHistoryStore store = new AndroidChatHistoryStore(new OwnedContext(target), databaseName)) {
+            store.setToolScope(SCOPE);
+            List<RemoteIMMessage> messages = store.loadConversationPage(OWNER, PEER, null, null, 2).messages();
+            assertEquals("Only this fixture's unique database is opened", 1, messages.size());
+            return messages.get(0);
+        }
+    }
+
     private List<RemoteIMMessage> canonicalCards() throws Exception {
         List<RemoteIMMessage> values = new ArrayList<>();
         for (int index = 1; index <= 3; ++index) {
@@ -312,6 +445,15 @@ public final class ChatToolGroupsInstrumentedTest {
         return null;
     }
 
+    private static int shownTextCount(View root, String text) {
+        if (!root.isShown()) return 0;
+        int count = root instanceof TextView && ((TextView) root).getText().toString().contains(text) ? 1 : 0;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); ++index) {
+            count += shownTextCount(((ViewGroup) root).getChildAt(index), text);
+        }
+        return count;
+    }
+
     private View visibleMessageRow(String id) {
         for (int index = 0; index < list.getChildCount(); ++index) {
             Object item = list.getItemAtPosition(list.getFirstVisiblePosition() + index);
@@ -389,6 +531,18 @@ public final class ChatToolGroupsInstrumentedTest {
         } finally {
             if (pixels[0] != null) pixels[0].recycle();
         }
+    }
+
+    private void writeEvidence(String name, JSONObject receipt) throws Exception {
+        assertNotNull("A receipt accompanies the retained owned-window captures", evidence);
+        File report = new File(evidence, name + ".json");
+        try (FileOutputStream output = new FileOutputStream(report)) {
+            output.write(receipt.toString(2).getBytes(StandardCharsets.UTF_8));
+        }
+        Bundle status = new Bundle();
+        status.putString("ownedToolReportPath", report.getAbsolutePath());
+        instrumentation.sendStatus(0, status);
+        Log.i("ChatToolGroupsTest", "ownedToolReportPath=" + report.getAbsolutePath());
     }
 
     private interface CheckedAction { void run() throws Exception; }

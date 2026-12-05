@@ -90,9 +90,10 @@ public final class AIAssistantPcParityInstrumentedTest {
                     AIAssistantController.State previous = activity.panel.controller.state;
                     try {
                         JSONArray parts = new JSONArray();
+                        // Match the real IM tool name; the original commands remain detail input.
                         for (int index = 0; index < names.length; ++index)
                             parts.put(new JSONObject().put("id", "owned-parity-part-" + index).put("kind", "tool")
-                                .put("tool", names[index]).put("state", states[index]).put("input", names[index])
+                                .put("tool", "Shell").put("state", states[index]).put("input", names[index])
                                 .put("output", index == 0 ? result : index == 1 ? "Owned progress" : "Owned failure"));
                         JSONObject message = new JSONObject().put("id", "owned-parity-message").put("role", "assistant")
                             .put("created", 1).put("completed", 2).put("parts", parts);
@@ -116,16 +117,18 @@ public final class AIAssistantPcParityInstrumentedTest {
                     assertTrue(group.getText().toString().contains("运行中"));
                     parityArrow(group, false);
                     groupStyle.set(parityTextStyle(group)); touch.set(group);
-                    assertNull(parityShown(activity.panel, names[0] + "  ›"));
+                    assertNull(parityShown(activity.panel, creatorStatus[0] + " Shell"));
+                    assertNull(parityShown(activity.panel, names[0]));
                 });
                 parityCapture(scenario, owned, "creator-01-collapsed");
                 parityTap(scenario, owned, touch.get());
-                await(scenario, panel -> parityShown(panel, creatorStatus[2] + " " + names[2]) != null);
+                await(scenario, panel -> parityShown(panel, creatorStatus[2] + " Shell") != null);
                 scenario.onActivity(activity -> {
                     parityArrow(parityShown(activity.panel, "工具调用 3 次"), true);
                     for (int index = 0; index < names.length; ++index) {
-                        TextView title = parityShown(activity.panel, creatorStatus[index] + " " + names[index]);
+                        TextView title = parityShown(activity.panel, creatorStatus[index] + " Shell");
                         parityBadge(title, creatorStatus[index], states[index]); parityArrow(title, false);
+                        assertEquals(creatorStatus[index] + " Shell  ›", title.getText().toString());
                         if (index == 0) {
                             titleStyle.set(parityTextStyle(title)); touch.set(title);
                             View card = (View) title.getParent();
@@ -141,7 +144,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                     TextView detail = parityShown(activity.panel, result);
                     detailTextStyle.set(parityTextStyle(detail)); detailStyle.set(parityViewStyle(detail));
                     detailPixels.set(parityBackground(detail));
-                    parityArrow(parityShown(activity.panel, creatorStatus[0] + " " + names[0]), true);
+                    parityArrow(parityShown(activity.panel, creatorStatus[0] + " Shell"), true);
                     assertTrue(detail.getGlobalVisibleRect(new Rect()));
                 });
                 parityCapture(scenario, owned, "creator-03-first-detail");
@@ -182,16 +185,18 @@ public final class AIAssistantPcParityInstrumentedTest {
                         TextView group = parityShown(list.get(), "工具调用 3 次");
                         assertTrue(group.getText().toString().contains("运行中")); parityArrow(group, false);
                         assertEquals("Both entries share the actual summary typography and touch target", groupStyle.get().toString(), parityTextStyle(group).toString());
+                        assertNull(parityShown(list.get(), imStatus[0] + " Shell"));
                         assertNull(parityShown(list.get(), names[0])); touch.set(group);
                     });
                     parityCapture(scenario, owned, "im-01-collapsed");
                     parityTap(scenario, owned, touch.get());
-                    await(scenario, ignored -> list.get().getCount() == 4 && parityShown(list.get(), imStatus[2] + " " + names[2]) != null);
+                    await(scenario, ignored -> list.get().getCount() == 4 && parityShown(list.get(), imStatus[2] + " Shell") != null);
                     scenario.onActivity(activity -> {
                         parityArrow(parityShown(list.get(), "工具调用 3 次"), true);
                         for (int index = 0; index < names.length; ++index) {
-                            TextView title = parityShown(list.get(), imStatus[index] + " " + names[index]);
+                            TextView title = parityShown(list.get(), imStatus[index] + " Shell");
                             parityBadge(title, imStatus[index], states[index]); parityArrow(title, false);
+                            assertEquals(imStatus[index] + " Shell  ›", title.getText().toString());
                             assertEquals(titleStyle.get().toString(), parityTextStyle(title).toString());
                             View card = (View) title.getParent(); assertTrue(card instanceof RemoteIMToolCardView);
                             assertEquals(cardStyle.get().toString(), parityViewStyle(card).toString());
@@ -210,7 +215,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                         assertArrayEquals("Detail fill, border and corner pixels match the creator", detailPixels.get(), parityBackground(details));
                         assertEquals(detailTextStyle.get().toString(), parityTextStyle(output).toString());
                         assertTrue(output.getGlobalVisibleRect(new Rect()));
-                        parityArrow(parityShown(list.get(), imStatus[0] + " " + names[0]), true);
+                        parityArrow(parityShown(list.get(), imStatus[0] + " Shell"), true);
                     });
                     parityCapture(scenario, owned, "im-03-first-detail");
                     assertEquals("Presentation cannot contact even the loopback model", 0, model.requests.size());
