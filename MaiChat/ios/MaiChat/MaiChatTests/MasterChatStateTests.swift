@@ -72,6 +72,26 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertNil(RemoteIMToolCard(canonicalJSON: missingIdentity))
     }
 
+    func testToolHeadingUsesToolIdentityInsteadOfCommandOrQuerySummary() throws {
+        let original = "/bin/zsh -lc \"python3 - <<'PY'\nprint('owned original')\nPY\""
+        let shell = try ownedToolCard(fields: ["title": original, "item": ["command": original]])
+        XCTAssertEqual(shell.toolName, "shell")
+        XCTAssertEqual(shell.command, original)
+        XCTAssertEqual(shell.title, original)
+        let builtin = try ownedToolCard(fields: ["toolType": "dynamicToolCall", "title": "Owned argument summary",
+            "item": ["tool": "file_read"]])
+        XCTAssertEqual(builtin.toolName, "file_read")
+        let query = try ownedToolCard(fields: ["toolType": "webSearch", "title": "Owned query text",
+            "item": ["query": "Owned query text", "tool": 17]])
+        XCTAssertEqual(query.toolName, "webSearch")
+        let blank = try ownedToolCard(fields: ["item": ["tool": "  ", "command": original]])
+        XCTAssertEqual(blank.toolName, "shell")
+        let data = try JSONEncoder().encode(ownedToolMessage(shell))
+        let restored = try JSONDecoder().decode(RemoteIMMessage.self, from: data)
+        XCTAssertEqual(restored.toolCard?.toolName, "shell")
+        XCTAssertEqual(restored.toolCard?.command, original)
+    }
+
     func testToolCardMessageCodableStoresOnlyCanonicalJSONAndReadsOlderHistory() throws {
         let message = ownedToolMessage(try ownedToolCard(sequence: 3))
         let data = try JSONEncoder().encode(message)

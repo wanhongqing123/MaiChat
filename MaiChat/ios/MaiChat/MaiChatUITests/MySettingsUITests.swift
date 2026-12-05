@@ -3,6 +3,35 @@ import XCTest
 import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testIMLongCommandUsesToolNameAndShowsOriginalOnlyOnce() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture(longCommand: true)
+        defer { app.terminate() }
+        let id = "6D672901-0000-4000-8000-000000000001"
+        let group = app.buttons["im-tool-group-" + id]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        bringIMToolElementIntoView(group, app: app, towardTop: true)
+        group.tap()
+        let header = app.buttons["im-tool-card-" + id]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        capture(app, "im-long-command-compact-tool-heading")
+        XCTAssertEqual(header.label, "shell，已完成", "卡片标题只能是工具名和状态，不能重复命令原文")
+        XCTAssertGreaterThanOrEqual(header.frame.height, 44)
+        XCTAssertLessThanOrEqual(header.frame.height, 60, "长脚本不能撑高标题")
+        XCTAssertFalse(app.staticTexts["im-tool-command-" + id].exists)
+        bringIMToolElementIntoView(header, app: app, towardTop: true)
+        header.tap()
+        let command = app.staticTexts["im-tool-command-" + id]
+        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertTrue(command.label.contains("OWNED_LONG_COMMAND_START"))
+        XCTAssertTrue(command.label.contains("OWNED_LONG_COMMAND_END"), "详情必须保留完整命令")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "im-tool-command-" + id).count, 1)
+        XCTAssertFalse(app.staticTexts["命令原文"].exists)
+        XCTAssertEqual(header.label, "shell，已完成")
+        XCTAssertLessThanOrEqual(header.frame.height, 60)
+        capture(app, "im-long-command-single-original-in-details")
+    }
+
     @MainActor func testIMToolSummaryRevealsFortyRecordRunAcrossNormalHistoryWindow() {
         continueAfterFailure = false
         let app = launchIMToolTimelineFixture(largeRun: true)
@@ -862,13 +891,14 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["我的"].exists)
     }
 
-    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false) -> XCUIApplication {
+    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false, longCommand: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--im-tool-timeline-ui-test",
             "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_IM_TOOL_LARGE_RUN"] = largeRun ? "1" : "0"
+        app.launchEnvironment["MAICHAT_IM_TOOL_LONG_COMMAND"] = longCommand ? "1" : "0"
         app.launch()
         let peer = app.buttons["im-conversation-bars-peer-34"]
         XCTAssertTrue(peer.waitForExistence(timeout: 15))

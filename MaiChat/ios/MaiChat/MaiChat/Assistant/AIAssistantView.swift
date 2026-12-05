@@ -3109,12 +3109,14 @@ struct ToolRecordHeading: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title).font(AppTypography.detail.weight(.semibold))
                 .foregroundStyle(AppAppearance.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer(minLength: 8)
             Text(status).font(AppTypography.metadata.weight(.medium))
                 .foregroundStyle(statusColor)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 .background(statusColor.opacity(0.10), in: Capsule())
-                .fixedSize(horizontal: false, vertical: true)
+                .fixedSize(horizontal: true, vertical: true)
         }
     }
 }

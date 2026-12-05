@@ -396,12 +396,20 @@ private enum IMToolTimelineUITestFixture {
         UUID(uuidString: String(format: "6D672901-0000-4000-8000-%012d", number))!
     }
 
+    // Replicate a long shell/Python title without executing it or reading user data.
+    private static var longCommand: String {
+        (["/bin/zsh -lc \"python3 - <<'PY'", "# OWNED_LONG_COMMAND_START"] +
+         (1...18).map { "print('OWNED_LONG_LINE_\($0) — preserved script text')" } +
+         ["print('OWNED_LONG_COMMAND_END')", "PY\""]).joined(separator: "\n")
+    }
+
     private static func card(number: Int, owner: String, peer: String,
                              second: TimeInterval) -> RemoteIMMessage? {
         let scope = "owned-im-tool-" + (ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"] ?? "")
         let source = "owned-session", thread = "owned-thread", turn = "owned-turn"
         let itemID = "owned-item-\(number)"
-        let command = "printf 'owned command \(number)\\n'"
+        let command = number == 1 && ProcessInfo.processInfo.environment["MAICHAT_IM_TOOL_LONG_COMMAND"] == "1"
+            ? longCommand : "printf 'owned command \(number)\\n'"
         let running = number == 3
         let failed = number == 2
         let phase = running ? "running" : (failed ? "failed" : "completed")
@@ -415,7 +423,7 @@ private enum IMToolTimelineUITestFixture {
             "scopeKey": scope, "peerId": peer, "sourceSessionId": source,
             "threadId": thread, "turnId": turn, "itemId": itemID,
             "cardKey": "tool-card:" + key, "toolType": "commandExecution",
-            "title": command, "phase": phase, "output": output,
+            "title": String(command.replacingOccurrences(of: "\n", with: " ").prefix(512)), "phase": phase, "output": output,
             "running": running, "failed": failed, "completed": !running,
             "incomplete": number == 2 || running, "truncated": number == 2,
             "outputTruncated": number == 2, "originalBytes": output.utf8.count,

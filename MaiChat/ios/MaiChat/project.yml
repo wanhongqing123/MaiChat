@@ -6,9 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode settings; build241 includes scoped tool summaries and queue recovery.
+    # Match the checked-in Xcode settings; build242 uses tool identities for headings and shows each command once.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "241"
+    CURRENT_PROJECT_VERSION: "242"
 targets:
   MaiChat:
     type: application

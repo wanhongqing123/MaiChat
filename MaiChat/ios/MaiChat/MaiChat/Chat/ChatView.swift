@@ -3536,7 +3536,7 @@ private struct RemoteIMToolCardView: View {
                 presentation.showsDetails.toggle()
             } label: {
                 HStack(spacing: 8) {
-                    ToolRecordHeading(title: card.title, status: status, statusColor: statusColor)
+                    ToolRecordHeading(title: card.toolName, status: status, statusColor: statusColor)
                     ToolDisclosureIndicator(expanded: presentation.showsDetails,
                         identifier: "im-tool-card-chevron-" + messageID.uuidString)
                 }
@@ -3544,7 +3544,7 @@ private struct RemoteIMToolCardView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(card.title + "，" + status)
+            .accessibilityLabel(card.toolName + "，" + status)
             .accessibilityValue(presentation.showsDetails ? "expanded" : "collapsed")
             .accessibilityHint(presentation.showsDetails ? "收起工具详情" : "展开命令与输出")
             .accessibilityIdentifier("im-tool-card-" + messageID.uuidString)
@@ -3565,7 +3565,6 @@ private struct RemoteIMToolCardView: View {
             if presentation.showsDetails {
                 VStack(alignment: .leading, spacing: 8) {
                     if let command = card.command, !command.isEmpty {
-                        Text("命令原文").font(AppTypography.metadata.weight(.semibold))
                         Text(verbatim: command)
                             .font(AppTypography.detailMonospaced)
                             .textSelection(.enabled)

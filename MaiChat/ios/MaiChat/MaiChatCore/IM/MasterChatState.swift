@@ -1241,6 +1241,9 @@ public struct RemoteIMToolCard: Equatable, Sendable {
     public let taskID: String?
     public let toolType: String
     public let title: String
+    /// 仅用于工具标题：规范 title 可能是命令/查询/路径摘要，不能当作工具名重复呈现。
+    /// 优先使用原 item.tool，命令事件缺名称时与既有 shell 分类一致；原文仍保留在 canonicalJSON。
+    public let toolName: String
     public let phase: String
     public let output: String
     public let command: String?
@@ -1270,6 +1273,8 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         taskID = value.taskId
         toolType = value.toolType
         title = value.title
+        let name = value.item?.tool?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        toolName = name.isEmpty ? (value.toolType == "commandExecution" ? "shell" : value.toolType) : name
         phase = value.phase
         output = value.output
         command = value.item?.command
@@ -1305,10 +1310,12 @@ public struct RemoteIMToolCard: Equatable, Sendable {
 
         struct Item: Decodable {
             let command: String?
-            private enum CodingKeys: String, CodingKey { case command }
+            let tool: String?
+            private enum CodingKeys: String, CodingKey { case command, tool }
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 command = try? container.decode(String.self, forKey: .command)
+                tool = try? container.decode(String.self, forKey: .tool)
             }
         }
     }
