@@ -1027,6 +1027,8 @@ MaiResult<MaiModelRequest> MaiTurnRunner::buildRequest(const std::string& modelN
     MaiModelRequest request;
     // 上下文压缩也属于本次采样；摘要失败必须回到同一恢复预算，避免适配器叠加重试。
     request.callerManagesRetries = true;
+    // 只有主采样持续等待未建立的连接；压缩器另建请求时不继承此资格。
+    request.allowConnectionWait = true;
     // 沿用持久会话身份；每轮/工具跟进/补答不得创建新的缓存路由身份。
     request.sessionId = mContext.sessionId;
     request.model = modelName;
@@ -1367,8 +1369,7 @@ MaiResult<MaiModelRequest> MaiTurnRunner::buildRequest(const std::string& modelN
 std::vector<MaiToolInvocation> MaiTurnRunner::requestWithRecovery(bool includeTools,
                                                                   const std::atomic<bool>& cancel,
                                                                   const char* finalAnswerHint) {
-    int retries = 0;
-    int retryLimit = -1;
+    MaiModelRetryState retryState;
     bool contextRecoveryAttempted = false;
     bool contextRecoveryPending = false;
     // HTTP 413：每次被拒都收紧该模型的已知上限并重新适配请求副本，直到适配到最小请求。
@@ -1523,15 +1524,13 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestWithRecovery(bool includeTo
         }
         const auto advice = mError.retryAdvice();
         if (!advice || cancel.load(std::memory_order_relaxed)) return {};
-        if (retryLimit < 0) retryLimit = advice->maxRetries;
-        retryLimit = std::min(retryLimit, advice->maxRetries);
-        if (retries >= retryLimit) return {};
-        const long delay = MaiModelRetry::delayMilliseconds(*advice, retries);
-        ++retries;
+        const auto retry = MaiModelRetry::nextAttempt(*advice, retryState);
+        if (!retry) return {};
+        const long delay = retry->delayMs;
         mDependencies.emitter->emitTurnPhase(mContext.sessionId, mContext.turnId,
                                              MaiTurnPhase::Recovering);
-        mDependencies.emitter->emitModelRetry(mContext.sessionId, mContext.turnId, retries,
-                                              retryLimit, delay);
+        mDependencies.emitter->emitModelRetry(mContext.sessionId, mContext.turnId, retry->retry,
+                                              retry->limit, delay);
         const auto retryAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
         for (;;) {
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(

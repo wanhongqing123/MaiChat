@@ -123,6 +123,9 @@ void checkError(const MaiError& original, const MaiError& restored) {
         CHECK(original.retryAdvice()->initialDelayMs == restored.retryAdvice()->initialDelayMs);
         CHECK(original.retryAdvice()->retryAfterMs == restored.retryAdvice()->retryAfterMs);
         CHECK(original.retryAdvice()->sawOutput == restored.retryAdvice()->sawOutput);
+        CHECK(original.retryAdvice()->waitForConnection ==
+              restored.retryAdvice()->waitForConnection);
+        CHECK(original.retryAdvice()->maximumDelayMs == restored.retryAdvice()->maximumDelayMs);
     }
 }
 
@@ -511,6 +514,63 @@ void testLegacyTurnStateAndErrorCodes() {
     }
 }
 
+void testConnectionWaitAdviceCompatibility() {
+    auto original = sampleMessage();
+    original.turnOutcome->error = MaiError(MaiErrorCode::Network, "No request was sent")
+                                      .withRetryAdvice({5, 5000, -1, false, true, 60000});
+    original.turnOutcome->context->error = MaiError(MaiErrorCode::Network, "Internal retry")
+                                               .withRetryAdvice({2, 12, -1, false, false, 24});
+    const auto encoded = MaiSessionRecordCodec::encodeMessage(original);
+    CHECK(encoded);
+    if (!encoded) return;
+    const auto restored = MaiSessionRecordCodec::decodeMessage(encoded.value());
+    CHECK(restored);
+    if (restored) checkTurn(original, restored.value());
+    const auto object = Json::parse(encoded.value());
+    auto legacy = object;
+    for (const bool context : {false, true}) {
+        auto& error =
+            context ? legacy["turn_state"]["outcome"]["context"] : legacy["turn_state"]["outcome"];
+        error["retry_advice"].erase("wait_for_connection");
+        error["retry_advice"].erase("maximum_delay_ms");
+    }
+    const auto oldRecord = MaiSessionRecordCodec::decodeMessage(legacy.dump());
+    CHECK(oldRecord);
+    if (oldRecord && oldRecord.value().turnOutcome) {
+        for (const auto* error : {&oldRecord.value().turnOutcome->error,
+                                  &oldRecord.value().turnOutcome->context->error}) {
+            CHECK(error->retryAdvice());
+            if (error->retryAdvice()) {
+                CHECK(!error->retryAdvice()->waitForConnection);
+                CHECK(error->retryAdvice()->maximumDelayMs == 60000);
+            }
+        }
+    }
+    for (const bool context : {false, true}) {
+        for (const auto& malformed : {Json(1), Json("true")}) {
+            auto corrupt = object;
+            auto& error = context ? corrupt["turn_state"]["outcome"]["context"]
+                                  : corrupt["turn_state"]["outcome"];
+            error["retry_advice"]["wait_for_connection"] = malformed;
+            CHECK(!MaiSessionRecordCodec::decodeMessage(corrupt.dump()));
+            auto unchanged = original;
+            CHECK(MaiSessionRecordCodec::decodeTurnState(corrupt["turn_state"].dump(), unchanged));
+            checkTurn(original, unchanged);
+        }
+        for (const auto& malformed :
+             {Json(-1), Json(1.5), Json(std::numeric_limits<std::uint64_t>::max())}) {
+            auto corrupt = object;
+            auto& error = context ? corrupt["turn_state"]["outcome"]["context"]
+                                  : corrupt["turn_state"]["outcome"];
+            error["retry_advice"]["maximum_delay_ms"] = malformed;
+            CHECK(!MaiSessionRecordCodec::decodeMessage(corrupt.dump()));
+        }
+    }
+    auto inconsistent = object;
+    inconsistent["turn_state"]["outcome"]["retry_advice"]["saw_output"] = true;
+    CHECK(!MaiSessionRecordCodec::decodeMessage(inconsistent.dump()));
+}
+
 void testNumericBoundsAndTaggedBytes() {
     auto source = MaiSessionRecordCodec::encodeMessage(sampleMessage());
     CHECK(source.isOk());
@@ -671,6 +731,7 @@ int main() {
     testTurnState();
     testCorruptRecords();
     testLegacyTurnStateAndErrorCodes();
+    testConnectionWaitAdviceCompatibility();
     testNumericBoundsAndTaggedBytes();
     testOptionalFactsAndStableEnums();
     testToolOutputBinaryBudgetAndCompatibility();

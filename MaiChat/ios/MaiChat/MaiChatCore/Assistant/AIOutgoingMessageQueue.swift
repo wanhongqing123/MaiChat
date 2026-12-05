@@ -77,7 +77,8 @@ public enum AIOutgoingMessageQueueError: Error, Equatable, Sendable {
 /// 初始化不做 I/O；异步 actor 方法隔离文件操作，不在 MainActor 同步读写。
 /// enqueue/transition 先原子写盘再发布内存结果，失败时调用者必须保留草稿和附件持有引用。
 /// queued 尚未选定投递方式；dispatch 必须先落盘，然后宿主才能调用 native。
-/// enqueue 的 forwarded/unknown/failed 不挡住后续消息；旧 send/steer 仍保留原绑定保护。
+/// failed 是明确未接受的保留记录，不挡住后续消息；重试只能由用户显式触发。
+/// enqueue 的 forwarded/unknown 不挡住后续消息；旧 send/steer 的 unknown 仍保留原绑定保护。
 /// load 首次恢复时把 dispatching 保存为 unknown，绝不自动重放普通 send。
 /// accepted 仅表示 native 已返回落库消息 ID；宿主合并历史后才能 removeAccepted 并释放媒体。
 /// 本类不承诺跨 native Agent 生命周期的 exactly-once；普通 send 本身没有幂等请求 ID。
@@ -192,8 +193,8 @@ public actor AIOutgoingMessageQueue {
         -> AIOutgoingMessageQueueEntry?
     {
         try entries(for: owner).first {
-            if $0.state == .accepted || $0.state == .forwarded { return false }
-            return !((forwarding || $0.binding?.mode == .enqueue) && [.unknown, .failed].contains($0.state))
+            if [.accepted, .forwarded, .failed].contains($0.state) { return false }
+            return !((forwarding || $0.binding?.mode == .enqueue) && $0.state == .unknown)
         }
     }
 
@@ -270,10 +271,15 @@ public actor AIOutgoingMessageQueue {
                 throw AIOutgoingMessageQueueError.invalidTransition
             }
             if let binding = entry.binding {
-                let isHead = try head(for: entry.owner)?.id == entry.id
+                let currentHead = try head(for: entry.owner)
+                let isHead = currentHead?.id == entry.id
+                // failed 不再参与 head；显式重试仍保持旧绑定，但不能越过更早
+                // 的未确认内容，也不能与后续已派发的普通输入并发执行。
+                let canResumeFailed = entry.state == .failed && (currentHead == nil ||
+                    currentHead.map { $0.sequence > entry.sequence && $0.state == .queued } == true)
                 guard binding.mode == .enqueue || binding.hostEpoch == hostEpoch,
                     entry.state != .unknown || binding.mode != .send,
-                    binding.mode == .enqueue || isHead
+                    binding.mode == .enqueue || isHead || canResumeFailed
                 else {
                     throw AIOutgoingMessageQueueError.invalidTransition
                 }

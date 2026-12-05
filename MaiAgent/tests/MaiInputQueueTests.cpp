@@ -34,6 +34,7 @@ public:
     std::atomic<bool> timedOut{false};
     bool holdFollowing = false;
     bool finalBoundary = false;
+    MaiError firstRequestError;
     std::vector<MaiToolInvocation> initialCalls;
     std::mutex mutex;
     std::vector<MaiModelRequest> requests;
@@ -51,16 +52,21 @@ public:
         }
         if (call == 0 && sink.onToolCall)
             for (const auto& invocation : initialCalls) sink.onToolCall(invocation);
+        const bool failingFirstRequest = call == 0 && firstRequestError.hasError();
         if (call == (finalBoundary ? 1u : 0u) || holdFollowing) {
             entered.store(true);
             const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (!release.load() && !cancel.load() && std::chrono::steady_clock::now() < limit)
+            // 网络失败剧本必须等测试放行，保证三条后续输入已入队。
+            // 新输入取消采样不能提前把这次明确错误变成普通的取消收尾。
+            while (!release.load() && (failingFirstRequest || !cancel.load()) &&
+                   std::chrono::steady_clock::now() < limit)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!release.load() && !cancel.load()) {
+            if (!release.load() && (failingFirstRequest || !cancel.load())) {
                 timedOut.store(true);
                 return {MaiErrorCode::Internal, "Fixture input barrier timed out"};
             }
         }
+        if (failingFirstRequest) return firstRequestError;
         if (!cancel.load() && sink.onText) sink.onText("Input received");
         return {};
     }
@@ -791,6 +797,66 @@ static void busyInputsArePersistedAndConsumedInOrder() {
     agent.eventBus().unsubscribe(subscription);
 }
 
+static void firstNetworkFailureDoesNotBlockQueuedInputs() {
+    auto model = std::make_unique<InputModel>();
+    auto* observed = model.get();
+    observed->firstRequestError = {MaiErrorCode::Network, "Fixture first request disconnected"};
+    MaiAgent agent(makeMaiMemoryStore(), std::move(model));
+    const auto session = agent.submit(MaiCreateSession{"", "Network failure queue", ""}).value();
+    std::atomic<int> started{0}, errors{0};
+    const auto subscription = agent.eventBus().subscribe([&](const MaiEvent& event) {
+        if (event.sessionId != session) return;
+        if (event.type == MaiEventType::SessionStatus && event.detail == "running") ++started;
+        if (event.type == MaiEventType::SessionError) ++errors;
+    });
+    CHECK(enqueue(agent, session, "first", "First task"));
+    CHECK(waitEntered(*observed));
+    std::array<std::string, 3> queuedIds;
+    std::vector<std::string> expected{"First task"};
+    for (size_t index = 0; index < queuedIds.size(); ++index) {
+        const auto text = "Queued task " + std::to_string(index);
+        const auto sent = enqueue(agent, session, "queued_" + std::to_string(index), text);
+        CHECK(sent);
+        if (sent) queuedIds[index] = sent.value();
+        expected.push_back(text);
+        MaiMessage pending;
+        CHECK(agent.getMessage(session, queuedIds[index], pending));
+        CHECK(pending.pendingInput);
+    }
+    CHECK(started.load() == 1);
+    {
+        std::lock_guard<std::mutex> lock(observed->mutex);
+        CHECK(observed->requests.size() == 1);
+    }
+    observed->release.store(true);
+    agent.waitIdle();
+    CHECK(!observed->timedOut.load());
+    CHECK(errors.load() == 1);
+    CHECK(started.load() == 2);
+    CHECK(observed->lastUsers() == expected);
+    {
+        std::lock_guard<std::mutex> lock(observed->mutex);
+        CHECK(observed->requests.size() == 2);
+    }
+    size_t users = 0;
+    for (const auto& message : agent.listMessages(session)) {
+        if (message.role == MaiRole::User) ++users;
+        CHECK(!message.pendingInput);
+    }
+    CHECK(users == 4);
+    CHECK(!agent.isBusy(session));
+    // 接收凭据与模型失败分开：已消费输入的同编号重试不应再启动请求。
+    for (size_t index = 0; index < queuedIds.size(); ++index) {
+        const auto duplicate = enqueue(agent, session, "queued_" + std::to_string(index),
+                                       "Queued task " + std::to_string(index));
+        CHECK(duplicate);
+        if (duplicate) CHECK(duplicate.value() == queuedIds[index]);
+    }
+    agent.waitIdle();
+    CHECK(started.load() == 2);
+    agent.eventBus().unsubscribe(subscription);
+}
+
 static void inputDuringFinalSamplingStaysInTheSameTurn() {
     auto model = std::make_unique<InputModel>();
     auto* observed = model.get();
@@ -966,6 +1032,7 @@ int main() {
     stopDuringToolKeepsNewInputPaused();
     iterationLimitStillDeliversTheNewInput();
     busyInputsArePersistedAndConsumedInOrder();
+    firstNetworkFailureDoesNotBlockQueuedInputs();
     inputDuringFinalSamplingStaysInTheSameTurn();
     stopRetainsTheQueueAndSqliteReceiptSurvivesRestart();
     modelToolUsesTheSameOrdinaryQueue();

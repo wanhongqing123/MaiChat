@@ -218,7 +218,9 @@ Json errorJson(const MaiError& value) {
         result["retry_advice"] = {{"max_retries", advice.maxRetries},
                                   {"initial_delay_ms", advice.initialDelayMs},
                                   {"retry_after_ms", advice.retryAfterMs},
-                                  {"saw_output", advice.sawOutput}};
+                                  {"saw_output", advice.sawOutput},
+                                  {"wait_for_connection", advice.waitForConnection},
+                                  {"maximum_delay_ms", advice.maximumDelayMs}};
     }
     return result;
 }
@@ -238,6 +240,13 @@ bool readError(const Json& value, MaiError& result) {
             !read(*found, "retry_after_ms", advice.retryAfterMs) ||
             !read(*found, "saw_output", advice.sawOutput) || advice.maxRetries < 0 ||
             advice.initialDelayMs < 0 || advice.retryAfterMs < -1)
+            return false;
+        // 旧记录没有连接等待资格；新增字段只有缺失时使用缺省值，错误类型不能被兜底掩盖。
+        if ((found->contains("wait_for_connection") &&
+             !read(*found, "wait_for_connection", advice.waitForConnection)) ||
+            (found->contains("maximum_delay_ms") &&
+             !read(*found, "maximum_delay_ms", advice.maximumDelayMs)) ||
+            advice.maximumDelayMs < 0 || (advice.waitForConnection && advice.sawOutput))
             return false;
         result.withRetryAdvice(advice);
     }

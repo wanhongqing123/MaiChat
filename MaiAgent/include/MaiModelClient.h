@@ -166,6 +166,10 @@ struct MaiModelRequest {
     // 为 true 时适配器只执行一次并通过 MaiError 携带建议，禁止两层重试相乘。
     // 普通直接 stream 调用默认保留仅在无输出时恢复的契约；不序列化到模型请求。
     bool callerManagesRetries = false;
+    // 仅主采样或明确选择此行为的直接调用可持续等待尚未建立的连接。
+    // 压缩、探测等内部请求默认只使用有限恢复预算，不能因继承客户端配置而无限阻塞。
+    // 此开关不授权重发已发送或接收状态未知的请求，不序列化到供应商请求。
+    bool allowConnectionWait = false;
 };
 
 // 模型目录的真实容量，不是历史字节上限。0 表示未知，不能擅自套用其他模型的窗口。
@@ -324,8 +328,9 @@ struct MaiModelConfig {
     // SSE 保活与尚未拼完的事件能证明链路活跃；curl 自身的周期回调不能。0 表示关闭。
     long inactivityTimeoutSeconds = 120;
     // 首次请求之外的恢复次数。Agent 统一恢复并隔离失败草稿；直接 stream 调用
-    // 仅在未交付内容时自行重试。callerManagesRetries 决定唯一持有预算的一层。
-    int maxRetries = 2;
+    // 仅在未交付内容时自行重试。默认与 Codex 的流恢复预算一致，额外恢复 5 次，
+    // 连首次最多 6 次尝试；callerManagesRetries 决定唯一持有预算的一层。
+    int maxRetries = 5;
     long retryInitialDelayMs = 250;
     // 空时使用平台默认根证书；Android 宿主可传系统信任库导出的 PEM 文件。
     // 只更换信任根来源，不能关闭证书或主机名校验。
@@ -348,6 +353,12 @@ struct MaiModelConfig {
     // 按实际选中模型提供窗口；空时只查询 maiOfficialModelContextLimits 的已核官方目录。
     // 回调可能在多会话工作线程并发调用，必须线程安全，不得访问用户会话或发模型请求。
     std::function<MaiModelContextLimits(const std::string&)> contextLimits;
+    // 仅在传输层证明确实未发送请求时持续等待连接恢复，不消耗流恢复预算。
+    // maxRetries <= 0 仍禁用全部恢复；未知接收状态不得进入此等待路径。
+    // 追加末尾保持已有聚合初始化位置；宿主可关闭，测试可缩短等待但不得放宽发送证据。
+    bool waitForConnection = true;
+    long connectionRetryInitialDelayMs = 5000;
+    long connectionRetryMaximumDelayMs = 60000;
 };
 
 // 模型客户端。一个接口，多个 wire 实现。

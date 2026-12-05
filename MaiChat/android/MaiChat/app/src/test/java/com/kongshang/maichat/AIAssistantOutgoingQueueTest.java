@@ -1,4 +1,4 @@
-// 文件作用：用确定性存储验证持久接收先于清稿、未知收据不重播、会话 FIFO 和内容快照。
+// 文件作用：用确定性存储验证持久接收先于清稿、明确失败不堵塞后续输入、未知收据不重播和会话 FIFO。
 package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
@@ -57,6 +57,95 @@ public final class AIAssistantOutgoingQueueTest {
         queue.accept(first, "message-one", "turn-one");
         assertEquals(second, queue.head("owner-one").getString("id"));
     }
+    @Test public void failedFirstSendRetainsItsCaptureAndLetsThreeLaterInputsAdvanceInOrder() throws Exception {
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(new MemoryStorage());
+        JSONObject original = payload("first").put("operation", "").put("turnId", "");
+        String first = queue.enqueue("owner-one", original);
+        String second = queue.enqueue("owner-one", payload("second").put("operation", "").put("turnId", ""));
+        String third = queue.enqueue("owner-one", payload("third"));
+        String fourth = queue.enqueue("owner-one", payload("fourth").put("operation", "").put("turnId", ""));
+        String other = queue.enqueue("owner-two", payload("other"));
+        queue.transition(first, "dispatching", null);
+        queue.transition(first, "failed", null);
+
+        assertEquals(second, queue.head("owner-one").getString("id"));
+        assertEquals("queued", queue.head("owner-one").getString("state"));
+        queue.transition(second, "dispatching", null);
+        queue.accept(second, "message-two", "turn-two");
+        assertEquals(third, queue.head("owner-one").getString("id"));
+        assertEquals("A captured steer must keep its original turn", "turn-one",
+            queue.head("owner-one").getJSONObject("payload").getString("turnId"));
+        queue.transition(third, "dispatching", null);
+        queue.accept(third, "message-three", "turn-one");
+        assertEquals(fourth, queue.head("owner-one").getString("id"));
+        assertEquals("turn-two", queue.head("owner-one").getJSONObject("payload").getString("turnId"));
+        queue.transition(fourth, "dispatching", null);
+        queue.accept(fourth, "message-four", "turn-two");
+
+        assertNull("A retained rejection must never become an automatic resend", queue.head("owner-one"));
+        assertEquals("failed", queue.entry(first).getString("state"));
+        assertEquals(original.toString(), queue.entry(first).getJSONObject("payload").toString());
+        assertEquals(other, queue.head("owner-two").getString("id"));
+        assertEquals("turn-one", queue.head("owner-two").getJSONObject("payload").getString("turnId"));
+    }
+    @Test public void restoredFailedFirstInputStillAllowsThreeLaterQueuedInputs() throws Exception {
+        MemoryStorage storage = new MemoryStorage();
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(storage);
+        String first = queue.enqueue("owner-one", payload("first"));
+        String[] later = new String[] { queue.enqueue("owner-one", payload("second")),
+            queue.enqueue("owner-one", payload("third")), queue.enqueue("owner-one", payload("fourth")) };
+        queue.transition(first, "preparing", null);
+        queue.transition(first, "failed", null);
+        AIAssistantOutgoingQueue restored = new AIAssistantOutgoingQueue(storage);
+
+        for (int i = 0; i < later.length; i++) {
+            assertEquals(later[i], restored.head("owner-one").getString("id"));
+            assertEquals("queued", restored.head("owner-one").getString("state"));
+            restored.transition(later[i], "dispatching", null);
+            restored.accept(later[i], "message-" + i, "turn-one");
+        }
+        assertNull(restored.head("owner-one"));
+        assertEquals("failed", restored.entry(first).getString("state"));
+        assertEquals("first", restored.entry(first).getJSONObject("payload").getString("text"));
+        assertEquals(1, restored.entries().length());
+    }
+    @Test public void failedLocalInputRequiresExplicitRestoreAndFreshEnqueueBehindLaterInputs() throws Exception {
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(new MemoryStorage());
+        JSONObject original = payload("rejected");
+        String first = queue.enqueue("owner-one", original);
+        String second = queue.enqueue("owner-one", payload("later"));
+        queue.transition(first, "failed", null);
+        assertEquals(second, queue.head("owner-one").getString("id"));
+        try { queue.retryInput(first); fail("Local sends have no remote durable input deduplication"); }
+        catch (IOException expected) { }
+
+        JSONObject restored = queue.restore(first);
+        assertEquals(original.toString(), restored.toString());
+        assertNull(queue.entry(first));
+        String retry = queue.enqueue("owner-one", restored);
+        assertNotEquals(first, retry);
+        assertEquals(second, queue.head("owner-one").getString("id"));
+        queue.transition(second, "dispatching", null);
+        queue.accept(second, "message-later", "turn-later");
+        assertEquals(retry, queue.head("owner-one").getString("id"));
+        assertEquals("turn-one", queue.head("owner-one").getJSONObject("payload").getString("turnId"));
+    }
+    @Test public void unknownLocalSendAndSteerStillBlockOnlyTheirOriginalOwnerAfterReload() throws Exception {
+        for (String operation : new String[] { "", "steer" }) {
+            MemoryStorage storage = new MemoryStorage();
+            AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(storage);
+            String first = queue.enqueue("owner-one", payload("first").put("operation", operation));
+            queue.enqueue("owner-one", payload("later"));
+            String other = queue.enqueue("owner-two", payload("other"));
+            queue.transition(first, "dispatching", null);
+            AIAssistantOutgoingQueue restored = new AIAssistantOutgoingQueue(storage);
+            assertEquals(first, restored.head("owner-one").getString("id"));
+            assertEquals("unknown", restored.head("owner-one").getString("state"));
+            assertEquals(other, restored.head("owner-two").getString("id"));
+            try { restored.restore(first); fail("Unknown delivery cannot be replayed as a fresh send"); }
+            catch (IOException expected) { }
+        }
+    }
     @Test public void firstSessionCreationRetargetsAllUnsentClicksTogether() throws Exception {
         AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(new MemoryStorage());
         JSONObject first = payload("first").put("session", "");
@@ -66,6 +155,21 @@ public final class AIAssistantOutgoingQueueTest {
         assertNull(queue.head("local:"));
         assertEquals(firstId, queue.head("local:created").getString("id"));
         assertEquals("created", queue.entries().getJSONObject(1).getJSONObject("payload").getString("session"));
+    }
+    @Test public void failedEmptySessionInputStaysRecoverableWhileLaterClicksRetargetTogether() throws Exception {
+        AIAssistantOutgoingQueue queue = new AIAssistantOutgoingQueue(new MemoryStorage());
+        String failed = queue.enqueue("local:", payload("rejected").put("session", ""));
+        String second = queue.enqueue("local:", payload("second").put("session", ""));
+        String third = queue.enqueue("local:", payload("third").put("session", ""));
+        queue.transition(failed, "failed", null);
+        queue.retarget("local:", "local:created", "created");
+
+        assertNull(queue.head("local:"));
+        assertEquals(second, queue.head("local:created").getString("id"));
+        assertEquals("created", queue.entry(third).getJSONObject("payload").getString("session"));
+        assertEquals("local:", queue.entry(failed).getString("owner"));
+        assertEquals("", queue.entry(failed).getJSONObject("payload").getString("session"));
+        assertEquals("rejected", queue.restore(failed).getString("text"));
     }
     @Test public void failedStateWriteKeepsThePreviouslySavedCapture() throws Exception {
         MemoryStorage storage = new MemoryStorage();

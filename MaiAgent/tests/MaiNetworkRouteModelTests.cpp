@@ -52,6 +52,8 @@ int main() {
             MaiModelRequest request;
             request.model = "route-test";
             request.callerManagesRetries = callerManagesRetries;
+            // 即使主采样明确允许等网，服务端已接收的 POST 也不能因换网自动重投。
+            request.allowConnectionWait = true;
             request.messages.push_back({MaiModelRole::User, "synthetic"});
             std::string text;
             MaiStreamSink sink;

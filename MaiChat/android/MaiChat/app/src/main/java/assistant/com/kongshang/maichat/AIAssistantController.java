@@ -3612,7 +3612,7 @@ public final class AIAssistantController {
             JSONObject payload = found.getJSONObject("payload");
             if (payload.optString("session").isEmpty()) payload.put("session", state.selected);
             payload.put("recoveryId", id);
-            // 先把恢复稿另存，再移除失败队首；UI 尚未回填时进程退出也不会丢失。
+            // 先把恢复稿另存，再移除失败条目；UI 尚未回填时进程退出也不会丢失。
             if (!outgoingPreferences.edit().putString("recovery", new JSONObject().put("id", id)
                 .put("owner", currentOwner).put("payload", payload).toString()).commit())
                 throw new IOException("恢复稿保存失败，原内容已保留");

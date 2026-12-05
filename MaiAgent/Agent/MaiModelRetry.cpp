@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <string>
 #include <thread>
 
@@ -51,15 +52,38 @@ bool MaiModelRetry::isTransientProviderCode(std::string_view code) {
 }
 
 MaiError MaiModelRetry::advise(MaiError error, const MaiModelConfig& config, bool sawOutput,
-                               long retryAfterMs) {
+                               long retryAfterMs, bool connectionWaitAllowed) {
+    const bool waitForConnection =
+        connectionWaitAllowed && config.waitForConnection && config.maxRetries > 0 && !sawOutput;
     return error.withRetryAdvice(
-        {std::max(0, config.maxRetries), config.retryInitialDelayMs, retryAfterMs, sawOutput});
+        {std::max(0, config.maxRetries),
+         waitForConnection ? std::max(0L, config.connectionRetryInitialDelayMs)
+                           : config.retryInitialDelayMs,
+         retryAfterMs, sawOutput, waitForConnection,
+         waitForConnection ? std::clamp(config.connectionRetryMaximumDelayMs, 0L, 60000L)
+                           : 60000L});
+}
+
+std::optional<MaiModelRetryAttempt> MaiModelRetry::nextAttempt(const MaiRetryAdvice& advice,
+                                                               MaiModelRetryState& state) {
+    if (advice.maxRetries <= 0) return std::nullopt;
+    if (advice.waitForConnection && !advice.sawOutput) {
+        const long delay = delayMilliseconds(advice, state.connectionRetries);
+        if (state.connectionRetries < std::numeric_limits<int>::max()) ++state.connectionRetries;
+        return MaiModelRetryAttempt{state.connectionRetries, 0, delay, true};
+    }
+    if (state.retryLimit < 0) state.retryLimit = advice.maxRetries;
+    state.retryLimit = std::min(state.retryLimit, advice.maxRetries);
+    if (state.retries >= state.retryLimit) return std::nullopt;
+    const long delay = delayMilliseconds(advice, state.retries);
+    return MaiModelRetryAttempt{++state.retries, state.retryLimit, delay, false};
 }
 
 long MaiModelRetry::delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex) {
-    long delay = std::clamp(advice.initialDelayMs, 0L, 60000L);
-    for (int index = 0; index < retryIndex && delay > 0 && delay < 60000; ++index)
-        delay = std::min(60000L, delay * 2);
+    const long maximumDelay = std::clamp(advice.maximumDelayMs, 0L, 60000L);
+    long delay = std::clamp(advice.initialDelayMs, 0L, maximumDelay);
+    for (int index = 0; index < retryIndex && delay > 0 && delay < maximumDelay; ++index)
+        delay = std::min(maximumDelay, delay * 2);
     return std::max(delay, advice.retryAfterMs);
 }
 
@@ -96,6 +120,6 @@ MaiRetryWaitResult MaiModelRetry::wait(long milliseconds, const std::atomic<bool
                                    deadline - std::chrono::steady_clock::now())
                                    .count();
         if (remaining <= 0) return MaiRetryWaitResult::Ready;
-        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(25, remaining)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(10, remaining)));
     }
 }

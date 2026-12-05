@@ -127,6 +127,7 @@
 		BBE2272BE695BB803249DBDF /* AIMobileBrowserTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AB076E66623E4B1D6D04FE9 /* AIMobileBrowserTools.swift */; };
 		BBFD1467C11D7855F9CAB7DD /* SarasaFixedSC-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B09E1DD2B5884DA6AA947C4D /* SarasaFixedSC-Regular.ttf */; };
 		BCE111C4DD3C3A3EDFEA9180 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
+		FAD12F3B075B482C9B841D13 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
 		BE9564FF3CB798F45146F479 /* RemoteInputPacketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 642E16B2EF5CA26E0EC53657 /* RemoteInputPacketTests.swift */; };
 		BF67EA97E4832C7CB516E18C /* SocialPhoneBindingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69C36ED4BC53DE34F2D08CA /* SocialPhoneBindingView.swift */; };
 		C0AE3CB8A0041B5827EB9C52 /* MaiFfplayVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 749D3372E6EB0A110EDC7FB3 /* MaiFfplayVideoView.swift */; };
@@ -1169,6 +1170,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FAD12F3B075B482C9B841D13 /* AIOutgoingMessagePump.swift in Sources */,
 				2F2940964B7FBF79288CD5AF /* AISessionTasksTests.swift in Sources */,
 				CD25D27FC8230AD4C4EDC8C8 /* AILocalModelStoreTests.swift in Sources */,
 				6F27F3334A1E232B6A80E3E4 /* AIMobileSMSInbox.swift in Sources */,

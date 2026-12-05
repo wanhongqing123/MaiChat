@@ -90,10 +90,14 @@ final class AIAssistantOutgoingQueue {
                 JSONObject entry = items.getJSONObject(i);
                 if (!owner.equals(entry.getString("owner"))) continue;
                 String state = entry.getString("state");
+                // A definite rejection stays available for manual restore, but cannot
+                // block later inputs or become an automatic resend after recovery.
+                if (state.equals("failed")) continue;
                 // These remote inputs already have independent delivery state;
-                // their model/business receipts must not block later input.
+                // their model/business receipts must not block later input. Local
+                // send/steer with unknown delivery still block to prevent duplicates.
                 if (entry.getJSONObject("payload").optString("operation").equals("enqueue") &&
-                    (state.equals("forwarded") || state.equals("unknown") || state.equals("failed"))) continue;
+                    (state.equals("forwarded") || state.equals("unknown"))) continue;
                 return new JSONObject(entry.toString());
             }
             return null;
@@ -128,13 +132,14 @@ final class AIAssistantOutgoingQueue {
         } catch (Exception failure) { throw io(failure); }
     }
 
-    // 第一条空会话点击创建 Session 后，其他尚未派发的点击必须一起归到同一实际所有者。
+    // 空会话创建 Session 后，后续 queued 点击一起改绑；失败快照保留原所有者供手动恢复。
     synchronized void retarget(String oldOwner, String newOwner, String session) throws IOException {
         try {
             JSONArray next = copy(items);
             for (int i = 0; i < next.length(); i++) {
                 JSONObject entry = next.getJSONObject(i);
                 if (!oldOwner.equals(entry.getString("owner"))) continue;
+                if (entry.getString("state").equals("failed")) continue;
                 if (!entry.getString("state").equals("queued")) throw new IOException("不能改绑已派发的内容");
                 entry.put("owner", newOwner).getJSONObject("payload").put("session", session);
             }
