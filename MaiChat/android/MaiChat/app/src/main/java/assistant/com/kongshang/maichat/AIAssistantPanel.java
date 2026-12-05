@@ -3045,19 +3045,13 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         String toolGroupId = toolGroupIds[i];
                         LinearLayout toolDetails = toolGroups.get(toolGroupId);
                         if (kind.equals("tool") && !deliveredMedia && !toolGroups.containsKey(toolGroupId)) {
-                            TextView toolSummary = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                            toolSummary.setSingleLine(true);
-                            toolSummary.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-                            toolSummary.setMinHeight(dp(44));
+                            TextView toolSummary = ToolCallPresentation.groupSummary(activity);
                             toolSummary.setContentDescription(toolGroupTitle(groupParts.get(toolGroupId)));
-                            toolSummary.setPadding(0, dp(4), 0, dp(4));
                             toolSummary.setOnClickListener(v -> {
                                 if (!expanded.add(toolGroupId)) expanded.remove(toolGroupId);
                                 adapter.notifyDataSetChanged();
                             });
-                            LayoutParams summaryLayout = matchWrap();
-                            summaryLayout.bottomMargin = dp(4);
-                            addView(toolSummary, summaryLayout);
+                            addView(toolSummary, ToolCallPresentation.groupSummaryLayout(activity));
                             toolDetails = column();
                             toolDetails.setPadding(0, 0, 0, 0);
                             toolDetails.setVisibility(expanded.contains(toolGroupId) ? VISIBLE : GONE);
@@ -3093,24 +3087,15 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         if (toolCard) {
                             toolCardIds.add(id);
                             toolCardHost = column();
-                            toolCardHost.setPadding(dp(12), dp(6), dp(12), dp(10));
-                            toolCardHost.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.PANEL, MaiChatTheme.BORDER, 14, activity));
-                            LayoutParams cardLayout = matchWrap();
-                            cardLayout.bottomMargin = dp(8);
-                            toolDetails.addView(toolCardHost, cardLayout);
+                            ToolCallPresentation.applyCard(toolCardHost);
+                            toolDetails.addView(toolCardHost, ToolCallPresentation.cardLayout(activity));
                         }
                         TextView view = text("", toolCard ? MaiChatTypographyTokens.Role.DETAIL
                             : MaiChatTypographyTokens.Role.METADATA, toolCard ? MaiChatTheme.TEXT : MaiChatTheme.SECONDARY);
-                        if (toolCard) {
-                            view.setMinHeight(dp(44));
-                            view.setGravity(Gravity.CENTER_VERTICAL);
-                            view.setSingleLine(true);
-                            view.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-                        }
+                        if (toolCard) ToolCallPresentation.applyTitle(view);
                         parts.put(id, view);
-                        LayoutParams lp = matchWrap();
-                        lp.bottomMargin = kind.equals("tool") && !deliveredMedia ? dp(4) : dp(12);
+                        LayoutParams lp = toolCard ? ToolCallPresentation.contentLayout(activity) : matchWrap();
+                        if (!toolCard) lp.bottomMargin = dp(12);
                         if (toolCard) toolCardHost.addView(view, lp);
                         else addView(view, lp);
                         if (!kind.equals("text"))
@@ -3123,15 +3108,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             TextView detail = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
                             detail.setTextIsSelectable(true);
                             detail.setTypeface(android.graphics.Typeface.MONOSPACE);
-                            if (toolCard) {
-                                MaiChatTypography.apply(detail, MaiChatTypographyTokens.Role.DETAIL);
-                                detail.setTypeface(android.graphics.Typeface.MONOSPACE);
-                                detail.setTextColor(MaiChatTheme.TEXT);
-                                detail.setPadding(dp(12), dp(10), dp(12), dp(10));
-                                detail.setBackground(MaiChatTheme.bordered(
-                                    MaiChatTheme.ACCENT_SOFT,
-                                    MaiChatTheme.BORDER, 10, activity));
-                            }
+                            if (toolCard) ToolCallPresentation.applyDetail(detail);
                             parts.put(id + ":detail", detail);
                             if (toolCard) toolCardHost.addView(detail, lp);
                             else addView(detail, lp);
@@ -3552,50 +3529,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     // 只改变绘制样式；底层文字和可访问描述仍保留原状态/工具名，不影响复制或分组。
     private CharSequence toolDisclosureText(String value) {
-        android.text.SpannableString styled = new android.text.SpannableString(value);
-        if (!value.isEmpty()) styled.setSpan(new android.text.style.RelativeSizeSpan(1.8f),
-            value.length() - 1, value.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return styled;
+        return ToolCallPresentation.disclosureText(value);
     }
     private CharSequence toolCardText(String value, String status, String state) {
-        android.text.SpannableString styled = new android.text.SpannableString(toolDisclosureText(value));
-        boolean failed = state.equals("error"), completed = state.equals("completed");
-        int fill = failed ? MaiChatTheme.DANGER_SOFT
-            : MaiChatTheme.ACCENT_SOFT;
-        int ink = failed ? MaiChatTheme.DANGER
-            : completed ? MaiChatTheme.SUCCESS
-            : MaiChatTheme.LINK;
-        styled.setSpan(new ToolStatusBadge(fill, ink, dp(8), dp(3), dp(8)), 0, status.length(),
-            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        return styled;
-    }
-    private static final class ToolStatusBadge extends android.text.style.ReplacementSpan {
-        private final int fill, ink, horizontal, vertical, radius;
-        ToolStatusBadge(int fill, int ink, int horizontal, int vertical, int radius) {
-            this.fill = fill; this.ink = ink; this.horizontal = horizontal;
-            this.vertical = vertical; this.radius = radius;
-        }
-        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end,
-                                     android.graphics.Paint.FontMetricsInt metrics) {
-            if (metrics != null) {
-                paint.getFontMetricsInt(metrics);
-                metrics.ascent -= vertical; metrics.top -= vertical;
-                metrics.descent += vertical; metrics.bottom += vertical;
-            }
-            return (int) Math.ceil(paint.measureText(text, start, end)) + horizontal * 2;
-        }
-        @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end,
-                                    float x, int top, int y, int bottom, android.graphics.Paint paint) {
-            int oldColor = paint.getColor();
-            android.graphics.Paint.FontMetrics metrics = paint.getFontMetrics();
-            float width = paint.measureText(text, start, end) + horizontal * 2;
-            paint.setColor(fill);
-            canvas.drawRoundRect(x, y + metrics.ascent - vertical, x + width,
-                y + metrics.descent + vertical, radius, radius, paint);
-            paint.setColor(ink);
-            canvas.drawText(text, start, end, x + horizontal, y, paint);
-            paint.setColor(oldColor);
-        }
+        return ToolCallPresentation.cardText(activity, value, status, state);
     }
     private String toolStatus(String state) {
         return state.equals("completed") ? "已完成"

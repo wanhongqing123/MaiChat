@@ -6,16 +6,27 @@ import static org.junit.Assert.*;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.ReplacementSpan;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
@@ -38,6 +49,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,6 +60,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -59,6 +72,165 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class AIAssistantPcParityInstrumentedTest {
+    /** 同一隔离窗口先显示创作中心再显示普通 IM；只注入展示快照，不派发模型、工具或账号请求。 */
+    @Test public void ordinaryImToolCardsReuseCreatorsRealDisclosureAndStatusPresentation() throws Exception {
+        try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
+            assertTrue("Tool presentation must run in the isolated application", owned.original.getPackageName().endsWith(".isolated"));
+            try (ActivityScenario<AIAssistantTestActivity> scenario = launch(owned, model);
+                 NativeRemoteToolEvents reducer = new NativeRemoteToolEvents()) {
+                ready(scenario, owned);
+                create(scenario);
+                final String[] names = {"owned_completed", "owned_running", "owned_error"};
+                final String[] states = {"completed", "running", "error"};
+                final String[] creatorStatus = {"已完成", "正在运行", "失败"};
+                final String[] imStatus = {"已运行", "正在运行", "运行失败"};
+                final String result = "Owned tool output\n中文 😀";
+                scenario.onActivity(activity -> {
+                    activity.panel.controller.clearListener(activity.panel);
+                    AIAssistantController.State previous = activity.panel.controller.state;
+                    try {
+                        JSONArray parts = new JSONArray();
+                        for (int index = 0; index < names.length; ++index)
+                            parts.put(new JSONObject().put("id", "owned-parity-part-" + index).put("kind", "tool")
+                                .put("tool", names[index]).put("state", states[index]).put("input", names[index])
+                                .put("output", index == 0 ? result : index == 1 ? "Owned progress" : "Owned failure"));
+                        JSONObject message = new JSONObject().put("id", "owned-parity-message").put("role", "assistant")
+                            .put("created", 1).put("completed", 2).put("parts", parts);
+                        // Adopt a copy of the actual ready state through the existing presenter seam.
+                        // Inline details prevent disclosure from asking the Controller for another snapshot.
+                        JSONObject data = new JSONObject(previous.data.toString()).put("messages", new JSONArray().put(message))
+                            .put("questionMessages", new JSONArray()).put("questions", new JSONArray())
+                            .put("outgoing", new JSONArray()).put("toolDetails", new JSONObject());
+                        activity.panel.onState(new AIAssistantController.State(data, null, previous.selected,
+                            previous.baseUrl, previous.model, previous.policy, "", "", "", 0, false, true));
+                    } catch (Exception error) { throw new AssertionError(error); }
+                });
+                await(scenario, panel -> parityShown(panel, "工具调用 3 次") != null);
+                AtomicReference<JSONObject> groupStyle = new AtomicReference<>(), titleStyle = new AtomicReference<>();
+                AtomicReference<JSONObject> detailTextStyle = new AtomicReference<>(), cardStyle = new AtomicReference<>();
+                AtomicReference<JSONObject> detailStyle = new AtomicReference<>();
+                AtomicReference<int[]> cardPixels = new AtomicReference<>(), detailPixels = new AtomicReference<>();
+                AtomicReference<View> touch = new AtomicReference<>();
+                scenario.onActivity(activity -> {
+                    TextView group = parityShown(activity.panel, "工具调用 3 次");
+                    assertTrue(group.getText().toString().contains("运行中"));
+                    parityArrow(group, false);
+                    groupStyle.set(parityTextStyle(group)); touch.set(group);
+                    assertNull(parityShown(activity.panel, names[0] + "  ›"));
+                });
+                parityCapture(scenario, owned, "creator-01-collapsed");
+                parityTap(scenario, owned, touch.get());
+                await(scenario, panel -> parityShown(panel, creatorStatus[2] + " " + names[2]) != null);
+                scenario.onActivity(activity -> {
+                    parityArrow(parityShown(activity.panel, "工具调用 3 次"), true);
+                    for (int index = 0; index < names.length; ++index) {
+                        TextView title = parityShown(activity.panel, creatorStatus[index] + " " + names[index]);
+                        parityBadge(title, creatorStatus[index], states[index]); parityArrow(title, false);
+                        if (index == 0) {
+                            titleStyle.set(parityTextStyle(title)); touch.set(title);
+                            View card = (View) title.getParent();
+                            cardStyle.set(parityViewStyle(card)); cardPixels.set(parityBackground(card));
+                        }
+                    }
+                    assertNull(parityShown(activity.panel, result));
+                });
+                parityCapture(scenario, owned, "creator-02-expanded");
+                parityTap(scenario, owned, touch.get());
+                await(scenario, panel -> parityShown(panel, result) != null);
+                scenario.onActivity(activity -> {
+                    TextView detail = parityShown(activity.panel, result);
+                    detailTextStyle.set(parityTextStyle(detail)); detailStyle.set(parityViewStyle(detail));
+                    detailPixels.set(parityBackground(detail));
+                    parityArrow(parityShown(activity.panel, creatorStatus[0] + " " + names[0]), true);
+                    assertTrue(detail.getGlobalVisibleRect(new Rect()));
+                });
+                parityCapture(scenario, owned, "creator-03-first-detail");
+
+                String owner = "owned-parity-owner", peer = "owned-parity-peer";
+                String scope = new JSONArray().put("123").put(owner).toString();
+                List<RemoteIMMessage> messages = parityNativeCards(reducer, scope, owner, peer, names, result);
+                AtomicReference<MainActivity> factory = new AtomicReference<>();
+                AtomicReference<ChatMessageList> list = new AtomicReference<>();
+                try {
+                    scenario.onActivity(activity -> {
+                        try {
+                            ActivityInfo info = owned.original.getPackageManager().getActivityInfo(
+                                new ComponentName(owned.original, MainActivity.class), 0);
+                            // Attach resources only, as in ChatToolGroupsInstrumentedTest. No MainActivity
+                            // lifecycle, IM session, SDK, account owner or network request is started.
+                            MainActivity rows = (MainActivity) InstrumentationRegistry.getInstrumentation().newActivity(
+                                MainActivity.class, owned.context, new Binder(), null, new Intent(owned.context, MainActivity.class),
+                                info, "Owned tool parity row factory", null, null, null);
+                            factory.set(rows); rows.setTheme(R.style.AppTheme);
+                            MaiChatTheme.configure(rows); MaiChatTypography.configure(rows);
+                            Field session = MainActivity.class.getDeclaredField("session"); session.setAccessible(true);
+                            assertNull("The row factory cannot own an IM session", session.get(rows));
+                            ChatMessageList im = new ChatMessageList(activity, new ChatMessageList.Renderer() {
+                                @Override public View messageView(RemoteIMMessage message) { return parityRow(rows, message, null, null); }
+                                @Override public View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
+                                    return parityRow(rows, message, card, state);
+                                }
+                            });
+                            list.set(im); im.setBackgroundColor(MaiChatTheme.PAGE);
+                            int padding = MaiChatTheme.dp(activity, 12); im.setPadding(padding, padding, padding, padding);
+                            activity.setContentView(im); im.update(messages, null, 1, scope, owner, peer);
+                        } catch (Exception error) { throw new AssertionError(error); }
+                    });
+                    await(scenario, ignored -> list.get().isLaidOut() && list.get().getCount() == 1
+                        && parityShown(list.get(), "工具调用 3 次") != null);
+                    scenario.onActivity(activity -> {
+                        TextView group = parityShown(list.get(), "工具调用 3 次");
+                        assertTrue(group.getText().toString().contains("运行中")); parityArrow(group, false);
+                        assertEquals("Both entries share the actual summary typography and touch target", groupStyle.get().toString(), parityTextStyle(group).toString());
+                        assertNull(parityShown(list.get(), names[0])); touch.set(group);
+                    });
+                    parityCapture(scenario, owned, "im-01-collapsed");
+                    parityTap(scenario, owned, touch.get());
+                    await(scenario, ignored -> list.get().getCount() == 4 && parityShown(list.get(), imStatus[2] + " " + names[2]) != null);
+                    scenario.onActivity(activity -> {
+                        parityArrow(parityShown(list.get(), "工具调用 3 次"), true);
+                        for (int index = 0; index < names.length; ++index) {
+                            TextView title = parityShown(list.get(), imStatus[index] + " " + names[index]);
+                            parityBadge(title, imStatus[index], states[index]); parityArrow(title, false);
+                            assertEquals(titleStyle.get().toString(), parityTextStyle(title).toString());
+                            View card = (View) title.getParent(); assertTrue(card instanceof RemoteIMToolCardView);
+                            assertEquals(cardStyle.get().toString(), parityViewStyle(card).toString());
+                            assertArrayEquals("Card fill, border and corner pixels match the creator", cardPixels.get(), parityBackground(card));
+                            if (index == 0) touch.set(title);
+                        }
+                        assertNull(parityShown(list.get(), result));
+                    });
+                    parityCapture(scenario, owned, "im-02-expanded");
+                    parityTap(scenario, owned, touch.get());
+                    await(scenario, ignored -> parityShown(list.get(), result) != null);
+                    scenario.onActivity(activity -> {
+                        TextView output = parityShown(list.get(), result);
+                        View details = (View) output.getParent().getParent();
+                        assertEquals(detailStyle.get().toString(), parityViewStyle(details).toString());
+                        assertArrayEquals("Detail fill, border and corner pixels match the creator", detailPixels.get(), parityBackground(details));
+                        assertEquals(detailTextStyle.get().toString(), parityTextStyle(output).toString());
+                        assertTrue(output.getGlobalVisibleRect(new Rect()));
+                        parityArrow(parityShown(list.get(), imStatus[0] + " " + names[0]), true);
+                    });
+                    parityCapture(scenario, owned, "im-03-first-detail");
+                    assertEquals("Presentation cannot contact even the loopback model", 0, model.requests.size());
+                    owned.evidence("tool-presentation-parity", new JSONObject().put("requests", model.requests.size())
+                        .put("summaryStyle", groupStyle.get()).put("titleStyle", titleStyle.get())
+                        .put("cardStyle", cardStyle.get()).put("detailStyle", detailStyle.get())
+                        .put("boundary", "real creator presenter and production IM rows, three synthetic native cards; owned Activity PixelCopy only; no normal MainActivity lifecycle, account or provider request"));
+                } finally {
+                    scenario.onActivity(activity -> {
+                        if (list.get() != null) list.get().setAdapter(null);
+                        if (factory.get() != null) try {
+                            Field executor = MainActivity.class.getDeclaredField("mediaExecutor"); executor.setAccessible(true);
+                            ((ExecutorService) executor.get(factory.get())).shutdownNow();
+                        } catch (Exception error) { throw new AssertionError(error); }
+                    });
+                }
+            }
+        }
+    }
+
     /** 故障状态注入回归：真实点击、私有队列、JNI 和回环模型；不声称完成云端断网或进程重启验收。 */
     @Test public void failedOutboxHeadKeepsItsDraftWhileThreeRealComposerInputsReachCoreOnce() throws Exception {
         try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
@@ -387,6 +559,148 @@ public final class AIAssistantPcParityInstrumentedTest {
             screenshot.recycle();
             scenario.onActivity(activity -> shownDialog.get().dismiss());
         }
+    }
+
+    private static List<RemoteIMMessage> parityNativeCards(NativeRemoteToolEvents reducer, String scope,
+            String owner, String peer, String[] names, String output) throws Exception {
+        List<RemoteIMMessage> messages = new ArrayList<>();
+        String[] phases = {"completed", "running", "failed"};
+        for (int index = 0; index < names.length; ++index) {
+            String id = "owned-parity-call-" + index;
+            JSONObject item = new JSONObject().put("id", id).put("type", "commandExecution")
+                .put("command", names[index]).put("status", index == 1 ? "inProgress" : phases[index])
+                .put("aggregatedOutput", index == 0 ? output : index == 1 ? "Owned progress" : "Owned failure");
+            JSONObject event = new JSONObject().put("protocolVersion", 1).put("provider", "codex")
+                .put("sessionId", "owned-parity-session").put("threadId", "owned-parity-thread")
+                .put("turnId", "owned-parity-turn").put("itemId", id).put("messageId", "owned-parity-event-" + index)
+                .put("sequence", 0).put("toolType", "commandExecution")
+                .put("kind", index == 1 ? "tool_started" : "tool_completed")
+                .put("truncated", false).put("originalBytes", 256).put("item", item);
+            JSONObject frame = new JSONObject().put("namespace", "multi-ai-code-tool").put("version", 1)
+                .put("transferId", "owned-parity-transfer-" + index).put("sourceSessionId", "owned-parity-session")
+                .put("partIndex", 0).put("partCount", 1)
+                .put("data", Base64.getEncoder().encodeToString(event.toString().getBytes(StandardCharsets.UTF_8)));
+            long created = 1796160000000L + index;
+            NativeRemoteToolEvents.Result reduced = reducer.processFrame(scope, peer,
+                frame.toString().getBytes(StandardCharsets.UTF_8), created);
+            assertTrue("The real native reducer creates this fixture card", reduced.updated());
+            assertTrue(reduced.isNewCard);
+            assertEquals(phases[index], new JSONObject(reduced.cardJson).getString("phase"));
+            RemoteIMMessage message = new RemoteIMMessage(reduced.cardKey, "", peer, owner,
+                new JSONObject(reduced.cardJson).getString("title"), RemoteIMMessage.Direction.INCOMING,
+                RemoteIMMessage.Status.RECEIVED, created, null, null, null, null, RemoteIMOrigin.MACHINE);
+            message.setToolCard(scope, reduced.cardJson);
+            assertNotNull("The production scope/owner/peer validation accepts the native card",
+                RemoteIMToolCard.read(message, scope, owner, peer));
+            messages.add(message);
+        }
+        return messages;
+    }
+
+    private static View parityRow(MainActivity factory, RemoteIMMessage message,
+            RemoteIMToolCard card, RemoteIMToolCardView.State state) {
+        try {
+            Method row = MainActivity.class.getDeclaredMethod("messageBubble", RemoteIMMessage.class,
+                RemoteIMContact.class, RemoteIMApprovalDisplayPolicy.State.class, RemoteIMToolCard.class,
+                RemoteIMToolCardView.State.class);
+            row.setAccessible(true);
+            return (View) row.invoke(factory, message, null, RemoteIMApprovalDisplayPolicy.State.AVAILABLE, card, state);
+        } catch (Exception error) { throw new AssertionError("Cannot build the production IM row", error); }
+    }
+
+    private static TextView parityShown(View root, String value) {
+        if (!root.isShown()) return null;
+        if (root instanceof TextView && ((TextView) root).getText().toString().contains(value)) return (TextView) root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); ++index) {
+            TextView found = parityShown(((ViewGroup) root).getChildAt(index), value);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    // Compare mounted controls from the two entries; do not construct a second presentation in the test.
+    private static JSONObject parityTextStyle(TextView view) {
+        try {
+            return new JSONObject().put("textSize", view.getTextSize()).put("textColor", view.getCurrentTextColor())
+                .put("typeface", view.getTypeface().toString()).put("gravity", view.getGravity())
+                .put("minimumHeight", view.getMinimumHeight()).put("maxLines", view.getMaxLines())
+                .put("ellipsize", String.valueOf(view.getEllipsize())).put("letterSpacing", view.getLetterSpacing())
+                .put("includeFontPadding", view.getIncludeFontPadding()).put("selectable", view.isTextSelectable());
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
+    private static JSONObject parityViewStyle(View view) {
+        try {
+            return new JSONObject().put("paddingLeft", view.getPaddingLeft()).put("paddingTop", view.getPaddingTop())
+                .put("paddingRight", view.getPaddingRight()).put("paddingBottom", view.getPaddingBottom());
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
+    private static int[] parityBackground(View view) {
+        Drawable background = view.getBackground(); assertNotNull(background);
+        Rect previous = new Rect(background.getBounds());
+        Bitmap bitmap = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888);
+        try {
+            background.setBounds(0, 0, bitmap.getWidth(), bitmap.getHeight()); background.draw(new Canvas(bitmap));
+            int[] pixels = new int[bitmap.getWidth() * bitmap.getHeight()];
+            bitmap.getPixels(pixels, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
+            return pixels;
+        } finally { background.setBounds(previous); bitmap.recycle(); }
+    }
+    private static void parityArrow(TextView view, boolean expanded) {
+        assertNotNull(view); String text = view.getText().toString();
+        assertTrue(text, text.endsWith(expanded ? "⌄" : "›"));
+        assertTrue("Disclosure keeps its native 44dp target", view.getMinimumHeight() >= MaiChatTheme.dp(view.getContext(), 44));
+        assertTrue(view.isClickable()); assertTrue(view.isFocusable());
+        assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, view.getEllipsize());
+        assertEquals(1, view.getMaxLines()); assertTrue(view.getText() instanceof Spanned);
+        Spanned styled = (Spanned) view.getText();
+        RelativeSizeSpan[] arrows = styled.getSpans(text.length() - 1, text.length(), RelativeSizeSpan.class);
+        assertEquals(1, arrows.length); assertEquals(1.8f, arrows[0].getSizeChange(), 0.001f);
+        assertEquals(text.length() - 1, styled.getSpanStart(arrows[0]));
+        assertEquals(text.length(), styled.getSpanEnd(arrows[0]));
+    }
+    private static void parityBadge(TextView view, String status, String state) {
+        assertNotNull(view); assertTrue(view.getText().toString().startsWith(status + " "));
+        assertTrue(view.getText() instanceof Spanned); Spanned text = (Spanned) view.getText();
+        ReplacementSpan[] badges = text.getSpans(0, status.length(), ReplacementSpan.class);
+        assertEquals("A tool title uses one shared native status badge", 1, badges.length);
+        assertTrue("Both entries use the common badge renderer", badges[0].getClass().getName().endsWith("ToolCallPresentation$ToolStatusBadge"));
+        assertEquals(0, text.getSpanStart(badges[0])); assertEquals(status.length(), text.getSpanEnd(badges[0]));
+        try {
+            Field fill = badges[0].getClass().getDeclaredField("fill"), ink = badges[0].getClass().getDeclaredField("ink");
+            fill.setAccessible(true); ink.setAccessible(true);
+            assertEquals(state.equals("error") ? MaiChatTheme.DANGER_SOFT : MaiChatTheme.ACCENT_SOFT, fill.getInt(badges[0]));
+            assertEquals(state.equals("error") ? MaiChatTheme.DANGER : state.equals("completed") ? MaiChatTheme.SUCCESS : MaiChatTheme.LINK,
+                ink.getInt(badges[0]));
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
+
+    private static void parityTap(ActivityScenario<AIAssistantTestActivity> scenario, OwnedScope owned, View view) {
+        final int[] point = new int[2];
+        scenario.onActivity(activity -> {
+            assertSame(owned.context, activity.getBaseContext()); assertTrue(activity.hasWindowFocus());
+            Rect bounds = new Rect(); assertTrue(view.getGlobalVisibleRect(bounds));
+            assertTrue("The disclosure touch target is visible", bounds.height() >= MaiChatTheme.dp(activity, 40));
+            point[0] = bounds.centerX(); point[1] = bounds.centerY();
+        });
+        long time = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, point[0], point[1], 0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            assertTrue(InstrumentationRegistry.getInstrumentation().getUiAutomation().injectInputEvent(down, true));
+            SystemClock.sleep(60);
+            MotionEvent up = MotionEvent.obtain(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, point[0], point[1], 0);
+            up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try { assertTrue(InstrumentationRegistry.getInstrumentation().getUiAutomation().injectInputEvent(up, true)); }
+            finally { up.recycle(); }
+        } finally { down.recycle(); }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+    }
+    private static void parityCapture(ActivityScenario<AIAssistantTestActivity> scenario, OwnedScope owned, String stage) throws Exception {
+        String filename = "tool-parity-" + stage + ".png";
+        captureOwnedWindow(scenario, owned, filename);
+        Bundle report = new Bundle(); report.putString("smallcapturepath", new File(owned.root, filename).getAbsolutePath());
+        report.putString("ownedToolParityStage", stage);
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, report);
     }
 
     private interface OutboxAction { void run() throws Exception; }

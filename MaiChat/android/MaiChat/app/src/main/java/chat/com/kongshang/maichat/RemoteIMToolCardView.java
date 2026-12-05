@@ -2,7 +2,6 @@
 package com.kongshang.maichat;
 
 import android.content.Context;
-import android.text.TextUtils;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -25,11 +24,14 @@ final class RemoteIMToolCardView extends LinearLayout {
     RemoteIMToolCardView(Context context, RemoteIMToolCard card, State state) {
         super(context); this.state = state;
         setTag(TAG); setOrientation(VERTICAL);
-        summary = disclosure(context);
+        ToolCallPresentation.applyCard(this);
+        summary = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
+        ToolCallPresentation.applyTitle(summary);
         summary.setOnClickListener(ignored -> { state.expanded = !state.expanded; refresh(); });
-        addView(summary, new LayoutParams(-1, -2));
+        addView(summary, ToolCallPresentation.contentLayout(context));
         details = new LinearLayout(context); details.setOrientation(VERTICAL);
-        addView(details, new LayoutParams(-1, -2));
+        ToolCallPresentation.applyDetailContainer(details);
+        addView(details, ToolCallPresentation.contentLayout(context));
         metadata = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
         details.addView(metadata, new LayoutParams(-1, -2));
         note = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
@@ -41,7 +43,7 @@ final class RemoteIMToolCardView extends LinearLayout {
                 MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             block.addView(heading, new LayoutParams(-1, -2));
             TextView text = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
-            text.setTypeface(MarkdownRenderer.codeTypeface(context)); text.setTextIsSelectable(true);
+            ToolCallPresentation.applyDetailText(text);
             block.addView(text, new LayoutParams(-1, -2)); texts.put(field, text);
             TextView more = MaiChatTheme.text(context, "显示更多", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.LINK);
             more.setMinHeight(dp(44)); more.setOnClickListener(ignored -> {
@@ -53,16 +55,16 @@ final class RemoteIMToolCardView extends LinearLayout {
         setCard(card);
     }
     static TextView disclosure(Context context) {
-        TextView view = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        view.setSingleLine(true); view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        view.setMinHeight(MaiChatTheme.dp(context, 44));
-        view.setPadding(0, MaiChatTheme.dp(context, 4), 0, MaiChatTheme.dp(context, 4));
-        view.setFocusable(true); view.setClickable(true);
-        return view;
+        return ToolCallPresentation.groupSummary(context);
     }
     void setCard(RemoteIMToolCard value) { card = value; refresh(); }
     private void refresh() {
-        summary.setText("⌘  " + card.title + (state.expanded ? "  ⌄" : "  ›"));
+        // The canonical title already carries the entry's leading status words;
+        // share only their drawing and keep all remote state and text unchanged.
+        String status = card.title.substring(0, card.title.indexOf(' '));
+        summary.setText(ToolCallPresentation.cardText(getContext(),
+            card.title + (state.expanded ? "  ⌄" : "  ›"), status,
+            card.phase.equals("failed") ? "error" : card.phase));
         summary.setContentDescription(card.title + (state.expanded ? "，收起详情" : "，展开详情"));
         details.setVisibility(state.expanded ? VISIBLE : GONE);
         metadata.setText(card.metadata); metadata.setVisibility(card.metadata.isEmpty() ? GONE : VISIBLE);

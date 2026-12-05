@@ -241,12 +241,19 @@ final class ChatMessageList extends ListView {
                 next.row = projection.rows().get(position);
                 if (next.row.group != null) {
                     ChatMessageRows.Group group = next.row.group;
-                    android.widget.TextView summary = convertView instanceof android.widget.TextView
-                        ? (android.widget.TextView) convertView : RemoteIMToolCardView.disclosure(getContext());
-                    summary.setText("⌘  " + group.title + (group.expanded ? "  ⌄" : "  ›"));
+                    // The wrapper supplies the same bottom margin as a creator
+                    // summary; its root keeps the list's binding and anchor tag.
+                    android.widget.LinearLayout shell = convertView instanceof android.widget.LinearLayout
+                        ? (android.widget.LinearLayout) convertView : new android.widget.LinearLayout(getContext());
+                    shell.setOrientation(android.widget.LinearLayout.VERTICAL);
+                    if (shell.getChildCount() == 0) shell.addView(RemoteIMToolCardView.disclosure(getContext()),
+                        ToolCallPresentation.groupSummaryLayout(getContext()));
+                    android.widget.TextView summary = (android.widget.TextView) shell.getChildAt(0);
+                    summary.setText(ToolCallPresentation.disclosureText(
+                        "⌘  " + group.title + (group.expanded ? "  ⌄" : "  ›")));
                     summary.setContentDescription(group.title + (group.expanded ? "，收起工具调用" : "，展开工具调用"));
                     summary.setOnClickListener(ignored -> toggleGroup(group.key));
-                    summary.setTag(next); return summary;
+                    shell.setTag(next); return shell;
                 }
                 next.message = next.row.message;
                 if (previous != null && Objects.equals(previous.message, next.message)

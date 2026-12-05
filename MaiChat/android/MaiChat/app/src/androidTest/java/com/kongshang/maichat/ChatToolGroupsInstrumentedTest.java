@@ -269,12 +269,17 @@ public final class ChatToolGroupsInstrumentedTest {
     }
 
     private TextView summary(String text) {
-        // Group summaries are direct ListView children, so an ordinary Markdown
-        // body mentioning the same words cannot satisfy the summary assertion.
+        // A summary row may wrap its shared TextView to supply the creator's
+        // bottom margin. Search only that native row shell, never Markdown bodies.
         for (int index = 0; index < list.getChildCount(); ++index) {
             View child = list.getChildAt(index);
             if (child instanceof TextView && child.isShown()
                     && ((TextView) child).getText().toString().contains(text)) return (TextView) child;
+            if (child instanceof android.widget.LinearLayout && ((ViewGroup) child).getChildCount() == 1) {
+                View summary = ((ViewGroup) child).getChildAt(0);
+                if (summary instanceof TextView && summary.isShown()
+                        && ((TextView) summary).getText().toString().contains(text)) return (TextView) summary;
+            }
         }
         return null;
     }

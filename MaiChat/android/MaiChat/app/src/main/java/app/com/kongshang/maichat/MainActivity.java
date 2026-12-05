@@ -2921,15 +2921,16 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout outer = imageMessage ? new MaiImageMessageRow(this) : new LinearLayout(this);
         outer.setOrientation(LinearLayout.HORIZONTAL);
         outer.setGravity((outgoing ? Gravity.END : Gravity.START) | Gravity.BOTTOM);
-        outer.setPadding(0, dp(7), 0, dp(7));
+        outer.setPadding(0, toolCard == null ? dp(7) : 0, 0, toolCard == null ? dp(7) : 0);
 
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
-        // Images use their own fitted content and rounded corners, as on iOS. Text keeps
-        // its existing bubble; captions and quotes may use real space without a blue image shell.
-        bubble.setPadding(imageMessage ? 0 : dp(13), imageMessage ? 0 : dp(11),
-            imageMessage ? 0 : dp(13), imageMessage ? 0 : dp(11));
-        bubble.setBackground(imageMessage ? null : MaiChatTheme.rounded(
+        // Images and shared tool cards own their surface. A second message shell
+        // would add another inset/background around the same Creator presentation.
+        boolean ownsSurface = imageMessage || toolCard != null;
+        bubble.setPadding(ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11),
+            ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11));
+        bubble.setBackground(ownsSurface ? null : MaiChatTheme.rounded(
             outgoing ? (MaiChatTheme.isDark() ? MaiChatTypographyTokens.OUTGOINGBUBBLE_DARK_COLOR
                 : MaiChatTypographyTokens.OUTGOINGBUBBLE_COLOR) : Color.TRANSPARENT, 10, this));
 
@@ -2986,7 +2987,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         outer.addView(bubble, bubbleParams);
-        if (!usesInlineDate(message) || toolCard != null) {
+        if (toolCard == null && !usesInlineDate(message)) {
             TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             LinearLayout.LayoutParams dateParams = wrapWrap(); dateParams.setMargins(dp(6), 0, 0, dp(11));
             outer.addView(date, dateParams);
@@ -3003,6 +3004,15 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         }
         LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL);
         row.addView(outer, matchWrap());
+        if (toolCard != null) {
+            // Keep the original message time without consuming horizontal card
+            // space; long command/output cards use the same full width as Creator.
+            TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()),
+                MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+            LinearLayout.LayoutParams dateParams = wrapWrap();
+            dateParams.gravity = Gravity.END; dateParams.topMargin = dp(4); dateParams.bottomMargin = dp(8);
+            row.addView(date, dateParams);
+        }
         // Message spacing belongs to the bubble row; iOS has no per-message rule.
         return row;
     }
