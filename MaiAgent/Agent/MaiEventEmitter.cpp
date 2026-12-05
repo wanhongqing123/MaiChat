@@ -78,7 +78,9 @@ void MaiEventEmitter::emitModelRetry(const std::string& sessionId, const std::st
                                      int retry, int limit, long delayMs) {
     MaiEvent event = makeEvent(MaiEventType::ModelRequestRetrying, sessionId);
     event.turnId = turnId;
-    event.detail = "Reconnecting to model " + std::to_string(retry) + "/" + std::to_string(limit) +
+    event.detail = (limit == 0 ? "Reconnecting... waiting for network"
+                               : "Reconnecting to model " + std::to_string(retry) + "/" +
+                                     std::to_string(limit)) +
                    " (waiting " + std::to_string(delayMs) + " ms)";
     mBus.publish(event);
 }

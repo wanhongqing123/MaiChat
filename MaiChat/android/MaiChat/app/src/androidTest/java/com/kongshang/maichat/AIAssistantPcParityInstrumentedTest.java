@@ -13,10 +13,14 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Bitmap;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -27,6 +31,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -40,8 +45,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,6 +59,104 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class AIAssistantPcParityInstrumentedTest {
+    /** 故障状态注入回归：真实点击、私有队列、JNI 和回环模型；不声称完成云端断网或进程重启验收。 */
+    @Test public void failedOutboxHeadKeepsItsDraftWhileThreeRealComposerInputsReachCoreOnce() throws Exception {
+        try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
+            try (ActivityScenario<AIAssistantTestActivity> scenario = launch(owned, model)) {
+                ready(scenario, owned);
+                create(scenario);
+                String session = selected(scenario);
+                String owner = AIAssistantController.outgoingOwner(session, null);
+                AtomicReference<AIAssistantController> reference = new AtomicReference<>();
+                scenario.onActivity(activity -> reference.set(activity.panel.controller));
+                AIAssistantController controller = reference.get();
+                String failedText = "OWNED_OUTBOX_FAILED";
+                String[] later = { "OWNED_OUTBOX_TWO", "OWNED_OUTBOX_THREE", "OWNED_OUTBOX_FOUR" };
+                AtomicReference<String> failedId = new AtomicReference<>();
+                AtomicReference<String> failedCapture = new AtomicReference<>();
+
+                // 只占住这个隔离 owner 的派发槽位；worker 仍正常处理点击、发布和 native 轮询。
+                outboxWorker(controller, () -> assertTrue(outboxOwners(controller).add(owner)));
+                send(scenario, failedText);
+                for (String value : later) send(scenario, value);
+                outboxWorker(controller, () -> {
+                    AIAssistantOutgoingQueue queue = outboxQueue(controller);
+                    JSONArray entries = queue.entries();
+                    assertEquals(4, entries.length());
+                    for (int i = 0; i < entries.length(); i++) {
+                        assertEquals(owner, entries.getJSONObject(i).getString("owner"));
+                        assertEquals("queued", entries.getJSONObject(i).getString("state"));
+                    }
+                    JSONObject first = entries.getJSONObject(0);
+                    failedId.set(first.getString("id"));
+                    failedCapture.set(first.getJSONObject("payload").toString());
+                    queue.transition(failedId.get(), "failed", null);
+                    // 重建同一份 owned prefs 上的队列，仍使用生产 Storage 事务；不冒充整个 App 重启。
+                    Field storage = AIAssistantOutgoingQueue.class.getDeclaredField("storage");
+                    storage.setAccessible(true);
+                    AIAssistantOutgoingQueue restored = new AIAssistantOutgoingQueue(
+                        (AIAssistantOutgoingQueue.Storage) storage.get(queue));
+                    Field outgoing = AIAssistantController.class.getDeclaredField("outgoingQueue");
+                    outgoing.setAccessible(true); outgoing.set(controller, restored);
+                    owned.evidence("outbox-before-release", new JSONObject().put("outgoing", restored.entries())
+                        .put("boundary", "explicit rejection injected after four real composer clicks; queue reconstructed from owned preferences"));
+                    outboxControllerCall(controller, "publishState");
+                });
+                await(scenario, panel -> retainedOutbox(panel, failedId.get(), 3)
+                    && text(panel, "未受理，内容已保留") && text(panel, "排队中\n" + later[2]));
+                captureOwnedWindow(scenario, owned, "outbox-before-failed.png");
+                scenario.onActivity(activity -> outboxScroll(activity.panel).fullScroll(View.FOCUS_DOWN));
+                captureOwnedWindow(scenario, owned, "outbox-before-three-queued.png");
+                scenario.onActivity(activity -> {
+                    for (String value : later) {
+                        TextView row = findContaining(outboxScroll(activity.panel), "排队中\n" + value);
+                        assertNotNull(row);
+                        assertTrue("The queued capture must be visible in the owned window: " + value,
+                            row.getGlobalVisibleRect(new android.graphics.Rect()));
+                    }
+                });
+                assertEquals("The held outbox cannot contact even the loopback model", 0, model.requests.size());
+
+                try {
+                    outboxWorker(controller, () -> {
+                        assertTrue(outboxOwners(controller).remove(owner));
+                        outboxControllerCall(controller, "drainOutgoing", owner);
+                    });
+                    assertTrue("Later input must reach the loopback model despite the retained rejection",
+                        model.outboxStarted.await(15, TimeUnit.SECONDS));
+                    // 首个模型响应先不结束，后三次原始点击才能按已有 FIFO 规则绑定同一活动 turn。
+                    await(scenario, panel -> retainedOutbox(panel, failedId.get(), 0));
+                } finally { model.outboxRelease.countDown(); }
+                await(scenario, panel -> !panel.controller.state.busy() && text(panel, "OWNED_OUTBOX_DONE")
+                    && retainedOutbox(panel, failedId.get(), 0));
+                model.check();
+                JSONObject history = outboxCoreHistory(controller, session);
+                assertEquals(0, outboxUserCount(history, failedText));
+                for (String value : later) assertEquals("Core must retain each later click exactly once: " + value,
+                    1, outboxUserCount(history, value));
+                for (JSONObject request : model.requests)
+                    assertFalse("The rejected capture must never reach a model request", request.toString().contains(failedText));
+                outboxWorker(controller, () -> {
+                    JSONArray entries = outboxQueue(controller).entries();
+                    assertEquals(1, entries.length());
+                    JSONObject failed = entries.getJSONObject(0);
+                    assertEquals(failedId.get(), failed.getString("id"));
+                    assertEquals("failed", failed.getString("state"));
+                    assertEquals(failedCapture.get(), failed.getJSONObject("payload").toString());
+                    owned.evidence("outbox-after-release", new JSONObject().put("outgoing", entries)
+                        .put("coreHistory", history).put("requests", model.requests.size())
+                        .put("boundary", "real Panel/Controller/JNI and device-loopback Responses; injected rejection, no paid provider or normal account data"));
+                });
+                scenario.onActivity(activity -> {
+                    assertNotNull(exactButton(activity.panel, "恢复草稿"));
+                    for (String value : later) assertTrue(text(activity.panel, value));
+                    outboxScroll(activity.panel).fullScroll(View.FOCUS_UP);
+                });
+                captureOwnedWindow(scenario, owned, "outbox-after-three-delivered.png");
+            }
+        }
+    }
+
     @Test public void realComposerApprovesNativeShellAndPatchWithDurableUsage() throws Exception {
         try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
             try (ActivityScenario<AIAssistantTestActivity> scenario = launch(owned, model)) {
@@ -282,6 +389,102 @@ public final class AIAssistantPcParityInstrumentedTest {
         }
     }
 
+    private interface OutboxAction { void run() throws Exception; }
+    private static void outboxWorker(AIAssistantController controller, OutboxAction action) throws Exception {
+        Field field = AIAssistantController.class.getDeclaredField("worker");
+        field.setAccessible(true);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        assertTrue(((Handler) field.get(controller)).post(() -> {
+            try { action.run(); done.complete(null); }
+            catch (Throwable error) { done.completeExceptionally(error); }
+        }));
+        done.get(15, TimeUnit.SECONDS);
+    }
+    @SuppressWarnings("unchecked") private static Set<String> outboxOwners(AIAssistantController controller) throws Exception {
+        Field field = AIAssistantController.class.getDeclaredField("outgoingActiveOwners");
+        field.setAccessible(true); return (Set<String>) field.get(controller);
+    }
+    private static AIAssistantOutgoingQueue outboxQueue(AIAssistantController controller) throws Exception {
+        Field field = AIAssistantController.class.getDeclaredField("outgoingQueue");
+        field.setAccessible(true); return (AIAssistantOutgoingQueue) field.get(controller);
+    }
+    private static void outboxControllerCall(AIAssistantController controller, String name, String... argument) throws Exception {
+        Method method = argument.length == 0 ? AIAssistantController.class.getDeclaredMethod(name)
+            : AIAssistantController.class.getDeclaredMethod(name, String.class);
+        method.setAccessible(true);
+        if (argument.length == 0) method.invoke(controller);
+        else method.invoke(controller, argument[0]);
+    }
+    private static boolean retainedOutbox(AIAssistantPanel panel, String failedId, int queued) {
+        JSONArray entries = panel.controller.state.data.optJSONArray("outgoing");
+        if (entries == null || entries.length() != queued + 1) return false;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject entry = entries.optJSONObject(i);
+            if (entry == null || !(i == 0 ? failedId.equals(entry.optString("id"))
+                && entry.optString("state").equals("failed") : entry.optString("state").equals("queued"))) return false;
+        }
+        return true;
+    }
+    private static ScrollView outboxScroll(AIAssistantPanel panel) {
+        try {
+            Field field = AIAssistantPanel.class.getDeclaredField("pending");
+            field.setAccessible(true);
+            ViewGroup pending = (ViewGroup) field.get(panel);
+            assertTrue(pending.getChildAt(0) instanceof ScrollView);
+            return (ScrollView) pending.getChildAt(0);
+        } catch (Exception error) { throw new AssertionError(error); }
+    }
+    private static JSONObject outboxCoreHistory(AIAssistantController controller, String session) throws Exception {
+        CompletableFuture<JSONObject> done = new CompletableFuture<>();
+        // 此处使用真实只读 Core 历史接口；没有替换运输层或借只读 seam 派发可变命令。
+        controller.historyForSync(session, "", 20, done::complete);
+        JSONObject result = done.get(15, TimeUnit.SECONDS);
+        assertTrue(result.toString(), result.optBoolean("ok"));
+        return result;
+    }
+    private static int outboxUserCount(JSONObject history, String value) throws Exception {
+        int count = 0;
+        JSONArray messages = history.getJSONArray("messages");
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.getJSONObject(i);
+            if (!message.optString("role").equals("user")) continue;
+            StringBuilder text = new StringBuilder();
+            JSONArray parts = message.optJSONArray("parts");
+            for (int j = 0; parts != null && j < parts.length(); j++) {
+                JSONObject part = parts.getJSONObject(j);
+                if (part.optString("kind").equals("text")) text.append(part.optString("text"));
+            }
+            if (value.equals(text.toString())) count++;
+        }
+        return count;
+    }
+    private static void captureOwnedWindow(ActivityScenario<AIAssistantTestActivity> scenario, OwnedScope owned,
+                                           String name) throws Exception {
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        SystemClock.sleep(150);
+        CountDownLatch copied = new CountDownLatch(1);
+        AtomicInteger result = new AtomicInteger(-1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        scenario.onActivity(activity -> {
+            assertSame("Capture only the isolated fixture Activity", owned.context, activity.getBaseContext());
+            View decor = activity.getWindow().getDecorView();
+            Bitmap bitmap = Bitmap.createBitmap(decor.getWidth(), decor.getHeight(), Bitmap.Config.ARGB_8888);
+            // Window PixelCopy excludes other apps and system screens; no UiAutomation global screenshot.
+            PixelCopy.request(activity.getWindow(), bitmap, code -> {
+                result.set(code);
+                try {
+                    if (code == PixelCopy.SUCCESS) try (FileOutputStream output = new FileOutputStream(new File(owned.root, name))) {
+                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output));
+                    }
+                } catch (Throwable error) { failure.set(error); }
+                finally { bitmap.recycle(); copied.countDown(); }
+            }, new Handler(Looper.getMainLooper()));
+        });
+        assertTrue(copied.await(10, TimeUnit.SECONDS));
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        assertEquals(PixelCopy.SUCCESS, result.get());
+    }
+
     private static ActivityScenario<AIAssistantTestActivity> launch(OwnedScope owned, ModelServer model) {
         return ActivityScenario.launch(new Intent(owned.original, AIAssistantTestActivity.class)
             .putExtra("model_url", model.endpoint()));
@@ -496,6 +699,7 @@ public final class AIAssistantPcParityInstrumentedTest {
         final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
         final List<JSONObject> requests = new CopyOnWriteArrayList<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final CountDownLatch outboxStarted = new CountDownLatch(1), outboxRelease = new CountDownLatch(1);
         final Thread worker;
         volatile boolean closed;
         volatile String command = "", skill = "", skillBody = "";
@@ -533,16 +737,30 @@ public final class AIAssistantPcParityInstrumentedTest {
                     .put("output", output).put("usage", new JSONObject().put("input_tokens", 111).put("output_tokens", 22).put("total_tokens", 133));
                 String sse = "data: " + new JSONObject().put("type", "response.completed").put("response", response) + "\n\n";
                 byte[] body = sse.getBytes(StandardCharsets.UTF_8);
-                OutputStream stream = socket.getOutputStream();
-                stream.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-                stream.write(body);
-                stream.flush();
+                try {
+                    OutputStream stream = socket.getOutputStream();
+                    stream.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    stream.write(body);
+                    stream.flush();
+                } catch (java.io.IOException canceled) {
+                    // Core 接收 steer 会取消活动 sampling；仅本用例允许已取消 socket 的响应写回失败。
+                    // 请求解析、鉴权、协议断言以及既有 fixture 的 I/O 错误仍必须由 check() 报错。
+                    if (!lastUser(request).contains("OWNED_OUTBOX_")) throw canceled;
+                }
             } catch (Throwable error) {
                 if (!closed) failure.compareAndSet(null, error);
             }
         }
         private JSONArray response(JSONObject request) throws Exception {
             String prompt = lastUser(request);
+            if (prompt.contains("OWNED_OUTBOX_")) {
+                // 只有 outbox 回归使用这个 gate，既有 shell/skill fixture 的响应时序保持原样。
+                if (outboxStarted.getCount() != 0) {
+                    outboxStarted.countDown();
+                    assertTrue("Outbox fixture must release the first model response", outboxRelease.await(60, TimeUnit.SECONDS));
+                }
+                return message("OWNED_OUTBOX_DONE");
+            }
             if (prompt.contains("OWNED_SHELL")) {
                 if (hasReceipt(request, "owned_shell")) return message("OWNED_SHELL_DONE");
                 return function("owned_shell", "exec_command", new JSONObject().put("cmd", command));
@@ -583,7 +801,9 @@ public final class AIAssistantPcParityInstrumentedTest {
             }
             throw new java.io.EOFException();
         }
-        @Override public void close() throws Exception { closed = true; server.close(); worker.join(12000); assertFalse(worker.isAlive()); check(); }
+        @Override public void close() throws Exception {
+            closed = true; outboxRelease.countDown(); server.close(); worker.join(12000); assertFalse(worker.isAlive()); check();
+        }
     }
 
     private static final class OwnedScope implements AutoCloseable, Application.ActivityLifecycleCallbacks {

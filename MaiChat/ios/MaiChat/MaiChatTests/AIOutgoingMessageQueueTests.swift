@@ -29,6 +29,294 @@ final class AIOutgoingMessageQueueTests: XCTestCase {
         func cleanup() { try? FileManager.default.removeItem(at: root) }
     }
 
+    private enum PumpFailure: Error { case rejected, timedOut }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw PumpFailure.timedOut }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testDefinitiveFailureKeepsItsCaptureButReleasesTheLocalHeadAcrossReload() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("rejected".utf8))
+        let binding = AIOutgoingMessageQueueBinding(mode: .steer, turnID: "turn-a", hostEpoch: "epoch-a")
+        let sending = try await queue.transition(id: first.id, expectedRevision: first.revision, to: .dispatch(binding))
+        let rejected = try await queue.transition(id: first.id, expectedRevision: sending.revision, to: .failed)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("next".utf8))
+        let reopened = try fixture.queue()
+        let head = try await reopened.head(for: fixture.owner)
+        XCTAssertEqual(head?.id, next.id)
+        let entries = try await reopened.entries(for: fixture.owner)
+        XCTAssertEqual(entries.first, rejected)
+        XCTAssertEqual(entries.first?.binding, binding)
+        XCTAssertEqual(entries.first?.payloadData, first.payloadData)
+    }
+
+    func testExplicitFailedRetryKeepsItsBindingAndWaitsForAnActiveLaterDelivery() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("retry".utf8))
+        let binding = AIOutgoingMessageQueueBinding(mode: .steer, turnID: "turn-a", hostEpoch: "epoch-a")
+        let sending = try await queue.transition(id: first.id, expectedRevision: first.revision, to: .dispatch(binding))
+        let failed = try await queue.transition(id: first.id, expectedRevision: sending.revision, to: .failed)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("later".utf8))
+        let retry = try await queue.transition(id: first.id, expectedRevision: failed.revision, to: .retry)
+        XCTAssertEqual(retry.binding, binding)
+        XCTAssertEqual(retry.requestID, first.requestID)
+        let failedAgain = try await queue.transition(id: first.id, expectedRevision: retry.revision, to: .failed)
+        let laterSending = try await queue.transition(id: next.id, expectedRevision: next.revision,
+            to: .dispatch(AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")))
+        do {
+            _ = try await queue.transition(id: first.id, expectedRevision: failedAgain.revision, to: .retry)
+            XCTFail("An explicit retry cannot overlap a later in-flight input")
+        } catch { XCTAssertEqual(error as? AIOutgoingMessageQueueError, .invalidTransition) }
+        let laterAccepted = try await queue.transition(id: next.id, expectedRevision: laterSending.revision,
+            to: .accepted(messageID: "later-accepted"))
+        do {
+            _ = try await queue.transition(id: next.id, expectedRevision: laterSending.revision, to: .failed)
+            XCTFail("A stale rejection cannot overwrite a committed acceptance")
+        } catch { XCTAssertEqual(error as? AIOutgoingMessageQueueError, .staleRevision) }
+        let retained = try await queue.entries(for: fixture.owner)
+        XCTAssertEqual(retained.last, laterAccepted)
+        let finalRetry = try await queue.transition(id: first.id, expectedRevision: failedAgain.revision, to: .retry)
+        XCTAssertEqual(finalRetry.binding, binding)
+    }
+
+    func testPumpContinuesThreeQueuedInputsAfterADefinitiveDeliveryRejection() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("rejected".utf8))
+        let other = AIOutgoingMessageQueueOwner(accountID: fixture.owner.accountID,
+            workspaceID: fixture.owner.workspaceID, conversationID: "local:other")
+        let unrelated = try await queue.enqueue(owner: other, payloadData: Data("other owner".utf8))
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        let binding = AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData }, bind: { _ in binding },
+            deliver: { entry in
+                delivered.append(entry.id)
+                if entry.id == first.id {
+                    await withCheckedContinuation { releaseFirst = $0 }
+                    throw PumpFailure.rejected
+                }
+                return entry.requestID
+            }, failure: { _, _ in .failed }, changed: { _ in }, accepted: { accepted.append($0.id) })
+        defer { releaseFirst?.resume(); pump.stop() }
+        pump.wake(fixture.owner)
+        do { try await waitUntil { releaseFirst != nil } }
+        catch {
+            releaseFirst?.resume(); releaseFirst = nil
+            await pump.invalidateAndWait(); throw error
+        }
+        var tail: [AIOutgoingMessageQueueEntry] = []
+        for text in ["second", "third", "fourth"] {
+            tail.append(try await queue.enqueue(owner: fixture.owner, payloadData: Data(text.utf8)))
+        }
+        // Later clicks arrive while the first receipt is outstanding. Releasing
+        // that receipt must progress the lane without another click or wake.
+        releaseFirst?.resume(); releaseFirst = nil
+        do { try await waitUntil { accepted.count == 3 } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [first.id] + tail.map(\.id))
+        XCTAssertEqual(accepted, tail.map(\.id))
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first(where: { $0.id == first.id })?.state, .failed)
+        XCTAssertEqual(entries.first(where: { $0.id == first.id })?.binding, binding)
+        XCTAssertEqual(entries.first(where: { $0.id == first.id })?.payloadData, first.payloadData)
+        XCTAssertEqual(entries.first(where: { $0.id == unrelated.id })?.state, .queued)
+    }
+
+    func testPumpPreparationFailureDoesNotBindOrBlockTheNextInput() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("missing attachment".utf8))
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("plain text".utf8))
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { entry in
+                if entry.id == first.id { throw PumpFailure.rejected }
+                return entry.payloadData
+            }, bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { delivered.append($0.id); return $0.requestID }, failure: { _, _ in .failed },
+            changed: { _ in }, accepted: { accepted.append($0.id) })
+        pump.wake(fixture.owner)
+        do { try await waitUntil { accepted.count == 1 } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [next.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.state, .failed)
+        XCTAssertNil(entries.first?.binding)
+        XCTAssertEqual(entries.last?.state, .accepted)
+    }
+
+    func testPumpWakeAfterReloadSkipsAnExistingFailedHead() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("retained failure".utf8))
+        _ = try await queue.transition(id: first.id, expectedRevision: first.revision, to: .failed)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("resume".utf8))
+        let reopened = try fixture.queue()
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        let pump = AIOutgoingMessagePump(queue: reopened, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { delivered.append($0.id); return $0.requestID }, failure: { _, _ in .failed },
+            changed: { _ in }, accepted: { accepted.append($0.id) })
+        pump.wake(fixture.owner)
+        do { try await waitUntil { accepted.count == 1 } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [next.id])
+        let entries = try await reopened.allEntries()
+        XCTAssertEqual(entries.first?.state, .failed)
+        XCTAssertEqual(entries.last?.state, .accepted)
+    }
+
+    func testPumpUnknownOrdinarySendKeepsTheTailQueuedAcrossAnotherWake() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("unknown receipt".utf8))
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("must wait".utf8))
+        var delivered: [UUID] = [], sawUnknown = false
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { delivered.append($0.id); throw PumpFailure.rejected }, failure: { _, _ in .unknown },
+            changed: { entries in sawUnknown = entries.contains { $0.id == first.id && $0.state == .unknown } },
+            accepted: { _ in XCTFail("An unknown receipt cannot become an acceptance") })
+        pump.wake(fixture.owner)
+        do { try await waitUntil { sawUnknown } }
+        catch { await pump.invalidateAndWait(); throw error }
+        pump.wake(fixture.owner)
+        try await Task.sleep(for: .milliseconds(50))
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [first.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.state, .unknown)
+        XCTAssertEqual(entries.first?.id, first.id)
+        XCTAssertEqual(entries.last?.id, next.id)
+        XCTAssertEqual(entries.last?.state, .queued)
+    }
+
+    func testPumpRetryCannotTakeTheHeadWhileTheNextInputIsPreparing() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("explicit rejection".utf8))
+        let binding = AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")
+        let sending = try await queue.transition(id: first.id, expectedRevision: first.revision, to: .dispatch(binding))
+        let failed = try await queue.transition(id: first.id, expectedRevision: sending.revision, to: .failed)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("preparing".utf8))
+        var releasePreparation: CheckedContinuation<Void, Never>?
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { entry in
+                if entry.id == next.id { await withCheckedContinuation { releasePreparation = $0 } }
+                return entry.payloadData
+            }, bind: { _ in binding }, deliver: { delivered.append($0.id); return $0.requestID },
+            failure: { _, _ in .failed }, changed: { _ in }, accepted: { accepted.append($0.id) })
+        defer { releasePreparation?.resume(); pump.stop() }
+        pump.wake(fixture.owner)
+        do { try await waitUntil { releasePreparation != nil } }
+        catch {
+            releasePreparation?.resume(); releasePreparation = nil
+            await pump.invalidateAndWait(); throw error
+        }
+        await pump.retry(first.id)
+        let stillPreparing = try await queue.allEntries()
+        XCTAssertEqual(stillPreparing.first, failed)
+        XCTAssertEqual(stillPreparing.last?.state, .queued)
+        releasePreparation?.resume(); releasePreparation = nil
+        do { try await waitUntil { accepted.contains(next.id) } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [next.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.state, .failed)
+        XCTAssertEqual(entries.last?.state, .accepted)
+    }
+
+    func testPumpExplicitRetryOfAnIdleOwnerRetainsItsRequestAndContinuesTheTail() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("retry explicitly".utf8))
+        let binding = AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")
+        let sending = try await queue.transition(id: first.id, expectedRevision: first.revision, to: .dispatch(binding))
+        _ = try await queue.transition(id: first.id, expectedRevision: sending.revision, to: .failed)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("next".utf8))
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData }, bind: { _ in binding },
+            deliver: { delivered.append($0.id); return $0.requestID }, failure: { _, _ in .failed },
+            changed: { _ in }, accepted: { accepted.append($0.id) })
+        await pump.retry(first.id)
+        do { try await waitUntil { accepted.count == 2 } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [first.id, next.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.binding, binding)
+        XCTAssertEqual(entries.first?.requestID, first.requestID)
+        XCTAssertTrue(entries.allSatisfy { $0.state == .accepted })
+    }
+
+    func testPumpDropsAnExistingWakeWhenAcceptanceAndUnknownCannotBePersisted() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("retained".utf8))
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("must wait".utf8))
+        let parent = fixture.file.deletingLastPathComponent()
+        let savedParent = fixture.root.appendingPathComponent("saved-account")
+        var releaseDelivery: CheckedContinuation<Void, Never>?
+        var delivered: [UUID] = [], accepted: [UUID] = []
+        var diskBroken = false, failurePublished = false
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { entry in
+                delivered.append(entry.id)
+                if delivered.count == 1 { await withCheckedContinuation { releaseDelivery = $0 } }
+                return entry.requestID
+            }, failure: { _, _ in .unknown }, changed: { _ in if diskBroken { failurePublished = true } },
+            accepted: { accepted.append($0.id) })
+        defer { releaseDelivery?.resume(); pump.stop() }
+        pump.wake(fixture.owner)
+        do {
+            try await waitUntil { releaseDelivery != nil }
+            pump.wake(fixture.owner)
+            try FileManager.default.moveItem(at: parent, to: savedParent)
+            try Data("not a directory".utf8).write(to: parent)
+            diskBroken = true
+            releaseDelivery?.resume(); releaseDelivery = nil
+            try await waitUntil { failurePublished }
+            // Give an accidental deferred wake time to re-enter deliver. The
+            // original dispatch remains ambiguous until its state can be saved.
+            try await Task.sleep(for: .milliseconds(50))
+            pump.wake(fixture.owner)
+            try await Task.sleep(for: .milliseconds(50))
+        } catch {
+            releaseDelivery?.resume(); releaseDelivery = nil
+            await pump.invalidateAndWait(); throw error
+        }
+        XCTAssertEqual(delivered, [first.id])
+        XCTAssertTrue(accepted.isEmpty)
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.state, .dispatching)
+        XCTAssertEqual(entries.last?.state, .queued)
+        // A real later receipt changes the record. The memory guard must not
+        // freeze this owner after that receipt makes the next input eligible.
+        try FileManager.default.removeItem(at: parent)
+        try FileManager.default.moveItem(at: savedParent, to: parent)
+        let pending = try XCTUnwrap(entries.first)
+        _ = try await queue.transition(id: pending.id, expectedRevision: pending.revision,
+            to: .accepted(messageID: "late-receipt"))
+        pump.wake(fixture.owner)
+        do { try await waitUntil { accepted.contains(next.id) } }
+        catch { await pump.invalidateAndWait(); throw error }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(delivered, [first.id, next.id])
+        XCTAssertEqual(accepted, [next.id])
+    }
+
     func testAnswerRetryKeepsItsOriginalQuestionAcrossReload() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

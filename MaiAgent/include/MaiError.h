@@ -57,6 +57,11 @@ struct MaiRetryAdvice {
     long initialDelayMs = 250;
     long retryAfterMs = -1;
     bool sawOutput = false;
+    // 只有传输层已核实未发送任何请求字节时才能为 true。
+    // 此等待不消耗流恢复次数，仍受 maxRetries <= 0 的总禁用语义约束。
+    // 旧持久化记录缺少以下字段时保守读取为 false / 60000。
+    bool waitForConnection = false;
+    long maximumDelayMs = 60000;
 };
 
 // 一个错误，或者“没有错误”。默认构造无错误，所以 return {} 表示成功。

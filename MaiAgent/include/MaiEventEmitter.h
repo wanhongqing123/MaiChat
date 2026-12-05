@@ -41,6 +41,8 @@ public:
     // 不产生成功提交、工具调用或 idle，准确绑定原轮次。
     // 发布同一轮的内部阶段，不改变输入闸门和终态。
     void emitTurnPhase(const std::string& sessionId, const std::string& turnId, MaiTurnPhase phase);
+    // limit == 0 仅表示尚未发送的连接等待；使用明确的等网文案，不显示无意义的 retry/0。
+    // 不改变 running 状态；调用方仍须证明此请求允许等待连接，且始终支持取消。
     void emitModelRetry(const std::string& sessionId, const std::string& turnId, int retry,
                         int limit, long delayMs);
     // 结束事件保留准确轮次，宿主不得用旧 idle 清理替代轮次的跨调用资源。

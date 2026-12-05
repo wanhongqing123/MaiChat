@@ -18,6 +18,8 @@ final class AIOutgoingMessagePump {
     private var entryLanes: [UUID: UUID] = [:]
     private var confirmations: [UUID: Task<Void, Never>] = [:]
     private var ownerVersions: [AIOutgoingMessageQueueOwner: UInt64] = [:]
+    private var retryingOwners: Set<AIOutgoingMessageQueueOwner> = []
+    private var unconfirmedDispatches: [AIOutgoingMessageQueueOwner: (id: UUID, revision: UInt64)] = [:]
     private var paused: Set<AIOutgoingMessageQueueOwner> = []
     private var deferredWakes: Set<AIOutgoingMessageQueueOwner> = []
     private var stopped = false
@@ -47,7 +49,7 @@ final class AIOutgoingMessagePump {
     func wake(_ owner: AIOutgoingMessageQueueOwner) {
         guard !stopped else { return }
         paused.remove(owner)
-        guard tasks[owner] == nil else { deferredWakes.insert(owner); return }
+        guard tasks[owner] == nil, !retryingOwners.contains(owner) else { deferredWakes.insert(owner); return }
         let version = ownerVersions[owner, default: 0]
         let lane = UUID()
         laneIDs[owner] = lane
@@ -75,11 +77,29 @@ final class AIOutgoingMessagePump {
 
     func retry(_ id: UUID) async {
         guard !stopped, let entry = try? await queue.allEntries().first(where: { $0.id == id }) else { return }
+        // 准备/绑定也占用 owner 的 lane；不能把旧 failed 改回队首，
+        // 使另一个已在准备的条目被误判为派发失败。预留覆盖下面的 await。
+        guard !stopped, !dispatchIsUnconfirmed(entry), !paused.contains(entry.owner), tasks[entry.owner] == nil,
+              retryingOwners.insert(entry.owner).inserted else { return }
+        defer {
+            retryingOwners.remove(entry.owner)
+            if deferredWakes.remove(entry.owner) != nil, !paused.contains(entry.owner), !stopped {
+                wake(entry.owner)
+            }
+        }
         do {
             _ = try await queue.transition(id: id, expectedRevision: entry.revision, to: .retry)
             await publish()
-            wake(entry.owner)
+            if !stopped, !paused.contains(entry.owner) { deferredWakes.insert(entry.owner) }
         } catch { /* 不兼容的 unknown 保持待确认，不盲目重播普通 send。 */ }
+    }
+
+    private func dispatchIsUnconfirmed(_ entry: AIOutgoingMessageQueueEntry) -> Bool {
+        guard let pending = unconfirmedDispatches[entry.owner], pending.id == entry.id else { return false }
+        if pending.revision == entry.revision, [.dispatching, .forwarded].contains(entry.state) { return true }
+        // 新回执或显式状态转换已经改变这条记录；不能冻结新的 revision。
+        unconfirmedDispatches.removeValue(forKey: entry.owner)
+        return false
     }
 
     /// 只释放转发顺序，不伪造所属端的接收成功；各条的确认仍独立落盘。
@@ -102,16 +122,19 @@ final class AIOutgoingMessagePump {
 
     private func run(_ owner: AIOutgoingMessageQueueOwner, version: UInt64, lane: UUID) async {
         var currentID: UUID?
+        var allowsDeferredWake = true
         defer {
             if let currentID { entryLanes.removeValue(forKey: currentID); confirmations.removeValue(forKey: currentID) }
             if laneIDs[owner] == lane {
                 tasks.removeValue(forKey: owner)
                 laneIDs.removeValue(forKey: owner)
-                if deferredWakes.remove(owner) != nil, !paused.contains(owner), !stopped { wake(owner) }
+                if deferredWakes.remove(owner) != nil, allowsDeferredWake,
+                   !paused.contains(owner), !stopped { wake(owner) }
             }
         }
         while !stopped && !paused.contains(owner) && ownerVersions[owner, default: 0] == version {
             guard var entry = try? await queue.head(for: owner, forwarding: forwardsWithoutWaiting(owner)) else { return }
+            if dispatchIsUnconfirmed(entry) { return }
             if entry.state == .unknown || entry.state == .failed { return }
             do {
                 if entry.state == .queued {
@@ -144,6 +167,7 @@ final class AIOutgoingMessagePump {
             } catch {
                 if let latest = try? await queue.allEntries().first(where: { $0.id == entry.id }) { entry = latest }
                 let decision = await failure(entry, error)
+                var committedFailure: AIOutgoingMessageQueueEntry?
                 do {
                     switch decision {
                     case .wait:
@@ -151,9 +175,9 @@ final class AIOutgoingMessagePump {
                         return
                     case .unknown:
                         guard [.dispatching, .forwarded].contains(entry.state) else { return }
-                        _ = try await queue.transition(id: entry.id, expectedRevision: entry.revision, to: .unknown)
+                        committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision, to: .unknown)
                     case .failed:
-                        _ = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
+                        committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
                             to: entry.everUnknown ? .unknown : .failed)
                     case .requeueRejected:
                         guard !entry.everUnknown else {
@@ -168,9 +192,21 @@ final class AIOutgoingMessagePump {
                         scheduleWake(owner, version: version)
                         return
                     }
-                } catch { /* 旧 revision/写盘失败保留原状态，不用错误回调覆盖已接受消息。 */ }
+                } catch {
+                    // 旧 revision/写盘失败保留原状态。连同本 lane 运行期间
+                    // 已收到的 wake 一起冻结，不能重放仍为 dispatching 的请求。
+                    allowsDeferredWake = false
+                    if laneIDs[owner] == lane, [.dispatching, .forwarded].contains(entry.state) {
+                        // 后续新 wake 同样不能重播未能持久确认的派发；只记住
+                        // 本 lane 的精确 revision，不干扰新 lane 或迟到的新回执。
+                        unconfirmedDispatches[owner] = (entry.id, entry.revision)
+                    }
+                }
                 await publish()
-                if entry.binding?.mode == .enqueue, laneIDs[owner] == lane {
+                // 只有失败状态成功落盘后才释放 lane；下一次 head 会跳过明确失败
+                // 的保留记录。写盘/CAS 失败不自唤醒，避免重复派发或持续空转。
+                if let committedFailure, laneIDs[owner] == lane,
+                   committedFailure.state == .failed || committedFailure.binding?.mode == .enqueue {
                     deferredWakes.insert(owner)
                 }
                 return

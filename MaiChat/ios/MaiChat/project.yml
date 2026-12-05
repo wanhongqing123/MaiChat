@@ -101,6 +101,9 @@ targets:
     platform: iOS
     sources:
       - path: MaiChatTests
+      # Compile the production scheduling adapter directly; no App or native
+      # model runtime is needed for durable queue/pump regressions.
+      - path: MaiChat/Assistant/AIOutgoingMessagePump.swift
       - path: MaiChat/IM/LocalChatHistoryStore.swift
       - path: MaiChat/IM/IMIngressPersistenceFence.swift
       - path: MaiChat/Chat/MarkdownInlineStyling.swift

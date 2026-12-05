@@ -30,6 +30,8 @@
 #include "MaiFileSystem.h"
 #include "MaiIdGenerator.h"
 #include "MaiMemoryStore.h"
+#include "MaiCurlNetworkRoute.h"
+#include "MaiModelRetry.h"
 #include "MaiResponsesClient.h"
 #include "MaiViewImageTool.h"
 
@@ -82,7 +84,7 @@ struct FakeServer {
     bool fixedBody = false;
 
     // 本地假服务器记录真实请求字节，并按测试配置模拟断流、心跳和重试；客户端协议断言不能只对自身数据结构做比较。
-    void start() {
+    void start(int requestedPort = 0) {
         auto handle = [this](const httplib::Request& request, httplib::Response& response) {
             const int requestNumber = ++requestCount;
             {
@@ -175,7 +177,11 @@ struct FakeServer {
                 });
         };
         server.Post("/responses", handle);
-        port = server.bind_to_any_port("127.0.0.1");
+        port = requestedPort == 0 ? server.bind_to_any_port("127.0.0.1")
+               : server.bind_to_port("127.0.0.1", requestedPort) ? requestedPort
+                                                                 : -1;
+        CHECK(port > 0);
+        if (port <= 0) return;
         th = std::thread([this] { server.listen_after_bind(); });
         for (int i = 0; i < 200 && !server.is_running(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -751,6 +757,7 @@ void test_openrouter_402_truncated_reset_response_is_not_retried() {
         };
         MaiModelRequest request;
         request.model = "anthropic/claude-fable-5.2";
+        request.allowConnectionWait = true;
         unsigned textEvents = 0, reasoningEvents = 0, toolEvents = 0, continuationEvents = 0;
         MaiStreamSink sink;
         sink.onText = [&](std::string_view) { ++textEvents; };
@@ -3566,6 +3573,297 @@ void test_agent_recovers_partial_stream_without_replaying_draft(bool stalled,
     agent.eventBus().unsubscribe(token);
 }
 
+// 先真实监听再关闭，取得已确认拒绝连接的回环端口，不依赖外部 DNS 或模型服务。
+int closedLoopbackPort() {
+    FakeServer reservation;
+    reservation.start();
+    const int port = reservation.port;
+    reservation.server.stop();
+    if (reservation.th.joinable()) reservation.th.join();
+    return port;
+}
+
+void test_connection_wait_never_reclassifies_a_sent_redirect_as_unsent() {
+    for (const bool manualRedirects : {false, true}) {
+        const int closedPort = closedLoopbackPort();
+        FakeModelProxy redirect;
+        redirect.redirectStatus = 307;
+        redirect.redirectLocation = "http://127.0.0.1:" + std::to_string(closedPort) + "/responses";
+        redirect.start();
+        MaiModelConfig config;
+        config.baseUrl = redirect.address();
+        config.maxRetries = 1;
+        config.retryInitialDelayMs = 0;
+        if (manualRedirects)
+            config.proxyResolver = [](const std::string&, MaiModelProxy& proxy) {
+                proxy = {};
+                return true;
+            };
+        auto client = makeMaiModelClient(config);
+        MaiModelRequest request;
+        request.model = "redirect-connection-fixture";
+        request.allowConnectionWait = true;
+        request.callerManagesRetries = true;
+        request.messages.push_back({MaiModelRole::User, "The first endpoint receives this POST"});
+        const std::atomic<bool> cancel{false};
+        const auto failure = client->stream(request, {}, cancel);
+        CHECK(failure);
+        CHECK(redirect.received().size() == 1);
+        if (failure.retryAdvice()) CHECK(!failure.retryAdvice()->waitForConnection);
+    }
+}
+
+// 新连接尚未发送请求时应继续等待；第八次才恢复监听，超过有限流恢复预算。
+void test_connection_wait_recovers_without_spending_stream_budget(bool exhaustStreamBudget) {
+    for (const bool useAgent : {false, true}) {
+        const int port = closedLoopbackPort();
+        FakeServer restored;
+        restored.script = response_text_delta("Connected after waiting") + kCompleted;
+        if (exhaustStreamBudget) restored.transientFailures = 100;
+        std::atomic<int> attempts{0}, retries{0}, errors{0};
+        MaiModelConfig config;
+        config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+        config.maxRetries = exhaustStreamBudget ? 5 : 1;
+        config.retryInitialDelayMs = 0;
+        config.waitForConnection = true;
+        config.connectionRetryInitialDelayMs = 1;
+        config.connectionRetryMaximumDelayMs = 2;
+        config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
+            proxy = {};
+            // 只有确实零发送才可跨代次等网；HTTP 失败用例保留原代次检查边界。
+            if (!exhaustStreamBudget)
+                MaiCurlNetworkRoute::publish(0, MaiCurlNetworkRoute::generation() + 1);
+            if (++attempts == 8) restored.start(port);
+            return true;
+        };
+        if (useAgent) {
+            MaiAgent agent(makeMaiMemoryStore(), makeMaiModelClient(config));
+            const auto token = agent.eventBus().subscribe([&](const MaiEvent& event) {
+                if (event.type == MaiEventType::ModelRequestRetrying) ++retries;
+                if (event.type == MaiEventType::SessionError) ++errors;
+            });
+            const auto session = agent.submit(MaiCreateSession{"", "Connection waiting", ""});
+            CHECK(session);
+            if (session) {
+                CHECK(agent.submit(MaiSendPrompt{session.value(), "Connect after recovery"}));
+                agent.waitIdle();
+                CHECK(errors.load() == (exhaustStreamBudget ? 1 : 0));
+                CHECK(retries.load() == (exhaustStreamBudget ? 12 : 7));
+            }
+            agent.eventBus().unsubscribe(token);
+        } else {
+            auto client = makeMaiModelClient(config);
+            MaiModelRequest request;
+            request.model = "connection-fixture";
+            request.allowConnectionWait = true;
+            request.messages.push_back({MaiModelRole::User, "Connect after recovery"});
+            const std::atomic<bool> cancel{false};
+            std::string text;
+            MaiStreamSink sink;
+            sink.onText = [&](std::string_view delta) { text.append(delta); };
+            const auto failure = client->stream(request, sink, cancel);
+            CHECK(failure.hasError() == exhaustStreamBudget);
+            if (!exhaustStreamBudget) CHECK(text == "Connected after waiting");
+        }
+        CHECK(attempts.load() == (exhaustStreamBudget ? 13 : 8));
+        CHECK(restored.requestCount.load() == (exhaustStreamBudget ? 6 : 1));
+    }
+}
+
+void test_connection_wait_can_be_disabled_and_zero_budget_disables_every_retry() {
+    for (const bool disableWithBudget : {false, true}) {
+        const int port = closedLoopbackPort();
+        std::atomic<int> attempts{0};
+        MaiModelConfig config;
+        config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+        config.maxRetries = disableWithBudget ? 0 : 1;
+        config.waitForConnection = disableWithBudget;
+        config.retryInitialDelayMs = 0;
+        config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
+            proxy = {};
+            ++attempts;
+            return true;
+        };
+        auto client = makeMaiModelClient(config);
+        MaiModelRequest request;
+        request.model = "connection-fixture";
+        request.allowConnectionWait = true;
+        request.messages.push_back({MaiModelRole::User, "Respect disabled recovery"});
+        const std::atomic<bool> cancel{false};
+        CHECK(client->stream(request, {}, cancel));
+        CHECK(attempts.load() == (disableWithBudget ? 1 : 2));
+    }
+}
+
+void test_connection_wait_requires_request_opt_in() {
+    CHECK(!MaiModelRequest{}.allowConnectionWait);
+    for (const bool callerManagesRetries : {false, true}) {
+        const int port = closedLoopbackPort();
+        std::atomic<int> attempts{0};
+        MaiModelConfig config;
+        config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+        config.maxRetries = 1;
+        config.retryInitialDelayMs = 0;
+        config.waitForConnection = true;
+        config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
+            proxy = {};
+            ++attempts;
+            return true;
+        };
+        auto client = makeMaiModelClient(config);
+        MaiModelRequest request;
+        request.model = "internal-connection-fixture";
+        request.callerManagesRetries = callerManagesRetries;
+        const std::atomic<bool> cancel{false};
+        const auto failure = client->stream(request, {}, cancel);
+        CHECK(failure);
+        CHECK(attempts.load() == (callerManagesRetries ? 1 : 2));
+        CHECK(failure.retryAdvice());
+        if (failure.retryAdvice()) CHECK(!failure.retryAdvice()->waitForConnection);
+    }
+}
+
+void test_connection_wait_and_stream_retry_share_one_decision_core() {
+    MaiModelConfig config;
+    auto failure =
+        MaiModelRetry::advise({MaiErrorCode::Network, "Not sent"}, config, false, -1, true);
+    CHECK(failure.retryAdvice());
+    if (!failure.retryAdvice()) return;
+    MaiModelRetryState state;
+    const long expectedDelays[] = {5000, 10000, 20000, 40000, 60000, 60000, 60000};
+    for (const long delay : expectedDelays) {
+        const auto next = MaiModelRetry::nextAttempt(*failure.retryAdvice(), state);
+        CHECK(next);
+        if (!next) continue;
+        CHECK(next->waitForConnection);
+        CHECK(next->limit == 0);
+        CHECK(next->delayMs == delay);
+        CHECK(state.retries == 0);
+    }
+    MaiRetryAdvice streamAdvice{5, 0, -1, false};
+    for (int index = 0; index < 5; ++index) {
+        const auto next = MaiModelRetry::nextAttempt(streamAdvice, state);
+        CHECK(next);
+        if (next) {
+            CHECK(!next->waitForConnection);
+            CHECK(next->retry == index + 1);
+            CHECK(next->limit == 5);
+        }
+    }
+    CHECK(!MaiModelRetry::nextAttempt(streamAdvice, state));
+    auto disabled = *failure.retryAdvice();
+    disabled.maxRetries = 0;
+    CHECK(!MaiModelRetry::nextAttempt(disabled, state));
+}
+
+void test_connection_wait_cancel_interrupts_long_backoff() {
+    for (const bool useAgent : {false, true}) {
+        const int port = closedLoopbackPort();
+        std::atomic<int> attempts{0}, retries{0}, errors{0};
+        MaiModelConfig config;
+        config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+        config.connectTimeoutSeconds = 1;
+        config.waitForConnection = true;
+        config.connectionRetryInitialDelayMs = 5000;
+        config.connectionRetryMaximumDelayMs = 60000;
+        config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
+            proxy = {};
+            ++attempts;
+            return true;
+        };
+        if (useAgent) {
+            MaiAgent agent(makeMaiMemoryStore(), makeMaiModelClient(config));
+            const auto token = agent.eventBus().subscribe([&](const MaiEvent& event) {
+                if (event.type == MaiEventType::ModelRequestRetrying) ++retries;
+                if (event.type == MaiEventType::SessionError) ++errors;
+            });
+            const auto session = agent.submit(MaiCreateSession{"", "Cancel connection wait", ""});
+            CHECK(session);
+            if (session) {
+                CHECK(agent.submit(MaiSendPrompt{session.value(), "Cancel while offline"}));
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (retries.load() == 0 && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                CHECK(retries.load() == 1);
+                const auto canceledAt = std::chrono::steady_clock::now();
+                CHECK(agent.submit(MaiInterrupt{session.value()}));
+                agent.waitIdle();
+                CHECK(std::chrono::steady_clock::now() - canceledAt <
+                      std::chrono::milliseconds(500));
+                CHECK(errors.load() == 0);
+                CHECK(attempts.load() == 1);
+            }
+            agent.eventBus().unsubscribe(token);
+        } else {
+            auto client = makeMaiModelClient(config);
+            MaiModelRequest request;
+            request.model = "connection-fixture";
+            request.allowConnectionWait = true;
+            request.messages.push_back({MaiModelRole::User, "Cancel while offline"});
+            std::atomic<bool> cancel{false};
+            MaiError failure;
+            std::thread worker([&] { failure = client->stream(request, {}, cancel); });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (attempts.load() == 0 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            CHECK(attempts.load() == 1);
+            // 等待有界连接期限过去后再检查长退避，避免把系统 connect 的取消延迟混入此断言。
+            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            const auto canceledAt = std::chrono::steady_clock::now();
+            cancel.store(true);
+            worker.join();
+            CHECK(std::chrono::steady_clock::now() - canceledAt < std::chrono::milliseconds(500));
+            CHECK(failure.code() == MaiErrorCode::Canceled);
+            CHECK(attempts.load() == 1);
+        }
+    }
+}
+
+void test_connection_wait() {
+    test_connection_wait_and_stream_retry_share_one_decision_core();
+    test_connection_wait_never_reclassifies_a_sent_redirect_as_unsent();
+    test_connection_wait_recovers_without_spending_stream_budget(false);
+    test_connection_wait_recovers_without_spending_stream_budget(true);
+    test_connection_wait_can_be_disabled_and_zero_budget_disables_every_retry();
+    test_connection_wait_requires_request_opt_in();
+    test_connection_wait_cancel_interrupts_long_backoff();
+}
+
+// 默认允许首次请求之后重连五次；真实 HTTP 次数验证两层不会分别消耗一份预算。
+void test_default_retry_budget_matches_five_reconnects() {
+    CHECK(MaiModelConfig{}.maxRetries == 5);
+    FakeServer fake;
+    fake.transientFailures = 100;
+    fake.transientStatus = 503;
+    fake.retryAfter = "0";
+    fake.start();
+    MaiModelConfig config;
+    config.baseUrl = fake.base();
+    config.wire = MaiWireApi::Responses;
+    config.retryInitialDelayMs = 0;
+    MaiAgent agent(makeMaiMemoryStore(), makeMaiModelClient(config));
+    std::atomic<int> retries{0}, errors{0}, commits{0};
+    const auto token = agent.eventBus().subscribe([&](const MaiEvent& event) {
+        if (event.type == MaiEventType::ModelRequestRetrying) ++retries;
+        if (event.type == MaiEventType::SessionError) ++errors;
+        if (event.type == MaiEventType::MessageTextCommitted) ++commits;
+    });
+    const auto session = agent.submit(
+        MaiCreateSession{MaiFileSystem::temporaryDirectory().toUtf8(), "", "deepseek-flash", ""});
+    CHECK(session);
+    if (!session) {
+        agent.eventBus().unsubscribe(token);
+        return;
+    }
+    CHECK(agent.submit(MaiSendPrompt{session.value(), "Use the default reconnect budget"}));
+    agent.waitIdle();
+    CHECK(fake.requestCount.load() == 6);
+    CHECK(retries.load() == 5);
+    CHECK(errors.load() == 1);
+    CHECK(commits.load() == 0);
+    agent.eventBus().unsubscribe(token);
+}
+
 // 两层均有重试能力时，真实 HTTP 次数仍严格受同一预算约束；永久拒绝不重试。
 void test_agent_transport_retry_budget_and_permanent_rejections() {
     for (const int status : {503, 429, 401, 402, 403}) {
@@ -3669,15 +3967,25 @@ void test_context_length_failure_is_typed_without_network_retry() {
 }
 
 void test_stream_recovery() {
+    test_connection_wait();
     test_routed_clients_reuse_connections_and_retire_changed_credentials();
     test_context_length_failure_is_typed_without_network_retry();
     test_agent_recovers_partial_stream_without_replaying_draft(false);
     test_agent_recovers_partial_stream_without_replaying_draft(true);
     test_agent_recovers_partial_stream_without_replaying_draft(false, true);
+    test_default_retry_budget_matches_five_reconnects();
     test_agent_transport_retry_budget_and_permanent_rejections();
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--connection-wait") {
+        test_connection_wait();
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--default-retry-budget") {
+        test_default_retry_budget_matches_five_reconnects();
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--opus-55") {
         test_opus_55_catalog_and_responses_request();
         return failures == 0 ? 0 : 1;

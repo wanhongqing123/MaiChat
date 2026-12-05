@@ -518,6 +518,8 @@ struct StreamContext {
     long retryAfterSeconds = -1;
     long retryAfterDelayMs = -1;
     bool sawOutput = false;
+    // 头、代理应答及重定向正文也属于接收证据，不能只看最终模型正文。
+    bool sawResponseBytes = false;
     bool done = false;
     bool inactive = false;
     bool progressTimedOut = false;
@@ -958,6 +960,7 @@ std::size_t headerCallback(char* bytes, std::size_t size, std::size_t count, voi
     auto& context = *static_cast<StreamContext*>(user);
     if (count != 0 && size > SIZE_MAX / count) return 0;
     const auto length = size * count;
+    if (length > 0) context.sawResponseBytes = true;
     context.framing.onHeader(std::string_view(bytes, length));
     if (length >= 5 && std::memcmp(bytes, "HTTP/", 5) == 0) {
         // 100 Continue、代理与重定向都可带来多个响应；后续响应不能继承前一个 Retry-After。
@@ -1000,6 +1003,7 @@ std::size_t writeCallback(char* bytes, std::size_t size, std::size_t count, void
     auto& context = *static_cast<StreamContext*>(user);
     if (count != 0 && size > SIZE_MAX / count) return 0;
     const std::size_t length = size * count;
+    if (length > 0) context.sawResponseBytes = true;
     // 手动逐跳时，中间重定向正文不能被当成供应商的流式输出。
     if (context.redirectResponse) return length;
     context.responseBytes += length;
@@ -1043,8 +1047,14 @@ int progressCallback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t 
 
 bool isRetryable(CURLcode code) {
     return code == CURLE_COULDNT_CONNECT || code == CURLE_COULDNT_RESOLVE_HOST ||
-           code == CURLE_OPERATION_TIMEDOUT || code == CURLE_RECV_ERROR ||
-           code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING;
+           code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_OPERATION_TIMEDOUT ||
+           code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING;
+}
+
+bool isConnectionFailure(CURLcode code) {
+    // 超时、TLS、代理协议、发送及接收错误均可能发生在 POST 之后，不能据此持续重投。
+    return code == CURLE_COULDNT_CONNECT || code == CURLE_COULDNT_RESOLVE_HOST ||
+           code == CURLE_COULDNT_RESOLVE_PROXY;
 }
 
 std::string providerError(const std::string& body) {
@@ -1127,7 +1137,8 @@ public:
         const std::string originalOrigin = modelOrigin(url);
         if (mConfig.proxyResolver && originalOrigin.empty())
             return MaiError::make(MaiErrorCode::InvalidInput, "model URL is invalid");
-        for (int attempt = 0;; ++attempt) {
+        MaiModelRetryState retryState;
+        for (;;) {
             const auto networkGeneration = MaiCurlNetworkRoute::generation();
             std::string currentUrl = url;
             bool post = true;
@@ -1139,6 +1150,8 @@ public:
             char transportError[CURL_ERROR_SIZE] = {};
             CURLcode transfer = CURLE_OK;
             long status = 0;
+            // 每跳都必须确认零发送；未知统计或任意前跳已发送会永久关闭本次安全等网资格。
+            bool confirmedUnsent = true;
             for (int redirects = 0;; ++redirects) {
                 if (cancel.load(std::memory_order_relaxed))
                     return MaiError::make(MaiErrorCode::Canceled, "canceled by user");
@@ -1250,6 +1263,14 @@ public:
                 std::string remainder;
                 if (context.lines.takeRemainder(remainder)) handleLine(context, remainder);
                 curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                long requestBytes = -1;
+                curl_off_t uploadedBytes = -1;
+                const auto requestInfo =
+                    curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &requestBytes);
+                const auto uploadInfo =
+                    curl_easy_getinfo(curl, CURLINFO_SIZE_UPLOAD_T, &uploadedBytes);
+                confirmedUnsent = confirmedUnsent && requestInfo == CURLE_OK &&
+                                  uploadInfo == CURLE_OK && requestBytes == 0 && uploadedBytes == 0;
                 char* target = nullptr;
                 if (manualRedirects) curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &target);
                 const std::string nextUrl = target ? target : "";
@@ -1281,12 +1302,20 @@ public:
 
             const bool canRetry = MaiModelRetry::isTransient(
                 status, transfer != CURLE_OK && isRetryable(transfer), context.rawBody);
+            const bool safeConnectionFailure = isConnectionFailure(transfer) && confirmedUnsent &&
+                                               status == 0 && !context.sawResponseBytes &&
+                                               context.rawBody.empty() && !context.sawOutput &&
+                                               context.uploadedBytes == 0;
             const auto advise = [&](MaiError error, bool retryable) {
-                // 网络通知只影响下一次用户请求。失败的 POST 可能已被供应商接收，
-                // 即使尚无文本输出，也不能因换网产生新的自动重投建议。
-                return retryable && networkGeneration == MaiCurlNetworkRoute::generation()
+                // 已发送或未知的 POST 保留换网后不重投的边界。只有逐跳证实完全未发送，
+                // 且请求明确允许等网时，连接失败才可在新的网络代次继续等待。
+                const bool connectionWaitAllowed = request.allowConnectionWait &&
+                                                   mConfig.waitForConnection &&
+                                                   mConfig.maxRetries > 0 && safeConnectionFailure;
+                return retryable && (networkGeneration == MaiCurlNetworkRoute::generation() ||
+                                     connectionWaitAllowed)
                            ? MaiModelRetry::advise(std::move(error), mConfig, context.sawOutput,
-                                                   context.retryAfterDelayMs)
+                                                   context.retryAfterDelayMs, connectionWaitAllowed)
                            : error;
             };
             const MaiError failure = [&]() -> MaiError {
@@ -1363,10 +1392,11 @@ public:
             if (failure) {
                 const auto& advice = failure.retryAdvice();
                 // 直接调用只恢复无输出尝试；Agent 请求由 TurnRunner 重建上下文后恢复。
-                if (!request.callerManagesRetries && advice && !advice->sawOutput &&
-                    attempt < advice->maxRetries) {
-                    if (MaiModelRetry::wait(MaiModelRetry::delayMilliseconds(*advice, attempt),
-                                            cancel) == MaiRetryWaitResult::Canceled)
+                const auto retry = !request.callerManagesRetries && advice && !advice->sawOutput
+                                       ? MaiModelRetry::nextAttempt(*advice, retryState)
+                                       : std::nullopt;
+                if (retry) {
+                    if (MaiModelRetry::wait(retry->delayMs, cancel) == MaiRetryWaitResult::Canceled)
                         return MaiError::make(MaiErrorCode::Canceled, "canceled by user");
                     continue;
                 }
