@@ -1,4 +1,4 @@
-// 文件作用：只读取共享 Core 已归并的规范工具卡，提供普通 IM 的标题和详情；不处理 wire 事件。
+// 文件作用：只读取共享 Core 已归并的规范工具卡，提供普通 IM 的工具名标题和完整详情；不处理 wire 事件。
 package com.kongshang.maichat;
 
 import org.json.JSONArray;
@@ -19,14 +19,14 @@ final class RemoteIMToolCard {
         taskId = string(card, "taskId"); phase = string(card, "phase");
         JSONObject item = card.optJSONObject("item");
         String type = string(card, "toolType");
+        String explicitTool = string(item, "tool").replaceAll("\\s+", " ").trim();
         tool = type.equals("commandExecution") ? "Shell" : type.equals("fileChange") ? "文件修改"
             : type.equals("webSearch") ? "网页搜索" : type.equals("imageGeneration") ? "图片生成"
             : type.equals("collabAgentToolCall") ? "协作任务" : type.equals("imageView") ? "查看图片"
-            : type.equals("sleep") ? "等待" : !string(item, "tool").isEmpty() ? string(item, "tool") : "工具调用";
-        String command = string(item, "command");
-        String summary = command.isEmpty() ? string(card, "title") : command;
-        if (summary.isEmpty()) summary = tool;
-        title = status(phase) + " " + summary.replaceAll("\\s+", " ").trim();
+            : type.equals("sleep") ? "等待" : !explicitTool.isEmpty() ? explicitTool : "工具调用";
+        // Commands and raw summaries belong to details; a title identifies the
+        // tool without repeating or changing its canonical input and output.
+        title = status(phase) + " " + tool;
         input = input(item);
         String result = string(card, "output");
         if (result.isEmpty() && item != null) for (String field : new String[] {"aggregatedOutput", "result", "contentItems", "results"}) {
