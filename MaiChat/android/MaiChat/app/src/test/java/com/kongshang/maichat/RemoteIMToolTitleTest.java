@@ -42,7 +42,8 @@ public final class RemoteIMToolTitleTest {
         String originalJson = message.toolCardJson();
         RemoteIMToolCard card = read(message);
         assertEquals("已运行 Shell", card.title);
-        assertBytes(COMMAND + "\n\n工作目录：" + CWD, card.input);
+        assertBytes(COMMAND, card.input);
+        assertBytes(CWD, card.workingDirectory);
         assertBytes(OUTPUT, card.output);
         assertBytes(originalJson, card.json);
         RemoteIMToolCardView.State state = new RemoteIMToolCardView.State();
@@ -81,21 +82,25 @@ public final class RemoteIMToolTitleTest {
             }
         });
         update(list, command("call", "running", "initial output"));
-        View shell = list.getChildAt(0);
+        TextView group = (TextView) ((ViewGroup) list.getChildAt(0)).getChildAt(0);
+        assertTrue(group.getText().toString().contains("工具调用 1 次"));
+        assertTrue(group.performClick());
+        layout(list);
+        View shell = list.getChildAt(1);
         RemoteIMToolCardView mounted = shell.findViewWithTag(RemoteIMToolCardView.TAG);
         assertNotNull(mounted);
         TextView title = (TextView) mounted.getChildAt(0);
         assertEquals("正在运行 Shell  ›", title.getText().toString());
         assertBadge(title, MaiChatTheme.LINK, MaiChatTheme.ACCENT_SOFT);
         assertTrue(title.performClick());
-        TextView input = exactText(mounted, COMMAND + "\n\n工作目录：" + CWD);
+        TextView input = exactText(mounted, COMMAND);
         assertNotNull(input);
         Selection.setSelection((Spannable) input.getText(), 2, 10);
         update(list, command("call", "completed", OUTPUT));
-        assertSame(shell, list.getChildAt(0));
-        assertSame(mounted, list.getChildAt(0).findViewWithTag(RemoteIMToolCardView.TAG));
+        assertSame(shell, list.getChildAt(1));
+        assertSame(mounted, list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG));
         assertSame(title, mounted.getChildAt(0));
-        assertSame(input, exactText(mounted, COMMAND + "\n\n工作目录：" + CWD));
+        assertSame(input, exactText(mounted, COMMAND));
         assertEquals(2, input.getSelectionStart());
         assertEquals(10, input.getSelectionEnd());
         assertEquals(View.VISIBLE, mounted.getChildAt(1).getVisibility());
@@ -103,8 +108,8 @@ public final class RemoteIMToolTitleTest {
         assertBadge(title, MaiChatTheme.SUCCESS, MaiChatTheme.ACCENT_SOFT);
         assertNotNull(exactText(mounted, OUTPUT));
         update(list, command("call", "failed", "failure output\n"));
-        assertSame(shell, list.getChildAt(0));
-        assertSame(mounted, list.getChildAt(0).findViewWithTag(RemoteIMToolCardView.TAG));
+        assertSame(shell, list.getChildAt(1));
+        assertSame(mounted, list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG));
         assertEquals("运行失败 Shell  ⌄", title.getText().toString());
         assertBadge(title, MaiChatTheme.DANGER, MaiChatTheme.DANGER_SOFT);
         assertEquals(2, input.getSelectionStart());
@@ -207,6 +212,9 @@ public final class RemoteIMToolTitleTest {
     }
     private static void update(ChatMessageList list, RemoteIMMessage message) {
         list.update(Arrays.asList(message), null, 0, SCOPE, "owner", "peer");
+        layout(list);
+    }
+    private static void layout(ChatMessageList list) {
         list.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
         list.layout(0, 0, 400, 800);

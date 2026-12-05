@@ -28,3 +28,10 @@ Android 起点 `608b1238`。已确认 `RemoteIMToolCard` 构造器优先取 item
 修复后 Root 八类共 52 项全过，失败/跳过均 0。独立源码审查未发现 P1/P2。
 首轮新 mounted 夹具误把 card 当列表行根，已加真实 bubble 同类外壳，未改产品兜底。
 Android 正常版本升 4.0.4(297)，已消费 Mac 同类 iOS 源 `66532971`；平台验收仍各自进行。
+
+`72671e58` 正常包 297 已保数据安装在 PKD130，1692005685 字节，SHA-256
+`478b873bfce4a703c40a53fd1198e470477ea9f9d40f668b4b93985189d1605d`；
+输入包、设备 base.apk 与同一签名已核，冷启动 PID 14967 两采样稳定，无启动 fatal。
+297 隔离包首次打包在默认 2GiB Gradle heap 出现 OOM/StackOverflow，未取得该包真机结果。
+随后用户增加三段详情和单卡收起要求，累计实测在
+`2026-12-05-android-tool-detail-fields.md` 记录；不把 297 包安装替代长脚本体验验收。

@@ -1,0 +1,50 @@
+# Android 工具详情三段与 item 字段审计
+
+用户已明确要求移动端与桌面命令详情统一为参数、工作目录、输出；Android 在
+`72671e58` 标题去重的基础上继续实现。Mac/iOS 及两个共享 Qt 文件由 Mac 端负责。
+
+复现操作：普通 IM 收到含长 Python 脚本、cwd、结果的规范 commandExecution 卡片，
+展开分组再展开单卡；Creator 展开携带 `{cmd, workdir}` 的 Shell 调用。
+预期：标题只标识工具及状态；参数显示原命令一次；目录独立；输出独立。
+目录未提供时不编造路径。命令、JSON、工具身份、持久化、分页协议均不改。
+
+实施计划采用已有的需求梳理、先失败再修复和交付前验证流程：
+
+1. JVM 先覆盖 IM 命令/目录分离及 Creator 完整与分页不完整参数的显示。
+2. IM 呈现模型增加独立目录值，原生详情复用现有有界、延迟装载字段。
+3. Creator 只在完整 Shell JSON 参数上拆分 cmd/workdir；保留其他参数及原始缓存。
+   非 Shell、未完成分页和非 JSON 参数保持原文，错误/离线/重试和读取边界不变。
+4. 审计 Core→JNI→持久化→UI 字段，区分保留但未展示与源头未提供；不新增协议。
+5. 同源码正常与隔离构建，用长脚本走原生 reducer、SQLite、真实卡片与触摸，
+   核对选区原文字节和原 JSON；查看实际图，核对普通包版本/摘要/签名/启动。
+
+已知前置证据：标题修复 JVM 52/0；正常 4.0.4(297) 已保数据安装并启动。
+297 隔离包首次在 Gradle 默认 2GiB heap 的 packageDebug 阶段出现
+OutOfMemoryError/StackOverflowError，未安装、未取得真机通过结果；原日志保留。
+累计字段包将提高本次命令的构建 heap、限制 worker，再按实际结果记录。
+
+本轮不读取真实会话/剪贴板/位置，不触发付费模型请求，不改公开 5.0.5。
+后续实测证据在取得后补记，不用其他平台结果替代 Android 验收。
+
+按新增明确交互，完整五字段身份的单卡也默认收起为次数摘要，展开后才显示工具卡。
+缺失身份的旧卡仍独立显示；已有次数与工具名文案、分组稳定身份、引用定位保留。
+
+源码审计：普通 IM 的 `MaiRemoteToolEvents` 将收到的 item 整体存入 cardJson，
+JNI 返回同一 JSON，AndroidChatHistoryStore 持久保存；UI 此前把 cwd 拼在参数内。
+已保留但未单独展示的命令字段包括 processId、source、commandActions、pluginId、scriptPath；
+协作 item 的 agentsStates/model/reasoningEffort 也不等于丢失持久数据。
+本仓库不能证明外部发送端是否已裁剪，原 truncated/outputTruncated 提示继续保留。
+
+Creator 不是直接映射 Codex ThreadItem：MaiToolPart 传 tool/input/output/error/state，
+input 是原始参数 JSON；移动 exec_command 使用 cmd/workdir/max_output_tokens，
+输出可能含 initial_working_directory。MaiToolPart.execution/modelOutputVersion 未进入
+当前移动快照，不能从输出文字猜执行事实；本批审计记录边界，不擅改共享接口。
+
+首次 RED 26 项有 15 项失败：IM 新分段 4、Creator 分段 6、单卡摘要行为 4、
+另 1 项为新增测试误用快照对象同一性，已改为原 ID/JSON 等值；原日志保留。
+实现后 10 类 JVM 共 67 项通过，失败/错误/跳过均为 0。构建版本为 4.0.4(298)。
+
+独立审查发现 Android JSONObject 容忍完整对象后的非 JSON 尾部，可能在字段拆分时
+隐去无效命令尾文；新增参数/结果两项用例实测 RED 后，使用工程既有 Gson 的严格
+流读取器验证整个 JSON 文档再投影。非标准语法、尾文、未读全输入保持原文。
+最终同 10 类 JVM 共 69/0，失败/错误/跳过均为 0。

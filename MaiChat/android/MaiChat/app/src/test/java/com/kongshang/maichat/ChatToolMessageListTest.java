@@ -90,6 +90,65 @@ public final class ChatToolMessageListTest {
         assertEquals("a", ((RemoteIMMessage) list.getItemAtPosition(1)).id());
         assertEquals("b", ((RemoteIMMessage) list.getItemAtPosition(2)).id());
     }
+    @Test public void singleCanonicalCardStartsCollapsedAndKeepsDisclosureWhenItsRunGrows() throws Exception {
+        ChatMessageList list = list();
+        RemoteIMMessage first = card("single", "", "running");
+        update(list, Arrays.asList(first));
+        assertEquals(1, list.getCount());
+        TextView summary = text(list, "工具调用 1 次，运行中");
+        assertNotNull("One valid call has the same collapsed summary as a longer run", summary);
+        assertTrue(summary.getText().toString().contains("Shell ×1"));
+        assertNull(text(list, first.text()));
+        assertTrue(summary.performClick()); layout(list);
+        assertEquals(2, list.getCount());
+        assertEquals(first.id(), ((RemoteIMMessage) list.getItemAtPosition(1)).id());
+        long firstStableId = list.getItemIdAtPosition(1);
+        update(list, Arrays.asList(card("single", "", "completed"), card("next", "", "completed")));
+        assertEquals("Adding a call must keep the user's explicit expanded state", 3, list.getCount());
+        assertEquals(firstStableId, list.getItemIdAtPosition(1));
+        summary = text(list, "工具调用 2 次，已完成"); assertNotNull(summary);
+        assertTrue(summary.performClick()); layout(list);
+        update(list, Arrays.asList(card("single", "", "completed")));
+        assertEquals(1, list.getCount());
+        assertNotNull(text(list, "工具调用 1 次，已完成"));
+        assertNull(text(list, first.text()));
+    }
+    @Test public void singleLegacyCardWithoutCompleteGroupIdentityStaysStandalone() throws Exception {
+        // These older cards remain displayable, but missing source/turn identity
+        // must never grant them a summary or merge them with a neighboring call.
+        for (String field : Arrays.asList("sourceSessionId", "threadId", "turnId")) {
+            for (String missing : Arrays.asList("", " \t ")) {
+                RemoteIMMessage legacy = card("legacy", "", "completed");
+                JSONObject json = new JSONObject(legacy.toolCardJson()).put(field, missing);
+                legacy.setToolCard(SCOPE, json.toString());
+                ChatMessageList list = list(); update(list, Arrays.asList(legacy));
+                assertEquals(field, 1, list.getCount());
+                RemoteIMMessage shown = (RemoteIMMessage) list.getItemAtPosition(0);
+                assertEquals(field, legacy.id(), shown.id());
+                assertEquals(field, legacy.toolCardJson(), shown.toolCardJson());
+                assertNotNull(field, text(list, legacy.text()));
+                assertNull(field, text(list, "工具调用 1 次"));
+                update(list, Arrays.asList(card("valid-before", "", "completed"), legacy,
+                    card("valid-after", "", "completed")));
+                assertEquals(field, 3, list.getCount());
+                shown = (RemoteIMMessage) list.getItemAtPosition(1);
+                assertEquals(field, legacy.id(), shown.id());
+                assertEquals(field, legacy.toolCardJson(), shown.toolCardJson());
+            }
+        }
+    }
+    @Test public void quoteNavigationRevealsTheOnlyCanonicalCard() throws Exception {
+        ChatMessageList list = list(); RemoteIMMessage only = card("only", "", "completed");
+        update(list, Arrays.asList(only));
+        assertNotNull(text(list, "工具调用 1 次，已完成"));
+        assertNull(text(list, only.text()));
+        list.showMessage(only.id()); layout(list);
+        assertEquals("Navigating to a hidden singleton reveals its original row", 2, list.getCount());
+        RemoteIMMessage shown = (RemoteIMMessage) list.getItemAtPosition(1);
+        assertEquals(only.id(), shown.id());
+        assertEquals(only.toolCardJson(), shown.toolCardJson());
+        assertNotNull(text(list, only.text()));
+    }
     @Test public void textMediaApprovalQuoteAndTurnEachBreakTheRun() throws Exception {
         List<RemoteIMMessage> boundaries = new ArrayList<>();
         boundaries.add(message("text", "普通机器正文"));
@@ -183,7 +242,8 @@ public final class ChatToolMessageListTest {
         json.put("output", output).put("incomplete", true); value.setToolCard(SCOPE, json.toString());
         RemoteIMToolCard card = RemoteIMToolCard.read(value, SCOPE, "owner", "peer");
         assertNotNull(card); assertEquals("已运行 Shell", card.title);
-        assertEquals(command + "\n\n工作目录：/owned", card.input); assertEquals(output, card.output);
+        assertEquals(command, card.input); assertEquals("/owned", card.workingDirectory);
+        assertEquals(output, card.output);
         RemoteIMToolCardView.State state = new RemoteIMToolCardView.State();
         RemoteIMToolCardView view = new RemoteIMToolCardView(ApplicationProvider.getApplicationContext(), card, state);
         assertEquals(View.GONE, view.getChildAt(1).getVisibility());
@@ -219,31 +279,36 @@ public final class ChatToolMessageListTest {
         RemoteIMMessage started = message("changing", "初始命令摘要");
         started.setToolCard(SCOPE, card("changing", "", "running").toolCardJson());
         update(list, Arrays.asList(started));
-        RemoteIMToolCardView initial = list.getChildAt(0).findViewWithTag(RemoteIMToolCardView.TAG);
+        TextView summary = text(list, "工具调用 1 次"); assertNotNull(summary);
+        assertTrue(summary.performClick()); layout(list);
+        RemoteIMToolCardView initial = list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG);
         assertNotNull(initial); initial.getChildAt(0).performClick(); layout(list);
         assertEquals(View.VISIBLE, initial.getChildAt(1).getVisibility());
         RemoteIMMessage completed = message("changing", "完成时更新的命令摘要");
         completed.setToolCard(SCOPE, card("changing", "", "completed").toolCardJson());
         update(list, Arrays.asList(completed));
-        assertTrue(list.getChildAt(0).performLongClick());
+        assertTrue(list.getChildAt(1).performLongClick());
         assertEquals("The displayed message and its original actions must use the same snapshot",
             completed.text(), actionText.get());
-        RemoteIMToolCardView current = list.getChildAt(0).findViewWithTag(RemoteIMToolCardView.TAG);
+        RemoteIMToolCardView current = list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG);
         assertNotNull(current); assertEquals(View.VISIBLE, current.getChildAt(1).getVisibility());
     }
     @Test public void outputOnlyUpdatesRetainTheMountedCardAndItsOriginalActions() throws Exception {
         AtomicReference<String> actionText = new AtomicReference<>();
         ChatMessageList list = listWithOriginalActions(actionText);
         RemoteIMMessage initial = card("output-update", "", "running");
-        update(list, Arrays.asList(initial)); View originalShell = list.getChildAt(0);
+        update(list, Arrays.asList(initial));
+        TextView summary = text(list, "工具调用 1 次"); assertNotNull(summary);
+        assertTrue(summary.performClick()); layout(list);
+        View originalShell = list.getChildAt(1);
         RemoteIMToolCardView originalCard = originalShell.findViewWithTag(RemoteIMToolCardView.TAG);
         assertNotNull(originalCard); originalCard.getChildAt(0).performClick(); layout(list);
         RemoteIMMessage updated = initial.snapshot();
         updated.setToolCard(SCOPE, new JSONObject(initial.toolCardJson()).put("output", "latest owned output").toString());
         update(list, Arrays.asList(updated));
-        assertSame(originalShell, list.getChildAt(0));
-        assertSame(originalCard, list.getChildAt(0).findViewWithTag(RemoteIMToolCardView.TAG));
+        assertSame(originalShell, list.getChildAt(1));
+        assertSame(originalCard, list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG));
         assertNotNull(text(originalCard, "latest owned output"));
-        assertTrue(list.getChildAt(0).performLongClick()); assertEquals(updated.text(), actionText.get());
+        assertTrue(list.getChildAt(1).performLongClick()); assertEquals(updated.text(), actionText.get());
     }
 }

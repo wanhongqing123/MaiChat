@@ -101,7 +101,9 @@ final class ChatMessageRows {
         finish(run, cards, identity, task);
     }
     private void finish(List<RemoteIMMessage> run, List<RemoteIMToolCard> cards, String identity, String task) {
-        if (run.size() < 2) { if (!run.isEmpty()) rows.add(new Row(run.get(0), cards.get(0))); return; }
+        if (run.isEmpty()) return;
+        // Even one call has a collapsed summary. Only cards with complete scoped
+        // identities enter this run; legacy or boundary messages stay standalone.
         String key = "tool-group:" + new JSONArray().put(scope).put(owner).put(peer).put(identity).put(task).put(run.get(0).id());
         Disclosure choice = new Disclosure(0, false);
         // A newly prepended page can change the first member. The newest explicit
