@@ -3242,6 +3242,7 @@ private struct MessageListView: View {
             RemoteIMToolGroupHeader(group: group, expanded: expanded) {
                 toggleToolGroup(group)
             }
+            .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
             .background(RemoteIMToolHeaderPositionReader(position: toolHeaderPositions.position(for: group)))
             .id("tool-group-header-" + group.id.uuidString)
             if expanded {
@@ -4057,7 +4058,7 @@ private struct MessageBubbleView: View {
                     .clipped()
                 }
             }
-            .padding(.horizontal, isVisualMedia || message.toolCard != nil ? 0 : 13)
+            .padding(.horizontal, isVisualMedia || message.toolCard != nil ? 0 : MessageBubbleMetrics.textHorizontalInset)
             .padding(.vertical, isVisualMedia || message.toolCard != nil ? 0 : 11)
             .background(isVisualMedia ? Color.clear : bubbleBackground,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -452,6 +452,7 @@ private final class AISteeringUITestProbe: ObservableObject {
             "texts": requests.map(\.text), "request_ids": requests.map(\.requestId),
             "turn_ids": requests.map(\.turnId),
             "pending_entries": AIAssistantModel.shared.outgoingEntries.count,
+            "pending_states": AIAssistantModel.shared.outgoingEntries.map { $0.state.rawValue },
             "ack_gate_waiting": acknowledgementGateWaiting,
             "ack_gate_released": acknowledgementGateReleased]
         return (try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys))
@@ -487,6 +488,14 @@ private final class AISteeringUITestProbe: ObservableObject {
         } else {
             let requested = Int(ProcessInfo.processInfo.environment["MAICHAT_STEERING_ACK_DELAY_MS"] ?? "") ?? 900
             try await Task.sleep(for: .milliseconds(max(200, min(3000, requested))))
+        }
+        if request.text == "自动恢复样本", requests.filter({ $0.requestId == request.requestId }).count <= 2 {
+            status = "明确未接受，等待自动重试"
+            throw AIBackendError(message: "自有首次投递未接受")
+        }
+        if request.text == "随下条补发样本", requests.filter({ $0.requestId == request.requestId }).count <= 3 {
+            status = "本次投递明确未接受"
+            throw AIBackendError(message: "自有短暂投递失败")
         }
         if request.text.contains("收尾拒绝") {
             status = "收尾拒绝，未启动新任务"

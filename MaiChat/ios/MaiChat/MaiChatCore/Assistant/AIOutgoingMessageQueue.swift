@@ -32,6 +32,16 @@ public struct AIOutgoingMessageQueueBinding: Codable, Equatable, Sendable {
     }
 }
 
+/// 原生输入返回错误时，只有受理前明确拒绝的码才能按未送达处理。
+/// internal/缺码/协议或网络错误可能发生在受理后，不能据此重发普通send。
+public enum AIOutgoingInputAcceptance {
+    public static func rejectionIsDefinitive(operation: String, errorCode: String?) -> Bool {
+        guard ["send", "steer", "answer"].contains(operation) else { return true }
+        guard let errorCode else { return false }
+        return ["not_found", "busy", "invalid_input", "not_configured", "not_supported"].contains(errorCode)
+    }
+}
+
 public enum AIOutgoingMessageQueueState: String, Codable, Sendable {
     case queued, dispatching, forwarded, unknown, accepted, failed
 }
@@ -49,6 +59,15 @@ public struct AIOutgoingMessageQueueEntry: Codable, Equatable, Identifiable, Sen
     public fileprivate(set) var acceptedMessageID: String?
     /// 曾经无法确定是否接受的条目永不自动清除原绑定，即使重试随后返回 NotFound。
     public fileprivate(set) var everUnknown: Bool
+    /// 明确失败可由用户重新发送；旧问题回答与送达不明仍保留原绑定门禁。
+    public func allowsExplicitRetry(hostEpoch: String) -> Bool {
+        if state == .failed {
+            return !everUnknown && (binding?.mode != .answer || binding?.hostEpoch == hostEpoch)
+        }
+        guard state == .unknown, let binding, binding.mode != .send else { return false }
+        return binding.mode == .enqueue || binding.hostEpoch == hostEpoch
+    }
+
     public var requestID: String { id.uuidString.lowercased() }
 }
 
@@ -65,6 +84,8 @@ public enum AIOutgoingMessageQueueChange: Sendable {
     case requeueRejected
     /// enqueue 可在新 epoch 下复用持久请求编号重试；旧 unknown 仅能按同 epoch 的 steer 原绑定重试。
     case retry
+    /// 用户显式重发旧运行代次中明确未接受的普通输入；unknown和问题回答不得走此路。
+    case restartFailed
 }
 
 public enum AIOutgoingMessageQueueError: Error, Equatable, Sendable {
@@ -141,7 +162,7 @@ public actor AIOutgoingMessageQueue {
     /// 显式 removeAccepted 后不再保留该 ID 的幂等记录，宿主不能重新提交已消费的旧点击。
     public func enqueue(
         owner: AIOutgoingMessageQueueOwner, payloadData: Data,
-        id: UUID = UUID(), createdAt: Date = Date()
+        id: UUID = UUID(), createdAt: Date = Date(), retryFailedIDs: Set<UUID> = []
     ) throws
         -> AIOutgoingMessageQueueEntry
     {
@@ -162,6 +183,17 @@ public actor AIOutgoingMessageQueue {
             throw AIOutgoingMessageQueueError.capacityExceeded
         }
         var candidate = document
+        // 新输入与同owner旧失败的补发意图一起落盘；任一步失败都不消费新草稿。
+        // 仅明确未接受的普通输入可改绑，unknown/问题回答保留原来的保护。
+        for index in candidate.entries.indices where retryFailedIDs.contains(candidate.entries[index].id) {
+            let old = candidate.entries[index]
+            guard old.owner == owner else { throw AIOutgoingMessageQueueError.ownerMismatch }
+            guard old.state == .failed, !old.everUnknown, old.binding?.mode != .answer else { continue }
+            guard old.revision < UInt64.max else { throw AIOutgoingMessageQueueError.invalidTransition }
+            candidate.entries[index].binding = nil
+            candidate.entries[index].state = .queued
+            candidate.entries[index].revision += 1
+        }
         let entry = AIOutgoingMessageQueueEntry(
             id: id, owner: owner, sequence: candidate.nextSequence, createdAt: createdAt,
             payloadData: payloadData, state: .queued, revision: 1, binding: nil,
@@ -266,6 +298,16 @@ public actor AIOutgoingMessageQueue {
             }
             entry.state = .queued
             entry.binding = nil
+        case .restartFailed:
+            guard entry.state == .failed, !entry.everUnknown, entry.binding?.mode != .answer else {
+                throw AIOutgoingMessageQueueError.invalidTransition
+            }
+            let currentHead = try head(for: entry.owner)
+            guard currentHead == nil || currentHead.map({ $0.sequence > entry.sequence && $0.state == .queued }) == true else {
+                throw AIOutgoingMessageQueueError.invalidTransition
+            }
+            entry.binding = nil
+            entry.state = .queued
         case .retry:
             guard [.unknown, .failed].contains(entry.state) else {
                 throw AIOutgoingMessageQueueError.invalidTransition

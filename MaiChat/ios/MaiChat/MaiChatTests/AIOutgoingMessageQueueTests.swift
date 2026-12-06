@@ -32,11 +32,190 @@ final class AIOutgoingMessageQueueTests: XCTestCase {
     private enum PumpFailure: Error { case rejected, timedOut }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !condition() {
             guard ContinuousClock.now < deadline else { throw PumpFailure.timedOut }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    func testNativeInputInternalOrMissingReceiptsAreNotDefinitiveRejections() {
+        for operation in ["send", "steer", "answer"] {
+            for code in [nil, "internal", "network", "protocol"] as [String?] {
+                XCTAssertFalse(AIOutgoingInputAcceptance.rejectionIsDefinitive(operation: operation, errorCode: code))
+            }
+            for code in ["not_found", "busy", "invalid_input", "not_configured", "not_supported"] {
+                XCTAssertTrue(AIOutgoingInputAcceptance.rejectionIsDefinitive(operation: operation, errorCode: code))
+            }
+        }
+        XCTAssertTrue(AIOutgoingInputAcceptance.rejectionIsDefinitive(operation: "snapshot", errorCode: "internal"))
+    }
+
+    func testAutomaticRetryKeepsOneRequestAndAcceptsTheThirdAttempt() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("owned retry".utf8))
+        var attempts: [AIOutgoingMessageQueueEntry] = [], accepted = false, notices = 0
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { entry in
+                attempts.append(entry)
+                if attempts.count < 3 { throw PumpFailure.rejected }
+                return "owned-message"
+            }, failure: { _, _ in .failed }, changed: { _ in }, accepted: { _ in accepted = true },
+            retryDelay: { _ in .milliseconds(5) }, terminalFailure: { _ in notices += 1 })
+        pump.wake(fixture.owner)
+        try await waitUntil { accepted }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(Set(attempts.map(\.requestID)), [first.requestID])
+        XCTAssertTrue(attempts.allSatisfy { $0.payloadData == first.payloadData })
+        XCTAssertEqual(notices, 0)
+        let restored = try await queue.allEntries()
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored.first?.state, .accepted)
+    }
+
+    func testAutomaticRetryStopsAfterTwoExtraAttemptsAndPreservesFailedContent() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("owned rejected".utf8))
+        var attempts = 0, notices = 0, retryStages: [Int] = []
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a") },
+            deliver: { _ in attempts += 1; throw PumpFailure.rejected }, failure: { _, _ in .failed },
+            changed: { _ in }, accepted: { _ in XCTFail("Rejected input must not become accepted") },
+            retryDelay: { _ in .milliseconds(5) }, retryChanged: { _, stage in retryStages.append(stage) },
+            terminalFailure: { _ in notices += 1 })
+        pump.wake(fixture.owner)
+        try await waitUntil { notices == 1 }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(retryStages.filter { $0 > 0 }, [1, 2])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.first?.id, first.id)
+        XCTAssertEqual(entries.first?.payloadData, first.payloadData)
+        XCTAssertEqual(entries.first?.state, .failed)
+        XCTAssertFalse(entries.first?.everUnknown ?? true)
+    }
+
+    func testExplicitOldFailedRetryCanRebindButUnknownAndQuestionCannot() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let first = try await queue.enqueue(owner: fixture.owner, payloadData: Data("owned old failure".utf8))
+        let sent = try await queue.transition(id: first.id, expectedRevision: first.revision,
+            to: .dispatch(AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")))
+        let failed = try await queue.transition(id: first.id, expectedRevision: sent.revision, to: .failed)
+        try await queue.updateHostEpoch("epoch-b")
+        XCTAssertTrue(failed.allowsExplicitRetry(hostEpoch: "epoch-b"))
+        let restarted = try await queue.transition(id: failed.id, expectedRevision: failed.revision, to: .restartFailed)
+        XCTAssertEqual(restarted.requestID, first.requestID)
+        XCTAssertEqual(restarted.payloadData, first.payloadData)
+        XCTAssertNil(restarted.binding)
+        let dispatched = try await queue.transition(id: restarted.id, expectedRevision: restarted.revision,
+            to: .dispatch(AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-b")))
+        let unknown = try await queue.transition(id: dispatched.id, expectedRevision: dispatched.revision, to: .unknown)
+        XCTAssertFalse(unknown.allowsExplicitRetry(hostEpoch: "epoch-b"))
+        do {
+            _ = try await queue.transition(id: unknown.id, expectedRevision: unknown.revision, to: .restartFailed)
+            XCTFail("Unknown sends cannot be rebound")
+        } catch { XCTAssertEqual(error as? AIOutgoingMessageQueueError, .invalidTransition) }
+        let other = AIOutgoingMessageQueueOwner(accountID: fixture.owner.accountID,
+            workspaceID: fixture.owner.workspaceID, conversationID: "question-owner")
+        let answer = try await queue.enqueue(owner: other, payloadData: Data("owned answer".utf8))
+        let answering = try await queue.transition(id: answer.id, expectedRevision: answer.revision,
+            to: .dispatch(AIOutgoingMessageQueueBinding(mode: .answer, questionID: "owned-question", hostEpoch: "epoch-b")))
+        let rejected = try await queue.transition(id: answer.id, expectedRevision: answering.revision, to: .failed)
+        XCTAssertFalse(rejected.allowsExplicitRetry(hostEpoch: "epoch-c"))
+        do {
+            _ = try await queue.transition(id: rejected.id, expectedRevision: rejected.revision, to: .restartFailed)
+            XCTFail("A question answer must retain its original question binding")
+        } catch { XCTAssertEqual(error as? AIOutgoingMessageQueueError, .invalidTransition) }
+    }
+
+    func testNextInputAtomicallyRequeuesKnownFailuresBeforeTheNewMessage() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let old = try await queue.enqueue(owner: fixture.owner, payloadData: Data("old payload".utf8))
+        var epoch = "epoch-a", attempts: [UUID] = [], accepted: [UUID] = [], failures = 0
+        let pump = AIOutgoingMessagePump(queue: queue, prepare: { $0.payloadData },
+            bind: { _ in AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: epoch) },
+            deliver: { entry in
+                attempts.append(entry.id)
+                if entry.id == old.id, attempts.filter({ $0 == old.id }).count < 6 { throw PumpFailure.rejected }
+                return entry.requestID
+            }, failure: { _, _ in .failed }, changed: { _ in }, accepted: { accepted.append($0.id) },
+            retryDelay: { _ in .milliseconds(5) }, terminalFailure: { _ in failures += 1 })
+        pump.wake(fixture.owner)
+        try await waitUntil { failures == 1 }
+        epoch = "epoch-b"
+        try await queue.updateHostEpoch(epoch)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("new payload".utf8),
+            retryFailedIDs: [old.id])
+        pump.resetAutomaticRetryBudget(for: [old.id])
+        pump.wake(fixture.owner)
+        try await waitUntil { accepted.count == 2 }
+        await pump.invalidateAndWait()
+        XCTAssertEqual(attempts, Array(repeating: old.id, count: 6) + [next.id])
+        XCTAssertEqual(accepted, [old.id, next.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries[0].payloadData, old.payloadData)
+        XCTAssertEqual(entries[0].requestID, old.requestID)
+        XCTAssertEqual(entries[1].payloadData, Data("new payload".utf8))
+    }
+
+    func testNextInputNeverReplaysUnknownOrAnotherConversation() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let unknownInput = try await queue.enqueue(owner: fixture.owner, payloadData: Data("unknown".utf8))
+        let dispatched = try await queue.transition(id: unknownInput.id, expectedRevision: unknownInput.revision,
+            to: .dispatch(AIOutgoingMessageQueueBinding(mode: .send, hostEpoch: "epoch-a")))
+        let unknown = try await queue.transition(id: dispatched.id, expectedRevision: dispatched.revision, to: .unknown)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("new".utf8), retryFailedIDs: [unknown.id])
+        let head = try await queue.head(for: fixture.owner)
+        XCTAssertEqual(head, unknown)
+        let other = AIOutgoingMessageQueueOwner(accountID: fixture.owner.accountID,
+            workspaceID: fixture.owner.workspaceID, conversationID: "another-conversation")
+        let otherInput = try await queue.enqueue(owner: other, payloadData: Data("other".utf8))
+        let otherFailure = try await queue.transition(id: otherInput.id, expectedRevision: otherInput.revision, to: .failed)
+        let before = try await queue.allEntries()
+        do {
+            _ = try await queue.enqueue(owner: fixture.owner, payloadData: Data("foreign replay".utf8),
+                retryFailedIDs: [otherFailure.id])
+            XCTFail("A new message cannot replay another conversation's failure")
+        } catch { XCTAssertEqual(error as? AIOutgoingMessageQueueError, .ownerMismatch) }
+        let after = try await queue.allEntries()
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(after.first(where: { $0.id == next.id })?.state, .queued)
+    }
+
+    func testNextInputAndFailedReplayCommitTogetherOrKeepBothOriginalStates() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let queue = try fixture.queue()
+        let old = try await queue.enqueue(owner: fixture.owner, payloadData: Data("retained old".utf8))
+        let failed = try await queue.transition(id: old.id, expectedRevision: old.revision, to: .failed)
+        let parent = fixture.file.deletingLastPathComponent()
+        let saved = fixture.root.appendingPathComponent("saved-parent")
+        try FileManager.default.moveItem(at: parent, to: saved)
+        try Data("not a directory".utf8).write(to: parent)
+        let nextID = UUID()
+        do {
+            _ = try await queue.enqueue(owner: fixture.owner, payloadData: Data("new draft".utf8),
+                id: nextID, retryFailedIDs: [old.id])
+            XCTFail("Neither new input nor replay state may be published after a failed write")
+        } catch { XCTAssertFalse(error is AIOutgoingMessageQueueError) }
+        let unchanged = try await queue.allEntries()
+        XCTAssertEqual(unchanged, [failed])
+        try FileManager.default.removeItem(at: parent)
+        try FileManager.default.moveItem(at: saved, to: parent)
+        let next = try await queue.enqueue(owner: fixture.owner, payloadData: Data("new draft".utf8),
+            id: nextID, retryFailedIDs: [old.id])
+        let entries = try await queue.allEntries()
+        XCTAssertEqual(entries.map(\.state), [.queued, .queued])
+        XCTAssertEqual(entries.map(\.id), [old.id, next.id])
+        XCTAssertEqual(entries.first?.payloadData, old.payloadData)
+        XCTAssertEqual(entries.first?.createdAt, old.createdAt)
     }
 
     func testDefinitiveFailureKeepsItsCaptureButReleasesTheLocalHeadAcrossReload() async throws {
@@ -100,7 +279,10 @@ final class AIOutgoingMessageQueueTests: XCTestCase {
             deliver: { entry in
                 delivered.append(entry.id)
                 if entry.id == first.id {
-                    await withCheckedContinuation { releaseFirst = $0 }
+                    // Only the first receipt is gated; later attempts are the expected automatic retries.
+                    if delivered.filter({ $0 == first.id }).count == 1 {
+                        await withCheckedContinuation { releaseFirst = $0 }
+                    }
                     throw PumpFailure.rejected
                 }
                 return entry.requestID
@@ -122,7 +304,7 @@ final class AIOutgoingMessageQueueTests: XCTestCase {
         do { try await waitUntil { accepted.count == 3 } }
         catch { await pump.invalidateAndWait(); throw error }
         await pump.invalidateAndWait()
-        XCTAssertEqual(delivered, [first.id] + tail.map(\.id))
+        XCTAssertEqual(delivered, [first.id, first.id, first.id] + tail.map(\.id))
         XCTAssertEqual(accepted, tail.map(\.id))
         let entries = try await queue.allEntries()
         XCTAssertEqual(entries.first(where: { $0.id == first.id })?.state, .failed)

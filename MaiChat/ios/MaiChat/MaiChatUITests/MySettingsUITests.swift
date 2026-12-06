@@ -126,7 +126,15 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
         XCTAssertTrue(app.buttons["im-tool-group-" + singleID].exists,
                       "普通正文切断run，单次工具仍使用独立摘要")
+        let bodyBoundary = app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch
         capture(app, "im-tools-default-collapsed")
+        let frame = app.screenshot().image
+        guard let summaryLeading = renderedTextLeading(frame, in: group.frame, viewport: app.frame, firstLine: true),
+              let bodyLeading = renderedTextLeading(frame, in: bodyBoundary.frame, viewport: app.frame, firstLine: false)
+        else { return XCTFail("需要实际文字像素才能验收摘要与正文对齐") }
+        XCTAssertEqual(summaryLeading, bodyLeading, accuracy: 1,
+                       "工具摘要必须与普通正文共用文字左边距")
         let chevron = app.images["im-tool-group-chevron-" + firstID]
         let foldedChevronOffset: CGPoint? = chevron.exists
             ? CGPoint(x: chevron.frame.midX - group.frame.minX,
@@ -939,6 +947,35 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(peer.waitForExistence(timeout: 15))
         peer.tap()
         return app
+    }
+
+    /// AX的Markdown外框包含内部留白；从同一张截图比较实际字形，避免把容器边缘当文字起点。
+    private func renderedTextLeading(_ image: UIImage, in frame: CGRect, viewport: CGRect, firstLine: Bool) -> CGFloat? {
+        guard let cg = image.cgImage, viewport.width > 0 else { return nil }
+        let scale = CGFloat(cg.width) / viewport.width
+        let region = CGRect(x: (frame.minX - viewport.minX) * scale,
+                            y: (frame.minY - viewport.minY) * scale,
+                            width: min(frame.width, 200) * scale,
+                            height: (firstLine ? min(frame.height, 44) : frame.height) * scale).integral
+        guard let crop = cg.cropping(to: region), crop.width > 0, crop.height > 0 else { return nil }
+        let width = crop.width, height = crop.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        return pixels.withUnsafeMutableBytes { raw -> CGFloat? in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                  let data = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            for x in 0..<width {
+                for y in 0..<height {
+                    let offset = (y * width + x) * 4
+                    if data[offset] < 180 && data[offset + 1] < 180 && data[offset + 2] < 180 && data[offset + 3] > 200 {
+                        return viewport.minX + (region.minX + CGFloat(x)) / scale
+                    }
+                }
+            }
+            return nil
+        }
     }
 
     @MainActor private func bringIMToolElementIntoView(_ element: XCUIElement,

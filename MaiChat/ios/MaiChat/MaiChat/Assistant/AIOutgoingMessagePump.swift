@@ -5,6 +5,7 @@ import MaiChatCore
 @MainActor
 final class AIOutgoingMessagePump {
     enum FailureDecision { case unknown, failed, requeueRejected, wait }
+    enum RetryResult { case queued, busy, unavailable, persistenceFailed }
     let queue: AIOutgoingMessageQueue
     private let prepare: (AIOutgoingMessageQueueEntry) async throws -> Data
     private let bind: (AIOutgoingMessageQueueEntry) async throws -> AIOutgoingMessageQueueBinding
@@ -23,6 +24,11 @@ final class AIOutgoingMessagePump {
     private var paused: Set<AIOutgoingMessageQueueOwner> = []
     private var deferredWakes: Set<AIOutgoingMessageQueueOwner> = []
     private var stopped = false
+    private let maximumAutomaticRetries: Int
+    private let retryDelay: (Int) -> Duration
+    private let retryChanged: (UUID, Int) -> Void
+    private let terminalFailure: (AIOutgoingMessageQueueEntry) -> Void
+    private var automaticRetries: [UUID: Int] = [:]
 
     init(queue: AIOutgoingMessageQueue,
          prepare: @escaping (AIOutgoingMessageQueueEntry) async throws -> Data,
@@ -31,7 +37,11 @@ final class AIOutgoingMessagePump {
          failure: @escaping (AIOutgoingMessageQueueEntry, Error) async -> FailureDecision,
          changed: @escaping ([AIOutgoingMessageQueueEntry]) -> Void,
          accepted: @escaping (AIOutgoingMessageQueueEntry) async -> Void,
-         forwardsWithoutWaiting: @escaping (AIOutgoingMessageQueueOwner) -> Bool = { _ in false }) {
+         forwardsWithoutWaiting: @escaping (AIOutgoingMessageQueueOwner) -> Bool = { _ in false },
+         maximumAutomaticRetries: Int = 2,
+         retryDelay: @escaping (Int) -> Duration = { .seconds($0) },
+         retryChanged: @escaping (UUID, Int) -> Void = { _, _ in },
+         terminalFailure: @escaping (AIOutgoingMessageQueueEntry) -> Void = { _ in }) {
         self.queue = queue
         self.prepare = prepare
         self.bind = bind
@@ -40,10 +50,23 @@ final class AIOutgoingMessagePump {
         self.changed = changed
         self.accepted = accepted
         self.forwardsWithoutWaiting = forwardsWithoutWaiting
+        self.maximumAutomaticRetries = max(0, maximumAutomaticRetries)
+        self.retryDelay = retryDelay
+        self.retryChanged = retryChanged
+        self.terminalFailure = terminalFailure
     }
 
     func publish() async {
-        if let entries = try? await queue.allEntries() { changed(entries) }
+        if let entries = try? await queue.allEntries() {
+            let ids = Set(entries.map(\.id))
+            automaticRetries = automaticRetries.filter { ids.contains($0.key) }
+            changed(entries)
+        }
+    }
+
+    /// 新的用户输入已经原子提交后，为被重新排队的旧失败恢复有限重试预算。
+    func resetAutomaticRetryBudget(for ids: Set<UUID>) {
+        for id in ids { automaticRetries.removeValue(forKey: id) }
     }
 
     func wake(_ owner: AIOutgoingMessageQueueOwner) {
@@ -75,12 +98,12 @@ final class AIOutgoingMessagePump {
         for task in active { await task.value }
     }
 
-    func retry(_ id: UUID) async {
-        guard !stopped, let entry = try? await queue.allEntries().first(where: { $0.id == id }) else { return }
-        // 准备/绑定也占用 owner 的 lane；不能把旧 failed 改回队首，
-        // 使另一个已在准备的条目被误判为派发失败。预留覆盖下面的 await。
-        guard !stopped, !dispatchIsUnconfirmed(entry), !paused.contains(entry.owner), tasks[entry.owner] == nil,
-              retryingOwners.insert(entry.owner).inserted else { return }
+    @discardableResult
+    func retry(_ id: UUID) async -> RetryResult {
+        guard !stopped, let entry = try? await queue.allEntries().first(where: { $0.id == id }),
+              !dispatchIsUnconfirmed(entry), !paused.contains(entry.owner) else { return .unavailable }
+        // 准备和等待重试都占用原owner，不能与后续派发并发改绑。
+        guard tasks[entry.owner] == nil, retryingOwners.insert(entry.owner).inserted else { return .busy }
         defer {
             retryingOwners.remove(entry.owner)
             if deferredWakes.remove(entry.owner) != nil, !paused.contains(entry.owner), !stopped {
@@ -88,10 +111,18 @@ final class AIOutgoingMessagePump {
             }
         }
         do {
-            _ = try await queue.transition(id: id, expectedRevision: entry.revision, to: .retry)
+            do { _ = try await queue.transition(id: id, expectedRevision: entry.revision, to: .retry) }
+            catch AIOutgoingMessageQueueError.invalidTransition {
+                guard entry.state == .failed, !entry.everUnknown, entry.binding?.mode != .answer else { return .unavailable }
+                _ = try await queue.transition(id: id, expectedRevision: entry.revision, to: .restartFailed)
+            }
+            automaticRetries.removeValue(forKey: id)
             await publish()
             if !stopped, !paused.contains(entry.owner) { deferredWakes.insert(entry.owner) }
-        } catch { /* 不兼容的 unknown 保持待确认，不盲目重播普通 send。 */ }
+            return .queued
+        } catch let error as AIOutgoingMessageQueueError {
+            return [.invalidTransition, .missingEntry, .staleRevision].contains(error) ? .unavailable : .persistenceFailed
+        } catch { return .persistenceFailed }
     }
 
     private func dispatchIsUnconfirmed(_ entry: AIOutgoingMessageQueueEntry) -> Bool {
@@ -124,7 +155,10 @@ final class AIOutgoingMessagePump {
         var currentID: UUID?
         var allowsDeferredWake = true
         defer {
-            if let currentID { entryLanes.removeValue(forKey: currentID); confirmations.removeValue(forKey: currentID) }
+            if let currentID {
+                entryLanes.removeValue(forKey: currentID); confirmations.removeValue(forKey: currentID)
+                retryChanged(currentID, 0)
+            }
             if laneIDs[owner] == lane {
                 tasks.removeValue(forKey: owner)
                 laneIDs.removeValue(forKey: owner)
@@ -134,6 +168,7 @@ final class AIOutgoingMessagePump {
         }
         while !stopped && !paused.contains(owner) && ownerVersions[owner, default: 0] == version {
             guard var entry = try? await queue.head(for: owner, forwarding: forwardsWithoutWaiting(owner)) else { return }
+            currentID = entry.id
             if dispatchIsUnconfirmed(entry) { return }
             if entry.state == .unknown || entry.state == .failed { return }
             do {
@@ -161,6 +196,8 @@ final class AIOutgoingMessagePump {
                 let confirmed = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
                                                            to: .accepted(messageID: message))
                 await publish()
+                retryChanged(entry.id, 0)
+                automaticRetries.removeValue(forKey: entry.id)
                 await accepted(confirmed)
                 entryLanes.removeValue(forKey: entry.id)
                 if laneIDs[owner] != lane { return }
@@ -177,6 +214,11 @@ final class AIOutgoingMessagePump {
                         guard [.dispatching, .forwarded].contains(entry.state) else { return }
                         committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision, to: .unknown)
                     case .failed:
+                        // 在等待落盘前声明活动重试意图，避免并发刷新把中间failed当作最终失败隐藏。
+                        if !entry.everUnknown, automaticRetries[entry.id, default: 0] < maximumAutomaticRetries,
+                           !stopped, !paused.contains(owner), ownerVersions[owner, default: 0] == version {
+                            retryChanged(entry.id, automaticRetries[entry.id, default: 0] + 1)
+                        }
                         committedFailure = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
                             to: entry.everUnknown ? .unknown : .failed)
                     case .requeueRejected:
@@ -202,7 +244,28 @@ final class AIOutgoingMessagePump {
                         unconfirmedDispatches[owner] = (entry.id, entry.revision)
                     }
                 }
+                if let failed = committedFailure, failed.state == .failed,
+                   automaticRetries[entry.id, default: 0] < maximumAutomaticRetries,
+                   laneIDs[owner] == lane, !stopped, !paused.contains(owner),
+                   ownerVersions[owner, default: 0] == version {
+                    // 仅已落盘的明确未接受结果可自动重试；保留同一请求/绑定。
+                    // unknown、写盘未确认及换运行代次都不得自动重发普通send。
+                    let attempt = automaticRetries[entry.id, default: 0] + 1
+                    automaticRetries[entry.id] = attempt
+                    do {
+                        try await Task.sleep(for: retryDelay(attempt))
+                        guard !stopped, !paused.contains(owner), ownerVersions[owner, default: 0] == version else { return }
+                        _ = try await queue.transition(id: entry.id, expectedRevision: failed.revision, to: .retry)
+                        await publish()
+                        continue
+                    } catch { /* 不改绑、不绕过CAS；保留实际失败供用户恢复。 */ }
+                }
+                retryChanged(entry.id, 0)
                 await publish()
+                if let failed = committedFailure, failed.state == .failed, !stopped,
+                   !paused.contains(owner), ownerVersions[owner, default: 0] == version {
+                    terminalFailure(failed)
+                }
                 // 只有失败状态成功落盘后才释放 lane；下一次 head 会跳过明确失败
                 // 的保留记录。写盘/CAS 失败不自唤醒，避免重复派发或持续空转。
                 if let committedFailure, laneIDs[owner] == lane,

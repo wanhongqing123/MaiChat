@@ -88,9 +88,13 @@ struct AIOutgoingMessageRow: Identifiable {
     let entry: AIOutgoingMessageQueueEntry
     let payload: AIOutgoingMessagePayload
     let allowsRetry: Bool
+    var automaticRetryAttempt = 0
     var id: UUID { entry.id }
     var status: String {
-        switch entry.state {
+        if automaticRetryAttempt > 0, [.queued, .dispatching, .failed].contains(entry.state) {
+            return "正在重试（第\(automaticRetryAttempt)次）"
+        }
+        return switch entry.state {
         case .queued: "排队中"
         case .dispatching: "正在发送"
         case .forwarded: "已发出，等待所属设备接收"

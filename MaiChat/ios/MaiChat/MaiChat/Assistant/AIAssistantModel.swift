@@ -1827,7 +1827,9 @@ actor AIAssistantBackend {
     {
         let data = try requestAgentData(operation, values: values, force: force)
         let decoded = try JSONDecoder().decode(AIResponse.self, from: data)
-        guard decoded.ok else { throw AIBackendError(message: decoded.error ?? "操作失败", code: decoded.errorCode) }
+        guard decoded.ok else { throw AIBackendError(message: decoded.error ?? "操作失败",
+            definitive: AIOutgoingInputAcceptance.rejectionIsDefinitive(operation: operation, errorCode: decoded.errorCode),
+            code: decoded.errorCode) }
         return decoded
     }
 
@@ -2459,6 +2461,9 @@ final class AIAssistantModel: ObservableObject {
     var drafts: [String: String] = [:]
     @Published private(set) var pendingAttachments: [String: [AIImportedFile]] = [:]
     @Published private(set) var outgoingEntries: [AIOutgoingMessageQueueEntry] = []
+    @Published private var outgoingRetryAttempts: [UUID: Int] = [:]
+    private static let outgoingFailureNotice = "本次未发送成功，内容已保留，下次发送时会按顺序补发。"
+    private var newestOutgoingInputSequence: UInt64 = 0
     private var outgoingQueue: AIOutgoingMessageQueue?
     private(set) var outgoingPump: AIOutgoingMessagePump?
     private var outgoingPermanentlyInvalidated = false
@@ -5636,16 +5641,21 @@ final class AIAssistantModel: ObservableObject {
     var visibleOutgoingRows: [AIOutgoingMessageRow] {
         let conversation = outgoingConversationID(session: selected, remote: selectedRemote)
         return outgoingEntries.compactMap { entry in
+            let retryAttempt = outgoingRetryAttempts[entry.id, default: 0]
+            // 后台刷新可能读到自动重试等待中的持久failed；它仍属于活动发送，不提前当作最终失败隐藏。
+            let retainedFailure = entry.state == .failed && !entry.everUnknown && retryAttempt == 0
             guard entry.owner.accountID == screenFrameCurrentAccountID,
                   entry.owner.conversationID == conversation,
                   !outgoingEntryHasCanonicalHistory(entry),
                   let payload = try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: entry.payloadData)
             else { return nil }
+            // 普通失败只保留在原队列，随下一条同会话输入补发，不持续占据主对话。
+            // 业务问题回答仍固定原问题，沿用其确认/重试交互。
+            if retainedFailure && payload.questionID == nil { return nil }
             if payload.questionID != nil, entry.state == .accepted, acceptedQuestionAnswers[entry.id] != nil { return nil }
-            let sameEpoch = entry.binding == nil || entry.binding?.mode == .enqueue || entry.binding?.hostEpoch == outgoingCurrentEpoch
-            let retry = sameEpoch && (entry.state == .failed ||
-                (entry.state == .unknown && entry.binding?.mode != .send))
-            return AIOutgoingMessageRow(entry: entry, payload: payload, allowsRetry: retry)
+            return AIOutgoingMessageRow(entry: entry, payload: payload,
+                allowsRetry: retryAttempt == 0 && entry.allowsExplicitRetry(hostEpoch: outgoingCurrentEpoch),
+                automaticRetryAttempt: retryAttempt)
         }
     }
 
@@ -5742,7 +5752,18 @@ final class AIAssistantModel: ObservableObject {
                     emptyDraftToken: nil, remote: remote)
                 payload.questionID = intake.questionID
                 payload.question = intake.question
-                _ = try await pump.queue.enqueue(owner: owner, payloadData: JSONEncoder().encode(payload), id: intake.id)
+                let prior = try await pump.queue.entries(for: owner)
+                let failedIDs = Set(prior.filter { entry in
+                    guard entry.state == .failed, !entry.everUnknown, entry.binding?.mode != .answer,
+                          outgoingRetryAttempts[entry.id, default: 0] == 0,
+                          let old = try? JSONDecoder().decode(AIOutgoingMessagePayload.self, from: entry.payloadData)
+                    else { return false }
+                    return old.questionID == nil
+                }.map(\.id))
+                let submitted = try await pump.queue.enqueue(owner: owner,
+                    payloadData: JSONEncoder().encode(payload), id: intake.id, retryFailedIDs: failedIDs)
+                newestOutgoingInputSequence = max(newestOutgoingInputSequence, submitted.sequence)
+                pump.resetAutomaticRetryBudget(for: failedIDs)
                 // 拥有原文件/截图引用的队列先落盘，才从该次草稿分离附件；不删除实际像素。
                 await pump.publish()
                 let draftKey = intake.remote.map(remoteDraftKey) ?? session
@@ -5841,8 +5862,23 @@ final class AIAssistantModel: ObservableObject {
                     _ = try? await queue.removeAccepted(id: entry.id, expectedRevision: entry.revision)
                 }
                 if let current = self.outgoingPump { await current.publish() }
-            }, forwardsWithoutWaiting: { $0.conversationID.hasPrefix("remote:") })
+            }, forwardsWithoutWaiting: { $0.conversationID.hasPrefix("remote:") },
+            retryChanged: { [weak self] id, attempt in
+                guard let self, self === Self.shared, self.screenFrameCurrentAccountID == account,
+                      self.workspacePath == workspace, !self.outgoingPermanentlyInvalidated else { return }
+                if attempt == 0 { self.outgoingRetryAttempts.removeValue(forKey: id) }
+                else { self.outgoingRetryAttempts[id] = attempt }
+            }, terminalFailure: { [weak self] entry in
+                guard let self, self === Self.shared, self.screenFrameCurrentAccountID == account,
+                      self.workspacePath == workspace, !self.outgoingPermanentlyInvalidated,
+                      entry.owner.conversationID == self.outgoingConversationID(session: self.selected, remote: self.selectedRemote) else { return }
+                guard entry.sequence >= self.newestOutgoingInputSequence else { return }
+                let draftKey = self.selectedRemote.map(self.remoteDraftKey) ?? self.selected
+                guard (self.drafts[draftKey] ?? "").isEmpty else { return }
+                self.showTransientError(Self.outgoingFailureNotice, duration: .seconds(6))
+            })
         outgoingQueueIdentity = identity
+        newestOutgoingInputSequence = 0
         outgoingCurrentEpoch = epoch
         outgoingQueue = queue
         outgoingPump = pump
@@ -6120,7 +6156,26 @@ final class AIAssistantModel: ObservableObject {
         return .failed
     }
 
-    func retryOutgoingMessage(_ id: UUID) { Task { await outgoingPump?.retry(id) } }
+    func clearOutgoingFailureNotice() {
+        if error == Self.outgoingFailureNotice { error = "" }
+    }
+
+    func retryOutgoingMessage(_ id: UUID) {
+        let account = screenFrameCurrentAccountID
+        Task { @MainActor [weak self] in
+            guard let self, self === Self.shared, self.screenFrameCurrentAccountID == account else { return }
+            do {
+                let pump = try await self.ensureOutgoingPump()
+                guard self === Self.shared, self.screenFrameCurrentAccountID == account else { return }
+                switch await pump.retry(id) {
+                case .queued: self.clearOutgoingFailureNotice()
+                case .busy: self.showTransientError("当前会话正在发送，请稍后重试。")
+                case .unavailable: self.showTransientError("原请求暂不可重试，内容仍保留在原会话。")
+                case .persistenceFailed: self.showTransientError("重试状态尚未保存，请稍后再试。")
+                }
+            } catch { self.showTransientError("发送队列暂不可用，内容仍已保留。") }
+        }
+    }
 
     /// 普通会话清理入口复用队列 actor；先让该 owner 的迟到准备结果失效，再移除本地记录。
     func discardOutgoingMessages(for session: String) async throws {

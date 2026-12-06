@@ -4131,6 +4131,7 @@ private struct AIComposer: View, Equatable {
             }
             .onChange(of: draft) { value in
                 if let session = draftStorageSession { model.drafts[session] = value }
+                if !value.isEmpty { model.clearOutgoingFailureNotice() }
             }
             .onChange(of: snapshot.attachments) { files in
                 if !files.isEmpty { isVoiceMode = false }
