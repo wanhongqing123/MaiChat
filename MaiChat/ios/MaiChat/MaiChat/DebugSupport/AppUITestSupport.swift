@@ -418,7 +418,7 @@ private enum IMToolTimelineUITestFixture {
             : "OWNED TOOL OUTPUT \(number)"
         guard let keyData = try? JSONSerialization.data(withJSONObject: [scope, peer, source, thread, turn, itemID]),
               let key = String(data: keyData, encoding: .utf8) else { return nil }
-        let value: [String: Any] = [
+        var value: [String: Any] = [
             "schema": "multi-ai-code-tool-card", "version": 1,
             "scopeKey": scope, "peerId": peer, "sourceSessionId": source,
             "threadId": thread, "turnId": turn, "itemId": itemID,
@@ -430,8 +430,16 @@ private enum IMToolTimelineUITestFixture {
             "sequence": running ? 1 : 2, "createdAtMs": Int(second * 1000),
             "updatedAtMs": Int(second * 1000), "messageId": "owned-frame-\(number)",
             "item": ["id": itemID, "type": "commandExecution", "command": command,
-                     "status": phase, "aggregatedOutput": output],
+                     "status": phase, "aggregatedOutput": output, "cwd": "/owned/workspace",
+                     "durationMs": 120, "exitCode": failed ? 1 : 0],
         ]
+        if number == 1 && ProcessInfo.processInfo.environment["MAICHAT_IM_TOOL_ARGUMENTS"] == "1" {
+            value["toolType"] = "dynamicToolCall"
+            value["item"] = ["id": itemID, "type": "dynamicToolCall", "tool": "file_read",
+                "arguments": ["path": "/owned/input.txt", "offset": 0, "enabled": false,
+                              "nested": ["values": ["owned-a", "owned-b"]]],
+                "cwd": "/owned/workspace", "durationMs": 120, "exitCode": 0]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8),
               let toolCard = RemoteIMToolCard(canonicalJSON: json) else { return nil }

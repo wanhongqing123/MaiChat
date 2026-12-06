@@ -3564,13 +3564,20 @@ private struct RemoteIMToolCardView: View {
             }
             if presentation.showsDetails {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let command = card.command, !command.isEmpty {
-                        Text(verbatim: command)
-                            .font(AppTypography.detailMonospaced)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("im-tool-command-" + messageID.uuidString)
+                    if !card.displayFields.metadata.isEmpty {
+                        Text(card.displayFields.metadata).font(AppTypography.metadata)
+                            .foregroundStyle(AppAppearance.secondary)
                     }
+                    Text("参数").font(AppTypography.metadata.weight(.semibold))
+                    Text(verbatim: card.displayFields.parameters.isEmpty ? "（空）" : card.displayFields.parameters)
+                        .font(AppTypography.detailMonospaced)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier((card.command != nil ? "im-tool-command-" : "im-tool-input-") + messageID.uuidString)
+                    Text("工作目录").font(AppTypography.metadata.weight(.semibold))
+                    Text(verbatim: card.displayFields.workingDirectory ?? "未提供")
+                        .font(AppTypography.detailMonospaced).textSelection(.enabled)
+                        .accessibilityIdentifier("im-tool-cwd-" + messageID.uuidString)
                     Text("输出").font(AppTypography.metadata.weight(.semibold))
                     Text(verbatim: pages.isEmpty ? (card.running ? "等待工具输出…" : "暂无输出") : pages[page])
                         .font(AppTypography.detailMonospaced)
@@ -3597,6 +3604,12 @@ private struct RemoteIMToolCardView: View {
                         .font(AppTypography.metadata)
                         .buttonStyle(.plain)
                         .foregroundStyle(AppAppearance.accent)
+                    }
+                    if !card.displayFields.error.isEmpty {
+                        Text("错误").font(AppTypography.metadata.weight(.semibold))
+                        Text(verbatim: card.displayFields.error).font(AppTypography.detailMonospaced)
+                            .foregroundStyle(AppAppearance.danger).textSelection(.enabled)
+                            .accessibilityIdentifier("im-tool-error-" + messageID.uuidString)
                     }
                 }
                 .padding(10)

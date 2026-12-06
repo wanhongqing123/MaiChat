@@ -2,6 +2,7 @@
 // 维护联系人、会话消息、附件和未读状态的纯数据模型。
 // 合并消息按稳定标识去重；界面分页从该状态读取而不修改历史。
 import Foundation
+import CoreFoundation
 
 public enum MaiChatFriendLink {
     public static func url(for userID: String) -> URL? {
@@ -1230,6 +1231,80 @@ public enum RemoteIMGitDiffDisplayPolicy {
 
 /// C++ Core 已规范化工具卡的显示快照；网络命名空间、分片和协议校验仍由 Core 负责。
 /// canonicalJSON 是唯一持久化表示，字段只供显示及普通 IM 连续记录的身份比较。
+/// 只读显示投影；完整 JSON 必须整体解析成功才拆字段，分页片段/错误文本保持原文。
+/// 不用目录访问或命令文本猜执行事实；未回传的目录保持 nil。
+public struct ToolCallDisplayFields: Equatable, Sendable {
+    public let parameters: String
+    public let workingDirectory: String?
+    public let directoryIsRequested: Bool
+    public let error: String
+    public let metadata: String
+
+    public init(canonicalCardJSON: String) {
+        let card = Self.object(canonicalCardJSON) ?? [:]
+        let item = card["item"] as? [String: Any] ?? [:]
+        if let command = item["command"] as? String {
+            parameters = command
+        } else {
+            parameters = ["arguments", "changes", "query", "prompt", "revisedPrompt", "path", "durationMs"]
+                .first(where: { item[$0] != nil }).map { Self.display(item[$0]) } ?? ""
+        }
+        workingDirectory = Self.nonempty(item["cwd"])
+        directoryIsRequested = false
+        error = Self.display(item["error"])
+        var facts: [String] = []
+        if let duration = Self.number(item["durationMs"]), duration.doubleValue.isFinite, duration.doubleValue >= 0 {
+            facts.append(String(format: "%.2f 秒", duration.doubleValue / 1000))
+        }
+        if let code = Self.number(item["exitCode"]), code.doubleValue.isFinite, code.doubleValue.rounded(.towardZero) == code.doubleValue { facts.append("退出码 \(code)") }
+        metadata = facts.joined(separator: " · ")
+    }
+
+    public init(toolName: String, input: String?, output: String?) {
+        let original = input ?? ""
+        let args = Self.object(original)
+        let receipt = Self.object(output ?? "")
+        let shell = ["shell", "exec_command"].contains(toolName)
+        // 仅已知命令工具的完整对象有 cmd/workdir 语义；其它工具保留原参数格式。
+        if shell, let args, let command = args["cmd"] as? String {
+            var rest = args
+            rest.removeValue(forKey: "cmd")
+            rest.removeValue(forKey: "workdir")
+            parameters = command + (rest.isEmpty ? "" : "\n\n" + Self.display(rest))
+        } else { parameters = original }
+        let observed = shell ? Self.nonempty(receipt?["initial_working_directory"]) : nil
+        let requested = shell ? Self.nonempty(args?["workdir"]) : nil
+        workingDirectory = observed ?? requested
+        directoryIsRequested = observed == nil && requested != nil
+        error = ""
+        metadata = ""
+    }
+
+    private static func object(_ text: String) -> [String: Any]? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func number(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number
+    }
+
+    private static func nonempty(_ value: Any?) -> String? {
+        guard let text = value as? String, !text.isEmpty else { return nil }
+        return text
+    }
+
+    private static func display(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "" }
+        if let text = value as? String { return text }
+        guard let data = try? JSONSerialization.data(withJSONObject: value,
+            options: [.sortedKeys, .prettyPrinted, .fragmentsAllowed, .withoutEscapingSlashes]),
+              let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
+    }
+}
+
 public struct RemoteIMToolCard: Equatable, Sendable {
     public let canonicalJSON: String
     public let cardKey: String
@@ -1247,6 +1322,7 @@ public struct RemoteIMToolCard: Equatable, Sendable {
     public let phase: String
     public let output: String
     public let command: String?
+    public let displayFields: ToolCallDisplayFields
     public let running: Bool
     public let failed: Bool
     public let completed: Bool
@@ -1278,6 +1354,7 @@ public struct RemoteIMToolCard: Equatable, Sendable {
         phase = value.phase
         output = value.output
         command = value.item?.command
+        displayFields = ToolCallDisplayFields(canonicalCardJSON: canonicalJSON)
         running = value.running
         failed = value.failed
         completed = value.completed
@@ -1354,7 +1431,7 @@ public enum RemoteIMToolTimelineProjection {
         var run: [RemoteIMMessage] = []
         var identity: String?
         func finishRun() {
-            if run.count >= 2, let identity {
+            if !run.isEmpty, let identity {
                 result.append(.toolGroup(RemoteIMToolMessageGroup(
                     messages: run, identity: identity, summary: summary(run)
                 )))
@@ -1411,8 +1488,8 @@ public enum RemoteIMToolTimelineProjection {
         let state = ["运行中", "等待授权", "有失败", "部分取消", "状态未知", "已完成"][rank]
         let title: String
         if shell == 0 { title = "内置工具调用 \(builtin) 次 · \(state)" }
-        else if builtin == 0 { title = "shell 调用 \(shell) 次 · \(state)" }
-        else { title = "内置工具调用 \(builtin) 次 · shell 调用 \(shell) 次 · \(state)" }
+        else if builtin == 0 { title = "Shell 执行 \(shell) 次 · \(state)" }
+        else { title = "内置工具调用 \(builtin) 次 · Shell 执行 \(shell) 次 · \(state)" }
         let deliveryFailed = messages.contains { $0.direction == .outgoing && $0.status == .failed }
         return title + (deliveryFailed ? " · 发送失败" : "")
     }

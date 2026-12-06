@@ -3,6 +3,30 @@ import XCTest
 import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testIMStructuredToolParametersWorkingDirectoryAndOutput() {
+        continueAfterFailure = false
+        let app = launchIMToolTimelineFixture(structuredArguments: true)
+        defer { app.terminate() }
+        let id = "6D672901-0000-4000-8000-000000000001"
+        let group = app.buttons["im-tool-group-" + id]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        bringIMToolElementIntoView(group, app: app, towardTop: true)
+        group.tap()
+        let card = app.buttons["im-tool-card-" + id]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.label, "file_read，已完成")
+        bringIMToolElementIntoView(card, app: app, towardTop: true)
+        card.tap()
+        let input = app.staticTexts["im-tool-input-" + id]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.label.contains("/owned/input.txt"))
+        XCTAssertTrue(input.label.contains("false"))
+        XCTAssertTrue(input.label.contains("owned-b"))
+        XCTAssertEqual(app.staticTexts["im-tool-cwd-" + id].label, "/owned/workspace")
+        XCTAssertTrue(app.staticTexts["im-tool-output-" + id].exists)
+        capture(app, "im-structured-parameters-cwd-output")
+    }
+
     @MainActor func testIMLongCommandUsesToolNameAndShowsOriginalOnlyOnce() {
         continueAfterFailure = false
         let app = launchIMToolTimelineFixture(longCommand: true)
@@ -100,8 +124,8 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(group.frame.height, 44)
         XCTAssertFalse(app.buttons["im-tool-card-" + secondID].exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
-        XCTAssertFalse(app.buttons["im-tool-group-" + singleID].exists,
-                       "普通正文必须切断同一 turn 的工具摘要")
+        XCTAssertTrue(app.buttons["im-tool-group-" + singleID].exists,
+                      "普通正文切断run，单次工具仍使用独立摘要")
         capture(app, "im-tools-default-collapsed")
         let chevron = app.images["im-tool-group-chevron-" + firstID]
         let foldedChevronOffset: CGPoint? = chevron.exists
@@ -164,7 +188,13 @@ final class MySettingsUITests: XCTestCase {
         secondCard.tap()
         XCTAssertTrue(app.staticTexts["im-tool-incomplete-" + secondID].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["im-tool-truncated-" + secondID].exists)
+        let singleGroup = app.buttons["im-tool-group-" + singleID]
+        bringIMToolElementIntoView(singleGroup, app: app, towardTop: false)
+        XCTAssertTrue(singleGroup.label.contains("Shell 执行 1 次"))
+        XCTAssertEqual(singleGroup.value as? String, "collapsed")
+        singleGroup.tap()
         let single = app.buttons["im-tool-card-" + singleID]
+        XCTAssertTrue(single.waitForExistence(timeout: 5))
         bringIMToolElementIntoView(single, app: app, towardTop: false)
         XCTAssertTrue(single.isHittable)
         XCTAssertEqual(single.value as? String, "collapsed")
@@ -172,6 +202,10 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["im-tool-command-" + singleID].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["im-tool-command-" + singleID].label,
                        "printf 'owned command 10\\n'")
+        XCTAssertEqual(app.staticTexts["im-tool-cwd-" + singleID].label, "/owned/workspace")
+        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "参数")).count, 0)
+        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "工作目录")).count, 0)
+        XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "输出")).count, 0)
         capture(app, "im-tools-body-boundary-and-standalone-card")
     }
 
@@ -891,7 +925,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["我的"].exists)
     }
 
-    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false, longCommand: Bool = false) -> XCUIApplication {
+    @MainActor private func launchIMToolTimelineFixture(largeRun: Bool = false, longCommand: Bool = false, structuredArguments: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--im-tool-timeline-ui-test",
@@ -899,6 +933,7 @@ final class MySettingsUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_IM_TOOL_LARGE_RUN"] = largeRun ? "1" : "0"
         app.launchEnvironment["MAICHAT_IM_TOOL_LONG_COMMAND"] = longCommand ? "1" : "0"
+        app.launchEnvironment["MAICHAT_IM_TOOL_ARGUMENTS"] = structuredArguments ? "1" : "0"
         app.launch()
         let peer = app.buttons["im-conversation-bars-peer-34"]
         XCTAssertTrue(peer.waitForExistence(timeout: 15))

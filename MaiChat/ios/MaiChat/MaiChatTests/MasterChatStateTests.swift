@@ -92,6 +92,39 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(restored.toolCard?.command, original)
     }
 
+    func testToolDisplayFieldsRetainStructuredParametersAndUseOnlyReportedDirectories() throws {
+        let json = "{\"path\":\"/owned/input.txt\",\"id\":9007199254740993,\"enabled\":false,\"nested\":{\"paths\":[\"a\",\"b\"]}}"
+        let fields = ToolCallDisplayFields(canonicalCardJSON:
+            "{\"item\":{\"arguments\":\(json),\"cwd\":\"/owned/workspace\",\"exitCode\":0,\"durationMs\":120}}")
+        XCTAssertTrue(fields.parameters.contains("/owned/input.txt"))
+        XCTAssertTrue(fields.parameters.contains("9007199254740993"))
+        XCTAssertTrue(fields.parameters.contains("false"))
+        XCTAssertEqual(fields.workingDirectory, "/owned/workspace")
+        XCTAssertEqual(fields.metadata, "0.12 秒 · 退出码 0")
+        XCTAssertEqual(ToolCallDisplayFields(canonicalCardJSON:
+            "{\"item\":{\"durationMs\":true,\"exitCode\":false}}").metadata, "")
+        XCTAssertEqual(ToolCallDisplayFields(canonicalCardJSON:
+            "{\"item\":{\"durationMs\":-1,\"exitCode\":1.5}}").metadata, "")
+        let args = "{\"cmd\":\"printf 'owned'\",\"workdir\":\"relative\",\"max_output_tokens\":256}"
+        let requested = ToolCallDisplayFields(toolName: "shell", input: args, output: nil)
+        XCTAssertEqual(requested.workingDirectory, "relative")
+        XCTAssertTrue(requested.directoryIsRequested)
+        XCTAssertTrue(requested.parameters.contains("max_output_tokens"))
+        XCTAssertEqual(requested.parameters.components(separatedBy: "printf 'owned'").count, 2)
+        let observed = ToolCallDisplayFields(toolName: "shell", input: args,
+            output: "{\"initial_working_directory\":\"/owned/actual\"}")
+        XCTAssertEqual(observed.workingDirectory, "/owned/actual")
+        XCTAssertFalse(observed.directoryIsRequested)
+        for raw in ["{\"cmd\":\"owned\",", args + " trailing failure", "[1,2]"] {
+            let partial = ToolCallDisplayFields(toolName: "shell", input: raw, output: nil)
+            XCTAssertEqual(partial.parameters, raw)
+            XCTAssertNil(partial.workingDirectory)
+        }
+        let other = ToolCallDisplayFields(toolName: "file_read", input: args, output: nil)
+        XCTAssertEqual(other.parameters, args)
+        XCTAssertNil(other.workingDirectory)
+    }
+
     func testToolCardMessageCodableStoresOnlyCanonicalJSONAndReadsOlderHistory() throws {
         let message = ownedToolMessage(try ownedToolCard(sequence: 3))
         let data = try JSONEncoder().encode(message)
@@ -129,27 +162,35 @@ final class MasterChatStateTests: XCTestCase {
         XCTAssertEqual(group.id, first.id)
         XCTAssertEqual(items[0].id, first.id)
         XCTAssertEqual(group.messages.map(\.id), [first.id, second.id, builtin.id])
-        XCTAssertEqual(group.summary, "内置工具调用 1 次 · shell 调用 2 次 · 运行中")
+        XCTAssertEqual(group.summary, "内置工具调用 1 次 · Shell 执行 2 次 · 运行中")
         let appended = ownedToolMessage(try ownedToolCard(key: "owned-d"))
         let extended = RemoteIMToolTimelineProjection.items([first, second, builtin, appended])
         guard case let .toolGroup(updated) = extended[0] else { return XCTFail("Expected an extended group") }
         XCTAssertEqual(updated.id, group.id)
         XCTAssertEqual(updated.identity, group.identity)
-        XCTAssertEqual(RemoteIMToolTimelineProjection.items([first]), [.message(first)])
+        guard case let .toolGroup(single)? = RemoteIMToolTimelineProjection.items([first]).first else {
+            return XCTFail("A single typed tool must use the same disclosure layer")
+        }
+        XCTAssertEqual(single.messages, [first])
+        XCTAssertEqual(single.summary, "Shell 执行 1 次 · 运行中")
     }
 
     func testToolTimelineIdentityFieldsAndMissingTaskFormBoundaries() throws {
         let first = ownedToolMessage(try ownedToolCard(key: "owned-a"))
         for field in ["scopeKey", "peerId", "sourceSessionId", "threadId", "turnId", "taskId"] {
             let next = ownedToolMessage(try ownedToolCard(key: "owned-b", fields: [field: "other-owned-value"]))
-            XCTAssertEqual(RemoteIMToolTimelineProjection.items([first, next]), [.message(first), .message(next)], field)
+            let groups = RemoteIMToolTimelineProjection.items([first, next])
+            XCTAssertEqual(groups.count, 2, field)
+            for (item, expected) in zip(groups, [first, next]) {
+                guard case let .toolGroup(group) = item else { return XCTFail("Expected independent single tool groups") }
+                XCTAssertEqual(group.messages, [expected], field)
+            }
         }
         let taskA = ownedToolMessage(try ownedToolCard(key: "owned-task-a", fields: ["taskId": "owned-task-a"]))
         let taskB = ownedToolMessage(try ownedToolCard(key: "owned-task-b", fields: ["taskId": "owned-task-b"]))
-        XCTAssertEqual(RemoteIMToolTimelineProjection.items([taskA, first, taskB]),
-                       [.message(taskA), .message(first), .message(taskB)])
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items([taskA, first, taskB]).count, 3)
         let otherOwner = ownedToolMessage(try ownedToolCard(key: "owned-other-owner"), to: "another-owner")
-        XCTAssertEqual(RemoteIMToolTimelineProjection.items([first, otherOwner]), [.message(first), .message(otherOwner)])
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items([first, otherOwner]).count, 2)
     }
 
     func testToolTimelineOrdinaryAttachmentApprovalAndQuoteRowsBreakRuns() throws {
@@ -168,8 +209,13 @@ final class MasterChatStateTests: XCTestCase {
             ownedToolMessage(b, groupID: "owned-group")
         ]
         for boundary in boundaries {
-            XCTAssertEqual(RemoteIMToolTimelineProjection.items([a, boundary, c]),
-                           [.message(a), .message(boundary), .message(c)])
+            let projected = RemoteIMToolTimelineProjection.items([a, boundary, c])
+            XCTAssertEqual(projected.count, 3)
+            XCTAssertEqual(projected[1], .message(boundary))
+            for (item, expected) in [(projected[0], a), (projected[2], c)] {
+                guard case let .toolGroup(group) = item else { return XCTFail("Boundary must keep independent groups") }
+                XCTAssertEqual(group.messages, [expected])
+            }
         }
     }
 
@@ -183,7 +229,7 @@ final class MasterChatStateTests: XCTestCase {
             ]))
             guard case let .toolGroup(group) = RemoteIMToolTimelineProjection.items([baseline, current])[0]
             else { return XCTFail("Expected a group") }
-            XCTAssertEqual(group.summary, "shell 调用 2 次 · \(expected)")
+            XCTAssertEqual(group.summary, "Shell 执行 2 次 · \(expected)")
         }
         let shellNamedBuiltin = ownedToolMessage(try ownedToolCard(key: "owned-builtin-a", fields: [
             "toolType": "webSearch", "title": "Owned shell wording", "phase": "completed", "running": false, "completed": true

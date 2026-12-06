@@ -1884,8 +1884,17 @@ struct AIMessageRow: View, Equatable {
                                     }
                                 }
                             } else {
-                                Text(tool.input ?? "")
+                                let fields = ToolCallDisplayFields(toolName: tool.tool ?? "", input: tool.input, output: tool.output)
+                                Text("参数").font(AssistantMessageFont.detail.weight(.semibold))
+                                Text(fields.parameters.isEmpty ? "（空）" : fields.parameters)
                                     .font(AssistantMessageFont.detailMonospaced)
+                                Text("工作目录").font(AssistantMessageFont.detail.weight(.semibold))
+                                Text(fields.workingDirectory ?? "未提供").font(AssistantMessageFont.detailMonospaced)
+                                if fields.directoryIsRequested {
+                                    Text("参数指定的目录，实际执行目录未回传。")
+                                        .font(AssistantMessageFont.metadata).foregroundStyle(AppAppearance.secondary)
+                                }
+                                Text("输出").font(AssistantMessageFont.detail.weight(.semibold))
                                 if let output = tool.output, !output.isEmpty {
                                     Text(output).font(AssistantMessageFont.detailMonospaced)
                                 }
@@ -3001,11 +3010,32 @@ private struct AIRemoteToolDetailPane: View {
          String(owner.selectionGeneration), messageID, part.id, part.toolDetailIdentity].joined(separator: "|")
     }
 
+    private var completeInput: String? {
+        guard let value = state?.fields[.input], value.loaded, !value.hasMore,
+              value.retainedFromOffset == 0, !value.containsInvalidUtf8 else { return nil }
+        return value.text
+    }
+    private var displayFields: ToolCallDisplayFields {
+        let output = state?.fields[.output]
+        let completeOutput = output?.loaded == true && output?.hasMore == false &&
+            output?.retainedFromOffset == 0 && output?.containsInvalidUtf8 == false ? output?.text : nil
+        return ToolCallDisplayFields(toolName: part.tool ?? "", input: completeInput, output: completeOutput)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(AIRemoteToolDetailField.allCases, id: \.self) { field in
-                fieldView(field, state?.fields[field] ?? AIRemoteToolDetailFieldState())
+            fieldView(.input, state?.fields[.input] ?? AIRemoteToolDetailFieldState())
+            VStack(alignment: .leading, spacing: 6) {
+                Text("工作目录").font(AssistantMessageFont.detail.weight(.semibold))
+                Text(displayFields.workingDirectory ?? (completeInput == nil ? "尚未读取完整参数" : "未提供"))
+                    .font(AssistantMessageFont.detailMonospaced).textSelection(.enabled)
+                if displayFields.directoryIsRequested {
+                    Text("参数指定的目录，实际执行目录未回传。")
+                        .font(AssistantMessageFont.metadata).foregroundStyle(AppAppearance.secondary)
+                }
             }
+            fieldView(.output, state?.fields[.output] ?? AIRemoteToolDetailFieldState())
+            fieldView(.error, state?.fields[.error] ?? AIRemoteToolDetailFieldState())
             Button("从头读取") {
                 Task { await model.loadRemoteToolDetails(owner: owner, messageID: messageID, part: part, refresh: true) }
             }
@@ -3024,7 +3054,8 @@ private struct AIRemoteToolDetailPane: View {
                     .font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.secondary)
             }
             if value.loaded {
-                Text(value.text.isEmpty ? "（空）" : value.text)
+                Text((field == .input && completeInput != nil ? displayFields.parameters : value.text).isEmpty
+                     ? "（空）" : (field == .input && completeInput != nil ? displayFields.parameters : value.text))
                     .font(AssistantMessageFont.detailMonospaced)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("tool-detail-text-" + field.rawValue + "-" + part.id)

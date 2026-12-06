@@ -6,9 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode settings; build242 uses tool identities for headings and shows each command once.
+    # Match the checked-in Xcode settings; build243 unifies tool fields and wraps single tool calls in summaries.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "242"
+    CURRENT_PROJECT_VERSION: "243"
 targets:
   MaiChat:
     type: application
