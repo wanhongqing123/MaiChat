@@ -30,7 +30,7 @@ android {
         applicationId "com.kongshang.maichat"
         minSdk 26
         targetSdk 34
-        versionCode 297
+        versionCode 298
         versionName "4.0.4"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

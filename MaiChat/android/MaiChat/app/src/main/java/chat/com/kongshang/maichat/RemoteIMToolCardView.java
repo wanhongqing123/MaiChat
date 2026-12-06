@@ -1,4 +1,4 @@
-// 文件作用：以原生文字披露规范远端工具的命令和结果；展示过程不执行命令、读取路径或发请求。
+// 文件作用：以独立原生区块披露规范远端工具的参数、工作目录和结果；不执行命令、读取路径或发请求。
 package com.kongshang.maichat;
 
 import android.content.Context;
@@ -36,10 +36,11 @@ final class RemoteIMToolCardView extends LinearLayout {
         details.addView(metadata, new LayoutParams(-1, -2));
         note = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
         details.addView(note, new LayoutParams(-1, -2));
-        for (String field : new String[] {"input", "output", "error"}) {
+        for (String field : new String[] {"input", "workingDirectory", "output", "error"}) {
             LinearLayout block = new LinearLayout(context); block.setOrientation(VERTICAL);
             block.setPadding(0, dp(7), 0, dp(4));
-            TextView heading = MaiChatTheme.text(context, field.equals("input") ? "参数" : field.equals("output") ? "输出" : "错误",
+            TextView heading = MaiChatTheme.text(context, field.equals("input") ? "参数"
+                : field.equals("workingDirectory") ? "工作目录" : field.equals("output") ? "输出" : "错误",
                 MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
             block.addView(heading, new LayoutParams(-1, -2));
             TextView text = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
@@ -69,11 +70,12 @@ final class RemoteIMToolCardView extends LinearLayout {
         details.setVisibility(state.expanded ? VISIBLE : GONE);
         metadata.setText(card.metadata); metadata.setVisibility(card.metadata.isEmpty() ? GONE : VISIBLE);
         note.setText(card.note); note.setVisibility(card.note.isEmpty() ? GONE : VISIBLE);
-        for (String field : new String[] {"input", "output", "error"}) {
-            String value = field.equals("input") ? card.input : field.equals("output") ? card.output : card.error;
+        for (String field : new String[] {"input", "workingDirectory", "output", "error"}) {
+            String value = field.equals("input") ? card.input : field.equals("workingDirectory") ? card.workingDirectory
+                : field.equals("output") ? card.output : card.error;
             fields.get(field).setVisibility(value.isEmpty() ? GONE : VISIBLE);
             // Hidden calls retain only their canonical snapshot. Populate bounded text
-            // when disclosed; a large output never mounts a full unbounded TextView.
+            // when disclosed; no large field mounts a full unbounded TextView.
             if (!state.expanded) continue;
             int end = Math.min(state.limits.getOrDefault(field, 8192), value.length());
             if (end > 0 && end < value.length() && Character.isHighSurrogate(value.charAt(end - 1))) end--;

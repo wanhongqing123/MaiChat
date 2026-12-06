@@ -5,7 +5,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class RemoteIMToolCard {
-    final String json, identity, taskId, phase, tool, title, input, output, error, note, metadata;
+    final String json, identity, taskId, phase, tool, title, input, workingDirectory, output, error, note, metadata;
 
     private RemoteIMToolCard(String json, JSONObject card) {
         this.json = json;
@@ -28,6 +28,9 @@ final class RemoteIMToolCard {
         // tool without repeating or changing its canonical input and output.
         title = status(phase) + " " + tool;
         input = input(item);
+        // Keep the raw directory separate from arguments; copying a command
+        // must not append directory metadata to the original command text.
+        workingDirectory = string(item, "cwd");
         String result = string(card, "output");
         if (result.isEmpty() && item != null) for (String field : new String[] {"aggregatedOutput", "result", "contentItems", "results"}) {
             if (item.has(field) && !item.isNull(field)) { result = display(item.opt(field)); break; }
@@ -78,10 +81,7 @@ final class RemoteIMToolCard {
     }
     private static String input(JSONObject item) {
         if (item == null) return "";
-        if (item.opt("command") instanceof String) {
-            String cwd = string(item, "cwd");
-            return string(item, "command") + (cwd.isEmpty() ? "" : "\n\n工作目录：" + cwd);
-        }
+        if (item.opt("command") instanceof String) return string(item, "command");
         for (String field : new String[] {"arguments", "changes", "query", "prompt", "revisedPrompt", "path"})
             if (item.has(field)) return display(item.opt(field));
         return item.has("durationMs") ? display(item.opt("durationMs")) + " 毫秒" : "";

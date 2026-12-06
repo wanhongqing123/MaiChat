@@ -149,7 +149,7 @@ public final class AIAssistantToolDetailsTest {
         assertTrue(visible.contains("owner offline"));
         assertTrue(visible.contains("（空）"));
         JSONObject legacy = new JSONObject().put("input", "old input").put("output", "old output").put("error", "old error");
-        assertEquals("old input\nold output\nold error", AIAssistantToolDetails.displayText(legacy, null));
+        assertEquals("参数\nold input\n\n输出\nold output\n\n错误\nold error", AIAssistantToolDetails.displayText(legacy, null));
         assertTrue(AIAssistantToolDetails.displayText(new JSONObject(), null).contains("未提供"));
     }
 

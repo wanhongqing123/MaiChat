@@ -76,6 +76,41 @@ public final class AIAssistantPcParityInstrumentedTest {
     @Test public void ordinaryImToolCardsReuseCreatorsRealDisclosureAndStatusPresentation() throws Exception {
         try (OwnedScope owned = new OwnedScope(); ModelServer model = new ModelServer()) {
             assertTrue("Tool presentation must run in the isolated application", owned.original.getPackageName().endsWith(".isolated"));
+            // Run against Android's actual JSON parser before any Activity is launched.
+            // Malformed JSON must remain literal parameters and cannot supply a directory.
+            String parserCommand = "owned-parser-command", parserOutput = "Owned parser output";
+            String validArguments = new JSONObject().put("cmd", parserCommand).put("workdir", "/owned/parser-directory").toString();
+            String[] malformedArguments = {
+                validArguments + "TRAILING",
+                "{\"cmd\":\"owned\ncommand\",\"workdir\":\"/owned/parser-directory\"}",
+                "{\"cmd\":\"owned\tcommand\",\"workdir\":\"/owned/parser-directory\"}",
+                "{\"cmd\":\"owned\\'command\",\"workdir\":\"/owned/parser-directory\"}"
+            };
+            for (String raw : malformedArguments) {
+                JSONObject part = new JSONObject().put("tool", "exec_command").put("input", raw).put("output", parserOutput);
+                String before = part.toString();
+                assertEquals("Android must preserve every malformed input character under parameters",
+                    "参数\n" + raw + "\n\n工作目录\n（未提供）\n\n输出\n" + parserOutput,
+                    AIAssistantToolDetails.displayText(part, null));
+                assertEquals("Presentation cannot rewrite the original malformed input", before, part.toString());
+            }
+            String receiptDirectory = "/owned/untrusted-receipt-directory";
+            String validReceipt = new JSONObject().put("initial_working_directory", receiptDirectory).toString();
+            String[] malformedReceipts = {
+                validReceipt + "TRAILING",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\noutput\"}",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\toutput\"}",
+                "{\"initial_working_directory\":\"" + receiptDirectory + "\",\"stdout\":\"owned\\'output\"}"
+            };
+            for (String raw : malformedReceipts) {
+                JSONObject part = new JSONObject().put("tool", "exec_command")
+                    .put("input", new JSONObject().put("cmd", parserCommand).toString()).put("output", raw);
+                String before = part.toString();
+                assertEquals("A malformed receipt cannot claim the actual working directory",
+                    "参数\n" + parserCommand + "\n\n工作目录\n（未提供）\n\n输出\n" + raw,
+                    AIAssistantToolDetails.displayText(part, null));
+                assertEquals("Presentation cannot rewrite the original malformed receipt", before, part.toString());
+            }
             try (ActivityScenario<AIAssistantTestActivity> scenario = launch(owned, model);
                  NativeRemoteToolEvents reducer = new NativeRemoteToolEvents()) {
                 ready(scenario, owned);
@@ -84,16 +119,18 @@ public final class AIAssistantPcParityInstrumentedTest {
                 final String[] states = {"completed", "running", "error"};
                 final String[] creatorStatus = {"已完成", "正在运行", "失败"};
                 final String[] imStatus = {"已运行", "正在运行", "运行失败"};
+                final String cwd = "/owned/parity-workspace";
                 final String result = "Owned tool output\n中文 😀";
                 scenario.onActivity(activity -> {
                     activity.panel.controller.clearListener(activity.panel);
                     AIAssistantController.State previous = activity.panel.controller.state;
                     try {
                         JSONArray parts = new JSONArray();
-                        // Match the real IM tool name; the original commands remain detail input.
+                        // Preserve the real Shell argument shape; only the friendly title is shared with IM.
                         for (int index = 0; index < names.length; ++index)
                             parts.put(new JSONObject().put("id", "owned-parity-part-" + index).put("kind", "tool")
-                                .put("tool", "Shell").put("state", states[index]).put("input", names[index])
+                                .put("tool", "Shell").put("state", states[index]).put("input",
+                                    new JSONObject().put("cmd", names[index]).put("workdir", cwd).toString())
                                 .put("output", index == 0 ? result : index == 1 ? "Owned progress" : "Owned failure"));
                         JSONObject message = new JSONObject().put("id", "owned-parity-message").put("role", "assistant")
                             .put("created", 1).put("completed", 2).put("parts", parts);
@@ -111,6 +148,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                 AtomicReference<JSONObject> detailTextStyle = new AtomicReference<>(), cardStyle = new AtomicReference<>();
                 AtomicReference<JSONObject> detailStyle = new AtomicReference<>();
                 AtomicReference<int[]> cardPixels = new AtomicReference<>(), detailPixels = new AtomicReference<>();
+                AtomicReference<String> creatorSections = new AtomicReference<>();
                 AtomicReference<View> touch = new AtomicReference<>();
                 scenario.onActivity(activity -> {
                     TextView group = parityShown(activity.panel, "工具调用 3 次");
@@ -119,6 +157,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                     groupStyle.set(parityTextStyle(group)); touch.set(group);
                     assertNull(parityShown(activity.panel, creatorStatus[0] + " Shell"));
                     assertNull(parityShown(activity.panel, names[0]));
+                    assertNull(parityShown(activity.panel, cwd));
                 });
                 parityCapture(scenario, owned, "creator-01-collapsed");
                 parityTap(scenario, owned, touch.get());
@@ -142,6 +181,10 @@ public final class AIAssistantPcParityInstrumentedTest {
                 await(scenario, panel -> parityShown(panel, result) != null);
                 scenario.onActivity(activity -> {
                     TextView detail = parityShown(activity.panel, result);
+                    String sections = "参数\n" + names[0] + "\n\n工作目录\n" + cwd + "\n\n输出\n" + result;
+                    assertEquals("Creator renders the real Shell input as three distinct sections", sections, detail.getText().toString());
+                    assertTrue(detail.isTextSelectable());
+                    creatorSections.set(detail.getText().toString());
                     detailTextStyle.set(parityTextStyle(detail)); detailStyle.set(parityViewStyle(detail));
                     detailPixels.set(parityBackground(detail));
                     parityArrow(parityShown(activity.panel, creatorStatus[0] + " Shell"), true);
@@ -151,7 +194,7 @@ public final class AIAssistantPcParityInstrumentedTest {
 
                 String owner = "owned-parity-owner", peer = "owned-parity-peer";
                 String scope = new JSONArray().put("123").put(owner).toString();
-                List<RemoteIMMessage> messages = parityNativeCards(reducer, scope, owner, peer, names, result);
+                List<RemoteIMMessage> messages = parityNativeCards(reducer, scope, owner, peer, names, cwd, result);
                 AtomicReference<MainActivity> factory = new AtomicReference<>();
                 AtomicReference<ChatMessageList> list = new AtomicReference<>();
                 try {
@@ -186,6 +229,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                         assertTrue(group.getText().toString().contains("运行中")); parityArrow(group, false);
                         assertEquals("Both entries share the actual summary typography and touch target", groupStyle.get().toString(), parityTextStyle(group).toString());
                         assertNull(parityShown(list.get(), imStatus[0] + " Shell"));
+                        assertNull(parityShown(list.get(), cwd));
                         assertNull(parityShown(list.get(), names[0])); touch.set(group);
                     });
                     parityCapture(scenario, owned, "im-01-collapsed");
@@ -211,6 +255,8 @@ public final class AIAssistantPcParityInstrumentedTest {
                     scenario.onActivity(activity -> {
                         TextView output = parityShown(list.get(), result);
                         View details = (View) output.getParent().getParent();
+                        assertEquals("Both entries preserve the same parameter, working-directory and output sections",
+                            creatorSections.get(), parityNativeSections(list.get(), names[0], cwd, result));
                         assertEquals(detailStyle.get().toString(), parityViewStyle(details).toString());
                         assertArrayEquals("Detail fill, border and corner pixels match the creator", detailPixels.get(), parityBackground(details));
                         assertEquals(detailTextStyle.get().toString(), parityTextStyle(output).toString());
@@ -222,6 +268,8 @@ public final class AIAssistantPcParityInstrumentedTest {
                     owned.evidence("tool-presentation-parity", new JSONObject().put("requests", model.requests.size())
                         .put("summaryStyle", groupStyle.get()).put("titleStyle", titleStyle.get())
                         .put("cardStyle", cardStyle.get()).put("detailStyle", detailStyle.get())
+                        .put("sections", creatorSections.get()).put("creatorInputShape", "cmd/workdir")
+                        .put("imInputShape", "command/cwd").put("workingDirectorySeparate", true)
                         .put("boundary", "real creator presenter and production IM rows, three synthetic native cards; owned Activity PixelCopy only; no normal MainActivity lifecycle, account or provider request"));
                 } finally {
                     scenario.onActivity(activity -> {
@@ -567,13 +615,13 @@ public final class AIAssistantPcParityInstrumentedTest {
     }
 
     private static List<RemoteIMMessage> parityNativeCards(NativeRemoteToolEvents reducer, String scope,
-            String owner, String peer, String[] names, String output) throws Exception {
+            String owner, String peer, String[] names, String cwd, String output) throws Exception {
         List<RemoteIMMessage> messages = new ArrayList<>();
         String[] phases = {"completed", "running", "failed"};
         for (int index = 0; index < names.length; ++index) {
             String id = "owned-parity-call-" + index;
             JSONObject item = new JSONObject().put("id", id).put("type", "commandExecution")
-                .put("command", names[index]).put("status", index == 1 ? "inProgress" : phases[index])
+                .put("command", names[index]).put("cwd", cwd).put("status", index == 1 ? "inProgress" : phases[index])
                 .put("aggregatedOutput", index == 0 ? output : index == 1 ? "Owned progress" : "Owned failure");
             JSONObject event = new JSONObject().put("protocolVersion", 1).put("provider", "codex")
                 .put("sessionId", "owned-parity-session").put("threadId", "owned-parity-thread")
@@ -621,6 +669,31 @@ public final class AIAssistantPcParityInstrumentedTest {
             if (found != null) return found;
         }
         return null;
+    }
+
+    private static String parityNativeSections(View root, String command, String cwd, String output) {
+        TextView input = parityShown(root, command), directory = parityShown(root, cwd), result = parityShown(root, output);
+        ViewGroup parameters = parityNativeField(input, "参数", command);
+        ViewGroup workingDirectory = parityNativeField(directory, "工作目录", cwd);
+        ViewGroup results = parityNativeField(result, "输出", output);
+        ViewGroup sections = (ViewGroup) parameters.getParent();
+        assertSame(sections, workingDirectory.getParent()); assertSame(sections, results.getParent());
+        assertTrue(sections.indexOfChild(parameters) < sections.indexOfChild(workingDirectory));
+        assertTrue(sections.indexOfChild(workingDirectory) < sections.indexOfChild(results));
+        return ((TextView) parameters.getChildAt(0)).getText() + "\n" + input.getText()
+            + "\n\n" + ((TextView) workingDirectory.getChildAt(0)).getText() + "\n" + directory.getText()
+            + "\n\n" + ((TextView) results.getChildAt(0)).getText() + "\n" + result.getText();
+    }
+
+    private static ViewGroup parityNativeField(TextView value, String label, String expected) {
+        assertNotNull("Each section has its actual native value TextView", value);
+        assertEquals(expected, value.getText().toString()); assertTrue(value.isTextSelectable());
+        assertTrue(value.getParent() instanceof ViewGroup);
+        ViewGroup block = (ViewGroup) value.getParent();
+        assertTrue(block.getChildAt(0) instanceof TextView);
+        assertEquals(label, ((TextView) block.getChildAt(0)).getText().toString());
+        assertSame(value, block.getChildAt(1));
+        return block;
     }
 
     // Compare mounted controls from the two entries; do not construct a second presentation in the test.

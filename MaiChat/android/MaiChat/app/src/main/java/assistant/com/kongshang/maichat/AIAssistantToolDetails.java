@@ -1,6 +1,9 @@
 // 文件作用：将按需工具详情的请求及缓存绑定到原账号、所有者、调用和修订。
 package com.kongshang.maichat;
 
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -267,11 +270,22 @@ final class AIAssistantToolDetails {
     }
     static String displayText(JSONObject part, JSONObject cached) {
         // Older owners already inline these fields; displaying them must never rerun a tool.
-        if (hasInlineDetails(part))
-            return part.optString("input") + "\n" + part.optString("output") + "\n" + part.optString("error");
+        if (hasInlineDetails(part)) {
+            CommandInput input = commandInput(part, part.optString("input"), true,
+                part.optString("output"), true);
+            String text = "参数\n" + input.parameters;
+            if (input.directory != null) text += "\n\n工作目录\n" + input.directory;
+            text += "\n\n输出\n" + part.optString("output");
+            if (!part.optString("error").isEmpty()) text += "\n\n错误\n" + part.optString("error");
+            return text;
+        }
         if (!part.optBoolean("detailsAvailable")) return "所属设备未提供工具详情";
         StringBuilder text = new StringBuilder();
         if (!part.optString("error").isEmpty()) text.append("提示：").append(part.optString("error"));
+        JSONObject inputPage = cached == null ? null : cached.optJSONObject("input");
+        JSONObject outputPage = cached == null ? null : cached.optJSONObject("output");
+        CommandInput input = commandInput(part, inputPage == null ? "" : inputPage.optString("text"),
+            completeText(inputPage), outputPage == null ? "" : outputPage.optString("text"), completeText(outputPage));
         for (String field : FIELDS) {
             if (text.length() > 0) text.append("\n\n");
             text.append(fieldTitle(field)).append("\n");
@@ -279,12 +293,87 @@ final class AIAssistantToolDetails {
             if (value != null && value.optBoolean("loading") && !value.has("text")) text.append("正在读取所属设备…");
             else if (value == null || (!value.has("text") && !value.has("error"))) text.append("尚未加载，点击读取");
             else {
-                if (value.has("text")) text.append(value.optString("text").isEmpty() ? "（空）" : value.optString("text"));
+                if (value.has("text")) {
+                    String body = field.equals("input") ? input.parameters : value.optString("text");
+                    text.append(body.isEmpty() ? "（空）" : body);
+                }
                 if (value.has("error")) text.append(value.has("text") ? "\n" : "").append(value.optString("error"));
                 else if (value.optBoolean("loading")) text.append("\n正在读取下一页…");
             }
+            if (field.equals("input") && input.directory != null)
+                text.append("\n\n工作目录\n").append(input.directory);
         }
         return text.toString();
+    }
+    private static boolean completeText(JSONObject page) {
+        return page != null && page.has("text") && !page.optBoolean("hasMore") && !page.optBoolean("prefixOmitted");
+    }
+    private static final class CommandInput {
+        String parameters, directory;
+        CommandInput(String raw) { parameters = raw; }
+    }
+    private static CommandInput commandInput(JSONObject part, String raw, boolean complete,
+            String output, boolean completeOutput) {
+        CommandInput value = new CommandInput(raw);
+        String tool = part.optString("tool");
+        if (!tool.equals("exec_command") && !tool.equalsIgnoreCase("shell")) return value;
+        value.directory = complete ? "（未提供）" : "（参数尚未读全）";
+        // Native shell arguments and Codex ThreadItem are different models. Split only
+        // a complete JSON argument object; cached pages and stored originals stay exact.
+        if (complete) try {
+            JSONObject arguments = completeObject(raw);
+            if (arguments.opt("cmd") instanceof String) {
+                value.parameters = arguments.getString("cmd");
+                arguments.remove("cmd");
+                if (arguments.opt("workdir") instanceof String) {
+                    String directory = arguments.getString("workdir");
+                    if (!directory.isEmpty()) value.directory = directory;
+                    arguments.remove("workdir");
+                }
+                if (arguments.length() > 0) value.parameters += "\n\n其他参数\n" + arguments.toString(2);
+            }
+        } catch (Exception rawOrIncomplete) { /* A non-JSON command remains literal text. */ }
+        // The receipt knows the resolved directory when a caller supplied a relative
+        // path or omitted it. Never infer an absolute path from a missing argument.
+        if (completeOutput) try {
+            Object actual = completeObject(output).opt("initial_working_directory");
+            if (actual instanceof String && !((String) actual).isEmpty()) value.directory = (String) actual;
+        } catch (Exception rawOutput) { /* Other tool output formats remain unmodified. */ }
+        return value;
+    }
+    private static JSONObject completeObject(String raw) throws Exception {
+        // Android's JSONObject accepts trailing text and non-JSON syntax. The existing
+        // strict streaming reader validates the entire document before projection can
+        // remove any argument fields; invalid details must remain visible verbatim.
+        // Gson 2.8's skipValue still permits raw controls and escaped apostrophes
+        // inside strings. Check JSON string syntax before its structural validation.
+        for (int index = 0; index < raw.length(); index++) {
+            if (raw.charAt(index) != '"') continue;
+            boolean closed = false;
+            while (++index < raw.length()) {
+                char value = raw.charAt(index);
+                if (value == '"') { closed = true; break; }
+                if (value < 0x20) throw new IllegalArgumentException("Unescaped control");
+                if (value != '\\') continue;
+                if (++index >= raw.length()) throw new IllegalArgumentException("Missing escape");
+                char escape = raw.charAt(index);
+                if ("\"\\/bfnrt".indexOf(escape) >= 0) continue;
+                if (escape != 'u' || index + 4 >= raw.length()) throw new IllegalArgumentException("Invalid escape");
+                for (int digit = 0; digit < 4; digit++) {
+                    char hex = raw.charAt(++index);
+                    if (!(hex >= '0' && hex <= '9') && !(hex >= 'a' && hex <= 'f') && !(hex >= 'A' && hex <= 'F'))
+                        throw new IllegalArgumentException("Invalid Unicode escape");
+                }
+            }
+            if (!closed) throw new IllegalArgumentException("Unclosed string");
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(raw))) {
+            reader.setLenient(false);
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) throw new IllegalArgumentException("Expected object");
+            reader.skipValue();
+            if (reader.peek() != JsonToken.END_DOCUMENT) throw new IllegalArgumentException("Trailing text");
+        }
+        return new JSONObject(raw);
     }
     static String fieldTitle(String field) { return field.equals("input") ? "参数" : field.equals("output") ? "输出" : "错误"; }
     private static boolean integer(Object value) { return value instanceof Integer || value instanceof Long; }
