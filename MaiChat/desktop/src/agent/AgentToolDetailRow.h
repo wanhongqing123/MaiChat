@@ -19,8 +19,13 @@ public:
     // 保留既有远端分页详情的字段顺序和message/item复合身份，不另建第二套协议。
     static const QStringList& fields();
     static QString detailKey(const QJsonObject& tool);
+    // 完整参数/回执才拆字段；未知工具与损坏/分页 JSON 保留原文，不访问其中的目录。
+    static QString parametersText(const QString& tool, const QString& input);
+    static QString workingDirectoryText(const QString& tool, const QString& input, const QString& output);
     // 普通IM的外层工具卡片一次展开即可查看详情；远端Session保留默认的独立详情入口。
     void setDisclosureVisible(bool visible);
+    // 外层卡片已显示工具名/状态时，详情头仅保留耗时、退出码，避免重复状态行。
+    void setMetadataShowsIdentity(bool showsIdentity);
     void setTool(const QJsonObject& tool);
     const QJsonObject& tool() const { return tool_; }
     // presentation仍由所属面板负责加载/分页；optional detailSummary只补充耗时/退出码等元数据。
@@ -30,6 +35,7 @@ private:
     void refreshMetadata(const QJsonObject& tool);
     QJsonObject tool_;
     QLabel* metadata_ = nullptr;
+    bool metadataShowsIdentity_ = true;
     QPushButton* disclosure_ = nullptr;
     QWidget* body_ = nullptr;
     QLabel* note_ = nullptr;

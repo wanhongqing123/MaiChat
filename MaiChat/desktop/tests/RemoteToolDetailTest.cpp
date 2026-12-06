@@ -506,27 +506,27 @@ void RemoteToolDetailTest::groupSummaryCategories_data() {
     QTest::newRow("ssh-exec-is-built-in")
         << QStringList{"ssh_exec"} << QStringList{"completed"} << QStringLiteral("内置工具调用 1 次 · 已完成");
     QTest::newRow("exec-command-is-shell")
-        << QStringList{"exec_command"} << QStringList{"completed"} << QStringLiteral("shell 调用 1 次 · 已完成");
+        << QStringList{"exec_command"} << QStringList{"completed"} << QStringLiteral("Shell 执行 1 次 · 已完成");
     QTest::newRow("write-stdin-is-shell")
-        << QStringList{"write_stdin"} << QStringList{"completed"} << QStringLiteral("shell 调用 1 次 · 已完成");
+        << QStringList{"write_stdin"} << QStringList{"completed"} << QStringLiteral("Shell 执行 1 次 · 已完成");
     QTest::newRow("active-unified-exec-pair")
         << QStringList{"exec_command", "write_stdin"} << QStringList{"completed", "completed"}
-        << QStringLiteral("shell 调用 2 次 · 已完成");
+        << QStringLiteral("Shell 执行 2 次 · 已完成");
     QTest::newRow("shell-input-session-is-shell")
-        << QStringList{"shell_input"} << QStringList{"completed"} << QStringLiteral("shell 调用 1 次 · 已完成");
+        << QStringList{"shell_input"} << QStringList{"completed"} << QStringLiteral("Shell 执行 1 次 · 已完成");
     QTest::newRow("historical-shell-session-pair")
         << QStringList{"shell", "shell_input"} << QStringList{"completed", "completed"}
-        << QStringLiteral("shell 调用 2 次 · 已完成");
+        << QStringLiteral("Shell 执行 2 次 · 已完成");
     // Retired process tool names still occur in persisted transcripts.
     QTest::newRow("pure-shell-executors")
         << QStringList{"shell", "desktop_process_start", "desktop_process_read", "desktop_process_write", "desktop_process_stop"}
-        << QStringList(5, QStringLiteral("completed")) << QStringLiteral("shell 调用 5 次 · 已完成");
+        << QStringList(5, QStringLiteral("completed")) << QStringLiteral("Shell 执行 5 次 · 已完成");
     QTest::newRow("mixed-completed")
         << QStringList{"file_read", "curl", "openssl", "ssh_exec", "desktop_browser", "computer", "shell", "desktop_process_read"}
-        << QStringList(8, QStringLiteral("completed")) << QStringLiteral("内置工具调用 6 次 · shell 调用 2 次 · 已完成");
+        << QStringList(8, QStringLiteral("completed")) << QStringLiteral("内置工具调用 6 次 · Shell 执行 2 次 · 已完成");
     QTest::newRow("mixed-failure")
         << QStringList{"ssh_exec", "curl", "exec_command"} << QStringList{"completed", "completed", "error"}
-        << QStringLiteral("内置工具调用 2 次 · shell 调用 1 次 · 有失败");
+        << QStringLiteral("内置工具调用 2 次 · Shell 执行 1 次 · 有失败");
     QTest::newRow("shell-name-prefix-is-not-a-family-match")
         << QStringList{"desktop_process_status", "shell_extra", "exec_command_extra", "write_stdin_extra"}
         << QStringList(4, QStringLiteral("completed")) << QStringLiteral("内置工具调用 4 次 · 已完成");
@@ -697,9 +697,9 @@ void RemoteToolDetailTest::legacyGroupSummaryKeepsStatusPriority() {
     QCOMPARE(agentToolGroupTitle({" Completed "}), QStringLiteral("工具调用 1 次 · 已完成"));
     QCOMPARE(agentToolGroupTitle({"completed", "error"}, {"shell"}), QStringLiteral("工具调用 2 次 · 有失败"));
     QCOMPARE(agentToolGroupTitle({"pending", "error"}, {"shell", "curl"}),
-             QStringLiteral("内置工具调用 1 次 · shell 调用 1 次 · 等待授权"));
+             QStringLiteral("内置工具调用 1 次 · Shell 执行 1 次 · 等待授权"));
     QCOMPARE(agentToolGroupTitle({"running", "pending"}, {"shell", "desktop_process_stop"}),
-             QStringLiteral("shell 调用 2 次 · 运行中"));
+             QStringLiteral("Shell 执行 2 次 · 运行中"));
 }
 
 void RemoteToolDetailTest::unifiedExecDetailsKeepNativeFields_data() {
@@ -725,7 +725,7 @@ void RemoteToolDetailTest::unifiedExecDetailsKeepNativeFields() {
     tool.insert(QStringLiteral("tool"), toolName);
     snapshot(f.panel, f.current, tool);
     QVERIFY(f.groupButton());
-    QCOMPARE(f.groupButton()->text(), QStringLiteral("⌘  shell 调用 1 次 · 已完成"));
+    QCOMPARE(f.groupButton()->text(), QStringLiteral("⌘  Shell 执行 1 次 · 已完成"));
     f.groupButton()->click();
     QVERIFY(f.itemButton());
     f.itemButton()->click();
@@ -740,7 +740,19 @@ void RemoteToolDetailTest::unifiedExecDetailsKeepNativeFields() {
         deliver(f.panel, read, result);
     }
     QVERIFY(f.text(QStringLiteral("input")) && f.text(QStringLiteral("output")));
-    QCOMPARE(f.text(QStringLiteral("input"))->text(), input);
+    if (toolName == QStringLiteral("exec_command")) {
+        const QString displayed = f.text(QStringLiteral("input"))->text();
+        QVERIFY(displayed.startsWith(QStringLiteral("owned fixture only\n\n")));
+        QCOMPARE(displayed.count(QStringLiteral("owned fixture only")), 1);
+        const auto extra = QJsonDocument::fromJson(displayed.mid(displayed.indexOf(QLatin1Char('{'))).toUtf8()).object();
+        QCOMPARE(extra.value(QStringLiteral("tty")).toBool(), true);
+        QCOMPARE(extra.value(QStringLiteral("yield_time_ms")).toInt(), 1000);
+        QVERIFY(!extra.contains(QStringLiteral("cmd")));
+    } else {
+        QCOMPARE(f.text(QStringLiteral("input"))->text(), input);
+    }
+    QVERIFY(f.text(QStringLiteral("cwd")));
+    QCOMPARE(f.text(QStringLiteral("cwd"))->text(), QStringLiteral("未提供"));
     QCOMPARE(f.text(QStringLiteral("output"))->text(), output);
     auto* transcript = f.panel.findChild<MarkdownView*>();
     QVERIFY(transcript);

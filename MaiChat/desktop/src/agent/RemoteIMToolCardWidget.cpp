@@ -33,8 +33,6 @@ QString toolName(const QJsonObject& card) {
 QString inputText(const QJsonObject& item) {
     if (item.value(QStringLiteral("command")).isString()) {
         QString text = item.value(QStringLiteral("command")).toString();
-        const QString cwd = item.value(QStringLiteral("cwd")).toString();
-        if (!cwd.isEmpty()) text += QStringLiteral("\n\n工作目录：") + cwd;
         return text;
     }
     if (item.contains(QStringLiteral("arguments"))) return displayJson(item.value(QStringLiteral("arguments")));
@@ -54,8 +52,9 @@ RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* paren
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     detail_ = new AgentToolDetailRow(this);
     detail_->setDisclosureVisible(false);
+    detail_->setMetadataShowsIdentity(false);
     addDetail(detail_);
-    for (const QString& field : AgentToolDetailRow::fields()) fieldLimits_.insert(field, 8192);
+    for (const QString& field : {QStringLiteral("input"), QStringLiteral("cwd"), QStringLiteral("output"), QStringLiteral("error")}) fieldLimits_.insert(field, 8192);
     detail_->activated = [this](const QJsonObject&, const QString& field) {
         if (!fieldLimits_.contains(field)) return;
         fieldLimits_[field] += 8192;
@@ -67,16 +66,10 @@ RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* paren
 void RemoteIMToolCardWidget::setCard(const QJsonObject& card) {
     if (card_ == card) return;
     card_ = card;
-    const QJsonObject item = card_.value(QStringLiteral("item")).toObject();
     const QString phase = card_.value(QStringLiteral("phase")).toString();
-    const QString status = phase == QStringLiteral("failed") ? QStringLiteral("运行失败")
-                         : phase == QStringLiteral("completed") ? QStringLiteral("已运行")
-                         : phase == QStringLiteral("running") ? QStringLiteral("正在运行")
-                         : QStringLiteral("状态未知");
-    QString summary = item.value(QStringLiteral("command")).toString();
-    if (summary.isEmpty()) summary = card_.value(QStringLiteral("title")).toString();
-    if (summary.isEmpty()) summary = toolName(card_);
-    fullTitle_ = status + QLatin1Char(' ') + summary.simplified();
+    // 命令只在参数区出现；卡片标题是工具身份与状态，不能重复原脚本。
+    fullTitle_ = toolName(card_) + QStringLiteral(" · ") + agentToolStateText(
+        phase == QStringLiteral("failed") ? QStringLiteral("error") : phase);
     refreshSummary();
     refreshDetails();
 }
@@ -100,18 +93,19 @@ void RemoteIMToolCardWidget::refreshDetails() {
         }
     }
     const QHash<QString, QString> values{{QStringLiteral("input"), inputText(item)},
+        {QStringLiteral("cwd"), item.value(QStringLiteral("cwd")).toString().isEmpty() ? QStringLiteral("未提供") : item.value(QStringLiteral("cwd")).toString()},
         {QStringLiteral("output"), output}, {QStringLiteral("error"), displayJson(item.value(QStringLiteral("error")))}};
     const bool incomplete = card_.value(QStringLiteral("incomplete")).toBool() ||
         card_.value(QStringLiteral("truncated")).toBool() || card_.value(QStringLiteral("outputTruncated")).toBool();
     QJsonObject presentation{{QStringLiteral("expanded"), true}, {QStringLiteral("state"), state},
         {QStringLiteral("note"), incomplete ? QStringLiteral("部分详情不可用或输出已截断。") : QString()}};
-    for (const QString& field : AgentToolDetailRow::fields()) {
+    for (const QString& field : {QStringLiteral("input"), QStringLiteral("cwd"), QStringLiteral("output"), QStringLiteral("error")}) {
         const QString text = values.value(field);
         int limit = qMin(fieldLimits_.value(field), static_cast<int>(text.size()));
         // QString counts UTF-16 units; do not split an emoji between two pages.
         if (limit > 0 && limit < text.size() && text.at(limit - 1).isHighSurrogate() && text.at(limit).isLowSurrogate()) --limit;
         presentation.insert(field, QJsonObject{{QStringLiteral("text"), text.left(limit)},
-            {QStringLiteral("visible"), !text.isEmpty()},
+            {QStringLiteral("visible"), field != QStringLiteral("error") || !text.isEmpty()},
             {QStringLiteral("canLoad"), limit < text.size()}, {QStringLiteral("enabled"), true},
             {QStringLiteral("button"), QStringLiteral("显示更多")}});
     }

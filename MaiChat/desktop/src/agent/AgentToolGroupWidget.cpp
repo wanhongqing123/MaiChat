@@ -112,8 +112,8 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools)
     }
     const int builtin = tools.size() - shell;
     if (!shell) return QStringLiteral("内置工具调用 %1 次 · %2").arg(builtin).arg(state);
-    if (!builtin) return QStringLiteral("shell 调用 %1 次 · %2").arg(shell).arg(state);
-    return QStringLiteral("内置工具调用 %1 次 · shell 调用 %2 次 · %3").arg(builtin).arg(shell).arg(state);
+    if (!builtin) return QStringLiteral("Shell 执行 %1 次 · %2").arg(shell).arg(state);
+    return QStringLiteral("内置工具调用 %1 次 · Shell 执行 %2 次 · %3").arg(builtin).arg(shell).arg(state);
 }
 
 AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) : QFrame(parent), id_(id) {

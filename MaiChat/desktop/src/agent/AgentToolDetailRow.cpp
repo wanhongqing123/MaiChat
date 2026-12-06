@@ -3,6 +3,8 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -13,6 +15,40 @@
 const QStringList& AgentToolDetailRow::fields() {
     static const QStringList fields{QStringLiteral("input"), QStringLiteral("output"), QStringLiteral("error")};
     return fields;
+}
+
+namespace {
+const QStringList& displayFields() {
+    static const QStringList fields{QStringLiteral("input"), QStringLiteral("cwd"),
+        QStringLiteral("output"), QStringLiteral("error")};
+    return fields;
+}
+bool commandTool(const QString& tool) {
+    return tool == QStringLiteral("shell") || tool == QStringLiteral("exec_command");
+}
+QJsonObject completeObject(const QString& text) {
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson(text.toUtf8(), &error);
+    return error.error == QJsonParseError::NoError && document.isObject() ? document.object() : QJsonObject{};
+}
+}  // namespace
+
+QString AgentToolDetailRow::parametersText(const QString& tool, const QString& input) {
+    auto object = completeObject(input);
+    if (!commandTool(tool) || !object.value(QStringLiteral("cmd")).isString()) return input;
+    const QString command = object.take(QStringLiteral("cmd")).toString();
+    object.remove(QStringLiteral("workdir"));
+    return command + (object.isEmpty() ? QString{} : QStringLiteral("\n\n") +
+        QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Indented)).trimmed());
+}
+
+QString AgentToolDetailRow::workingDirectoryText(const QString& tool, const QString& input, const QString& output) {
+    if (!commandTool(tool)) return QStringLiteral("未提供");
+    const QString observed = completeObject(output).value(QStringLiteral("initial_working_directory")).toString();
+    if (!observed.isEmpty()) return observed;
+    const QString requested = completeObject(input).value(QStringLiteral("workdir")).toString();
+    return requested.isEmpty() ? QStringLiteral("未提供")
+        : requested + QStringLiteral("\n（参数指定的目录，实际执行目录未回传）");
 }
 
 QString AgentToolDetailRow::detailKey(const QJsonObject& tool) {
@@ -52,12 +88,13 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     note_->setWordWrap(true);
     UiZoom::setFont(note_, UiZoom::TextRole::Detail, note_->font());
     fieldsLayout->addWidget(note_);
-    for (const QString& field : AgentToolDetailRow::fields()) {
+    for (const QString& field : displayFields()) {
         auto* section = new QWidget(body_);
         auto* layout = new QVBoxLayout(section);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(UiZoom::s(3));
         const QString title = field == QStringLiteral("input") ? QStringLiteral("参数")
+                              : field == QStringLiteral("cwd") ? QStringLiteral("工作目录")
                               : field == QStringLiteral("output") ? QStringLiteral("输出") : QStringLiteral("错误");
         auto* label = new QLabel(title, section);
         UiZoom::setFont(label, UiZoom::TextRole::Detail, label->font());
@@ -97,6 +134,11 @@ void AgentToolDetailRow::setDisclosureVisible(bool visible) {
     disclosure_->setVisible(visible);
 }
 
+void AgentToolDetailRow::setMetadataShowsIdentity(bool showsIdentity) {
+    metadataShowsIdentity_ = showsIdentity;
+    refreshMetadata(tool_);
+}
+
 void AgentToolDetailRow::setTool(const QJsonObject& tool) {
     tool_ = tool;
     refreshMetadata(tool);
@@ -116,8 +158,24 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
     const QString note = presentation.value(QStringLiteral("note")).toString();
     note_->setText(note);
     note_->setVisible(!note.isEmpty());
-    for (const QString& field : AgentToolDetailRow::fields()) {
-        const auto value = presentation.value(field).toObject();
+    QJsonObject projected = presentation;
+    if (!projected.contains(QStringLiteral("cwd"))) {
+        auto input = projected.value(QStringLiteral("input")).toObject();
+        const auto output = projected.value(QStringLiteral("output")).toObject();
+        const bool completeInput = !input.value(QStringLiteral("canLoad")).toBool() &&
+                                   !input.value(QStringLiteral("invalidUtf8")).toBool();
+        QString cwd = QStringLiteral("尚未读取完整参数");
+        if (completeInput) {
+            const QString original = input.value(QStringLiteral("text")).toString();
+            cwd = workingDirectoryText(tool_.value(QStringLiteral("tool")).toString(), original,
+                output.value(QStringLiteral("canLoad")).toBool() ? QString{} : output.value(QStringLiteral("text")).toString());
+            input.insert(QStringLiteral("text"), parametersText(tool_.value(QStringLiteral("tool")).toString(), original));
+            projected.insert(QStringLiteral("input"), input);
+        }
+        projected.insert(QStringLiteral("cwd"), QJsonObject{{QStringLiteral("text"), cwd}, {QStringLiteral("visible"), true}});
+    }
+    for (const QString& field : displayFields()) {
+        const auto value = projected.value(field).toObject();
         QLabel* text = texts_.value(field);
         // 普通IM可以省略没有内容的区段；远端Session未指定时保留既有分页占位。
         text->parentWidget()->setVisible(value.value(QStringLiteral("visible")).toBool(true));
@@ -143,12 +201,14 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
 void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
     QString name = tool.value(QStringLiteral("tool")).toString().trimmed();
     if (name.isEmpty()) name = QStringLiteral("工具");
-    QString detail = name + QStringLiteral(" · ") + agentToolStateText(tool.value(QStringLiteral("state")).toString());
+    QString detail = metadataShowsIdentity_ ? name + QStringLiteral(" · ") +
+        agentToolStateText(tool.value(QStringLiteral("state")).toString()) : QString{};
     const QString detailSummary = tool.value(QStringLiteral("detailSummary")).toString().trimmed();
-    if (!detailSummary.isEmpty()) detail += QStringLiteral(" · ") + detailSummary;
+    if (!detailSummary.isEmpty()) detail += (detail.isEmpty() ? QString{} : QStringLiteral(" · ")) + detailSummary;
     if (name == QStringLiteral("curl") && tool.value(QStringLiteral("state")) == QStringLiteral("error")) {
         const QString summary = tool.value(QStringLiteral("error")).toString();
         if (!summary.isEmpty()) detail += QLatin1Char('\n') + summary;
     }
     if (metadata_->text() != detail) metadata_->setText(detail);
+    metadata_->setVisible(!detail.isEmpty());
 }

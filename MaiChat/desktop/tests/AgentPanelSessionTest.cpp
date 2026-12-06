@@ -1129,7 +1129,7 @@ void AgentPanelSessionTest::toolGroupArrowIsLargerAndKeepsItsClickTarget() {
     qApp->setFont(appFont);
     UiZoom::refreshText();
     AgentToolGroupWidget group(QStringLiteral("owned-disclosure"));
-    group.setTitle(QStringLiteral("shell 调用 3 次 · 已完成"));
+    group.setTitle(QStringLiteral("Shell 执行 3 次 · 已完成"));
     group.addDetail(new QLabel(QStringLiteral("Owned tool output")));
     group.show();
     QVERIFY(QTest::qWaitForWindowExposed(&group));
@@ -5838,7 +5838,7 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
     auto* first = panel.findChild<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     QVERIFY(first);
     QTRY_COMPARE(first->text(),
-                 QStringLiteral("⌘  shell 调用 %1 次 · 已完成").arg(1 + observed->readinessPolls.load()));
+                 QStringLiteral("⌘  Shell 执行 %1 次 · 已完成").arg(1 + observed->readinessPolls.load()));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("exec-session-turn-one-owned")));
 
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Write to the same child, then stop it.")));
@@ -5897,7 +5897,7 @@ void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThrough
         // Process completion and UI projection are separate queued events.
         // Require the same terminal presentation, allowing the GUI turn to run.
         QTRY_VERIFY_WITH_TIMEOUT(button->text().contains(QStringLiteral("已完成")), 5000);
-        const auto count = QRegularExpression(QStringLiteral("shell 调用 (\\d+) 次 · 已完成")).match(button->text());
+        const auto count = QRegularExpression(QStringLiteral("Shell 执行 (\\d+) 次 · 已完成")).match(button->text());
         QVERIFY2(count.hasMatch(), qPrintable(button->text()));
         calls += count.captured(1).toInt();
     }
@@ -5956,8 +5956,8 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
     panel.openSession(QString::fromStdString(sessionId));
     QTRY_COMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentToolGroupDisclosure")).size(), 3);
     const QStringList expected{QStringLiteral("内置工具调用 3 次 · 已完成"),
-                               QStringLiteral("内置工具调用 1 次 · shell 调用 1 次 · 有失败"),
-                               QStringLiteral("shell 调用 2 次 · 已完成")};
+                               QStringLiteral("内置工具调用 1 次 · Shell 执行 1 次 · 有失败"),
+                               QStringLiteral("Shell 执行 2 次 · 已完成")};
     const auto buttons = panel.findChildren<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
     for (int i = 0; i < buttons.size(); ++i) {
         QCOMPARE(buttons[i]->text(), QStringLiteral("⌘  %1").arg(expected[i]));
@@ -6542,10 +6542,13 @@ void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHist
     QVERIFY(!detail->text().contains(QStringLiteral("cmd:")));
     QVERIFY(!detail->text().contains(QStringLiteral("first line\\n")));
     for (const QString& value : metadata) QVERIFY(detail->text().contains(value));
-    bool foundTitle = false;
-    for (QLabel* label : card->findChildren<QLabel*>())
-        if (label != detail && label->text().contains(title)) foundTitle = true;
-    QVERIFY2(foundTitle, qPrintable(title));
+    auto* toolTitle = card->findChild<QLabel*>(QStringLiteral("agentToolTitle"));
+    QVERIFY(toolTitle);
+    QCOMPARE(toolTitle->text(), tool);
+    if (title != tool) QVERIFY(!toolTitle->text().contains(title));
+    QVERIFY(detail->text().contains(QStringLiteral("参数\n")));
+    QVERIFY(detail->text().contains(QStringLiteral("工作目录\n")));
+    QVERIFY(detail->text().contains(QStringLiteral("输出\n")));
     const auto history = controller.agent().listMessages(sessionId);
     QCOMPARE(history.size(), std::size_t(1));
     const auto& stored = std::get<MaiToolPart>(history.front().parts.front().body);

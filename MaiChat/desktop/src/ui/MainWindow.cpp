@@ -6500,7 +6500,7 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
   QList<Run> runs;
   Run run;
   const auto finishRun = [&] {
-    if (run.members.size() >= 2) runs.append(run);
+    if (!run.members.isEmpty()) runs.append(run);
     run = {};
   };
   QSet<QString> presentCards;

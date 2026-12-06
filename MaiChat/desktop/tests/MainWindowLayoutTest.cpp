@@ -70,6 +70,7 @@
 #include "agent/DesktopScreenCaptureControl.h"
 #include "agent/RemoteAgentPanel.h"
 #include "agent/RemoteIMToolCardWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "RemoteToolTestData.h"
 #include "MaiSqliteStore.h"
 #include "markdown/MarkdownView.h"
@@ -304,6 +305,7 @@ class MainWindowLayoutTest : public QObject {
 private slots:
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void remoteImToolCommandsGroupAndCollapseByDefault();
+    void remoteImSingleToolSummaryAndThreeDetailFields();
     void remoteImToolGroupRetainsDisclosureAcrossIncrementalUpdates();
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
@@ -7180,7 +7182,11 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     QVERIFY(card); QVERIFY(!card->isExpanded());
     QCOMPARE(app.chatState().messageCountWith("peer"), 1);
     QVERIFY(capture("tool-running-collapsed"));
-    QVERIFY(card->isVisible());
+    auto summaries = window.findChildren<QPushButton*>(QStringLiteral("remoteImToolGroupSummary"));
+    QCOMPARE(summaries.size(), 1);
+    QVERIFY(!card->isVisible());
+    QTest::mouseClick(summaries.first(), Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
     QVERIFY(card->height() < UiZoom::s(80));
     QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
     QVERIFY(card->isExpanded());
@@ -7206,7 +7212,7 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     QCOMPARE(window.findChild<RemoteIMToolCardWidget*>(), card.data());
     QCOMPARE(output->selectedText(), selected);
     QVERIFY(card->isExpanded());
-    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("运行失败")));
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("Shell · 失败")));
     QVERIFY(card->findChild<QLabel*>("remoteAgentToolDetail")->text().contains(QStringLiteral("退出码 7")));
     QCOMPARE(app.chatState().messageCountWith("peer"), 1);
     QVERIFY(capture("tool-failed-expanded"));
@@ -7229,7 +7235,8 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     tooltipProbe.setCard({{"toolType", "commandExecution"}, {"phase", "running"},
         {"item", QJsonObject{{"command", "echo a & <img src=file:///private/owned-fixture>"}}}});
     const QString tooltip = tooltipProbe.disclosureButton()->toolTip();
-    QVERIFY(tooltip.contains(QStringLiteral("&lt;img")));
+    QVERIFY(tooltip.contains(QStringLiteral("Shell")));
+    QVERIFY(!tooltip.contains(QStringLiteral("&lt;img")));
     QVERIFY(!tooltip.contains(QStringLiteral("<img")));
 }
 
@@ -7294,6 +7301,58 @@ bool captureImToolGroupFixture(MainWindow& window, const QString& name) {
 }  // namespace
 
 // 普通 IM 的同轮命令默认只露出一个汇总；收起不删除原消息行或卡片，展开仍显示同一批对象。
+void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("single-fields.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", QStringLiteral("Owned single tool"));
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto started = imToolGroupFixtureEvent("tool_started", "single-fields", 0);
+    auto completed = imToolGroupFixtureEvent("tool_completed", "single-fields", 1);
+    const QString command = QStringLiteral("python3 - <<'PY'\nprint('owned original only once')\nPY");
+    for (auto* event : {&started, &completed}) {
+        auto item = event->value("item").toObject();
+        item["command"] = command;
+        item["cwd"] = QStringLiteral("/owned/workspace");
+        (*event)["item"] = item;
+    }
+    deliverImToolGroupFixture(fake, started, "single-start");
+    deliverImToolGroupFixture(fake, completed, "single-done");
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    auto* summary = currentImToolGroupSummaries(window).first();
+    QCOMPARE(summary->property("toolGroupCount").toInt(), 1);
+    QVERIFY(summary->text().contains(QStringLiteral("Shell 执行 1 次")));
+    auto* card = currentImToolCards(window).first();
+    QVERIFY(!card->isVisible());
+    QTest::mouseClick(summary, Qt::LeftButton);
+    QTRY_VERIFY(card->isVisible());
+    QVERIFY(!card->disclosureButton()->text().contains(command.left(10)));
+    QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
+    QTRY_VERIFY(card->isExpanded());
+    QHash<QString, QString> fields;
+    for (auto* text : card->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+        if (text->isVisible()) fields[text->property("detailField").toString()] = text->text();
+    QVERIFY(!card->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"))->text().contains(QStringLiteral("Shell")));
+    QCOMPARE(fields.value("input"), command);
+    QCOMPARE(fields.value("cwd"), QStringLiteral("/owned/workspace"));
+    QVERIFY(fields.value("output").contains(QStringLiteral("owned command output")));
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("single-summary-three-fields")));
+    const QString input = QStringLiteral("{\"cmd\":\"echo owned\",\"workdir\":\"relative\",\"max_output_tokens\":256}");
+    QVERIFY(AgentToolDetailRow::parametersText("shell", input).contains(QStringLiteral("max_output_tokens")));
+    QCOMPARE(AgentToolDetailRow::workingDirectoryText("shell", input,
+        QStringLiteral("{\"initial_working_directory\":\"/owned/actual\"}")), QStringLiteral("/owned/actual"));
+    QCOMPARE(AgentToolDetailRow::parametersText("shell", input + " trailing error"), input + " trailing error");
+}
+
 void MainWindowLayoutTest::remoteImToolCommandsGroupAndCollapseByDefault() {
     ScopedNotificationSettings settings;
     ScopedMessageHeaderFont font;

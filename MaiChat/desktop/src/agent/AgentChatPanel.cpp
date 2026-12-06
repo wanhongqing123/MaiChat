@@ -97,6 +97,7 @@
 #include "agent/AgentController.h"
 #include "agent/AgentDocumentThumbnailView.h"
 #include "agent/AgentToolGroupWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "agent/StarterCatalog.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerResizeSplitter.h"
@@ -1421,7 +1422,8 @@ public:
         // Bound the hidden preview without trimming or concatenating the full
         // output. Command receipts must remain valid JSON until disclosure;
         // QString shares their storage, and the decoded display stays bounded.
-        const bool commandReceipt = tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin");
+        const bool commandReceipt = tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin") ||
+                                    tool_ == QStringLiteral("shell");
         detailSource_ = commandReceipt ? text : text.left(12000);
         detailTruncated_ = !commandReceipt && text.size() > 12000;
         detailDirty_ = true;
@@ -1434,29 +1436,22 @@ public:
         detailDirty_ = false;
         const QString& text = detailSource_;
         QString rendered;
-        if (tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin")) {
-            const QJsonObject input = QJsonDocument::fromJson(arguments_.toUtf8()).object();
-            rendered = tool_ == QStringLiteral("exec_command")
-                           ? QStringLiteral("$ ") + input.value(QStringLiteral("cmd")).toString()
-                           : primaryArgument_;
-            const QString chars = input.value(QStringLiteral("chars")).toString();
-            if (!chars.isEmpty()) rendered += QStringLiteral("\n输入：\n") + chars;
+        if (tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin") ||
+            tool_ == QStringLiteral("shell")) {
+            // 目录来自完整回执或明确参数；未知目录不按当前会话路径补造。
             QJsonObject receipt = QJsonDocument::fromJson(text.toUtf8()).object();
             QString output = text;
             if (receipt.value(QStringLiteral("output")).isString()) {
-                // Decode the output field once; replacing backslash sequences
-                // would corrupt literal paths and command output. Keep receipt
-                // facts before the bounded preview so recovery IDs stay visible.
                 output = receipt.take(QStringLiteral("output")).toString();
-                if (!receipt.isEmpty())
-                    rendered +=
-                        QStringLiteral("\n\n") +
-                        formatToolArguments(QString::fromUtf8(QJsonDocument(receipt).toJson(QJsonDocument::Compact)));
+                receipt.remove(QStringLiteral("initial_working_directory"));
+                // Keep execution/recovery facts, while decoding stdout exactly once.
+                if (!receipt.isEmpty()) output = formatToolArguments(
+                    QString::fromUtf8(QJsonDocument(receipt).toJson(QJsonDocument::Compact))) +
+                    QStringLiteral("\n\n") + output;
             }
-            if (!output.isEmpty()) rendered += QStringLiteral("\n\n") + output;
-        } else if (tool_ == QStringLiteral("shell") && !primaryArgument_.isEmpty()) {
-            rendered = QStringLiteral("$ ") + primaryArgument_;
-            if (!text.trimmed().isEmpty()) rendered += QStringLiteral("\n\n") + text.trimmed();
+            rendered = QStringLiteral("参数\n") + AgentToolDetailRow::parametersText(tool_, arguments_) +
+                QStringLiteral("\n\n工作目录\n") + AgentToolDetailRow::workingDirectoryText(tool_, arguments_, text) +
+                QStringLiteral("\n\n输出\n") + output;
         } else if (tool_ == QStringLiteral("maichat_send_text") || tool_ == QStringLiteral("maichat_reply_message") ||
                    tool_ == QStringLiteral("maichat_broadcast_text")) {
             const QJsonObject object = QJsonDocument::fromJson(arguments_.toUtf8()).object();
@@ -1489,8 +1484,9 @@ public:
             rendered = paidGenerationDetail(tool_, arguments_);
             if (!text.trimmed().isEmpty()) rendered += QStringLiteral("\n\n") + text.trimmed();
         } else {
-            rendered = formatToolArguments(arguments_);
-            if (!text.trimmed().isEmpty()) rendered += QStringLiteral("\n\n") + text.trimmed();
+            rendered = QStringLiteral("参数\n") + formatToolArguments(arguments_) +
+                QStringLiteral("\n\n工作目录\n") + AgentToolDetailRow::workingDirectoryText(tool_, arguments_, text) +
+                QStringLiteral("\n\n输出\n") + text;
         }
         constexpr int kMaxDetailCharacters = 12000;
         if (rendered.size() > kMaxDetailCharacters || detailTruncated_) {
@@ -1551,7 +1547,8 @@ private:
         else if (isPaidGenerationTool(tool_) && waiting_)
             name_->setText(paidGenerationTitle(tool_, arguments_));
         else
-            name_->setText(toolActionText(tool_, primaryArgument_, stateValue_, waiting_));
+            // 工具身份与状态分开；参数只在详情中出现，避免再次把长命令做成标题。
+            name_->setText(tool_);
     }
 
     QLabel* icon_ = nullptr;
