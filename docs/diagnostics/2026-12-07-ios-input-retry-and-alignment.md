@@ -28,3 +28,12 @@
 ## 边界
 
 这次验证发送恢复流程，不把截图归因于某个实际网络/账号故障；243旧记录没有保存完整失败原因。原文保留到确认接受并归入历史，附件仍遵循原持有/释放机制。公开5.0.5资产、Mac/Windows运行App和定位实现不变。
+
+## 最终源码和真机交付
+
+- 产品提交`32afe9da75a95d9cfb7a2ba998e19d3580be6aa9`已推main；13个源码/工程输入逐SHA冻结，最终exact正常Release构建0，未使用UI测试启动参数。
+- 本机安装源`MaiChat.app`版本4.0.4(244)，arm64执行文件99,711,328字节，SHA256 `aa8476dbf6328a9369347b28bb04647f8cc01ef008bcfef067d9a697246b4784`；构建完成后deep/strict核签通过，设备在描述文件白名单内，描述文件有效至2027-10-22。该SHA是本机安装源，未声称设备二进制读回。
+- 对既有iPhone14 Pro Max保留数据覆盖安装成功，设备应用列表从4.0.4(243)精确读回4.0.4(244)，安装路径与install回执一致。未卸载、未清数据。
+- 启动被设备锁屏明确拒绝：CoreDeviceError10002，底层FBSOpenApplicationErrorDomain7/Locked。已请求用户解锁；截至本补记不声称新版PID或真机交互验证完成。`launch.json`原始回执保留。
+- 有一次核签命令误在exact重建仍更新bundle时提前执行，返回sealed resource错误，未安装该中间包；原说明留`early-signature-check.txt`。等待构建结束后重新核签成功才安装。
+- `artifact.json`、`source-inputs.json`、`installation-receipt.json`、`evidence-sha256.json`及最终截图/录屏/原始非零日志留在本轮证据目录。
