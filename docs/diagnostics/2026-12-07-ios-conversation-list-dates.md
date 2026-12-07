@@ -19,3 +19,11 @@
 连接证据：本机idevice_id -l无USB设备，CoreDevice details实际transportType=localNetwork、tunnelState=connected（device-connection-248.json）；不能把available/connected当作USB已识别。已请求用户将数据线连到当前Mac、解锁并确认信任，后续仍等实际安装/版本读回，不将247成功回执借给248。
 
 第三次同包安装180秒再次超时；final应用列表实际仍4.0.4(247)，所以本轮248暂未安装成功。所有原失败回执、正常248包与小证据保留，等待USB恢复后继续数据保留安装，未卸载或清空旧App。
+
+## 248真机覆盖安装完成（2026-12-08）
+
+用户再次要求安装并接入iPhone。本轮原LAN任务在连接切换时收到CoreDevice3002/IXRemote6中断；原日志install-248-resume保留。设备随后明确读到transportType=wired，idevice_id可枚举目标UDID。重新核对正常Release4.0.4(248)签名/EXE SHA与本条上文精等后，使用同一正常包有线覆盖成功（install-248-wired.json/log），未卸载或清空数据。源481dddfa9，非桌面506的源码/产物。
+
+安装成功后首次应用读取/launch遇CoreDevice4000连接失效，间隔5秒重读恢复，未再次安装。readback-248-wired-r2实际读回4.0.4(248)，bundle目录6EBEF9E4-3F09-4DBD-8334-75C489836C87/MaiChat.app；无测试参数正常launch成功，PID24599，先后两次间隔至少6秒的进程路径与新安装目录一致。source/signature/install/readback/launch/process原始回执及normal248-proof.json保留。
+
+已查看设备截图：用户同时使用其他App，重新激活MaiChat时抓到切换中列表，顶部中心已无“消息”，加号及当天时分/历史日期显示保留。未把其他App画面或切换中截图称为完整MaiChat前台/返回手势验收；含无关前台内容的本轮三张自抓图查看后已清理，没有提交或外发。正常版本安装及稳定进程已闭合；完整栏位/草稿/日期交互仍以上文实际模拟器2/0与实图为验收范围，不冒称真实双账号网络重发/全套手势均在真机重跑。本轮完成此前248待USB安装事项。
