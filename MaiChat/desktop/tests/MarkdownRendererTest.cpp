@@ -10,6 +10,7 @@ class MarkdownRendererTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void rendersCjkStrongLabelsBesideText();
     void keepsLiteralColorsAndLinkTargetsWhenApplyingStyles();
     void rendersCommonAiCliMarkdown();
     void stylesStandaloneImcliSourceFooter();
@@ -27,6 +28,16 @@ private slots:
     void previewHtmlPreservesCodeSemanticsWithoutFontHeuristics();
     void previewRejectsOldQtBoundariesInsideEmoji();
 };
+
+void MarkdownRendererTest::rendersCjkStrongLabelsBesideText() {
+    const auto html = MarkdownRenderer::renderToHtml(
+        QStringLiteral("- **软解：**强制关闭 NV12 上传优化。\n- **硬解 NT：**保留补 `RENDER_TARGET` 标志。"));
+    QVERIFY(html.contains(QStringLiteral("<strong>软解：</strong>强制")));
+    QVERIFY(html.contains(QStringLiteral("<strong>硬解 NT：</strong>保留")));
+    const auto literal =
+        MarkdownRenderer::renderToHtml(QStringLiteral("`**软解：**强制`\n\n```text\n**软解：**强制\n```"));
+    QVERIFY(!literal.contains(QStringLiteral("<strong>")));
+}
 
 void MarkdownRendererTest::keepsLiteralColorsAndLinkTargetsWhenApplyingStyles() {
     const auto html = MarkdownRenderer::renderToHtml(

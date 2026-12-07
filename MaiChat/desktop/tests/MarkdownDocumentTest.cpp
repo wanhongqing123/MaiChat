@@ -25,6 +25,7 @@ class MarkdownDocumentTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void cjkStrongLabelsKeepPunctuationAndSource();
     void parsesParagraphsAndHeadings();
     void stacksInlineStyles();
     void keepsCodeBlockVerbatim();
@@ -46,6 +47,48 @@ private slots:
     void previewPrefixPreservesParsedStylesAndReferences();
     void previewPrefixBoundsTreesWithoutMutatingSource();
 };
+
+void MarkdownDocumentTest::cjkStrongLabelsKeepPunctuationAndSource() {
+    const QString source = QStringLiteral(
+        "- **软解：**强制关闭 NV12 上传优化。\n"
+        "- **硬解 NT：**保留补 `RENDER_TARGET` 标志的候选改动。\n");
+    const auto document = MarkdownDocument::parse(source);
+    QCOMPARE(document.source(), source);
+    QCOMPARE(document.blocks().size(), 1);
+    const auto& items = document.blocks()[0].items;
+    QCOMPARE(items.size(), 2);
+    QCOMPARE(textOf(items[0].spans), QStringLiteral("软解：强制关闭 NV12 上传优化。"));
+    QCOMPARE(items[0].spans[0].text, QStringLiteral("软解："));
+    QVERIFY(items[0].spans[0].styles.testFlag(MarkdownStyle::Bold));
+    QCOMPARE(items[1].spans[0].text, QStringLiteral("硬解 NT："));
+    QVERIFY(items[1].spans[0].styles.testFlag(MarkdownStyle::Bold));
+    bool hasCode = false;
+    for (const auto& span : items[1].spans)
+        if (span.text == QStringLiteral("RENDER_TARGET")) hasCode = span.styles.testFlag(MarkdownStyle::Code);
+    QVERIFY(hasCode);
+    const QString literal =
+        QStringLiteral("`**软解：**强制`\n\n```text\n**软解：**强制\n```\n\n\\*\\*软解：\\*\\*强制");
+    const auto unchanged = MarkdownDocument::parse(literal);
+    QCOMPARE(unchanged.blocks()[0].spans[0].text, QStringLiteral("**软解：**强制"));
+    QVERIFY(!unchanged.blocks()[0].spans[0].styles.testFlag(MarkdownStyle::Bold));
+    const auto& codeBlock = unchanged.blocks()[1];
+    QCOMPARE(codeBlock.code, QStringLiteral("**软解：**强制\n"));
+    QCOMPARE(codeBlock.copyCode.isNull() ? codeBlock.code : codeBlock.copyCode, QStringLiteral("**软解：**强制\n"));
+    QCOMPARE(textOf(unchanged.blocks()[2].spans), QStringLiteral("**软解：**强制"));
+    // 该扩展只允许紧接中日韩文字的双星结束符，不改变英文或单星的边界。
+    for (const auto& tail :
+         {QStringLiteral("正文"), QStringLiteral("続き"), QStringLiteral("한글"), QString::fromUtf8("𠀀")}) {
+        const auto adjacent = MarkdownDocument::parse(QStringLiteral("**标签：**") + tail);
+        QCOMPARE(adjacent.blocks()[0].spans[0].text, QStringLiteral("标签："));
+        QVERIFY(adjacent.blocks()[0].spans[0].styles.testFlag(MarkdownStyle::Bold));
+        QCOMPARE(textOf(adjacent.blocks()[0].spans), QStringLiteral("标签：") + tail);
+    }
+    for (const auto& text : {QStringLiteral("**label:**tail"), QStringLiteral("*软解：*强制"),
+                             QStringLiteral("__软解：__强制"), QStringLiteral("**标签：正文")}) {
+        const auto literalDocument = MarkdownDocument::parse(text);
+        QCOMPARE(textOf(literalDocument.blocks()[0].spans), text);
+    }
+}
 
 void MarkdownDocumentTest::previewPrefixPreservesParsedStylesAndReferences() {
     const QString source = QStringLiteral("> [!NOTE]\n> [**owned**][later]\n\nsecond\n\n[later]: https://example.com\n");

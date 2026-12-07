@@ -52,7 +52,8 @@ QString parseHtml(const QString& markdown) {
     QByteArray out;
     out.reserve(utf8.size() * 2);
     md_html(utf8.constData(), static_cast<MD_SIZE>(utf8.size()), appendHtmlChunk, &out,
-            MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_HARD_SOFT_BREAKS, MD_HTML_FLAG_XHTML);
+            MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_HARD_SOFT_BREAKS | MD_FLAG_CJK_STRONG_CLOSERS,
+            MD_HTML_FLAG_XHTML);
     return sanitizeLinks(QString::fromUtf8(out));
 }
 

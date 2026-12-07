@@ -2876,6 +2876,22 @@ md_is_code_span(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, OFF beg,
     return TRUE;
 }
 
+/* Chat-only extension: CJK prose does not require a space after a strong label.
+ * Keep this opt-in and limited to two asterisks; escaped/code delimiters and
+ * ordinary CommonMark parsing continue through the existing mark resolver. */
+static int
+md_is_cjk_letter(unsigned codepoint)
+{
+    return (codepoint >= 0x3041 && codepoint <= 0x3096) ||
+           (codepoint >= 0x30a1 && codepoint <= 0x30fa) ||
+           (codepoint >= 0x3400 && codepoint <= 0x4dbf) ||
+           (codepoint >= 0x4e00 && codepoint <= 0x9fff) ||
+           (codepoint >= 0xac00 && codepoint <= 0xd7a3) ||
+           (codepoint >= 0xf900 && codepoint <= 0xfaff) ||
+           (codepoint >= 0x20000 && codepoint <= 0x2fa1f) ||
+           (codepoint >= 0x30000 && codepoint <= 0x323af);
+}
+
 static int
 md_is_autolink_uri(MD_CTX* ctx, OFF beg, OFF max_end, OFF* p_end)
 {
@@ -3060,11 +3076,17 @@ md_collect_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines, int table_m
 
                 if(left_level != 0  ||  right_level != 0) {
                     unsigned flags = 0;
+                    SZ following_char_size;
 
                     if(left_level > 0  &&  left_level >= right_level)
                         flags |= MD_MARK_POTENTIAL_CLOSER;
                     if(right_level > 0  &&  right_level >= left_level)
                         flags |= MD_MARK_POTENTIAL_OPENER;
+                    if((ctx->parser.flags & MD_FLAG_CJK_STRONG_CLOSERS) &&
+                       ch == _T('*') && tmp - off == 2 &&
+                       left_level == 1 && right_level == 2 &&
+                       md_is_cjk_letter(md_decode_unicode(ctx->text, tmp, ctx->size, &following_char_size)))
+                        flags |= MD_MARK_POTENTIAL_CLOSER;
                     if(flags == (MD_MARK_POTENTIAL_OPENER | MD_MARK_POTENTIAL_CLOSER))
                         flags |= MD_MARK_EMPH_OC;
 
