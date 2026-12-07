@@ -16,3 +16,5 @@
 - Creator四函数覆盖文件引用、Copy、纯文本mime及忙时steering，含各数据行与init/cleanup共15通过、0失败、0跳过。本轮不是完整Panel套件。
 
 正常maichat构建0；独立CFFIXED_USER_HOME启动正常App `--smoke`退出0。可执行文件182918872字节，SHA256 `7482b99fcc2341fa324952f8c11321b69ce3ca5271736505f6ff643865899fdc`，normal-proof.json与smoke.log保留。用户运行中的/Applications/MaiChat.app没有替换或停止，公开5.0.5资产未动。本轮无需临时应用复制，保留活动build、小证据及独立smoke profile供追溯。
+
+Creator精确数据行（creator.log）：localFileDropKeepsDraftAndSendsReferences 2行 viewport/editor-frame；localFileDropsNegotiateCopyWithoutMovingSources 4行 viewport-copy/frame-copy/viewport-move-only/frame-move-only；composerTextMimeUsesOnlyLiteralText 6行 plain/html/markdown/qrichtext/markdown-only/html-only；busyComposerAcceptsOrderedSteeringWithoutStopping 1行。13数据行加init/cleanup=15，不与Windows另一组选槽10/0混算；未为计数差异重跑或修改断言。
