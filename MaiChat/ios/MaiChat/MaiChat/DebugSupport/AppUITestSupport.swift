@@ -554,7 +554,7 @@ private struct AppBarsLayoutUITestRoot: View {
                         createdAt: Date(timeIntervalSince1970: 1000)))
                 }
                 if ownsCopyStatusFixture {
-                    // 只注入内存状态，不发送消息；成功状态应完全不占气泡旁的图标/间距。
+                    // 只注入内存状态，不发送消息；仅失败显示异常图标，发送中/成功均不占位。
                     for (index, status) in [RemoteIMMessageStatus.pending, .failed, .sent, .received].enumerated() {
                         messages.append(RemoteIMMessage(fromUserID: owner, toUserID: "bars-peer-34",
                             text: "OWNED STATUS " + status.rawValue, direction: .outgoing, status: status,
@@ -830,7 +830,9 @@ enum MaiChatUITestSupport {
 private struct MaiChatSimulatorUITestEntry: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") {
-            if ProcessInfo.processInfo.arguments.contains("--friend-refresh-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--im-message-retry-ui-test") {
+                IMMessageRetryUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--friend-refresh-ui-test") {
                 FriendRefreshUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--ai-file-artifact-ui-test") ||
                 ProcessInfo.processInfo.arguments.contains("--im-document-cards-ui-test") {

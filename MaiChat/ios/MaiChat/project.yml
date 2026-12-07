@@ -6,9 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode settings; build244 retries definite input failures with the next submission and aligns tool summary text.
+    # Match the checked-in Xcode settings; build245 removes pending receipts, makes failed IM messages directly retryable, and centers chat titles.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "244"
+    CURRENT_PROJECT_VERSION: "245"
 targets:
   MaiChat:
     type: application

@@ -2692,19 +2692,20 @@ private struct ChatDetailHeader: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(AppTypography.symbol(size: 18, weight: .semibold))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 34)
             }
             .buttonStyle(.plain)
             .foregroundStyle(AppNavigationIconStyle.gradient)
             .accessibilityLabel("返回会话列表")
 
             Text(contact.displayName)
-                .font(AppTypography.heading.weight(.bold))
+                .font(AppTypography.body.weight(.semibold))
                 .foregroundStyle(AppAppearance.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
-
-            Spacer(minLength: 8)
+                // 两侧按钮等宽，标题中心不随左右内容长度偏移。
+                .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityIdentifier("im-conversation-title")
 
             Button {
                 if session.state.isActive {
@@ -4063,11 +4064,20 @@ private struct MessageBubbleView: View {
             .background(isVisualMedia ? Color.clear : bubbleBackground,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            // 成功状态不创建子视图，避免透明/空图标仍占用气泡旁的 HStack 间距。
-            if message.direction == .outgoing,
-               message.status == .pending || message.status == .failed {
-                StatusIcon(status: message.status)
-                    .padding(.bottom, 4)
+            // 只有实际发送失败才创建异常提示；发送中和成功均不占气泡旁的位置。
+            if message.direction == .outgoing, message.status == .failed {
+                if appState.canRetryMessage(message) {
+                    Button { Task { await appState.retryMessage(message.id) } } label: {
+                        StatusIcon(status: .failed)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("重新发送本条消息")
+                    .accessibilityIdentifier("im-message-retry-" + message.id.uuidString)
+                } else {
+                    StatusIcon(status: .failed).padding(.bottom, 4)
+                }
             }
         }
         .background {

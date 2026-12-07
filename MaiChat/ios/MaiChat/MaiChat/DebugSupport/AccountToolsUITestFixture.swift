@@ -59,7 +59,7 @@ private actor AccountTestAvatarUploader: MaiAccountAvatarUploading {
 }
 
 @MainActor
-private final class AccountTestIMClient: RemoteIMClient {
+private final class AccountTestIMClient: RemoteIMClient, ObservableObject {
     var onIncomingText: ((IncomingRemoteIMText) -> Void)?
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)?
     var onIncomingVoice: ((IncomingRemoteIMVoice) -> Void)?
@@ -76,6 +76,19 @@ private final class AccountTestIMClient: RemoteIMClient {
         let file: RemoteIMFile
         let bytes: Data
         let caption: String?
+    }
+    var allowsOwnedRetrySend = false
+    var rejectNextRetry = false
+    @Published var retryDispatches: [String] = []
+    private func ownedRetry(kind: String, peer: String, body: String) async throws -> RemoteIMSendReceipt {
+        guard allowsOwnedRetrySend else { throw CancellationError() }
+        retryDispatches.append(kind + ":" + peer + ":" + body)
+        let number = retryDispatches.count
+        let reject = rejectNextRetry
+        rejectNextRetry = false
+        try await Task.sleep(for: .milliseconds(350))
+        if reject { throw RemoteIMClientError.operationFailed(code: -1, description: "自有重发故障样本") }
+        return RemoteIMSendReceipt(remoteID: "owned-retry-\(number)", createdAt: nil)
     }
     var allowsOwnedFileSend = false
     var rejectsOwnedFileSend = false
@@ -94,7 +107,9 @@ private final class AccountTestIMClient: RemoteIMClient {
     func connect(sdkAppID: Int, userID: String, userSig: String) async throws {}
     func disconnect() async {}
     func sendText(to userID: String, text: String, origin: RemoteIMMessageOrigin,
-                  quote: RemoteIMQuote?) async throws -> RemoteIMSendReceipt { throw CancellationError() }
+                  quote: RemoteIMQuote?) async throws -> RemoteIMSendReceipt {
+        try await ownedRetry(kind: "text", peer: userID, body: text + ":" + (quote?.digest ?? ""))
+    }
     func sendActivity(to userID: String, signal: RemoteIMActivitySignal) async throws {}
     func sendApprovalDecision(to userID: String, token: String,
                                action: RemoteIMApprovalAction) async throws -> RemoteIMSendReceipt {
@@ -108,6 +123,11 @@ private final class AccountTestIMClient: RemoteIMClient {
                    origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt { throw CancellationError() }
     func sendFile(to userID: String, file: RemoteIMFile, caption: String?, captionAbove: Bool,
                   origin: RemoteIMMessageOrigin) async throws -> RemoteIMSendReceipt {
+        if allowsOwnedRetrySend {
+            let bytes = try Data(contentsOf: file.fileURL)
+            return try await ownedRetry(kind: "file", peer: userID,
+                body: bytes.base64EncodedString() + ":" + (caption ?? "") + ":" + String(captionAbove))
+        }
         guard allowsOwnedFileSend else { throw CancellationError() }
         fileDispatches.append(FileDispatch(peerID: userID, file: file,
             bytes: try Data(contentsOf: file.fileURL), caption: caption))
@@ -753,6 +773,49 @@ struct AccountToolsUITestRoot: View {
             try await Task.sleep(for: .milliseconds(10))
         }
         throw AIBackendError(message: "上传尚未开始，不能把预先取消当成进行中取消验收")
+    }
+}
+
+// 真实Root/消息行/失败按钮/持久队列，仅SDK回执用自有样本；不会向真实联系人投递。
+struct IMMessageRetryUITestRoot: View {
+    @StateObject private var state: RemoteIMAppState
+    @StateObject private var client: AccountTestIMClient
+    init() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("owned-im-retry-" + UUID().uuidString)
+        try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("owned.txt")
+        try! Data("owned retry file\n原文".utf8).write(to: file)
+        let client = AccountTestIMClient()
+        client.allowsOwnedRetrySend = true
+        client.rejectNextRetry = true
+        let state = RemoteIMAppState(settingsStore: LocalSettingsStore(defaults:
+                UserDefaults(suiteName: "owned-im-retry-" + UUID().uuidString)!),
+            historyStore: LocalChatHistoryStore(baseDirectoryURL: root), client: client, loadedSettings: .empty)
+        // 普通IM样本不调用依赖群聊启动旗标的初始化；仅在隔离宿主中建立连接/账号外观。
+        let owner = "owned-im-retry"
+        state.masterUserID = owner
+        state.hasCompletedInitialLogin = true
+        state.connectionState = .connected
+        let peer = RemoteIMContact(userID: "retry-peer", displayName: "自有重发会话")
+        let text = RemoteIMMessage(id: UUID(uuidString: "D6224110-0000-4000-8000-000000000001")!,
+            fromUserID: owner, toUserID: peer.userID, text: "原条重发，不改草稿",
+            quote: RemoteIMQuote(messageID: "owned-quote", senderID: peer.userID, digest: "原引用", kind: "text"),
+            direction: .outgoing, status: .failed, createdAt: Date(timeIntervalSince1970: 1000))
+        let attachment = RemoteIMMessage(id: UUID(uuidString: "D6224110-0000-4000-8000-000000000002")!,
+            fromUserID: owner, toUserID: peer.userID, text: "owned.txt", mediaCaption: "原附件说明", captionAbove: true,
+            fileAttachment: RemoteIMFileAttachment(localFilePath: file.path, fileName: "owned.txt", mimeType: "text/plain"),
+            direction: .outgoing, status: .failed, createdAt: Date(timeIntervalSince1970: 1001))
+        state.chatState = MasterChatState(ownerUserID: owner, contacts: [peer], messages: [text, attachment])
+        _state = StateObject(wrappedValue: state)
+        _client = StateObject(wrappedValue: client)
+    }
+    var body: some View {
+        RootView().environmentObject(state)
+            .overlay(alignment: .top) {
+                Text("\(client.retryDispatches.count)|\(state.chatState.messages.count)|" + client.retryDispatches.joined(separator: "|"))
+                    .font(.system(size: 8)).lineLimit(1)
+                    .accessibilityIdentifier("im-retry-receipt")
+            }
     }
 }
 #endif

@@ -2821,6 +2821,78 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
     }
 
+    /// 显式重发只更新原消息，沿用SDK发送入口；不从当前选中会话或输入草稿重新取内容。
+    func canRetryMessage(_ message: RemoteIMMessage) -> Bool {
+        message.direction == .outgoing && message.status == .failed &&
+            message.fromUserID == chatState.ownerUserID && message.groupID == nil &&
+            message.toolCard == nil && message.approvalRequest == nil
+    }
+
+    @discardableResult
+    func retryMessage(_ id: UUID) async -> Bool {
+        guard let message = chatState.message(id: id), canRetryMessage(message) else { return false }
+        guard outgoingRecipient(message.toUserID) != nil else {
+            errorMessage = "当前未连接，连接后可再次点击重发。"
+            return false
+        }
+        let identity = remoteDiagnosticsIdentity
+        func localFile(_ path: String) throws -> URL {
+            var directory: ObjCBool = false
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: path, isDirectory: &directory),
+                  !directory.boolValue else { throw CocoaError(.fileNoSuchFile) }
+            return URL(fileURLWithPath: path)
+        }
+        do {
+            // MainActor上先转pending，连续点击不会对同一条失败并发派发。
+            try chatState.updateMessageStatus(id: id, status: .pending)
+            enqueueCurrentMessage(id: id)
+            let receipt: RemoteIMSendReceipt
+            if let decision = message.approvalDecision {
+                receipt = try await client.sendApprovalDecision(to: message.toUserID,
+                    token: decision.token, action: decision.action)
+            } else if let image = message.imageAttachment {
+                receipt = try await client.sendImage(to: message.toUserID,
+                    image: RemoteIMImageFile(fileURL: try localFile(image.localFilePath),
+                        width: image.width, height: image.height, sizeBytes: image.sizeBytes),
+                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+            } else if let video = message.videoAttachment {
+                let url = try localFile(video.localPath)
+                receipt = try await client.sendVideo(to: message.toUserID,
+                    video: RemoteIMVideoFile(fileURL: url,
+                        coverFileURL: try localFile(video.coverPath ?? ""),
+                        fileType: url.pathExtension, durationSeconds: video.durationSeconds,
+                        width: video.width, height: video.height, sizeBytes: video.sizeBytes),
+                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+            } else if let voice = message.voiceAttachment {
+                receipt = try await client.sendVoice(to: message.toUserID,
+                    recording: RemoteIMVoiceRecording(fileURL: try localFile(voice.localFilePath),
+                                                       durationSeconds: voice.durationSeconds), origin: .human)
+            } else if let file = message.fileAttachment {
+                receipt = try await client.sendFile(to: message.toUserID,
+                    file: RemoteIMFile(fileURL: try localFile(file.localFilePath),
+                        fileName: file.fileName, mimeType: file.mimeType, sizeBytes: file.sizeBytes),
+                    caption: message.mediaCaption, captionAbove: message.captionAbove, origin: .human)
+            } else {
+                receipt = try await client.sendText(to: message.toUserID, text: message.text,
+                                                   origin: .human, quote: message.quote)
+            }
+            // 切号、清空或删除消息后，迟到回执不能写回另一个账号/重新创建原行。
+            guard remoteDiagnosticsIdentity == identity,
+                  chatState.message(id: id)?.status == .pending else { return false }
+            try chatState.updateMessageDelivery(id: id, remoteID: receipt.remoteID, createdAt: receipt.createdAt)
+            enqueueCurrentMessage(id: id)
+            errorMessage = nil
+            return true
+        } catch {
+            guard remoteDiagnosticsIdentity == identity,
+                  chatState.message(id: id)?.status == .pending else { return false }
+            try? chatState.updateMessageStatus(id: id, status: .failed)
+            enqueueCurrentMessage(id: id)
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     func broadcastText(to rawUserIDs: [String], text: String) async -> RemoteIMBroadcastResult {
         let recipients = RemoteIMBroadcastSelectionPolicy.uniqueRecipientIDs(rawUserIDs)
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -266,6 +266,50 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 
+    @MainActor func testFailedIMReceiptDirectlyRetriesTheOriginalMessage() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-message-retry-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-retry-peer"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        let title = app.staticTexts["im-conversation-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.frame.midX, app.frame.midX, accuracy: 1)
+        let text = app.buttons["im-message-retry-D6224110-0000-4000-8000-000000000001"]
+        let file = app.buttons["im-message-retry-D6224110-0000-4000-8000-000000000002"]
+        let receipt = app.staticTexts["im-retry-receipt"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue(file.exists)
+        XCTAssertGreaterThanOrEqual(text.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(text.frame.height, 44)
+        text.doubleTap()
+        let rejected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "1|2|text:retry-peer:"), object: receipt)
+        XCTAssertEqual(XCTWaiter.wait(for: [rejected], timeout: 5), .completed)
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.images["im-message-status-pending"].exists)
+        XCTAssertEqual(app.alerts.count, 0)
+        capture(app, "retry-original-failed-again")
+        text.tap()
+        let accepted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "2|2|"), object: receipt)
+        XCTAssertEqual(XCTWaiter.wait(for: [accepted], timeout: 5), .completed)
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: text)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+        XCTAssertTrue(receipt.label.contains("原条重发，不改草稿:原引用"))
+        file.tap()
+        let sentFile = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "3|2|"), object: receipt)
+        XCTAssertEqual(XCTWaiter.wait(for: [sentFile], timeout: 5), .completed)
+        let noFileError = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: file)
+        XCTAssertEqual(XCTWaiter.wait(for: [noFileError], timeout: 5), .completed)
+        XCTAssertTrue(receipt.label.contains(Data("owned retry file\n原文".utf8).base64EncodedString() + ":原附件说明:true"))
+        XCTAssertFalse(app.images["im-message-status-pending"].exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).count, 0)
+        capture(app, "retry-text-and-file-same-two-rows")
+    }
+
     @MainActor func testMarkdownCodeCopyAndSuccessfulMessageStatusInNormalTabs() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -280,10 +324,12 @@ final class MySettingsUITests: XCTestCase {
         peer.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED STATUS received"))
             .firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.images["im-message-status-pending"].exists)
-        XCTAssertTrue(app.images["im-message-status-failed"].exists)
+        XCTAssertFalse(app.images["im-message-status-pending"].exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).count, 1)
         XCTAssertFalse(app.images["im-message-status-sent"].exists)
         XCTAssertFalse(app.images["im-message-status-received"].exists)
+        let title = app.staticTexts["im-conversation-title"]
+        XCTAssertEqual(title.frame.midX, app.frame.midX, accuracy: 1)
         capture(app, "copy-status-im-states")
         let copies = app.buttons.matching(identifier: "markdown-code-copy")
         XCTAssertEqual(copies.count, 2)
