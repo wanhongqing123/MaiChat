@@ -64,12 +64,39 @@ restored byte-for-byte and with its original modification time after each build.
 
 ## Delivery boundary
 
-Normal build 299 packaging and preserved-data installation are recorded separately
-after verification. At the native-test stage, normal build 298's installed APK
-SHA remained `46b6c260c3aec9717911cd18ed8867f3a20c9f5c515a09f9bbbf54d0e83e4562`.
+Product source `cf1e4cd525463a4cf4c9c4673310565449a7d38e` was pushed to main.
+Normal build 299 (`debug`, normal application ID, local UI auth disabled) was
+built from that exact commit in the existing Gradle/native tree. APK size is
+1,692,007,905 bytes; SHA-256
+`a157829594fef104c8f5e367cefb1edf01dc8cbd3081c7cfa0fc9be32aac1edf`.
+Both ARM ABIs contain the six canonical committed Skills; the paused draft is
+absent. The APK signer matches the installed 298 original:
+`87704a9ff5f7394186ca146b6303485abdc8fc594a4f8d2da9aaddc87ea00ea5`.
+Preserved-data `adb install -r` succeeded, installed version/SHA readback matched,
+and normal cold launch returned `Status: ok`. Checks after 3 and 5 seconds kept
+PID **28192**, without a package-scoped startup fatal. All Android product source
+hashes equal the native GREEN build's inputs; the final test-only build contains
+the reviewed stronger assertions. `final-proof.json` binds these records.
+
+At the native-test stage, normal build 298's installed APK SHA remained
+`46b6c260c3aec9717911cd18ed8867f3a20c9f5c515a09f9bbbf54d0e83e4562`.
 The owned factory does not start `MainActivity.onCreate` or an SDK session. Native
 quote sender lookup is excluded because it needs a session; quote width behavior
 is covered by the JVM case. The preview test invokes the production click listener;
 it does not claim hardware touch hit testing, intermediate animation-frame review,
 gallery swiping, rotation or a new real two-account IM exchange. iOS/macOS and Qt
 are independently owned by the Mac collaborator. Public 5.0.5 assets are unchanged.
+
+## Owned temporary cleanup
+
+After the source/artifact/evidence/install checks, the two exact-hash isolated
+packages were uninstalled and five owned RED/GREEN/test APK copies (3,389,385,187
+bytes) were removed. Normal 299 APK, active build output, original failure logs,
+source/hash receipts, unit XML and small PNG/JSON evidence remain. The normal
+process stayed PID 28192. No normal-app uninstall/clear or other-task cleanup ran.
+The cleanup helper completed deletion but failed while aggregating a PowerShell
+5 hashtable field for its receipt. Its empty-package-path recovery also failed
+before mutation. These helper errors are retained in `cleanup-first-error.log`;
+read-only Python reconciliation checked every planned package/file was absent,
+rechecked retained normal APK/PID, and wrote `cleanup.json` without repeating
+deletions. This is a local cleanup-receipt boundary, not a product/test failure.
