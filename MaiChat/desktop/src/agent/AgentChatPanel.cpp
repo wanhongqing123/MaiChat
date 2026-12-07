@@ -903,68 +903,8 @@ private:
     bool mimeHandled_ = false;
 
 protected:
-    bool event(QEvent* event) override {
-        // QTextEdit normally dispatches drag/drop through its viewport. The
-        // surrounding editor border is also a drop target in the composer;
-        // forward local-file events into the same path, without a second handler
-        // or changing ordinary text drag, selection and paste behavior.
-        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
-            event->type() == QEvent::Drop) {
-            const auto* drop = static_cast<QDropEvent*>(event);
-            if (drop->mimeData()->hasUrls()) {
-                for (const QUrl& url : drop->mimeData()->urls()) {
-                    if (!url.isLocalFile()) continue;
-                    // Sending the same event through QApplication would bubble
-                    // an editor-frame drag back to this object recursively.
-                    if (event->type() == QEvent::DragEnter)
-                        dragEnterEvent(static_cast<QDragEnterEvent*>(event));
-                    else if (event->type() == QEvent::DragMove)
-                        dragMoveEvent(static_cast<QDragMoveEvent*>(event));
-                    else
-                        dropEvent(static_cast<QDropEvent*>(event));
-                    return true;
-                }
-            }
-        }
-        return ComposerTextEdit::event(event);
-    }
-    static bool hasLocalUrls(const QMimeData* mime) {
-        if (!mime || !mime->hasUrls()) return false;
-        for (const QUrl& url : mime->urls())
-            if (url.isLocalFile()) return true;
-        return false;
-    }
-    void dragEnterEvent(QDragEnterEvent* event) override {
-        if (!hasLocalUrls(event->mimeData())) {
-            ComposerTextEdit::dragEnterEvent(event);
-            return;
-        }
-        if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
-        event->setDropAction(Qt::CopyAction);
-        event->accept();
-    }
-    void dragMoveEvent(QDragMoveEvent* event) override {
-        if (!hasLocalUrls(event->mimeData())) {
-            ComposerTextEdit::dragMoveEvent(event);
-            return;
-        }
-        if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
-        event->setDropAction(Qt::CopyAction);
-        event->accept();
-    }
-    void dropEvent(QDropEvent* event) override {
-        if (!hasLocalUrls(event->mimeData())) {
-            ComposerTextEdit::dropEvent(event);
-            return;
-        }
-        if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
-        // Attachment drops add references/import media via the existing MIME
-        // handler. Do not let QTextEdit negotiate Move or remove source data;
-        // ordinary text drag/selection keeps the base editor's behavior.
-        ComposerTextEdit::insertFromMimeData(event->mimeData());
-        event->setDropAction(Qt::CopyAction);
-        event->accept();
-    }
+    // File-drop negotiation and editor-frame forwarding are shared with IM in
+    // ComposerTextEdit; this class only observes MIME consumption for user edits.
     void mouseDoubleClickEvent(QMouseEvent* event) override {
         const QTextCursor clicked = cursorForPosition(event->pos());
         const QString path = videoPathFromResource(clicked.charFormat().toImageFormat().name());

@@ -5,6 +5,7 @@
 
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
@@ -202,20 +203,63 @@ void ComposerTextEdit::insertFromMimeData(const QMimeData* source) {
     QTextEdit::insertFromMimeData(&plain);
 }
 
+bool ComposerTextEdit::event(QEvent* event) {
+    // The editor frame and reserved action strip belong to the same drop target
+    // as its viewport. QAbstractScrollArea normally forwards only viewport drops.
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
+        event->type() == QEvent::Drop) {
+        const auto* drop = static_cast<QDropEvent*>(event);
+        if (hasLocalUrls(drop->mimeData())) {
+            if (event->type() == QEvent::DragEnter)
+                dragEnterEvent(static_cast<QDragEnterEvent*>(event));
+            else if (event->type() == QEvent::DragMove)
+                dragMoveEvent(static_cast<QDragMoveEvent*>(event));
+            else
+                dropEvent(static_cast<QDropEvent*>(event));
+            return true;
+        }
+    }
+    return QTextEdit::event(event);
+}
+
 void ComposerTextEdit::dragEnterEvent(QDragEnterEvent* event) {
-    if (hasLocalFile(event->mimeData())) {
-        event->acceptProposedAction();
+    if (hasLocalUrls(event->mimeData())) {
+        if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
         return;
     }
     QTextEdit::dragEnterEvent(event);
 }
 
 void ComposerTextEdit::dragMoveEvent(QDragMoveEvent* event) {
-    if (hasLocalFile(event->mimeData())) {
-        event->acceptProposedAction();
+    if (hasLocalUrls(event->mimeData())) {
+        if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
         return;
     }
     QTextEdit::dragMoveEvent(event);
+}
+
+void ComposerTextEdit::dropEvent(QDropEvent* event) {
+    if (!hasLocalUrls(event->mimeData())) {
+        QTextEdit::dropEvent(event);
+        return;
+    }
+    if (!(event->possibleActions() & Qt::CopyAction)) { event->ignore(); return; }
+    // Attachments reference/import the original file. Negotiate Copy even when
+    // Windows proposes Move; eligibility and rejection remain in the MIME handler.
+    insertFromMimeData(event->mimeData());
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+}
+
+bool ComposerTextEdit::hasLocalUrls(const QMimeData* source) {
+    if (!source || !source->hasUrls()) return false;
+    for (const QUrl& url : source->urls())
+        if (url.isLocalFile()) return true;
+    return false;
 }
 
 bool ComposerTextEdit::hasLocalFile(const QMimeData* source) {

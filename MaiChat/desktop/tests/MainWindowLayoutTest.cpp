@@ -44,6 +44,8 @@
 #include <QStringList>
 #include <QStackedWidget>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
@@ -464,6 +466,8 @@ private slots:
     void ctrlShortcutsZoomWholeUi();
     void settingsPanelBorderIsNotCoveredByRows();
     void droppingFilesIntoComposerAttachesThemInsteadOfPastingPaths();
+    void droppingVideoIntoComposerUsesCopyAndSendsTheOriginalVideo_data();
+    void droppingVideoIntoComposerUsesCopyAndSendsTheOriginalVideo();
     void quotedReplyRendersQuoteBlockAboveBody();
     void clickingQuoteBlockJumpsToTheOriginalMessage();
     void clickingQuoteBlockSaysSoWhenTheOriginalIsNotLocal();
@@ -1568,6 +1572,113 @@ void MainWindowLayoutTest::droppingFilesIntoComposerAttachesThemInsteadOfPasting
     QCOMPARE(fakeClient->lastFilePeerId(), QStringLiteral("phone-user"));
     QCOMPARE(fakeClient->lastFilePath(), docPath);
     QCOMPARE(fakeClient->lastFileName(), QStringLiteral("report.txt"));
+}
+
+void MainWindowLayoutTest::droppingVideoIntoComposerUsesCopyAndSendsTheOriginalVideo_data() {
+    QTest::addColumn<QString>("suffix");
+    QTest::addColumn<bool>("editorFrame");
+    for (const QString& suffix : {QStringLiteral("mp4"), QStringLiteral("mov")})
+        for (const bool frame : {false, true})
+            QTest::newRow(qPrintable(suffix + (frame ? QStringLiteral("-frame") : QStringLiteral("-viewport"))))
+                << suffix << frame;
+}
+
+void MainWindowLayoutTest::droppingVideoIntoComposerUsesCopyAndSendsTheOriginalVideo() {
+    QFETCH(QString, suffix);
+    QFETCH(bool, editorFrame);
+    ScopedNotificationSettings preferences;
+    const QString fixture = QFINDTESTDATA("../../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4");
+    QVERIFY(!fixture.isEmpty());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString sourcePath = directory.filePath(QStringLiteral("owned clip 视频.%1").arg(suffix));
+    QVERIFY(QFile::copy(fixture, sourcePath));
+    QFile source(sourcePath);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    const QByteArray sourceBytes = source.readAll();
+    source.close();
+    QVERIFY(!sourceBytes.isEmpty());
+    const QByteArray sourceHash = QCryptographicHash::hash(sourceBytes, QCryptographicHash::Sha256);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owned-video-drop-owner"), std::move(client));
+    app.addContact(QStringLiteral("owned-video-drop-peer"), QStringLiteral("Owned video recipient"));
+    app.selectPeer(QStringLiteral("owned-video-drop-peer"));
+    // Retire only the cover recorded by this owned FakeClient send. Destroy
+    // the window before retiring that cover, including on failure.
+    const auto removeOwnedCover = qScopeGuard([fake] {
+        if (!fake->lastVideo().coverPath.isEmpty()) QFile::remove(fake->lastVideo().coverPath);
+    });
+    MainWindow window(app);
+    window.resize(1280, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("messageEditor"));
+    auto* send = window.findChild<QPushButton*>(QStringLiteral("sendButton"));
+    QVERIFY(editor && send);
+    const QString caption = QStringLiteral("Existing video caption 保持原样");
+    editor->setPlainText(caption);
+    editor->moveCursor(QTextCursor::End);
+    QSignalSpy errors(&app, &RemoteIMApplication::errorMessage);
+    int ownedDialogs = 0;
+    QElapsedTimer guardDeadline;
+    guardDeadline.start();
+    QTimer dialogGuard;
+    dialogGuard.setInterval(10);
+    connect(&dialogGuard, &QTimer::timeout, &window, [&] {
+        for (auto* dialog : window.findChildren<AppMessageDialog*>()) {
+            if (!dialog->isVisible()) continue;
+            ++ownedDialogs;
+            dialog->reject();
+        }
+        if (guardDeadline.elapsed() > 10'000) dialogGuard.stop();
+    });
+    dialogGuard.start(); // Close only this owned window's error dialog, even inside exec().
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(sourcePath)});
+    QWidget* target = editorFrame ? static_cast<QWidget*>(editor) : editor->viewport();
+    const QPoint point = editorFrame ? QPoint(1, 1) : target->rect().center();
+#ifdef Q_OS_MACOS
+    const auto modifiers = Qt::ControlModifier;
+#else
+    const auto modifiers = Qt::ShiftModifier;
+#endif
+    const Qt::DropActions actions = Qt::MoveAction | Qt::CopyAction;
+    QDragEnterEvent enter(point, actions, &mime, Qt::LeftButton, modifiers);
+    QCOMPARE(enter.proposedAction(), Qt::MoveAction);
+    QApplication::sendEvent(target, &enter);
+    QDragMoveEvent move(point, actions, &mime, Qt::LeftButton, modifiers);
+    QApplication::sendEvent(target, &move);
+    QDropEvent drop(QPointF(point), actions, &mime, Qt::LeftButton, modifiers);
+    QCOMPARE(drop.proposedAction(), Qt::MoveAction);
+    QApplication::sendEvent(target, &drop);
+    QVERIFY(enter.isAccepted() && move.isAccepted() && drop.isAccepted());
+    QCOMPARE(enter.dropAction(), Qt::CopyAction);
+    QCOMPARE(move.dropAction(), Qt::CopyAction);
+    QCOMPARE(drop.dropAction(), Qt::CopyAction);
+    const QString draft = editor->toPlainText();
+    QCOMPARE(draft.count(QChar(0xFFFC)), 1);
+    QVERIFY(!draft.contains(QStringLiteral("file://")) && !draft.contains(sourcePath));
+    QCOMPARE(QString(draft).remove(QChar(0xFFFC)).trimmed(), caption);
+    QVERIFY(send->isEnabled());
+    const QString captureDirectory = qEnvironmentVariable("MAICHAT_VIDEO_DROP_CAPTURE_DIR");
+    if (!captureDirectory.isEmpty()) {
+        QVERIFY(QDir().mkpath(captureDirectory));
+        QVERIFY(window.grab().save(QDir(captureDirectory).filePath(
+            QStringLiteral("video-drop-%1-%2.png").arg(suffix, editorFrame ? QStringLiteral("frame") : QStringLiteral("viewport")))));
+    }
+    QTest::mouseClick(send, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QCOMPARE(errors.count(), 0);
+    QCOMPARE(ownedDialogs, 0);
+    QCOMPARE(fake->lastVideoPeerId(), QStringLiteral("owned-video-drop-peer"));
+    QCOMPARE(fake->lastVideo().videoPath, sourcePath);
+    QVERIFY(fake->lastVideo().isValid());
+    QCOMPARE(fake->lastFilePath(), QString());
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    const QByteArray retained = source.readAll();
+    QCOMPARE(retained, sourceBytes);
+    QCOMPARE(QCryptographicHash::hash(retained, QCryptographicHash::Sha256), sourceHash);
 }
 
 // 拖进来的图片按图片发，且发的是原文件本身——不重新编码成 PNG，

@@ -1264,6 +1264,13 @@ target_include_directories(remote_composer_attachment_test PRIVATE src)
 target_link_libraries(remote_composer_attachment_test PRIVATE remote_im_desktop_ui maichat_agent Qt6::Widgets Qt6::Test)
 add_test(NAME remote_composer_attachment_test COMMAND remote_composer_attachment_test)
 
+# Shared editor drag routing uses owned files and synthetic Qt events, without the clipboard.
+add_executable(composer_text_edit_drop_test tests/ComposerTextEditDropTest.cpp)
+target_include_directories(composer_text_edit_drop_test PRIVATE src)
+target_link_libraries(composer_text_edit_drop_test PRIVATE remote_im_desktop_ui maichat_agent Qt6::Widgets Qt6::Test)
+add_test(NAME composer_text_edit_drop_test COMMAND composer_text_edit_drop_test
+  -o "${CMAKE_CURRENT_BINARY_DIR}/composer-text-edit-drop-results.txt,txt")
+
 add_executable(desktop_session_sync_channel_test
   tests/DesktopSessionSyncChannelTest.cpp)
 target_include_directories(desktop_session_sync_channel_test PRIVATE
