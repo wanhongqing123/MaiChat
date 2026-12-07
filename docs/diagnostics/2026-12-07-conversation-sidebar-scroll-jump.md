@@ -71,3 +71,16 @@ Mac consumes the shared fix independently; Windows evidence does not establish
 Mac runtime acceptance. Normal exact-source package/startup and additional drag
 work are recorded separately when complete. User App/data and public 5.0.5 assets
 have not been replaced by these owned tests.
+
+## Source and normal-package binding
+
+The sidebar product/test commit is `fb844e28`; final Windows build source
+`005e4453a714c67c9f37f0a5ef991ca68a1218b8` adds the separately verified shared
+composer drop fix. Candidate sidebar bytes are bound to that commit in
+`.cache/video-drop-windows-20261207/final/candidate-to-commit-proof.json`.
+Normal Release OFF/OFF and both staging/actual-ZIP bare-PATH smokes passed, with
+EXE SHA-256 `0da69bf9c471781540c966b71e5a062039c2f9c26e8adc7ea1cbce4e9f29d813`.
+Full payload, cleanup and deployment boundaries are in
+`2026-12-07-windows-composer-video-drop.md`. Mac received the real source hashes
+and original MOV for independent native reproduction; no Mac result is inferred
+from this Windows proof.

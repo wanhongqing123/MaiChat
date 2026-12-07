@@ -74,3 +74,33 @@ sends to real contacts. The same valid fixture is copied under both suffixes; th
 is not a matrix of all containers/codecs. Media support and SDK payload rules remain
 the existing Mac/Windows rules. Final normal exact-source build/package/startup
 proof follows separately; no user runtime or public 5.0.5 asset has been replaced.
+
+## Exact normal Windows package
+
+Product commit `005e4453a714c67c9f37f0a5ef991ca68a1218b8` includes sidebar ancestor
+`fb844e28`. The established Windows lane fast-forwarded to that exact commit after
+binding every tested candidate file to its committed bytes (newline-normalized
+comparison plus both raw hashes). No product change followed the passing tests.
+
+Normal Release `maichat` passed with fake client/local preview **OFF/OFF**. Its
+post-build deployment and dependency verification completed before app startup.
+The canonical committed Skills and known Qt/icon overlays were checked by the
+existing source guard; Root's paused Skill draft remains unchanged.
+
+- EXE: 191,293,952 bytes, SHA-256
+  `0da69bf9c471781540c966b71e5a062039c2f9c26e8adc7ea1cbce4e9f29d813`.
+- Private ZIP: 262,128,209 bytes, SHA-256
+  `b461f1a0ef0d03444d8f51533bc59086c91e71f2f6e0cc0d774cb905b3b41f7c`.
+- Complete staging and actual ZIP extraction each have 87 exact-hash files and
+  37 application PEs, with no missing non-system imports.
+- Bare-PATH owned-profile smoke: staging PID 17980 / exit 0; actual ZIP extraction
+  PID 84184 / exit 0, both with the exact EXE SHA above.
+
+`.cache/video-drop-windows-20261207/final-proof.json` binds tests, native OLE JSON,
+four inspected IM screenshots, source binding, normal build, PE manifests and both
+smokes. The private ZIP remains in `final/dist/`. After proof, only the two owned
+staging/extraction directories (870,140,294 bytes) were removed; `cleanup.json`
+records the guarded manifest/hash checks. Raw failures, small evidence and active
+build output remain. User desktop Apps, account data, other-task artifacts and
+published 5.0.5 assets are unchanged. Mac shared-code native verification remains
+independent and pending its actual receipt.
