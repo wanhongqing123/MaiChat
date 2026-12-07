@@ -17,3 +17,5 @@
 248正常Release构建成功，deep/strict核签0，EXE99768944字节/SHA256 050cc1f2244c54b732fe6c26a5debb274243c78204612c9a73ea8426d3f874ab，产品481dddfa9。首安装45秒超时；第二次延长180秒，但结束于CoreDevice3002/IXRemoteErrorDomain6 Connection interrupted，设备一度从connected变connecting。随后读回仍247；原失败日志保留，不把签名包或模拟器图称作248真机已装。继续同包数据保留安装，不卸载、不改用户数据。
 
 连接证据：本机idevice_id -l无USB设备，CoreDevice details实际transportType=localNetwork、tunnelState=connected（device-connection-248.json）；不能把available/connected当作USB已识别。已请求用户将数据线连到当前Mac、解锁并确认信任，后续仍等实际安装/版本读回，不将247成功回执借给248。
+
+第三次同包安装180秒再次超时；final应用列表实际仍4.0.4(247)，所以本轮248暂未安装成功。所有原失败回执、正常248包与小证据保留，等待USB恢复后继续数据保留安装，未卸载或清空旧App。
