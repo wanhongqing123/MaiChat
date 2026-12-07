@@ -13,3 +13,7 @@
 用户22:06真机截图要求去掉列表最上面的“消息”两个字。仅删除HeaderView中心AppPageTitle，保持右上加号44pt操作、54pt顶栏及分隔线；不改底部消息Tab、会话名称或其他页面标题。操作预期：列表顶部中心留空，右上加号仍可使用，返回过程上下线保持247位置。累计正常版本4.0.4(248)，继续复用相同构建目录及两现有日期/栏位UI槽，无新增平行实现。
 
 248模拟器：testConversationListShowsTimeTodayAndOnlyDatesForHistory及testIMBarsAlignAcrossInteractiveBackAndKeepDraft共2/0，build248-ui.log与xcresult。已查看实际日期列表图，顶部中间无“消息”，右侧加号保持；四日期仍按约定显示。几何仍top113/bottom832，完整返回与缓存草稿通过，不扩大为短滑取消辅助功能树已解决。
+
+248正常Release构建成功，deep/strict核签0，EXE99768944字节/SHA256 050cc1f2244c54b732fe6c26a5debb274243c78204612c9a73ea8426d3f874ab，产品481dddfa9。首安装45秒超时；第二次延长180秒，但结束于CoreDevice3002/IXRemoteErrorDomain6 Connection interrupted，设备一度从connected变connecting。随后读回仍247；原失败日志保留，不把签名包或模拟器图称作248真机已装。继续同包数据保留安装，不卸载、不改用户数据。
+
+连接证据：本机idevice_id -l无USB设备，CoreDevice details实际transportType=localNetwork、tunnelState=connected（device-connection-248.json）；不能把available/connected当作USB已识别。已请求用户将数据线连到当前Mac、解锁并确认信任，后续仍等实际安装/版本读回，不将247成功回执借给248。
