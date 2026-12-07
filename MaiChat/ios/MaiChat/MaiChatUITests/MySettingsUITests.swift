@@ -1030,6 +1030,26 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "markdown-creation-table-breaks")
     }
 
+    @MainActor func testCjkStrongLabelsInIMAndCreationCenter() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-cjk-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15)); peer.tap()
+        let label = app.staticTexts.matching(NSPredicate(format: "label == %@", "软解：强制关闭 NV12 上传优化。")).firstMatch
+        let second = app.staticTexts.matching(NSPredicate(format: "label == %@", "硬解 NT：保留补 RENDER_TARGET 标志的候选改动。")).firstMatch
+        XCTAssertTrue(label.waitForExistence(timeout: 10)); XCTAssertTrue(second.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "**软解：**")).firstMatch.exists)
+        capture(app, "cjk-strong-im-original-message")
+        app.buttons["返回会话列表"].tap(); app.buttons["创作中心"].tap()
+        XCTAssertTrue(label.waitForExistence(timeout: 10)); XCTAssertTrue(second.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "**软解：**")).firstMatch.exists)
+        capture(app, "cjk-strong-creation-original-message")
+    }
+
     @MainActor func testMyPagesKeepWorkingPreferencesAndSafeCleanupConfirmation() {
         continueAfterFailure = false
         let app = XCUIApplication()

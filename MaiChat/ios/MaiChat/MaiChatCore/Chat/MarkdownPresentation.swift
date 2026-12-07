@@ -9,11 +9,8 @@ public enum MarkdownInlinePresentation {
         pattern: "\\A<br[ \\t]*/?>\\z", options: .caseInsensitive)
 
     public static func parse(_ markdown: String) -> AttributedString {
-        // 源码位置让相邻 HTML 标签保持独立 run，避免把注释或属性里的 <br> 当作换行。
-        let parsed = (try? AttributedString(markdown: markdown, options: .init(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            appliesSourcePositionAttributes: true))) ?? AttributedString(markdown)
-        return renderingLineBreaks(in: parsed)
+        // 桌面及移动端共用md4c规则；这里只做原生属性映射，不修改原始消息。
+        renderingLineBreaks(in: NativeMarkdown.inlineText(markdown))
     }
 
     static func renderingLineBreaks(in source: AttributedString) -> AttributedString {
@@ -63,52 +60,7 @@ public enum MarkdownConversationPreview {
         let input = String(String.UnicodeScalarView(markdown.unicodeScalars.prefix(8192)))
         let key = input as NSString
         if let cached = cache.values.object(forKey: key) { return cached as String }
-        var blocks: [String] = []
-        if let document = try? AttributedString(markdown: input, options: .init(
-            appliesSourcePositionAttributes: true)) {
-            let parsed = MarkdownInlinePresentation.renderingLineBreaks(in: document)
-            var blockID: Int?
-            var text = ""
-            var quote = false
-            var list = false
-            var literalStart = false
-            func flush() {
-                guard !text.isEmpty else { return }
-                if !literalStart, list, let task = MarkdownTaskPresentation.parse(text) {
-                    text = (task.checked ? "☑ " : "☐ ") + task.text
-                } else if !literalStart, quote, text.hasPrefix("[!"), let close = text.firstIndex(of: "]") {
-                    let marker = MarkdownQuotePresentation(String(text[...close]))
-                    let rest = text[text.index(after: close)...]
-                    if let kind = marker.kind, rest.isEmpty || rest.first?.isWhitespace == true {
-                        text = kind.title + "：" + rest.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                }
-                blocks.append(text)
-                text = ""
-            }
-            // 完整 Markdown 解析去掉格式标记但保留代码内容；
-            // 标题、段落和表格单元格保持独立块标识，避免纯文本拼接成一行。
-            for run in parsed.runs {
-                let components = run.presentationIntent?.components ?? []
-                if components.contains(where: { if case .thematicBreak = $0.kind { return true }; return false }) {
-                    flush()
-                    blockID = nil
-                    continue
-                }
-                let id = components.first?.identity
-                if id != blockID { flush(); blockID = id }
-                if text.isEmpty {
-                    quote = components.contains { if case .blockQuote = $0.kind { return true }; return false }
-                    list = components.contains { if case .listItem = $0.kind { return true }; return false }
-                    literalStart = run.inlinePresentationIntent?.contains(.code) == true || run.link != nil
-                        || components.contains { if case .codeBlock = $0.kind { return true }; return false }
-                }
-                text += String(parsed[run.range].characters)
-            }
-            flush()
-        } else {
-            blocks = [input]
-        }
+        let blocks = NativeMarkdown.previewBlocks(input) ?? [input]
         let compact = blocks.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let result = compact.count > 160 ? String(compact.prefix(160)) + "…" : compact
         cache.values.setObject(result as NSString, forKey: key, cost: input.utf8.count + result.utf8.count)

@@ -6,9 +6,10 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode settings; build248 removes the conversation-list title while retaining aligned bars.
+    HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
+    # Match the checked-in Xcode settings; build249 shares native Markdown parsing and fixes adjacent CJK strong labels.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "248"
+    CURRENT_PROJECT_VERSION: "249"
 targets:
   MaiChat:
     type: application
@@ -68,6 +69,10 @@ targets:
     platform: iOS
     sources:
       - path: MaiChatCore
+      - path: ../../Presentation/Markdown/MaiMarkdown.c
+      - path: ../../../MaiAgent/third_party/md4c/md4c.c
+      - path: ../../../MaiAgent/third_party/md4c/md4c-html.c
+      - path: ../../../MaiAgent/third_party/md4c/entity.c
     # Run before Sources; each platform owns only its generated output.
     # MAICHAT_PYTHON may name an existing Python 3 executable (no extra packages).
     preBuildScripts:

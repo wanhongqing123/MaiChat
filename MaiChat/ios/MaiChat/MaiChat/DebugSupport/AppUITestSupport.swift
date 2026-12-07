@@ -536,6 +536,23 @@ private struct AppBarsLayoutUITestRoot: View {
                 if ProcessInfo.processInfo.arguments.contains("--typography-ui-test"), markdown != nil {
                     markdown! += "\n\n# 标题 Heading\n\n你好 Hello，正文与 **加粗 Bold**、*斜体 Italic*。\n\n- 列表正文 List body\n- 保留 `inline code`\n\n> [!NOTE]\n> 引用 Quote\n\n```swift\nlet greeting = \"Hello 你好\"\n```"
                 }
+                if ProcessInfo.processInfo.arguments.contains("--markdown-cjk-ui-test") {
+                    messages.removeAll()
+                    markdown = #"""
+                    已合并，**明早只用这一个包**：
+
+                    ```text
+                    D:\Apollo\交付\明早NT与软解测试\06_软解关NV12_NT补RT.zip
+                    ```
+
+                    - **软解：**强制关闭 NV12 上传优化。
+                    - **硬解 NT：**保留补 `RENDER_TARGET` 标志的候选改动。
+
+                    同一视频分别测硬解、软解，记录各自是否花屏，再取回 `%TEMP%\apollo_nt_copy_diag_*.log`。
+
+                    基线 `039eda1c`，编译、包校验及日志落盘检查通过，客户效果待实测。
+                    """#
+                }
                 let ownsCopyStatusFixture = ProcessInfo.processInfo.arguments.contains("--markdown-copy-status-ui-test")
                     && markdown != nil
                     && ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil

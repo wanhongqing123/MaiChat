@@ -188,6 +188,11 @@
 		17AB67EBDA49B44AB9B32AAA /* AISessionTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 658193D8E9D7777A26405A8A /* AISessionTasks.swift */; };
 		75C907C5865849E91FA710E1 /* AISessionTaskManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */; };
 		2F2940964B7FBF79288CD5AF /* AISessionTasksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */; };
+		C6A026120800000000000200 /* NativeMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000100 /* NativeMarkdown.swift */; };
+		C6A026120800000000000201 /* MaiMarkdown.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000101 /* MaiMarkdown.c */; };
+		C6A026120800000000000202 /* md4c.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000102 /* md4c.c */; };
+		C6A026120800000000000203 /* md4c-html.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000103 /* md4c-html.c */; };
+		C6A026120800000000000204 /* entity.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000104 /* entity.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -413,6 +418,11 @@
 		658193D8E9D7777A26405A8A /* AISessionTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasks.swift; sourceTree = "<group>"; };
 		E27140543DF3D3701CA694EF /* AISessionTaskManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTaskManagementView.swift; sourceTree = "<group>"; };
 		EB7FB9149FA4C23E6B216B92 /* AISessionTasksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISessionTasksTests.swift; sourceTree = "<group>"; };
+		C6A026120800000000000100 /* NativeMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MaiChatCore/Chat/NativeMarkdown.swift"; sourceTree = SOURCE_ROOT; };
+		C6A026120800000000000101 /* MaiMarkdown.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../Presentation/Markdown/MaiMarkdown.c"; sourceTree = SOURCE_ROOT; };
+		C6A026120800000000000102 /* md4c.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/md4c.c"; sourceTree = SOURCE_ROOT; };
+		C6A026120800000000000103 /* md4c-html.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/md4c-html.c"; sourceTree = SOURCE_ROOT; };
+		C6A026120800000000000104 /* entity.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/entity.c"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -852,6 +862,7 @@
 		E7962CFBC9970F3F3E757668 = {
 			isa = PBXGroup;
 			children = (
+				C6A026120800000000000300 /* Native Markdown */,
 				2832C84176ED41ACA2687F1B /* fonts */,
 				5B05726C2DC305E87DF922E6 /* fixtures */,
 				DBB053EB8BE83DAB31CF107A /* fonts */,
@@ -872,6 +883,18 @@
 				7702BC2F6BF7F9BF6571E11C /* ffplay-seek-sample.mp4 */,
 			);
 			path = Resources;
+			sourceTree = "<group>";
+		};
+		C6A026120800000000000300 /* Native Markdown */ = {
+			isa = PBXGroup;
+			children = (
+				C6A026120800000000000100 /* NativeMarkdown.swift */,
+				C6A026120800000000000101 /* MaiMarkdown.c */,
+				C6A026120800000000000102 /* md4c.c */,
+				C6A026120800000000000103 /* md4c-html.c */,
+				C6A026120800000000000104 /* entity.c */,
+			);
+			name = "Native Markdown";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1160,6 +1183,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C6A026120800000000000200 /* NativeMarkdown.swift in Sources */,
+				C6A026120800000000000201 /* MaiMarkdown.c in Sources */,
+				C6A026120800000000000202 /* md4c.c in Sources */,
+				C6A026120800000000000203 /* md4c-html.c in Sources */,
+				C6A026120800000000000204 /* entity.c in Sources */,
 				17AB67EBDA49B44AB9B32AAA /* AISessionTasks.swift in Sources */,
 				D745B4CE59A50B7DD36C83E0 /* AIAssistantPathPolicy.swift in Sources */,
 				EC03ECE682F5464A72A9C9E9 /* AIAssistantTextDecoder.swift in Sources */,
@@ -1375,6 +1403,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
+					"$(SRCROOT)/../../Presentation/Markdown",
+					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1415,6 +1445,7 @@
 		1869A304AA3B24B81B98BAD9 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -1446,7 +1477,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 248;
+				CURRENT_PROJECT_VERSION = 249;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1485,6 +1516,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
+					"$(SRCROOT)/../../Presentation/Markdown",
+					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -1506,6 +1539,7 @@
 		2752432A05D64E1C07F7ACB1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				CODE_SIGN_IDENTITY = "";
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
@@ -1529,6 +1563,7 @@
 		4B9E5259B987F0084F138696 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1546,6 +1581,7 @@
 		635F5A995F97791E6C3AA2E4 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1568,6 +1604,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/nlohmann",
+					"$(SRCROOT)/../../Presentation/Markdown",
+					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -1589,6 +1627,7 @@
 		CC7F9F930F7C65B145B985A8 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				CODE_SIGN_IDENTITY = "";
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
@@ -1612,6 +1651,7 @@
 		EAE028A32DA0C3D3598437AF /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -1643,7 +1683,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 248;
+				CURRENT_PROJECT_VERSION = 249;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1677,6 +1717,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
+					"$(SRCROOT)/../../Presentation/Markdown",
+					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

@@ -10,6 +10,36 @@ import UniformTypeIdentifiers
 @testable import MaiChatCore
 
 final class MarkdownPresentationTests: XCTestCase {
+    func testCjkStrongLabelsPreserveCodeAndLiteralMarkers() {
+        let source = "**软解：**强制关闭 NV12 上传优化。\n**硬解 NT：**保留补 `RENDER_TARGET` 标志。"
+        let parsed = MarkdownInlinePresentation.parse(source)
+        XCTAssertEqual(String(parsed.characters), "软解：强制关闭 NV12 上传优化。\n硬解 NT：保留补 RENDER_TARGET 标志。")
+        let bold = parsed.runs.filter { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+            .map { String(parsed[$0.range].characters) }
+        XCTAssertEqual(bold, ["软解：", "硬解 NT："])
+        XCTAssertTrue(parsed.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true
+            && String(parsed[$0.range].characters) == "RENDER_TARGET" })
+        for literal in ["`**软解：**强制`", "\\*\\*软解：\\*\\*强制"] {
+            let text = MarkdownInlinePresentation.parse(literal)
+            XCTAssertEqual(String(text.characters), "**软解：**强制")
+            XCTAssertFalse(text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        }
+        XCTAssertEqual(MarkdownConversationPreview.plainText("- **软解：**强制关闭"), "软解：强制关闭")
+    }
+
+    func testNativeInlineKeepsWhitespaceLinksEntitiesAndBlockLiterals() {
+        let source = " \t**标签：**正文\n# literal\n- item\n\nlast  \n"
+        XCTAssertEqual(String(MarkdownInlinePresentation.parse(source).characters),
+                       " \t标签：正文\n# literal\n- item\n\nlast  \n")
+        let linked = MarkdownInlinePresentation.parse("[**标签：**正文](https://example.com/?a=1&amp;b=2) &copy; &#x1F600; `&amp;`")
+        XCTAssertEqual(String(linked.characters), "标签：正文 © 😀 &amp;")
+        XCTAssertTrue(linked.runs.contains { $0.link?.absoluteString == "https://example.com/?a=1&b=2"
+            && $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        XCTAssertEqual(String(MarkdownInlinePresentation.parse("[empty]()").characters), "empty")
+        XCTAssertEqual(String(MarkdownInlinePresentation.parse("").characters), "")
+        XCTAssertEqual(String(MarkdownInlinePresentation.parse("`line1\nline2`").characters), "line1 line2")
+    }
+
     func testAgentFileArtifactRequiresNativeStringAndIntegerJSONTokens() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

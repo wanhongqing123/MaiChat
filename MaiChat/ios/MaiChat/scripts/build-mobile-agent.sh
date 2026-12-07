@@ -54,6 +54,8 @@ while IFS= read -r archive; do archive_list+=("$archive"); done < <(
     ! -path '*/vendor/quic-build/*' \
     | while IFS= read -r archive; do
         if [[ "$has_opencv_jpeg" == true && "$archive" == */libmai_pdf_jpeg_fallback.a ]]; then continue; fi
+        # md4c由MaiChatCore统一提供给UI与Agent文档工具，避免同进程重复引擎。
+        if [[ "$archive" == */libmai_md4c.a ]]; then continue; fi
         printf '%s\n' "$archive"
       done
 )
