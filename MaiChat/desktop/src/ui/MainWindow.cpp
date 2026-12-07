@@ -7512,9 +7512,12 @@ void MainWindow::openImagePreview(const QString &imagePath, QWidget *source,
       if (!origin || !origin->isVisible() || origin->size().isEmpty()) return {};
       QRect local(QPoint(), origin->size());
       if (const auto* label = qobject_cast<QLabel*>(origin.data()); label && !label->pixmap().isNull()) {
-          QSize size = (QSizeF(label->pixmap().size()) / label->pixmap().devicePixelRatioF()).toSize();
-          size.scale(origin->size(), Qt::KeepAspectRatio);
-          local = QRect(QPoint((origin->width() - size.width()) / 2, (origin->height() - size.height()) / 2), size);
+          // QLabel按实际pixmap尺寸和alignment绘制；预览动画复用同一可见图像矩形，
+          // 小图不反向放大到占位大小，也不再假定接收缩略图始终居中。
+          const QSize size = label->hasScaledContents()
+              ? label->contentsRect().size()
+              : (QSizeF(label->pixmap().size()) / label->pixmap().devicePixelRatioF()).toSize();
+          local = QStyle::alignedRect(label->layoutDirection(), label->alignment(), size, label->contentsRect());
       }
       // 源图被滚动裁切时直接开/关，不让独立窗口越过原视口补画原本不可见的部分。
       QRect visible(QPoint(), origin->size());
@@ -7991,10 +7994,11 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
       const qreal thumbDpr = imageLabel->devicePixelRatioF();
       const QSize targetPixels =
           (QSizeF(UiZoom::s(280), UiZoom::s(200)) * thumbDpr).toSize();
-      imageLabel->setAlignment(Qt::AlignCenter);
+      // 接收缩略图的可见像素贴齐正文左沿；占位尺寸与发送消息原排布保持稳定。
+      imageLabel->setAlignment((outgoing ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::AlignVCenter);
       // 先按目标尺寸占位，避免解码回来时气泡高度突变把列表顶得乱跳。
       imageLabel->setMinimumSize((QSizeF(targetPixels) / thumbDpr).toSize());
-      // 消息图片交给 MaiAgent Graphics 的原生子视图；解码和绘制均不在 UI 线程。
+      // 共享图片加载器后台解码，GUI线程仅将结果贴回同一个QLabel。
       MessageImageLoader::instance().loadInto(
           message.image.localPath, targetPixels, imageLabel,
           [imageLabel, thumbDpr] {

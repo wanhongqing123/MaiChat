@@ -441,6 +441,8 @@ private slots:
     void fileBubbleOffersContextMenu();
     void imageBubbleOffersContextMenu();
     void imageBubbleUsesNativePixmapPreview();
+    void incomingImagePixelsAlignWithBodyAndPreview_data();
+    void incomingImagePixelsAlignWithBodyAndPreview();
     void imagePreviewZoomsAndPans_data();
     void imagePreviewZoomsAndPans();
     void imagePreviewZoomKeepsHighDpiSourceAcrossResize();
@@ -6402,6 +6404,107 @@ void MainWindowLayoutTest::imagePreviewUsesLightGrayCanvasOnlyForActualTranspare
     check(opaque, QColor(10, 10, 10));
 }
 
+void MainWindowLayoutTest::incomingImagePixelsAlignWithBodyAndPreview_data() {
+    QTest::addColumn<QSize>("pixels");
+    QTest::addColumn<qreal>("zoom");
+    for (const qreal zoom : {1.0, 2.0}) {
+        QTest::newRow(qPrintable(QStringLiteral("portrait-%1").arg(zoom))) << QSize(180, 400) << zoom;
+        QTest::newRow(qPrintable(QStringLiteral("landscape-%1").arg(zoom))) << QSize(600, 200) << zoom;
+        QTest::newRow(qPrintable(QStringLiteral("small-%1").arg(zoom))) << QSize(60, 90) << zoom;
+    }
+}
+
+void MainWindowLayoutTest::incomingImagePixelsAlignWithBodyAndPreview() {
+    QFETCH(QSize, pixels);
+    QFETCH(qreal, zoom);
+    ScopedMessageHeaderFont fonts;
+    const qreal oldZoom = UiZoom::factor();
+    const auto restoreZoom = qScopeGuard([oldZoom] { UiZoom::setFactor(oldZoom); });
+    UiZoom::setFactor(zoom);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("owned-alignment.png"));
+    QImage original(pixels, QImage::Format_RGBA8888);
+    original.fill(QColor(32, 151, 211));
+    QVERIFY(original.save(path));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
+    app.addContact(QStringLiteral("peer"), QStringLiteral("Owned alignment"));
+    app.selectPeer(QStringLiteral("peer"));
+    emit fake->incomingText(QStringLiteral("peer"), QStringLiteral("图片对齐基准：正文与缩略图共用可见左沿。"));
+    app.chatState().receiveImage(QStringLiteral("peer"), path, pixels.width(), pixels.height(), QFileInfo(path).size());
+    MainWindow window(app);
+    window.resize(1280, 850);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* body = window.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    auto* image = window.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
+    QVERIFY(body && image);
+    QTRY_VERIFY(!image->pixmap().isNull());
+    // Decode updates QLabel's size hint asynchronously; wait for the ordinary
+    // layout to contain it before measuring a stable preview source.
+    QTRY_VERIFY(image->width() >= image->pixmap().width() / image->pixmap().devicePixelRatioF() &&
+                image->height() >= image->pixmap().height() / image->pixmap().devicePixelRatioF());
+    QCoreApplication::processEvents();
+    const auto ink = [](QWidget* widget, bool photo) {
+        const QImage snapshot = widget->grab().toImage();
+        int left = snapshot.width(), top = snapshot.height(), right = -1, bottom = -1;
+        for (int y = 0; y < snapshot.height(); ++y) for (int x = 0; x < snapshot.width(); ++x) {
+            const QColor c = snapshot.pixelColor(x, y);
+            const bool visible = photo ? c.red() < 80 && c.green() > 90 && c.green() < 210 && c.blue() > 150
+                                       : c.alpha() > 200 && c.red() < 180 && c.green() < 180 && c.blue() < 180;
+            if (!visible) continue;
+            left = qMin(left, x); top = qMin(top, y); right = qMax(right, x); bottom = qMax(bottom, y);
+        }
+        const qreal ratio = snapshot.devicePixelRatio();
+        return right < left ? QRectF() : QRectF(left / ratio, top / ratio, (right-left+1) / ratio, (bottom-top+1) / ratio);
+    };
+    const QRectF photo = ink(image, true);
+    const QRectF text = ink(body, false);
+    QVERIFY(!photo.isEmpty() && !text.isEmpty());
+    const qreal imageX = image->mapTo(&window, QPoint()).x() + photo.left();
+    const qreal bodyX = body->mapTo(&window, QPoint()).x() + text.left();
+    qInfo("thumbnail_alignment source=%dx%d zoom=%.1f body=%.2f image=%.2f", pixels.width(), pixels.height(), zoom, bodyX, imageX);
+    const QString capture = qEnvironmentVariable("MAICHAT_IMAGE_ALIGNMENT_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+        QVERIFY(QDir().mkpath(capture));
+        QVERIFY(window.grab().save(QDir(capture).filePath(QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png"))));
+    }
+    QVERIFY2(qAbs(imageX - bodyX) <= UiZoom::s(2), "Visible image pixels must align with the body, not the centered placeholder");
+    const QRect expected(image->mapToGlobal(photo.topLeft().toPoint()), photo.size().toSize());
+    const QRect sourceFrame = image->geometry();
+    const QSizeF natural = QSizeF(image->pixmap().size()) / image->pixmap().devicePixelRatioF();
+    auto* scroll = window.findChild<QScrollArea*>(QStringLiteral("messageScroll"));
+    QVERIFY(scroll);
+    const QRect viewport(scroll->viewport()->mapToGlobal(QPoint()), scroll->viewport()->size());
+    const bool entireImageVisible = qAbs(photo.width() - natural.width()) <= 1 &&
+        qAbs(photo.height() - natural.height()) <= 1 && viewport.contains(expected);
+    qInfo("thumbnail_preview full_source=%d", entireImageVisible ? 1 : 0);
+    QTest::mouseClick(image, Qt::LeftButton, Qt::NoModifier, photo.center().toPoint());
+    QPointer<ImagePreviewDialog> preview = window.findChild<ImagePreviewDialog*>(QStringLiteral("imagePreviewDialog"));
+    QVERIFY(preview && preview->isVisible());
+    const auto opening = preview->findChildren<QPropertyAnimation*>();
+    if (entireImageVisible) {
+        QVERIFY(!opening.isEmpty());
+        QCOMPARE(opening.last()->startValue().toRect(), expected);
+    } else {
+        // A clipped pixmap has no valid whole-image source rect. Open directly
+        // instead of manufacturing an animation from a scaled visible fragment.
+        QVERIFY(opening.isEmpty());
+    }
+    QTest::keyClick(preview, Qt::Key_Escape);
+    const auto closing = preview->findChildren<QPropertyAnimation*>();
+    if (entireImageVisible) {
+        QVERIFY(!closing.isEmpty());
+        QCOMPARE(closing.last()->endValue().toRect(), expected);
+    } else {
+        QVERIFY(closing.isEmpty());
+    }
+    QTRY_VERIFY(preview.isNull());
+    QCOMPARE(image->geometry(), sourceFrame);
+}
+
 void MainWindowLayoutTest::imageBubbleUsesNativePixmapPreview() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -6460,6 +6563,8 @@ void MainWindowLayoutTest::imagePreviewKeepsTheSameVisibleWindowDuringAnimation(
     auto* source = window.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
     QVERIFY(source);
     QTRY_VERIFY(!source->pixmap().isNull());
+    QTRY_VERIFY(source->width() >= source->pixmap().width() / source->pixmap().devicePixelRatioF() &&
+                source->height() >= source->pixmap().height() / source->pixmap().devicePixelRatioF());
     QTRY_VERIFY(source->isVisible());
     QTRY_VERIFY2_WITH_TIMEOUT(!source->visibleRegion().isEmpty(),
         "The source thumbnail must be actually exposed before a user can click it", 5000);
