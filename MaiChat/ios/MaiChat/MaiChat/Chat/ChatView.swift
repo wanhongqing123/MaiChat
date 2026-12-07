@@ -866,7 +866,8 @@ private struct HeaderView: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 54)
+        .frame(height: RemoteIMBarMetrics.headerHeight)
+        .remoteIMBarGeometryProbe("im-list-header-frame")
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .bottom) {
             RemoteIMBarSeparator()
@@ -1314,7 +1315,7 @@ private struct GroupConversationRow: View {
                         .foregroundStyle(RemoteIMStyle.textSecondary)
                     Spacer(minLength: 8)
                     if let latestMessage {
-                        Text(RemoteIMTimestampTextPolicy.displayText(for: latestMessage.createdAt))
+                        Text(RemoteIMTimestampTextPolicy.conversationListText(for: latestMessage.createdAt))
                             .font(ChatTypography.conversationTime)
                             .foregroundStyle(RemoteIMStyle.textSecondary)
                     }
@@ -1679,7 +1680,7 @@ private struct ConversationRow: View {
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
                     if let latestMessage {
-                        Text(RemoteIMTimestampTextPolicy.displayText(for: latestMessage.createdAt))
+                        Text(RemoteIMTimestampTextPolicy.conversationListText(for: latestMessage.createdAt))
                             .font(ChatTypography.conversationTime)
                             .foregroundStyle(RemoteIMStyle.textSecondary)
                     }
@@ -2735,8 +2736,8 @@ private struct ChatDetailHeader: View {
 
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .frame(height: RemoteIMBarMetrics.headerHeight)
+        .remoteIMBarGeometryProbe("im-chat-header-frame")
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .bottom) {
             RemoteIMBarSeparator()
@@ -6666,6 +6667,7 @@ private struct ComposerView: View {
             }
         }
         .onChange(of: peerUserID) { _ in isSessionBindingPresented = false }
+        .remoteIMBarGeometryProbe("im-chat-composer-frame")
         .remoteIMBarBackground(edges: .bottom, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .top) {
             RemoteIMBarSeparator()
@@ -6853,8 +6855,7 @@ private struct ComposerView: View {
     }
 
     private var textComposer: some View {
-        ZStack(alignment: .topLeading) {
-            ComposerTextView(
+        ComposerTextView(
                 text: Binding(
                     get: { draft.text },
                     set: { draft.updateFromEditor($0) }
@@ -6888,8 +6889,9 @@ private struct ComposerView: View {
                 registerTextView: { navigationArrival.composerView = $0 },
                 accessibilityIdentifier: "message-composer-text-view",
                 accessibilityLabel: "消息输入框，长按语音转文字"
-            )
-
+        )
+        // 提示只覆盖输入框，不参与测高；空框与底导航共用44pt控制高度。
+        .overlay(alignment: .topLeading) {
             if draft.text.isEmpty {
                 Text(textComposerPrompt)
                     .font(ChatTypography.body.weight(isPressingVoice ? .semibold : .regular))
@@ -7694,7 +7696,7 @@ struct ComposerTextView: UIViewRepresentable {
     var accessibilityIdentifier = "message-composer-text-view"
     var accessibilityLabel = "消息输入框，长按语音转文字"
 
-    private let minimumHeight: CGFloat = 44
+    private let minimumHeight: CGFloat = RemoteIMBarMetrics.minimumControlHeight
     private let maximumLineCount: CGFloat = 5
     private let verticalInset: CGFloat = 11
 

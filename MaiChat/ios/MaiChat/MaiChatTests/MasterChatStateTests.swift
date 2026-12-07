@@ -1956,6 +1956,15 @@ final class MasterChatStateTests: XCTestCase {
             RemoteIMTimestampTextPolicy.displayText(for: older, now: now, calendar: calendar),
             "7 月 4 日 14:18"
         )
+        // 列表与详情分开投影，历史列表不附时分，昨天也显示实际日期。
+        XCTAssertEqual(RemoteIMTimestampTextPolicy.conversationListText(for: today, now: now, calendar: calendar), "16:13")
+        XCTAssertEqual(RemoteIMTimestampTextPolicy.conversationListText(for: yesterday, now: now, calendar: calendar), "7月5日")
+        XCTAssertEqual(RemoteIMTimestampTextPolicy.conversationListText(for: older, now: now, calendar: calendar), "7月4日")
+        let lastYear = calendar.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 23, minute: 59, second: 42))!
+        XCTAssertEqual(RemoteIMTimestampTextPolicy.conversationListText(for: lastYear, now: now, calendar: calendar), "2025/12/31")
+        let beforeMidnight = calendar.date(from: DateComponents(year: 2026, month: 7, day: 5, hour: 23, minute: 59, second: 59))!
+        let afterMidnight = calendar.date(from: DateComponents(year: 2026, month: 7, day: 6, hour: 0, minute: 0, second: 1))!
+        XCTAssertEqual(RemoteIMTimestampTextPolicy.conversationListText(for: beforeMidnight, now: afterMidnight, calendar: calendar), "7月5日")
     }
 
     func testRejectsBlankContactAndBlankOutgoingMessage() {

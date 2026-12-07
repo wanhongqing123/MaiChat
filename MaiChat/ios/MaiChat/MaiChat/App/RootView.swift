@@ -62,6 +62,12 @@ extension RemoteIMStyle {
     static let barSeparator = AppAppearance.text.opacity(0.1)
 }
 
+// 列表与详情在原生横向返回中并排出现，基础栏位必须共用几何尺寸。
+enum RemoteIMBarMetrics {
+    static let headerHeight: CGFloat = 54
+    static let minimumControlHeight: CGFloat = 44
+}
+
 struct RemoteIMBarSeparator: View {
     var body: some View {
         Rectangle()
@@ -76,6 +82,17 @@ extension View {
     /// Only the background extends into system safe areas.
     func remoteIMBarBackground(edges: Edge.Set = [], opacity: Double = 0.9) -> some View {
         background(AppAppearance.page.opacity(opacity), ignoresSafeAreaEdges: edges)
+    }
+
+    @ViewBuilder
+    func remoteIMBarGeometryProbe(_ identifier: String) -> some View {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["MAICHAT_BAR_ALIGNMENT_PROBES"] == "1" {
+            background(MessageGeometryProbe(identifier: identifier))
+        } else { self }
+        #else
+        self
+        #endif
     }
 
     func remoteIMNavigationBarMaterial() -> some View {
@@ -888,6 +905,7 @@ private struct CompactTabBar: View {
         .padding(.top, 10)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
+        .remoteIMBarGeometryProbe("im-list-bottom-bar-frame")
         .remoteIMBarBackground(edges: .bottom,
             opacity: selectedTab == .messages || selectedTab == .assistant
                 ? RemoteIMStyle.conversationBarOpacity : 0.9)
@@ -927,7 +945,7 @@ private struct TabButton: View {
                         .offset(x: 6, y: -2)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: RemoteIMBarMetrics.minimumControlHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

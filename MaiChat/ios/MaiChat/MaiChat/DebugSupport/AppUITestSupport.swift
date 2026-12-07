@@ -621,6 +621,19 @@ private struct AppBarsLayoutUITestRoot: View {
                     messages = IMToolTimelineUITestFixture.messages(owner: owner)
                     markdown = nil
                 }
+                if ProcessInfo.processInfo.arguments.contains("--im-list-date-ui-test") {
+                    let calendar = Calendar.current
+                    let today = calendar.date(bySettingHour: 12, minute: 34, second: 56, of: Date())!
+                    let dates = [today, calendar.date(byAdding: .day, value: -1, to: today)!,
+                                 calendar.date(byAdding: .day, value: -3, to: today)!,
+                                 calendar.date(byAdding: .year, value: -1, to: today)!]
+                    contacts = dates.indices.map { RemoteIMContact(userID: "date-peer-\($0)", displayName: "日期样本 \($0)") }
+                    messages = dates.enumerated().map { index, date in
+                        RemoteIMMessage(fromUserID: contacts[index].userID, toUserID: owner,
+                            text: "自有日期展示样本", direction: .incoming, status: .received, createdAt: date)
+                    }
+                    markdown = nil
+                }
                 appState.masterUserID = owner
                 appState.chatState = MasterChatState(ownerUserID: owner,
                                                      contacts: contacts, messages: messages)

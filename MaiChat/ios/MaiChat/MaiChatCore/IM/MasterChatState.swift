@@ -518,6 +518,20 @@ public enum RemoteIMCloudMetadataCodec {
 }
 
 public enum RemoteIMTimestampTextPolicy {
+    /// 列表为联系人名称留空间：今天仅时分，其余仅日期；消息正文仍沿用完整时间。
+    public static func conversationListText(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return timeText(for: date, calendar: calendar) }
+        let dateParts = calendar.dateComponents([.year, .month, .day], from: date)
+        if dateParts.year != calendar.component(.year, from: now) {
+            return "\(dateParts.year ?? 0)/\(dateParts.month ?? 0)/\(dateParts.day ?? 0)"
+        }
+        return "\(dateParts.month ?? 0)月\(dateParts.day ?? 0)日"
+    }
+
     public static func displayText(
         for date: Date,
         now: Date = Date(),

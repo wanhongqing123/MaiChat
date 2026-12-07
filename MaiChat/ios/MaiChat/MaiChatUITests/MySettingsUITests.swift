@@ -266,6 +266,81 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 
+    @MainActor func testIMBarsAlignAcrossInteractiveBackAndKeepDraft() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_BAR_ALIGNMENT_PROBES"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        let listHeader = app.otherElements["im-list-header-frame"]
+        let listBottom = app.otherElements["im-list-bottom-bar-frame"]
+        XCTAssertTrue(listHeader.waitForExistence(timeout: 5))
+        XCTAssertTrue(listBottom.exists)
+        let top = listHeader.frame.maxY, bottom = listBottom.frame.minY
+        capture(app, "im-bars-list-boundaries")
+        peer.tap()
+        let chatHeader = app.otherElements["im-chat-header-frame"]
+        let composer = app.otherElements["im-chat-composer-frame"]
+        XCTAssertTrue(chatHeader.waitForExistence(timeout: 5))
+        XCTAssertTrue(composer.exists)
+        let metrics = XCTAttachment(string: "list_top=\(top) chat_top=\(chatHeader.frame.maxY) list_bottom=\(bottom) chat_bottom=\(composer.frame.minY)")
+        metrics.name = "im-bar-separator-y-coordinates"; metrics.lifetime = .keepAlways; add(metrics)
+        capture(app, "im-bars-chat-boundaries")
+        XCTAssertEqual(chatHeader.frame.maxY, top, accuracy: 0.5)
+        XCTAssertEqual(composer.frame.minY, bottom, accuracy: 0.5)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.45))
+        // 取消转场的UIKit生命周期由真实UIWindow测试覆盖；本槽核对真实页面
+        // 几何、完成返回及缓存草稿。手势中分隔线另保留录屏逐帧核对。
+        let editor = app.textViews["message-composer-text-view"]
+        editor.tap(); editor.typeText("Keep separator draft")
+        let timeline = app.scrollViews["im-message-timeline"]
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.3)).tap()
+        let keyboardHidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [keyboardHidden], timeout: 5), .completed)
+        XCTAssertEqual(composer.frame.minY, bottom, accuracy: 0.5)
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: peer)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 5), .completed)
+        XCTAssertEqual(listHeader.frame.maxY, top, accuracy: 0.5)
+        XCTAssertEqual(listBottom.frame.minY, bottom, accuracy: 0.5)
+        peer.tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Keep separator draft")
+        capture(app, "im-bars-return-and-cached-draft")
+    }
+
+    @MainActor func testConversationListShowsTimeTodayAndOnlyDatesForHistory() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test", "--im-list-date-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let current = app.buttons["im-conversation-date-peer-0"]
+        XCTAssertTrue(current.waitForExistence(timeout: 15))
+        XCTAssertTrue(current.label.contains("12:34"))
+        XCTAssertFalse(current.label.contains("12:34:56"))
+        let calendar = Calendar.current
+        for index in 1...3 {
+            let row = app.buttons["im-conversation-date-peer-\(index)"]
+            XCTAssertTrue(row.exists)
+            XCTAssertFalse(row.label.contains(":"), "非当天列表时间只显示日期")
+            let date = index == 3 ? calendar.date(byAdding: .year, value: -1, to: Date())!
+                                  : calendar.date(byAdding: .day, value: index == 1 ? -1 : -3, to: Date())!
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            let expected = index == 3 ? "\(parts.year!)/\(parts.month!)/\(parts.day!)"
+                                      : "\(parts.month!)月\(parts.day!)日"
+            XCTAssertTrue(row.label.contains(expected), row.label)
+        }
+        capture(app, "conversation-list-today-time-and-history-dates")
+    }
+
     @MainActor func testIMThumbnailsAlignWithBodyAndKeepTheirPreviewAnchor() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
