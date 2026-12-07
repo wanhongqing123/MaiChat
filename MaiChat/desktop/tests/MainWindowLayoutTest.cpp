@@ -402,6 +402,9 @@ private slots:
     void selectedConversationRowReachesTheListEdge();
     void selectedConversationRowReachesTheListEdgeWithScrollBar();
     void listScrollBarsAreNarrowAndStillScrollableAcrossZoomLevels();
+    void conversationSidebarRetainsViewportDuringStateRefresh();
+    void conversationSidebarRetainsHeldDragDuringStateRefresh();
+    void conversationSidebarRefreshRetainsSelectionAndUpdatesUnreadOrdering();
     void contactDirectoryStaysFlatUntilAGroupExists();
     void contactDirectoryShowsGroupsWithUngroupedLast();
     void clickingGroupHeaderCollapsesItsMembers();
@@ -998,6 +1001,199 @@ void MainWindowLayoutTest::listScrollBarsAreNarrowAndStillScrollableAcrossZoomLe
     QVERIFY(list != nullptr);
     QVERIFY2(!list->verticalScrollBar()->isVisible(), "只有一条会话时不该出现滚动条");
     QCOMPARE(list->viewport()->width(), list->width());
+}
+
+void MainWindowLayoutTest::conversationSidebarRetainsViewportDuringStateRefresh() {
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app(QStringLiteral("sidebar-refresh-owner"), std::move(client));
+    for (int i = 0; i < 60; ++i)
+        app.addContact(QStringLiteral("peer%1").arg(i, 2, 10, QLatin1Char('0')),
+                       QStringLiteral("Peer %1").arg(i, 2, 10, QLatin1Char('0')));
+    app.selectPeer(QStringLiteral("peer00"));
+    const auto selected = app.chatState().receiveText(QStringLiteral("peer00"), QStringLiteral("Selected conversation"));
+    const auto unread = app.chatState().receiveText(QStringLiteral("peer59"), QStringLiteral("Unread conversation"));
+    QVERIFY(app.chatState().updateMessageTime(selected.id, 2000));
+    QVERIFY(app.chatState().updateMessageTime(unread.id, 1000));
+    MainWindow window(app);
+    window.resize(1280, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+    QVERIFY(list);
+    QTRY_COMPARE(list->count(), 60);
+    QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), QStringLiteral("peer00"));
+    auto* bar = list->verticalScrollBar();
+    QVERIFY(bar->isVisible() && bar->maximum() > 0);
+    QVERIFY(dragScrollBarHandle(bar, 160));
+    QTRY_VERIFY(bar->value() > 0);
+    QVERIFY(list->visualItemRect(list->currentItem()).bottom() < 0);
+    const int position = bar->value();
+    const QModelIndex first = list->indexAt(QPoint(5, 1));
+    QVERIFY(first.isValid());
+    const QString firstPeer = first.data(Qt::UserRole).toString();
+    const int firstTop = list->visualRect(first).top();
+    const QString currentPeer = app.chatState().selectedPeerId();
+    QSignalSpy selectionChanges(&app, &RemoteIMApplication::selectionChanged);
+    const QString captureDirectory = qEnvironmentVariable("MAICHAT_CONVERSATION_SCROLL_CAPTURE_DIR");
+    const auto capture = [&](const QString& phase) {
+        const QModelIndex visible = list->indexAt(QPoint(5, 1));
+        qInfo("conversation_scroll phase=%s value=%d first=%s top=%d selected=%s", qPrintable(phase),
+              bar->value(), qPrintable(visible.data(Qt::UserRole).toString()),
+              visible.isValid() ? list->visualRect(visible).top() : 0,
+              qPrintable(app.chatState().selectedPeerId()));
+        return captureDirectory.isEmpty() || (QDir().mkpath(captureDirectory)
+            && window.grab().save(QDir(captureDirectory).filePath(QStringLiteral("sidebar-%1.png").arg(phase))));
+    };
+    QVERIFY(capture(QStringLiteral("before")));
+    for (int refresh = 0; refresh < 3; ++refresh) {
+        emit app.stateChanged();
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        // Capture before asserting so the failing implementation retains both
+        // the user's scrolled viewport and the refreshed, displaced viewport.
+        QVERIFY(capture(QStringLiteral("after-%1").arg(refresh)));
+        QCOMPARE(bar->value(), position);
+        const QModelIndex visible = list->indexAt(QPoint(5, 1));
+        QVERIFY(visible.isValid());
+        QCOMPARE(visible.data(Qt::UserRole).toString(), firstPeer);
+        QCOMPARE(list->visualRect(visible).top(), firstTop);
+        QCOMPARE(app.chatState().selectedPeerId(), currentPeer);
+        QVERIFY(list->currentItem());
+        QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), currentPeer);
+        QCOMPARE(selectionChanges.count(), 0);
+        QCOMPARE(app.chatState().unreadCount(QStringLiteral("peer59")), 1);
+        QListWidgetItem* unreadItem = nullptr;
+        for (int row = 0; row < list->count(); ++row)
+            if (list->item(row)->data(Qt::UserRole).toString() == QStringLiteral("peer59")) unreadItem = list->item(row);
+        QVERIFY(unreadItem);
+        QCOMPARE(unreadItem->data(Qt::UserRole + 4).toInt(), 1);
+    }
+}
+
+void MainWindowLayoutTest::conversationSidebarRetainsHeldDragDuringStateRefresh() {
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app(QStringLiteral("sidebar-held-drag-owner"), std::move(client));
+    for (int i = 0; i < 60; ++i)
+        app.addContact(QStringLiteral("peer%1").arg(i, 2, 10, QLatin1Char('0')),
+                       QStringLiteral("Peer %1").arg(i, 2, 10, QLatin1Char('0')));
+    app.selectPeer(QStringLiteral("peer00"));
+    MainWindow window(app);
+    window.resize(1280, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+    QVERIFY(list && list->currentItem());
+    auto* bar = list->verticalScrollBar();
+    QVERIFY(bar->isVisible() && bar->maximum() > 0);
+    QStyleOptionSlider option;
+    option.initFrom(bar);
+    option.orientation = bar->orientation();
+    option.minimum = bar->minimum();
+    option.maximum = bar->maximum();
+    option.sliderPosition = bar->sliderPosition();
+    option.sliderValue = bar->value();
+    option.pageStep = bar->pageStep();
+    option.singleStep = bar->singleStep();
+    const QRect handle = bar->style()->subControlRect(QStyle::CC_ScrollBar, &option,
+                                                     QStyle::SC_ScrollBarSlider, bar);
+    QVERIFY(!handle.isEmpty());
+    QSignalSpy selectionChanges(&app, &RemoteIMApplication::selectionChanged);
+    const QPoint from = handle.center();
+    const QPoint held = from + QPoint(0, 160);
+    QTest::mousePress(bar, Qt::LeftButton, Qt::NoModifier, from);
+    const auto releaseHeldHandle = qScopeGuard([bar, held] {
+        if (bar->isSliderDown()) QTest::mouseRelease(bar, Qt::LeftButton, Qt::NoModifier, held);
+    });
+    // Keep LeftButton in buttons throughout the gesture; QTest::mouseMove
+    // alone would exercise hovering instead of an active scrollbar drag.
+    QMouseEvent firstMove(QEvent::MouseMove, held, bar->mapToGlobal(held),
+                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(bar, &firstMove);
+    QCoreApplication::processEvents();
+    QVERIFY(bar->isSliderDown());
+    QVERIFY(bar->value() > 0);
+    QVERIFY(list->visualItemRect(list->currentItem()).bottom() < 0);
+    const int heldValue = bar->value();
+    const QModelIndex first = list->indexAt(QPoint(5, 1));
+    QVERIFY(first.isValid());
+    const QString firstPeer = first.data(Qt::UserRole).toString();
+    const int firstTop = list->visualRect(first).top();
+    emit app.stateChanged();
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    QVERIFY2(bar->isSliderDown(), "A passive refresh must not release the user's held scrollbar");
+    QCOMPARE(bar->value(), heldValue);
+    const QModelIndex retained = list->indexAt(QPoint(5, 1));
+    QVERIFY(retained.isValid());
+    QCOMPARE(retained.data(Qt::UserRole).toString(), firstPeer);
+    QCOMPARE(list->visualRect(retained).top(), firstTop);
+    const QPoint further = held + QPoint(0, 80);
+    QMouseEvent continuedMove(QEvent::MouseMove, further, bar->mapToGlobal(further),
+                              Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(bar, &continuedMove);
+    QCoreApplication::processEvents();
+    QVERIFY2(bar->value() > heldValue, "The same held gesture must continue scrolling after refresh");
+    QTest::mouseRelease(bar, Qt::LeftButton, Qt::NoModifier, further);
+    QVERIFY(!bar->isSliderDown());
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("peer00"));
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("peer00"));
+    QCOMPARE(selectionChanges.count(), 0);
+}
+
+void MainWindowLayoutTest::conversationSidebarRefreshRetainsSelectionAndUpdatesUnreadOrdering() {
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("sidebar-order-owner"), std::move(client));
+    for (int i = 0; i < 60; ++i)
+        app.addContact(QStringLiteral("peer%1").arg(i, 2, 10, QLatin1Char('0')),
+                       QStringLiteral("Peer %1").arg(i, 2, 10, QLatin1Char('0')));
+    app.selectPeer(QStringLiteral("peer00"));
+    const auto selected = app.chatState().receiveText(QStringLiteral("peer00"), QStringLiteral("Keep this conversation open"));
+    QVERIFY(app.chatState().updateMessageTime(selected.id, 1000));
+    MainWindow window(app);
+    window.resize(1280, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+    auto* title = window.findChild<QLabel*>(QStringLiteral("chatTitle"));
+    QVERIFY(list && title);
+    QTRY_COMPARE(list->count(), 60);
+    QVERIFY(dragScrollBarHandle(list->verticalScrollBar(), 160));
+    QVERIFY(list->visualItemRect(list->currentItem()).bottom() < 0);
+    const QModelIndex first = list->indexAt(QPoint(5, 1));
+    QVERIFY(first.isValid());
+    const QString firstPeer = first.data(Qt::UserRole).toString();
+    const int firstTop = list->visualRect(first).top();
+    QSignalSpy selectionChanges(&app, &RemoteIMApplication::selectionChanged);
+    emit fake->incomingText(QStringLiteral("peer59"), QStringLiteral("Promote this unread conversation"));
+    RemoteIMMessage latest;
+    QVERIFY(app.chatState().latestMessageWith(QStringLiteral("peer59"), &latest));
+    QVERIFY(app.chatState().updateMessageTime(latest.id, 9000));
+    emit app.stateChanged();
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), QStringLiteral("peer59"));
+    QCOMPARE(list->item(0)->data(Qt::UserRole + 4).toInt(), 1);
+    QCOMPARE(app.chatState().unreadCount(QStringLiteral("peer59")), 1);
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("peer00"));
+    QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("peer00"));
+    QCOMPARE(title->text(), QStringLiteral("Peer 00"));
+    QCOMPARE(selectionChanges.count(), 0);
+    const QModelIndex retained = list->indexAt(QPoint(5, 1));
+    QVERIFY(retained.isValid());
+    QCOMPARE(retained.data(Qt::UserRole).toString(), firstPeer);
+    QCOMPARE(list->visualRect(retained).top(), firstTop);
+    // A deliberate user selection must still open the reordered conversation
+    // and clear unread state after passive refresh has preserved browsing.
+    list->scrollToItem(list->item(0));
+    QCoreApplication::processEvents();
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      list->visualItemRect(list->item(0)).center());
+    QTRY_COMPARE(app.chatState().selectedPeerId(), QStringLiteral("peer59"));
+    QCOMPARE(app.chatState().unreadCount(QStringLiteral("peer59")), 0);
+    QCOMPARE(list->item(0)->data(Qt::UserRole + 4).toInt(), 0);
+    QCOMPARE(title->text(), QStringLiteral("Peer 59"));
+    QCOMPARE(selectionChanges.count(), 1);
 }
 
 // 同秒消息和状态刷新仍保持会话列表稳定倒序，避免仅因重绘而抖动。

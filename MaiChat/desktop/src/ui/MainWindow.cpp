@@ -4240,9 +4240,39 @@ void MainWindow::refreshGroupConversation() {
 
 void MainWindow::refreshContacts() {
   const QString selectedPeer = app_.chatState().selectedPeerId();
-  conversationList_->blockSignals(true);
-  conversationList_->clear();
-  int selectedRow = -1;
+  QSignalBlocker blocker(conversationList_);
+  auto *scroll = conversationList_->verticalScrollBar();
+  const int previousValue = scroll->value();
+  const auto itemKey = [](const QListWidgetItem *item) {
+    return (item->data(IsChatGroupRole).toBool() ? QStringLiteral("group:") : QStringLiteral("peer:"))
+        + item->data(UserIdRole).toString();
+  };
+  const auto *anchor = conversationList_->itemAt(QPoint(5, 1));
+  const QString anchorKey = anchor ? itemKey(anchor) : QString();
+  const int anchorTop = anchor ? conversationList_->visualItemRect(anchor).top() : 0;
+  QHash<QString, QListWidgetItem *> remaining;
+  for (int row = 0; row < conversationList_->count(); ++row) {
+    auto *item = conversationList_->item(row);
+    remaining.insert(itemKey(item), item);
+  }
+  int nextRow = 0;
+  QListWidgetItem *selectedItem = nullptr;
+  // Ordinary metadata/state refreshes must not reset the model's range or
+  // reselect an offscreen current item: both interrupt manual sidebar scrolling.
+  // Reuse stable identities; only real additions/removals/reordering change rows.
+  const auto ensureItem = [&](const QString &id, bool group) {
+    const QString key = (group ? QStringLiteral("group:") : QStringLiteral("peer:")) + id;
+    auto *item = remaining.take(key);
+    if (!item) {
+      item = new QListWidgetItem();
+      conversationList_->insertItem(nextRow, item);
+    } else if (conversationList_->row(item) != nextRow) {
+      conversationList_->takeItem(conversationList_->row(item));
+      conversationList_->insertItem(nextRow, item);
+    }
+    ++nextRow;
+    return item;
+  };
   QList<RemoteIMContact> contacts = app_.chatState().contacts();
 
   // 会话列表按「最近一条消息」倒序：有新消息的人排到最前面。
@@ -4290,7 +4320,7 @@ void MainWindow::refreshContacts() {
   for (const RemoteIMGroup& group : groups) {
     const auto messages = app_.groupMessages(group.groupId);
     const auto latest = messages.isEmpty() ? RemoteIMGroupMessage{} : messages.last();
-    auto *item = new QListWidgetItem();
+    auto *item = ensureItem(group.groupId, true);
     item->setSizeHint(QSize(0, UiZoom::s(76)));
     item->setData(UserIdRole, group.groupId);
     item->setData(IsChatGroupRole, true);
@@ -4301,13 +4331,12 @@ void MainWindow::refreshContacts() {
         ? QDateTime::fromMSecsSinceEpoch(latest.createdAtMillis).toString(QStringLiteral("HH:mm"))
         : QString());
     item->setData(UnreadRole, app_.groupUnreadCount(group.groupId));
-    conversationList_->addItem(item);
-    if (group.groupId == activeGroupId_) selectedRow = conversationList_->count() - 1;
+    if (group.groupId == activeGroupId_) selectedItem = item;
   }
 
   for (int index = 0; index < contacts.size(); ++index) {
     const RemoteIMContact &contact = contacts[index];
-    auto *item = new QListWidgetItem();
+    auto *item = ensureItem(contact.userId, false);
     item->setSizeHint(QSize(0, UiZoom::s(76)));
     const bool hasLatestMessage = latestByUserId.contains(contact.userId);
     const RemoteIMMessage latestMessage = latestByUserId.value(contact.userId);
@@ -4322,14 +4351,27 @@ void MainWindow::refreshContacts() {
                                                                : nullptr));
     item->setData(UnreadRole, app_.chatState().unreadCount(contact.userId));
     item->setData(AvatarUrlRole, contact.avatarUrl);
-    conversationList_->addItem(item);
     if (activeGroupId_.isEmpty() && contact.userId == selectedPeer)
-      selectedRow = groups.size() + index;
+      selectedItem = item;
   }
-  if (selectedRow >= 0)
-    conversationList_->setCurrentRow(selectedRow);
-  conversationList_->blockSignals(false);
+  for (auto *item : remaining) delete item;
+  if (conversationList_->currentItem() != selectedItem)
+    conversationList_->setCurrentItem(selectedItem);
   applyConversationFilter();
+  // Finish this refresh synchronously. A deferred restore could overwrite a
+  // later wheel/drag action. Keep top-of-list browsing at the top; otherwise
+  // retain the same visible conversation when newer rows move ahead of it.
+  conversationList_->doItemsLayout();
+  int restoredValue = previousValue;
+  if (previousValue > 0 && !anchorKey.isEmpty()) {
+    for (int row = 0; row < conversationList_->count(); ++row) {
+      auto *item = conversationList_->item(row);
+      if (item->isHidden() || itemKey(item) != anchorKey) continue;
+      restoredValue = scroll->value() + conversationList_->visualItemRect(item).top() - anchorTop;
+      break;
+    }
+  }
+  scroll->setValue(restoredValue);
 }
 
 void MainWindow::applyConversationFilter() {
