@@ -245,6 +245,17 @@ render_entity(MD_HTML* r, const MD_CHAR* text, MD_SIZE size,
     fn_append(r, text, size);
 }
 
+void
+md_entity_utf8(const MD_CHAR* text, MD_SIZE size,
+               void (*process_output)(const MD_CHAR*, MD_SIZE, void*), void* userdata)
+{
+    MD_HTML render;
+    memset(&render, 0, sizeof(render));
+    render.process_output = process_output;
+    render.userdata = userdata;
+    render_entity(&render, text, size, render_verbatim);
+}
+
 static void
 render_attribute(MD_HTML* r, const MD_ATTRIBUTE* attr,
                  void (*fn_append)(MD_HTML*, const MD_CHAR*, MD_SIZE))

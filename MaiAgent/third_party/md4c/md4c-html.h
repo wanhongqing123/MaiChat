@@ -60,6 +60,12 @@ int md_html(const MD_CHAR* input, MD_SIZE input_size,
             void (*process_output)(const MD_CHAR*, MD_SIZE, void*),
             void* userdata, unsigned parser_flags, unsigned renderer_flags);
 
+/* Decode one parser-provided MD_TEXT_ENTITY using the existing UTF-8 renderer
+ * rules, without HTML escaping. Output chunks are borrowed during the callback.
+ * Unknown entities remain literal; no parsing state is retained. */
+void md_entity_utf8(const MD_CHAR* text, MD_SIZE size,
+                    void (*process_output)(const MD_CHAR*, MD_SIZE, void*), void* userdata);
+
 
 #ifdef __cplusplus
     }  /* extern "C" { */

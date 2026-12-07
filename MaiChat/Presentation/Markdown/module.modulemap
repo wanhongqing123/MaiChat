@@ -1,0 +1,4 @@
+module MaiMarkdownC {
+    header "MaiMarkdown.h"
+    export *
+}

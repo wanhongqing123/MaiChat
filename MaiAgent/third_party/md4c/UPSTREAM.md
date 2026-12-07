@@ -17,3 +17,18 @@ renderers; other md4c consumers keep the existing default behavior.
 
 Regression coverage: desktop MarkdownDocumentTest and MarkdownRendererTest,
 including CJK supplementary characters, source preservation, code and escapes.
+
+## Local native presentation entry points (2026-12-08)
+
+`MD_FLAG_INLINE_ONLY` feeds raw line bounds into the existing inline resolver,
+without recognizing block syntax or rewriting the input. Native hosts that
+already split headings/lists/code blocks can reuse the same emphasis, escape,
+link and code handling. Default document parsing remains unchanged.
+
+`md_entity_utf8` exposes the existing entity renderer as a borrowed UTF-8 output
+callback so native attributed-text adapters do not maintain a second entity
+lookup/decoder. Input is a parser-provided entity; unknown entities stay literal.
+
+Both are opt-in and use the existing parser context cleanup. The shared native
+adapter is `MaiChat/Presentation/Markdown/MaiMarkdown.c`; each call owns its
+state and propagates callback cancellation without retaining input pointers.

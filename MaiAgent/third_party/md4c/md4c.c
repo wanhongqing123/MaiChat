@@ -6419,6 +6419,39 @@ md_process_doc(MD_CTX *ctx)
 
     MD_ENTER_BLOCK(MD_BLOCK_DOC, NULL);
 
+    /* Native presentation hosts already own their block layout. Feed the raw
+     * lines to the same inline resolver instead of rewriting Markdown input. */
+    if(ctx->parser.flags & MD_FLAG_INLINE_ONLY) {
+        MD_LINE* lines;
+        size_t count = 1;
+        size_t index = 0;
+        OFF start = 0;
+        for(off = 0; off < ctx->size; off++) {
+            if(ISNEWLINE(off)) {
+                count++;
+                if(CH(off) == _T('\r') && off+1 < ctx->size && CH(off+1) == _T('\n')) off++;
+            }
+        }
+        if(count > UINT_MAX || count > ((size_t)-1) / sizeof(MD_LINE)) return -1;
+        lines = (MD_LINE*) malloc(count * sizeof(MD_LINE));
+        if(lines == NULL) return -1;
+        for(off = 0; off < ctx->size; off++) {
+            if(ISNEWLINE(off)) {
+                lines[index].beg = start;
+                lines[index++].end = off;
+                if(CH(off) == _T('\r') && off+1 < ctx->size && CH(off+1) == _T('\n')) off++;
+                start = off+1;
+            }
+        }
+        lines[index].beg = start;
+        lines[index].end = ctx->size;
+        ret = md_process_normal_block_contents(ctx, lines, (MD_SIZE)count);
+        free(lines);
+        if(ret != 0) goto abort;
+        MD_LEAVE_BLOCK(MD_BLOCK_DOC, NULL);
+        return 0;
+    }
+
     while(off < ctx->size) {
         if(line == pivot_line)
             line = (line == &line_buf[0] ? &line_buf[1] : &line_buf[0]);
