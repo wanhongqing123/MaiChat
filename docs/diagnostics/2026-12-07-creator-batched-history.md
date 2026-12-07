@@ -69,3 +69,30 @@ Mac/iOS工作独立，本轮不碰普通IM活动行或MarkdownView产品代码�
 
 本轮只修改AgentChatPanel.cpp/h及其测试；没有Core、传输协议、模型上下文或移动端变更。
 正常Windows构建与私有包验证在冻结提交后追加；不替换用户运行App或公开505资产。
+
+## 冻结提交与正常包验收
+
+- 产品提交 `1d4e1addbf7a489880f0d5553fdb29e818330840` 已推main。候选完整回归仍保留
+  其原始base+raw-overlay身份；final/candidate-to-commit-proof.json逐文件核对归一化
+  源码与提交对象一致，不重写原结果或给旧日志换hash。128行仅为consumer临时参数，
+  已恢复正式32行并消费到干净同源提交。
+- 正常Release OFF/OFF maichat目标构建退出0，构建后windeployqt/运行依赖检查通过。
+  EXE191289856字节，SHA-256
+  `9b663ef71118c858a272b8d5330f3e4e01e7eb316e0102edd951585c073a2fbf`。
+- 私有staging与实际ZIP解压各87文件、37PE，逐文件摘要精等，无缺失导入。两份裸PATH
+  --smoke均退出0，实际App PID58440/58120，进程EXE/版本/已加载Qt来源核齐；
+  新执行known-folder探针及实际日志路径均在自有profile，不读取正常账号/聊天。
+- Windows验证ZIP262126553字节，SHA-256
+  `d4695ba4b5e7430d833d0b6a6922af9717391d66cc29e5137c0efcd974e83081`。
+  文件 `.cache/creator-batched-history-20261207/final/dist/MaiChat-win64-v5.0.5-20261207-1d4e1add.zip`
+  保留供下一步客户按原录屏步骤复验，未发布为公开505替代物；被后续版本替代后清理。
+- 已查看32行首批/整页及128行首批/回访四张真实自有窗口图，最新内容正常，补齐前后
+  阅读位置一致。所有非零尝试、压力负控制及原证据保留于本轮cache。
+- 再核对载荷摘要与绝对路径/非重解析点边界后，仅移除本任务staging/from-zip副本
+  870132102字节；保留最终ZIP、活动build、原日志和小证据。
+
+本记录完整平台验收范围为Windows；Mac按同一提交独立复验，结果以其真实回执为准。
+客户录屏那台机器未在此安装或测量，不把上述数字当现场数据。已运行App、用户数据、
+公开5.0.5、iOS/Android和暂停Skill/Qt补丁均未替换或改写。
+本轮仍以完整message为原子单位，单条巨表及endBatch布局不可抢占；8ms是消息之间的
+解析收口预算，不是每帧硬上限。Warm权威查询仍会同步执行，未声称全部性能问题归零。
