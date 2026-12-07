@@ -6059,13 +6059,16 @@ void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadin
 // controls. Revisiting it must retain those controls instead of recreating them.
 void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages_data() {
     QTest::addColumn<int>("sessionCount");
-    QTest::newRow("warm-two") << 2;
-    QTest::newRow("rotation-five") << 5;
-    QTest::newRow("text-twenty") << 20;
+    QTest::addColumn<int>("tableRows");
+    QTest::newRow("warm-two") << 2 << 0;
+    QTest::newRow("rotation-five") << 5 << 0;
+    QTest::newRow("text-twenty") << 20 << 0;
+    QTest::newRow("long-cjk-five") << 5 << 32;
 }
 
 void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     QFETCH(int, sessionCount);
+    QFETCH(int, tableRows);
     const int messageCount = sessionCount == 20 ? 8 : 80;
     const int toolsPerAnswer = sessionCount == 20 ? 0 : 12;
     const QString latestId = QStringLiteral("msg_ses_switch_a_%1").arg(messageCount - 1, 4, 10, QLatin1Char('0'));
@@ -6090,7 +6093,7 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
                 message.id = QStringLiteral("msg_%1_%2").arg(id).arg(index, 4, 10, QLatin1Char('0')).toStdString();
                 message.role = index % 2 == 0 ? MaiRole::User : MaiRole::Assistant;
                 message.created = message.completed = index + 1;
-                const QString text =
+                QString text =
                     message.role == MaiRole::User
                         ? QStringLiteral("Fixture request %1").arg(index)
                         : QStringLiteral("## Fixture result %1\n\n").arg(index) +
@@ -6101,6 +6104,39 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
                                   "|\n\n") +
                               QStringLiteral(
                                   "```cpp\nfor (int item = 0; item < 10; ++item) {\n    consume(item);\n}\n```\n");
+                if (message.role == MaiRole::Assistant && tableRows > 0) {
+                    // Keep message/tool counts identical while independently exercising
+                    // CJK table shaping and nested lists from long completed replies.
+                    text += QStringLiteral(
+                        "\n## 本地会话切换检查\n\n"
+                        "| 序号 | 观察项目 | 复现操作 | 验收结果 |\n"
+                        "| --- | --- | --- | --- |\n");
+                    for (int row = 0; row < tableRows; ++row) {
+                        text += QStringLiteral(
+                                    "| %1 | 第%2条回答的中文表格与多级清单 | "
+                                    "连续选择本地会话并返回原会话，检查较长正文的换行与阅读位置 | "
+                                    "正文、表格和工具结果保持完整，原消息控件继续复用 |\n")
+                                    .arg(row + 1).arg(index);
+                    }
+                    text += QStringLiteral("\n### 分组验收清单\n\n");
+                    for (int row = 0; row < tableRows; ++row) {
+                        const int step = row % 8;
+                        if (step == 0) {
+                            text += QStringLiteral(
+                                        "- 第%1组：重复执行本地会话切换，核对中文正文、表格和清单的显示状态。\n")
+                                        .arg(row / 8 + 1);
+                        } else if (step == 1 || step == 4) {
+                            text += QStringLiteral(
+                                        "  - 检查%1：保留当前阅读位置，逐项观察长文本换行和工具摘要是否稳定。\n")
+                                        .arg(row + 1);
+                        } else {
+                            text += QStringLiteral(
+                                        "    - 验收%1：返回原会话后继续阅读，确认条目顺序正确且内容没有缺失。\n")
+                                        .arg(row + 1);
+                        }
+                    }
+                    text += QLatin1Char('\n');
+                }
                 message.parts.push_back({"prt_" + message.id, MaiTextPart{text.toStdString()}, index + 1});
                 if (message.role == MaiRole::Assistant) {
                     for (int toolIndex = 0; toolIndex < toolsPerAnswer; ++toolIndex) {
