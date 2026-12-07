@@ -6,9 +6,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # Match the checked-in Xcode settings; build247 uses compact date-only history timestamps in conversation lists.
+    # Match the checked-in Xcode settings; build248 removes the conversation-list title while retaining aligned bars.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "247"
+    CURRENT_PROJECT_VERSION: "248"
 targets:
   MaiChat:
     type: application
