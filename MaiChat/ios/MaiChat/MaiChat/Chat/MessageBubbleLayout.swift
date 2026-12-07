@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 enum MessageBubbleMetrics {
     static let horizontalInset: CGFloat = 12
-    // 正文与工具摘要共用文字内边距，分组标题不能直接贴在画布边缘。
+    // 正文、媒体外沿和工具摘要共用内边距，不能让媒体/标题贴在画布边缘。
     static let textHorizontalInset: CGFloat = 13
     static let avatarSize: CGFloat = 28
 }

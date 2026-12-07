@@ -4059,7 +4059,9 @@ private struct MessageBubbleView: View {
                     .clipped()
                 }
             }
-            .padding(.horizontal, isVisualMedia || message.toolCard != nil ? 0 : MessageBubbleMetrics.textHorizontalInset)
+            // 接收媒体与正文共用左沿；发送媒体仍保留外置日期的原排布。
+            .padding(.horizontal, message.toolCard != nil || (isVisualMedia && message.direction == .outgoing)
+                     ? 0 : MessageBubbleMetrics.textHorizontalInset)
             .padding(.vertical, isVisualMedia || message.toolCard != nil ? 0 : 11)
             .background(isVisualMedia ? Color.clear : bubbleBackground,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))

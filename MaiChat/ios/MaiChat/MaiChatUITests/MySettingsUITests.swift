@@ -266,6 +266,55 @@ final class MySettingsUITests: XCTestCase {
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 
+    @MainActor func testIMThumbnailsAlignWithBodyAndKeepTheirPreviewAnchor() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-media-alignment-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let peer = app.buttons["im-conversation-bars-peer-34"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 15))
+        peer.tap()
+        let body = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "MEDIA ALIGN BODY")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        let thumbnails = app.buttons.matching(identifier: "remote-im-message-image")
+        XCTAssertEqual(thumbnails.count, 2)
+        let incoming = thumbnails.element(boundBy: 0)
+        let outgoing = thumbnails.element(boundBy: 1)
+        XCTAssertTrue(incoming.isHittable && outgoing.isHittable)
+        capture(app, "im-media-body-and-thumbnails")
+        guard let textX = renderedTextLeading(app.screenshot().image, in: body.frame,
+                                             viewport: app.frame, firstLine: false)
+        else { return XCTFail("需要正文真实文字像素作为对齐基准") }
+        XCTAssertEqual(incoming.frame.minX, textX, accuracy: 1.5,
+                       "接收缩略图边沿应与正文文字共用边距")
+        // 发送图片旁有独立日期，保持其原排布；不能把日期占宽误判成缩略图偏移。
+        XCTAssertGreaterThanOrEqual(outgoing.frame.minX, app.frame.minX)
+        XCTAssertLessThan(outgoing.frame.maxX, app.frame.maxX)
+        XCTAssertEqual(incoming.frame.width, outgoing.frame.width, accuracy: 0.1)
+        XCTAssertEqual(incoming.frame.height, outgoing.frame.height, accuracy: 0.1)
+        for index in 0..<2 {
+            let source = incoming.frame
+            incoming.tap()
+            let preview = app.images["remote-im-image-preview"]
+            XCTAssertTrue(preview.waitForExistence(timeout: 5))
+            capture(app, "im-media-aligned-preview-\(index)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.93)).tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: preview)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: incoming)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            XCTAssertEqual(incoming.frame.minX, source.minX, accuracy: 1)
+            XCTAssertEqual(incoming.frame.minY, source.minY, accuracy: 1)
+            XCTAssertEqual(incoming.frame.width, source.width, accuracy: 0.1)
+            XCTAssertEqual(incoming.frame.height, source.height, accuracy: 0.1)
+        }
+        capture(app, "im-media-preview-returned-to-aligned-thumbnail")
+    }
+
     @MainActor func testFailedIMReceiptDirectlyRetriesTheOriginalMessage() {
         continueAfterFailure = false
         let app = XCUIApplication()

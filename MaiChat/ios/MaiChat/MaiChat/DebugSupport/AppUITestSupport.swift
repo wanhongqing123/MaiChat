@@ -561,6 +561,30 @@ private struct AppBarsLayoutUITestRoot: View {
                             createdAt: Date(timeIntervalSince1970: Double(1001 + index))))
                     }
                 }
+                if ProcessInfo.processInfo.arguments.contains("--im-media-alignment-ui-test"),
+                   ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID"].flatMap(UUID.init(uuidString:)) != nil {
+                    let image = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 160)).image { context in
+                        UIColor.systemIndigo.setFill()
+                        context.fill(CGRect(x: 0, y: 0, width: 320, height: 160))
+                    }
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("owned-im-alignment.png")
+                    if let bytes = image.pngData(), (try? bytes.write(to: url)) != nil {
+                        contacts = [RemoteIMContact(userID: "bars-peer-34", displayName: "自有图片对齐会话")]
+                        let attachment = RemoteIMImageAttachment(localFilePath: url.path, width: 320, height: 160)
+                        messages = [
+                            RemoteIMMessage(fromUserID: "bars-peer-34", toUserID: owner,
+                                text: "图片对齐基准 MEDIA ALIGN BODY", direction: .incoming, status: .received,
+                                createdAt: Date(timeIntervalSince1970: 1000)),
+                            RemoteIMMessage(fromUserID: "bars-peer-34", toUserID: owner,
+                                text: "自有图片说明", imageAttachment: attachment,
+                                direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 1001)),
+                            RemoteIMMessage(fromUserID: owner, toUserID: "bars-peer-34", text: "",
+                                imageAttachment: attachment, direction: .outgoing, status: .sent,
+                                createdAt: Date(timeIntervalSince1970: 1002)),
+                        ]
+                        markdown = nil
+                    }
+                }
                 // Only this isolated Simulator scenario adds owned image/history
                 // samples; production message loading and actions stay unchanged.
                 if ProcessInfo.processInfo.arguments.contains("--im-message-menu-position-ui-test"),
@@ -846,7 +870,8 @@ private struct MaiChatSimulatorUITestEntry: View {
             } else if ProcessInfo.processInfo.arguments.contains("--app-bars-layout-ui-test") ||
                         ProcessInfo.processInfo.arguments.contains("--my-settings-ui-test") ||
                         ProcessInfo.processInfo.arguments.contains("--markdown-breaks-ui-test") ||
-                        ProcessInfo.processInfo.arguments.contains("--im-tool-timeline-ui-test") {
+                        ProcessInfo.processInfo.arguments.contains("--im-tool-timeline-ui-test") ||
+                        ProcessInfo.processInfo.arguments.contains("--im-media-alignment-ui-test") {
                 AppBarsLayoutUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--ai-screen-frames-ui-test") {
                 #if DEBUG
