@@ -19,3 +19,7 @@
 最终complete.xcresult/complete-ui.log：testIMBarsAlignAcrossInteractiveBackAndKeepDraft 1/0，18.216秒，静态两页top113/bottom832；输入短草稿收键盘后bottom仍832，完整右滑回列表后横线位置不变，重新进入缓存聊天保留原草稿。已查看complete-shots三张实际页面及complete-ui.mp4的contact sheet，手势中并排上下线同高，键盘升降/退出后无空白页。精确取消生命周期真实UIWindow测试1/0单列，不能合成短滑后辅助功能查询全通过。
 
 正常Release设备包4.0.4(247)构建成功（device-final-build.log），codesign --verify --deep --strict退出0，目标设备在签名profile内，profile有效至2027-10-22。可执行99776288字节，SHA256 db9666f315ed1d93b0d3deb9921ebcbac56bff33e802409c4e03eb90ae2785fb。后续仅改UI测试及文档，产品输入与此包一致。12月7日22时两次devicectl保数据安装尝试分别45/30秒超时，未获得安装成功回执，247尚未确认装上，更未确认启动；已请用户USB连接解锁保持亮屏。旧246安装/锁屏状态不代替本轮结果。正常包和原失败证据保留，未删除用户数据或替换Mac App。
+
+## 247真机安装补记（22:05）
+
+连接恢复后device-app-readback.json实际读回4.0.4(247)，安装目录BC030030-2AF8-460D-80AD-AB10E57C34A6/MaiChat.app，确认前两次命令超时不能等同安装未完成。正常无测试参数启动成功，PID23992与该bundle路径一致；22:04:54与22:05:18两次进程采样相同。实际devicectl抓取1290×2796真机画面已查看，正常账号聊天、居中标题及消息/工具/输入框正常显示；原数据保留，无卸载。该实图不提交个人消息。至此247安装和正常启动已核，手势逐帧及四日期样本验证仍是上述模拟器范围，不混称真机完整手势/双账号网络验收。

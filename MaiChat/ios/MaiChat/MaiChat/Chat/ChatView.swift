@@ -842,28 +842,24 @@ private struct HeaderView: View {
     @Binding var isActionsOpen: Bool
 
     var body: some View {
-        ZStack {
-            AppPageTitle("消息")
-                .foregroundStyle(AppAppearance.text)
-
-            HStack(spacing: 14) {
-                Spacer(minLength: 0)
-                Button {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        isActionsOpen.toggle()
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(AppTypography.symbol(size: 20, weight: .medium))
-                        .foregroundStyle(AppNavigationIconStyle.gradient)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+        // 列表只保留右侧操作；顶栏仍与聊天页共用高度，保证返回时分隔线同高。
+        HStack(spacing: 14) {
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    isActionsOpen.toggle()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("消息更多操作")
-                .accessibilityValue(isActionsOpen ? "已展开" : "已收起")
-                .accessibilityIdentifier("im-message-actions")
+            } label: {
+                Image(systemName: "plus")
+                    .font(AppTypography.symbol(size: 20, weight: .medium))
+                    .foregroundStyle(AppNavigationIconStyle.gradient)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("消息更多操作")
+            .accessibilityValue(isActionsOpen ? "已展开" : "已收起")
+            .accessibilityIdentifier("im-message-actions")
         }
         .padding(.horizontal, 16)
         .frame(height: RemoteIMBarMetrics.headerHeight)
