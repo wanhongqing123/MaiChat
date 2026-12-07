@@ -741,6 +741,16 @@ private slots:
     void intermediateProgressStaysVisibleAcrossToolsAndHistoryRestore();
     void consecutiveToolsShareDisclosureWithoutChangingReceipts();
     void busyComposerAcceptsOrderedSteeringWithoutStopping();
+    void coldHistoryAppearsInBatchesWithoutLosingMessageParts();
+    void coldHistoryBatchSwitchDoesNotLeakAndCachedPageResumes();
+    void coldHistoryBatchesPreserveScrollPosition_data();
+    void coldHistoryBatchesPreserveScrollPosition();
+    void coldHistoryBatchCallbacksCannotRestoreClearedMessages();
+    void coldHistoryOlderClickFinishesPendingPage_data();
+    void coldHistoryOlderClickFinishesPendingPage();
+    void coldHistoryBatchReadsRevisedPendingMessageFromStore();
+    void deferredHistoryRestoreDoesNotOverrideNewUserScroll();
+    void pendingHistoryWorkspaceChangeRefreshesAuthoritativeMetadata();
     void historyOpensLatestPageAndPrependsWithoutMovingReadingAnchor();
     void sessionSwitchRetainsUnchangedRenderedMessages_data();
     void sessionSwitchRetainsUnchangedRenderedMessages();
@@ -1803,6 +1813,7 @@ void AgentPanelSessionTest::importedHistoryShowsPassiveOriginalTextAcrossRestore
     panel.openSession(session);
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
+    QTRY_VERIFY(view->contains(id));
     view->selectAll();
     const QString shown = view->selectedText();
     QVERIFY(shown.contains(QStringLiteral("Owned original message\nSecond line")));
@@ -3150,6 +3161,7 @@ void AgentPanelSessionTest::subAgentCardsWaitForTheirHistoryPage() {
     auto* view = panel.findChild<MarkdownView*>();
     auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
     QVERIFY(view && older && !older->isHidden());
+    QTRY_VERIFY(view->contains(QStringLiteral("msg_sub_agent_paging_0005")));
     const QString card = QStringLiteral("sub-") + childId;
     QVERIFY(!view->contains(before));
     QVERIFY2(!view->contains(card), "A child whose spawn is outside the loaded history must not appear at the tail");
@@ -5993,6 +6005,475 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
     }
 }
 
+namespace {
+QString batchHistoryMessageId(const QString& session, int index) {
+    return QStringLiteral("msg_%1_%2").arg(session).arg(index, 4, 10, QLatin1Char('0'));
+}
+
+// Owned completed receipts exercise whole-message projection without executing
+// a tool or asking the model. Every row has content on both sides of its tool.
+bool writeBatchHistoryFixture(const QString& database, const QString& directory, const QStringList& sessions,
+                              int messageCount = 80) {
+    auto opened = makeMaiSqliteStore(database.toUtf8().toStdString());
+    if (!opened) return false;
+    auto store = std::move(opened.value());
+    for (const QString& id : sessions) {
+        MaiSession session;
+        session.id = id.toStdString();
+        session.directory = directory.toUtf8().toStdString();
+        session.created = session.updated = 1;
+        store->putSession(session);
+        for (int index = 0; index < messageCount; ++index) {
+            const QString messageId = batchHistoryMessageId(id, index);
+            MaiMessage message;
+            message.id = messageId.toStdString();
+            message.role = MaiRole::Assistant;
+            message.created = message.completed = index + 1;
+            const QString first = QStringLiteral("Owned batch row %1 begins.\n\n").arg(index) +
+                                  QStringLiteral("The retained reading anchor belongs to this completed message.\n\n")
+                                      .repeated(4);
+            const QString last = QStringLiteral("Owned batch row %1 ends after the tool.\n\n").arg(index) +
+                                 QStringLiteral("Its final text and quote footer must arrive with the same row.\n\n")
+                                     .repeated(2);
+            message.parts.push_back(
+                {(messageId + QStringLiteral("-first")).toStdString(), MaiTextPart{first.toStdString()}, index + 1});
+            MaiToolPart tool;
+            tool.callId = (messageId + QStringLiteral("-tool")).toStdString();
+            tool.tool = "exec_command";
+            tool.input = R"({"cmd":"owned batch fixture only"})";
+            tool.output = "Owned completed receipt";
+            tool.state = MaiToolState::Completed;
+            message.parts.push_back({tool.callId, std::move(tool), index + 1});
+            message.parts.push_back(
+                {(messageId + QStringLiteral("-last")).toStdString(), MaiTextPart{last.toStdString()}, index + 1});
+            store->putMessage(session.id, message);
+        }
+    }
+    return !store->lastWriteError().hasError();
+}
+
+int renderedBatchMessageCount(const MarkdownView& view, const QString& session) {
+    int count = 0;
+    for (int index = 0; index < 80; ++index)
+        count += view.contains(batchHistoryMessageId(session, index) + QStringLiteral("-first"));
+    return count;
+}
+
+QPushButton* batchHistoryFooter(const AgentChatPanel& panel, const QString& messageId) {
+    for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
+        if (button->property("messageId").toString() == messageId) return button;
+    return nullptr;
+}
+}  // namespace
+
+void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-history.db"));
+    const QString session = QStringLiteral("ses_batch_complete");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+
+    QSignalSpy pageReady(&panel, SIGNAL(historyPageReady(QString)));
+    QVERIFY(pageReady.isValid());
+    panel.openSession(session);
+    // No event-loop pumping before this observation: the cold synchronous work
+    // is six complete recent messages, independent of the full forty-row page.
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QCOMPARE(pageReady.count(), 0);
+    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 6);
+    for (int index = 0; index < 80; ++index) {
+        const QString messageId = batchHistoryMessageId(session, index);
+        const bool expected = index >= 74;
+        QCOMPARE(view->contains(messageId + QStringLiteral("-first")), expected);
+        QCOMPARE(view->contains(messageId + QStringLiteral("-last")), expected);
+        QCOMPARE(view->contains(messageId + QStringLiteral("-quote-action")), expected);
+    }
+
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    QTRY_COMPARE(pageReady.count(), 1);
+    QCOMPARE(pageReady.front().front().toString(), session);
+    qreal previousBottom = -1;
+    for (int index = 40; index < 80; ++index) {
+        const QString messageId = batchHistoryMessageId(session, index);
+        QVERIFY(view->contains(messageId + QStringLiteral("-last")));
+        QVERIFY(view->contains(messageId + QStringLiteral("-quote-action")));
+        const QRectF first = view->itemRect(messageId + QStringLiteral("-first"));
+        const QRectF last = view->itemRect(messageId + QStringLiteral("-last"));
+        const QRectF footer = view->itemRect(messageId + QStringLiteral("-quote-action"));
+        QVERIFY(first.top() >= previousBottom);
+        QVERIFY(last.top() >= first.bottom());
+        QVERIFY(footer.top() >= last.bottom());
+        previousBottom = footer.bottom();
+    }
+    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QTRY_VERIFY(view->isAtBottom());
+    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
+    QVERIFY(older && older->isVisible() && older->isEnabled());
+    older->click();
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 80);
+    // A full forty-row database page needs an empty-page probe to establish
+    // that no earlier history remains; this is the existing paging contract.
+    older->click();
+    QCOMPARE(renderedBatchMessageCount(*view, session), 80);
+    QVERIFY(older->isHidden());
+}
+
+void AgentPanelSessionTest::coldHistoryBatchSwitchDoesNotLeakAndCachedPageResumes() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-switch.db"));
+    const QString first = QStringLiteral("ses_batch_first");
+    const QString second = QStringLiteral("ses_batch_second");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {first, second}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+
+    panel.openSession(first);
+    QCOMPARE(renderedBatchMessageCount(*view, first), 6);
+    const QString latest = batchHistoryMessageId(first, 79);
+    QPointer<QPushButton> original = batchHistoryFooter(panel, latest);
+    QVERIFY(original);
+    // Leave while the first page's deferred work is still queued.
+    panel.openSession(second);
+    QCOMPARE(renderedBatchMessageCount(*view, second), 6);
+    QCOMPARE(renderedBatchMessageCount(*view, first), 0);
+    QTRY_COMPARE(renderedBatchMessageCount(*view, second), 40);
+    QCOMPARE(renderedBatchMessageCount(*view, first), 0);
+    QVERIFY(original && original->isHidden());
+
+    panel.openSession(first);
+    QCOMPARE(batchHistoryFooter(panel, latest), original.data());
+    QTRY_COMPARE(renderedBatchMessageCount(*view, first), 40);
+    QCOMPARE(renderedBatchMessageCount(*view, second), 0);
+    QVERIFY(original && original->isVisible());
+    int firstFooters = 0;
+    for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
+        firstFooters += button->property("messageId").toString().startsWith(QStringLiteral("msg_") + first +
+                                                                         QLatin1Char('_'));
+    QCOMPARE(firstFooters, 40);
+    QVERIFY(view->contains(batchHistoryMessageId(first, 40) + QStringLiteral("-last")));
+    QVERIFY(!view->contains(batchHistoryMessageId(first, 39) + QStringLiteral("-first")));
+}
+
+void AgentPanelSessionTest::coldHistoryBatchesPreserveScrollPosition_data() {
+    QTest::addColumn<bool>("followBottom");
+    QTest::newRow("reading-anchor") << false;
+    QTest::newRow("following-bottom") << true;
+}
+
+void AgentPanelSessionTest::coldHistoryBatchesPreserveScrollPosition() {
+    QFETCH(bool, followBottom);
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-scroll.db"));
+    const QString session = QStringLiteral("ses_batch_scroll");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    panel.openSession(session);
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    auto* bar = view->verticalScrollBar();
+    QVERIFY(bar->maximum() > 0);
+    const QString anchor = batchHistoryMessageId(session, 76) + QStringLiteral("-first");
+    if (followBottom)
+        view->scrollToBottom();
+    else
+        bar->setValue(qRound(view->itemRect(anchor).top()) + 10);
+    const qreal originalOffset = view->itemRect(anchor).top() - bar->value();
+    QCOMPARE(view->isAtBottom(), followBottom);
+
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    if (followBottom)
+        QTRY_VERIFY(view->isAtBottom());
+    else {
+        QTRY_VERIFY(qAbs(view->itemRect(anchor).top() - bar->value() - originalOffset) <= 2.0);
+        QVERIFY(!view->isAtBottom());
+    }
+}
+
+void AgentPanelSessionTest::coldHistoryBatchCallbacksCannotRestoreClearedMessages() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-clear.db"));
+    const QString session = QStringLiteral("ses_batch_clear");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    panel.openSession(session);
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(controller.agent().submit(MaiClearMessages{session.toStdString()}));
+    controller.agent().waitIdle();
+    panel.openSession(session);
+    QVERIFY(view->isEmpty());
+    bool callbacksVisited = false;
+    QTimer::singleShot(0, &panel, [&callbacksVisited] { callbacksVisited = true; });
+    QTRY_VERIFY(callbacksVisited);
+    QVERIFY(view->isEmpty());
+    QCOMPARE(renderedBatchMessageCount(*view, session), 0);
+    QVERIFY(controller.agent().listMessagesPage(session.toStdString(), {}, 40).empty());
+}
+
+void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage_data() {
+    QTest::addColumn<int>("messageCount");
+    QTest::newRow("full-page-before-older-page") << 80;
+    QTest::newRow("short-page-finish-and-hide") << 10;
+}
+
+void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage() {
+    QFETCH(int, messageCount);
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-older.db"));
+    const QString session = QStringLiteral("ses_batch_older");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}, messageCount));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
+    QVERIFY(view && older);
+    panel.openSession(session);
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QPointer<QPushButton> original = batchHistoryFooter(panel, batchHistoryMessageId(session, messageCount - 1));
+    QVERIFY(original);
+
+    // A user click may consume one small pending batch or leave the queued fill
+    // to do it. It must never skip that page and fetch older database rows.
+    older->click();
+    const int afterClick = renderedBatchMessageCount(*view, session);
+    QVERIFY(afterClick >= 6 && afterClick <= qMin(12, messageCount));
+    const int currentPageStart = qMax(0, messageCount - 40);
+    for (int index = 0; index < currentPageStart; ++index) {
+        const QString messageId = batchHistoryMessageId(session, index);
+        QVERIFY(!view->contains(messageId + QStringLiteral("-first")));
+        QVERIFY(!view->contains(messageId + QStringLiteral("-last")));
+        QVERIFY(!view->contains(messageId + QStringLiteral("-quote-action")));
+    }
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), qMin(40, messageCount));
+
+    // Verify the pending page before allowing a second, ordinary older-page
+    // request; then verify that its cursor did not skip or duplicate a row.
+    for (int pass = 0; pass < (messageCount > 40 ? 2 : 1); ++pass) {
+        const int firstIndex = pass == 0 ? currentPageStart : 0;
+        qreal previousBottom = -1;
+        for (int index = firstIndex; index < messageCount; ++index) {
+            const QString messageId = batchHistoryMessageId(session, index);
+            QVERIFY(view->contains(messageId + QStringLiteral("-first")));
+            QVERIFY(view->contains(messageId + QStringLiteral("-last")));
+            QVERIFY(view->contains(messageId + QStringLiteral("-quote-action")));
+            const QRectF first = view->itemRect(messageId + QStringLiteral("-first"));
+            const QRectF last = view->itemRect(messageId + QStringLiteral("-last"));
+            const QRectF footer = view->itemRect(messageId + QStringLiteral("-quote-action"));
+            QVERIFY(first.top() >= previousBottom);
+            QVERIFY(last.top() >= first.bottom());
+            QVERIFY(footer.top() >= last.bottom());
+            previousBottom = footer.bottom();
+        }
+        QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(),
+                 messageCount - firstIndex);
+        QCOMPARE(batchHistoryFooter(panel, batchHistoryMessageId(session, messageCount - 1)), original.data());
+        QVERIFY(original && original->isVisible());
+        if (pass == 0 && messageCount > 40) {
+            QVERIFY(older->isVisible() && older->isEnabled());
+            older->click();
+            QTRY_COMPARE(renderedBatchMessageCount(*view, session), messageCount);
+        }
+    }
+    if (messageCount > 40) {
+        // The second full page has eighty rows in total, but exhaustion is
+        // authoritative only after probing the following empty database page.
+        older->click();
+        QCOMPARE(renderedBatchMessageCount(*view, session), messageCount);
+    }
+    QVERIFY(older->isHidden());
+}
+
+void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-revised.db"));
+    const QString session = QStringLiteral("ses_batch_revised");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    panel.openSession(session);
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    const QString revisedId = batchHistoryMessageId(session, 40);
+    QVERIFY(!view->contains(revisedId + QStringLiteral("-first")));
+    const QString latest = batchHistoryMessageId(session, 79);
+    QPointer<QPushButton> original = batchHistoryFooter(panel, latest);
+    QVERIFY(original);
+
+    // Change this owned database before the first queued fill gets an event-loop
+    // turn. Its initial page snapshot must not replace the current stored row.
+    MaiMessage revised;
+    QVERIFY(controller.agent().getMessage(session.toStdString(), revisedId.toStdString(), revised));
+    const QString firstText = QStringLiteral("Authoritative revised first body for pending row 40.");
+    const QString lastText = QStringLiteral("Authoritative revised final body for pending row 40.");
+    const QString output = QStringLiteral("Authoritative revised receipt for pending row 40.");
+    for (MaiMessagePart& part : revised.parts) {
+        if (part.id == (revisedId + QStringLiteral("-first")).toStdString()) {
+            auto* body = std::get_if<MaiTextPart>(&part.body);
+            QVERIFY(body);
+            body->text = firstText.toStdString();
+        } else if (part.id == (revisedId + QStringLiteral("-last")).toStdString()) {
+            auto* body = std::get_if<MaiTextPart>(&part.body);
+            QVERIFY(body);
+            body->text = lastText.toStdString();
+        } else if (part.id == (revisedId + QStringLiteral("-tool")).toStdString()) {
+            auto* body = std::get_if<MaiToolPart>(&part.body);
+            QVERIFY(body);
+            body->output = output.toStdString();
+        }
+    }
+    {
+        auto opened = makeMaiSqliteStore(database.toUtf8().toStdString());
+        QVERIFY(opened);
+        auto store = std::move(opened.value());
+        store->putMessage(session.toStdString(), revised);
+        QVERIFY(!store->lastWriteError().hasError());
+    }
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    const QString text = selectedDocumentText(*view);
+    QVERIFY(text.contains(firstText));
+    QVERIFY(text.contains(lastText));
+    QVERIFY(!text.contains(QStringLiteral("Owned batch row 40 begins.")));
+    QVERIFY(!text.contains(QStringLiteral("Owned batch row 40 ends after the tool.")));
+    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QCOMPARE(batchHistoryFooter(panel, latest), original.data());
+    QVERIFY(original && original->isVisible());
+
+    AgentToolGroupWidget* owner = nullptr;
+    for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"))) {
+        auto* group = static_cast<AgentToolGroupWidget*>(button->parentWidget());
+        if (group->id() == revisedId + QStringLiteral("-tool")) owner = group;
+    }
+    QVERIFY(owner);
+    owner->setExpanded(true);
+    auto* detail = owner->findChild<QLabel*>(QStringLiteral("agentToolDetail"));
+    QVERIFY(detail);
+    auto* disclosure = detail->parentWidget()->findChild<QPushButton*>(QStringLiteral("agentToolDisclosure"));
+    QVERIFY(disclosure);
+    disclosure->click();
+    QVERIFY2(detail->text().contains(output), qPrintable(detail->text()));
+    QVERIFY(!detail->text().contains(QStringLiteral("Owned completed receipt")));
+}
+
+void AgentPanelSessionTest::deferredHistoryRestoreDoesNotOverrideNewUserScroll() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const QString database = storage.filePath(QStringLiteral("batch-new-scroll.db"));
+    const QString session = QStringLiteral("ses_batch_new_scroll");
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
+    QVERIFY(view && older);
+    panel.openSession(session);
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    QCoreApplication::processEvents();
+    QVERIFY(older->isVisible() && older->isEnabled());
+
+    older->click();
+    const int afterClick = renderedBatchMessageCount(*view, session);
+    QVERIFY(afterClick > 40 && afterClick <= 46);
+    auto* bar = view->verticalScrollBar();
+    const int restoredPosition = bar->value();
+    const QString anchor = batchHistoryMessageId(session, 60) + QStringLiteral("-first");
+    // The user moves after synchronous restoration, before its deferred retry.
+    // Later prepends may change content coordinates but must retain this choice.
+    bar->setValue(qRound(view->itemRect(anchor).top()) + 17);
+    QVERIFY(qAbs(bar->value() - restoredPosition) > view->viewport()->height());
+    QVERIFY(!view->isAtBottom());
+    const qreal expectedOffset = view->itemRect(anchor).top() - bar->value();
+
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 80);
+    QCoreApplication::processEvents();
+    const qreal actualOffset = view->itemRect(anchor).top() - bar->value();
+    QVERIFY2(qAbs(actualOffset - expectedOffset) <= 2.0,
+             qPrintable(QStringLiteral("Deferred restore replaced the new reading position: expected %1, actual %2")
+                            .arg(expectedOffset).arg(actualOffset)));
+    QVERIFY(!view->isAtBottom());
+}
+
+void AgentPanelSessionTest::pendingHistoryWorkspaceChangeRefreshesAuthoritativeMetadata() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    QDir workspaces(storage.path());
+    QVERIFY(workspaces.mkdir(QStringLiteral("workspace-a")));
+    QVERIFY(workspaces.mkdir(QStringLiteral("workspace-b")));
+    const QString firstDirectory = QFileInfo(workspaces.filePath(QStringLiteral("workspace-a"))).canonicalFilePath();
+    const QString secondDirectory = QFileInfo(workspaces.filePath(QStringLiteral("workspace-b"))).canonicalFilePath();
+    const QString database = storage.filePath(QStringLiteral("batch-workspace.db"));
+    const QString session = QStringLiteral("ses_batch_workspace");
+    QVERIFY(writeBatchHistoryFixture(database, firstDirectory, {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    auto* workspaceButton = panel.findChild<QPushButton*>(QStringLiteral("agentChooseWorkspaceButton"));
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    QVERIFY(view && workspaceButton && editor);
+    panel.openSession(session);
+    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(workspaceButton->toolTip().contains(QDir::toNativeSeparators(firstDirectory)));
+    const QString draft = QStringLiteral("Keep this owned draft while the pending workspace changes.");
+    editor->setPlainText(draft);
+
+    // Remote workspace changes use this public controller path without opening
+    // the panel again. The next fill must reconcile metadata from the same store.
+    QVERIFY(controller.setSessionDirectory(session, secondDirectory));
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    QTRY_VERIFY(workspaceButton->toolTip().contains(QDir::toNativeSeparators(secondDirectory)));
+    QVERIFY(!workspaceButton->toolTip().contains(QDir::toNativeSeparators(firstDirectory)));
+    QTRY_COMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    for (int index = 0; index < 80; ++index) {
+        const QString messageId = batchHistoryMessageId(session, index);
+        const bool expected = index >= 40;
+        QCOMPARE(view->contains(messageId + QStringLiteral("-first")), expected);
+        QCOMPARE(view->contains(messageId + QStringLiteral("-last")), expected);
+        QCOMPARE(view->contains(messageId + QStringLiteral("-quote-action")), expected);
+    }
+    QCOMPARE(panel.sessionId(), session);
+    QCOMPARE(editor->toPlainText(), draft);
+    QVERIFY(!controller.agent().isBusy(session.toStdString()));
+}
+
 void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadingAnchor() {
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
@@ -6029,7 +6510,7 @@ void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadin
     QVERIFY(view);
     QVERIFY(view->contains(QStringLiteral("msg_page_0120")));
     QVERIFY(!view->contains(QStringLiteral("msg_page_0080")));
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QTRY_COMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
     auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
     QVERIFY(older && !older->isHidden());
     QCoreApplication::processEvents();
@@ -6159,6 +6640,22 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     panel.resize(1100, 750);
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    const auto oldestPageFooter = [messageCount](const QString& session) {
+        return QStringLiteral("msg_%1_%2-quote-action")
+            .arg(session).arg(qMax(0, messageCount - 40), 4, 10, QLatin1Char('0'));
+    };
+    const auto captureSynchronousStage = [&panel](const QString& stage) {
+        const QString output = qEnvironmentVariable("MAICHAT_AGENT_EVIDENCE_DIR");
+        if (output.isEmpty()) return true;
+        if (!QDir().mkpath(output)) return false;
+        const QString name = QStringLiteral("session-switch-%1-%2.png")
+                                 .arg(QString::fromLatin1(QTest::currentDataTag()), stage);
+        // grab/save paints only this owned window and does not pump queued
+        // history fills, preserving the actual synchronous first-batch state.
+        return panel.grab().save(QDir(output).filePath(name));
+    };
     QElapsedTimer timer;
     const qint64 memoryBefore = fixturePrivateBytes();
     timer.start();
@@ -6168,23 +6665,35 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 coldUs = timer.nsecsElapsed() / 1000;
-    QCoreApplication::processEvents();
+    // Paint the synchronous first batch without draining queued history work;
+    // full-page completion is a separate event-loop measurement below.
+    view->viewport()->repaint();
     const qint64 coldPaintUs = timer.nsecsElapsed() / 1000;
+    // With evidence enabled, complete_us includes first-frame PNG capture/I/O;
+    // the synchronous open/paint timings above always end before that capture.
+    QVERIFY(captureSynchronousStage(QStringLiteral("cold-first-batch")));
+    QTRY_VERIFY(view->contains(oldestPageFooter(sessions[0])));
+    const qint64 coldCompleteUs = timer.nsecsElapsed() / 1000;
+    QVERIFY(captureSynchronousStage(QStringLiteral("cold-page-complete")));
     QPointer<QPushButton> original;
     for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
         if (button->property("messageId").toString() == latestId) original = button;
     QVERIFY(original);
     for (int index = 1; index < sessions.size(); ++index) {
         panel.openSession(sessions[index]);
-        QCoreApplication::processEvents();
+        QTRY_VERIFY(view->contains(oldestPageFooter(sessions[index])));
     }
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 revisitUs = timer.nsecsElapsed() / 1000;
-    QCoreApplication::processEvents();
+    view->viewport()->repaint();
     const qint64 revisitPaintUs = timer.nsecsElapsed() / 1000;
+    QVERIFY(captureSynchronousStage(QStringLiteral("revisit-first-frame")));
+    QTRY_VERIFY(view->contains(oldestPageFooter(sessions[0])));
+    const qint64 revisitCompleteUs = timer.nsecsElapsed() / 1000;
     qInfo("switch_fixture read_us=%lld cold_us=%lld cold_paint_us=%lld revisit_us=%lld revisit_paint_us=%lld", readUs,
           coldUs, coldPaintUs, revisitUs, revisitPaintUs);
+    qInfo("switch_fixture cold_complete_us=%lld revisit_complete_us=%lld", coldCompleteUs, revisitCompleteUs);
     qInfo("switch_fixture sessions=%d retained=%d", sessionCount, original ? 1 : 0);
     qInfo("switch_fixture private_before=%lld private_after=%lld", memoryBefore, fixturePrivateBytes());
     QVERIFY2(original, "The reported five-session working set must reuse its unchanged rendered page");
@@ -6369,18 +6878,49 @@ void AgentPanelSessionTest::emptyCachedSessionCanLoadEarlierBackgroundHistory() 
         QVERIFY(controller.sendPrompt(first, QStringLiteral("Deferred fixture number %1").arg(index)));
         controller.agent().waitIdle();
     }
+    const int total = static_cast<int>(controller.agent().listMessages(first.toStdString()).size());
+    qInfo("empty_cached_fixture stored_messages=%d prompts=45", total);
+    QVERIFY(total > 40);
+    QSignalSpy pageReady(&panel, SIGNAL(historyPageReady(QString)));
+    QVERIFY(pageReady.isValid());
+    const auto currentPageReady = [&pageReady, &first] {
+        for (const auto& emission : pageReady)
+            if (!emission.isEmpty() && emission.front().toString() == first) return true;
+        return false;
+    };
     panel.openSession(first);
     auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(older && view);
     QVERIFY2(older->isVisible(), "A previously empty cached page must expose the older history received in background");
-    older->click();
-    QVERIFY(older->isVisible());
-    older->click();
-    QVERIFY(older->isHidden());
-    view->selectAll();
-    QVERIFY(view->selectedText().contains(QStringLiteral("Deferred fixture number 0")));
-    view->clearSelection();
+    QTRY_VERIFY(currentPageReady());
+    int remaining = qMax(0, total - 40);
+    const int olderPages = (remaining + 39) / 40;
+    qInfo("empty_cached_fixture older_pages=%d remaining_messages=%d", olderPages, remaining);
+    // SilentModel can finish without storing an assistant row. Bound the
+    // requests by authoritative Core rows rather than assuming two per prompt.
+    for (int page = 0; page < olderPages; ++page) {
+        QVERIFY(older->isVisible());
+        pageReady.clear();
+        older->click();
+        QTRY_VERIFY(currentPageReady());
+        remaining -= qMin(40, remaining);
+    }
+    QCOMPARE(remaining, 0);
+    if (total % 40 == 0) {
+        QVERIFY(older->isVisible());
+        pageReady.clear();
+        older->click();
+        QTRY_VERIFY(currentPageReady());
+    }
+    QTRY_VERIFY(older->isHidden());
+    QCOMPARE(controller.agent().listMessages(first.toStdString()).size(), static_cast<std::size_t>(total));
+    QVERIFY(!controller.agent().isBusy(first.toStdString()));
+    const QString text = selectedDocumentText(*view);
+    for (int index = 0; index < 45; ++index) {
+        const QRegularExpression exactMessage(QStringLiteral("\\bDeferred fixture number %1\\b").arg(index));
+        QVERIFY2(exactMessage.match(text).hasMatch(), qPrintable(exactMessage.pattern()));
+    }
 }
 
 void AgentPanelSessionTest::changedCompletedMessageRefreshesItsCachedPage() {

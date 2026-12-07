@@ -91,12 +91,17 @@ signals:
     // 会话列表该重拉了。三种时机：新建了一个、标题被自动填上了、
     // 一轮跑完（updated 变了，列表按它排序，位置会动）。
     void sessionListChanged();
+    // Delivered at a GUI event-loop boundary after the currently fetched page
+    // is fully projected and live controls are reconciled. It does not mean all
+    // stored history is loaded or painted, nor promise one event per request.
+    // Superseded page generations do not notify; a receiver may open another
+    // session or destroy this panel.
+    void historyPageReady(const QString& sessionId);
     void modelConfigurationRequested();
     void modelChangeRequested(const QString& model);
     void reasoningEffortChangeRequested(const QString& effort);
     void videoCircleRequested();
-    void videoCirclePublishRequested(const QString& completedCardJson,
-                                     const QString& sourcePath);
+    void videoCirclePublishRequested(const QString& completedCardJson, const QString& sourcePath);
     void cloudDriveSaveRequested(const QString& sourcePath);
 
 private:
@@ -110,12 +115,18 @@ private:
     class ToolGroupCard;
     class SubAgentCard;
 
-    // 冷页或历史已清空时重画；正常切换保留最近三个会话的页面与控件，
-    // 返回时只同步发生变化的消息。流式期间不能整页重建。
+    // 冷页先显示最近少量完整消息，其余分页内容在事件循环中分批补齐。
+    // 正常切换复用预算内的最近页面与控件；流式期间不能整页重建。
     void reloadFromStore();
     void saveConversationPage();
     void refreshConversationFromStore(const MaiSession& session);
-    void restoreConversationControls(bool activeAssistantHasVisibleActivity);
+    // Only an explicit session open follows the latest message. Background
+    // history batches reconcile live controls without moving a reading viewport.
+    void restoreConversationControls(bool activeAssistantHasVisibleActivity, bool scrollToLatest = true);
+    void schedulePendingHistory(int delayMs = 0);
+    void projectPendingHistory();
+    void updateEarlierMessagesVisibility();
+    void notifyHistoryPageReady();
     // Live failure detail can arrive before its outcome is persisted. Otherwise
     // restore only the latest recorded failure while idle; one page-local item
     // is shared by live updates and replay, without repeating a model request.

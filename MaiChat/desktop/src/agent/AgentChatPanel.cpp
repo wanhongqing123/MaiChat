@@ -1633,7 +1633,14 @@ struct AgentChatPanel::ConversationState {
     std::shared_ptr<MarkdownView::PageState> retainedPage;
     QString directory;
     QString oldestMessage;
+    // Store paging advances only when a DB page is fetched. Delayed live user
+    // events may expose older owners without advancing this contiguous cursor.
+    QString historyBeforeMessage;
     bool olderVisible = false;
+    // IDs follow the store's newest-first page order. Delayed projection reads
+    // authoritative owners again instead of replaying an obsolete tool/text body.
+    QStringList pendingHistoryIds;
+    bool hasEarlierHistory = false;
     QSet<QString> loadedMessageIds;
     QHash<QString, int> userTextCharacters;
     ThinkingLine* pendingThinking = nullptr;
@@ -1714,6 +1721,9 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     MarkdownView* view = nullptr;
     QPushButton* olderMessages = nullptr;
     quint64 historyGeneration = 0;
+    // Scheduling belongs to the active page generation, never a retained page.
+    // A canceled callback must not leave a restored conversation marked queued.
+    quint64 historyFillScheduledGeneration = 0;
     QWidget* welcomeView = nullptr;
     PromptEdit* editor = nullptr;
     QWidget* composerHost = nullptr;
@@ -3114,8 +3124,11 @@ void AgentChatPanel::saveConversationPage() {
         for (const QString& answer : runtime_->answers)
             runtime_->retainedSourceBytes += quint64(answer.capacity()) * sizeof(QChar);
         for (const ToolCard* card : runtime_->toolCards) runtime_->retainedSourceBytes += card->retainedSourceBytes();
-        for (const SubAgentCard* card : runtime_->subAgentCards) runtime_->retainedSourceBytes += card->retainedSourceBytes();
-        runtime_->retainedSourceBytes += quint64(runtime_->loadedMessageIds.size() + runtime_->messageShapes.size()) * 512;
+        for (const SubAgentCard* card : runtime_->subAgentCards)
+            runtime_->retainedSourceBytes += card->retainedSourceBytes();
+        runtime_->retainedSourceBytes += quint64(runtime_->loadedMessageIds.size() + runtime_->messageShapes.size() +
+                                                 runtime_->pendingHistoryIds.size()) *
+                                         512;
         auto saved = std::make_shared<ConversationState>(std::move(static_cast<ConversationState&>(*runtime_)));
         saved->retainedPage = runtime_->view->takePage();
         if (exists) {
@@ -3174,15 +3187,23 @@ void AgentChatPanel::reloadFromStore() {
     auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
     profile.mark("store_read");
     runtime_->oldestMessage = page.empty() ? QString() : fromUtf8(page.back().id);
-    runtime_->olderMessages->setVisible(page.size() == 40);
-    for (auto it = page.rbegin(); it != page.rend(); ++it)
-        activeAssistantHasVisibleActivity |= appendStoredMessage(*it, selectedSession);
+    runtime_->historyBeforeMessage = runtime_->oldestMessage;
+    runtime_->hasEarlierHistory = page.size() == 40;
+    const std::size_t firstBatch = qMin<std::size_t>(6, page.size());
+    for (std::size_t index = firstBatch; index < page.size(); ++index)
+        runtime_->pendingHistoryIds.append(fromUtf8(page[index].id));
+    updateEarlierMessagesVisibility();
+    for (std::size_t index = firstBatch; index > 0; --index)
+        activeAssistantHasVisibleActivity |= appendStoredMessage(page[index - 1], selectedSession);
 
     profile.mark("project_messages");
     runtime_->view->endBatchUpdates();
     profile.mark("markdown_layout");
     restoreConversationControls(activeAssistantHasVisibleActivity);
     profile.mark("controls");
+    // Match the ordinary IM first-paint opportunity before filling its window.
+    schedulePendingHistory(30);
+    notifyHistoryPageReady();
 }
 
 void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
@@ -3200,8 +3221,16 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     profile.mark("anchor_check");
     const auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
     profile.mark("store_read");
+    if (runtime_->historyBeforeMessage.isEmpty() && !page.empty()) {
+        // An initially empty page can gain live widgets before it is retained.
+        // Establish its cursor from this authoritative DB page without replacing
+        // those widgets or inferring a boundary from delayed display events.
+        runtime_->historyBeforeMessage = fromUtf8(page.back().id);
+        runtime_->hasEarlierHistory = page.size() == 40;
+    }
     if (page.size() == 40 && std::none_of(page.cbegin(), page.cend(), [this](const MaiMessage& message) {
-            return runtime_->loadedMessageIds.contains(fromUtf8(message.id));
+            const QString id = fromUtf8(message.id);
+            return runtime_->loadedMessageIds.contains(id) || runtime_->pendingHistoryIds.contains(id);
         })) {
         // More than one complete page arrived while dormant. Start from a
         // contiguous recent page so the older-history cursor cannot skip a gap.
@@ -3213,6 +3242,7 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     QHash<QString, QByteArray> pageFingerprints;
     for (const MaiMessage& message : page) {
         const QString id = fromUtf8(message.id);
+        if (runtime_->pendingHistoryIds.contains(id) && !runtime_->loadedMessageIds.contains(id)) continue;
         const QByteArray fingerprint = storedMessageFingerprint(message);
         pageFingerprints.insert(id, fingerprint);
         const auto previous = runtime_->messageShapes.constFind(id);
@@ -3220,12 +3250,12 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
         const QStringList shape = storedMessageShape(message);
         const bool appendedOnly =
             previous->size() <= shape.size() && std::equal(previous->cbegin(), previous->cend(), shape.cbegin());
-        const bool changedUser = message.role == MaiRole::User &&
-                                 runtime_->messageFingerprints.value(id) != fingerprint;
-        const bool changedCompletedAnswer =
-            message.role == MaiRole::Assistant && message.completed != 0 &&
-            !runtime_->unfinishedMessages.contains(id) && runtime_->messageFingerprints.contains(id) &&
-            runtime_->messageFingerprints.value(id) != fingerprint;
+        const bool changedUser =
+            message.role == MaiRole::User && runtime_->messageFingerprints.value(id) != fingerprint;
+        const bool changedCompletedAnswer = message.role == MaiRole::Assistant && message.completed != 0 &&
+                                            !runtime_->unfinishedMessages.contains(id) &&
+                                            runtime_->messageFingerprints.contains(id) &&
+                                            runtime_->messageFingerprints.value(id) != fingerprint;
         // Completed media/PDF controls capture their artifact paths when they
         // are created. A changed completed receipt invalidates those derived
         // controls; ordinary in-progress completion still updates incrementally.
@@ -3241,8 +3271,14 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     runtime_->view->beginBatchUpdates();
     QSet<QString> refreshed;
     for (auto it = page.rbegin(); it != page.rend(); ++it) {
-        activeAssistantHasVisibleActivity |= appendStoredMessage(*it, session, pageFingerprints.value(fromUtf8(it->id)));
-        refreshed.insert(fromUtf8(it->id));
+        const QString id = fromUtf8(it->id);
+        // Returning before the initial fill finishes must not synchronously
+        // project the remaining thirty-four messages. Live events may already
+        // have exposed an owner; those displayed owners still reconcile now.
+        if (runtime_->pendingHistoryIds.contains(id) && !runtime_->loadedMessageIds.contains(id)) continue;
+        activeAssistantHasVisibleActivity |=
+            appendStoredMessage(*it, session, pageFingerprints.value(fromUtf8(it->id)));
+        refreshed.insert(id);
     }
     // Steering can place many user messages after the still-active assistant.
     // Refresh those explicitly retained in-progress owners even outside the
@@ -3259,9 +3295,12 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     profile.mark("markdown_layout");
     restoreConversationControls(activeAssistantHasVisibleActivity);
     profile.mark("controls");
+    updateEarlierMessagesVisibility();
+    schedulePendingHistory(30);
+    notifyHistoryPageReady();
 }
 
-void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleActivity) {
+void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleActivity, bool scrollToLatest) {
     const bool sessionBusy = runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId));
     setRunning(sessionBusy);
     refreshTurnFailureNotice();
@@ -3337,18 +3376,25 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
         if (button) button->setVisible(runtime_->cloudDriveAvailable);
     updateWelcomeVisibility();
     refreshContextSize();
-    // 切换会话时必须跳到该会话最新消息，不沿用上一会话的旧滚动位置。
-    runtime_->view->scrollToBottom();
-    const QString selected = runtime_->sessionId;
-    QTimer::singleShot(0, this, [this, selected] {
-        if (runtime_->sessionId == selected) runtime_->view->scrollToBottom();
-    });
+    if (scrollToLatest) {
+        // Explicit opens follow the latest message, while a user scroll made
+        // before the deferred layout must take precedence over this follow-up.
+        runtime_->view->scrollToBottom();
+        const QString selected = runtime_->sessionId;
+        const quint64 generation = runtime_->historyGeneration;
+        QTimer::singleShot(0, this, [this, selected, generation] {
+            if (runtime_->sessionId == selected && runtime_->historyGeneration == generation &&
+                runtime_->view->isAtBottom())
+                runtime_->view->scrollToBottom();
+        });
+    }
 }
 
 bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSession& selectedSession,
-                                        const QByteArray& snapshotFingerprint) {
+                                         const QByteArray& snapshotFingerprint) {
     const QString messageId = fromUtf8(message.id);
-    const QByteArray fingerprint = snapshotFingerprint.isEmpty() ? storedMessageFingerprint(message) : snapshotFingerprint;
+    const QByteArray fingerprint =
+        snapshotFingerprint.isEmpty() ? storedMessageFingerprint(message) : snapshotFingerprint;
     if (message.completed != 0 && runtime_->messageFingerprints.value(messageId) == fingerprint) return false;
     runtime_->messageFingerprints.insert(messageId, fingerprint);
     runtime_->messageShapes.insert(messageId, storedMessageShape(message));
@@ -3468,43 +3514,166 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
 }
 
 void AgentChatPanel::loadEarlierMessages() {
-    if (runtime_->sessionId.isEmpty() || runtime_->oldestMessage.isEmpty()) return;
+    if (runtime_->sessionId.isEmpty() || runtime_->historyBeforeMessage.isEmpty()) return;
+    // The fetched page's cursor already precedes its pending owners. Exhaust
+    // those identities before reading another page, otherwise a click skips them.
+    if (runtime_->pendingHistoryIds.isEmpty()) {
+        const auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId),
+                                                                         toUtf8(runtime_->historyBeforeMessage), 40);
+        if (!page.empty()) {
+            runtime_->historyBeforeMessage = fromUtf8(page.back().id);
+            if (runtime_->oldestMessage.isEmpty() || runtime_->historyBeforeMessage < runtime_->oldestMessage)
+                runtime_->oldestMessage = runtime_->historyBeforeMessage;
+        }
+        runtime_->hasEarlierHistory = page.size() == 40;
+        for (const MaiMessage& message : page) runtime_->pendingHistoryIds.append(fromUtf8(message.id));
+        updateEarlierMessagesVisibility();
+        if (page.empty()) {
+            const bool hasVisibleActivity =
+                runtime_->running && runtime_->pendingThinking == nullptr && runtime_->pendingQuestionId.isEmpty();
+            restoreConversationControls(hasVisibleActivity, false);
+            notifyHistoryPageReady();
+            return;
+        }
+    }
+    projectPendingHistory();
+}
+
+void AgentChatPanel::updateEarlierMessagesVisibility() {
+    runtime_->olderMessages->setVisible(runtime_->hasEarlierHistory || !runtime_->pendingHistoryIds.isEmpty());
+}
+
+void AgentChatPanel::notifyHistoryPageReady() {
+    if (!runtime_->pendingHistoryIds.isEmpty()) return;
+    const QString sessionId = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    // Open/reload callers may still be updating composer metadata above us.
+    // Deliver only after that stack unwinds so direct slots can safely replace
+    // the page or delete the panel without leaving a caller using its old state.
+    QTimer::singleShot(0, this, [this, sessionId, generation] {
+        if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation ||
+            !runtime_->pendingHistoryIds.isEmpty())
+            return;
+        emit historyPageReady(sessionId);
+    });
+}
+
+void AgentChatPanel::schedulePendingHistory(int delayMs) {
+    if (runtime_->pendingHistoryIds.isEmpty() ||
+        runtime_->historyFillScheduledGeneration == runtime_->historyGeneration)
+        return;
+    const QString sessionId = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    runtime_->historyFillScheduledGeneration = generation;
+    QTimer::singleShot(delayMs, this, [this, sessionId, generation] {
+        if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation) return;
+        runtime_->historyFillScheduledGeneration = 0;
+        projectPendingHistory();
+    });
+}
+
+void AgentChatPanel::projectPendingHistory() {
+    if (runtime_->pendingHistoryIds.isEmpty()) return;
+    ConversationLoadProfile profile("fill");
     flushAnswers();
     const QString sessionId = runtime_->sessionId;
     const quint64 generation = runtime_->historyGeneration;
+    MaiSession session;
+    if (!runtime_->controller->agent().getSession(toUtf8(sessionId), session)) {
+        runtime_->pendingHistoryIds.clear();
+        runtime_->hasEarlierHistory = false;
+        updateEarlierMessagesVisibility();
+        return;
+    }
+    if (runtime_->directory != fromUtf8(session.directory)) {
+        // Remote workspace changes use the Controller without reopening this
+        // panel. Re-enter the normal same-session path to refresh metadata and
+        // invalidate relative-path controls, while keeping the composer draft.
+        openSession(sessionId);
+        return;
+    }
+    profile.mark("metadata");
+
     auto* bar = runtime_->view->verticalScrollBar();
+    const bool followsBottom = runtime_->view->isAtBottom();
     QString anchor;
+    qreal anchorTop = 0;
     qreal offset = 0;
-    for (auto message = runtime_->messageItems.cbegin(); message != runtime_->messageItems.cend() && anchor.isEmpty();
-         ++message)
+    for (auto message = runtime_->messageItems.cbegin(); message != runtime_->messageItems.cend(); ++message)
         for (const QString& id : message.value()) {
+            if (!runtime_->view->contains(id)) continue;
             const QRectF frame = runtime_->view->itemRect(id);
-            if (runtime_->view->contains(id) && frame.bottom() > bar->value()) {
+            if (frame.bottom() > bar->value() && (anchor.isEmpty() || frame.top() < anchorTop)) {
                 anchor = id;
+                anchorTop = frame.top();
                 offset = frame.top() - bar->value();
-                break;
             }
         }
-    MaiSession session;
-    if (!runtime_->controller->agent().getSession(toUtf8(sessionId), session)) return;
-    const auto page =
-        runtime_->controller->agent().listMessagesPage(toUtf8(sessionId), toUtf8(runtime_->oldestMessage), 40);
+
+    // An old historical question can remove the current thinking row while it
+    // is projected. Reconcile it from the same live busy/question state after
+    // the batch; do not infer a new waiting period merely from older messages.
+    bool activeAssistantHasVisibleActivity =
+        runtime_->running && runtime_->pendingThinking == nullptr && runtime_->pendingQuestionId.isEmpty();
+    QElapsedTimer timer;
+    timer.start();
+    int ownersRead = 0;
+    int consumed = 0;
     runtime_->view->beginBatchUpdates();
-    for (auto it = page.rbegin(); it != page.rend(); ++it) appendStoredMessage(*it, session);
-    if (!page.empty()) runtime_->oldestMessage = fromUtf8(page.back().id);
-    runtime_->olderMessages->setVisible(page.size() == 40);
+    for (int count = 0; count < 6 && !runtime_->pendingHistoryIds.isEmpty(); ++count) {
+        const QString id = runtime_->pendingHistoryIds.takeFirst();
+        ++consumed;
+        MaiMessage message;
+        // No captured payload survives a turn/tool update, an edit or a cache
+        // round trip. Missing messages cannot be resurrected by a queued batch.
+        if (runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(id), message)) {
+            ++ownersRead;
+            activeAssistantHasVisibleActivity |= appendStoredMessage(message, session);
+        }
+        // Parsing one complete owner is atomic. Layout at endBatchUpdates may
+        // exceed this budget for a single huge table; it is not a frame deadline.
+        if (timer.nsecsElapsed() >= 8 * 1000 * 1000) break;
+    }
+    updateEarlierMessagesVisibility();
+    profile.mark("authority_projection");
     runtime_->view->endBatchUpdates();
-    refreshContextSize();
-    // Keep the actual visible item's offset, not a raw scroll value which changes
-    // when older rows are inserted. A new session invalidates the deferred layout.
-    const auto restore = [this, sessionId, generation, anchor, offset] {
-        if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation || anchor.isEmpty() ||
-            !runtime_->view->contains(anchor))
-            return;
-        runtime_->view->verticalScrollBar()->setValue(qRound(runtime_->view->itemRect(anchor).top() - offset));
+    profile.mark("layout");
+    restoreConversationControls(activeAssistantHasVisibleActivity, false);
+    profile.mark("controls");
+
+    // Keep the actual visible item's offset rather than a raw scroll value.
+    // Deferred widget geometry must not move another page or a cleared history.
+    const auto restore = [this, sessionId, generation, followsBottom, anchor, offset] {
+        if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation) return;
+        if (followsBottom)
+            runtime_->view->scrollToBottom();
+        else if (!anchor.isEmpty() && runtime_->view->contains(anchor))
+            runtime_->view->verticalScrollBar()->setValue(qRound(runtime_->view->itemRect(anchor).top() - offset));
     };
     restore();
-    QTimer::singleShot(0, this, restore);
+    const int expectedPosition = bar->value();
+    const int expectedMaximum = bar->maximum();
+    QTimer::singleShot(0, this,
+                       [this, sessionId, generation, followsBottom, expectedPosition, expectedMaximum, restore] {
+                           if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation) return;
+                           const auto* currentBar = runtime_->view->verticalScrollBar();
+                           // Queued geometry may clamp a position or advance an existing bottom
+                           // follower. A different reading position belongs to newer user input
+                           // and must not be replaced by this older batch's anchor.
+                           const bool clampedByGeometry = currentBar->maximum() != expectedMaximum &&
+                                                          expectedPosition > currentBar->maximum() &&
+                                                          currentBar->value() == currentBar->maximum();
+                           if (currentBar->value() == expectedPosition || clampedByGeometry ||
+                               (followsBottom && runtime_->view->isAtBottom()))
+                               restore();
+                       });
+    schedulePendingHistory();
+    profile.mark("viewport");
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+        qInfo("session_fill rendered=%lld pending=%lld consumed=%d owners_read=%d",
+              qint64(runtime_->loadedMessageIds.size()), qint64(runtime_->pendingHistoryIds.size()), consumed,
+              ownersRead);
+    notifyHistoryPageReady();
 }
 
 void AgentChatPanel::appendStoredUserMessage(const MaiMessage& message, const MaiSession& session) {
