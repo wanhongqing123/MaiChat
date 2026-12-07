@@ -318,6 +318,8 @@ private slots:
     void transientActivityFollowsOnlyActivityEventsAcrossConversationSwitches();
     void transientActivityStaysAfterNewOutgoingMessage();
     void activityDurationUsesMinutesAfterSixtySeconds();
+    void machineActivityStartsAtTheMessageBodyEdge_data();
+    void machineActivityStartsAtTheMessageBodyEdge();
     void videoCoverRetainsPhysicalPixels();
     void renamedHeaderButtonsKeepTheirCompactAppearance();
     void messageTextUsesNativeResolutionAndRegularBodyFont();
@@ -573,6 +575,80 @@ void MainWindowLayoutTest::activityDurationUsesMinutesAfterSixtySeconds() {
     auto* bubble = window.findChild<QWidget*>(QStringLiteral("remoteImActivityBubble"));
     QTRY_VERIFY(bubble != nullptr);
     QTRY_COMPARE(bubble->accessibleName(), QStringLiteral("正在执行1分2秒，任务总耗时6分57秒"));
+}
+
+void MainWindowLayoutTest::machineActivityStartsAtTheMessageBodyEdge_data() {
+    QTest::addColumn<qreal>("zoom");
+    QTest::addColumn<int>("kind");
+    for (const qreal zoom : {1.0, 2.0}) {
+        for (const auto kind : {RemoteIMActivityKind::MachineWorking, RemoteIMActivityKind::MachineThinking,
+                                RemoteIMActivityKind::MachineTool, RemoteIMActivityKind::MachineWaiting}) {
+            const QByteArray name = QStringLiteral("%1-%2").arg(static_cast<int>(kind)).arg(zoom).toLatin1();
+            QTest::newRow(name.constData()) << zoom << static_cast<int>(kind);
+        }
+    }
+}
+
+void MainWindowLayoutTest::machineActivityStartsAtTheMessageBodyEdge() {
+    QFETCH(qreal, zoom);
+    QFETCH(int, kind);
+    ScopedMessageHeaderFont fonts;
+    struct RestoreZoom {
+        qreal previous = UiZoom::factor();
+        ~RestoreZoom() { UiZoom::setFactor(previous); }
+    } restore;
+    UiZoom::setFactor(zoom);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
+    app.addContact(QStringLiteral("peer"), QStringLiteral("Peer"));
+    app.selectPeer(QStringLiteral("peer"));
+    emit fake->incomingText(QStringLiteral("peer"), QStringLiteral("正文对齐基准：上方文字与下方活动行共用左边界。"));
+    MainWindow window(app);
+    window.resize(1200, 800);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    emit fake->activityReceived(QStringLiteral("peer"),
+        RemoteIMActivitySignal{QStringLiteral("machine:alignment"), static_cast<RemoteIMActivityKind>(kind),
+                               true, 60000, 1, now - 13000, now - 75000});
+    auto* body = window.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    auto* activity = window.findChild<QWidget*>(QStringLiteral("remoteImActivityBubble"));
+    QVERIFY(body && activity);
+    QTRY_VERIFY(body->isVisible() && activity->isVisible() && body->width() > UiZoom::s(100));
+    QCoreApplication::processEvents();
+    // Measure actual ink, not QWidget frames: the old spinner was inset inside
+    // an already aligned row. Include its full stroke at both zoom factors.
+    const auto firstInk = [](QWidget* widget, int logicalWidth) {
+        const QImage pixels = widget->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        const qreal ratio = pixels.devicePixelRatio();
+        int first = pixels.width();
+        for (int y = 0; y < pixels.height(); ++y) {
+            for (int x = 0; x < qMin(pixels.width(), qCeil(logicalWidth * ratio)); ++x) {
+                const QColor color = pixels.pixelColor(x, y);
+                // Transparent spinner spokes still contribute visible ink on
+                // the white chat canvas; do not measure only the opaque spoke.
+                const auto visible = [alpha = color.alpha()](int channel) {
+                    return 255 - (255 - channel) * alpha / 255;
+                };
+                if (visible(color.red()) < 230 && visible(color.green()) < 230 && visible(color.blue()) < 230)
+                    first = qMin(first, x);
+            }
+        }
+        return first / ratio;
+    };
+    const qreal bodyX = body->mapTo(&window, QPoint()).x() + firstInk(body, UiZoom::s(100));
+    const qreal activityX = activity->mapTo(&window, QPoint()).x() + firstInk(activity, UiZoom::s(25));
+    qInfo("activity_alignment zoom=%.1f kind=%d body_x=%.2f spinner_x=%.2f", zoom, kind, bodyX, activityX);
+    const QString capture = qEnvironmentVariable("MAICHAT_ACTIVITY_ALIGNMENT_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+        QVERIFY(QDir().mkpath(capture));
+        QVERIFY(window.grab().save(QDir(capture).filePath(QStringLiteral("activity-%1-%2.png").arg(kind).arg(zoom))));
+    }
+    QVERIFY2(qAbs(activityX - bodyX) <= UiZoom::s(2), "Activity spinner must begin at the visible message body edge");
+    const QSize original = window.size();
+    window.resize(original + QSize(80, 40));
+    QTRY_COMPARE(activity->mapTo(&window, QPoint()).x(), body->mapTo(&window, QPoint()).x());
 }
 
 void MainWindowLayoutTest::transientActivityStaysAfterNewOutgoingMessage() {

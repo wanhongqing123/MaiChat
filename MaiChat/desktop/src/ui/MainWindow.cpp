@@ -287,7 +287,9 @@ protected:
       return;
     }
 
-    const QPointF center(UiZoom::s(23), height() / 2.0);
+    // 行布局已经与接收正文左边界对齐；转圈的外沿（含线宽）从这里开始，
+    // 不再叠加旧气泡的13px内边距，后方状态文字一起平移以保持原有间隔。
+    const QPointF center(UiZoom::s(10), height() / 2.0);
     const qreal innerRadius = UiZoom::s(4);
     const qreal outerRadius = UiZoom::s(9);
     const int activeSpoke = phase_ % 12;
@@ -310,7 +312,7 @@ protected:
     painter.setFont(font);
     painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
     painter.drawText(
-        QRectF(UiZoom::s(42), 0, width() - UiZoom::s(50), height()),
+        QRectF(UiZoom::s(29), 0, width() - UiZoom::s(37), height()),
         Qt::AlignVCenter | Qt::AlignLeft, statusText());
   }
 
