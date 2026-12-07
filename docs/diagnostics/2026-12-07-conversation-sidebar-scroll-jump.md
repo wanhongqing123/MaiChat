@@ -84,3 +84,12 @@ Full payload, cleanup and deployment boundaries are in
 `2026-12-07-windows-composer-video-drop.md`. Mac received the real source hashes
 and original MOV for independent native reproduction; no Mac result is inferred
 from this Windows proof.
+
+Mac native acceptance subsequently arrived and was read back from peer commits
+`2f5d6668d74ede7e8a076344ee4529a1947a09d6` / `fb8e4fddc860d640c2e5b0b595c3f1b86e2774ce`.
+Its Cocoa sidebar selection passed **10/0/0**: before and three refreshes retained
+value 914, peer11/top -50, selected peer00; held-drag and reorder/unread also passed.
+The peer inspected its actual before/after captures and built/smoked normal Release
+OFF/OFF successfully. See `2026-12-07-mac-sidebar-scroll-and-video-drop.md` for
+its independent record. The result is attributed to the Mac operator, not a local
+Windows execution; the user's running Mac App remains unchanged.

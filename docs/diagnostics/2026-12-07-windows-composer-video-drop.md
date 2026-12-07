@@ -102,5 +102,28 @@ smokes. The private ZIP remains in `final/dist/`. After proof, only the two owne
 staging/extraction directories (870,140,294 bytes) were removed; `cleanup.json`
 records the guarded manifest/hash checks. Raw failures, small evidence and active
 build output remain. User desktop Apps, account data, other-task artifacts and
-published 5.0.5 assets are unchanged. Mac shared-code native verification remains
-independent and pending its actual receipt.
+published 5.0.5 assets are unchanged. Mac shared-code verification is recorded below.
+
+## Received independent Mac acceptance
+
+Mac's actual Cocoa results for the same `005e4453` product are committed in
+`2f5d6668d74ede7e8a076344ee4529a1947a09d6`; exact Creator rows are added by
+`fb8e4fddc860d640c2e5b0b595c3f1b86e2774ce`. See
+`2026-12-07-mac-sidebar-scroll-and-video-drop.md`. Root read back both commits and
+checked the row counts against source; no Cocoa execution is claimed on Windows.
+
+Mac reports sidebar **10/0/0**, shared Composer **21/0/0**, IM video **8/0/0** and
+selected Creator **15/0/0**, plus normal Release OFF/OFF build and independent
+profile smoke exit 0. Mac EXE: 182,918,872 bytes, SHA-256
+`7482b99fcc2341fa324952f8c11321b69ce3ca5271736505f6ff643865899fdc`.
+The Windows-only OLE rows were not run on Mac; Finder native dragging remains
+untested. Neither user's running desktop App has been replaced.
+
+Creator's counts differ because selections differ: Mac runs the same 2 file-drop
+and 4 Copy rows, then `composerTextMimeUsesOnlyLiteralText` (6 rows) and
+`busyComposerAcceptsOrderedSteeringWithoutStopping` (1), plus init/cleanup (2),
+total 15. Windows' selection uses a different plain-text function and busy-drop
+function, total 10. This is not an unexplained platform/font count discrepancy.
+Peer receipt and source/document verification are retained in
+`.cache/video-drop-windows-20261207/received-mac-receipt.json` and
+`received-mac-validation.json`; the original receipt is preserved separately.
