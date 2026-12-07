@@ -2986,6 +2986,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         LinearLayout.LayoutParams bubbleParams = imageMessage || compact
             ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        // Align the actual image, caption and quote with normal message content.
+        // External margins keep the image's zero-padding, background-free surface;
+        // MaiImageMessageRow includes them when reserving room for date/status.
+        if (imageMessage) bubbleParams.setMargins(dp(13), 0, dp(13), 0);
         outer.addView(bubble, bubbleParams);
         if (toolCard == null && !usesInlineDate(message)) {
             TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);

@@ -156,4 +156,51 @@ public class MaiImageMessageRowTest {
         assertSame(fixture.bitmap, ((BitmapDrawable) fixture.image.getDrawable()).getBitmap());
         fixture.assertContained();
     }
+
+    @Test public void externalMarginsPreserveFittedContentMetadataAndWidthRestoration() {
+        for (boolean outgoing : new boolean[]{false, true}) {
+            for (int[] dimensions : new int[][]{{100, 300}, {400, 100}}) {
+                Fixture fixture = new Fixture(outgoing, dimensions[0], dimensions[1],
+                    "\u00b7 2026/11/04 23:13", null);
+                LinearLayout.LayoutParams bubbleParams = (LinearLayout.LayoutParams) fixture.bubble.getLayoutParams();
+                bubbleParams.setMargins(13, 0, 13, 0);
+                fixture.bubble.setLayoutParams(bubbleParams);
+                fixture.bubble.setPadding(3, 0, 5, 0);
+                LinearLayout imageBox = (LinearLayout) fixture.bubble.getChildAt(0);
+                imageBox.setPadding(2, 0, 4, 0);
+                TextView quote = new TextView(fixture.row.getContext());
+                // A short quote exercises the shared width constraint without
+                // legitimately widening the bubble beyond its fitted image.
+                quote.setText("Q");
+                fixture.bubble.addView(quote, 0, new LinearLayout.LayoutParams(-1, -2));
+                float aspect = (float) dimensions[0] / dimensions[1];
+                int narrowWidth = -1;
+                for (int width : new int[]{180, 240, 420}) {
+                    fixture.layout(width);
+                    fixture.assertAspect(aspect);
+                    fixture.assertContained();
+                    assertTrue("The leading external margin stays within the row", fixture.bubble.getLeft() >= 13);
+                    assertEquals("The trailing bubble margin remains before the date's own gap",
+                        fixture.bubble.getRight() + 13 + 6, fixture.date.getLeft());
+                    assertEquals("Only the image and explicit nested padding determine bubble width",
+                        fixture.image.getWidth() + 3 + 5 + 2 + 4, fixture.bubble.getWidth());
+                    assertTrue("The quote stays within the bubble content",
+                        quote.getRight() <= fixture.bubble.getWidth() - fixture.bubble.getPaddingRight());
+                    if (outgoing) {
+                        assertEquals("The pending indicator keeps the group aligned to the trailing edge",
+                            fixture.row.getWidth(), fixture.status.getRight());
+                    } else {
+                        assertEquals("Incoming content begins after its external margin", 13, fixture.bubble.getLeft());
+                    }
+                    if (width == 180) narrowWidth = fixture.image.getWidth();
+                }
+                assertTrue("Widening the row restores image width after metadata and margins constrained it",
+                    narrowWidth < fixture.image.getWidth());
+                assertEquals(dimensions[0] == 100 ? 60 : 220, fixture.image.getWidth());
+                assertEquals(dimensions[0] == 100 ? 180 : 55, fixture.image.getHeight());
+                assertSame("Width changes retain the original image bitmap", fixture.bitmap,
+                    ((BitmapDrawable) fixture.image.getDrawable()).getBitmap());
+            }
+        }
+    }
 }

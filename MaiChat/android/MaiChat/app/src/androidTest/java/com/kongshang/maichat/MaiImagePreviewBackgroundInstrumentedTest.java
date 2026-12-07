@@ -3,6 +3,8 @@
 package com.kongshang.maichat;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Instrumentation;
@@ -12,15 +14,22 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -28,6 +37,181 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class MaiImagePreviewBackgroundInstrumentedTest {
     private static final String PREVIEW_DESCRIPTION = "图片预览，单击关闭，双击缩放";
+
+    @Test public void isolatedProductionThumbnailCapturesItsFrameAndReturnsToTheSameRow() throws Exception {
+        // This test mounts an owned surface over the Activity. Never allow it to
+        // cover a real account's page or invoke its preview listener in production.
+        assertTrue("Thumbnail transition acceptance requires the isolated application ID",
+            BuildConfig.APPLICATION_ID.endsWith(".isolated"));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context target = instrumentation.getTargetContext();
+        assertEquals(BuildConfig.APPLICATION_ID, target.getPackageName());
+        File source = File.createTempFile("owned-image-preview-origin-", ".png", target.getCacheDir());
+        MainActivity activity = null;
+        Bitmap capture = null;
+        AtomicReference<LinearLayout> surface = new AtomicReference<>();
+        AtomicReference<View> row = new AtomicReference<>();
+        AtomicReference<ImageView> thumbnail = new AtomicReference<>();
+        try {
+            Bitmap marker = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888);
+            marker.eraseColor(Color.WHITE);
+            for (int y = 48; y < 72; y++) {
+                for (int x = 48; x < 72; x++) marker.setPixel(x, y, Color.MAGENTA);
+            }
+            try (FileOutputStream output = new FileOutputStream(source)) {
+                assertTrue("Write the owned opaque thumbnail image",
+                    marker.compress(Bitmap.CompressFormat.PNG, 100, output));
+            } finally {
+                marker.recycle();
+            }
+            activity = (MainActivity) instrumentation.startActivitySync(new Intent(target, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            instrumentation.waitForIdleSync();
+            MainActivity host = activity;
+            awaitStableHost(instrumentation, host);
+            instrumentation.runOnMainSync(() -> {
+                try {
+                    LinearLayout owned = new LinearLayout(host);
+                    owned.setOrientation(LinearLayout.VERTICAL);
+                    owned.setBackgroundColor(Color.WHITE);
+                    float density = host.getResources().getDisplayMetrics().density;
+                    owned.setPadding(Math.round(12 * density), Math.round(48 * density),
+                        Math.round(12 * density), Math.round(12 * density));
+                    RemoteIMMessage message = new RemoteIMMessage("owned-preview-peer", "owned-preview-owner", "",
+                        RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, 1796160000000L,
+                        new RemoteIMImageAttachment(source.getAbsolutePath(), 120, 120, source.length()), null);
+                    Method factory = MainActivity.class.getDeclaredMethod("messageBubble", RemoteIMMessage.class,
+                        RemoteIMContact.class, RemoteIMApprovalDisplayPolicy.State.class);
+                    factory.setAccessible(true);
+                    View productionRow = (View) factory.invoke(host, message, null,
+                        RemoteIMApprovalDisplayPolicy.State.AVAILABLE);
+                    owned.addView(productionRow, new LinearLayout.LayoutParams(-1, -2));
+                    // Mount the real production row without inserting a message,
+                    // selecting a peer, or changing any session/history storage.
+                    FrameLayout content = host.findViewById(android.R.id.content);
+                    content.addView(owned, new FrameLayout.LayoutParams(-1, -1));
+                    surface.set(owned);
+                    row.set(productionRow);
+                    thumbnail.set(findThumbnail(productionRow));
+                    assertNotNull("The production image branch owns a real thumbnail", thumbnail.get());
+                } catch (ReflectiveOperationException error) {
+                    throw new AssertionError("Mount the production image message row", error);
+                }
+            });
+            RectF before = new RectF();
+            capture = awaitSourceScreenshot(instrumentation, thumbnail.get(), before);
+            reportTransitionScreenshot(instrumentation, target, capture, "before");
+            capture.recycle();
+            capture = null;
+            instrumentation.runOnMainSync(() -> {
+                try {
+                    RectF displayed = MaiImagePreviewTransition.sourceFrame(thumbnail.get(), null);
+                    assertNotNull("The clicked thumbnail is attached and visibly laid out", displayed);
+                    assertTrue("Invoke the production thumbnail click listener", thumbnail.get().performClick());
+                    Field originField = MainActivity.class.getDeclaredField("galleryImageOrigin");
+                    originField.setAccessible(true);
+                    Object origin = originField.get(host);
+                    assertNotNull("The production click captures an image return origin", origin);
+                    Field frameField = MaiImagePreviewOrigin.class.getDeclaredField("screenFrame");
+                    frameField.setAccessible(true);
+                    assertFrameEquals("Captured origin uses the displayed image", displayed,
+                        (RectF) frameField.get(origin));
+                } catch (ReflectiveOperationException error) {
+                    throw new AssertionError("Read the production thumbnail's captured origin", error);
+                }
+            });
+            UiAutomation automation = instrumentation.getUiAutomation();
+            Rect viewport = new Rect();
+            capture = awaitPresentedPreview(automation, viewport);
+            reportTransitionScreenshot(instrumentation, target, capture, "preview");
+            assertPatch(capture, viewport.centerX(), viewport.centerY(), Color.MAGENTA,
+                "The opened production preview presents this owned image");
+            capture.recycle();
+            capture = null;
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            long deadline = SystemClock.uptimeMillis() + 10_000;
+            while (previewBounds(automation) != null && SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(100);
+            assertTrue("Back closes the production preview", previewBounds(automation) == null);
+            awaitStableHost(instrumentation, host);
+            RectF after = new RectF();
+            capture = awaitSourceScreenshot(instrumentation, thumbnail.get(), after);
+            reportTransitionScreenshot(instrumentation, target, capture, "after");
+            instrumentation.runOnMainSync(() -> {
+                assertSame("Returning retains the exact source row", row.get(), surface.get().getChildAt(0));
+                assertSame("Returning retains the exact source thumbnail", thumbnail.get(), findThumbnail(row.get()));
+                assertTrue("The retained row is still mounted", row.get().isAttachedToWindow());
+            });
+            assertFrameEquals("Returning restores the displayed source frame", before, after);
+        } finally {
+            if (capture != null) capture.recycle();
+            if (activity != null) {
+                MainActivity host = activity;
+                instrumentation.runOnMainSync(() -> {
+                    // The isolated package guard makes Activity teardown owned;
+                    // finish also disposes a preview if an assertion interrupted it.
+                    if (surface.get() != null && surface.get().getParent() instanceof ViewGroup)
+                        ((ViewGroup) surface.get().getParent()).removeView(surface.get());
+                    host.finish();
+                });
+                instrumentation.waitForIdleSync();
+            }
+            source.delete();
+        }
+    }
+
+    private static ImageView findThumbnail(View view) {
+        if (view instanceof MaiImageThumbnailView) return (ImageView) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                ImageView found = findThumbnail(group.getChildAt(index));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap awaitSourceScreenshot(Instrumentation instrumentation, ImageView thumbnail, RectF frame) {
+        long deadline = SystemClock.uptimeMillis() + 15_000;
+        AtomicReference<RectF> displayed = new AtomicReference<>();
+        while (SystemClock.uptimeMillis() < deadline) {
+            instrumentation.runOnMainSync(() -> displayed.set(
+                thumbnail.getDrawable() == null ? null : MaiImagePreviewTransition.sourceFrame(thumbnail, null)));
+            RectF observed = displayed.get();
+            Bitmap screenshot = observed == null ? null : instrumentation.getUiAutomation().takeScreenshot();
+            if (screenshot != null && isPatch(screenshot, Math.round(observed.centerX()),
+                    Math.round(observed.centerY()), Color.MAGENTA)) {
+                frame.set(observed);
+                return screenshot;
+            }
+            if (screenshot != null) screenshot.recycle();
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("The owned production thumbnail marker did not appear within 15 seconds");
+    }
+
+    private static void assertFrameEquals(String label, RectF expected, RectF observed) {
+        assertNotNull(label, observed);
+        assertEquals(label + " left", expected.left, observed.left, 1f);
+        assertEquals(label + " top", expected.top, observed.top, 1f);
+        assertEquals(label + " right", expected.right, observed.right, 1f);
+        assertEquals(label + " bottom", expected.bottom, observed.bottom, 1f);
+    }
+
+    private static void reportTransitionScreenshot(Instrumentation instrumentation, Context target,
+            Bitmap screenshot, String phase) throws Exception {
+        File directory = target.getExternalFilesDir("image-preview-background-regression");
+        assertNotNull("External app files retain transition evidence", directory);
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        File evidence = File.createTempFile("transition-" + phase + "-", ".png", directory);
+        try (FileOutputStream output = new FileOutputStream(evidence)) {
+            assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output));
+        }
+        Bundle result = new Bundle();
+        result.putString("imagePreviewTransition" + phase + "Screenshot", evidence.getAbsolutePath());
+        instrumentation.sendStatus(0, result);
+    }
 
     @Test public void completeWhiteImageHasBlackLetterboxingInProductionPreview() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
