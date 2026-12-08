@@ -356,6 +356,10 @@ private:
     QHash<QString, int> groupUnreadCounts_;
     QSet<QString> groupUnreadFromConversation_;
     QHash<QString, bool> groupHasEarlierLocal_;
+    // Database keyset progress is independent of SDK sequence/display order and
+    // isolated roaming arrivals, exactly like private historyPageCursors_.
+    QHash<QString, QPair<qint64, QString>> groupHistoryCursors_;
+    void loadRecentGroupHistory(const QString& groupId);
     QHash<QString, bool> groupHasEarlierRemote_;
     QHash<QString, qint64> groupOlderSequence_;
     QSet<QString> groupHistoryInFlight_;

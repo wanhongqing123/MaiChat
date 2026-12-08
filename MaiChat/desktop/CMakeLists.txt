@@ -1983,6 +1983,11 @@ target_link_libraries(tim_sdk_remote_im_client_test PRIVATE remote_im_core Qt6::
 add_executable(markdown_renderer_test tests/MarkdownRendererTest.cpp)
 target_link_libraries(markdown_renderer_test PRIVATE remote_im_core Qt6::Test)
 
+# Owned, headless keyset/order regression for ordinary group history.
+add_executable(group_history_order_test tests/GroupHistoryOrderTest.cpp)
+target_link_libraries(group_history_order_test PRIVATE remote_im_desktop_app Qt6::Test)
+add_test(NAME group_history_order_test COMMAND group_history_order_test)
+
 add_executable(local_message_database_test tests/LocalMessageDatabaseTest.cpp)
 target_include_directories(local_message_database_test PRIVATE ../../MaiAgent/third_party/sqlite)
 target_link_libraries(local_message_database_test PRIVATE remote_im_core mai_sqlite Qt6::Test)

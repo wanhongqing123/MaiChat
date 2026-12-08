@@ -266,12 +266,7 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
         state_.setContactGroups(database_->contactGroups());
         hasEarlierMessages_ = database_->loadRecentInto(state_, kConversationPreviewSize);
         groups_ = database_->groups();
-        for (const RemoteIMGroup& group : groups_) {
-            groupMessages_[group.groupId] = database_->groupMessagesBefore(
-                group.groupId, std::numeric_limits<qint64>::max(), QStringLiteral("~"), kGroupPageSize);
-            groupHasEarlierLocal_[group.groupId] = database_->groupMessageCount(group.groupId) >
-                groupMessages_.value(group.groupId).size();
-        }
+        for (const RemoteIMGroup& group : groups_) loadRecentGroupHistory(group.groupId);
     }
 }
 
@@ -566,12 +561,7 @@ void RemoteIMApplication::mergeGroup(const RemoteIMGroup& group) {
         !groupUnreadFromConversation_.contains(group.groupId))
         groupUnreadCounts_[group.groupId] = group.unreadCount;
     if (database_) database_->upsertGroup(group);
-    if (database_ && !groupMessages_.contains(group.groupId)) {
-        groupMessages_[group.groupId] = database_->groupMessagesBefore(
-            group.groupId, std::numeric_limits<qint64>::max(), QStringLiteral("~"), kGroupPageSize);
-        groupHasEarlierLocal_[group.groupId] = database_->groupMessageCount(group.groupId) >
-            groupMessages_.value(group.groupId).size();
-    }
+    if (database_ && !groupMessages_.contains(group.groupId)) loadRecentGroupHistory(group.groupId);
     if (pendingGroupPreviews_.contains(group.groupId))
         ingestGroupMessages({pendingGroupPreviews_.take(group.groupId)}, false);
 }
@@ -618,6 +608,8 @@ void RemoteIMApplication::refreshGroups() {
                 if (self->selectedGroupId_ == group.groupId) self->selectedGroupId_.clear();
                 if (self->database_) self->database_->removeGroup(group.groupId);
                 self->groupMessages_.remove(group.groupId);
+                self->groupHistoryCursors_.remove(group.groupId);
+                self->groupHasEarlierLocal_.remove(group.groupId);
                 self->pendingGroupPreviews_.remove(group.groupId);
                 self->groupUnreadCounts_.remove(group.groupId);
                 self->groupUnreadFromConversation_.remove(group.groupId);
@@ -820,24 +812,35 @@ void RemoteIMApplication::fetchGroupHistoryPage(const QString& groupId, qint64 b
     });
 }
 
+void RemoteIMApplication::loadRecentGroupHistory(const QString& groupId) {
+    if (!database_) return;
+    auto page = database_->groupMessagesBefore(groupId, std::numeric_limits<qint64>::max(), QStringLiteral("~"),
+                                               kGroupPageSize + 1);
+    const bool more = page.size() > kGroupPageSize;
+    if (more) page.removeFirst();
+    groupHasEarlierLocal_[groupId] = more;
+    if (!page.isEmpty()) groupHistoryCursors_[groupId] = {page.first().createdAtMillis, page.first().id};
+    groupMessages_[groupId] = std::move(page);
+}
+
 void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId) {
     if (groupHistoryInFlight_.contains(groupId)) return;
     auto& items = groupMessages_[groupId];
-    if (database_ && !items.isEmpty() && groupHasEarlierLocal_.value(groupId)) {
-        const auto& oldest = items.first();
-        const auto page = database_->groupMessagesBefore(groupId, oldest.createdAtMillis,
-                                                         oldest.id, kGroupPageSize);
-        groupHasEarlierLocal_[groupId] = page.size() == kGroupPageSize;
+    if (database_ && groupHistoryCursors_.contains(groupId) && groupHasEarlierLocal_.value(groupId)) {
+        const auto cursor = groupHistoryCursors_.value(groupId);
+        auto page = database_->groupMessagesBefore(groupId, cursor.first, cursor.second, kGroupPageSize + 1);
+        const bool more = page.size() > kGroupPageSize;
+        if (more) page.removeFirst();
+        groupHasEarlierLocal_[groupId] = more;
+        if (!page.isEmpty()) groupHistoryCursors_[groupId] = {page.first().createdAtMillis, page.first().id};
         for (const auto& message : page) {
-            if (std::none_of(items.cbegin(), items.cend(), [&message](const auto& old) {
-                    return old.id == message.id;
-                })) items.prepend(message);
+            if (std::none_of(items.cbegin(), items.cend(),
+                             [&message](const auto& old) { return old.id == message.id; }))
+                items.append(message);
         }
-        if (!page.isEmpty() && page.first().sequence > 1) {
-            const qint64 next = page.first().sequence - 1;
-            if (groupOlderSequence_.value(groupId) == 0 ||
-                groupOlderSequence_.value(groupId) > next) groupOlderSequence_[groupId] = next;
-        }
+        std::stable_sort(items.begin(), items.end(), groupMessageLess);
+        // Only an SDK response advances groupOlderSequence_. Local pages must
+        // never jump it past a gap between cached and remote-only messages.
         emit groupsChanged();
         if (!page.isEmpty()) return;
     }
