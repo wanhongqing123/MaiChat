@@ -30,6 +30,10 @@ public:
             if (movedOlder) queue();
         });
         connect(bar, &QAbstractSlider::actionTriggered, this, [this, bar](int) {
+            // ScrollArea may also translate a wheel into a scrollbar action.
+            // Classify that event once below; it must not bypass its modifiers
+            // or horizontal axis policy through this keyboard/scrollbar path.
+            if (wheelActionsSuppressed_) return;
             const int before = bar->value();
             if (bar->sliderPosition() > before) stop();
             const quint64 generation = generation_;
@@ -46,8 +50,19 @@ protected:
     bool eventFilter(QObject*, QEvent* event) override {
         if (event->type() == QEvent::Wheel) {
             const auto* wheel = static_cast<QWheelEvent*>(event);
-            if (wheel->angleDelta().y() < 0 || wheel->pixelDelta().y() < 0) stop();
-            else if (wheel->angleDelta().y() > 0 || wheel->pixelDelta().y() > 0) queue();
+            wheelActionsSuppressed_ = true;
+            const quint64 wheelEvent = ++wheelEvent_;
+            QTimer::singleShot(0, this, [this, wheelEvent] {
+                if (wheelEvent == wheelEvent_) wheelActionsSuppressed_ = false;
+            });
+            // Pixel deltas are authoritative on trackpads. Modified gestures
+            // belong to zoom/code horizontal scrolling, never history paging.
+            const QPoint delta = wheel->pixelDelta().isNull() ? wheel->angleDelta() : wheel->pixelDelta();
+            if (wheel->modifiers() != Qt::NoModifier || qAbs(delta.y()) <= qAbs(delta.x())) return false;
+            if (delta.y() < 0)
+                stop();
+            else if (delta.y() > 0)
+                queue();
         }
         return false;
     }
@@ -69,4 +84,6 @@ private:
     quint64 generation_ = 0;
     bool thumbHeld_ = false;
     int thumbStart_ = 0;
+    bool wheelActionsSuppressed_ = false;
+    quint64 wheelEvent_ = 0;
 };

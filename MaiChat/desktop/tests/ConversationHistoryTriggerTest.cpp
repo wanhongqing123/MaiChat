@@ -10,6 +10,8 @@ private slots:
     void onlyUpwardIntentLoads();
     void thumbDirectionAndNoMovementAreRespected();
     void heldThumbAndPageReplacementDoNotLoad();
+    void modifiedAndHorizontalWheelsDoNotLoad_data();
+    void modifiedAndHorizontalWheelsDoNotLoad();
 };
 
 static void wheel(QScrollArea& area, int delta) {
@@ -17,6 +19,36 @@ static void wheel(QScrollArea& area, int delta) {
     QWheelEvent event(point, point, {}, QPoint(0, delta), Qt::NoButton, Qt::NoModifier,
                       Qt::NoScrollPhase, false);
     QApplication::sendEvent(area.viewport(), &event);
+}
+
+void ConversationHistoryTriggerTest::modifiedAndHorizontalWheelsDoNotLoad_data() {
+    QTest::addColumn<QPoint>("angle");
+    QTest::addColumn<QPoint>("pixel");
+    QTest::addColumn<int>("modifiers");
+    QTest::newRow("control") << QPoint(0, 120) << QPoint() << int(Qt::ControlModifier);
+    QTest::newRow("shift-code-horizontal") << QPoint(0, 120) << QPoint() << int(Qt::ShiftModifier);
+    QTest::newRow("horizontal-angle") << QPoint(240, 120) << QPoint() << int(Qt::NoModifier);
+    QTest::newRow("horizontal-pixel") << QPoint(0, 120) << QPoint(30, 5) << int(Qt::NoModifier);
+}
+
+void ConversationHistoryTriggerTest::modifiedAndHorizontalWheelsDoNotLoad() {
+    QFETCH(QPoint, angle);
+    QFETCH(QPoint, pixel);
+    QFETCH(int, modifiers);
+    QObject owner;
+    QScrollArea area;
+    int loads = 0;
+    ConversationHistoryTrigger trigger(&area, &owner, [] { return true; }, [&] { ++loads; });
+    auto* bar = area.verticalScrollBar();
+    bar->setRange(0, 1000);
+    bar->setPageStep(300);
+    bar->setValue(100);
+    const QPointF point(area.viewport()->rect().center());
+    QWheelEvent event(point, point, pixel, angle, Qt::NoButton, Qt::KeyboardModifiers(modifiers), Qt::NoScrollPhase,
+                      false);
+    QApplication::sendEvent(area.viewport(), &event);
+    QTest::qWait(10);
+    QCOMPARE(loads, 0);
 }
 
 void ConversationHistoryTriggerTest::onlyUpwardIntentLoads() {

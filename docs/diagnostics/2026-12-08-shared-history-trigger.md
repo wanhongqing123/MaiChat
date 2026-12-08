@@ -11,3 +11,9 @@
 Windows 端检查最初附件时指出 sliderReleased 无条件 queue 的真实边界，正式源已补 up-only 控制。`ConversationHistoryTriggerTest` 用未 show 的 Qt 控件和 offscreen 平台验证：程序定位/上滚/下滚、available=false、thumb-down-release、no-movement、held-thumb、替换页面丢弃排队，三槽+init/cleanup 5/0、零 skip。没有抢占桌面，没有把该逻辑测试当作 Cocoa/Windows 原生手势验收。
 
 普通 IM 适配和独立后台 SQL 仍在 Mac 本任务 WIP；Windows 本地/远端 Creator 适配由 house-maichat 唯一负责，先消费此小提交以删除重复 wheel/阈值实现。它不包含尚未完成的 Creator 后台读取或新消息 UI 迁移，也不替换用户 App。
+
+## 修饰键和水平滚动控制
+
+house-maichat 后续指出 Ctrl 缩放、Shift 代码横滚和水平主导手势不可触发历史。新增四个真实事件控制在旧源全部失败（init/cleanup 2 pass、4 fail）：Ctrl 和 Shift 都实际触发两次，水平 angle 主导一次，水平 pixel 主导两次。除了 viewport wheel 的直接误判，QScrollArea 转出的 actionTriggered 也会旁路过滤。
+
+修正后以 pixel delta 优先，忽略所有带修饰键或非垂直主导的 wheel，并在该事件分派期间阻止它派生的 scrollbar action 再次请求分页；原事件仍交给原控件处理，代码横滚和缩放不会被吞掉。未 show/offscreen 的相同用例全套 9/0、零 skip，证据在 `.cache/desktop-history-links-20261208/wheel-controls-{red,green}.log`。没有执行 Cocoa 窗口、屏幕抓取或真实 App 验收。
