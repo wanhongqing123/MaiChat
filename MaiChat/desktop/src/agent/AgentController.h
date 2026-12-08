@@ -203,7 +203,19 @@ public:
     // GUI 线程读取最近请求的容量/整理快照；实时事件走缓存，冷会话从持久轮次恢复一次。
     std::optional<MaiContextStatus> contextStatus(const QString& sessionId) const;
 
+    struct ModelRetryProgress {
+        QString turnId;
+        MaiModelRetryStatus status;
+    };
+    // GUI-only presentation for the exact active turn; no storage or execution.
+    std::optional<ModelRetryProgress> modelRetryProgress(const QString& sessionId) const;
+
 signals:
+    // Typed Core recovery, delivered on this Controller's GUI thread. CLI detail
+    // is not a source of counts or connection-wait decisions.
+    void modelRequestRetrying(const QString& sessionId, const QString& turnId, int attempt,
+                              int limit, qint64 delayMs, bool waitingForConnection);
+    void modelRequestRetryCleared(const QString& sessionId, const QString& turnId);
     void contextStatusChanged(const QString& sessionId);
     // A management client can add the first task while the owner page is already visible.
     void sessionTaskCreated(const QString& sessionId);
@@ -257,6 +269,7 @@ signals:
     void contextImported(const QString& sessionId);
 
 private:
+    void clearModelRetryProgress(const QString& sessionId, const QString& turnId, const char* reason);
     void advanceSessionDisplayTitle(const QString& sessionId);
     bool submitPrompt(const QString& sessionId, const QString& text, const QStringList& imagePaths,
                       const QStringList& videoPaths, const QString& quotedMessageId, const QString& turnId,

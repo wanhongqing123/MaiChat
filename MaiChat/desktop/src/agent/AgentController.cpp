@@ -54,6 +54,7 @@
 #endif
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -259,6 +260,7 @@ struct AgentController::Runtime {
     }
 
     std::unique_ptr<MaiAgent> agent;
+    QHash<QString, ModelRetryProgress> modelRetries;
     MaiToolRegistry* tools = nullptr;  // Owned by agent; immutable after buildAgent.
     std::shared_ptr<DesktopComputerController> computer = std::make_shared<DesktopComputerController>();
     // 由 agent 持有，生命周期覆盖所有普通配置查询；不另建一份 wire/能力表。
@@ -1080,6 +1082,9 @@ bool AgentController::interrupt(const QString& sessionId, const QString& expecte
         return false;
     }
     emit turnInterrupted(sessionId, fromUtf8(turn));
+    QMetaObject::invokeMethod(this, [this, sessionId, turn] {
+        clearModelRetryProgress(sessionId, fromUtf8(turn), "stopped");
+    }, Qt::QueuedConnection);
     runtime_->computer->releaseInput(toUtf8(sessionId), turn);
     runtime_->enqueueSchedule(
         [this, id = toUtf8(sessionId)] { runtime_->scheduleRunner->finish(id, "Interrupted by user"); });
@@ -1185,6 +1190,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
     };
     if (event.type == MaiEventType::SessionCreated || event.type == MaiEventType::SessionDeleted) {
         if (event.type == MaiEventType::SessionDeleted) {
+            clearModelRetryProgress(sessionId, {}, "deleted");
             runtime_->contextStatuses.remove(sessionId);
             runtime_->contextStatusTurns.remove(sessionId);
         }
@@ -1195,6 +1201,49 @@ void AgentController::onEventQueued(const MaiEvent& event) {
     }
 
     switch (event.type) {
+        case MaiEventType::ModelRequestRetrying: {
+            if (!event.modelRetry || event.turnId.empty() ||
+                runtime_->agent->activeTurnId(event.sessionId) != event.turnId ||
+                !runtime_->agent->isBusy(event.sessionId))
+                return;
+            const auto status = *event.modelRetry;
+            if (status.attempt < 1 || status.delayMs < 0 ||
+                (status.waitingForConnection ? status.limit != 0
+                                             : status.limit < 1 || status.attempt > status.limit))
+                return;
+            const QString turn = fromUtf8(event.turnId);
+            const auto previous = runtime_->modelRetries.constFind(sessionId);
+            const bool changed =
+                previous == runtime_->modelRetries.cend() || previous->turnId != turn ||
+                previous->status.attempt != status.attempt ||
+                previous->status.limit != status.limit ||
+                previous->status.delayMs != status.delayMs ||
+                previous->status.waitingForConnection != status.waitingForConnection;
+            runtime_->modelRetries.insert(sessionId, {turn, status});
+            if (changed) {
+                const auto ownerTag =
+                    QCryptographicHash::hash(sessionId.toUtf8(), QCryptographicHash::Sha256)
+                        .toHex()
+                        .left(12);
+                const auto turnTag =
+                    QCryptographicHash::hash(turn.toUtf8(), QCryptographicHash::Sha256)
+                        .toHex()
+                        .left(12);
+                qInfo(
+                    "model_retry owner_tag=%s turn_tag=%s attempt=%d limit=%d delay_ms=%lld "
+                    "waiting=%d",
+                    ownerTag.constData(), turnTag.constData(), status.attempt, status.limit,
+                    static_cast<qlonglong>(status.delayMs), status.waitingForConnection ? 1 : 0);
+            }
+            emit modelRequestRetrying(sessionId, turn, status.attempt, status.limit,
+                                      static_cast<qint64>(status.delayMs),
+                                      status.waitingForConnection);
+            return;
+        }
+        case MaiEventType::TurnPhaseChanged:
+            if (event.detail == "executing_tools" && !event.turnId.empty())
+                clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "response-complete");
+            return;
         case MaiEventType::TurnOutcomeUpdated:
         case MaiEventType::ContextStatusUpdated: {
             if (!event.contextStatus && event.type == MaiEventType::ContextStatusUpdated) return;
@@ -1210,6 +1259,12 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             return;
         }
         case MaiEventType::SessionStatus:
+            if (event.detail == "running" && !event.turnId.empty() &&
+                runtime_->agent->activeTurnId(event.sessionId) == event.turnId) {
+                const auto previous = runtime_->modelRetries.constFind(sessionId);
+                if (previous != runtime_->modelRetries.cend() && previous->turnId != fromUtf8(event.turnId))
+                    clearModelRetryProgress(sessionId, {}, "new-turn");
+            }
             runtime_->contextStatuses.remove(sessionId);
             runtime_->contextStatusTurns.remove(sessionId);
             if (event.detail == "running" && !event.turnId.empty()) emit turnStarted(sessionId, fromUtf8(event.turnId));
@@ -1264,6 +1319,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
         }
 
         case MaiEventType::MessagePartDelta: {
+            if (!event.delta.empty() && !event.turnId.empty())
+                clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "output-resumed");
             // 两种增量的 field 都是 "text"，只能靠上面那张表区分。
             // 查不到就当正文——但那说明 message.part.updated 没到，属于上游的 bug，
             // 不是这里该悄悄兜住的事（MaiAgent 那边为此改过一次"先落库再广播"）。
@@ -1282,6 +1339,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
         }
 
         case MaiEventType::MessageTextCommitted:
+            if (!event.turnId.empty())
+                clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "response-complete");
             emit textCommitted(sessionId, messageId, partId, fromUtf8(event.turnId));
             return;
 
@@ -1305,6 +1364,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
                 if (!observed.isEmpty() && observed != fromUtf8(event.turnId)) return;
             }
             closeContextPresentation(MaiContextPhase::Interrupted);
+            if (!event.turnId.empty()) clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "idle");
             // 一轮结束，这一轮的片段表可以丢了。不丢的话长会话会一直涨。
             runtime_->partKindsBySession.remove(sessionId);
             runtime_->enqueueSchedule([this, id = event.sessionId] { runtime_->scheduleRunner->finish(id); });
@@ -1321,6 +1381,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
                 if (!observed.isEmpty() && observed != fromUtf8(event.turnId)) return;
             }
             closeContextPresentation(MaiContextPhase::Failed);
+            if (!event.turnId.empty()) clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "failed");
             runtime_->enqueueSchedule(
                 [this, id = event.sessionId, error = event.detail] { runtime_->scheduleRunner->finish(id, error); });
             emit turnFailed(sessionId, fromUtf8(event.detail));
@@ -1328,6 +1389,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
 
         case MaiEventType::SessionUpdated:
             if (event.field == "clear") {
+                clearModelRetryProgress(sessionId, {}, "cleared");
                 runtime_->contextStatuses.remove(sessionId);
                 runtime_->contextStatusTurns.remove(sessionId);
                 emit contextStatusChanged(sessionId);
@@ -1391,4 +1453,30 @@ std::optional<MaiContextStatus> AgentController::contextStatus(const QString& se
     if (outcome) runtime_->contextStatusTurns[sessionId] = fromUtf8(outcome.value().turnId);
     runtime_->contextStatuses.insert(sessionId, value);
     return value;
+}
+
+std::optional<AgentController::ModelRetryProgress> AgentController::modelRetryProgress(
+    const QString& sessionId) const {
+    const auto found = runtime_->modelRetries.constFind(sessionId);
+    if (found == runtime_->modelRetries.cend() ||
+        runtime_->agent->activeTurnId(toUtf8(sessionId)) != toUtf8(found->turnId) ||
+        !runtime_->agent->isBusy(toUtf8(sessionId)))
+        return std::nullopt;
+    return found.value();
+}
+
+void AgentController::clearModelRetryProgress(const QString& sessionId, const QString& turnId,
+                                              const char* reason) {
+    const auto found = runtime_->modelRetries.find(sessionId);
+    if (found == runtime_->modelRetries.end() || (!turnId.isEmpty() && found->turnId != turnId))
+        return;
+    const QString turn = found->turnId;
+    runtime_->modelRetries.erase(found);
+    const auto ownerTag =
+        QCryptographicHash::hash(sessionId.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+    const auto turnTag =
+        QCryptographicHash::hash(turn.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+    qInfo("model_retry_clear owner_tag=%s turn_tag=%s reason=%s", ownerTag.constData(),
+          turnTag.constData(), reason);
+    emit modelRequestRetryCleared(sessionId, turn);
 }

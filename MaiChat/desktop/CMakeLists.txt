@@ -2329,6 +2329,16 @@ add_test(NAME markdown_view_test COMMAND markdown_view_test)
 add_test(NAME markdown_label_test COMMAND markdown_label_test)
 add_test(NAME agent_controller_test COMMAND agent_controller_test -o "${CMAKE_CURRENT_BINARY_DIR}/agent_controller_test.txt,txt")
 add_test(NAME agent_panel_session_test COMMAND agent_panel_session_test -o "${CMAKE_CURRENT_BINARY_DIR}/agent_panel_session_test.txt,txt")
+
+# The real Core recovery loop is observed through the desktop GUI bridge.
+add_executable(creator_retry_progress_test tests/CreatorRetryProgressTest.cpp)
+set_target_properties(creator_retry_progress_test PROPERTIES AUTOMOC ON)
+target_include_directories(creator_retry_progress_test PRIVATE src)
+target_link_libraries(creator_retry_progress_test PRIVATE
+  remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent
+  maichat_markdown Qt6::Widgets Qt6::Test)
+add_test(NAME creator_retry_progress_test COMMAND creator_retry_progress_test
+  -o "${CMAKE_CURRENT_BINARY_DIR}/creator_retry_progress_test.txt,txt")
 add_test(NAME desktop_music_player_dialog_test COMMAND desktop_music_player_dialog_test)
 if(TARGET maichat_ffplay_hosted)
   target_compile_definitions(desktop_music_player_dialog_test PRIVATE MAICHAT_HAS_FFPLAY=1)

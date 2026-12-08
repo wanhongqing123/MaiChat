@@ -62,6 +62,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QUuid>
@@ -1144,6 +1145,11 @@ public:
         caption_ = makeLabel(QStringLiteral("正在思考…"), UiZoom::TextRole::Metadata, kInkFaint);
         caption_->setWordWrap(false);
         column->addWidget(caption_);
+    }
+
+    void setCaption(const QString& text) {
+        caption_->setWordWrap(true);
+        caption_->setText(text);
     }
 
 private:
@@ -2504,6 +2510,19 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     connect(&controller, &AgentController::contextStatusChanged, this, [this](const QString& sessionId) {
         if (isCurrentSession(sessionId)) refreshContextSize();
     });
+    connect(&controller, &AgentController::modelRequestRetrying, this,
+            [this](const QString& sessionId, const QString&, int, int, qint64, bool) {
+                if (isCurrentSession(sessionId)) {
+                    refreshModelRetryProgress();
+                    scrollToBottom();
+                }
+            });
+    connect(&controller, &AgentController::modelRequestRetryCleared, this,
+            [this](const QString& sessionId, const QString&) {
+                if (!isCurrentSession(sessionId) || refreshModelRetryProgress()) return;
+                if (runtime_->pendingThinking) runtime_->pendingThinking->setCaption(QStringLiteral("正在思考…"));
+                if (!runtime_->controller->agent().isBusy(toUtf8(sessionId))) clearPendingThinking();
+            });
     connect(&controller, &AgentController::textDelta, this,
             [this](const QString& sessionId, const QString& messageId, const QString& partId, const QString& delta) {
                 if (!isCurrentSession(sessionId)) {
@@ -2525,6 +2544,10 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             });
     connect(&controller, &AgentController::toolPartChanged, this,
             [this](const QString& sessionId, const QString& messageId, const QString& partId) {
+                const QPointer<AgentChatPanel> alive(this);
+                const auto keepCurrentRecovery = qScopeGuard([alive] {
+                    if (alive) alive->refreshModelRetryProgress();
+                });
                 // QuestionAnswered precedes tool persistence. Invalidate dormant
                 // pages again on the canonical part update, including nested children.
                 bool knownQuestion = runtime_->questionPartIds.contains(partId);
@@ -3284,10 +3307,13 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
         runtime_->questionHistoryDirty = false;
     }
     showQuestion(QString());
-    if (!sessionBusy || activeAssistantHasVisibleActivity || !runtime_->pendingQuestionId.isEmpty())
-        clearPendingThinking();
-    else
-        startPendingThinking();
+    const bool recovering = sessionBusy && runtime_->pendingQuestionId.isEmpty() && refreshModelRetryProgress();
+    if (!recovering) {
+        if (!sessionBusy || activeAssistantHasVisibleActivity || !runtime_->pendingQuestionId.isEmpty())
+            clearPendingThinking();
+        else
+            startPendingThinking();
+    }
     // Child progress can advance while this root page is dormant. Reconcile a
     // bounded latest message per child rather than delivering events to hidden
     // controls or rebuilding the complete child history.
@@ -3943,6 +3969,20 @@ void AgentChatPanel::clearPendingThinking() {
     runtime_->view->removeItem(runtime_->pendingThinkingItemId);
     runtime_->pendingThinking = nullptr;
     runtime_->pendingThinkingItemId.clear();
+}
+
+bool AgentChatPanel::refreshModelRetryProgress() {
+    const auto progress = runtime_->controller->modelRetryProgress(runtime_->sessionId);
+    if (!progress) return false;
+    // Core owns recovery and its budget. This changes one existing activity row;
+    // it never resubmits a prompt, executes a tool or starts another wait loop.
+    setRunning(true);
+    startPendingThinking();
+    const auto& status = progress->status;
+    runtime_->pendingThinking->setCaption(status.waitingForConnection
+        ? QStringLiteral("正在等待网络连接，恢复后自动继续")
+        : QStringLiteral("正在重新连接 %1/%2，稍后自动继续").arg(status.attempt).arg(status.limit));
+    return true;
 }
 
 AgentChatPanel::ToolGroupCard* AgentChatPanel::toolGroupFor(const QString& partId, const MaiMessage& message) {
