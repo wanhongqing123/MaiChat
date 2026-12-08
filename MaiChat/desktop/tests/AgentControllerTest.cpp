@@ -70,20 +70,29 @@ struct ControllerReadProbe {
     }
     static int recordRow(unsigned, void* context, void* statement, void*) {
         auto* probe = static_cast<ControllerReadProbe*>(context);
-        if (QThread::currentThread() != QCoreApplication::instance()->thread() || !probe->enabled) return 0;
+        if (!probe->enabled.load()) return 0;
+        const bool gui = QThread::currentThread() == QCoreApplication::instance()->thread();
         const char* sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement));
-        if (sql && std::strstr(sql, "FROM messages ")) ++probe->messageRows;
-        if (sql && std::strstr(sql, "FROM parts ")) ++probe->partRows;
+        if (sql && std::strstr(sql, "FROM messages ")) {
+            ++probe->messageRows;
+            if (gui) ++probe->guiMessageRows;
+        }
+        if (sql && std::strstr(sql, "FROM parts ")) {
+            ++probe->partRows;
+            if (gui) ++probe->guiPartRows;
+        }
         return 0;
     }
 
     static ControllerReadProbe* active;
     QString databasePath;
     bool installed = false;
-    bool enabled = false;
+    std::atomic<bool> enabled{false};
     int attachedConnections = 0;
-    int messageRows = 0;
-    int partRows = 0;
+    std::atomic<int> messageRows{0};
+    std::atomic<int> partRows{0};
+    std::atomic<int> guiMessageRows{0};
+    std::atomic<int> guiPartRows{0};
 };
 
 ControllerReadProbe* ControllerReadProbe::active = nullptr;
@@ -2132,8 +2141,19 @@ void AgentControllerTest::messagePartEventsReadOnlyTheirOwner() {
     const bool found = controller.agent().getMessage(owner, target, stored);
     reads.enabled = false;
     QVERIFY(found);
-    QCOMPARE(reads.messageRows, 1);  // Prove the probe sees the real connection before testing event cost.
-    QCOMPARE(reads.partRows, 3);
+    QCOMPARE(reads.messageRows.load(),
+             1);  // Prove the real connection is observed before testing event cost.
+    QCOMPARE(reads.partRows.load(), 3);
+    QCOMPARE(reads.guiMessageRows.load(), 1);
+    const auto drainReadDeliveries = [&controller] {
+        QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+        auto ready = std::make_shared<std::atomic<bool>>(false);
+        controller.readOnWorker(&controller, [](MaiAgent&) {}, [ready] { ready->store(true); });
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!ready->load() && deadline.elapsed() < 5000) QTest::qWait(1);
+        return ready->load();
+    };
     QSignalSpy tools(&controller, &AgentController::toolPartChanged);
     QSignalSpy reasoning(&controller, &AgentController::reasoningDelta);
     QSignalSpy text(&controller, &AgentController::textDelta);
@@ -2149,12 +2169,15 @@ void AgentControllerTest::messagePartEventsReadOnlyTheirOwner() {
         updated.messageId = target;
         updated.partId = part;
         reads.messageRows = reads.partRows = 0;
+        reads.guiMessageRows = reads.guiPartRows = 0;
         reads.enabled = true;
         controller.agent().eventBus().publish(updated);
-        QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+        QVERIFY(drainReadDeliveries());
         reads.enabled = false;
-        QCOMPARE(reads.messageRows, 1);
-        QCOMPARE(reads.partRows, 3);
+        QCOMPARE(reads.messageRows.load(), 1);
+        QCOMPARE(reads.partRows.load(), 3);
+        QCOMPARE(reads.guiMessageRows.load(), 0);
+        QCOMPARE(reads.guiPartRows.load(), 0);
     }
     QCOMPARE(tools.size(), 2);
     for (const QList<QVariant>& arguments : tools) {
@@ -2173,7 +2196,7 @@ void AgentControllerTest::messagePartEventsReadOnlyTheirOwner() {
         delta.delta = "continued";
         controller.agent().eventBus().publish(delta);
     }
-    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QVERIFY(drainReadDeliveries());
     QCOMPARE(text.size(), 1);
     QCOMPARE(reasoning.size(), 1);
 
@@ -2184,12 +2207,14 @@ void AgentControllerTest::messagePartEventsReadOnlyTheirOwner() {
     foreign.messageId = target;
     foreign.partId = "prt_tool";
     reads.messageRows = reads.partRows = 0;
+    reads.guiMessageRows = reads.guiPartRows = 0;
     reads.enabled = true;
     controller.agent().eventBus().publish(foreign);
-    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QVERIFY(drainReadDeliveries());
     reads.enabled = false;
-    QCOMPARE(reads.messageRows, 0);
-    QCOMPARE(reads.partRows, 0);
+    QCOMPARE(reads.messageRows.load(), 0);
+    QCOMPARE(reads.partRows.load(), 0);
+    QCOMPARE(reads.guiMessageRows.load(), 0);
     QCOMPARE(tools.size(), 2);
 }
 

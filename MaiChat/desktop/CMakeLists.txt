@@ -1318,6 +1318,22 @@ target_compile_definitions(agent_panel_session_test PRIVATE
 target_link_libraries(agent_panel_session_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
   remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
 
+# Exercise automatic history against the same authoritative backend, including
+# blocked reads, real upward input, cancellation and same-owner stale replies.
+foreach(history_test IN ITEMS CreatorAutomaticHistory RemoteCreatorAutomaticHistory)
+  if(history_test STREQUAL "CreatorAutomaticHistory")
+    set(history_target creator_automatic_history_test)
+  else()
+    set(history_target remote_creator_automatic_history_test)
+  endif()
+  add_executable(${history_target} "tests/${history_test}Test.cpp")
+  target_link_libraries(${history_target} PRIVATE
+    remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent
+    maichat_markdown Qt6::Widgets Qt6::Test)
+  add_test(NAME ${history_target} COMMAND ${history_target}
+    -o "${CMAKE_CURRENT_BINARY_DIR}/${history_target}.txt,txt")
+endforeach()
+
 add_executable(agent_session_task_dialog_test tests/AgentSessionTaskDialogTest.cpp)
 target_link_libraries(agent_session_task_dialog_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
   remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)

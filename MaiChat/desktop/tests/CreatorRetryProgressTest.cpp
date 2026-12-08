@@ -219,7 +219,7 @@ QString visibleRetryText(const AgentChatPanel& panel) {
 bool drainController(AgentController& controller) {
     QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
     auto done = std::make_shared<std::atomic<bool>>(false);
-    QMetaObject::invokeMethod(&controller, [done] { done->store(true); }, Qt::QueuedConnection);
+    controller.readOnWorker(&controller, [](MaiAgent&) {}, [done] { done->store(true); });
     return waitFor([done] { return done->load(); });
 }
 

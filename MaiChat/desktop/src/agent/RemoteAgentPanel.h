@@ -62,6 +62,8 @@ private:
     void requestContextRefresh();
     void positionActionPanel();
     void requestHistory(const QString& before, int limit);
+    // Anchor-intent bookkeeping only; shared trigger owns pagination policy.
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void sendOrStop();
     bool persistOutbox();
     void dispatchQueued(const QString& ownerKey = {});

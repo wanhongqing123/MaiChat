@@ -1,9 +1,9 @@
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "ui/UiPalette.h"
 #include "agent/RemoteAgentPanel.h"
-#include "agent/AgentHistoryButton.h"
 #include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
+#include "ui/ConversationHistoryTrigger.h"
 
 #include "MaiCloudDriveClient.h"
 #include "MaiCloudModelCatalog.h"
@@ -25,6 +25,7 @@
 #include <QFutureWatcher>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScrollBar>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QJsonDocument>
@@ -52,6 +53,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
+#include <limits>
 
 #include <algorithm>
 #include <atomic>
@@ -559,6 +561,7 @@ struct RemoteAgentPanel::Runtime {
     QLabel* status = nullptr;
     QLabel* thinking = nullptr;
     MarkdownView* view = nullptr;
+    ConversationHistoryTrigger* historyTrigger = nullptr;
     RemotePromptEdit* editor = nullptr;
     QWidget* quoteStrip = nullptr;
     QLabel* quoteLabel = nullptr;
@@ -576,7 +579,6 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, QJsonObject> owners;
     bool restoringDraft = false;
     bool storageUsable = true;
-    QPushButton* older = nullptr;
     QLabel* attachmentsLabel = nullptr;
     QPushButton* clearAttachments = nullptr;
     QWidget* requests = nullptr;
@@ -630,6 +632,9 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, QJsonObject> recoveredQuestions;
     QStringList attachments;
     QString oldest;
+    bool hasEarlierHistory = false;
+    QString historyBefore;
+    quint64 historyScrollRevision = 0;
     bool pendingCommand = false;
     bool historyInFlight = false;
     quint64 historyGeneration = 0;
@@ -857,10 +862,20 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     UiPalette::setStyleSheet(divider, QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#dedede;}"));
     layout->insertWidget(1, divider);
 
-    runtime_->older = new AgentHistoryButton(QStringLiteral("查看更早消息"), this, true);
-    runtime_->older->hide();
-    layout->addWidget(runtime_->older, 0, Qt::AlignHCenter);
     runtime_->view = new MarkdownView(this);
+    runtime_->view->viewport()->installEventFilter(this);
+    auto* historyBar = runtime_->view->verticalScrollBar();
+    // Pixel-restore intent is host state; this never schedules a history read.
+    connect(historyBar, &QAbstractSlider::actionTriggered, this, [this](int) {
+        ++runtime_->historyScrollRevision;
+    });
+    runtime_->historyTrigger = new ConversationHistoryTrigger(runtime_->view, this,
+        [this] {
+            return runtime_->history && runtime_->session.value(QStringLiteral("online")).toBool() &&
+                !runtime_->historyInFlight && runtime_->hasEarlierHistory && !runtime_->oldest.isEmpty();
+        },
+        [this] { requestHistory(runtime_->oldest, kRemoteHistoryPageSize); },
+        [this] { ++runtime_->historyScrollRevision; });
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
     runtime_->view->setContextMenuReplyResolver([this](const QString& itemId) -> MarkdownView::ReplyAction {
         const QString message = runtime_->replySources.value(itemId);
@@ -1023,9 +1038,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
         updateControls();
     });
-    connect(runtime_->older, &QPushButton::clicked, this, [this] {
-        if (!runtime_->oldest.isEmpty()) requestHistory(runtime_->oldest, kRemoteHistoryPageSize);
-    });
     connect(runtime_->view, &MarkdownView::linkActivated, this, [this](const QString& href) {
         const QString retryPrefix = QStringLiteral("maichat-input-retry:");
         if (href.startsWith(retryPrefix)) {
@@ -1058,7 +1070,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         if (!runtime_->historyInFlight) return;
         runtime_->historyInFlight = false;
         runtime_->historyLiveTools.clear();
-        runtime_->older->setEnabled(true);
         if (runtime_->messages.isEmpty()) {
             showStatus(QStringLiteral("会话读取超时，可重新进入会话重试"), true);
         }
@@ -1096,6 +1107,8 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
 }
 void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 generation) {
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
+    runtime_->historyTrigger->reset();
+    ++runtime_->historyScrollRevision;
     ++runtime_->replyScopeRevision;
     clearReply();
     invalidateSessionTasks();
@@ -1576,6 +1589,11 @@ bool RemoteAgentPanel::receiveToolDetailResult(const QJsonObject& owner, const Q
     return true;
 }
 void RemoteAgentPanel::setHistoryHandler(HistoryHandler handler) {
+    runtime_->historyTrigger->reset();
+    ++runtime_->historyScrollRevision;
+    ++runtime_->historyGeneration;
+    runtime_->historyInFlight = false;
+    runtime_->historyTimeout.stop();
     runtime_->history = std::move(handler);
 }
 void RemoteAgentPanel::setDownloadHandler(DownloadHandler handler) {
@@ -1851,6 +1869,7 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
     const QString next = sessionKey(remote);
     if (previous != next || !remote.value(QStringLiteral("online")).toBool()) invalidateSessionTasks();
     if (previous != next) {
+        runtime_->historyTrigger->reset();
         ++runtime_->replyScopeRevision;
         clearReply();
         runtime_->replySources.clear();
@@ -1898,7 +1917,9 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->view->clear();
         runtime_->thinking = nullptr;
         runtime_->oldest.clear();
-        runtime_->older->hide();
+        runtime_->hasEarlierHistory = false;
+        runtime_->historyBefore.clear();
+        ++runtime_->historyScrollRevision;
         runtime_->pendingCommand = false;
         runtime_->awaitingResponse = false;
         runtime_->observedBusy = false;
@@ -1928,6 +1949,8 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
     runtime_->owners.insert(sessionKey(remote), remote);
     if (sessionKey(remote) != sessionKey(runtime_->session)) {
         if (sameModelRoom(remote, runtime_->session)) {
+            runtime_->historyTrigger->reset();
+            ++runtime_->historyScrollRevision;
             invalidateSessionTasks();
             runtime_->contextScopeCurrent = false;
             runtime_->contextRefreshPending = false;
@@ -1954,11 +1977,12 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
     }
     updateThinking();
     if (!remote.value(QStringLiteral("online")).toBool()) {
+        runtime_->historyTrigger->reset();
+        ++runtime_->historyScrollRevision;
         invalidateSessionTasks();
         invalidateToolDetailRequests(false);
         runtime_->historyInFlight = false;
         runtime_->historyTimeout.stop();
-        runtime_->older->setEnabled(true);
         showStatus(QStringLiteral("所属设备离线；输入保留为草稿"));
     } else if (!wasOnline) {
         // WebSocket 断线期间的消息可能没收到；重新上线后补最近一页。
@@ -1972,14 +1996,23 @@ void RemoteAgentPanel::refreshHistory() {
     requestHistory({}, kRemoteHistoryPageSize);
 }
 
+bool RemoteAgentPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Wheel)
+        ++runtime_->historyScrollRevision;
+    return QWidget::eventFilter(watched, event);
+}
+
 void RemoteAgentPanel::requestHistory(const QString& before, int limit) {
     if (!runtime_->history || runtime_->historyInFlight || !runtime_->session.value(QStringLiteral("online")).toBool())
         return;
     runtime_->historyInFlight = true;
-    runtime_->older->setEnabled(false);
     runtime_->historyTimeout.start();
-    const QJsonObject current = runtime_->session;
     const quint64 generation = ++runtime_->historyGeneration;
+    QJsonObject current = runtime_->session;
+    // Coordinator and the embedding adapter return this owner object verbatim.
+    // The local marker is never a wire parameter and distinguishes A->B->A.
+    current.insert(QStringLiteral("_maichat_history_generation"), QString::number(generation));
+    runtime_->historyBefore = before;
     runtime_->historyToolGeneration = generation;
     runtime_->historyLiveTools.clear();
     QPointer<RemoteAgentPanel> guard(this);
@@ -1991,7 +2024,6 @@ void RemoteAgentPanel::requestHistory(const QString& before, int limit) {
         guard->runtime_->historyInFlight = false;
         guard->runtime_->historyLiveTools.clear();
         guard->runtime_->historyTimeout.stop();
-        guard->runtime_->older->setEnabled(true);
         if (guard->runtime_->messages.isEmpty()) guard->showStatus(error, true);
     });
 }
@@ -2567,6 +2599,27 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
         return;
     }
     if (sessionKey(remote) != sessionKey(runtime_->session)) return;
+    if (kind == QStringLiteral("history_page") && runtime_->history &&
+        (!runtime_->historyInFlight ||
+         remote.value(QStringLiteral("_maichat_history_generation")).toString() !=
+             QString::number(runtime_->historyGeneration))) return;
+    QString historyAnchor;
+    qreal historyOffset = 0;
+    const bool prependHistory = kind == QStringLiteral("history_page") && !runtime_->historyBefore.isEmpty();
+    const quint64 scrollRevision = runtime_->historyScrollRevision;
+    if (prependHistory) {
+        auto* bar = runtime_->view->verticalScrollBar();
+        qreal firstTop = std::numeric_limits<qreal>::max();
+        for (auto it = runtime_->rendered.cbegin(); it != runtime_->rendered.cend(); ++it) {
+            if (!runtime_->view->contains(it.key())) continue;
+            const QRectF frame = runtime_->view->itemRect(it.key());
+            if (frame.bottom() > bar->value() && frame.top() < firstTop) {
+                historyAnchor = it.key();
+                firstTop = frame.top();
+                historyOffset = frame.top() - bar->value();
+            }
+        }
+    }
     const auto protectedTools = kind == QStringLiteral("history_page") && runtime_->historyInFlight &&
                                         runtime_->historyToolGeneration == runtime_->historyGeneration
                                     ? runtime_->historyLiveTools
@@ -2575,7 +2628,6 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
         runtime_->historyInFlight = false;
         runtime_->historyLiveTools.clear();
         runtime_->historyTimeout.stop();
-        runtime_->older->setEnabled(true);
     }
     if (!payload.value(QStringLiteral("ok")).toBool()) {
         if (kind == QStringLiteral("history_page"))
@@ -2674,7 +2726,6 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
         const bool initial = runtime_->oldest.isEmpty();
         if (initial || oldest < runtime_->oldest) {
             runtime_->oldest = oldest;
-            runtime_->older->setVisible(received.size() >= kRemoteHistoryPageSize);
         }
         // A live point read can precede the first SQL page. Once its actual
         // cursor is known, keep unknown older owners in the same bounded bypass.
@@ -2686,8 +2737,22 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
                 ++it;
         }
     }
+    if (kind == QStringLiteral("history_page"))
+        runtime_->hasEarlierHistory = received.size() >= kRemoteHistoryPageSize;
     renderMessages();
     renderRequests(payload);
+    if (prependHistory && !historyAnchor.isEmpty()) {
+        const auto restore = [this, historyAnchor, historyOffset, scrollRevision] {
+            if (scrollRevision == runtime_->historyScrollRevision && runtime_->view->contains(historyAnchor))
+                runtime_->view->verticalScrollBar()->setValue(
+                    qRound(runtime_->view->itemRect(historyAnchor).top() - historyOffset));
+        };
+        restore();
+        const quint64 generation = runtime_->historyGeneration;
+        QTimer::singleShot(0, this, [this, restore, generation] {
+            if (generation == runtime_->historyGeneration) restore();
+        });
+    }
     // A whole observed tool batch requests one owner read. Repeated snapshots
     // and text deltas do not request usage, and concurrent batches coalesce.
     if (completedToolBatch || ownerFinished) requestContextRefresh();

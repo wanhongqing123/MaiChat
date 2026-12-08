@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVector>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -27,17 +28,16 @@
 // 是未定义行为；
 // 而且那条契约还规定处理函数里不许做慢活——查一次数据库、刷一次界面都算，会直接拖慢模型吐字。
 //
-// 所以这里的处理函数只做一件事：把事件原样 emit 出去。
+// 所以核心回调只更新轻量失效序列并把事件原样 emit 出去。
 // 跨线程的信号是**排队**投递的（接收方在主线程，Qt 自动选 QueuedConnection），
-// 投递本身只是加锁往队列塞一个指针，符合那条契约。真正的排版、查库、刷界面都发生在主线程的槽里。
+// 投递符合该快速回调契约。查库交给同进程串行 worker；排版和控件更新留在主线程。
 //
 // ---- 正文和思考过程为什么要分两个信号 ----
 //
 // 两种增量在协议上**长得一模一样**（field 都是 "text"），
 // 唯一的区别是 partId 指向的片段是 MaiTextPart 还是 MaiReasoningPart。
-// 要分清就得拿 partId 去查存储——那是慢活，
-// 只能在主线程做。所以这个类在主线程维护一张 partId -> 类型的小表：
-// 每个片段第一次出现时查一次记下来，之后的增量直接查表。
+// 要分清就得拿 partId 去查存储——这份只读快照由 worker 点取所属消息，
+// 再按事件顺序回主线程维护 partId -> 类型小表，后续增量直接查该表。
 //
 // 这件事必须做对：思考过程是模型的草稿，当成正文显示出来的话，
 // 用户看到的是一段语无伦次的自言自语接着真答案。MaiAgent
@@ -121,12 +121,30 @@ public:
     QString openError() const;
 
     // 底层核心。
-    // 查询类操作直接用它；事件消费使用 getMessage 精确读取所属消息，
-    // 历史显示使用 listMessagesPage 有界分页，避免在主线程扫描整个会话。
-    // 核心事件回调本身只允许排队，查询在 Qt 主线程接收后进行。
+    // 普通核心 API；调用者自行遵守其线程契约。GUI 历史与事件所属消息读取
+    // 使用 readOnWorker，在同一权威 backend 上查询，再回主线程投影。
     MaiAgent& agent();
+    // GUI caller. Bounded storage work uses the existing Agent/backend on one
+    // owned serial worker; work must capture values, never GUI objects. Delivery
+    // runs on the GUI thread while context is alive and cancellation is false.
+    // Canceling discards queued/results, but cannot interrupt a backend read.
+    // Controller joins this worker before destroying its unique Agent.
+    using ReadCancellation = std::shared_ptr<std::atomic<bool>>;
+    void readOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                      std::function<void()> completion, ReadCancellation cancellation = {});
+    // An accepted mutation uses that same Agent/worker even if its UI context
+    // disappears. Only delivery is scoped to context; shutdown drains accepted
+    // writes before destroying the backend. Callers retain Core authorization.
+    void mutateOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                        std::function<void()> completion);
+    // Canonical invalidation for one owner and its known descendants, never a
+    // global message counter. These metadata-only queries are thread-safe.
+    quint64 storageEventRevision(const QString& sessionId) const;
+    // Worker caller supplies an authoritative metadata snapshot. This records
+    // dependency lineage only, not another session/message store.
+    void observeSessionParent(const MaiSession& session);
     // GUI-only read-only title projection. Legacy imported titles are checked
-    // in bounded pages on later GUI turns; manual and other titles do no history
+    // in bounded worker pages; manual and other titles do no history
     // read. A completed projection emits sessionStructureChanged, never writes
     // Core data and never keeps a background raw Agent pointer alive. Pending
     // checks use the existing new-conversation placeholder.
@@ -150,6 +168,8 @@ public:
                      const QString& quotedMessageId = QString());
     // 失败返回 false 并重置 out；const 查询不改 lastError()。
     bool sessionModelConfiguration(const QString& sessionId, SessionModelConfiguration& out) const;
+    // Derive labels from this one read result without acquiring storage again.
+    bool sessionModelConfiguration(const MaiSession& session, SessionModelConfiguration& out) const;
     // nullopt 保留强度；显式空串恢复继承。型号与强度同一次提交，拒绝时不部分写入。
     // busy 仅拒绝有效配置的实际变化；同值重投影不会打断活动任务。
     // 无写入的同值操作不要求凭据；实际写入须有客户端及所选供应商缓存凭据。
@@ -202,17 +222,19 @@ public:
     QString lastError() const;
     // GUI 线程读取最近请求的容量/整理快照；实时事件走缓存，冷会话从持久轮次恢复一次。
     std::optional<MaiContextStatus> contextStatus(const QString& sessionId) const;
-
+    // Already delivered live measurement only; never opens or validates storage.
+    std::optional<MaiContextStatus> observedContextStatus(const QString& sessionId) const;
     struct ModelRetryProgress {
         QString turnId;
         MaiModelRetryStatus status;
     };
-    // GUI-only presentation for the exact active turn; no storage or execution.
+    // GUI-only transient presentation for the exact still-active turn. This
+    // never reads storage, schedules a retry or becomes conversation history.
     std::optional<ModelRetryProgress> modelRetryProgress(const QString& sessionId) const;
 
 signals:
-    // Typed Core recovery, delivered on this Controller's GUI thread. CLI detail
-    // is not a source of counts or connection-wait decisions.
+    // Structured Core recovery progress, delivered on this Controller's GUI
+    // thread. detail is CLI wording and is never a numeric authority here.
     void modelRequestRetrying(const QString& sessionId, const QString& turnId, int attempt,
                               int limit, qint64 delayMs, bool waitingForConnection);
     void modelRequestRetryCleared(const QString& sessionId, const QString& turnId);
@@ -269,7 +291,15 @@ signals:
     void contextImported(const QString& sessionId);
 
 private:
-    void clearModelRetryProgress(const QString& sessionId, const QString& turnId, const char* reason);
+    void enqueueAgentWork(QObject* context, std::function<void(MaiAgent&)> work,
+                          std::function<void()> completion, ReadCancellation cancellation,
+                          bool acceptedMutation);
+    void refreshStorageLineage(MaiAgent& agent, const std::string& sessionId);
+    void synchronizeStorageLineage(MaiAgent& agent);
+    void clearModelRetryProgress(const QString& sessionId, const QString& turnId,
+                                 const char* reason);
+    struct EventRead;
+    void deliverEvent(const MaiEvent& event, const std::shared_ptr<EventRead>& read);
     void advanceSessionDisplayTitle(const QString& sessionId);
     bool submitPrompt(const QString& sessionId, const QString& text, const QStringList& imagePaths,
                       const QStringList& videoPaths, const QString& quotedMessageId, const QString& turnId,

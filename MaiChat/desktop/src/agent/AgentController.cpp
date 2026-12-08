@@ -59,12 +59,14 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QSet>
 #include <QMetaType>
 #include <QMimeDatabase>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QThread>
 #include <cstddef>
 #include <chrono>
 #include <condition_variable>
@@ -260,6 +262,19 @@ struct AgentController::Runtime {
     }
 
     std::unique_ptr<MaiAgent> agent;
+    std::thread readThread;
+    std::mutex readMutex;
+    std::condition_variable readWake;
+    struct AgentWork {
+        std::function<void()> execute;
+        bool acceptedMutation = false;
+    };
+    std::deque<AgentWork> readWork;
+    bool readStopping = false;
+    mutable std::mutex storageRevisionMutex;
+    QHash<QString, quint64> storageRevisions;
+    QHash<QString, QString> storageParents;
+    QSet<QString> pendingStorageLineage;
     QHash<QString, ModelRetryProgress> modelRetries;
     MaiToolRegistry* tools = nullptr;  // Owned by agent; immutable after buildAgent.
     std::shared_ptr<DesktopComputerController> computer = std::make_shared<DesktopComputerController>();
@@ -751,6 +766,20 @@ AgentController::~AgentController() {
     // 反过来写（先 reset 再退订）也能跑，
     // 但析构过程中发出的最后几条事件会打到一个正在销毁的 QObject 上。
     {
+        std::lock_guard<std::mutex> lock(runtime_->readMutex);
+        runtime_->readStopping = true;
+        // Read callbacks may be discarded, but a clear already accepted from
+        // the UI is a mutation of this backend and must survive UI teardown.
+        for (auto it = runtime_->readWork.begin(); it != runtime_->readWork.end();) {
+            if (!it->acceptedMutation)
+                it = runtime_->readWork.erase(it);
+            else
+                ++it;
+        }
+    }
+    runtime_->readWake.notify_all();
+    if (runtime_->readThread.joinable()) runtime_->readThread.join();
+    {
         std::lock_guard<std::mutex> lock(runtime_->scheduleMutex);
         runtime_->scheduleStopping = true;
         runtime_->scheduleWork.clear();
@@ -776,6 +805,111 @@ MaiAgent& AgentController::agent() {
     return *runtime_->agent;
 }
 
+void AgentController::readOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                                   std::function<void()> completion,
+                                   ReadCancellation cancellation) {
+    enqueueAgentWork(context, std::move(work), std::move(completion), std::move(cancellation),
+                     false);
+}
+
+void AgentController::mutateOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                                     std::function<void()> completion) {
+    enqueueAgentWork(context, std::move(work), std::move(completion), {}, true);
+}
+
+void AgentController::enqueueAgentWork(QObject* context, std::function<void(MaiAgent&)> work,
+                                       std::function<void()> completion,
+                                       ReadCancellation cancellation, bool acceptedMutation) {
+    if (!context || !work) return;
+    const QPointer<QObject> recipient(context);
+    std::lock_guard<std::mutex> lock(runtime_->readMutex);
+    if (runtime_->readStopping) return;
+    if (!runtime_->readThread.joinable()) {
+        runtime_->readThread = std::thread([this] {
+            QThread::currentThread()->setObjectName(QStringLiteral("MaiChatConversationRead"));
+            std::unique_lock<std::mutex> lock(runtime_->readMutex);
+            for (;;) {
+                runtime_->readWake.wait(
+                    lock, [this] { return runtime_->readStopping || !runtime_->readWork.empty(); });
+                if (runtime_->readStopping && runtime_->readWork.empty()) return;
+                auto job = std::move(runtime_->readWork.front());
+                runtime_->readWork.pop_front();
+                lock.unlock();
+                job.execute();
+                lock.lock();
+            }
+        });
+    }
+    runtime_->readWork.push_back(
+        {[this, recipient, cancellation, work = std::move(work),
+          completion = std::move(completion)] {
+             if (cancellation && cancellation->load()) return;
+             synchronizeStorageLineage(*runtime_->agent);
+             work(*runtime_->agent);
+             synchronizeStorageLineage(*runtime_->agent);
+             if (cancellation && cancellation->load()) return;
+             QMetaObject::invokeMethod(
+                 this,
+                 [recipient, cancellation, completion] {
+                     if (recipient && (!cancellation || !cancellation->load()) && completion)
+                         completion();
+                 },
+                 Qt::QueuedConnection);
+         },
+         acceptedMutation});
+    runtime_->readWake.notify_one();
+}
+
+quint64 AgentController::storageEventRevision(const QString& sessionId) const {
+    std::lock_guard<std::mutex> lock(runtime_->storageRevisionMutex);
+    return runtime_->storageRevisions.value(sessionId);
+}
+
+void AgentController::observeSessionParent(const MaiSession& session) {
+    const QString id = fromUtf8(session.id);
+    const QString parent = fromUtf8(session.parentId);
+    std::lock_guard<std::mutex> lock(runtime_->storageRevisionMutex);
+    const auto previous = runtime_->storageParents.constFind(id);
+    if (previous != runtime_->storageParents.cend() && previous.value() == parent) return;
+    runtime_->storageParents.insert(id, parent);
+    // A canonical child event may precede discovery of its parent. Propagate
+    // that known change when lineage arrives; initial read-only discovery does
+    // not manufacture a change or force every cold page to read twice.
+    if (runtime_->storageRevisions.value(id) == 0) return;
+    QString owner = parent;
+    QSet<QString> visited;
+    for (int depth = 0; depth < 64 && !owner.isEmpty() && !visited.contains(owner); ++depth) {
+        visited.insert(owner);
+        ++runtime_->storageRevisions[owner];
+        owner = runtime_->storageParents.value(owner);
+    }
+}
+
+void AgentController::refreshStorageLineage(MaiAgent& agent, const std::string& sessionId) {
+    std::string owner = sessionId;
+    QSet<QString> visited;
+    for (int depth = 0; depth < 64 && !owner.empty() && !visited.contains(fromUtf8(owner));
+         ++depth) {
+        visited.insert(fromUtf8(owner));
+        MaiSession session;
+        if (!agent.getSession(owner, session)) return;
+        observeSessionParent(session);
+        owner = session.parentId;
+    }
+}
+
+void AgentController::synchronizeStorageLineage(MaiAgent& agent) {
+    QSet<QString> pending;
+    {
+        std::lock_guard<std::mutex> lock(runtime_->storageRevisionMutex);
+        pending.swap(runtime_->pendingStorageLineage);
+    }
+    // Structural callbacks cannot query Core inline. Resolve their metadata
+    // here before accepting a read result or executing an accepted clear, so a
+    // newly created child contributes to its actual parent's revision as well.
+    for (const auto& owner : pending) refreshStorageLineage(agent, toUtf8(owner));
+}
+
 QString AgentController::sessionDisplayTitle(const MaiSession& session) {
     const auto id = fromUtf8(session.id);
     if (!maiNeedsIMHistoryTitleProjection(session)) {
@@ -795,39 +929,56 @@ QString AgentController::sessionDisplayTitle(const MaiSession& session) {
 void AgentController::advanceSessionDisplayTitle(const QString& id) {
     auto found = runtime_->titleReads.find(id);
     if (found == runtime_->titleReads.end()) return;
-    // Do not scan a long imported conversation in one UI callback. The two
-    // oldest User candidates are sufficient for the shared identity check.
-    const auto page = agent().listMessagesPage(found->snapshot.id, found->before, 16);
-    const auto firstUser = std::find_if(page.rbegin(), page.rend(), [](const MaiMessage& message) {
-        return message.role == MaiRole::User;
-    });
-    if (firstUser != page.rend()) found->firstUser = *firstUser;
-    const auto firstLive = std::find_if(page.rbegin(), page.rend(), [](const MaiMessage& message) {
-        return message.role == MaiRole::User && !message.contextImportOrigin;
-    });
-    if (firstLive != page.rend()) found->firstLiveUser = *firstLive;
-    if (page.size() == 16) {
-        found->before = page.back().id;
-        QTimer::singleShot(0, this, [this, id] { advanceSessionDisplayTitle(id); });
-        return;
-    }
-    const auto read = std::move(found.value());
-    runtime_->titleReads.erase(found);
-    MaiSession current;
-    if (!agent().getSession(read.snapshot.id, current) || current.titleEdited ||
-        current.title != read.snapshot.title)
-        return;
-    if (read.restartIfEmpty && !read.firstLiveUser) {
-        sessionDisplayTitle(current);
-        return;
-    }
-    std::vector<MaiMessage> candidates;
-    if (read.firstUser) candidates.push_back(*read.firstUser);
-    if (read.firstLiveUser && (!read.firstUser || read.firstLiveUser->id != read.firstUser->id))
-        candidates.push_back(*read.firstLiveUser);
-    const auto title = maiProjectIMHistoryTitleForDisplay(current, candidates);
-    runtime_->titleDisplays.insert(id, {current.title, title});
-    emit sessionStructureChanged();
+    struct TitlePage {
+        std::vector<MaiMessage> messages;
+        MaiSession session;
+        bool exists = false;
+    };
+    const auto selected = found->snapshot.id;
+    const auto before = found->before;
+    auto result = std::make_shared<TitlePage>();
+    readOnWorker(
+        this,
+        [selected, before, result](MaiAgent& agent) {
+            result->messages = agent.listMessagesPage(selected, before, 16);
+            result->exists = agent.getSession(selected, result->session);
+        },
+        [this, id, before, result] {
+            auto found = runtime_->titleReads.find(id);
+            if (found == runtime_->titleReads.end() || found->before != before) return;
+            const auto& page = result->messages;
+            const auto firstUser = std::find_if(
+                page.rbegin(), page.rend(),
+                [](const MaiMessage& message) { return message.role == MaiRole::User; });
+            if (firstUser != page.rend()) found->firstUser = *firstUser;
+            const auto firstLive =
+                std::find_if(page.rbegin(), page.rend(), [](const MaiMessage& message) {
+                    return message.role == MaiRole::User && !message.contextImportOrigin;
+                });
+            if (firstLive != page.rend()) found->firstLiveUser = *firstLive;
+            if (page.size() == 16) {
+                found->before = page.back().id;
+                QTimer::singleShot(0, this, [this, id] { advanceSessionDisplayTitle(id); });
+                return;
+            }
+            const auto read = std::move(found.value());
+            runtime_->titleReads.erase(found);
+            const auto& current = result->session;
+            if (!result->exists || current.titleEdited || current.title != read.snapshot.title)
+                return;
+            if (read.restartIfEmpty && !read.firstLiveUser) {
+                sessionDisplayTitle(current);
+                return;
+            }
+            std::vector<MaiMessage> candidates;
+            if (read.firstUser) candidates.push_back(*read.firstUser);
+            if (read.firstLiveUser &&
+                (!read.firstUser || read.firstLiveUser->id != read.firstUser->id))
+                candidates.push_back(*read.firstLiveUser);
+            const auto title = maiProjectIMHistoryTitleForDisplay(current, candidates);
+            runtime_->titleDisplays.insert(id, {current.title, title});
+            emit sessionStructureChanged();
+        });
 }
 
 // ---- 变更 ----
@@ -957,6 +1108,12 @@ bool AgentController::sessionModelConfiguration(const QString& sessionId, Sessio
     out = {};
     MaiSession session;
     if (!runtime_->agent->getSession(toUtf8(sessionId), session)) return false;
+    return sessionModelConfiguration(session, out);
+}
+
+bool AgentController::sessionModelConfiguration(const MaiSession& session,
+                                                SessionModelConfiguration& out) const {
+    out = {};
     SessionModelConfiguration resolved;
     resolved.model = session.model.empty() ? runtime_->initialDefaultModel : fromUtf8(session.model);
     resolved.reasoningEffort =
@@ -1082,9 +1239,10 @@ bool AgentController::interrupt(const QString& sessionId, const QString& expecte
         return false;
     }
     emit turnInterrupted(sessionId, fromUtf8(turn));
-    QMetaObject::invokeMethod(this, [this, sessionId, turn] {
-        clearModelRetryProgress(sessionId, fromUtf8(turn), "stopped");
-    }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(
+        this,
+        [this, sessionId, turn] { clearModelRetryProgress(sessionId, fromUtf8(turn), "stopped"); },
+        Qt::QueuedConnection);
     runtime_->computer->releaseInput(toUtf8(sessionId), turn);
     runtime_->enqueueSchedule(
         [this, id = toUtf8(sessionId)] { runtime_->scheduleRunner->finish(id, "Interrupted by user"); });
@@ -1160,18 +1318,71 @@ QString AgentController::livePartText(const QString& sessionId, const QString& p
 
 // ---- 事件 ----
 
+struct AgentController::EventRead {
+    bool found = false;
+    MaiMessage message;
+    std::optional<MaiTurnOutcome> outcome;
+};
+
 void AgentController::rawEvent(const MaiEvent& event) {
-    // **这里跑在核心的线程上**（流式期间是网络读线程）。能做的只有一件事：把事件排队交给主线程。
-    // emit 一个跨线程的排队连接就是加锁往队列塞个指针，
-    // 符合 MaiEventBus 那条"处理函数里不许做慢活"的契约。
-    //
-    // 不要在这里查存储、碰部件、或者做任何分类——那些都在 onEventQueued 里做。
+    // Core callbacks only advance metadata invalidation and enqueue GUI delivery.
+    // Known ancestor tags are in memory; never query storage or touch widgets.
+    bool invalidates = false;
+    switch (event.type) {
+        case MaiEventType::SessionCreated:
+        case MaiEventType::SessionStatus:
+        case MaiEventType::MessageUpdated:
+        case MaiEventType::MessagePartUpdated:
+        case MaiEventType::MessageRemoved:
+        case MaiEventType::MessagePartRemoved:
+        case MaiEventType::SessionUpdated:
+        case MaiEventType::SessionDeleted:
+        case MaiEventType::ContextImported:
+        case MaiEventType::TurnOutcomeUpdated:
+        case MaiEventType::PermissionAsked:
+        case MaiEventType::PermissionReplied:
+        case MaiEventType::QuestionAsked:
+        case MaiEventType::QuestionAnswered: invalidates = true; break;
+        default: break;
+    }
+    if (invalidates && !event.sessionId.empty()) {
+        std::lock_guard<std::mutex> lock(runtime_->storageRevisionMutex);
+        QString owner = fromUtf8(event.sessionId);
+        if (event.type == MaiEventType::SessionCreated ||
+            event.type == MaiEventType::SessionUpdated ||
+            event.type == MaiEventType::SessionDeleted)
+            runtime_->pendingStorageLineage.insert(owner);
+        QSet<QString> visited;
+        for (int depth = 0; depth < 64 && !owner.isEmpty() && !visited.contains(owner); ++depth) {
+            visited.insert(owner);
+            ++runtime_->storageRevisions[owner];
+            owner = runtime_->storageParents.value(owner);
+        }
+    }
     emit eventQueued(event);
 }
 
 void AgentController::onEventQueued(const MaiEvent& event) {
-    // 这里已经在主线程上，可以交付界面事件；查存储仍只读取事件所属消息，
-    // 避免后台会话的工具更新把整段历史扫描带到前台交互路径。
+    auto read = std::make_shared<EventRead>();
+    readOnWorker(
+        this,
+        [event, read](MaiAgent& agent) {
+            if (event.type == MaiEventType::MessageUpdated ||
+                event.type == MaiEventType::MessagePartUpdated)
+                read->found = agent.getMessage(event.sessionId, event.messageId, read->message);
+            if ((event.type == MaiEventType::TurnOutcomeUpdated ||
+                 event.type == MaiEventType::ContextStatusUpdated) &&
+                agent.activeTurnId(event.sessionId).empty()) {
+                const auto outcome = agent.getTurnOutcome(event.sessionId);
+                if (outcome) read->outcome = outcome.value();
+            }
+        },
+        [this, event, read] { deliverEvent(event, read); });
+}
+
+void AgentController::deliverEvent(const MaiEvent& event, const std::shared_ptr<EventRead>& read) {
+    // Ordered worker reads preserve part classification before its following
+    // deltas. GUI delivery never waits for the history/backend mutex.
     const QString sessionId = fromUtf8(event.sessionId);
     const QString messageId = fromUtf8(event.messageId);
     const QString partId = fromUtf8(event.partId);
@@ -1250,8 +1461,7 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             const auto active = runtime_->agent->activeTurnId(event.sessionId);
             if (!active.empty() && active != event.turnId) return;
             if (active.empty()) {
-                const auto latest = runtime_->agent->getTurnOutcome(event.sessionId);
-                if (!latest || latest.value().turnId != event.turnId) return;
+                if (!read->outcome || read->outcome->turnId != event.turnId) return;
             }
             runtime_->contextStatuses[sessionId] = event.contextStatus;
             runtime_->contextStatusTurns[sessionId] = fromUtf8(event.turnId);
@@ -1262,7 +1472,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             if (event.detail == "running" && !event.turnId.empty() &&
                 runtime_->agent->activeTurnId(event.sessionId) == event.turnId) {
                 const auto previous = runtime_->modelRetries.constFind(sessionId);
-                if (previous != runtime_->modelRetries.cend() && previous->turnId != fromUtf8(event.turnId))
+                if (previous != runtime_->modelRetries.cend() &&
+                    previous->turnId != fromUtf8(event.turnId))
                     clearModelRetryProgress(sessionId, {}, "new-turn");
             }
             runtime_->contextStatuses.remove(sessionId);
@@ -1271,8 +1482,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             return;
 
         case MaiEventType::MessageUpdated: {
-            MaiMessage message;
-            if (runtime_->agent->getMessage(event.sessionId, event.messageId, message)) {
+            const auto& message = read->message;
+            if (read->found) {
                 emit storedMessageUpdated(sessionId, messageId);
                 if (message.role == MaiRole::User) {
                     auto titleRead = runtime_->titleReads.find(sessionId);
@@ -1296,8 +1507,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
             const auto known = partKinds.constFind(partId);
             if (known != partKinds.constEnd() && known.value() != PartKind::Tool) return;
 
-            MaiMessage message;
-            if (!runtime_->agent->getMessage(event.sessionId, event.messageId, message)) return;
+            if (!read->found) return;
+            const auto& message = read->message;
             PartKind kind = PartKind::Unknown;
             for (const MaiMessagePart& part : message.parts) {
                 if (part.id != event.partId) continue;
@@ -1364,7 +1575,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
                 if (!observed.isEmpty() && observed != fromUtf8(event.turnId)) return;
             }
             closeContextPresentation(MaiContextPhase::Interrupted);
-            if (!event.turnId.empty()) clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "idle");
+            if (!event.turnId.empty())
+                clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "idle");
             // 一轮结束，这一轮的片段表可以丢了。不丢的话长会话会一直涨。
             runtime_->partKindsBySession.remove(sessionId);
             runtime_->enqueueSchedule([this, id = event.sessionId] { runtime_->scheduleRunner->finish(id); });
@@ -1381,7 +1593,8 @@ void AgentController::onEventQueued(const MaiEvent& event) {
                 if (!observed.isEmpty() && observed != fromUtf8(event.turnId)) return;
             }
             closeContextPresentation(MaiContextPhase::Failed);
-            if (!event.turnId.empty()) clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "failed");
+            if (!event.turnId.empty())
+                clearModelRetryProgress(sessionId, fromUtf8(event.turnId), "failed");
             runtime_->enqueueSchedule(
                 [this, id = event.sessionId, error = event.detail] { runtime_->scheduleRunner->finish(id, error); });
             emit turnFailed(sessionId, fromUtf8(event.detail));
@@ -1453,6 +1666,11 @@ std::optional<MaiContextStatus> AgentController::contextStatus(const QString& se
     if (outcome) runtime_->contextStatusTurns[sessionId] = fromUtf8(outcome.value().turnId);
     runtime_->contextStatuses.insert(sessionId, value);
     return value;
+}
+
+std::optional<MaiContextStatus> AgentController::observedContextStatus(
+    const QString& sessionId) const {
+    return runtime_->contextStatuses.value(sessionId);
 }
 
 std::optional<AgentController::ModelRetryProgress> AgentController::modelRetryProgress(

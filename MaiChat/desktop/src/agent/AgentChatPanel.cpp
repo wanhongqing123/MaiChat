@@ -3,9 +3,9 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "agent/AgentChatPanel.h"
-#include "agent/AgentHistoryButton.h"
 #include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
+#include "ui/ConversationHistoryTrigger.h"
 #include "agent/AgentSessionTaskDialog.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "ui/DesktopRasterImage.h"
@@ -62,7 +62,6 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QScopeGuard>
 #include <QSet>
 #include <QSettings>
 #include <QUuid>
@@ -1582,7 +1581,6 @@ struct AgentChatPanel::ConversationState {
     // Store paging advances only when a DB page is fetched. Delayed live user
     // events may expose older owners without advancing this contiguous cursor.
     QString historyBeforeMessage;
-    bool olderVisible = false;
     // IDs follow the store's newest-first page order. Delayed projection reads
     // authoritative owners again instead of replaying an obsolete tool/text body.
     QStringList pendingHistoryIds;
@@ -1628,6 +1626,26 @@ struct AgentChatPanel::ConversationState {
     QList<QPointer<QPushButton>> cloudDriveSaveButtons;
 };
 
+// One worker result, borrowed only while its GUI callback projects it. Retained
+// pages keep their existing widgets/IDs; they never retain this storage bundle.
+struct AgentChatPanel::HistoryRead {
+    MaiSession session;
+    bool exists = false;
+    bool latestPage = false;
+    bool busy = false;
+    QHash<QString, quint64> storageRevisions;
+    std::vector<MaiMessage> page;
+    QHash<QString, MaiSession> sessions;
+    QHash<QString, MaiMessage> messages;
+    std::vector<MaiPermissionRequest> permissions;
+    std::vector<MaiSubAgentInfo> children;
+    QHash<QString, MaiMessage> childLatest;
+    QSet<QString> belongs;
+    MaiQuestionTranscript questions;
+    std::optional<MaiTurnOutcome> outcome;
+    std::optional<MaiContextStatus> context;
+};
+
 struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     AgentController* controller = nullptr;
     QString sessionId;
@@ -1665,7 +1683,15 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     QList<QPushButton*> effortOptionButtons;
     QList<QPushButton*> policyOptionButtons;
     MarkdownView* view = nullptr;
-    QPushButton* olderMessages = nullptr;
+    ConversationHistoryTrigger* historyTrigger = nullptr;
+    std::shared_ptr<HistoryRead> historyRead;
+    AgentController::ReadCancellation historyCancellation =
+        std::make_shared<std::atomic<bool>>(false);
+    bool historyReadInFlight = false;
+    bool earlierPageRequestPending = false;
+    quint64 earlierPageRequestEpoch = 0;
+    QList<std::function<void()>> queuedHistoryReads;
+    quint64 historyScrollRevision = 0;
     quint64 historyGeneration = 0;
     // Scheduling belongs to the active page generation, never a retained page.
     // A canceled callback must not leave a restored conversation marked queued.
@@ -1717,6 +1743,215 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     bool running = false;
     bool modelConfigured = true;
 };
+
+void AgentChatPanel::cancelHistoryRead() {
+    if (runtime_->historyTrigger) runtime_->historyTrigger->reset();
+    runtime_->historyCancellation->store(true);
+    runtime_->historyCancellation = std::make_shared<std::atomic<bool>>(false);
+    runtime_->historyReadInFlight = false;
+    runtime_->queuedHistoryReads.clear();
+    runtime_->historyFillScheduledGeneration = 0;
+    ++runtime_->historyGeneration;
+    cancelEarlierPageIntent();
+}
+
+void AgentChatPanel::cancelEarlierPageIntent() {
+    ++runtime_->historyScrollRevision;
+    ++runtime_->earlierPageRequestEpoch;
+    runtime_->earlierPageRequestPending = false;
+}
+
+bool AgentChatPanel::readSession(const QString& id, MaiSession& out) const {
+    if (!runtime_->historyRead) return false;
+    const auto found = runtime_->historyRead->sessions.constFind(id);
+    if (found == runtime_->historyRead->sessions.cend()) return false;
+    out = found.value();
+    return true;
+}
+
+bool AgentChatPanel::readMessage(const QString& owner, const QString& id, MaiMessage& out) const {
+    if (!runtime_->historyRead) return false;
+    const auto found = runtime_->historyRead->messages.constFind(owner + QChar(0x1f) + id);
+    if (found == runtime_->historyRead->messages.cend()) return false;
+    out = found.value();
+    return true;
+}
+
+bool AgentChatPanel::readBelongsToSession(const QString& owner) const {
+    if (runtime_->historyRead) return runtime_->historyRead->belongs.contains(owner);
+    return false;
+}
+
+void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, const QStringList& ids,
+                                        std::function<void()> completion) {
+    if (runtime_->sessionId.isEmpty()) return;
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    if (runtime_->historyReadInFlight) {
+        runtime_->queuedHistoryReads.append(
+            [this, selected, generation, pageSize, before, ids, completion = std::move(completion)] {
+                // This closure may already be posted after leaving the queue.
+                // Returning to the same ID still belongs to a newer generation.
+                if (runtime_->sessionId != selected || runtime_->historyGeneration != generation) return;
+                requestHistoryRead(pageSize, before, ids, completion);
+            });
+        return;
+    }
+    runtime_->historyReadInFlight = true;
+    const bool olderPage = pageSize > 0 && !before.isEmpty();
+    const quint64 olderEpoch = runtime_->earlierPageRequestEpoch;
+    const auto canceled = runtime_->historyCancellation;
+    auto result = std::make_shared<HistoryRead>();
+    QStringList owners = ids;
+    if (!runtime_->oldestMessage.isEmpty()) owners.append(runtime_->oldestMessage);
+    for (const auto& id : runtime_->unfinishedMessages) owners.append(id);
+    const auto approvalOwners = runtime_->approvalOwners;
+    const bool childHistory = runtime_->questionHistoryDirty;
+    auto* controller = runtime_->controller;
+    runtime_->controller->readOnWorker(
+        this,
+        [selected, pageSize, before, owners, approvalOwners, childHistory, result, canceled,
+         controller](MaiAgent& agent) {
+            const auto watch = [controller, result](const QString& owner) {
+                if (!result->storageRevisions.contains(owner))
+                    result->storageRevisions.insert(owner, controller->storageEventRevision(owner));
+            };
+            watch(selected);
+            const auto sessionId = toUtf8(selected);
+            result->exists = agent.getSession(sessionId, result->session);
+            if (!result->exists || canceled->load()) return;
+            result->sessions.insert(selected, result->session);
+            controller->observeSessionParent(result->session);
+            result->belongs.insert(selected);
+            const auto lineage = [&](const QString& first) {
+                QString owner = first;
+                QSet<QString> visited;
+                for (int depth = 0; depth < 64 && !owner.isEmpty() &&
+                    !visited.contains(owner) && !canceled->load(); ++depth) {
+                    visited.insert(owner);
+                    watch(owner);
+                    MaiSession metadata;
+                    const auto known = result->sessions.constFind(owner);
+                    if (known != result->sessions.cend()) metadata = known.value();
+                    else {
+                        if (!agent.getSession(toUtf8(owner), metadata)) return;
+                        result->sessions.insert(owner, metadata);
+                    }
+                    controller->observeSessionParent(metadata);
+                    owner = fromUtf8(metadata.parentId);
+                }
+            };
+            const auto capture = [&](const QString& owner, const QString& id) {
+                const QString key = owner + QChar(0x1f) + id;
+                if (result->messages.contains(key) || canceled->load()) return;
+                lineage(owner);
+                MaiMessage message;
+                if (agent.getMessage(toUtf8(owner), toUtf8(id), message))
+                    result->messages.insert(key, std::move(message));
+            };
+            if (pageSize > 0) {
+                result->latestPage = before.isEmpty();
+                result->page = agent.listMessagesPage(sessionId, toUtf8(before), pageSize);
+                for (const auto& message : result->page)
+                    result->messages.insert(selected + QChar(0x1f) + fromUtf8(message.id), message);
+            }
+            for (const auto& id : owners) {
+                const int separator = id.indexOf(QChar(0x1f));
+                if (separator < 0)
+                    capture(selected, id);
+                else
+                    capture(id.left(separator), id.mid(separator + 1));
+            }
+            for (auto it = approvalOwners.cbegin(); it != approvalOwners.cend(); ++it)
+                capture(it->first, it->second);
+            if (canceled->load()) return;
+            result->busy = agent.isBusy(sessionId);
+            result->permissions = agent.listPendingPermissions();
+            for (const auto& permission : result->permissions) {
+                const QString owner = fromUtf8(permission.sessionId);
+                if (maiQuestionBelongsToSession(agent, sessionId, permission.sessionId)) {
+                    result->belongs.insert(owner);
+                    capture(owner, fromUtf8(permission.messageId));
+                }
+            }
+            result->questions = captureMaiQuestionTranscript(agent, sessionId, childHistory);
+            for (const auto& historical : result->questions.childMessages)
+                lineage(fromUtf8(historical.ownerSessionId));
+            for (const auto& pending : result->questions.pending) {
+                result->belongs.insert(fromUtf8(pending.sessionId));
+                capture(fromUtf8(pending.sessionId), fromUtf8(pending.messageId));
+            }
+            result->children = agent.listSubAgents(sessionId);
+            for (const auto& child : result->children) {
+                if (canceled->load()) return;
+                const QString id = fromUtf8(child.sessionId);
+                result->belongs.insert(id);
+                lineage(id);
+                const auto page = agent.listMessagesPage(child.sessionId, {}, 1);
+                if (!page.empty()) {
+                    result->childLatest.insert(id, page.front());
+                    result->messages.insert(id + QChar(0x1f) + fromUtf8(page.front().id),
+                                            page.front());
+                }
+            }
+            const auto outcome = agent.getTurnOutcome(sessionId);
+            if (outcome) {
+                result->outcome = outcome.value();
+                result->context = outcome.value().context;
+            }
+            const auto usage = agent.getModelContextUsage(sessionId);
+            if (usage) {
+                if (!result->context &&
+                    (usage.value().samplingValid ||
+                     usage.value().thread.total.source != MaiUsageValueSource::Missing)) {
+                    result->context = MaiContextStatus{};
+                    result->context->phase = MaiContextPhase::Ready;
+                }
+                if (result->context) result->context->usage = usage.value();
+            }
+        },
+        [this, selected, generation, result, pageSize, before, ids, olderPage, olderEpoch,
+         completion = std::move(completion)] {
+            if (runtime_->sessionId != selected || runtime_->historyGeneration != generation)
+                return;
+            runtime_->historyReadInFlight = false;
+            bool revised = false;
+            const bool canceledIntent = olderPage &&
+                (olderEpoch != runtime_->earlierPageRequestEpoch || !runtime_->earlierPageRequestPending);
+            // Canceled older-page payloads are discarded by their completion.
+            // They must release the worker slot rather than retry authority
+            // reads for an intent that no longer exists.
+            if (!canceledIntent)
+                for (auto it = result->storageRevisions.cbegin(); it != result->storageRevisions.cend(); ++it)
+                    revised |= it.value() != runtime_->controller->storageEventRevision(it.key());
+            if (revised) {
+                // A canonical edit/clear can land while I/O is in flight. Read
+                // again through the same backend instead of replaying its old
+                // payload or allowing a GUI-thread validation read.
+                requestHistoryRead(pageSize, before, ids, completion);
+                return;
+            }
+            runtime_->historyRead = result;
+            const QPointer<AgentChatPanel> alive(this);
+            const auto forget = qScopeGuard([alive, result] {
+                if (alive && alive->runtime_->historyRead == result)
+                    alive->runtime_->historyRead.reset();
+            });
+            completion();
+            if (alive && runtime_->historyGeneration == generation) resumeHistoryWork();
+        },
+        canceled);
+}
+
+void AgentChatPanel::resumeHistoryWork() {
+    // A pending fill timer can run while a metadata/control read owns this
+    // slot. Keep its scheduled-generation guard and resume the same owners.
+    schedulePendingHistory();
+    if (!runtime_->historyReadInFlight && !runtime_->queuedHistoryReads.isEmpty()) {
+        auto next = runtime_->queuedHistoryReads.takeFirst();
+        QTimer::singleShot(0, this, std::move(next));
+    }
+}
 
 AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     : QWidget(parent), runtime_(std::make_unique<Runtime>()) {
@@ -1875,13 +2110,31 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     auto* conversationColumn = new QVBoxLayout(conversationContent);
     conversationColumn->setContentsMargins(0, 0, 0, 0);
     conversationColumn->setSpacing(0);
-    runtime_->olderMessages =
-        new AgentHistoryButton(QStringLiteral("\u52a0\u8f7d\u66f4\u65e9\u6d88\u606f"), conversationContent);
-    runtime_->olderMessages->setObjectName(QStringLiteral("agentLoadEarlierButton"));
-    runtime_->olderMessages->hide();
-    connect(runtime_->olderMessages, &QPushButton::clicked, this, &AgentChatPanel::loadEarlierMessages);
-    conversationColumn->addWidget(runtime_->olderMessages, 0, Qt::AlignHCenter);
     conversationColumn->addWidget(runtime_->view, 1);
+    runtime_->view->viewport()->installEventFilter(this);
+    auto* historyBar = runtime_->view->verticalScrollBar();
+    // Host input bookkeeping invalidates old pixel restores; it never decides
+    // direction, proximity or whether a new page should be fetched.
+    connect(historyBar, &QAbstractSlider::actionTriggered, this, [this](int) {
+        ++runtime_->historyScrollRevision;
+    });
+    // Resuming owners already fetched is distinct from fetching an older page.
+    connect(historyBar, &QAbstractSlider::sliderReleased, this, [this] { schedulePendingHistory(); });
+    runtime_->historyTrigger = new ConversationHistoryTrigger(runtime_->view, this,
+        [this] {
+            const bool available = !runtime_->sessionId.isEmpty() && !runtime_->earlierPageRequestPending &&
+                (!runtime_->historyReadInFlight || runtime_->pendingHistoryIds.isEmpty()) &&
+                !runtime_->historyBeforeMessage.isEmpty() &&
+                (runtime_->hasEarlierHistory || !runtime_->pendingHistoryIds.isEmpty());
+            if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+                qInfo("creator_history_intent available=%d read_active=%d pending=%lld has_more=%d cursor_known=%d",
+                    available ? 1 : 0, runtime_->historyReadInFlight ? 1 : 0,
+                    qint64(runtime_->pendingHistoryIds.size()), runtime_->hasEarlierHistory ? 1 : 0,
+                    runtime_->historyBeforeMessage.isEmpty() ? 0 : 1);
+            return available;
+        },
+        [this] { loadEarlierMessages(); },
+        [this] { cancelEarlierPageIntent(); });
     // 明确的实时提示固定在对话区底部，不插入用户历史，也不重建 Markdown 页面。
     runtime_->compactionNotice = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkSoft);
     runtime_->compactionNotice->setObjectName(QStringLiteral("agentCompactionNotice"));
@@ -2445,10 +2698,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     workspaceLayout->addWidget(runtime_->chooseWorkspace, 1);
     connect(runtime_->chooseWorkspace, &QPushButton::clicked, this, [this] {
         runtime_->actionPanel->hide();
-        MaiSession session;
         QString initial = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-        if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session))
-            initial = fromUtf8(session.directory);
+        if (!runtime_->directory.isEmpty()) initial = runtime_->directory;
         const QString selected = QFileDialog::getExistingDirectory(this, QStringLiteral("选择创作中心工作目录"),
                                                                    initial, QFileDialog::ShowDirsOnly);
         if (!selected.isEmpty()) openSessionInDirectory(selected);
@@ -2462,9 +2713,11 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     workspaceLayout->addWidget(openWorkspace);
     connect(openWorkspace, &QPushButton::clicked, this, [this] {
         runtime_->actionPanel->hide();
-        MaiSession session;
-        if (!runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session)) return;
-        QDesktopServices::openUrl(QUrl::fromLocalFile(fromUtf8(session.directory)));
+        requestHistoryRead(0, {}, {}, [this] {
+            if (runtime_->historyRead->exists)
+                QDesktopServices::openUrl(
+                    QUrl::fromLocalFile(fromUtf8(runtime_->historyRead->session.directory)));
+        });
     });
 
     auto* messageComposerSplitter = new ComposerResizeSplitter(this);
@@ -2487,7 +2740,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
 
     // ---- 接事件 ----
     // 这些信号全部已经在主线程上了（AgentController
-    // 负责把它们从核心的线程搬过来）， 所以这里查存储、改部件都随意。
+    // 负责把它们从核心的线程搬过来）。控件在这里更新，存储读取仍交给同一个 worker。
     // **每一条都要先认会话。**
     //
     // 子 Agent 是并发跑在另一个会话里的。不认的话它的正文会接进父的回答里、
@@ -2535,79 +2788,19 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     connect(&controller, &AgentController::userMessageAdded, this,
             [this](const QString& sessionId, const QString& messageId) {
                 if (!isCurrentSession(sessionId) || runtime_->renderedUserMessages.contains(messageId)) return;
-                MaiSession session;
-                if (!runtime_->controller->agent().getSession(toUtf8(sessionId), session)) return;
-                MaiMessage message;
-                if (!runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(messageId), message)) return;
-                appendStoredUserMessage(message, session);
-                scrollToBottom();
+                requestHistoryRead(0, {}, {messageId}, [this, sessionId, messageId] {
+                    MaiSession session;
+                    MaiMessage message;
+                    if (readSession(sessionId, session) &&
+                        readMessage(sessionId, messageId, message)) {
+                        appendStoredUserMessage(message, session);
+                        scrollToBottom();
+                    }
+                });
             });
     connect(&controller, &AgentController::toolPartChanged, this,
             [this](const QString& sessionId, const QString& messageId, const QString& partId) {
-                const QPointer<AgentChatPanel> alive(this);
-                const auto keepCurrentRecovery = qScopeGuard([alive] {
-                    if (alive) alive->refreshModelRetryProgress();
-                });
-                // QuestionAnswered precedes tool persistence. Invalidate dormant
-                // pages again on the canonical part update, including nested children.
-                bool knownQuestion = runtime_->questionPartIds.contains(partId);
-                for (auto it = runtime_->savedConversations.cbegin();
-                     !knownQuestion && it != runtime_->savedConversations.cend(); ++it)
-                    knownQuestion = it.value()->questionPartIds.contains(partId);
-                MaiMessage persisted;
-                if (knownQuestion &&
-                    runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(messageId), persisted))
-                    for (const auto& part : persisted.parts) {
-                        const auto* tool = std::get_if<MaiToolPart>(&part.body);
-                        if (fromUtf8(part.id) != partId || !tool || tool->tool != "question") continue;
-                        markQuestionHistoryDirty(sessionId);
-                        if (maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(runtime_->sessionId),
-                                                        toUtf8(sessionId))) {
-                            reconcileQuestion();
-                            showQuestion(QString());
-                            appendQuestionPart(sessionId, messageId, part);
-                            scrollToBottom();
-                        }
-                        return;
-                    }
-                // 问题也可能因取消或超时结束，并没有真实的用户回答事件。
-                // 工具状态落库后检查权威列表；子任务仍由父页面处理提问。
-                if (maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(runtime_->sessionId),
-                                                toUtf8(sessionId)))
-                    reconcileQuestion();
-                if (!isCurrentSession(sessionId)) {
-                    if (!maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(runtime_->sessionId),
-                                                     toUtf8(sessionId)))
-                        return;
-                    MaiMessage questionMessage;
-                    if (runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(messageId), questionMessage))
-                        for (const auto& part : questionMessage.parts)
-                            if (fromUtf8(part.id) == partId && appendQuestionPart(sessionId, messageId, part)) {
-                                scrollToBottom();
-                                return;
-                            }
-                    ToolCard* card = runtime_->toolCards.value(partId, nullptr);
-                    ToolGroupCard* group = runtime_->toolCardGroups.value(partId, nullptr);
-                    if (!card || !group) return;
-                    MaiMessage message;
-                    if (!runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(messageId), message))
-                        return;
-                    {
-                        for (const MaiMessagePart& part : message.parts) {
-                            if (fromUtf8(part.id) != partId) continue;
-                            const auto* tool = std::get_if<MaiToolPart>(&part.body);
-                            if (!tool) return;
-                            card->apply(tool->state, card->isWaitingForUser() && tool->state == MaiToolState::Pending);
-                            card->setDetail(tool->state == MaiToolState::Error ? fromUtf8(tool->error)
-                                                                               : fromUtf8(tool->output));
-                            group->setSummary(message, runtime_->toolCards);
-                            return;
-                        }
-                    }
-                    return;
-                }
-                clearPendingThinking();
-                refreshToolCard(messageId, partId);
+                receiveStoredToolChange(sessionId, messageId, partId);
             });
     connect(&controller, &AgentController::permissionAsked, this,
             [this](const QString& permissionId, const QString& sessionId) {
@@ -2628,48 +2821,53 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
                 showQuestion(QString());
             });
     connect(&controller, &AgentController::turnFinished, this, [this](const QString& sessionId) {
-        if (maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(runtime_->sessionId),
-                                        toUtf8(sessionId))) {
-            reconcileQuestion();
-            showQuestion(QString());
-        }
-        if (!isCurrentSession(sessionId)) {
-            noteOtherSession(sessionId, QString());
-            return;
-        }
-        clearPendingThinking();
-        setRunning(false);
-        refreshTaskEntry();
-        refreshTurnFailureNotice();
-        emit sessionListChanged();
-        flushAnswers();
-        MaiSession current;
-        if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), current)) {
-            for (const QString& id : runtime_->loadedMessageIds) appendQuoteAction(id);
-            const auto recent = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 1);
-            if (!recent.empty() && recent.front().role == MaiRole::Assistant && recent.front().completed != 0)
-                appendTextMediaCards(fromUtf8(recent.front().id), fromUtf8(recent.front().text()),
-                                     fromUtf8(current.directory));
-        }
-        refreshContextSize();
-        scrollToBottom();
+        requestHistoryRead(1, {}, {}, [this, sessionId] {
+            if (readBelongsToSession(sessionId)) {
+                reconcileQuestion();
+                showQuestion(QString());
+            }
+            if (!isCurrentSession(sessionId)) {
+                noteOtherSession(sessionId, QString());
+                return;
+            }
+            clearPendingThinking();
+            setRunning(false);
+            refreshTaskEntry();
+            refreshTurnFailureNotice();
+            emit sessionListChanged();
+            flushAnswers();
+            MaiSession current;
+            if (readSession(runtime_->sessionId, current)) {
+                for (const QString& id : runtime_->loadedMessageIds) appendQuoteAction(id);
+                const auto recent = runtime_->historyRead->page;
+                if (!recent.empty() && recent.front().role == MaiRole::Assistant &&
+                    recent.front().completed != 0)
+                    appendTextMediaCards(fromUtf8(recent.front().id),
+                                         fromUtf8(recent.front().text()),
+                                         fromUtf8(current.directory));
+            }
+            refreshContextSize();
+            scrollToBottom();
+        });
     });
-    connect(&controller, &AgentController::turnFailed, this, [this](const QString& sessionId, const QString& message) {
-        if (maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(runtime_->sessionId),
-                                        toUtf8(sessionId))) {
-            reconcileQuestion();
-            showQuestion(QString());
-        }
-        if (!isCurrentSession(sessionId)) {
-            noteOtherSession(sessionId, message);
-            return;
-        }
-        clearPendingThinking();
-        setRunning(false);
-        refreshTaskEntry();
-        flushAnswers();
-        refreshTurnFailureNotice(&message);
-    });
+    connect(&controller, &AgentController::turnFailed, this,
+            [this](const QString& sessionId, const QString& message) {
+                requestHistoryRead(0, {}, {}, [this, sessionId, message] {
+                    if (readBelongsToSession(sessionId)) {
+                        reconcileQuestion();
+                        showQuestion(QString());
+                    }
+                    if (!isCurrentSession(sessionId)) {
+                        noteOtherSession(sessionId, message);
+                        return;
+                    }
+                    clearPendingThinking();
+                    setRunning(false);
+                    refreshTaskEntry();
+                    flushAnswers();
+                    refreshTurnFailureNotice(&message);
+                });
+            });
     connect(&controller, &AgentController::sessionTitleChanged, this, [this](const QString&, const QString&) {
         // 列表展示所有会话。后台会话改名也要刷新，不能因用户已经切走而遗漏；
         // 当前页的标题和消息仍由各自的会话过滤处理。
@@ -2677,30 +2875,125 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         refreshModelConfiguration();
     });
     connect(&controller, &AgentController::sessionStructureChanged, this, [this] {
-        for (const QString& saved : runtime_->savedConversations.keys()) {
-            MaiSession session;
-            if (runtime_->controller->agent().getSession(toUtf8(saved), session)) continue;
-            runtime_->savedConversations.remove(saved);
-            runtime_->savedConversationLru.removeAll(saved);
-        }
-        if (!runtime_->sessionId.isEmpty()) {
-            MaiSession current;
-            if (!runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), current)) {
-                for (const MaiSession& session : runtime_->controller->agent().listSessions()) {
-                    if (!session.isRoot()) continue;
-                    openSession(fromUtf8(session.id));
+        auto sessions = std::make_shared<std::vector<MaiSession>>();
+        runtime_->controller->readOnWorker(
+            this, [sessions](MaiAgent& agent) { *sessions = agent.listSessions(); },
+            [this, sessions] {
+                QSet<QString> current;
+                for (const auto& session : *sessions) current.insert(fromUtf8(session.id));
+                for (const auto& saved : runtime_->savedConversations.keys()) {
+                    if (current.contains(saved)) continue;
+                    runtime_->savedConversations.remove(saved);
+                    runtime_->savedConversationLru.removeAll(saved);
+                }
+                if (!runtime_->sessionId.isEmpty() && !current.contains(runtime_->sessionId)) {
+                    for (const auto& session : *sessions) {
+                        if (session.isRoot()) {
+                            openSession(fromUtf8(session.id));
+                            return;
+                        }
+                    }
+                    openSession();
                     return;
                 }
-                openSession();
-                return;
-            }
-        }
-        emit sessionListChanged();
-        refreshModelConfiguration();
+                emit sessionListChanged();
+                // A newly discovered child can be created after the active
+                // page's dependency list was captured. Reconcile that actual
+                // structure on the worker, including question/child controls.
+                requestHistoryRead(0, {}, {}, [this] {
+                    if (!runtime_->historyRead->exists) return;
+                    if (runtime_->directory != fromUtf8(runtime_->historyRead->session.directory)) {
+                        openSession(runtime_->sessionId);
+                        return;
+                    }
+                    restoreConversationControls(runtime_->running && runtime_->pendingThinking == nullptr &&
+                        runtime_->pendingQuestionId.isEmpty(), false);
+                    refreshModelConfiguration();
+                });
+            });
     });
 }
 
+void AgentChatPanel::receiveStoredToolChange(const QString& sessionId, const QString& messageId,
+                                             const QString& partId) {
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {sessionId + QChar(0x1f) + messageId},
+                           [this, sessionId, messageId, partId] {
+                               receiveStoredToolChange(sessionId, messageId, partId);
+                           });
+        return;
+    }
+    // This authoritative tool read can finish after a newer Core retry event.
+    // Reconcile the current activity at callback exit, including early returns;
+    // the completed tool's old generic-thinking cleanup cannot own that state.
+    const QPointer<AgentChatPanel> alive(this);
+    const auto keepCurrentRecovery = qScopeGuard([alive] {
+        if (!alive) return;
+        const auto retry = alive->runtime_->controller->modelRetryProgress(alive->runtime_->sessionId);
+        if (retry && !alive->runtime_->pendingThinking) {
+            qInfo("model_retry_projection_restored source=tool-snapshot attempt=%d limit=%d waiting=%d",
+                retry->status.attempt, retry->status.limit, retry->status.waitingForConnection ? 1 : 0);
+        }
+        alive->refreshModelRetryProgress();
+    });
+    // QuestionAnswered precedes tool persistence. Invalidate dormant
+    // pages again on the canonical part update, including nested children.
+    bool knownQuestion = runtime_->questionPartIds.contains(partId);
+    for (auto it = runtime_->savedConversations.cbegin();
+         !knownQuestion && it != runtime_->savedConversations.cend(); ++it)
+        knownQuestion = it.value()->questionPartIds.contains(partId);
+    MaiMessage persisted;
+    if (knownQuestion && readMessage(sessionId, messageId, persisted))
+        for (const auto& part : persisted.parts) {
+            const auto* tool = std::get_if<MaiToolPart>(&part.body);
+            if (fromUtf8(part.id) != partId || !tool || tool->tool != "question") continue;
+            markQuestionHistoryDirty(sessionId);
+            if (readBelongsToSession(sessionId)) {
+                reconcileQuestion();
+                showQuestion(QString());
+                appendQuestionPart(sessionId, messageId, part);
+                scrollToBottom();
+            }
+            return;
+        }
+    // 问题也可能因取消或超时结束，并没有真实的用户回答事件。
+    // 工具状态落库后检查权威列表；子任务仍由父页面处理提问。
+    if (readBelongsToSession(sessionId)) reconcileQuestion();
+    if (!isCurrentSession(sessionId)) {
+        if (!readBelongsToSession(sessionId)) return;
+        MaiMessage questionMessage;
+        if (readMessage(sessionId, messageId, questionMessage))
+            for (const auto& part : questionMessage.parts)
+                if (fromUtf8(part.id) == partId && appendQuestionPart(sessionId, messageId, part)) {
+                    scrollToBottom();
+                    return;
+                }
+        ToolCard* card = runtime_->toolCards.value(partId, nullptr);
+        ToolGroupCard* group = runtime_->toolCardGroups.value(partId, nullptr);
+        if (!card || !group) return;
+        MaiMessage message;
+        if (!readMessage(sessionId, messageId, message)) return;
+        {
+            for (const MaiMessagePart& part : message.parts) {
+                if (fromUtf8(part.id) != partId) continue;
+                const auto* tool = std::get_if<MaiToolPart>(&part.body);
+                if (!tool) return;
+                card->apply(tool->state,
+                            card->isWaitingForUser() && tool->state == MaiToolState::Pending);
+                card->setDetail(tool->state == MaiToolState::Error ? fromUtf8(tool->error)
+                                                                   : fromUtf8(tool->output));
+                group->setSummary(message, runtime_->toolCards);
+                return;
+            }
+        }
+        return;
+    }
+    clearPendingThinking();
+    refreshToolCard(messageId, partId);
+}
+
 AgentChatPanel::~AgentChatPanel() {
+    runtime_->historyCancellation->store(true);
     for (auto it = runtime_->pendingImports.cbegin(); it != runtime_->pendingImports.cend(); ++it) {
         it->canceled->store(true);
         removeComposerMediaDirectory(it.key());
@@ -2746,8 +3039,11 @@ void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
         QString actualModel;
         if (!runtime_->sessionId.isEmpty()) {
             AgentController::SessionModelConfiguration configuration;
-            if (runtime_->controller->sessionModelConfiguration(runtime_->sessionId, configuration))
+            if (runtime_->historyRead && runtime_->historyRead->exists &&
+                runtime_->controller->sessionModelConfiguration(runtime_->historyRead->session, configuration))
                 actualModel = configuration.model;
+            else if (!runtime_->historyRead)
+                refreshModelConfiguration();
         } else {
             const QString candidate = label.trimmed();
             if (maiCloudModelInfo(toUtf8(candidate))) actualModel = candidate;
@@ -2775,9 +3071,14 @@ void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
 }
 
 void AgentChatPanel::setReasoningEffortLabel(const QString& effort) {
+    if (!runtime_->sessionId.isEmpty() && !runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this, effort] { setReasoningEffortLabel(effort); });
+        return;
+    }
     QString model = runtime_->modelChip->text();
     AgentController::SessionModelConfiguration configuration;
-    if (runtime_->controller->sessionModelConfiguration(runtime_->sessionId, configuration))
+    if (runtime_->historyRead && runtime_->historyRead->exists &&
+        runtime_->controller->sessionModelConfiguration(runtime_->historyRead->session, configuration))
         model = configuration.model;
     const QString normalized = fromUtf8(maiNormalizeReasoningEffortForModel(toUtf8(model), toUtf8(effort)));
     const QString title = normalized == QStringLiteral("low")      ? QStringLiteral("低")
@@ -2809,9 +3110,23 @@ bool AgentChatPanel::applySelectedModel(const QString& model) {
 }
 
 void AgentChatPanel::refreshModelConfiguration() {
-    AgentController::SessionModelConfiguration configuration;
-    if (!runtime_->controller->sessionModelConfiguration(runtime_->sessionId, configuration))
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this] { refreshModelConfiguration(); });
         return;
+    }
+    AgentController::SessionModelConfiguration configuration;
+    if (!runtime_->historyRead->exists || !runtime_->controller->sessionModelConfiguration(
+                                              runtime_->historyRead->session, configuration))
+        return;
+    const QString directory =
+        QDir::toNativeSeparators(fromUtf8(runtime_->historyRead->session.directory));
+    QString name = QFileInfo(directory).fileName();
+    if (name.isEmpty()) name = directory;
+    runtime_->workspaceSectionValue->setText(
+        runtime_->workspaceSectionValue->fontMetrics().elidedText(
+            name, Qt::ElideMiddle, runtime_->actionPanel->width() - UiZoom::s(128)));
+    runtime_->chooseWorkspace->setToolTip(
+        QStringLiteral("当前工作目录：%1\n点击切换当前会话工作目录").arg(directory));
     setModelLabel(configuration.model, configuration.configured);
     setReasoningEffortLabel(configuration.reasoningEffort);
 }
@@ -2945,7 +3260,7 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
     }
     const QString nextSession = sessionId;
     const bool adoptingBlankDraft = keepBlankDraft && runtime_->sessionId.isEmpty();
-    ++runtime_->historyGeneration;
+    cancelHistoryRead();
     std::shared_ptr<ConversationState> retained;
     if (runtime_->sessionId != nextSession) {
         runtime_->tasksButton->forgetTasks();
@@ -2981,30 +3296,19 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         static_cast<ConversationState&>(*runtime_) = std::move(*retained);
         runtime_->view->restorePage(runtime_->retainedPage);
         runtime_->retainedPage.reset();
-        runtime_->olderMessages->setVisible(runtime_->olderVisible);
     }
 
     profile.mark("restore_page");
-    MaiSession session;
-    if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session)) {
-        // 会话标题留在侧栏；切换会话只刷新更多面板中的工作目录。
-        const QString directory = QDir::toNativeSeparators(fromUtf8(session.directory));
-        QString name = QFileInfo(directory).fileName();
-        if (name.isEmpty()) name = directory;
-        runtime_->workspaceSectionValue->setText(runtime_->workspaceSectionValue->fontMetrics().elidedText(
-            name, Qt::ElideMiddle, runtime_->actionPanel->width() - UiZoom::s(128)));
-        runtime_->chooseWorkspace->setToolTip(
-            QStringLiteral("当前工作目录：%1\n点击切换当前会话工作目录").arg(directory));
-    }
-    profile.mark("session_metadata");
     if (runtime_->directory.isEmpty())
         reloadFromStore();
     else
-        refreshConversationFromStore(session);
+        requestHistoryRead(40, {}, {}, [this] {
+            refreshConversationFromStore(runtime_->historyRead->session);
+            refreshModelConfiguration();
+        });
     profile.mark("transcript");
     refreshComposerMediaTray();
     profile.mark("composer_media");
-    refreshModelConfiguration();
     profile.mark("model_controls");
 }
 
@@ -3067,7 +3371,6 @@ void AgentChatPanel::createSessionInDirectory(const QString& directory) {
 // ── 重画 ────────────────────────────────────────────────────────
 
 void AgentChatPanel::saveConversationPage() {
-    ++runtime_->historyGeneration;
     flushAnswers();
     // Retaining a page must not retain audible playback. The player keeps its
     // position, and returning to this conversation never starts it implicitly.
@@ -3077,9 +3380,6 @@ void AgentChatPanel::saveConversationPage() {
             player->pause();
     }
     if (!runtime_->sessionId.isEmpty()) {
-        MaiSession existing;
-        const bool exists = runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), existing);
-        runtime_->olderVisible = !runtime_->olderMessages->isHidden();
         // Raw payloads only change while their page is active/reconciled.
         // Sample live typed cards now; do not dereference dormant raw pointers
         // later. Guarded renderer roots are re-sampled separately for images.
@@ -3094,15 +3394,13 @@ void AgentChatPanel::saveConversationPage() {
                                          512;
         auto saved = std::make_shared<ConversationState>(std::move(static_cast<ConversationState&>(*runtime_)));
         saved->retainedPage = runtime_->view->takePage();
-        if (exists) {
-            runtime_->savedConversations.insert(runtime_->sessionId, std::move(saved));
-            runtime_->savedConversationLru.removeAll(runtime_->sessionId);
-            runtime_->savedConversationLru.append(runtime_->sessionId);
-        }
+        // Returning to a retained page always verifies existence on the worker.
+        runtime_->savedConversations.insert(runtime_->sessionId, std::move(saved));
+        runtime_->savedConversationLru.removeAll(runtime_->sessionId);
+        runtime_->savedConversationLru.append(runtime_->sessionId);
     }
     static_cast<ConversationState&>(*runtime_) = ConversationState();
     runtime_->pendingQuestionId.clear();
-    runtime_->olderMessages->hide();
     // Ordinary text conversations may retain twenty recent UI pages. Heavy
     // widgets, shaped text, collapsed receipts and media also consume a 256MiB
     // inactive-page estimate budget; neither limit changes stored history.
@@ -3129,44 +3427,39 @@ void AgentChatPanel::saveConversationPage() {
 }
 
 void AgentChatPanel::reloadFromStore() {
-    ConversationLoadProfile profile("cold");
     // Only a cold or invalidated page is destroyed. Normal session switches use
     // takePage/restorePage and retain the documents, layouts and embedded cards.
-    ++runtime_->historyGeneration;
-    runtime_->olderMessages->hide();
+    cancelHistoryRead();
     runtime_->flushTimer->stop();
-    runtime_->view->beginBatchUpdates();
     runtime_->view->clear();
     static_cast<ConversationState&>(*runtime_) = ConversationState();
     runtime_->pendingQuestionId.clear();
     runtime_->editor->setPlaceholderText(QStringLiteral("交给它做点什么…"));
-
-    MaiSession selectedSession;
-    runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), selectedSession);
-    runtime_->directory = fromUtf8(selectedSession.directory);
-    bool activeAssistantHasVisibleActivity = false;
-
-    profile.mark("clear_and_metadata");
-    auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
-    profile.mark("store_read");
-    runtime_->oldestMessage = page.empty() ? QString() : fromUtf8(page.back().id);
-    runtime_->historyBeforeMessage = runtime_->oldestMessage;
-    runtime_->hasEarlierHistory = page.size() == 40;
-    const std::size_t firstBatch = qMin<std::size_t>(6, page.size());
-    for (std::size_t index = firstBatch; index < page.size(); ++index)
-        runtime_->pendingHistoryIds.append(fromUtf8(page[index].id));
-    updateEarlierMessagesVisibility();
-    for (std::size_t index = firstBatch; index > 0; --index)
-        activeAssistantHasVisibleActivity |= appendStoredMessage(page[index - 1], selectedSession);
-
-    profile.mark("project_messages");
-    runtime_->view->endBatchUpdates();
-    profile.mark("markdown_layout");
-    restoreConversationControls(activeAssistantHasVisibleActivity);
-    profile.mark("controls");
-    // Match the ordinary IM first-paint opportunity before filling its window.
-    schedulePendingHistory(30);
-    notifyHistoryPageReady();
+    requestHistoryRead(40, {}, {}, [this] {
+        const auto& read = *runtime_->historyRead;
+        if (!read.exists) {
+            updateWelcomeVisibility();
+            notifyHistoryPageReady();
+            return;
+        }
+        runtime_->directory = fromUtf8(read.session.directory);
+        const auto& page = read.page;
+        runtime_->oldestMessage = page.empty() ? QString() : fromUtf8(page.back().id);
+        runtime_->historyBeforeMessage = runtime_->oldestMessage;
+        runtime_->hasEarlierHistory = page.size() == 40;
+        const std::size_t firstBatch = qMin<std::size_t>(6, page.size());
+        for (std::size_t index = firstBatch; index < page.size(); ++index)
+            runtime_->pendingHistoryIds.append(fromUtf8(page[index].id));
+        bool active = false;
+        runtime_->view->beginBatchUpdates();
+        for (std::size_t index = firstBatch; index > 0; --index)
+            active |= appendStoredMessage(page[index - 1], read.session);
+        runtime_->view->endBatchUpdates();
+        restoreConversationControls(active);
+        refreshModelConfiguration();
+        schedulePendingHistory(30);
+        notifyHistoryPageReady();
+    });
 }
 
 void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
@@ -3176,13 +3469,12 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     MaiMessage anchor;
     if (runtime_->directory != fromUtf8(session.directory) ||
         (!runtime_->oldestMessage.isEmpty() &&
-         !runtime_->controller->agent().getMessage(toUtf8(runtime_->sessionId), toUtf8(runtime_->oldestMessage),
-                                                   anchor))) {
+         !readMessage(runtime_->sessionId, runtime_->oldestMessage, anchor))) {
         reloadFromStore();
         return;
     }
     profile.mark("anchor_check");
-    const auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId), {}, 40);
+    const auto& page = runtime_->historyRead->page;
     profile.mark("store_read");
     if (runtime_->historyBeforeMessage.isEmpty() && !page.empty()) {
         // An initially empty page can gain live widgets before it is retained.
@@ -3250,7 +3542,7 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     for (const QString& id : unfinished) {
         if (refreshed.contains(id)) continue;
         MaiMessage message;
-        if (runtime_->controller->agent().getMessage(toUtf8(runtime_->sessionId), toUtf8(id), message))
+        if (readMessage(runtime_->sessionId, id, message))
             activeAssistantHasVisibleActivity |= appendStoredMessage(message, session);
     }
     profile.mark("reconcile_messages");
@@ -3258,13 +3550,12 @@ void AgentChatPanel::refreshConversationFromStore(const MaiSession& session) {
     profile.mark("markdown_layout");
     restoreConversationControls(activeAssistantHasVisibleActivity);
     profile.mark("controls");
-    updateEarlierMessagesVisibility();
     schedulePendingHistory(30);
     notifyHistoryPageReady();
 }
 
 void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleActivity, bool scrollToLatest) {
-    const bool sessionBusy = runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId));
+    const bool sessionBusy = runtime_->historyRead->busy;
     setRunning(sessionBusy);
     refreshTurnFailureNotice();
     // Approval state belongs to Core, never to a retained button. A previously
@@ -3274,7 +3565,7 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
         ToolCard* card = runtime_->toolCards.value(it.key(), nullptr);
         if (!card) continue;
         MaiMessage message;
-        if (runtime_->controller->agent().getMessage(toUtf8(it->first), toUtf8(it->second), message)) {
+        if (readMessage(it->first, it->second, message)) {
             for (const MaiMessagePart& part : message.parts) {
                 if (fromUtf8(part.id) != it.key()) continue;
                 if (const auto* tool = std::get_if<MaiToolPart>(&part.body)) {
@@ -3291,14 +3582,13 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
     }
     // 权限事件只交付一次。切换会话后从审批闸门恢复可操作状态，
     // 不能把存储中的 Pending 片段直接绘成“排队中”。
-    for (const MaiPermissionRequest& pending : runtime_->controller->agent().listPendingPermissions()) {
+    for (const MaiPermissionRequest& pending : runtime_->historyRead->permissions) {
         showApproval(fromUtf8(pending.id));
     }
     // Retained pages reuse their question projection until a question event
     // changes it; ordinary token deltas and warm switches do not scan children.
     if (runtime_->questionHistoryDirty) {
-        const auto transcript =
-            captureMaiQuestionTranscript(runtime_->controller->agent(), toUtf8(runtime_->sessionId));
+        const auto& transcript = runtime_->historyRead->questions;
         runtime_->view->beginBatchUpdates();
         for (const auto& entry : transcript.childMessages)
             for (const auto& part : entry.message.parts)
@@ -3317,14 +3607,18 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
     // Child progress can advance while this root page is dormant. Reconcile a
     // bounded latest message per child rather than delivering events to hidden
     // controls or rebuilding the complete child history.
-    for (const MaiSubAgentInfo& info : runtime_->controller->subAgents(runtime_->sessionId)) {
+    for (const MaiSubAgentInfo& info : runtime_->historyRead->children) {
         const QString childId = fromUtf8(info.sessionId);
         noteOtherSession(childId, QString());
         // A child outside this history page has no displayed spawn receipt.
         // Do not read its report while restoring only the current page's cards.
         SubAgentCard* card = runtime_->subAgentCards.value(childId, nullptr);
         if (!card) continue;
-        const auto latest = runtime_->controller->agent().listMessagesPage(info.sessionId, {}, 1);
+        const auto foundLatest = runtime_->historyRead->childLatest.constFind(childId);
+        const std::vector<MaiMessage> latest =
+            foundLatest == runtime_->historyRead->childLatest.cend()
+                ? std::vector<MaiMessage>{}
+                : std::vector<MaiMessage>{foundLatest.value()};
         if (!latest.empty() && latest.front().role == MaiRole::Assistant) {
             for (auto part = latest.front().parts.crbegin(); part != latest.front().parts.crend(); ++part) {
                 const auto* text = std::get_if<MaiTextPart>(&part->body);
@@ -3480,33 +3774,76 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
 }
 
 void AgentChatPanel::loadEarlierMessages() {
-    if (runtime_->sessionId.isEmpty() || runtime_->historyBeforeMessage.isEmpty()) return;
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+        qInfo("creator_history_load_earlier read_active=%d pending=%lld has_more=%d",
+            runtime_->historyReadInFlight ? 1 : 0, qint64(runtime_->pendingHistoryIds.size()),
+            runtime_->hasEarlierHistory ? 1 : 0);
+    if (runtime_->sessionId.isEmpty() || runtime_->historyBeforeMessage.isEmpty() ||
+        runtime_->earlierPageRequestPending)
+        return;
     // The fetched page's cursor already precedes its pending owners. Exhaust
-    // those identities before reading another page, otherwise a click skips them.
+    // those identities before requesting another page, otherwise owners are skipped.
     if (runtime_->pendingHistoryIds.isEmpty()) {
-        const auto page = runtime_->controller->agent().listMessagesPage(toUtf8(runtime_->sessionId),
-                                                                         toUtf8(runtime_->historyBeforeMessage), 40);
-        if (!page.empty()) {
-            runtime_->historyBeforeMessage = fromUtf8(page.back().id);
-            if (runtime_->oldestMessage.isEmpty() || runtime_->historyBeforeMessage < runtime_->oldestMessage)
-                runtime_->oldestMessage = runtime_->historyBeforeMessage;
-        }
-        runtime_->hasEarlierHistory = page.size() == 40;
-        for (const MaiMessage& message : page) runtime_->pendingHistoryIds.append(fromUtf8(message.id));
-        updateEarlierMessagesVisibility();
-        if (page.empty()) {
-            const bool hasVisibleActivity =
-                runtime_->running && runtime_->pendingThinking == nullptr && runtime_->pendingQuestionId.isEmpty();
-            restoreConversationControls(hasVisibleActivity, false);
-            notifyHistoryPageReady();
-            return;
-        }
+        if (!runtime_->hasEarlierHistory) return;
+        runtime_->earlierPageRequestPending = true;
+        const quint64 requestEpoch = ++runtime_->earlierPageRequestEpoch;
+        startEarlierPageRead(runtime_->sessionId, runtime_->historyGeneration, requestEpoch,
+                             runtime_->historyBeforeMessage);
+        return;
     }
     projectPendingHistory();
 }
 
-void AgentChatPanel::updateEarlierMessagesVisibility() {
-    runtime_->olderMessages->setVisible(runtime_->hasEarlierHistory || !runtime_->pendingHistoryIds.isEmpty());
+void AgentChatPanel::startEarlierPageRead(const QString& sessionId, quint64 pageGeneration,
+                                          quint64 requestEpoch, const QString& before) {
+    if (runtime_->sessionId != sessionId || runtime_->historyGeneration != pageGeneration) return;
+    if (runtime_->earlierPageRequestEpoch != requestEpoch || !runtime_->earlierPageRequestPending) {
+        // A popped dispatcher may have been canceled before its queued turn.
+        // Release the next control read rather than stranding the serial queue.
+        resumeHistoryWork();
+        return;
+    }
+    if (runtime_->historyReadInFlight) {
+        // The shared trigger already accepted this user's older-page intent.
+        // Serialize behind metadata/control work without losing or duplicating
+        // that request. A reset/downward cancellation revokes this epoch.
+        runtime_->queuedHistoryReads.append(
+            [this, sessionId, pageGeneration, requestEpoch, before] {
+                startEarlierPageRead(sessionId, pageGeneration, requestEpoch, before);
+            });
+        return;
+    }
+    requestHistoryRead(40, before, {}, [this, requestEpoch] {
+        if (runtime_->earlierPageRequestEpoch != requestEpoch ||
+            !runtime_->earlierPageRequestPending)
+            return;
+        runtime_->earlierPageRequestPending = false;
+        const auto& page = runtime_->historyRead->page;
+        if (!page.empty()) {
+            runtime_->historyBeforeMessage = fromUtf8(page.back().id);
+            if (runtime_->oldestMessage.isEmpty() ||
+                runtime_->historyBeforeMessage < runtime_->oldestMessage)
+                runtime_->oldestMessage = runtime_->historyBeforeMessage;
+        }
+        runtime_->hasEarlierHistory = page.size() == 40;
+        for (const auto& message : page) runtime_->pendingHistoryIds.append(fromUtf8(message.id));
+        if (page.empty()) {
+            restoreConversationControls(runtime_->running && runtime_->pendingThinking == nullptr &&
+                                            runtime_->pendingQuestionId.isEmpty(),
+                                        false);
+            notifyHistoryPageReady();
+        } else {
+            schedulePendingHistory();
+        }
+    });
+}
+
+bool AgentChatPanel::eventFilter(QObject* watched, QEvent* event) {
+    // Every user wheel can supersede a deferred anchor. The shared trigger
+    // alone classifies paging intent; modified code scrolling passes through.
+    if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Wheel)
+        ++runtime_->historyScrollRevision;
+    return QWidget::eventFilter(watched, event);
 }
 
 void AgentChatPanel::notifyHistoryPageReady() {
@@ -3520,6 +3857,10 @@ void AgentChatPanel::notifyHistoryPageReady() {
         if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation ||
             !runtime_->pendingHistoryIds.isEmpty())
             return;
+        if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+            qInfo("creator_history_ready read_active=%d queued_reads=%lld has_more=%d",
+                runtime_->historyReadInFlight ? 1 : 0, qint64(runtime_->queuedHistoryReads.size()),
+                runtime_->hasEarlierHistory ? 1 : 0);
         emit historyPageReady(sessionId);
     });
 }
@@ -3540,15 +3881,28 @@ void AgentChatPanel::schedulePendingHistory(int delayMs) {
 
 void AgentChatPanel::projectPendingHistory() {
     if (runtime_->pendingHistoryIds.isEmpty()) return;
+    if (runtime_->historyReadInFlight || runtime_->view->verticalScrollBar()->isSliderDown()) {
+        if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+            qInfo("creator_history_fill_deferred read_active=%d thumb_held=%d pending=%lld",
+                runtime_->historyReadInFlight ? 1 : 0,
+                runtime_->view->verticalScrollBar()->isSliderDown() ? 1 : 0,
+                qint64(runtime_->pendingHistoryIds.size()));
+        return;
+    }
+    requestHistoryRead(0, {}, runtime_->pendingHistoryIds.mid(0, 6),
+                       [this] { applyPendingHistory(); });
+}
+
+void AgentChatPanel::applyPendingHistory() {
+    if (runtime_->pendingHistoryIds.isEmpty()) return;
     ConversationLoadProfile profile("fill");
     flushAnswers();
     const QString sessionId = runtime_->sessionId;
     const quint64 generation = runtime_->historyGeneration;
     MaiSession session;
-    if (!runtime_->controller->agent().getSession(toUtf8(sessionId), session)) {
+    if (!readSession(sessionId, session)) {
         runtime_->pendingHistoryIds.clear();
         runtime_->hasEarlierHistory = false;
-        updateEarlierMessagesVisibility();
         return;
     }
     if (runtime_->directory != fromUtf8(session.directory)) {
@@ -3592,7 +3946,7 @@ void AgentChatPanel::projectPendingHistory() {
         MaiMessage message;
         // No captured payload survives a turn/tool update, an edit or a cache
         // round trip. Missing messages cannot be resurrected by a queued batch.
-        if (runtime_->controller->agent().getMessage(toUtf8(sessionId), toUtf8(id), message)) {
+        if (readMessage(sessionId, id, message)) {
             ++ownersRead;
             activeAssistantHasVisibleActivity |= appendStoredMessage(message, session);
         }
@@ -3600,7 +3954,6 @@ void AgentChatPanel::projectPendingHistory() {
         // exceed this budget for a single huge table; it is not a frame deadline.
         if (timer.nsecsElapsed() >= 8 * 1000 * 1000) break;
     }
-    updateEarlierMessagesVisibility();
     profile.mark("authority_projection");
     runtime_->view->endBatchUpdates();
     profile.mark("layout");
@@ -3861,8 +4214,12 @@ void AgentChatPanel::positionQuestionTranscript() {
 }
 
 void AgentChatPanel::beginQuote(const QString& messageId) {
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {messageId}, [this, messageId] { beginQuote(messageId); });
+        return;
+    }
     MaiMessage message;
-    if (!runtime_->controller->agent().getMessage(toUtf8(runtime_->sessionId), toUtf8(messageId), message)) return;
+    if (!readMessage(runtime_->sessionId, messageId, message)) return;
     // History is passive source data, not a fresh user/assistant message. Do not
     // let an old cached action insert its internal model envelope into composer.
     if (maiProjectIMHistoryForDisplay(message).state != MaiIMHistoryDisplayState::NotImported) return;
@@ -3914,6 +4271,13 @@ void AgentChatPanel::appendNotice(const QString& text, bool isError) {
 }
 
 void AgentChatPanel::refreshTurnFailureNotice(const QString* liveError) {
+    if (!runtime_->historyRead) {
+        const std::optional<QString> error =
+            liveError ? std::optional<QString>(*liveError) : std::nullopt;
+        requestHistoryRead(0, {}, {},
+                           [this, error] { refreshTurnFailureNotice(error ? &*error : nullptr); });
+        return;
+    }
     const QString id = QStringLiteral("session-turn-failure");
     QString text;
     QString turn;
@@ -3923,14 +4287,14 @@ void AgentChatPanel::refreshTurnFailureNotice(const QString* liveError) {
         text = liveError->isEmpty() ? QStringLiteral("请求失败") : *liveError;
         turn = fromUtf8(runtime_->controller->agent().activeTurnId(toUtf8(runtime_->sessionId)));
         if (turn.isEmpty()) {
-            const auto outcome = runtime_->controller->agent().getTurnOutcome(toUtf8(runtime_->sessionId));
-            if (outcome) turn = fromUtf8(outcome.value().turnId);
+            const auto& outcome = runtime_->historyRead->outcome;
+            if (outcome) turn = fromUtf8(outcome->turnId);
         }
     } else if (!runtime_->controller->agent().isBusy(toUtf8(runtime_->sessionId))) {
-        const auto outcome = runtime_->controller->agent().getTurnOutcome(toUtf8(runtime_->sessionId));
-        if (outcome && outcome.value().status == MaiTurnStatus::Failed && outcome.value().error) {
-            turn = fromUtf8(outcome.value().turnId);
-            text = fromUtf8(outcome.value().error.message());
+        const auto& outcome = runtime_->historyRead->outcome;
+        if (outcome && outcome->status == MaiTurnStatus::Failed && outcome->error) {
+            turn = fromUtf8(outcome->turnId);
+            text = fromUtf8(outcome->error.message());
             if (text.isEmpty()) text = QStringLiteral("请求失败");
         }
     }
@@ -4054,8 +4418,13 @@ void AgentChatPanel::replyForPart(const QString& partId, bool forSession, bool a
 }
 
 void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& partId) {
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {messageId},
+                           [this, messageId, partId] { refreshToolCard(messageId, partId); });
+        return;
+    }
     MaiMessage message;
-    if (!runtime_->controller->agent().getMessage(toUtf8(runtime_->sessionId), toUtf8(messageId), message)) return;
+    if (!readMessage(runtime_->sessionId, messageId, message)) return;
     {
         for (const MaiMessagePart& part : message.parts) {
             if (fromUtf8(part.id) != partId) continue;
@@ -4064,7 +4433,7 @@ void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& pa
                 // Forwarding does not consume them; render the same part locally too.
                 if (message.role != MaiRole::Assistant || message.contextImportOrigin) return;
                 MaiSession session;
-                if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session)) {
+                if (readSession(runtime_->sessionId, session)) {
                     appendStoredImagePart(messageId, partId, fromUtf8(image->path), fromUtf8(session.directory));
                     scrollToBottom();
                 }
@@ -4080,9 +4449,10 @@ void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& pa
             if ((tool->tool == "agent_send_media" || tool->tool == "agent_send_file") &&
                 tool->state == MaiToolState::Completed) {
                 MaiSession session;
-                if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session) &&
+                if (readSession(runtime_->sessionId, session) &&
                     (tool->tool == "agent_send_file"
-                         ? appendAgentFileCard(messageId, partId, fromUtf8(tool->output), fromUtf8(session.directory))
+                         ? appendAgentFileCard(messageId, partId, fromUtf8(tool->output),
+                                               fromUtf8(session.directory))
                          : appendAgentMediaCard(messageId, partId, fromUtf8(tool->output),
                                                 fromUtf8(session.directory)))) {
                     ToolCard* existing = runtime_->toolCards.take(partId);
@@ -4109,7 +4479,7 @@ void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& pa
                 card->setDetail(fromUtf8(tool->output));
                 if (tool->tool == "generate_pdf") {
                     MaiSession session;
-                    if (runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session))
+                    if (readSession(runtime_->sessionId, session))
                         appendPdfPreview(messageId, partId, fromUtf8(tool->output), fromUtf8(session.directory));
                 }
             } else if (tool->state == MaiToolState::Error || tool->state == MaiToolState::Canceled) {
@@ -4696,8 +5066,18 @@ void AgentChatPanel::appendTextMediaCards(const QString& messageId, const QStrin
 }
 
 void AgentChatPanel::noteOtherSession(const QString& sessionId, const QString& text, const QString& partId) {
+    if (!runtime_->historyRead) {
+        // The Controller already retains live deltas. A pending read will apply
+        // its latest full child text; never enqueue one storage read per token.
+        if (runtime_->historyReadInFlight) return;
+        requestHistoryRead(0, {}, {}, [this, sessionId, text, partId] {
+            noteOtherSession(sessionId, text, partId);
+        });
+        return;
+    }
     // 只认自己的孩子。别的根会话（用户在另一个标签页里开的）不关这儿的事。
-    if (!runtime_->controller->isChildOf(sessionId, runtime_->sessionId)) return;
+    if (!runtime_->historyRead->belongs.contains(sessionId) || sessionId == runtime_->sessionId)
+        return;
 
     SubAgentCard* card = subAgentCardFor(sessionId);
     if (card == nullptr) return;
@@ -4705,7 +5085,7 @@ void AgentChatPanel::noteOtherSession(const QString& sessionId, const QString& t
 
     // 状态每次都从核心现取，不在这边推算：多端同时开着的时候，
     // 推算出来的状态会和真实情况岔开。
-    for (const MaiSubAgentInfo& info : runtime_->controller->subAgents(runtime_->sessionId)) {
+    for (const MaiSubAgentInfo& info : runtime_->historyRead->children) {
         if (fromUtf8(info.sessionId) != sessionId) continue;
         card->setTask(fromUtf8(info.taskName));
         const std::string& status = info.status;
@@ -4725,7 +5105,9 @@ AgentChatPanel::SubAgentCard* AgentChatPanel::subAgentCardFor(const QString& ses
     // belong to an old assistant outside this page after many steering inputs.
     // A direct host/API spawn without a receipt retains its tail fallback only
     // when the parent transcript is fully loaded; creation time is not an anchor.
-    if (!runtime_->subAgentSpawns.contains(sessionId) && !runtime_->olderMessages->isHidden()) return nullptr;
+    if (!runtime_->subAgentSpawns.contains(sessionId) &&
+        (runtime_->hasEarlierHistory || !runtime_->pendingHistoryIds.isEmpty()))
+        return nullptr;
 
     auto* card = new SubAgentCard;
     runtime_->view->addWidget(QStringLiteral("sub-") + sessionId, card);
@@ -4815,29 +5197,28 @@ bool AgentChatPanel::appendQuestionPart(const QString& owner, const QString& mes
 }
 
 void AgentChatPanel::markQuestionHistoryDirty(const QString& owner, const QString& partId) {
-    const auto belongs = [this, &owner](const QString& selected) {
-        return maiQuestionBelongsToSession(runtime_->controller->agent(), toUtf8(selected), toUtf8(owner));
-    };
-    if (belongs(runtime_->sessionId)) {
-        runtime_->questionHistoryDirty = true;
-        if (!partId.isEmpty()) runtime_->questionPartIds.insert(partId);
-    }
+    // Conservative invalidation is cheap for the bounded retained-page LRU.
+    // Exact ancestry and pending ownership are resolved on the worker, not by
+    // synchronous metadata reads for every dormant root.
+    Q_UNUSED(owner);
+    runtime_->questionHistoryDirty = true;
+    if (!partId.isEmpty()) runtime_->questionPartIds.insert(partId);
     for (auto it = runtime_->savedConversations.begin(); it != runtime_->savedConversations.end(); ++it)
-        if (belongs(it.key())) {
-            it.value()->questionHistoryDirty = true;
-            if (!partId.isEmpty()) it.value()->questionPartIds.insert(partId);
-        }
+        it.value()->questionHistoryDirty = true;
 }
 
 void AgentChatPanel::showQuestion(const QString&) {
-    const auto transcript =
-        captureMaiQuestionTranscript(runtime_->controller->agent(), toUtf8(runtime_->sessionId), false);
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this] { showQuestion({}); });
+        return;
+    }
+    const auto& transcript = runtime_->historyRead->questions;
     if (transcript.pending.empty()) return;
     // Bind the oldest pending question, not whichever callback arrived last.
     runtime_->pendingQuestionId = fromUtf8(transcript.pending.front().id);
     for (const auto& pending : transcript.pending) {
         MaiMessage message;
-        if (runtime_->controller->agent().getMessage(pending.sessionId, pending.messageId, message))
+        if (readMessage(fromUtf8(pending.sessionId), fromUtf8(pending.messageId), message))
             for (const auto& part : message.parts)
                 if (part.id == pending.partId)
                     appendQuestionPart(fromUtf8(pending.sessionId), fromUtf8(pending.messageId), part);
@@ -4857,8 +5238,11 @@ void AgentChatPanel::clearQuestion() {
 
 bool AgentChatPanel::reconcileQuestion() {
     if (runtime_->pendingQuestionId.isEmpty()) return false;
-    const auto transcript =
-        captureMaiQuestionTranscript(runtime_->controller->agent(), toUtf8(runtime_->sessionId), false);
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this] { reconcileQuestion(); });
+        return true;
+    }
+    const auto& transcript = runtime_->historyRead->questions;
     for (const auto& pending : transcript.pending)
         if (fromUtf8(pending.id) == runtime_->pendingQuestionId) return true;
     // 只解除旧路由。草稿和附件属于用户，不能因问题在其它入口结束而清空。
@@ -4867,12 +5251,16 @@ bool AgentChatPanel::reconcileQuestion() {
 }
 
 void AgentChatPanel::showApproval(const QString& permissionId) {
-    for (const MaiPermissionRequest& pending : runtime_->controller->agent().listPendingPermissions()) {
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this, permissionId] { showApproval(permissionId); });
+        return;
+    }
+    for (const MaiPermissionRequest& pending : runtime_->historyRead->permissions) {
         if (fromUtf8(pending.id) != permissionId) continue;
         const QString owner = fromUtf8(pending.sessionId);
-        if (owner != runtime_->sessionId && !runtime_->controller->isChildOf(owner, runtime_->sessionId)) return;
+        if (!readBelongsToSession(owner)) return;
         MaiMessage message;
-        if (!runtime_->controller->agent().getMessage(pending.sessionId, pending.messageId, message)) return;
+        if (!readMessage(owner, fromUtf8(pending.messageId), message)) return;
         ToolCard* card = toolCardFor(fromUtf8(pending.partId), message);
         runtime_->approvalOwners.insert(fromUtf8(pending.partId), qMakePair(owner, fromUtf8(pending.messageId)));
         card->setCall(fromUtf8(pending.toolName), fromUtf8(pending.arguments));
@@ -4921,15 +5309,16 @@ bool AgentChatPanel::insertComposerMimeData(const QMimeData* mime) {
 
 void AgentChatPanel::insertComposerFile(const QString& path) {
     // File selection and URL drops share validation and the media import path.
-    // Generic files remain references; attaching never sends their body to a model or grants
-    // a tool permission, uploads them, executes them, or submits a turn.
+    // Generic files and directories remain references; attaching never sends their body to a model
+    // or grants a tool permission, uploads them, executes them, or submits a turn.
     if (path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("\\\\"))) {
         appendNotice(QStringLiteral("请添加本机上的文件。"), true);
         return;
     }
     const QFileInfo file(path);
-    if (!file.isFile() || !file.isReadable()) {
-        appendNotice(QStringLiteral("无法添加文件：%1（请选择可读取的文件，不支持文件夹）").arg(file.fileName()), true);
+    const bool directory = file.isDir();
+    if ((!file.isFile() && !directory) || !file.isReadable()) {
+        appendNotice(QStringLiteral("无法添加文件：%1（请选择可读取的文件或文件夹）").arg(file.fileName()), true);
         return;
     }
     const QString absolute = file.absoluteFilePath();
@@ -4943,6 +5332,14 @@ void AgentChatPanel::insertComposerFile(const QString& path) {
     if (files.size() + images.size() + videos.size() +
             runtime_->pendingMediaImports.value(runtime_->sessionId) >= 10) {
         appendNotice(QStringLiteral("每条消息最多添加 10 项附件。"), true);
+        return;
+    }
+    // A directory is only a selected path. Never probe, enumerate, copy or import its contents.
+    if (directory) {
+        if (runtime_->sessionId.isEmpty()) openSession();
+        if (runtime_->sessionId.isEmpty()) return;
+        const QString resource = kComposerFilePrefix + QUrl::fromLocalFile(absolute).toString(QUrl::FullyEncoded);
+        insertComposerAttachmentMarker(resource, runtime_->sessionId);
         return;
     }
     // A log/archive must not take the synchronous full-image-file reader merely
@@ -5276,6 +5673,7 @@ void AgentChatPanel::refreshComposerMediaTray() {
             const bool video = name.startsWith(kComposerVideoPrefix);
             const bool file = name.startsWith(kComposerFilePrefix);
             const QString path = composerResourcePath(name);
+            const bool directory = file && QFileInfo(path).isDir();
             auto* card = new QWidget(runtime_->mediaTray);
             card->setObjectName(file ? QStringLiteral("agentFileDraftCard")
                                      : video ? QStringLiteral("agentVideoDraftCard") : QStringLiteral("agentImageDraftCard"));
@@ -5293,7 +5691,15 @@ void AgentChatPanel::refreshComposerMediaTray() {
                 marker.fill(Qt::transparent);
                 document->addResource(QTextDocument::ImageResource, QUrl(name), marker);
                 cover->setAlignment(Qt::AlignCenter);
-                cover->setText(QStringLiteral("文件\n%1").arg(QFileInfo(path).suffix().left(12).toUpper()));
+                if (directory) {
+                    // Only the platform folder icon is rendered; directory contents stay unread.
+                    cover->setObjectName(QStringLiteral("agentDirectoryDraftIcon"));
+                    cover->setGeometry(0, 0, UiZoom::s(136), UiZoom::s(48));
+                    cover->setScaledContents(false);
+                    cover->setPixmap(style()->standardIcon(QStyle::SP_DirIcon).pixmap(UiZoom::s(32), UiZoom::s(32)));
+                } else {
+                    cover->setText(QStringLiteral("文件\n%1").arg(QFileInfo(path).suffix().left(12).toUpper()));
+                }
                 UiZoom::setStyle(cover, QStringLiteral("background:#f5f5f5;color:#171717;"
                                                        "border:none;border-radius:9px;font-size:@metadata;"));
             } else if (video) {
@@ -5310,7 +5716,7 @@ void AgentChatPanel::refreshComposerMediaTray() {
             auto* open = new QPushButton(card);
             open->setObjectName(video ? QStringLiteral("agentDraftVideoPreview")
                                       : QStringLiteral("agentDraftImagePreview"));
-            open->setVisible(!file); // Generic files are never decoded or launched by a draft card.
+            open->setVisible(!file); // File/directory references are never decoded or launched by a draft card.
             open->setAccessibleName(
                 QStringLiteral("预览%1 %2")
                     .arg(video ? QStringLiteral("视频") : QStringLiteral("图片"), QFileInfo(path).fileName()));
@@ -5333,7 +5739,8 @@ void AgentChatPanel::refreshComposerMediaTray() {
             remove->setObjectName(QStringLiteral("agentRemoveDraftMedia"));
             remove->setAccessibleName(
                 QStringLiteral("移除%1 %2")
-                    .arg(file ? QStringLiteral("文件") : video ? QStringLiteral("视频") : QStringLiteral("图片"),
+                    .arg(directory ? QStringLiteral("文件夹") : file ? QStringLiteral("文件")
+                                                               : video ? QStringLiteral("视频") : QStringLiteral("图片"),
                          QFileInfo(path).fileName()));
             remove->setGeometry(UiZoom::s(109), UiZoom::s(2), UiZoom::s(25), UiZoom::s(25));
             remove->setCursor(Qt::PointingHandCursor);
@@ -5342,12 +5749,21 @@ void AgentChatPanel::refreshComposerMediaTray() {
                                                     "QPushButton:hover{background:#f5f5f5;border-color:#dedede;"
                                                     "color:#c62828;}"));
             connect(remove, &QPushButton::clicked, this, [this, name] { removeComposerMedia(name); });
-            auto* label = new QLabel(QFileInfo(path).fileName().replace(QLatin1Char('\n'), QLatin1Char(' ')), card);
+            QString displayName = QFileInfo(path).fileName();
+            if (displayName.isEmpty()) displayName = QDir::toNativeSeparators(path);
+            auto* label = new QLabel(displayName.replace(QLatin1Char('\n'), QLatin1Char(' ')), card);
             label->setTextFormat(Qt::PlainText);
-            label->setGeometry(UiZoom::s(4), UiZoom::s(72), UiZoom::s(128), UiZoom::s(16));
+            label->setGeometry(UiZoom::s(4), UiZoom::s(directory ? 50 : 72), UiZoom::s(128), UiZoom::s(16));
             label->setText(label->fontMetrics().elidedText(label->text(), Qt::ElideMiddle, UiZoom::s(124)));
             UiZoom::setStyle(label, QStringLiteral("color:#171717;background:transparent;"
                                                    "border:none;font-size: @metadata;"));
+            if (directory) {
+                auto* subtitle = new QLabel(QStringLiteral("文件夹"), card);
+                subtitle->setTextFormat(Qt::PlainText);
+                subtitle->setGeometry(UiZoom::s(4), UiZoom::s(70), UiZoom::s(128), UiZoom::s(16));
+                UiZoom::setStyle(subtitle, QStringLiteral("color:#737373;background:transparent;"
+                                                          "border:none;font-size:@metadata;"));
+            }
             row->addWidget(card);
         }
         if (pending > 0) {
@@ -5590,19 +6006,24 @@ void AgentChatPanel::onSend() {
     if (text.isEmpty() && imagePaths.isEmpty() && videoPaths.isEmpty() && filePaths.isEmpty()) return;
     for (const QString& path : filePaths) {
         const QFileInfo file(path);
-        if (!file.isFile() || !file.isReadable()) {
+        if ((!file.isFile() && !file.isDir()) || !file.isReadable()) {
             appendNotice(QStringLiteral("附件已移动、删除或无法读取：%1。请移除或重新添加，输入内容已保留。")
                              .arg(file.fileName()), true);
             return;
         }
     }
     if (!filePaths.isEmpty()) {
-        // These are local references, not uploaded/read bodies. JSON preserves
-        // spaces, quotes and newlines without generating shell syntax; ordinary
-        // file tools and their existing approval policy remain authoritative.
+        // Files and folders use the same local reference contract, without reading/uploading bodies.
+        // JSON preserves path characters without shell syntax; existing tools and approvals still
+        // decide whether and how the model can read a selected path.
         if (!text.isEmpty()) text += QStringLiteral("\n\n");
-        text += QStringLiteral("本地文件路径引用（尚未读取，请按需使用文件工具）：\n");
-        text += QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(filePaths)).toJson(QJsonDocument::Compact));
+        text += QStringLiteral("本地文件和文件夹路径引用（尚未读取，请按需使用已有工具）：\n");
+        QString references =
+            QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(filePaths)).toJson(QJsonDocument::Compact));
+        // The appendix names paths, not explicit skill selections. A JSON unicode escape keeps
+        // literal dollars intact after parsing without exposing a $skill mention to the Core.
+        references.replace(QLatin1Char('$'), QStringLiteral("\\u0024"));
+        text += references;
     }
     if (!runtime_->modelConfigured) {
         emit modelConfigurationRequested();
@@ -5646,16 +6067,48 @@ void AgentChatPanel::onSend() {
 }
 
 void AgentChatPanel::onClear() {
-    MaiResult<std::string> cleared =
-        runtime_->controller->agent().submit(MaiClearMessages{toUtf8(runtime_->sessionId)});
-    if (!cleared) {
-        // 最常见的是 Busy：一轮还在跑。说清楚能怎么办，别只报错。
-        appendNotice(fromUtf8(cleared.error().message()) + QStringLiteral("（先按停止，再清空）"), true);
-        return;
-    }
-    clearQuote();
-    refreshCompactionNotice(nullptr);
-    reloadFromStore();
+    cancelHistoryRead();
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    auto* controller = runtime_->controller;
+    const quint64 acceptedRevision = controller->storageEventRevision(selected);
+    runtime_->historyReadInFlight = true;
+    auto error = std::make_shared<MaiError>();
+    controller->mutateOnWorker(
+        this,
+        [selected, acceptedRevision, error, controller](MaiAgent& agent) {
+            const auto ownerTag = QCryptographicHash::hash(selected.toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+            if (controller->storageEventRevision(selected) != acceptedRevision) {
+                *error = {MaiErrorCode::Busy, "Conversation changed while clear was queued"};
+                qInfo("creator_clear owner_tag=%s outcome=changed-before-execution", ownerTag.constData());
+                return;
+            }
+            // Core still owns authorization and its atomic busy/clear check.
+            // This revision guard protects observed queued changes; it is not
+            // an expected-revision transaction across other processes/writers.
+            const auto cleared = agent.submit(MaiClearMessages{toUtf8(selected)});
+            if (!cleared) *error = cleared.error();
+            qInfo("creator_clear owner_tag=%s outcome=%s", ownerTag.constData(),
+                cleared ? "completed" : maiErrorCodeToString(error->code()));
+        },
+        [this, selected, generation, error] {
+            if (runtime_->sessionId != selected || runtime_->historyGeneration != generation)
+                return;
+            runtime_->historyReadInFlight = false;
+            if (*error) {
+                appendNotice(error->code() == MaiErrorCode::Busy
+                    ? QStringLiteral("会话仍在运行或等待期间已有变化，本次未清空。请确认当前状态后重试。")
+                    : QStringLiteral("清空失败：%1").arg(fromUtf8(error->message())), true);
+                if (!runtime_->queuedHistoryReads.isEmpty()) {
+                    auto next = runtime_->queuedHistoryReads.takeFirst();
+                    QTimer::singleShot(0, this, std::move(next));
+                }
+                return;
+            }
+            clearQuote();
+            refreshCompactionNotice(nullptr);
+            reloadFromStore();
+        });
 }
 
 void AgentChatPanel::setRunning(bool running) {
@@ -5705,7 +6158,12 @@ void AgentChatPanel::scrollToBottom() {
 }
 
 void AgentChatPanel::refreshContextSize() {
-    const auto status = runtime_->controller->contextStatus(runtime_->sessionId);
+    if (!runtime_->historyRead) {
+        requestHistoryRead(0, {}, {}, [this] { refreshContextSize(); });
+        return;
+    }
+    auto status = runtime_->controller->observedContextStatus(runtime_->sessionId);
+    if (!status) status = runtime_->historyRead->context;
     refreshCompactionNotice(status ? &*status : nullptr);
     if (!status) {
         runtime_->contextSize->hide();

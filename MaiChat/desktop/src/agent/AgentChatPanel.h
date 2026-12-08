@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QByteArray>
 #include <QStringList>
 #include <QWidget>
@@ -108,6 +109,21 @@ private:
     void createSessionInDirectory(const QString& directory);
     // 仅显式首建会话接管空白页草稿；浏览另一历史会话仍按原会话边界切换。
     void openSessionInternal(const QString& sessionId, bool keepBlankDraft);
+    struct HistoryRead;
+    void cancelHistoryRead();
+    void cancelEarlierPageIntent();
+    void startEarlierPageRead(const QString& sessionId, quint64 pageGeneration,
+                              quint64 requestEpoch, const QString& before);
+    void resumeHistoryWork();
+    void requestHistoryRead(int pageSize, const QString& before, const QStringList& messageIds,
+                            std::function<void()> completion);
+    bool readSession(const QString& sessionId, MaiSession& out) const;
+    bool readMessage(const QString& sessionId, const QString& messageId, MaiMessage& out) const;
+    bool readBelongsToSession(const QString& owner) const;
+    // Anchor-intent bookkeeping only; shared trigger owns pagination policy.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void receiveStoredToolChange(const QString& sessionId, const QString& messageId,
+                                 const QString& partId);
     // 这两个是这个面板专用的部件，别处用不上，所以做成嵌套私有类、定义在 .cpp 里。
     // 它们要能点（展开、授权），画不出来，所以嵌进 MarkdownView 里当部件用。
     class ThinkingLine;
@@ -125,7 +141,7 @@ private:
     void restoreConversationControls(bool activeAssistantHasVisibleActivity, bool scrollToLatest = true);
     void schedulePendingHistory(int delayMs = 0);
     void projectPendingHistory();
-    void updateEarlierMessagesVisibility();
+    void applyPendingHistory();
     void notifyHistoryPageReady();
     // Live failure detail can arrive before its outcome is persisted. Otherwise
     // restore only the latest recorded failure while idle; one page-local item

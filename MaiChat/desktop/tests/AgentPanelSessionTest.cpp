@@ -33,6 +33,7 @@
 #include <QRegularExpression>
 #include <QSemaphore>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSet>
 #include <QSignalSpy>
@@ -46,6 +47,7 @@
 #include <QThreadPool>
 #include <QThread>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QUrl>
 #include <QWindow>
 #include <QtConcurrent/QtConcurrentRun>
@@ -165,6 +167,23 @@ bool captureAgentFixture(QWidget& panel, const QString& name) {
     if (!QDir().mkpath(output)) return false;
     QTest::qWait(80);
     return panel.grab().save(QDir(output).filePath(name + QStringLiteral(".png")));
+}
+
+// Await only the worker's first projection opportunity. A coarse 50ms poll can
+// miss the six-owner frame and accidentally observe later queued batches.
+bool waitForCreatorItem(MarkdownView& view, const QString& id) {
+    QElapsedTimer deadline;
+    deadline.start();
+    while (!view.contains(id) && deadline.elapsed() < 5000) QTest::qWait(1);
+    return view.contains(id);
+}
+
+void requestEarlierCreatorHistory(MarkdownView& view) {
+    view.verticalScrollBar()->setValue(0);
+    const QPointF point(view.viewport()->rect().center());
+    QWheelEvent wheel(point, view.viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view.viewport(), &wheel);
 }
 
 // 一个什么都不说的模型。这份用例不需要真跑起来的回答——
@@ -746,8 +765,8 @@ private slots:
     void coldHistoryBatchesPreserveScrollPosition_data();
     void coldHistoryBatchesPreserveScrollPosition();
     void coldHistoryBatchCallbacksCannotRestoreClearedMessages();
-    void coldHistoryOlderClickFinishesPendingPage_data();
-    void coldHistoryOlderClickFinishesPendingPage();
+    void coldHistoryUpwardGestureFinishesPendingPage_data();
+    void coldHistoryUpwardGestureFinishesPendingPage();
     void coldHistoryBatchReadsRevisedPendingMessageFromStore();
     void deferredHistoryRestoreDoesNotOverrideNewUserScroll();
     void pendingHistoryWorkspaceChangeRefreshesAuthoritativeMetadata();
@@ -777,6 +796,11 @@ private slots:
     void normalAgentComposerDropsSourceFormattingAndSendsLiteralText();
     void localFileDropKeepsDraftAndSendsReferences_data();
     void localFileDropKeepsDraftAndSendsReferences();
+    void localDirectoryDropKeepsDraftAndSendsReferences_data();
+    void localDirectoryDropKeepsDraftAndSendsReferences();
+    void directoryReferenceMissingBeforeSendKeepsDraft();
+    void dollarPathsRemainLiteralReferences_data();
+    void dollarPathsRemainLiteralReferences();
     void fileDraftValidationAndRemovalNeverDeleteSources();
     void fileDraftSurvivesQuestionAnswer();
     void fileDropWhileBusyWaitsForExplicitSteering();
@@ -3159,13 +3183,13 @@ void AgentPanelSessionTest::subAgentCardsWaitForTheirHistoryPage() {
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     panel.openSession(QString::fromStdString(root));
     auto* view = panel.findChild<MarkdownView*>();
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
-    QVERIFY(view && older && !older->isHidden());
+    QVERIFY(view);
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
     QTRY_VERIFY(view->contains(QStringLiteral("msg_sub_agent_paging_0005")));
     const QString card = QStringLiteral("sub-") + childId;
     QVERIFY(!view->contains(before));
     QVERIFY2(!view->contains(card), "A child whose spawn is outside the loaded history must not appear at the tail");
-    older->click();
+    requestEarlierCreatorHistory(*view);
     QTRY_VERIFY(view->contains(before));
     QTRY_VERIFY(view->contains(card));
     const QString group = QStringLiteral("tool-group-") + spawn;
@@ -5176,12 +5200,28 @@ void AgentPanelSessionTest::fileDraftValidationAndRemovalNeverDeleteSources() {
         auto* editor = panel.findChild<ComposerTextEdit*>(QStringLiteral("agentPromptEditor"));
         QVERIFY(editor);
         editor->setPlainText(QStringLiteral("Keep this draft"));
-        QMimeData rejected;
-        rejected.setUrls({QUrl::fromLocalFile(directory.path()),
-                          QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.txt")))});
-        dropOwnedComposerMime(*editor, rejected);
-        QVERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).isEmpty());
+        QMimeData folderAndMissing;
+        folderAndMissing.setUrls({QUrl::fromLocalFile(directory.path()),
+                                 QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.txt")))});
+        dropOwnedComposerMime(*editor, folderAndMissing);
+        // The readable folder is a reference; the missing path is rejected independently.
+        QTRY_COMPARE(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).size(), 1);
+        QString folderDraft = editor->toPlainText();
+        folderDraft.remove(QChar(0xFFFC));
+        QCOMPARE(folderDraft, QStringLiteral("Keep this draft"));
+        QVERIFY(captured->request().messages.empty());
+        auto* folder = panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).front();
+        auto* removeFolder = folder->findChild<QPushButton*>(QStringLiteral("agentRemoveDraftMedia"));
+        QVERIFY(removeFolder);
+        removeFolder->click();
+        QTRY_VERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).isEmpty());
         QCOMPARE(editor->toPlainText(), QStringLiteral("Keep this draft"));
+        QVERIFY(QFileInfo(directory.path()).isDir());
+        for (const QString& path : paths) {
+            QFile source(path);
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            QCOMPARE(source.readAll(), contents);
+        }
         QMimeData remote;
         remote.setUrls({QUrl(QStringLiteral("https://example.invalid/test.txt"))});
         dropOwnedComposerMime(*editor, remote);
@@ -6083,8 +6123,10 @@ void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts
     QSignalSpy pageReady(&panel, SIGNAL(historyPageReady(QString)));
     QVERIFY(pageReady.isValid());
     panel.openSession(session);
-    // No event-loop pumping before this observation: the cold synchronous work
-    // is six complete recent messages, independent of the full forty-row page.
+    // The first worker delivery projects six complete recent messages; the
+    // remaining fetched owners stay deferred until later GUI turns.
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     QCOMPARE(pageReady.count(), 0);
     QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 6);
@@ -6114,15 +6156,22 @@ void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts
     }
     QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
     QTRY_VERIFY(view->isAtBottom());
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
-    QVERIFY(older && older->isVisible() && older->isEnabled());
-    older->click();
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
+    requestEarlierCreatorHistory(*view);
     QTRY_COMPARE(renderedBatchMessageCount(*view, session), 80);
+    // Materialization precedes its queued publication. Finish this distinct
+    // older-page boundary before clearing the spy for the empty-page probe.
+    QTRY_COMPARE(pageReady.count(), 2);
     // A full forty-row database page needs an empty-page probe to establish
     // that no earlier history remains; this is the existing paging contract.
-    older->click();
+    pageReady.clear();
+    requestEarlierCreatorHistory(*view);
+    QTRY_COMPARE(pageReady.count(), 1);
     QCOMPARE(renderedBatchMessageCount(*view, session), 80);
-    QVERIFY(older->isHidden());
+    requestEarlierCreatorHistory(*view);
+    QTest::qWait(30);
+    QCOMPARE(pageReady.count(), 1);  // Exhausted history does not enqueue another read.
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
 }
 
 void AgentPanelSessionTest::coldHistoryBatchSwitchDoesNotLeakAndCachedPageResumes() {
@@ -6141,12 +6190,15 @@ void AgentPanelSessionTest::coldHistoryBatchSwitchDoesNotLeakAndCachedPageResume
     QVERIFY(view);
 
     panel.openSession(first);
+    QVERIFY(waitForCreatorItem(*view, batchHistoryMessageId(first, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, first), 6);
     const QString latest = batchHistoryMessageId(first, 79);
     QPointer<QPushButton> original = batchHistoryFooter(panel, latest);
     QVERIFY(original);
     // Leave while the first page's deferred work is still queued.
     panel.openSession(second);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(second, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, second), 6);
     QCOMPARE(renderedBatchMessageCount(*view, first), 0);
     QTRY_COMPARE(renderedBatchMessageCount(*view, second), 40);
@@ -6188,6 +6240,8 @@ void AgentPanelSessionTest::coldHistoryBatchesPreserveScrollPosition() {
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     panel.openSession(session);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     auto* bar = view->verticalScrollBar();
     QVERIFY(bar->maximum() > 0);
@@ -6222,10 +6276,14 @@ void AgentPanelSessionTest::coldHistoryBatchCallbacksCannotRestoreClearedMessage
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     panel.openSession(session);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     QVERIFY(controller.agent().submit(MaiClearMessages{session.toStdString()}));
     controller.agent().waitIdle();
+    QSignalSpy clearedReady(&panel, SIGNAL(historyPageReady(QString)));
     panel.openSession(session);
+    QTRY_VERIFY(!clearedReady.isEmpty());
     QVERIFY(view->isEmpty());
     bool callbacksVisited = false;
     QTimer::singleShot(0, &panel, [&callbacksVisited] { callbacksVisited = true; });
@@ -6235,13 +6293,13 @@ void AgentPanelSessionTest::coldHistoryBatchCallbacksCannotRestoreClearedMessage
     QVERIFY(controller.agent().listMessagesPage(session.toStdString(), {}, 40).empty());
 }
 
-void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage_data() {
+void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage_data() {
     QTest::addColumn<int>("messageCount");
     QTest::newRow("full-page-before-older-page") << 80;
     QTest::newRow("short-page-finish-and-hide") << 10;
 }
 
-void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage() {
+void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage() {
     QFETCH(int, messageCount);
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
@@ -6254,16 +6312,17 @@ void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage() {
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* view = panel.findChild<MarkdownView*>();
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
-    QVERIFY(view && older);
+    QVERIFY(view);
     panel.openSession(session);
+    QVERIFY(waitForCreatorItem(
+        *view, batchHistoryMessageId(session, messageCount - 1) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     QPointer<QPushButton> original = batchHistoryFooter(panel, batchHistoryMessageId(session, messageCount - 1));
     QVERIFY(original);
 
-    // A user click may consume one small pending batch or leave the queued fill
+    // An upward gesture may consume a pending batch or leave the queued fill
     // to do it. It must never skip that page and fetch older database rows.
-    older->click();
+    requestEarlierCreatorHistory(*view);
     const int afterClick = renderedBatchMessageCount(*view, session);
     QVERIFY(afterClick >= 6 && afterClick <= qMin(12, messageCount));
     const int currentPageStart = qMax(0, messageCount - 40);
@@ -6296,20 +6355,28 @@ void AgentPanelSessionTest::coldHistoryOlderClickFinishesPendingPage() {
         QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(),
                  messageCount - firstIndex);
         QCOMPARE(batchHistoryFooter(panel, batchHistoryMessageId(session, messageCount - 1)), original.data());
-        QVERIFY(original && original->isVisible());
+        // Upward paging puts the latest footer outside the viewport; the view
+        // intentionally hides offscreen widgets. Bring this retained object
+        // back into view before asserting visibility, then resume reading.
+        const int readingPosition = view->verticalScrollBar()->value();
+        view->scrollToBottom();
+        QTest::qWait(1);  // Let this owned viewport deliver pending layout/paint.
+        QTRY_VERIFY(original && original->isVisible());
+        view->verticalScrollBar()->setValue(readingPosition);
+        QTest::qWait(1);
+        QCOMPARE(view->verticalScrollBar()->value(), readingPosition);
         if (pass == 0 && messageCount > 40) {
-            QVERIFY(older->isVisible() && older->isEnabled());
-            older->click();
+            requestEarlierCreatorHistory(*view);
             QTRY_COMPARE(renderedBatchMessageCount(*view, session), messageCount);
         }
     }
     if (messageCount > 40) {
         // The second full page has eighty rows in total, but exhaustion is
         // authoritative only after probing the following empty database page.
-        older->click();
+        requestEarlierCreatorHistory(*view);
         QCOMPARE(renderedBatchMessageCount(*view, session), messageCount);
     }
-    QVERIFY(older->isHidden());
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
 }
 
 void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore() {
@@ -6326,6 +6393,8 @@ void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore(
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     panel.openSession(session);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     const QString revisedId = batchHistoryMessageId(session, 40);
     QVERIFY(!view->contains(revisedId + QStringLiteral("-first")));
@@ -6400,14 +6469,14 @@ void AgentPanelSessionTest::deferredHistoryRestoreDoesNotOverrideNewUserScroll()
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* view = panel.findChild<MarkdownView*>();
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
-    QVERIFY(view && older);
+    QVERIFY(view);
     panel.openSession(session);
     QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
     QCoreApplication::processEvents();
-    QVERIFY(older->isVisible() && older->isEnabled());
 
-    older->click();
+    requestEarlierCreatorHistory(*view);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 39) + QStringLiteral("-first")));
     const int afterClick = renderedBatchMessageCount(*view, session);
     QVERIFY(afterClick > 40 && afterClick <= 46);
     auto* bar = view->verticalScrollBar();
@@ -6450,6 +6519,8 @@ void AgentPanelSessionTest::pendingHistoryWorkspaceChangeRefreshesAuthoritativeM
     auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
     QVERIFY(view && workspaceButton && editor);
     panel.openSession(session);
+    QVERIFY(
+        waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
     QCOMPARE(renderedBatchMessageCount(*view, session), 6);
     QVERIFY(workspaceButton->toolTip().contains(QDir::toNativeSeparators(firstDirectory)));
     const QString draft = QStringLiteral("Keep this owned draft while the pending workspace changes.");
@@ -6508,31 +6579,30 @@ void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadin
     panel.openSession(QString::fromStdString(sessionId));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
-    QVERIFY(view->contains(QStringLiteral("msg_page_0120")));
+    QTRY_VERIFY(view->contains(QStringLiteral("msg_page_0120")));
     QVERIFY(!view->contains(QStringLiteral("msg_page_0080")));
     QTRY_COMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
-    QVERIFY(older && !older->isHidden());
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
     QCoreApplication::processEvents();
     auto* bar = view->verticalScrollBar();
-    const QString anchor = QStringLiteral("msg_page_0090");
-    bar->setValue(qMax(0, int(view->itemRect(anchor).top()) - 50));
-    const qreal viewportOffset = view->itemRect(anchor).top() - bar->value();
+    const QString anchor = QStringLiteral("msg_page_0082");
+    bar->setValue(qMin(100, bar->maximum()));
     QPointer<QPushButton> existingFooter;
     for (QPushButton* quote : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
         if (quote->property("messageId").toString() == anchor) existingFooter = quote;
     QVERIFY(existingFooter);
-    older->click();
+    requestEarlierCreatorHistory(*view);
+    const qreal viewportOffset = view->itemRect(anchor).top() - bar->value();
     QTRY_VERIFY(view->contains(QStringLiteral("msg_page_0041")));
     QVERIFY(!view->contains(QStringLiteral("msg_page_0040")));
     QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 80);
     QTRY_VERIFY(qAbs(view->itemRect(anchor).top() - bar->value() - viewportOffset) <= 2.0);
     QVERIFY(existingFooter);  // Prepending must not recreate existing quote controls.
-    older->click();
+    requestEarlierCreatorHistory(*view);
     QTRY_VERIFY(view->contains(QStringLiteral("msg_page_0001")));
-    older->click();
+    requestEarlierCreatorHistory(*view);
     QTRY_VERIFY(view->contains(QStringLiteral("msg_page_0000")));
-    QVERIFY(older->isHidden());
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
     QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 121);
 }
 
@@ -6662,7 +6732,7 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
         const QString name = QStringLiteral("session-switch-%1-%2.png")
                                  .arg(QString::fromLatin1(QTest::currentDataTag()), stage);
         // grab/save paints only this owned window and does not pump queued
-        // history fills, preserving the actual synchronous first-batch state.
+        // history fills, preserving the actual first projected batch.
         return panel.grab().save(QDir(output).filePath(name));
     };
     QElapsedTimer timer;
@@ -6674,12 +6744,13 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 coldUs = timer.nsecsElapsed() / 1000;
-    // Paint the synchronous first batch without draining queued history work;
-    // full-page completion is a separate event-loop measurement below.
+    // cold_us measures enqueue latency now. First paint must await actual
+    // materialization; repainting an empty view would hide the cold read cost.
+    QVERIFY(waitForCreatorItem(*view, latestId + QStringLiteral("-quote-action")));
     view->viewport()->repaint();
     const qint64 coldPaintUs = timer.nsecsElapsed() / 1000;
     // With evidence enabled, complete_us includes first-frame PNG capture/I/O;
-    // the synchronous open/paint timings above always end before that capture.
+    // enqueue and first-materialized-paint timings end before that capture.
     QVERIFY(captureSynchronousStage(QStringLiteral("cold-first-batch")));
     QTRY_VERIFY(view->contains(oldestPageFooter(sessions[0])));
     const qint64 coldCompleteUs = timer.nsecsElapsed() / 1000;
@@ -6692,17 +6763,26 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
         panel.openSession(sessions[index]);
         QTRY_VERIFY(view->contains(oldestPageFooter(sessions[index])));
     }
+    QSignalSpy revisitReady(&panel, SIGNAL(historyPageReady(QString)));
+    QVERIFY(revisitReady.isValid());
     timer.restart();
     panel.openSession(sessions[0]);
     const qint64 revisitUs = timer.nsecsElapsed() / 1000;
     view->viewport()->repaint();
     const qint64 revisitPaintUs = timer.nsecsElapsed() / 1000;
     QVERIFY(captureSynchronousStage(QStringLiteral("revisit-first-frame")));
-    QTRY_VERIFY(view->contains(oldestPageFooter(sessions[0])));
+    const auto currentRevisitReady = [&] {
+        for (const auto& event : revisitReady)
+            if (event.front().toString() == sessions[0]) return true;
+        return false;
+    };
+    QTRY_VERIFY(currentRevisitReady());
+    QVERIFY(view->contains(oldestPageFooter(sessions[0])));
     const qint64 revisitCompleteUs = timer.nsecsElapsed() / 1000;
     qInfo("switch_fixture read_us=%lld cold_us=%lld cold_paint_us=%lld revisit_us=%lld revisit_paint_us=%lld", readUs,
           coldUs, coldPaintUs, revisitUs, revisitPaintUs);
     qInfo("switch_fixture cold_complete_us=%lld revisit_complete_us=%lld", coldCompleteUs, revisitCompleteUs);
+    qInfo("switch_fixture asynchronous_open=1 cold_us_is_enqueue_latency=1");
     qInfo("switch_fixture sessions=%d retained=%d", sessionCount, original ? 1 : 0);
     qInfo("switch_fixture private_before=%lld private_after=%lld", memoryBefore, fixturePrivateBytes());
     QVERIFY2(original, "The reported five-session working set must reuse its unchanged rendered page");
@@ -6726,6 +6806,7 @@ void AgentPanelSessionTest::cachedSessionAddsBackgroundMessagesWithoutReplacingH
     panel.show();
     panel.openSession(first);
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    QTRY_VERIFY(!panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).isEmpty());
     QPointer<QPushButton> original;
     for (QPushButton* quote : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
         if (quote->isVisible()) original = quote;
@@ -6739,6 +6820,8 @@ void AgentPanelSessionTest::cachedSessionAddsBackgroundMessagesWithoutReplacingH
     QVERIFY(original && original->isVisible());
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
+    QTRY_VERIFY(selectedDocumentText(*view).contains(
+        QStringLiteral("Message received while another page was visible")));
     view->selectAll();
     const QString text = view->selectedText();
     QVERIFY(text.contains(QStringLiteral("Stable history fixture")));
@@ -6763,8 +6846,8 @@ void AgentPanelSessionTest::clearedCachedSessionDoesNotRestoreRemovedHistory() {
     auto* view = panel.findChild<MarkdownView*>();
     auto* welcome = panel.findChild<QWidget*>(QStringLiteral("agentWelcomeView"));
     QVERIFY(view && welcome);
-    QVERIFY(view->isEmpty());
-    QVERIFY(welcome->isVisible());
+    QTRY_VERIFY(view->isEmpty());
+    QTRY_VERIFY(welcome->isVisible());
 }
 
 void AgentPanelSessionTest::pageBudgetReleasesOversizedPendingMediaWithoutLosingDraft() {
@@ -6898,10 +6981,9 @@ void AgentPanelSessionTest::emptyCachedSessionCanLoadEarlierBackgroundHistory() 
         return false;
     };
     panel.openSession(first);
-    auto* older = panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton"));
     auto* view = panel.findChild<MarkdownView*>();
-    QVERIFY(older && view);
-    QVERIFY2(older->isVisible(), "A previously empty cached page must expose the older history received in background");
+    QVERIFY(view);
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
     QTRY_VERIFY(currentPageReady());
     int remaining = qMax(0, total - 40);
     const int olderPages = (remaining + 39) / 40;
@@ -6909,20 +6991,18 @@ void AgentPanelSessionTest::emptyCachedSessionCanLoadEarlierBackgroundHistory() 
     // SilentModel can finish without storing an assistant row. Bound the
     // requests by authoritative Core rows rather than assuming two per prompt.
     for (int page = 0; page < olderPages; ++page) {
-        QVERIFY(older->isVisible());
         pageReady.clear();
-        older->click();
+        requestEarlierCreatorHistory(*view);
         QTRY_VERIFY(currentPageReady());
         remaining -= qMin(40, remaining);
     }
     QCOMPARE(remaining, 0);
     if (total % 40 == 0) {
-        QVERIFY(older->isVisible());
         pageReady.clear();
-        older->click();
+        requestEarlierCreatorHistory(*view);
         QTRY_VERIFY(currentPageReady());
     }
-    QTRY_VERIFY(older->isHidden());
+    QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
     QCOMPARE(controller.agent().listMessages(first.toStdString()).size(), static_cast<std::size_t>(total));
     QVERIFY(!controller.agent().isBusy(first.toStdString()));
     const QString text = selectedDocumentText(*view);
@@ -6960,6 +7040,9 @@ void AgentPanelSessionTest::changedCompletedMessageRefreshesItsCachedPage() {
     panel.show();
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     panel.openSession(QString::fromStdString(sessionId));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QTRY_VERIFY(selectedDocumentText(*view).contains(QStringLiteral("Original completed result")));
     panel.openSession(second);
     {
         auto opened = makeMaiSqliteStore(database.toStdString());
@@ -6970,8 +7053,7 @@ void AgentPanelSessionTest::changedCompletedMessageRefreshesItsCachedPage() {
         QVERIFY(!store->lastWriteError().hasError());
     }
     panel.openSession(QString::fromStdString(sessionId));
-    auto* view = panel.findChild<MarkdownView*>();
-    QVERIFY(view);
+    QTRY_VERIFY(selectedDocumentText(*view).contains(QStringLiteral("Updated completed result")));
     view->selectAll();
     const QString text = view->selectedText();
     QVERIFY(text.contains(QStringLiteral("Updated completed result")));
@@ -7903,6 +7985,208 @@ int runOwnedExecSessionChild() {
     return 0;
 }
 }  // namespace
+
+void AgentPanelSessionTest::localDirectoryDropKeepsDraftAndSendsReferences_data() {
+    QTest::addColumn<bool>("editorFrame");
+    QTest::addColumn<bool>("copyAllowed");
+    QTest::newRow("viewport-copy") << false << true;
+    QTest::newRow("frame-copy") << true << true;
+    QTest::newRow("viewport-move-only") << false << false;
+    QTest::newRow("frame-move-only") << true << false;
+}
+
+void AgentPanelSessionTest::localDirectoryDropKeepsDraftAndSendsReferences() {
+    QFETCH(bool, editorFrame);
+    QFETCH(bool, copyAllowed);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral(".codex/skills/apollo-wpk-flow"));
+    QVERIFY(QDir().mkpath(path));
+    const QString skillFile = QDir(path).filePath(QStringLiteral("SKILL.md"));
+    const QByteArray contents(
+        "---\nname: apollo-wpk-flow\ndescription: Owned test\n---\n"
+        "OWNED BODY MUST NOT BE INLINED\n");
+    {
+        QFile file(skillFile);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(contents), contents.size());
+    }
+    auto model = std::make_unique<CapturingModel>();
+    auto* captured = model.get();
+    AgentController controller(std::move(model), QString());
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const QString session = controller.createSession(directory.path());
+    panel.openSession(session);
+    auto* editor = panel.findChild<ComposerTextEdit*>(QStringLiteral("agentPromptEditor"));
+    QVERIFY(editor);
+    const QString draft = QStringLiteral("Please inspect this folder.");
+    editor->setPlainText(draft);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path), QUrl::fromLocalFile(path)});
+    QWidget* target = editorFrame ? editor : editor->viewport();
+    const QPoint point(target->width() / 2, target->height() / 2);
+    const Qt::DropActions actions =
+        copyAllowed ? (Qt::CopyAction | Qt::MoveAction) : Qt::MoveAction;
+#ifdef Q_OS_MACOS
+    const auto modifiers = Qt::ControlModifier;
+#else
+    const auto modifiers = Qt::ShiftModifier;
+#endif
+    QDragEnterEvent enter(point, actions, &mime, Qt::LeftButton, modifiers);
+    QCOMPARE(enter.proposedAction(), Qt::MoveAction);
+    QApplication::sendEvent(target, &enter);
+    QCOMPARE(enter.isAccepted(), copyAllowed);
+    if (copyAllowed) QCOMPARE(enter.dropAction(), Qt::CopyAction);
+    QDragMoveEvent move(point, actions, &mime, Qt::LeftButton, modifiers);
+    QApplication::sendEvent(target, &move);
+    QCOMPARE(move.isAccepted(), copyAllowed);
+    if (copyAllowed) QCOMPARE(move.dropAction(), Qt::CopyAction);
+    QDropEvent drop(point, actions, &mime, Qt::LeftButton, modifiers);
+    QApplication::sendEvent(target, &drop);
+    QCOMPARE(drop.isAccepted(), copyAllowed);
+    if (copyAllowed) QCOMPARE(drop.dropAction(), Qt::CopyAction);
+    QTRY_COMPARE(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).size(),
+                 copyAllowed ? 1 : 0);
+    QString plain = editor->toPlainText();
+    plain.remove(QChar(0xFFFC));
+    QCOMPARE(plain, draft);
+    QVERIFY(captured->request().messages.empty());
+    QVERIFY(controller.agent().listMessages(session.toStdString()).empty());
+    if (copyAllowed) {
+        bool folderSubtitle = false;
+        const auto cards = panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard"));
+        auto* icon = cards.front()->findChild<QLabel*>(QStringLiteral("agentDirectoryDraftIcon"));
+        QVERIFY(icon);
+        QVERIFY(!icon->pixmap().isNull());
+        for (auto* label : cards.front()->findChildren<QLabel*>()) {
+            QCOMPARE(label->textFormat(), Qt::PlainText);
+            if (label->text() == QStringLiteral("文件夹")) folderSubtitle = true;
+        }
+        QVERIFY(folderSubtitle);
+        QSignalSpy finished(&controller, &AgentController::turnFinished);
+        panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"))->click();
+        QVERIFY(finished.wait(15000));
+        const auto request = captured->request();
+        QVERIFY(!request.messages.empty());
+        const QString sent = QString::fromStdString(request.messages.back().content);
+        QVERIFY(sent.startsWith(draft));
+        QVERIFY(!sent.contains(QStringLiteral("OWNED BODY MUST NOT BE INLINED")));
+        const int begin = sent.indexOf(QLatin1Char('['));
+        QVERIFY(begin >= 0);
+        const auto references = QJsonDocument::fromJson(sent.mid(begin).toUtf8());
+        QVERIFY(references.isArray());
+        QCOMPARE(references.array(), QJsonArray::fromStringList({path}));
+        QVERIFY(editor->toPlainText().isEmpty());
+    }
+    QVERIFY(QFileInfo(path).isDir());
+    QFile source(skillFile);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), contents);
+}
+
+void AgentPanelSessionTest::directoryReferenceMissingBeforeSendKeepsDraft() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("folder reference"));
+    const QString moved = directory.filePath(QStringLiteral("moved reference"));
+    QVERIFY(QDir().mkpath(path));
+    const QString sourceFile = QDir(path).filePath(QStringLiteral("owned.txt"));
+    {
+        QFile file(sourceFile);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("KEEP SOURCE"), qint64(11));
+    }
+    auto model = std::make_unique<CapturingModel>();
+    auto* captured = model.get();
+    AgentController controller(std::move(model), QString());
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const QString session = controller.createSession(directory.path());
+    panel.openSession(session);
+    auto* editor = panel.findChild<ComposerTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    QVERIFY(editor && send);
+    const QString draft = QStringLiteral("Keep this draft on failure.");
+    editor->setPlainText(draft);
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    dropOwnedComposerMime(*editor, mime);
+    QTRY_COMPARE(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).size(), 1);
+    const QString attachedDraft = editor->toPlainText();
+    QVERIFY(QDir().rename(path, moved));
+    send->click();
+    QVERIFY(captured->request().messages.empty());
+    QVERIFY(controller.agent().listMessages(session.toStdString()).empty());
+    QCOMPARE(editor->toPlainText(), attachedDraft);
+    QTRY_COMPARE(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).size(), 1);
+    QVERIFY(QDir().rename(moved, path));
+    QSignalSpy finished(&controller, &AgentController::turnFinished);
+    send->click();
+    QVERIFY(finished.wait(15000));
+    QVERIFY(!captured->request().messages.empty());
+    QVERIFY(editor->toPlainText().isEmpty());
+    QFile source(sourceFile);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), QByteArray("KEEP SOURCE"));
+}
+
+void AgentPanelSessionTest::dollarPathsRemainLiteralReferences_data() {
+    QTest::addColumn<bool>("directoryReference");
+    QTest::newRow("ordinary-file") << false;
+    QTest::newRow("directory") << true;
+}
+
+void AgentPanelSessionTest::dollarPathsRemainLiteralReferences() {
+    QFETCH(bool, directoryReference);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(directoryReference ? QStringLiteral("$builtin-files")
+                                                               : QStringLiteral("$builtin-files.txt"));
+    if (directoryReference) {
+        QVERIFY(QDir().mkpath(path));
+    } else {
+        QFile source(path);
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        QCOMPARE(source.write("OWNED BODY"), qint64(10));
+    }
+    auto model = std::make_unique<CapturingModel>();
+    auto* captured = model.get();
+    AgentController controller(std::move(model), QString());
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    const QString session = controller.createSession(directory.path());
+    panel.openSession(session);
+    auto* editor = panel.findChild<ComposerTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    QVERIFY(editor && send);
+    editor->setPlainText(QStringLiteral("Inspect this reference."));
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    dropOwnedComposerMime(*editor, mime);
+    QTRY_COMPARE(panel.findChildren<QWidget*>(QStringLiteral("agentFileDraftCard")).size(), 1);
+    QSignalSpy finished(&controller, &AgentController::turnFinished);
+    send->click();
+    QVERIFY(finished.wait(15000));
+    const auto request = captured->request();
+    QVERIFY(!request.messages.empty());
+    const QString sent = QString::fromStdString(request.messages.back().content);
+    QVERIFY(!sent.contains(QStringLiteral("$builtin-files")));
+    const int begin = sent.indexOf(QLatin1Char('['));
+    QVERIFY(begin >= 0);
+    const auto references = QJsonDocument::fromJson(sent.mid(begin).toUtf8());
+    QVERIFY(references.isArray());
+    QCOMPARE(references.array(), QJsonArray::fromStringList({path}));
+    for (const auto& message : request.messages)
+        QVERIFY(message.content.find("selected_skill_context") == std::string::npos);
+    QVERIFY(QFileInfo(path).exists());
+}
 
 // Keep QTest's existing init hooks, 96-DPI setup and source-path bookkeeping
 // for ordinary runs; only the explicit owned child bypasses QApplication.
