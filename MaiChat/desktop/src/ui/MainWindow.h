@@ -309,6 +309,7 @@ private:
     ApprovalDisplayState approvalDisplayState(const RemoteIMMessage& message) const;
     int messageBubbleMaximumWidth() const;
     void applyMessageBubbleWidth(QWidget* bubble, bool expanded) const;
+    void settleMessageLayout();
     void updateMessageBubbleWidths();
     QWidget* createSettingsRow(const QString& title, QLabel* valueLabel, const QString& helperText);
     void sendCurrentText();
@@ -519,12 +520,15 @@ private:
     QWidget* messageContainer_ = nullptr;
     QVBoxLayout* messageLayout_ = nullptr;
     QWidget* activityBubble_ = nullptr;
-    // 一次性连接：消息列表排版稳定后再跳到最新。
-    // 气泡高度取决于宽度和换行，滚动条范围要到后续布局轮次才准确。
+    // 跟随最新期间覆盖分批排版的所有范围变化；用户离开底部即停止。
     QMetaObject::Connection messageScrollToBottomConn_;
+    bool followingMessageBottom_ = false;
+    bool adjustingMessageBottom_ = false;
     // 增量渲染状态：只有切换会话/空态变化才全量重建；平时新消息 append、
     // 翻页 prepend、状态变化原位替换，避免大历史下整屏重建气泡。
     QString renderedPeerId_;
+    // A→B→A must not admit a delayed batch from the previous A view.
+    quint64 messageRenderGeneration_ = 0;
     QStringList renderedMessageIds_;
     // 仅用户向上阅读时预取；切会话/重建令旧批次失效，避免后台刷新拖动视口。
     quint64 earlierMessagesGeneration_ = 0;

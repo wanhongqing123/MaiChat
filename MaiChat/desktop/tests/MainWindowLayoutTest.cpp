@@ -307,6 +307,7 @@ class MainWindowLayoutTest : public QObject {
 private slots:
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void foldedToolHistoryPrefetchesEarlierContext();
+    void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
@@ -8314,6 +8315,95 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("other"));
     for (auto* label : window.findChildren<MarkdownLabel*>())
         QVERIFY(!label->plainText().startsWith("Owned earlier context"));
+}
+
+
+// Sample geometry on actual viewport paints: an eventual final scroll value alone
+// misses the visible jumps while six-row history batches are being laid out.
+void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont fonts;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client));
+    for (const QString& peer : {QStringLiteral("a"), QStringLiteral("b")}) {
+        app.addContact(peer, "Owned " + peer);
+        for (int i = 0; i < 80; ++i) {
+            RemoteIMMessage message;
+            message.id = QStringLiteral("owned-%1-%2").arg(peer).arg(i);
+            message.fromUserId = peer;
+            message.toUserId = "owner";
+            message.text = QStringLiteral("Owned %1 %2\n\n").arg(peer).arg(i) +
+                QStringLiteral("长正文用于检查切换好友时的原生排版和滚动稳定性。**中文加粗**与 `code`。\n\n").repeated(i % 4 + 1);
+            message.createdAtMillis = i;
+            app.chatState().appendMessageForRestore(message);
+        }
+    }
+    app.selectPeer("a");
+    MainWindow window(app);
+    window.resize(1300, 850);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    QTest::qWait(300);
+    auto* contacts = window.findChild<QListWidget*>("conversationList");
+    QVERIFY(contacts);
+    const QString captureDir = qEnvironmentVariable("MAICHAT_IM_SWITCH_CAPTURE_DIR");
+    if (!captureDir.isEmpty()) QVERIFY(QDir().mkpath(captureDir));
+    int frame = 0;
+    class PaintObserver final : public QObject {
+    public:
+        std::function<void()> sample;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::Paint && sample) sample();
+            return false;
+        }
+    } observer;
+    scroll->viewport()->installEventFilter(&observer);
+    scroll->widget()->installEventFilter(&observer);
+    for (const QString& peer : {QStringLiteral("b"), QStringLiteral("a"), QStringLiteral("b")}) {
+        QList<int> bottoms;
+        QPointer<MarkdownLabel> latest;
+        observer.sample = [&] {
+            if (!latest) {
+                for (auto* label : window.findChildren<MarkdownLabel*>())
+                    if (label->plainText().startsWith(QStringLiteral("Owned %1 79").arg(peer))) latest = label;
+            }
+            if (latest) bottoms.append(latest->mapTo(scroll->viewport(), QPoint(0, latest->height())).y());
+        };
+        app.selectPeer(peer);
+        QCOMPARE(app.chatState().selectedPeerId(), peer);
+        for (int step = 0; step < 22; ++step) {
+            QTest::qWait(16);
+            if (!captureDir.isEmpty()) {
+                const QPoint origin = window.mapToGlobal(QPoint());
+                const QPixmap pixels = window.screen()->grabWindow(0, origin.x(), origin.y(), window.width(), window.height());
+                QVERIFY(pixels.save(QDir(captureDir).filePath(QStringLiteral("frame-%1.png").arg(frame++, 3, 10, QLatin1Char('0')))));
+            }
+        }
+        observer.sample = {};
+        QVERIFY(bottoms.size() >= 2);
+        const auto limits = std::minmax_element(bottoms.begin(), bottoms.end());
+        qInfo() << "owned_peer_paint_bottoms" << peer << bottoms;
+        QVERIFY2(*limits.second - *limits.first <= 2,
+                 qPrintable(QStringLiteral("Latest message moved %1 px across viewport paints").arg(*limits.second - *limits.first)));
+    }
+    scroll->viewport()->removeEventFilter(&observer);
+    scroll->widget()->removeEventFilter(&observer);
+    // A stale A batch must not resume after A→B→A before its 30ms delay.
+    app.selectPeer("a"); app.selectPeer("b"); app.selectPeer("a");
+    QTest::qWait(250);
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("a"));
+    QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
+    // Once the reader leaves the tail, incoming content must not pull them back.
+    auto* bar = scroll->verticalScrollBar();
+    bar->setValue(bar->maximum() - 160);
+    const int before = bar->value();
+    fake->emitIncomingText("a", QStringLiteral("Owned new message while reading history"));
+    QTest::qWait(150);
+    QCOMPARE(app.chatState().messageCountWith("a"), 81);
+    QVERIFY(qAbs(bar->value() - before) <= 2);
 }
 
 int main(int argc, char* argv[]) {

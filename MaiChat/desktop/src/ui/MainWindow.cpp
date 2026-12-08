@@ -80,6 +80,7 @@
 #include <QResizeEvent>
 #include <QWheelEvent>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QSaveFile>
 #include <QSet>
 #include <QShortcut>
@@ -2613,6 +2614,10 @@ void MainWindow::buildUi() {
   messageLayout_->setContentsMargins(28, 22, 28, 22);
   messageLayout_->setSpacing(14);
   messageScroll_->setWidget(messageContainer_);
+  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::valueChanged, this, [this](int value) {
+    if (!adjustingMessageBottom_ && value < messageScroll_->verticalScrollBar()->maximum())
+      followingMessageBottom_ = false;
+  });
   // 按住滑块时不改变滚动范围；松手后才按新的阅读位置继续预取。
   connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::sliderPressed,
           this, &MainWindow::cancelEarlierMessages);
@@ -6245,7 +6250,16 @@ MainWindow::approvalDisplayState(const RemoteIMMessage &message) const {
 // 此路径会移除旧控件再创建新行；不能用于普通单条消息更新或流式内容刷新。
 void MainWindow::rebuildMessageList(const QString &peerId,
                                     const QList<RemoteIMMessage> &messages) {
+  const quint64 renderGeneration = ++messageRenderGeneration_;
+  messageScroll_->setUpdatesEnabled(false);
+  const auto reveal = qScopeGuard([this] {
+    updateMessageBubbleWidths();
+    settleMessageLayout();
+    scrollMessagesToBottom();
+    messageScroll_->setUpdatesEnabled(true);
+  });
   QObject::disconnect(messageScrollToBottomConn_);
+  followingMessageBottom_ = false;
   ++earlierMessagesGeneration_;
   ++earlierAnchorGeneration_;
   QObject::disconnect(earlierAnchorConnection_);
@@ -6347,6 +6361,8 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     QWidget *row = createMessageBubble(message);
     setMessageRowDivider(row, i > 0);
     messageLayout_->addWidget(row);
+    // Deliver the first real-width resize before committing the viewport geometry.
+    row->show();
     renderedMessageIds_.append(message.id);
     messageRowById_.insert(message.id, row);
     renderedStatusById_.insert(message.id, message.status);
@@ -6361,14 +6377,12 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   updateActivityBubble();
   updateLoadEarlierVisibility();
 
-  QTimer::singleShot(0, this, [this, peerId, renderedApprovalIds] {
-    if (renderedPeerId_ != peerId ||
+  QTimer::singleShot(0, this, [this, peerId, renderGeneration, renderedApprovalIds] {
+    if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
         app_.chatState().selectedPeerId() != peerId)
       return;
-    updateMessageBubbleWidths();
-    scrollMessagesToBottom();
-    QTimer::singleShot(0, this, [this, peerId, renderedApprovalIds] {
-      if (renderedPeerId_ != peerId ||
+    QTimer::singleShot(0, this, [this, peerId, renderGeneration, renderedApprovalIds] {
+      if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
           app_.chatState().selectedPeerId() != peerId)
         return;
       QWidget *viewport = messageScroll_ ? messageScroll_->viewport() : nullptr;
@@ -6396,9 +6410,10 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     constexpr int kFillChunkRows = 6;
     const int targetRows = window;
     auto fillStep = std::make_shared<std::function<void()>>();
-    *fillStep = [this, peerId, targetRows, fillStep, kFillChunkRows]() {
+    const std::weak_ptr<std::function<void()>> weakFill = fillStep;
+    *fillStep = [this, peerId, renderGeneration, targetRows, weakFill, kFillChunkRows]() {
       // 切走了/整屏重建了就停；窗口补满也停。
-      if (renderedPeerId_ != peerId ||
+      if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
           app_.chatState().selectedPeerId() != peerId)
         return;
       if (renderedMessageIds_.size() >= targetRows)
@@ -6413,9 +6428,10 @@ void MainWindow::rebuildMessageList(const QString &peerId,
         }
       }
       prependRenderWindow(messages, qMax(0, head - kFillChunkRows), true);
-      QTimer::singleShot(0, this, *fillStep);
+      if (auto next = weakFill.lock())
+        QTimer::singleShot(0, this, [next] { (*next)(); });
     };
-    QTimer::singleShot(30, this, *fillStep);
+    QTimer::singleShot(30, this, [fillStep] { (*fillStep)(); });
   }
 }
 
@@ -6436,7 +6452,11 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
 
   QScrollBar *bar = messageScroll_->verticalScrollBar();
   const int oldMax = bar->maximum();
+  const bool wasUpdating = messageScroll_->updatesEnabled();
+  messageScroll_->setUpdatesEnabled(false);
+  const auto reveal = qScopeGuard([this, wasUpdating] { messageScroll_->setUpdatesEnabled(wasUpdating); });
   const int oldValue = bar->value();
+  const bool followBottom = followingMessageBottom_;
   const quint64 anchorGeneration = ++earlierAnchorGeneration_;
   QObject::disconnect(earlierAnchorConnection_);
   QPointer<QWidget> anchor;
@@ -6463,6 +6483,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
     QWidget *row = createMessageBubble(message);
     setMessageRowDivider(row, i > 0);
     messageLayout_->insertWidget(kLayoutBase + (i - newHeadIndex), row);
+    row->show();
     newIds.append(message.id);
     messageRowById_.insert(message.id, row);
     renderedStatusById_.insert(message.id, message.status);
@@ -6475,8 +6496,17 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   reconcileImToolGroups(messages);
   updateLoadEarlierVisibility();
 
-  if (!keepViewport)
+  settleMessageLayout();
+  if (followBottom) {
+    // QScrollArea can clamp the old value while nested children resize. This
+    // remains a layout change, not a request to stop following the new tail.
+    followingMessageBottom_ = true;
+    adjustingMessageBottom_ = true;
+    bar->setValue(bar->maximum());
+    adjustingMessageBottom_ = false;
     return;
+  }
+  if (!keepViewport) return;
   // 锚定实际可见部件；滚动条最大值会先后经历多个布局值，不能只补偿首次范围变化。
   const QString peerId = app_.chatState().selectedPeerId();
   const auto restore = [this, peerId, bar, oldMax, oldValue, anchor, anchorY, anchorGeneration] {
@@ -6492,6 +6522,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   QObject::disconnect(messageScrollToBottomConn_);
   earlierAnchorConnection_ = connect(bar, &QAbstractSlider::rangeChanged, this,
       [this, restore](int, int) { QTimer::singleShot(0, this, restore); });
+  restore();
   QTimer::singleShot(0, this, restore);
   QTimer::singleShot(8, this, restore);
   QTimer::singleShot(32, this, [this, anchorGeneration] {
@@ -7108,18 +7139,20 @@ void MainWindow::updateActivityBubble() {
 
 void MainWindow::scrollMessagesToBottom() {
   cancelEarlierMessages(); // 新发送/主动回到底部优先，不由旧历史锚点拉回。
-  // 气泡高度依赖刚设好的宽度（自动换行），滚动条范围要到下一轮布局才正确；
-  // 此刻直接读 maximum() 常拿到旧值，改为等 rangeChanged 再跳到底，一次性触发；
-  // 先断开上一次挂起的连接，避免快速切换会话时处理器堆叠。
-  QScrollBar *bar = messageScroll_->verticalScrollBar();
+  // 宽度、正文换行和六行批次会连续改变范围，第一次变化并不代表布局结束。
+  // 跟随到底部直到用户定位离开，避免后续批次把尾部消息逐帧推下视口。
+  QScrollBar* bar = messageScroll_->verticalScrollBar();
+  followingMessageBottom_ = true;
   QObject::disconnect(messageScrollToBottomConn_);
-  messageScrollToBottomConn_ = connect(
-      bar, &QAbstractSlider::rangeChanged, this, [this, bar](int, int max) {
-        bar->setValue(max);
-        QObject::disconnect(messageScrollToBottomConn_);
-      });
-  // 内容本就放得下、不会触发 rangeChanged 时的兜底：此时 maximum() 已正确。
+  messageScrollToBottomConn_ = connect(bar, &QAbstractSlider::rangeChanged, this, [this, bar](int, int max) {
+    if (!followingMessageBottom_) return;
+    adjustingMessageBottom_ = true;
+    bar->setValue(max);
+    adjustingMessageBottom_ = false;
+  });
+  adjustingMessageBottom_ = true;
   bar->setValue(bar->maximum());
+  adjustingMessageBottom_ = false;
 }
 
 void MainWindow::openCreateGroupDialog() {
@@ -8742,6 +8775,30 @@ void MainWindow::applyMessageBubbleWidth(QWidget *bubble, bool expanded) const {
   }
   bubble->setMaximumWidth(maximumWidth);
   bubble->setMinimumWidth(expanded ? maximumWidth : 0);
+}
+
+// Markdown children resolve fixed heights after their real width arrives. Commit
+// the nested row layouts and QScrollArea range before revealing a rebuilt batch.
+// The bounded passes account for nested fixed-height Markdown children; normally
+// this converges in two passes, while the guard prevents pathological size loops.
+// Dispatch only layout requests for this subtree, never input/timers or SDK work.
+void MainWindow::settleMessageLayout() {
+  const auto children = messageContainer_->findChildren<QWidget*>();
+  for (int pass = 0; pass < 8; ++pass) {
+    bool changed = messageLayout_->activate();
+    for (QWidget* child : children) {
+      child->ensurePolished();
+      if (child->layout()) changed = child->layout()->activate() || changed;
+      QCoreApplication::sendPostedEvents(child, QEvent::LayoutRequest);
+    }
+    QCoreApplication::sendPostedEvents(messageContainer_, QEvent::LayoutRequest);
+    const int width = messageScroll_->viewport()->width();
+    const int wanted = qMax(messageScroll_->viewport()->height(), messageLayout_->totalHeightForWidth(width));
+    const QSize size(width, wanted);
+    changed = changed || messageContainer_->size() != size;
+    messageContainer_->resize(size);
+    if (!changed) break;
+  }
 }
 
 void MainWindow::updateMessageBubbleWidths() {
