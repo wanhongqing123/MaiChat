@@ -1046,9 +1046,12 @@ int progressCallback(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t 
 }
 
 bool isRetryable(CURLcode code) {
+    // A temporary TLS handshake failure uses the bounded recovery budget.
+    // Certificate errors remain excluded, and this does not grant unsent connection waiting.
     return code == CURLE_COULDNT_CONNECT || code == CURLE_COULDNT_RESOLVE_HOST ||
            code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_OPERATION_TIMEDOUT ||
-           code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING;
+           code == CURLE_RECV_ERROR || code == CURLE_SEND_ERROR || code == CURLE_GOT_NOTHING ||
+           code == CURLE_SSL_CONNECT_ERROR;
 }
 
 bool isConnectionFailure(CURLcode code) {

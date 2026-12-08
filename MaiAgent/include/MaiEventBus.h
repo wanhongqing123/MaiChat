@@ -54,6 +54,16 @@ enum class MaiEventType {
 // 转成 "message.part.delta" 这类线上字符串。
 const char* maiEventTypeToString(MaiEventType type);
 
+// 同一次模型采样的实际恢复决定；仅供宿主展示，不是新轮次、工具重放或终态。
+// attempt从1开始；limit是额外有限恢复上限，持续等网时为0。
+// 等网资格必须读取waitingForConnection，不能从limit或英文detail推断。
+struct MaiModelRetryStatus {
+    int attempt = 0;
+    int limit = 0;
+    long delayMs = 0;
+    bool waitingForConnection = false;
+};
+
 // 事件载荷。刻意做成扁平结构而不是一个 JSON 对象：流式期间每秒几十条，
 // 走 JSON DOM 等于每条一堆堆分配。
 struct MaiEvent {
@@ -98,6 +108,9 @@ struct MaiEvent {
     std::vector<std::string> inputMessageIds;
     // 只包含容量和阶段的宿主快照，不包含用户内容。异步 UI 不必再按“最新”读串轮次。
     std::optional<MaiContextStatus> contextStatus;
+    // 仅ModelRequestRetrying携带，准确绑定sessionId/turnId；其它事件缺省为空。
+    // 普通域值不含正文、凭据或JSON；detail仍保留既有控制台兼容文案。
+    std::optional<MaiModelRetryStatus> modelRetry;
 };
 
 // ── 事件总线 ────────────────────────────────────────────────────

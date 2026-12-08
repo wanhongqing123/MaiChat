@@ -2273,6 +2273,24 @@ if(NOT TARGET MaiModelClientTests)
   target_include_directories(MaiModelClientTests PRIVATE
     ../../MaiAgent/third_party/nlohmann ../../MaiAgent/third_party/httplib)
   target_link_libraries(MaiModelClientTests PRIVATE maiagent)
+  # The desktop declares this target when Core's broad test graph is disabled.
+  # Keep its owned TLS fixtures enabled with the same pinned OpenSSL as curl;
+  # otherwise handshake recovery regressions would not execute in this lane.
+  if(TARGET mai_openssl_windows_ssl)
+    set(maichat_model_test_ssl mai_openssl_windows_ssl mai_openssl_windows)
+  elseif(TARGET mai_openssl_ssl)
+    set(maichat_model_test_ssl mai_openssl_ssl mai_openssl_crypto)
+  endif()
+  if(maichat_model_test_ssl)
+    target_compile_definitions(MaiModelClientTests PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT
+      MAI_MODEL_CLIENT_TLS_TESTS MAI_AGENT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent")
+    target_include_directories(MaiModelClientTests PRIVATE
+      ${OPENSSL_INCLUDE_DIR} ../../MaiAgent/third_party/openssl/include)
+    target_link_libraries(MaiModelClientTests PRIVATE ${maichat_model_test_ssl})
+    add_test(NAME MaiModelClientTlsRetryTests COMMAND MaiModelClientTests --tls-retry)
+    add_test(NAME MaiModelClientTlsRetryClassificationTests
+      COMMAND MaiModelClientTests --tls-retry-classification)
+  endif()
   if(WIN32)
     target_compile_definitions(MaiModelClientTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(MaiModelClientTests PRIVATE ws2_32 crypt32)

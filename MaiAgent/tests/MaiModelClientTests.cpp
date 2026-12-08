@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,6 +34,7 @@
 #include "MaiCurlNetworkRoute.h"
 #include "MaiModelRetry.h"
 #include "MaiResponsesClient.h"
+#include "MaiTool.h"
 #include "MaiViewImageTool.h"
 
 using nlohmann::json;
@@ -3276,6 +3278,252 @@ void test_responses_proxy_resolver_timeout_retries_before_output() {
 }
 
 #if defined(MAI_MODEL_CLIENT_TLS_TESTS)
+namespace {
+// Fail selected real TLS ClientHello handshakes before any HTTP body exists.
+// The following connection uses the same listener and existing owned test CA.
+class OwnedTlsRetryServer {
+public:
+    OwnedTlsRetryServer()
+        : certificateRoot(std::string(MAI_AGENT_SOURCE_DIR) + "/third_party/curl/tests/certs/"),
+          server((certificateRoot + "Server-localhost-sv.crt").c_str(),
+                 (certificateRoot + "Server-localhost-sv.key").c_str()) {
+        if (!server.is_valid()) return;
+        SSL_CTX_set_client_hello_cb(server.ssl_context(), [](SSL*, int* alert, void* opaque) {
+            auto& fixture = *static_cast<OwnedTlsRetryServer*>(opaque);
+            const int hello = ++fixture.handshakes;
+            if (fixture.rejectAll || fixture.rejectedHandshakeNumbers.count(hello)) {
+                ++fixture.rejected;
+                *alert = SSL_AD_INTERNAL_ERROR;
+                return SSL_CLIENT_HELLO_ERROR;
+            }
+            return SSL_CLIENT_HELLO_SUCCESS;
+        }, this);
+        server.set_keep_alive_max_count(1);
+        server.Post("/responses", [this](const httplib::Request& request, httplib::Response& response) {
+            const int number = ++posts;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                requestBodies.push_back(request.body);
+            }
+            response.set_header("Connection", "close");
+            const std::size_t index = static_cast<std::size_t>(number - 1);
+            response.set_content(index < scripts.size() ? scripts[index]
+                                                       : response_text_delta("TLS_RECOVERED") + kCompleted,
+                                 "text/event-stream");
+        });
+    }
+    ~OwnedTlsRetryServer() {
+        server.stop();
+        if (listener.joinable()) listener.join();
+    }
+    bool start() {
+        if (!server.is_valid()) return false;
+        port = server.bind_to_any_port("127.0.0.1");
+        if (port <= 0) return false;
+        listener = std::thread([this] { server.listen_after_bind(); });
+        for (int index = 0; index < 200 && !server.is_running(); ++index)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return server.is_running();
+    }
+    MaiModelConfig config(std::atomic<int>* attempts = nullptr) const {
+        MaiModelConfig config;
+        config.baseUrl = "https://localhost:" + std::to_string(port);
+        config.caBundlePath = certificateRoot + "EdelCurlRoot-ca.crt";
+        config.wire = MaiWireApi::Responses;
+        config.connectTimeoutSeconds = 2;
+        config.inactivityTimeoutSeconds = 2;
+        config.progressTimeoutSeconds = 5;
+        config.maxRetries = 2;
+        config.retryInitialDelayMs = 1;
+        config.connectionRetryInitialDelayMs = 1;
+        config.connectionRetryMaximumDelayMs = 2;
+        config.proxyResolver = [attempts](const std::string&, MaiModelProxy& proxy) {
+            proxy = {};
+            if (attempts) ++*attempts;
+            return true; // This owned loopback never uses environment/system proxies.
+        };
+        return config;
+    }
+    const std::string certificateRoot;
+    httplib::SSLServer server;
+    std::thread listener;
+    int port = 0;
+    std::set<int> rejectedHandshakeNumbers;
+    bool rejectAll = false;
+    std::atomic<int> handshakes{0}, rejected{0}, posts{0};
+    std::mutex mutex;
+    std::vector<std::string> scripts, requestBodies;
+};
+
+MaiModelRequest ownedTlsRequest() {
+    MaiModelRequest request;
+    request.model = "gpt-6.1-sol";
+    request.messages.push_back({MaiModelRole::User, "Owned loopback TLS retry fixture"});
+    return request;
+}
+
+class OwnedTlsCounterTool final : public MaiTool {
+public:
+    explicit OwnedTlsCounterTool(std::atomic<int>& executions) : mExecutions(executions) {}
+    std::string name() const override { return "owned_tls_counter"; }
+    std::string description() const override { return "Increment this owned in-memory fixture counter once."; }
+    std::string parametersSchema() const override { return R"({"type":"object","properties":{},"required":[]})"; }
+    bool requiresWorkingDirectory(const std::string&) const override { return false; }
+    MaiToolResult execute(const std::string&, const MaiToolContext&) override {
+        ++mExecutions;
+        return MaiToolResult::success("OWNED_TLS_COUNTER_COMMITTED");
+    }
+private:
+    std::atomic<int>& mExecutions;
+};
+} // namespace
+
+// Smallest RED: a genuine TLS alert maps to35, then must carry only bounded advice.
+void test_transient_tls_handshake_has_bounded_retry_advice() {
+    OwnedTlsRetryServer fixture;
+    fixture.rejectAll = true;
+    CHECK(fixture.start());
+    if (fixture.port <= 0) return;
+    std::atomic<int> attempts{0};
+    auto config = fixture.config(&attempts);
+    auto request = ownedTlsRequest();
+    request.callerManagesRetries = true;
+    request.allowConnectionWait = true;
+    const std::atomic<bool> cancel{false};
+    const auto error = makeMaiModelClient(config)->stream(request, {}, cancel);
+    CHECK(error.code() == MaiErrorCode::Network);
+    CHECK(error.message() == "curl: SSL connect error");
+    CHECK(attempts == 1 && fixture.rejected == 1 && fixture.posts == 0);
+    CHECK(error.retryAdvice());
+    if (error.retryAdvice()) {
+        CHECK(error.retryAdvice()->maxRetries == 2);
+        CHECK(!error.retryAdvice()->waitForConnection && !error.retryAdvice()->sawOutput);
+    }
+    std::printf("owned TLS classification: attempts=%d rejected=%d posts=%d advice=%d message=%s\n",
+                attempts.load(), fixture.rejected.load(), fixture.posts.load(),
+                error.retryAdvice().has_value(), error.message().c_str());
+}
+
+void test_transient_tls_handshake_recovers_then_exhausts_its_bounded_budget() {
+    for (const bool persistent : {false, true}) {
+        OwnedTlsRetryServer fixture;
+        fixture.rejectAll = persistent;
+        fixture.rejectedHandshakeNumbers = {1};
+        CHECK(fixture.start());
+        if (fixture.port <= 0) continue;
+        std::atomic<int> attempts{0};
+        auto config = fixture.config(&attempts);
+        std::string text;
+        MaiStreamSink sink;
+        sink.onText = [&](std::string_view chunk) { text.append(chunk); };
+        const std::atomic<bool> cancel{false};
+        const auto error = makeMaiModelClient(config)->stream(ownedTlsRequest(), sink, cancel);
+        CHECK(attempts == (persistent ? 3 : 2));
+        CHECK(fixture.rejected == (persistent ? 3 : 1));
+        CHECK(fixture.posts == (persistent ? 0 : 1));
+        if (persistent) {
+            CHECK(error.code() == MaiErrorCode::Network && error.message() == "curl: SSL connect error");
+            CHECK(error.retryAdvice() && !error.retryAdvice()->waitForConnection);
+        } else {
+            CHECK(!error);
+            CHECK(text == "TLS_RECOVERED");
+        }
+    }
+}
+
+void test_tls_peer_verification_failure_is_not_retried() {
+    OwnedTlsRetryServer fixture;
+    CHECK(fixture.start());
+    if (fixture.port <= 0) return;
+    std::atomic<int> attempts{0};
+    auto config = fixture.config(&attempts);
+    // Existing fixture certificate has DNS:localhost only and expires in2031.
+    // A trusted chain with a mismatching numeric host must still fail peer verification.
+    config.baseUrl = "https://127.0.0.1:" + std::to_string(fixture.port);
+    const std::atomic<bool> cancel{false};
+    const auto error = makeMaiModelClient(config)->stream(ownedTlsRequest(), {}, cancel);
+    CHECK(error.code() == MaiErrorCode::Network);
+    CHECK(!error.retryAdvice());
+    CHECK(error.message().find("certificate") != std::string::npos);
+    CHECK(error.message().find("SSL connect error") == std::string::npos);
+    CHECK(attempts == 1 && fixture.posts == 0 && fixture.rejected == 0);
+}
+
+void test_tls_retry_backoff_is_cancelable_without_another_attempt() {
+    OwnedTlsRetryServer fixture;
+    fixture.rejectAll = true;
+    CHECK(fixture.start());
+    if (fixture.port <= 0) return;
+    std::atomic<int> attempts{0};
+    auto config = fixture.config(&attempts);
+    config.retryInitialDelayMs = 5000;
+    auto client = makeMaiModelClient(config);
+    std::atomic<bool> cancel{false}, finished{false};
+    MaiError error;
+    std::thread worker([&] {
+        error = client->stream(ownedTlsRequest(), {}, cancel);
+        finished = true;
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!fixture.rejected && !finished && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    const auto canceledAt = std::chrono::steady_clock::now();
+    cancel = true;
+    worker.join();
+    CHECK(std::chrono::steady_clock::now() - canceledAt < std::chrono::milliseconds(500));
+    CHECK(error.code() == MaiErrorCode::Canceled);
+    CHECK(attempts == 1 && fixture.rejected == 1 && fixture.posts == 0);
+}
+
+void test_agent_tls_recovery_preserves_a_completed_tool_without_reexecution() {
+    OwnedTlsRetryServer fixture;
+    fixture.rejectedHandshakeNumbers = {2};
+    const json call{{"type", "function_call"}, {"id", "fc_owned_tls"}, {"call_id", "owned_tls_once"},
+                    {"name", "owned_tls_counter"}, {"arguments", "{}"}};
+    const json answer{{"type", "message"}, {"id", "msg_owned_tls"}, {"role", "assistant"},
+        {"content", json::array({json{{"type", "output_text"}, {"text", "TLS_AGENT_RECOVERED"}}})}};
+    fixture.scripts = {
+        sse(json{{"type", "response.completed"}, {"response", {{"status", "completed"}, {"output", json::array({call})}}}}),
+        sse(json{{"type", "response.completed"}, {"response", {{"status", "completed"}, {"output", json::array({answer})}}}})};
+    CHECK(fixture.start());
+    if (fixture.port <= 0) return;
+    std::atomic<int> executions{0}, attempts{0}, retries{0}, errors{0};
+    auto tools = std::make_unique<MaiToolRegistry>();
+    tools->add(std::make_unique<OwnedTlsCounterTool>(executions));
+    MaiAgent agent(makeMaiMemoryStore(), makeMaiModelClient(fixture.config(&attempts)), std::move(tools));
+    const auto token = agent.eventBus().subscribe([&](const MaiEvent& event) {
+        if (event.type == MaiEventType::ModelRequestRetrying) {
+            ++retries;
+            CHECK(event.detail.find("1/2") != std::string::npos);
+        }
+        if (event.type == MaiEventType::SessionError) ++errors;
+    });
+    const auto session = agent.submit(MaiCreateSession{"", "Owned TLS recovery", "gpt-6.1-sol"});
+    CHECK(session);
+    if (session) {
+        CHECK(agent.submit(MaiSendPrompt{session.value(), "Call owned_tls_counter once, then answer."}));
+        agent.waitIdle();
+        CHECK(executions == 1 && attempts == 3 && fixture.posts == 2 && fixture.rejected == 1);
+        CHECK(retries == 1 && errors == 0);
+        std::lock_guard<std::mutex> lock(fixture.mutex);
+        CHECK(fixture.requestBodies.size() == 2);
+        if (fixture.requestBodies.size() == 2) {
+            CHECK(fixture.requestBodies[1].find("owned_tls_once") != std::string::npos);
+            CHECK(fixture.requestBodies[1].find("OWNED_TLS_COUNTER_COMMITTED") != std::string::npos);
+        }
+    }
+    agent.eventBus().unsubscribe(token);
+}
+
+void test_tls_retry_recovery() {
+    test_transient_tls_handshake_has_bounded_retry_advice();
+    test_transient_tls_handshake_recovers_then_exhausts_its_bounded_budget();
+    test_tls_peer_verification_failure_is_not_retried();
+    test_tls_retry_backoff_is_cancelable_without_another_attempt();
+    test_agent_tls_recovery_preserves_a_completed_tool_without_reexecution();
+}
+
 void test_responses_proxy_rejects_tls_downgrade() {
     const std::string certificateRoot =
         std::string(MAI_AGENT_SOURCE_DIR) + "/third_party/curl/tests/certs/";
@@ -3978,6 +4226,19 @@ void test_stream_recovery() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && (std::string(argv[1]) == "--tls-retry" ||
+                      std::string(argv[1]) == "--tls-retry-classification")) {
+#if defined(MAI_MODEL_CLIENT_TLS_TESTS)
+        if (std::string(argv[1]) == "--tls-retry-classification")
+            test_transient_tls_handshake_has_bounded_retry_advice();
+        else
+            test_tls_retry_recovery();
+#else
+        CHECK(false);
+        std::printf("Owned TLS retry fixture requires MAI_MODEL_CLIENT_TLS_TESTS.\n");
+#endif
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--connection-wait") {
         test_connection_wait();
         return failures == 0 ? 0 : 1;

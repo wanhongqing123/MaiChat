@@ -43,8 +43,9 @@ public:
     void emitTurnPhase(const std::string& sessionId, const std::string& turnId, MaiTurnPhase phase);
     // limit == 0 仅表示尚未发送的连接等待；使用明确的等网文案，不显示无意义的 retry/0。
     // 不改变 running 状态；调用方仍须证明此请求允许等待连接，且始终支持取消。
+    // waitingForConnection必须来自实际恢复决定；旧调用缺省false，不从文案或limit猜测。
     void emitModelRetry(const std::string& sessionId, const std::string& turnId, int retry,
-                        int limit, long delayMs);
+                        int limit, long delayMs, bool waitingForConnection = false);
     // 结束事件保留准确轮次，宿主不得用旧 idle 清理替代轮次的跨调用资源。
     void emitTurnIdle(const std::string& sessionId, const std::string& turnId);
     // 轮次失败必须携带最初的 turn ID，宿主不能把新轮次的失败归给仍在发送的旧回复。

@@ -75,9 +75,10 @@ void MaiEventEmitter::emitTurnPhase(const std::string& sessionId, const std::str
 }
 
 void MaiEventEmitter::emitModelRetry(const std::string& sessionId, const std::string& turnId,
-                                     int retry, int limit, long delayMs) {
+                                     int retry, int limit, long delayMs, bool waitingForConnection) {
     MaiEvent event = makeEvent(MaiEventType::ModelRequestRetrying, sessionId);
     event.turnId = turnId;
+    event.modelRetry = MaiModelRetryStatus{retry, limit, delayMs, waitingForConnection};
     event.detail = (limit == 0 ? "Reconnecting... waiting for network"
                                : "Reconnecting to model " + std::to_string(retry) + "/" +
                                      std::to_string(limit)) +

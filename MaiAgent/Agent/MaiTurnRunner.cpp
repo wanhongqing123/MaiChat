@@ -1530,7 +1530,7 @@ std::vector<MaiToolInvocation> MaiTurnRunner::requestWithRecovery(bool includeTo
         mDependencies.emitter->emitTurnPhase(mContext.sessionId, mContext.turnId,
                                              MaiTurnPhase::Recovering);
         mDependencies.emitter->emitModelRetry(mContext.sessionId, mContext.turnId, retry->retry,
-                                              retry->limit, delay);
+                                              retry->limit, delay, retry->waitForConnection);
         const auto retryAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
         for (;;) {
             const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(

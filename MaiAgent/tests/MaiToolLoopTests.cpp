@@ -17,12 +17,15 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <json.hpp>
 
 #include "MaiAgent.h"
 #include "MaiContextBuilder.h"
+#include "MaiEventEmitter.h"
 #include "MaiFilePath.h"
 #include "MaiFileSystem.h"
 #include "MaiMemoryStore.h"
@@ -1334,6 +1337,95 @@ public:
     }
 };
 
+// The legacy event must compile so a missing domain payload is a logical RED,
+// not a header/API compilation failure. Hosts never parse the English detail.
+template <class Event, class = void>
+struct RetryDomainFacts {
+    static constexpr bool available = false;
+    static bool present(const Event&) { return false; }
+    static bool matches(const Event&, int, int, long, bool) { return false; }
+};
+template <class Event>
+struct RetryDomainFacts<Event, std::void_t<
+    decltype(std::declval<const Event&>().modelRetry),
+    decltype(std::declval<const Event&>().modelRetry->attempt),
+    decltype(std::declval<const Event&>().modelRetry->limit),
+    decltype(std::declval<const Event&>().modelRetry->delayMs),
+    decltype(std::declval<const Event&>().modelRetry->waitingForConnection)>> {
+    static constexpr bool available = true;
+    static bool present(const Event& event) { return event.modelRetry.has_value(); }
+    static bool matches(const Event& event, int attempt, int limit, long delay, bool waiting) {
+        return event.modelRetry && event.modelRetry->attempt == attempt && event.modelRetry->limit == limit &&
+               event.modelRetry->delayMs == delay && event.modelRetry->waitingForConnection == waiting &&
+               std::is_same_v<decltype(event.modelRetry->attempt), int> &&
+               std::is_same_v<decltype(event.modelRetry->limit), int> &&
+               std::is_same_v<decltype(event.modelRetry->delayMs), long> &&
+               std::is_same_v<decltype(event.modelRetry->waitingForConnection), bool>;
+    }
+};
+
+void test_model_retry_emitter_publishes_structured_facts_and_keeps_cli_detail() {
+    MaiEventBus bus;
+    MaiEventEmitter emitter(bus);
+    std::vector<MaiEvent> events;
+    const auto token = bus.subscribe([&](const MaiEvent& event) { events.push_back(event); });
+    emitter.emitModelRetry("owned-session", "owned-turn", 3, 5, 1250);
+    emitter.emitTurnError("owned-session", "owned-turn", "owned error");
+    bus.unsubscribe(token);
+    CHECK(events.size() == 2);
+    if (events.size() != 2) return;
+    CHECK(events[0].type == MaiEventType::ModelRequestRetrying);
+    CHECK(events[0].sessionId == "owned-session" && events[0].turnId == "owned-turn");
+    CHECK(events[0].detail == "Reconnecting to model 3/5 (waiting 1250 ms)");
+    CHECK(RetryDomainFacts<MaiEvent>::matches(events[0], 3, 5, 1250, false));
+    CHECK(!RetryDomainFacts<MaiEvent>::present(events[1]));
+    std::printf("retry-domain field available=%d\n", RetryDomainFacts<MaiEvent>::available);
+}
+
+void test_turn_runner_retry_domain_matches_bounded_and_connection_wait_decisions() {
+    for (const bool waiting : {false, true}) {
+        auto model = std::make_unique<RecoveryModel>();
+        auto* observed = model.get();
+        model->respond = [waiting](const MaiModelRequest& request, const MaiStreamSink& sink, int attempt) {
+            CHECK(request.callerManagesRetries && request.allowConnectionWait);
+            if (attempt <= 2) {
+                if (!waiting) sink.onText("OWNED_FAILED_DRAFT");
+                return MaiError{MaiErrorCode::Network, "owned retry decision"}.withRetryAdvice(
+                    waiting ? MaiRetryAdvice{1, 1, -1, false, true, 2}
+                            : MaiRetryAdvice{3, 1, 3, true, false, 60000});
+            }
+            sink.onText("OWNED_RECOVERED");
+            return MaiError{};
+        };
+        MaiAgent agent(makeMaiMemoryStore(), std::move(model));
+        Recorder recorder;
+        recorder.attach(agent);
+        const auto session = agent.submit(MaiCreateSession{"", "Owned retry domain", ""});
+        CHECK(session);
+        if (!session) continue;
+        const auto turn = agent.submit(MaiSendPrompt{session.value(), "Recover the owned fixture"});
+        CHECK(turn);
+        agent.waitIdle();
+        CHECK(observed->requests.size() == 3);
+        int retries = 0, errors = 0;
+        for (const auto& event : recorder.all()) {
+            if (event.type == MaiEventType::SessionError) ++errors;
+            if (event.type != MaiEventType::ModelRequestRetrying) continue;
+            ++retries;
+            CHECK(turn && event.turnId == turn.value());
+            CHECK(event.sessionId == session.value());
+            CHECK(RetryDomainFacts<MaiEvent>::matches(event, retries, waiting ? 0 : 3,
+                                                       waiting ? retries : 3, waiting));
+        }
+        CHECK(retries == 2 && errors == 0);
+    }
+}
+
+void test_retry_domain() {
+    test_model_retry_emitter_publishes_structured_facts_and_keeps_cli_detail();
+    test_turn_runner_retry_domain_matches_bounded_and_connection_wait_decisions();
+}
+
 void test_stream_recovery_preserves_completed_tools_and_discards_failed_calls() {
     Workspace workspace;
     auto model = std::make_unique<RecoveryModel>();
@@ -2535,6 +2627,10 @@ void test_large_tool_results_keep_published_prefix(bool sqlite, bool knownWindow
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--retry-domain") {
+        test_retry_domain();
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--frozen-tool-prefix") {
         for (bool sqlite : {false, true})
             for (bool known : {false, true})
