@@ -6545,13 +6545,14 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages_data()
     QTest::newRow("rotation-five") << 5 << 0;
     QTest::newRow("text-twenty") << 20 << 0;
     QTest::newRow("long-cjk-five") << 5 << 32;
+    QTest::newRow("long-user-six") << 6 << -1;
 }
 
 void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
     QFETCH(int, sessionCount);
     QFETCH(int, tableRows);
-    const int messageCount = sessionCount == 20 ? 8 : 80;
-    const int toolsPerAnswer = sessionCount == 20 ? 0 : 12;
+    const int messageCount = tableRows < 0 ? 2 : sessionCount == 20 ? 8 : 80;
+    const int toolsPerAnswer = tableRows < 0 || sessionCount == 20 ? 0 : 12;
     const QString latestId = QStringLiteral("msg_ses_switch_a_%1").arg(messageCount - 1, 4, 10, QLatin1Char('0'));
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
@@ -6585,6 +6586,14 @@ void AgentPanelSessionTest::sessionSwitchRetainsUnchangedRenderedMessages() {
                                   "|\n\n") +
                               QStringLiteral(
                                   "```cpp\nfor (int item = 0; item < 10; ++item) {\n    consume(item);\n}\n```\n");
+                if (tableRows < 0) {
+                    text = message.role == MaiRole::User
+                        ? QStringLiteral("# Owned long instruction\n\n") + QStringLiteral(
+                            "## 受控维护样本\n\n- 保留完整日志和已有文件，检查返回结果。\n"
+                            "- 这是布局数据，不执行任务、不连接模型或外部服务。\n"
+                            "1. 核对 `owned_result`；随后显示读取状态。\n\n").repeated(45)
+                        : QStringLiteral("Owned credential-unavailable notice; no model request was executed.");
+                }
                 if (message.role == MaiRole::Assistant && tableRows > 0) {
                     // Keep message/tool counts identical while independently exercising
                     // CJK table shaping and nested lists from long completed replies.
