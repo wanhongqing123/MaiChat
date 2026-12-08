@@ -62,6 +62,9 @@ struct MaiRetryAdvice {
     // 旧持久化记录缺少以下字段时保守读取为 false / 60000。
     bool waitForConnection = false;
     long maximumDelayMs = 60000;
+    // 仅时间抖动比例，合法范围[0,1]；0保持旧手工聚合/旧记录的精确退避。
+    // 有限恢复factory使用0.1，连接等网factory保持0；不授权更多重试或工具重放。
+    double jitterRatio = 0;
 };
 
 // 一个错误，或者“没有错误”。默认构造无错误，所以 return {} 表示成功。

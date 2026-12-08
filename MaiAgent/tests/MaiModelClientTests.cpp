@@ -12,12 +12,17 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <httplib.h>
@@ -4004,45 +4009,178 @@ void test_connection_wait_and_stream_retry_share_one_decision_core() {
     CHECK(!MaiModelRetry::nextAttempt(disabled, state));
 }
 
-void test_connection_wait_cancel_interrupts_long_backoff() {
+// 只观察测试自有端口，不把单次 probe 的错误冒充自动重试内部的首个错误。
+json connectionWaitObservedError(const MaiError& error) {
+    json result = {{"code", maiErrorCodeToString(error.code())}, {"message", error.message()}};
+    result["retry_advice"] = nullptr;
+    if (const auto& advice = error.retryAdvice()) {
+        result["retry_advice"] = {{"max_retries", advice->maxRetries},
+                                  {"initial_delay_ms", advice->initialDelayMs},
+                                  {"retry_after_ms", advice->retryAfterMs},
+                                  {"saw_output", advice->sawOutput},
+                                  {"wait_for_connection", advice->waitForConnection},
+                                  {"maximum_delay_ms", advice->maximumDelayMs},
+                                  {"jitter_ratio", advice->jitterRatio}};
+    }
+    return result;
+}
+
+struct ConnectionWaitObservation {
+    using Clock = std::chrono::steady_clock;
+    bool enabled = false;
+    Clock::time_point started = Clock::now();
+    std::mutex mutex;
+    json events = json::array();
+
+    void record(const char* name, json fields = json::object(),
+                Clock::time_point at = Clock::now()) {
+        if (!enabled) return;
+        fields["event"] = name;
+        fields["steady_ms"] =
+            std::chrono::duration<double, std::milli>(at.time_since_epoch()).count();
+        fields["elapsed_ms"] = std::chrono::duration<double, std::milli>(at - started).count();
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back(std::move(fields));
+    }
+
+    void report(const char* scope, int port) {
+        if (!enabled) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        std::sort(events.begin(), events.end(), [](const json& left, const json& right) {
+            return left["steady_ms"].get<double>() < right["steady_ms"].get<double>();
+        });
+        const json result = {{"scope", scope}, {"owned_port", port}, {"events", events}};
+        std::printf("connection-wait-observe %s\n", result.dump().c_str());
+        std::fflush(stdout);
+    }
+};
+
+bool test_connection_wait_single_attempt_probe(int port = 0, int connectTimeoutSeconds = 1,
+                                               bool requireConnectionWait = false) {
+    if (port == 0) port = closedLoopbackPort();
+    ConnectionWaitObservation observation;
+    observation.enabled = true;
+    int attempts = 0;
+    MaiModelConfig config;
+    config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    config.connectTimeoutSeconds = connectTimeoutSeconds;
+    if (requireConnectionWait) config.retryInitialDelayMs = 0;
+    config.waitForConnection = true;
+    config.connectionRetryInitialDelayMs = 5000;
+    config.connectionRetryMaximumDelayMs = 60000;
+    config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
+        proxy = {};
+        observation.record("attempt-start", {{"attempt", ++attempts}});
+        return true;
+    };
+    MaiModelRequest request;
+    request.model = "connection-fixture";
+    request.allowConnectionWait = true;
+    request.callerManagesRetries = true;
+    request.messages.push_back({MaiModelRole::User, "Observe one connection attempt"});
+    const std::atomic<bool> cancel{false};
+    const auto failure = makeMaiModelClient(config)->stream(request, {}, cancel);
+    observation.record("single-attempt-return",
+                       {{"failure", connectionWaitObservedError(failure)}});
+    observation.report("independent-single-attempt-probe-not-auto-loop-first-error", port);
+    CHECK(attempts == 1);
+    if (!requireConnectionWait) return attempts == 1;
+    CHECK(failure.code() == MaiErrorCode::Network);
+    const auto& advice = failure.retryAdvice();
+    CHECK(advice);
+    if (!advice) return false;
+    CHECK(advice->waitForConnection);
+    CHECK(advice->initialDelayMs == 5000);
+    CHECK(advice->maximumDelayMs == 60000);
+    CHECK(advice->jitterRatio == 0);
+    return attempts == 1 && failure.code() == MaiErrorCode::Network && advice->waitForConnection &&
+           advice->initialDelayMs == 5000 && advice->maximumDelayMs == 60000 &&
+           advice->jitterRatio == 0;
+}
+
+void test_connection_wait_cancel_interrupts_long_backoff(bool observe = false,
+                                                         bool stablePreconditions = true) {
     for (const bool useAgent : {false, true}) {
         const int port = closedLoopbackPort();
+        ConnectionWaitObservation observation;
+        observation.enabled = observe;
         std::atomic<int> attempts{0}, retries{0}, errors{0};
+        std::atomic<bool> retryHasStatus{false}, retryWaiting{false};
+        std::atomic<int> retryLimit{-1};
+        std::atomic<long> retryDelay{-1};
         MaiModelConfig config;
         config.baseUrl = "http://127.0.0.1:" + std::to_string(port);
-        config.connectTimeoutSeconds = 1;
+        // Windows可能在本机拒绝连接之前先耗尽1s期限并得到28。给拒绝连接3s，
+        // 再在3.5s取消：超过连接期限，但早于最短5s等网截止；有界错误立即重试以暴露错分支。
+        config.connectTimeoutSeconds = stablePreconditions ? 3 : 1;
+        if (stablePreconditions) config.retryInitialDelayMs = 0;
         config.waitForConnection = true;
         config.connectionRetryInitialDelayMs = 5000;
         config.connectionRetryMaximumDelayMs = 60000;
         config.proxyResolver = [&](const std::string&, MaiModelProxy& proxy) {
             proxy = {};
-            ++attempts;
+            const auto at = std::chrono::steady_clock::now();
+            const int attempt = ++attempts;
+            if (observe) observation.record("attempt-start", {{"attempt", attempt}}, at);
             return true;
         };
         if (useAgent) {
             MaiAgent agent(makeMaiMemoryStore(), makeMaiModelClient(config));
             const auto token = agent.eventBus().subscribe([&](const MaiEvent& event) {
-                if (event.type == MaiEventType::ModelRequestRetrying) ++retries;
+                if (event.type == MaiEventType::ModelRequestRetrying) {
+                    retryHasStatus.store(event.modelRetry.has_value());
+                    if (event.modelRetry) {
+                        retryWaiting.store(event.modelRetry->waitingForConnection);
+                        retryLimit.store(event.modelRetry->limit);
+                        retryDelay.store(event.modelRetry->delayMs);
+                    }
+                    if (observe && event.modelRetry)
+                        observation.record(
+                            "agent-retry-event",
+                            {{"attempt", event.modelRetry->attempt},
+                             {"limit", event.modelRetry->limit},
+                             {"delay_ms", event.modelRetry->delayMs},
+                             {"waiting_for_connection", event.modelRetry->waitingForConnection}});
+                    ++retries;
+                }
                 if (event.type == MaiEventType::SessionError) ++errors;
             });
             const auto session = agent.submit(MaiCreateSession{"", "Cancel connection wait", ""});
             CHECK(session);
             if (session) {
                 CHECK(agent.submit(MaiSendPrompt{session.value(), "Cancel while offline"}));
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                const auto deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::seconds(stablePreconditions ? 4 : 3);
                 while (retries.load() == 0 && std::chrono::steady_clock::now() < deadline)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 CHECK(retries.load() == 1);
+                if (stablePreconditions) {
+                    CHECK(retryHasStatus.load());
+                    CHECK(retryWaiting.load());
+                    CHECK(retryDelay.load() == 5000);
+                    CHECK(retryLimit.load() == 0);
+                }
                 const auto canceledAt = std::chrono::steady_clock::now();
                 CHECK(agent.submit(MaiInterrupt{session.value()}));
                 agent.waitIdle();
+                const auto idleAt = std::chrono::steady_clock::now();
                 CHECK(std::chrono::steady_clock::now() - canceledAt <
                       std::chrono::milliseconds(500));
                 CHECK(errors.load() == 0);
                 CHECK(attempts.load() == 1);
+                if (observe) {
+                    observation.record("cancel-requested", json::object(), canceledAt);
+                    observation.record("agent-idle",
+                                       {{"attempts", attempts.load()}, {"errors", errors.load()}},
+                                       idleAt);
+                }
             }
             agent.eventBus().unsubscribe(token);
+            observation.report("agent-auto-loop-cancel", port);
         } else {
+            // 同一端口先证实可得到真实等网advice；这不冒称下面自动loop的首错误。
+            if (stablePreconditions && !test_connection_wait_single_attempt_probe(port, 3, true))
+                continue;
             auto client = makeMaiModelClient(config);
             MaiModelRequest request;
             request.model = "connection-fixture";
@@ -4050,19 +4188,47 @@ void test_connection_wait_cancel_interrupts_long_backoff() {
             request.messages.push_back({MaiModelRole::User, "Cancel while offline"});
             std::atomic<bool> cancel{false};
             MaiError failure;
-            std::thread worker([&] { failure = client->stream(request, {}, cancel); });
+            std::chrono::steady_clock::time_point returnedAt;
+            const auto workerStartedAt = std::chrono::steady_clock::now();
+            std::thread worker([&] {
+                failure = client->stream(request, {}, cancel);
+                returnedAt = std::chrono::steady_clock::now();
+            });
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while (attempts.load() == 0 && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             CHECK(attempts.load() == 1);
-            // 等待有界连接期限过去后再检查长退避，避免把系统 connect 的取消延迟混入此断言。
-            std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            // 原1s/1200ms失效前提通过旧observe selector保留；正式用例确认3s/5s窗口。
+            const int sleepMs = stablePreconditions ? 3500 : 1200;
+            const auto sleepStartedAt = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+            const auto sleepEndedAt = std::chrono::steady_clock::now();
             const auto canceledAt = std::chrono::steady_clock::now();
             cancel.store(true);
             worker.join();
+            const auto joinedAt = std::chrono::steady_clock::now();
             CHECK(std::chrono::steady_clock::now() - canceledAt < std::chrono::milliseconds(500));
             CHECK(failure.code() == MaiErrorCode::Canceled);
             CHECK(attempts.load() == 1);
+            if (stablePreconditions)
+                CHECK(canceledAt - workerStartedAt < std::chrono::milliseconds(5000));
+            if (observe) {
+                // 计时窗口内仅保存时间点；JSON构造/输出在原断言之后，避免拖慢取消测量。
+                observation.record("sleep-start", {{"requested_ms", sleepMs}}, sleepStartedAt);
+                observation.record("sleep-end",
+                                   {{"actual_sleep_ms", std::chrono::duration<double, std::milli>(
+                                                            sleepEndedAt - sleepStartedAt)
+                                                            .count()}},
+                                   sleepEndedAt);
+                observation.record("cancel-requested", json::object(), canceledAt);
+                observation.record("worker-return",
+                                   {{"failure", connectionWaitObservedError(failure)}}, returnedAt);
+                observation.record("worker-joined", {{"attempts", attempts.load()}}, joinedAt);
+            }
+            observation.report(stablePreconditions
+                                   ? "direct-auto-loop-preflight-confirmed-first-error-unobserved"
+                                   : "direct-auto-loop-cancel-first-error-unobserved",
+                               port);
         }
     }
 }
@@ -4075,6 +4241,143 @@ void test_connection_wait() {
     test_connection_wait_can_be_disabled_and_zero_budget_disables_every_retry();
     test_connection_wait_requires_request_opt_in();
     test_connection_wait_cancel_interrupts_long_backoff();
+}
+
+// Missing policy fields/overloads must be a logical RED against the current
+// production API, so this test-first change does not modify Core headers.
+template <class Advice, class = void>
+struct RetryJitterFacts {
+    static constexpr bool available = false;
+    static double ratio(const Advice&) { return -1.0; }
+    static bool set(Advice&, double) { return false; }
+};
+template <class Advice>
+struct RetryJitterFacts<Advice, std::void_t<decltype(std::declval<Advice&>().jitterRatio)>> {
+    static constexpr bool available = true;
+    static double ratio(const Advice& advice) { return advice.jitterRatio; }
+    static bool set(Advice& advice, double value) {
+        advice.jitterRatio = value;
+        return std::is_same_v<decltype(advice.jitterRatio), double>;
+    }
+};
+template <class Policy, class Advice, class = void>
+struct RetryDelaySample {
+    static constexpr bool available = false;
+    static long delay(const Advice& advice, int index, double) {
+        return Policy::delayMilliseconds(advice, index);
+    }
+};
+template <class Policy, class Advice>
+struct RetryDelaySample<Policy, Advice, std::void_t<decltype(
+    Policy::delayMilliseconds(std::declval<const Advice&>(), 0, 0.5))>> {
+    static constexpr bool available = true;
+    static long delay(const Advice& advice, int index, double sample) {
+        return Policy::delayMilliseconds(advice, index, sample);
+    }
+};
+
+void test_retry_factory_defaults_match_bounded_codex_timing() {
+    const MaiModelConfig config;
+    CHECK(config.maxRetries == 5);
+    CHECK(config.retryInitialDelayMs == 200);
+    const auto error = MaiModelRetry::advise({MaiErrorCode::Network, "owned retry policy"}, config,
+                                            false, -1);
+    CHECK(error.retryAdvice());
+    if (!error.retryAdvice()) return;
+    const auto& advice = *error.retryAdvice();
+    CHECK(advice.maxRetries == 5 && !advice.waitForConnection);
+    CHECK(advice.initialDelayMs == 200);
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::available);
+    std::printf("retry timing: base_ms=%ld jitter_field=%d\n", advice.initialDelayMs,
+                RetryJitterFacts<MaiRetryAdvice>::available);
+    if (!RetryJitterFacts<MaiRetryAdvice>::available || advice.initialDelayMs != 200) return;
+    CHECK(std::abs(RetryJitterFacts<MaiRetryAdvice>::ratio(advice) - 0.1) < 1e-12);
+    std::set<long> observed;
+    for (int index = 0; index < 64; ++index) {
+        MaiModelRetryState state;
+        const auto next = MaiModelRetry::nextAttempt(advice, state);
+        CHECK(next);
+        if (!next) continue;
+        CHECK(next->retry == 1 && next->limit == 5 && !next->waitForConnection);
+        CHECK(next->delayMs >= 180 && next->delayMs <= 220);
+        observed.insert(next->delayMs);
+    }
+    // This catches a factory that advertises jitter but still uses constant
+    // production waits. It does not rely on any particular random sequence.
+    CHECK(observed.size() > 1);
+}
+
+void test_retry_backoff_sampling_bounds_deadlines_and_legacy_aggregates() {
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::available);
+    CHECK((RetryDelaySample<MaiModelRetry, MaiRetryAdvice>::available));
+    if (!RetryJitterFacts<MaiRetryAdvice>::available ||
+        !RetryDelaySample<MaiModelRetry, MaiRetryAdvice>::available) return;
+    MaiRetryAdvice legacy{5, 200, -1, false};
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::ratio(legacy) == 0.0);
+    const long exact[] = {200, 400, 800, 1600, 3200};
+    for (int index = 0; index < 5; ++index)
+        CHECK(MaiModelRetry::delayMilliseconds(legacy, index) == exact[index]);
+    MaiRetryAdvice advice = legacy;
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::set(advice, 0.1));
+    const auto sampled = [&](int index, double sample) {
+        return RetryDelaySample<MaiModelRetry, MaiRetryAdvice>::delay(advice, index, sample);
+    };
+    CHECK(sampled(0, 0.0) == 180);
+    CHECK(sampled(0, 0.5) == 200);
+    CHECK(sampled(0, 1.0) == 220);
+    CHECK(sampled(4, 0.0) == 2880);
+    CHECK(sampled(4, 1.0) == 3520);
+    CHECK(sampled(1000, 1.0) == 60000);
+    CHECK(sampled(1000, 0.0) == 54000);
+    advice.maximumDelayMs = 1000;
+    CHECK(sampled(5, 1.0) == 1000);
+    CHECK(sampled(5, 0.0) == 900);
+    advice.retryAfterMs = 70000;
+    CHECK(sampled(0, 0.0) == 70000 && sampled(1000, 1.0) == 70000);
+    advice.maximumDelayMs = 0;
+    CHECK(sampled(0, 0.0) == 70000);
+    advice.retryAfterMs = -1;
+    CHECK(sampled(0, 1.0) == 0);
+    advice.maximumDelayMs = 60000;
+    // Bad entropy samples fall back to the neutral midpoint; they must not
+    // throw, change the budget, or become a fresh fatal model error.
+    for (double invalid : {-1.0, 2.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()})
+        CHECK(sampled(0, invalid) == 200);
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::set(advice, std::numeric_limits<double>::quiet_NaN()));
+    CHECK(sampled(0, 0.0) == 200);
+}
+
+void test_retry_timing_preserves_connection_budget_and_interruptibility() {
+    const MaiModelConfig config;
+    const auto error = MaiModelRetry::advise({MaiErrorCode::Network, "owned unsent connection"},
+                                            config, false, -1, true);
+    CHECK(error.retryAdvice());
+    if (!error.retryAdvice()) return;
+    const auto& advice = *error.retryAdvice();
+    CHECK(advice.waitForConnection);
+    CHECK(RetryJitterFacts<MaiRetryAdvice>::available);
+    if (RetryJitterFacts<MaiRetryAdvice>::available)
+        CHECK(RetryJitterFacts<MaiRetryAdvice>::ratio(advice) == 0.0);
+    MaiModelRetryState state;
+    for (long delay : {5000L, 10000L, 20000L, 40000L, 60000L, 60000L}) {
+        const auto next = MaiModelRetry::nextAttempt(advice, state);
+        CHECK(next && next->delayMs == delay && next->limit == 0 && next->waitForConnection);
+        CHECK(state.retries == 0);
+    }
+    MaiRetryAdvice disabled{0, 200, -1, false};
+    CHECK(!MaiModelRetry::nextAttempt(disabled, state));
+    const std::atomic<bool> canceled{true}, active{false};
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(MaiModelRetry::wait(60000, canceled) == MaiRetryWaitResult::Canceled);
+    CHECK(MaiModelRetry::wait(60000, active, [] { return true; }) == MaiRetryWaitResult::InputPending);
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(500));
+}
+
+void test_retry_backoff_policy() {
+    test_retry_factory_defaults_match_bounded_codex_timing();
+    test_retry_backoff_sampling_bounds_deadlines_and_legacy_aggregates();
+    test_retry_timing_preserves_connection_budget_and_interruptibility();
 }
 
 // 默认允许首次请求之后重连五次；真实 HTTP 次数验证两层不会分别消耗一份预算。
@@ -4226,6 +4529,10 @@ void test_stream_recovery() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--retry-backoff") {
+        test_retry_backoff_policy();
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && (std::string(argv[1]) == "--tls-retry" ||
                       std::string(argv[1]) == "--tls-retry-classification")) {
 #if defined(MAI_MODEL_CLIENT_TLS_TESTS)
@@ -4237,6 +4544,15 @@ int main(int argc, char** argv) {
         CHECK(false);
         std::printf("Owned TLS retry fixture requires MAI_MODEL_CLIENT_TLS_TESTS.\n");
 #endif
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--connection-wait-cancel-observe") {
+        test_connection_wait_single_attempt_probe();
+        test_connection_wait_cancel_interrupts_long_backoff(true, false);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--connection-wait-cancel-stable-observe") {
+        test_connection_wait_cancel_interrupts_long_backoff(true);
         return failures == 0 ? 0 : 1;
     }
     if (argc == 2 && std::string(argv[1]) == "--connection-wait") {

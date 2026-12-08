@@ -126,6 +126,7 @@ void checkError(const MaiError& original, const MaiError& restored) {
         CHECK(original.retryAdvice()->waitForConnection ==
               restored.retryAdvice()->waitForConnection);
         CHECK(original.retryAdvice()->maximumDelayMs == restored.retryAdvice()->maximumDelayMs);
+        CHECK(original.retryAdvice()->jitterRatio == restored.retryAdvice()->jitterRatio);
     }
 }
 
@@ -571,6 +572,73 @@ void testConnectionWaitAdviceCompatibility() {
     CHECK(!MaiSessionRecordCodec::decodeMessage(inconsistent.dump()));
 }
 
+void testRetryJitterAdviceCompatibility() {
+    for (double ratio : {0.0, 0.1, 0.5, 1.0}) {
+        auto original = sampleMessage();
+        original.turnOutcome->error =
+            MaiError(MaiErrorCode::Network, "Owned bounded retry")
+                .withRetryAdvice({5, 200, 300, false, false, 60000, ratio});
+        original.turnOutcome->context->error =
+            MaiError(MaiErrorCode::Network, "Owned context retry")
+                .withRetryAdvice({2, 200, -1, false, false, 60000, 1.0 - ratio});
+        const auto encoded = MaiSessionRecordCodec::encodeMessage(original);
+        CHECK(encoded);
+        if (!encoded) continue;
+        const auto restored = MaiSessionRecordCodec::decodeMessage(encoded.value());
+        CHECK(restored);
+        if (restored) checkTurn(original, restored.value());
+        const auto object = Json::parse(encoded.value());
+        auto legacy = object;
+        legacy["turn_state"]["outcome"]["retry_advice"].erase("jitter_ratio");
+        legacy["turn_state"]["outcome"]["context"]["retry_advice"].erase("jitter_ratio");
+        const auto oldRecord = MaiSessionRecordCodec::decodeMessage(legacy.dump());
+        CHECK(oldRecord);
+        if (oldRecord && oldRecord.value().turnOutcome && oldRecord.value().turnOutcome->context) {
+            CHECK(oldRecord.value().turnOutcome->error.retryAdvice()->jitterRatio == 0.0);
+            CHECK(oldRecord.value().turnOutcome->context->error.retryAdvice()->jitterRatio == 0.0);
+        }
+        const auto state = MaiSessionRecordCodec::encodeTurnState(original);
+        CHECK(state);
+        if (state) {
+            auto projected = original;
+            CHECK(!MaiSessionRecordCodec::decodeTurnState(state.value(), projected));
+            checkTurn(original, projected);
+        }
+        for (bool context : {false, true}) {
+            for (const auto& malformed :
+                 {Json(), Json("0.1"), Json(true), Json(-0.1), Json(1.01), Json::array(),
+                  Json::object(), Json(std::numeric_limits<double>::max())}) {
+                auto corrupt = object;
+                auto& error = context ? corrupt["turn_state"]["outcome"]["context"]
+                                      : corrupt["turn_state"]["outcome"];
+                error["retry_advice"]["jitter_ratio"] = malformed;
+                CHECK(!MaiSessionRecordCodec::decodeMessage(corrupt.dump()));
+                auto unchanged = original;
+                CHECK(MaiSessionRecordCodec::decodeTurnState(corrupt["turn_state"].dump(),
+                                                             unchanged));
+                checkTurn(original, unchanged);
+            }
+        }
+    }
+    // JSON cannot represent non-finite numbers. Reject the actual domain value
+    // before dump() could normalize it to null and hide a malformed policy.
+    for (double invalid :
+         {-0.1, 1.01, std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+        for (bool context : {false, true}) {
+            auto malformed = sampleMessage();
+            const auto error = MaiError(MaiErrorCode::Network, "Owned invalid jitter")
+                                   .withRetryAdvice({2, 200, -1, false, false, 60000, invalid});
+            if (context)
+                malformed.turnOutcome->context->error = error;
+            else
+                malformed.turnOutcome->error = error;
+            CHECK(!MaiSessionRecordCodec::encodeMessage(malformed));
+            CHECK(!MaiSessionRecordCodec::encodeTurnState(malformed));
+        }
+    }
+}
+
 void testNumericBoundsAndTaggedBytes() {
     auto source = MaiSessionRecordCodec::encodeMessage(sampleMessage());
     CHECK(source.isOk());
@@ -723,7 +791,12 @@ void testToolOutputBinaryBudgetAndCompatibility() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--retry-jitter") {
+        testRetryJitterAdviceCompatibility();
+        std::printf("MaiSessionRecordCodecTests retry jitter: %d failures\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
     testSession();
     testMessageAndParts();
     testCheckpoint();
@@ -732,6 +805,7 @@ int main() {
     testCorruptRecords();
     testLegacyTurnStateAndErrorCodes();
     testConnectionWaitAdviceCompatibility();
+    testRetryJitterAdviceCompatibility();
     testNumericBoundsAndTaggedBytes();
     testOptionalFactsAndStableEnums();
     testToolOutputBinaryBudgetAndCompatibility();

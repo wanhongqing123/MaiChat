@@ -2,9 +2,13 @@
 #include "MaiModelRetry.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <limits>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -12,6 +16,41 @@
 #include <json.hpp>
 
 #include "MaiModelClient.h"
+
+namespace {
+
+std::uint64_t retrySeed() noexcept {
+    try {
+        std::random_device device;
+        return (static_cast<std::uint64_t>(device()) << 32) ^ device();
+    } catch (...) {
+        // Timing jitter has no identity/authentication role. An unavailable
+        // entropy source must not turn a recoverable model error into fatal.
+        static std::atomic<std::uint64_t> sequence{0};
+        const auto clock = std::chrono::steady_clock::now().time_since_epoch().count();
+        return static_cast<std::uint64_t>(clock) ^
+               ((sequence.fetch_add(1, std::memory_order_relaxed) + 1) *
+                UINT64_C(0x9e3779b97f4a7c15));
+    }
+}
+
+double retryUnitSample() noexcept {
+    try {
+        // Like the existing ID helpers, use one standard engine per thread;
+        // unlike their security-independent seed path, recovery catches failure.
+        static thread_local std::mt19937_64 generator(retrySeed());
+        // Chromium's unit-interval conversion uses the same 53 mantissa bits.
+        return static_cast<double>(generator() >> 11) * 0x1.0p-53;
+    } catch (...) {
+        return 0.5;
+    }
+}
+
+bool validJitterRatio(double ratio) noexcept {
+    return std::isfinite(ratio) && ratio >= 0 && ratio <= 1;
+}
+
+}  // namespace
 
 bool MaiModelRetry::isTransient(long status, bool transportRetryable, std::string_view body) {
     if (status >= 400 && status < 500 && status != 408 && status != 429) return false;
@@ -60,8 +99,8 @@ MaiError MaiModelRetry::advise(MaiError error, const MaiModelConfig& config, boo
          waitForConnection ? std::max(0L, config.connectionRetryInitialDelayMs)
                            : config.retryInitialDelayMs,
          retryAfterMs, sawOutput, waitForConnection,
-         waitForConnection ? std::clamp(config.connectionRetryMaximumDelayMs, 0L, 60000L)
-                           : 60000L});
+         waitForConnection ? std::clamp(config.connectionRetryMaximumDelayMs, 0L, 60000L) : 60000L,
+         waitForConnection ? 0.0 : 0.1});
 }
 
 std::optional<MaiModelRetryAttempt> MaiModelRetry::nextAttempt(const MaiRetryAdvice& advice,
@@ -79,11 +118,23 @@ std::optional<MaiModelRetryAttempt> MaiModelRetry::nextAttempt(const MaiRetryAdv
     return MaiModelRetryAttempt{++state.retries, state.retryLimit, delay, false};
 }
 
-long MaiModelRetry::delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex) {
+long MaiModelRetry::delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex) noexcept {
+    const double sample =
+        validJitterRatio(advice.jitterRatio) && advice.jitterRatio > 0 ? retryUnitSample() : 0.5;
+    return delayMilliseconds(advice, retryIndex, sample);
+}
+
+long MaiModelRetry::delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex,
+                                      double unitSample) noexcept {
     const long maximumDelay = std::clamp(advice.maximumDelayMs, 0L, 60000L);
     long delay = std::clamp(advice.initialDelayMs, 0L, maximumDelay);
     for (int index = 0; index < retryIndex && delay > 0 && delay < maximumDelay; ++index)
         delay = std::min(maximumDelay, delay * 2);
+    const double ratio = validJitterRatio(advice.jitterRatio) ? advice.jitterRatio : 0;
+    if (!std::isfinite(unitSample) || unitSample < 0 || unitSample > 1) unitSample = 0.5;
+    const double jittered = static_cast<double>(delay) * (1.0 + ratio * (2.0 * unitSample - 1.0));
+    delay = static_cast<long>(std::clamp(jittered, 0.0, static_cast<double>(maximumDelay)));
+    // Retry-After is a minimum deadline, even when it exceeds the local cap.
     return std::max(delay, advice.retryAfterMs);
 }
 

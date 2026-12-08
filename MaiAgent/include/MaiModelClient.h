@@ -331,7 +331,8 @@ struct MaiModelConfig {
     // 仅在未交付内容时自行重试。默认与 Codex 的流恢复预算一致，额外恢复 5 次，
     // 连首次最多 6 次尝试；callerManagesRetries 决定唯一持有预算的一层。
     int maxRetries = 5;
-    long retryInitialDelayMs = 250;
+    // 有限恢复沿用 Codex 的 200ms 基值；factory advice 另携带非安全时间抖动。
+    long retryInitialDelayMs = 200;
     // 空时使用平台默认根证书；Android 宿主可传系统信任库导出的 PEM 文件。
     // 只更换信任根来源，不能关闭证书或主机名校验。
     std::string caBundlePath;

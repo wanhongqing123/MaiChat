@@ -44,9 +44,14 @@ public:
     // maxRetries <= 0 总是返回空；等待连接只接受传输层提供的明确未发送凭据。
     static std::optional<MaiModelRetryAttempt> nextAttempt(const MaiRetryAdvice& advice,
                                                            MaiModelRetryState& state);
-    // retryIndex 从 0 开始；指数退避受 maximumDelayMs 与 60s 共同限制，
-    // 但不得早于有效服务方等待时间。
-    static long delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex);
+    // retryIndex从0开始；按advice比例抖动后仍受maximumDelayMs/60s限制，
+    // 最后尊重服务方最低等待。抖动不是安全随机；熵失败不会产生新的模型错误。
+    // jitterRatio为0或无效时不采样，保留旧手工advice的精确退避。
+    static long delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex) noexcept;
+    // 普通纯计算入口，unitSample位于[0,1]；越界/非有限值用中点0.5。
+    // 无效ratio视为0。无随机状态、无IO，可复现地计算同一等待策略。
+    static long delayMilliseconds(const MaiRetryAdvice& advice, int retryIndex,
+                                  double unitSample) noexcept;
     // 支持非负数字秒和标准日期；无效/过大值返回 -1，不从正文猜测等待。
     static long parseDelayMilliseconds(std::string_view value);
     static MaiRetryWaitResult wait(long milliseconds, const std::atomic<bool>& cancel,
