@@ -18,6 +18,7 @@
 #include "markdown/MarkdownCodeCopyButtons.h"
 
 struct MarkdownLabel::Runtime {
+    std::function<bool()> interactionCurrent;
     MarkdownTheme theme = MarkdownTheme::standard(1.0);
     MarkdownDocument document;
     MarkdownCodeScrollState codeScroll;
@@ -99,6 +100,14 @@ void MarkdownLabel::setMarkdown(const QString& markdown) {
 const QString& MarkdownLabel::markdown() const {
     // 块树自己留着原文，不用再存一份。
     return runtime_->document.source();
+}
+
+void MarkdownLabel::setInteractionGuard(std::function<bool()> current) {
+    runtime_->interactionCurrent = std::move(current);
+}
+
+bool MarkdownLabel::isInteractionCurrent() const {
+    return !runtime_->interactionCurrent || runtime_->interactionCurrent();
 }
 
 void MarkdownLabel::setTrailingNote(const QString& text, const QColor& color, int pixelSize) {
@@ -246,6 +255,7 @@ bool MarkdownLabel::hasSelection() const {
 }
 
 void MarkdownLabel::selectAll() {
+    if (!isInteractionCurrent()) return;
     ensureCurrentLayout();
     runtime_->anchor = 0;
     runtime_->cursor = runtime_->layout.textLength();
@@ -261,6 +271,7 @@ void MarkdownLabel::clearSelection() {
 }
 
 void MarkdownLabel::copySelection() {
+    if (!isInteractionCurrent()) return;
     const QString text = selectedText();
     if (text.isEmpty()) return;
     QApplication::clipboard()->setText(text);
@@ -314,7 +325,7 @@ void MarkdownLabel::paintEvent(QPaintEvent* event) {
 
     QVector<MarkdownCodeCopyTarget> targets;
     MarkdownCodeCopyButtons::appendTargets(runtime_->layout, QPointF(), visibleRegion().boundingRect(), targets);
-    runtime_->copyButtons.update(this, targets, runtime_->theme);
+    runtime_->copyButtons.update(this, targets, runtime_->theme, [this] { return isInteractionCurrent(); });
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -335,6 +346,10 @@ void MarkdownLabel::ensureCurrentLayout() const {
 }
 
 void MarkdownLabel::mousePressEvent(QMouseEvent* event) {
+    if (!isInteractionCurrent()) {
+        event->ignore();
+        return;
+    }
     if (event->button() != Qt::LeftButton) {
         QWidget::mousePressEvent(event);
         return;
@@ -355,6 +370,10 @@ void MarkdownLabel::mousePressEvent(QMouseEvent* event) {
 }
 
 void MarkdownLabel::mouseMoveEvent(QMouseEvent* event) {
+    if (!isInteractionCurrent()) {
+        event->ignore();
+        return;
+    }
     if (runtime_->codeScroll.move(runtime_->layout, event->pos())) {
         update();
         event->accept();
@@ -370,6 +389,10 @@ void MarkdownLabel::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
+    if (!isInteractionCurrent()) {
+        event->ignore();
+        return;
+    }
     if (event->button() != Qt::LeftButton) {
         QWidget::mouseReleaseEvent(event);
         return;
@@ -389,6 +412,10 @@ void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void MarkdownLabel::wheelEvent(QWheelEvent* event) {
+    if (!isInteractionCurrent()) {
+        event->ignore();
+        return;
+    }
     ensureCurrentLayout();
     if (runtime_->codeScroll.wheel(runtime_->layout, event->position(), event->pixelDelta(),
                                     event->angleDelta(), event->modifiers())) {
@@ -400,6 +427,10 @@ void MarkdownLabel::wheelEvent(QWheelEvent* event) {
 }
 
 void MarkdownLabel::keyPressEvent(QKeyEvent* event) {
+    if (!isInteractionCurrent()) {
+        event->ignore();
+        return;
+    }
     if (event->matches(QKeySequence::Copy)) {
         copySelection();
         event->accept();

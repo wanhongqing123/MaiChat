@@ -16,6 +16,8 @@ namespace ConversationMessageActions {
 enum class Icon { Forward, Link, Preview, Download };
 QIcon icon(Icon kind, const QColor& color = {});
 struct Callbacks {
+    // Required for business actions; a retained QWidget is not a source lease.
+    std::function<bool()> isCurrent;
     std::function<void()> reply;
     std::function<void()> forward;
     std::function<void()> copy;
@@ -28,6 +30,8 @@ struct Callbacks {
 void populate(ActionPopup& popup, QWidget* owner, const Callbacks& callbacks);
 // File validation / full-resolution image decoding belongs on preparation I/O.
 // Only clipboard publication and failure feedback return to the surviving row.
-void copyImage(const QString& path, QWidget* owner);
-void copyFile(const QString& path, QWidget* owner);
+// isCurrent must be a GUI-only, side-effect-free source-generation read. It is
+// checked before queuing and again after I/O, never called from the worker.
+void copyImage(const QString& path, QWidget* owner, const std::function<bool()>& isCurrent);
+void copyFile(const QString& path, QWidget* owner, const std::function<bool()>& isCurrent);
 }  // namespace ConversationMessageActions

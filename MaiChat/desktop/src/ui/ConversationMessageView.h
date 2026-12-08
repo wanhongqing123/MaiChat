@@ -29,6 +29,7 @@ public:
     struct Actions {
         // Retained pages may still exist after a source owner changes. Hosts
         // must revalidate their session/account generation when invoking actions.
+        std::function<bool()> isCurrent;
         std::function<void()> reply;
         std::function<void()> forward;
         std::function<void(const QString&, QWidget*)> previewImage;
@@ -51,6 +52,7 @@ public:
     static void applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded);
 
 private:
+    bool isCurrent() const;
     enum class MediaKind { Image, Voice, Video, File };
     void showMediaMenu(QWidget* source, const QPoint& position, MediaKind kind);
     QWidget* createQuoteBlock(const RemoteIMMessage& message, QWidget* parent);

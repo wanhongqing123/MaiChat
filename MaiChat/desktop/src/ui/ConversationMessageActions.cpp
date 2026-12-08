@@ -70,8 +70,8 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
         if (!callback) return;
         auto* action = popup.addAction(image, title);
         action->setObjectName(QString::fromLatin1(name));
-        QObject::connect(action, &QAction::triggered, owner, [alive, callback] {
-            if (alive) callback();
+        QObject::connect(action, &QAction::triggered, owner, [alive, callback, current = actions.isCurrent] {
+            if (alive && current && current()) callback();
         });
     };
     add(QStringLiteral("回复"), MessageContextMenu::icon(MessageContextMenu::Icon::Reply), "messageReplyAction",
@@ -98,14 +98,14 @@ void ConversationMessageActions::populate(ActionPopup& popup, QWidget* owner, co
     MessageContextMenu::applyStyle(popup);
 }
 
-void ConversationMessageActions::copyImage(const QString& path, QWidget* owner) {
-    if (!owner) return;
+void ConversationMessageActions::copyImage(const QString& path, QWidget* owner, const std::function<bool()>& current) {
+    if (!owner || !current || !current()) return;
     auto* watcher = new QFutureWatcher<QImage>(owner);
     const QPointer<QWidget> alive(owner);
-    QObject::connect(watcher, &QFutureWatcher<QImage>::finished, owner, [watcher, alive, path] {
+    QObject::connect(watcher, &QFutureWatcher<QImage>::finished, owner, [watcher, alive, path, current] {
         const QImage image = watcher->result();
         watcher->deleteLater();
-        if (!alive) return;
+        if (!alive || !current()) return;
         if (image.isNull()) {
             AppMessageDialog::show(alive->window(), AppMessageDialog::Kind::Warning, QStringLiteral("复制失败"),
                                    QStringLiteral("图片缓存已不存在，无法复制。"));
@@ -119,14 +119,14 @@ void ConversationMessageActions::copyImage(const QString& path, QWidget* owner) 
     watcher->setFuture(QtConcurrent::run([path] { return desktopReadRasterFile(path).image; }));
 }
 
-void ConversationMessageActions::copyFile(const QString& path, QWidget* owner) {
-    if (!owner) return;
+void ConversationMessageActions::copyFile(const QString& path, QWidget* owner, const std::function<bool()>& current) {
+    if (!owner || !current || !current()) return;
     auto* watcher = new QFutureWatcher<bool>(owner);
     const QPointer<QWidget> alive(owner);
-    QObject::connect(watcher, &QFutureWatcher<bool>::finished, owner, [watcher, alive, path] {
+    QObject::connect(watcher, &QFutureWatcher<bool>::finished, owner, [watcher, alive, path, current] {
         const bool exists = watcher->result();
         watcher->deleteLater();
-        if (!alive) return;
+        if (!alive || !current()) return;
         if (!exists) {
             AppMessageDialog::show(alive->window(), AppMessageDialog::Kind::Warning, QStringLiteral("复制失败"),
                                    QStringLiteral("文件尚未下载完成或本地缓存已被清理。"));

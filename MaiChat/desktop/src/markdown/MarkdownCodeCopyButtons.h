@@ -6,6 +6,7 @@
 #include <QStyle>
 #include <QTimer>
 #include <QToolButton>
+#include <functional>
 
 #include "markdown/MarkdownLayout.h"
 #include "ui/CopyIcon.h"
@@ -26,6 +27,7 @@ public:
         feedback_.setInterval(1500);
         connect(&feedback_, &QTimer::timeout, this, [this] { restoreAction(); });
         connect(this, &QToolButton::clicked, this, [this] {
+            if (isCurrent_ && !isCurrent_()) return;
             auto* clipboard = QApplication::clipboard();
             clipboard->setText(code_);
             const bool copied = clipboard->text() == code_;
@@ -37,7 +39,9 @@ public:
         restoreAction();
     }
 
-    void configure(const QString& code, const MarkdownTheme& theme, qreal zoom) {
+    void configure(const QString& code, const MarkdownTheme& theme, qreal zoom,
+                   const std::function<bool()>& isCurrent = {}) {
+        isCurrent_ = isCurrent;
         if (code_ != code) {
             code_ = code;
             feedback_.stop();
@@ -72,6 +76,7 @@ private:
     }
 
     QString code_;
+    std::function<bool()> isCurrent_;
     QColor ink_;
     QColor paper_;
     QIcon copyIcon_;
@@ -99,12 +104,13 @@ public:
         }
     }
 
-    void update(QWidget* parent, const QVector<MarkdownCodeCopyTarget>& targets, const MarkdownTheme& theme) {
+    void update(QWidget* parent, const QVector<MarkdownCodeCopyTarget>& targets, const MarkdownTheme& theme,
+                const std::function<bool()>& isCurrent = {}) {
         for (int index = 0; index < targets.size(); ++index) {
             if (index == buttons_.size()) buttons_.append(new MarkdownCodeCopyButton(parent));
             auto* button = buttons_[index].data();
             const auto& target = targets[index];
-            button->configure(target.code, theme, target.zoom);
+            button->configure(target.code, theme, target.zoom, isCurrent);
             if (button->geometry() != target.bounds) button->setGeometry(target.bounds);
             button->show();
         }

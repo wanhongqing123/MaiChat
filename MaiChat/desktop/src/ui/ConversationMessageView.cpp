@@ -121,13 +121,15 @@ public:
         setTheme(MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first()));
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         // 链接点开走系统浏览器，和原来 setOpenExternalLinks(true) 一样。
-        connect(this, &MarkdownLabel::linkActivated, this,
-                [](const QString& href) { QDesktopServices::openUrl(QUrl(href)); });
+        connect(this, &MarkdownLabel::linkActivated, this, [this](const QString& href) {
+            if (isInteractionCurrent()) QDesktopServices::openUrl(QUrl(href));
+        });
 
         copyOriginalDataAction_ = new QAction(QStringLiteral("复制原始数据"), this);
         copyOriginalDataAction_->setObjectName(QStringLiteral("copyOriginalDataAction"));
-        connect(copyOriginalDataAction_, &QAction::triggered, this,
-                [this]() { QApplication::clipboard()->setText(markdown()); });
+        connect(copyOriginalDataAction_, &QAction::triggered, this, [this]() {
+            if (isInteractionCurrent()) QApplication::clipboard()->setText(markdown());
+        });
     }
 
     void setMessageMarkdown(const QString& markdown, const QString& timestamp = {}) {
@@ -150,9 +152,14 @@ protected:
     // 替换原生英文右键菜单（Copy/Copy Link Location/Select All），
     // 与附件共用 ActionPopup 的顺序、图标和生命周期。
     void contextMenuEvent(QContextMenuEvent* event) override {
+        if (!isInteractionCurrent()) {
+            event->ignore();
+            return;
+        }
         ActionPopup popup(this);
         const QString anchor = linkAt(event->pos());
         ConversationMessageActions::Callbacks actions;
+        actions.isCurrent = [this] { return isInteractionCurrent(); };
         actions.reply = replyHandler_;
         actions.forward = forwardHandler_;
         actions.copy = [this] {
@@ -254,7 +261,7 @@ QWidget* ConversationMessageView::createQuoteBlock(const RemoteIMMessage& messag
         // Dispatch after the source widget event; the row lifetime fences
         // the callback if a page switch destroys this message meanwhile.
         QTimer::singleShot(0, this, [this, quoteMsgId] {
-            if (actions_.openQuote) actions_.openQuote(quoteMsgId);
+            if (isCurrent() && actions_.openQuote) actions_.openQuote(quoteMsgId);
         });
     });
     block->setObjectName(QStringLiteral("messageQuoteBlock"));
@@ -371,7 +378,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         card->setExpanded(presentation_.toolExpanded);
         card->expansionChanged = [this](bool expanded) {
             presentation_.toolExpanded = expanded;
-            if (actions_.toolExpansionChanged) actions_.toolExpansionChanged(expanded);
+            if (isCurrent() && actions_.toolExpansionChanged) actions_.toolExpansionChanged(expanded);
         };
         contentRow->addWidget(card, 1);
     } else if (message.hasImage) {
@@ -428,6 +435,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             }
         )"));
         connect(voiceButton, &QPushButton::clicked, this, [this, path = message.voice.localPath]() {
+            if (!isCurrent()) return;
             if (path.trimmed().isEmpty() || !QFile::exists(path)) {
                 AppMessageDialog::show(window(), AppMessageDialog::Kind::Warning, QStringLiteral("无法播放"),
                                        QStringLiteral("语音尚未下载完成或本地缓存已被清理。"));
@@ -590,6 +598,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     } else {
         // 纯文本由 Markdown 视图统一排版；回复和转发仍引用这条消息的稳定标识。
         auto* markdownView = new ConversationMarkdownText(bubble);
+        markdownView->setInteractionGuard([this] { return isCurrent(); });
         text_ = markdownView;
         if (actions_.reply) markdownView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
@@ -678,7 +687,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                                               .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
                                                    persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
                 connect(button, &QPushButton::clicked, this, [this, action] {
-                    if (actions_.approve) actions_.approve(action);
+                    if (isCurrent() && actions_.approve) actions_.approve(action);
                 });
                 actions->addWidget(button);
             }
@@ -692,6 +701,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
         !message.text.startsWith(QStringLiteral("[文件消息] "))) {
         auto* captionView = new ConversationMarkdownText(bubble);
+        captionView->setInteractionGuard([this] { return isCurrent(); });
         text_ = captionView;
         if (actions_.reply) captionView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
@@ -777,6 +787,7 @@ void ConversationMessageView::updateText(const QString& source) {
     if (!text_ && (presentation_.message.hasImage || presentation_.message.hasFile) && !source.trimmed().isEmpty() &&
         !source.startsWith(QStringLiteral("[图片消息] ")) && !source.startsWith(QStringLiteral("[文件消息] "))) {
         auto* caption = new ConversationMarkdownText(bubble_);
+        caption->setInteractionGuard([this] { return isCurrent(); });
         if (actions_.reply) caption->setReplyHandler(actions_.reply);
         if (actions_.forward) caption->setForwardHandler(actions_.forward);
         caption->setMessageMarkdown(source);
@@ -796,32 +807,36 @@ void ConversationMessageView::setAvailableWidth(int width) {
     applyBubbleWidth(bubble_, width, bubble_->property("expandedTextBubble").toBool());
 }
 void ConversationMessageView::beginReplyTo(const RemoteIMMessage&) {
-    if (actions_.reply) actions_.reply();
+    if (isCurrent() && actions_.reply) actions_.reply();
 }
 void ConversationMessageView::openForwardDialog(const RemoteIMMessage&) {
-    if (actions_.forward) actions_.forward();
+    if (isCurrent() && actions_.forward) actions_.forward();
 }
 void ConversationMessageView::openImagePreview(const QString& path, QWidget* source) {
-    if (actions_.previewImage) actions_.previewImage(path, source);
+    if (isCurrent() && actions_.previewImage) actions_.previewImage(path, source);
 }
 void ConversationMessageView::openVideoPreview(const RemoteIMVideoAttachment& file) {
-    if (actions_.previewVideo) actions_.previewVideo(file);
+    if (isCurrent() && actions_.previewVideo) actions_.previewVideo(file);
 }
 void ConversationMessageView::openFilePreview(const RemoteIMFileAttachment& file) {
-    if (actions_.previewFile) actions_.previewFile(file);
+    if (isCurrent() && actions_.previewFile) actions_.previewFile(file);
 }
 void ConversationMessageView::saveFileAttachmentToLocal(const RemoteIMFileAttachment& file) {
-    if (actions_.saveFile) actions_.saveFile(file);
+    if (isCurrent() && actions_.saveFile) actions_.saveFile(file);
 }
 
 void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& position, MediaKind kind) {
+    if (!isCurrent()) return;
     ActionPopup popup(source);
     ConversationMessageActions::Callbacks menu;
+    menu.isCurrent = actions_.isCurrent;
     menu.reply = actions_.reply;
     menu.forward = actions_.forward;
     const auto& message = presentation_.message;
     if (kind == MediaKind::Image) {
-        menu.copy = [this, path = message.image.localPath] { ConversationMessageActions::copyImage(path, this); };
+        menu.copy = [this, path = message.image.localPath] {
+            ConversationMessageActions::copyImage(path, this, actions_.isCurrent);
+        };
         if (actions_.previewImage)
             menu.preview = [this, source, path = message.image.localPath] { openImagePreview(path, source); };
         if (actions_.saveFile)
@@ -832,11 +847,17 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     } else if (kind == MediaKind::Video) {
         if (actions_.previewVideo) menu.preview = [this, video = message.video] { openVideoPreview(video); };
     } else if (kind == MediaKind::File) {
-        menu.copy = [this, path = message.file.localPath] { ConversationMessageActions::copyFile(path, this); };
+        menu.copy = [this, path = message.file.localPath] {
+            ConversationMessageActions::copyFile(path, this, actions_.isCurrent);
+        };
         if (actions_.previewFile && isPreviewableDocument(message.file))
             menu.preview = [this, file = message.file] { openFilePreview(file); };
         if (actions_.saveFile) menu.save = [this, file = message.file] { saveFileAttachmentToLocal(file); };
     }
     ConversationMessageActions::populate(popup, source, menu);
     popup.exec(source->mapToGlobal(position));
+}
+
+bool ConversationMessageView::isCurrent() const {
+    return actions_.isCurrent && actions_.isCurrent();
 }

@@ -7667,6 +7667,17 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     presentation.availableWidth = messageBubbleMaximumWidth();
     ConversationMessageView::Actions actions;
     const QPointer<MainWindow> owner(this);
+    const QString actionPeer = app_.chatState().selectedPeerId();
+    const quint64 pageGeneration = messageRenderGeneration_;
+    const auto profile = app_.currentAccountProfile();
+    actions.isCurrent = [owner, actionPeer, pageGeneration, profile] {
+        if (!owner || owner->messageRenderGeneration_ != pageGeneration ||
+            owner->app_.chatState().selectedPeerId() != actionPeer)
+            return false;
+        const auto current = owner->app_.currentAccountProfile();
+        return current.loggedIn == profile.loggedIn && current.accountId == profile.accountId &&
+               current.imUserId == profile.imUserId;
+    };
     actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };

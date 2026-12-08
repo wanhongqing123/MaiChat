@@ -13,9 +13,15 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
+#include <QSemaphore>
+#include <QScopeGuard>
+#include <QFutureWatcher>
+#include <type_traits>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
+#include "markdown/MarkdownCodeCopyButtons.h"
 #include "ui/ConversationMessageActions.h"
 #include "widgets/ActionPopup.h"
 
@@ -31,7 +37,124 @@ private slots:
     void menuOrderAndOwnerLifetimeAreShared();
     void clipboardPreparationUsesOwnedFiles();
     void lateCaptionKeepsTheAttachmentAndTimestamp();
+    void retainedOwnerCannotInvokeActionsForAnOldSource();
+    void asynchronousCopiesRecheckTheSource_data();
+    void asynchronousCopiesRecheckTheSource();
 };
+
+static ConversationMessageView::Presentation textPresentation();
+
+namespace {
+template <class Actions, class = void>
+struct HasSourceGuard : std::false_type {};
+template <class Actions>
+struct HasSourceGuard<Actions, std::void_t<decltype(std::declval<Actions&>().isCurrent)>> : std::true_type {};
+template <class Actions>
+void sourceGuard(Actions& actions, const std::function<bool()>& current) {
+    if constexpr (HasSourceGuard<Actions>::value) actions.isCurrent = current;
+}
+// Run the same stale-owner behavior against the former two-argument boundary
+// and the new source-aware one; availability of a field is not the assertion.
+template <class Copy>
+void invokeCopy(Copy copy, const QString& path, QWidget* owner, const std::function<bool()>& current) {
+    if constexpr (std::is_invocable_v<Copy, const QString&, QWidget*, const std::function<bool()>&>)
+        copy(path, owner, current);
+    else
+        copy(path, owner);
+}
+}  // namespace
+
+void ConversationMessageViewTest::retainedOwnerCannotInvokeActionsForAnOldSource() {
+    bool current = false;
+    QWidget owner;
+    ActionPopup popup(&owner);
+    ConversationMessageActions::Callbacks callbacks;
+    int replies = 0;
+    callbacks.reply = [&] { ++replies; };
+    sourceGuard(callbacks, [&] { return current; });
+    ConversationMessageActions::populate(popup, &owner, callbacks);
+    auto* reply = popup.findChild<QAction*>(QStringLiteral("messageReplyAction"));
+    QVERIFY(reply);
+    reply->trigger();
+    QCOMPARE(replies, 0);
+    current = true;
+    reply->trigger();
+    QCOMPARE(replies, 1);
+    current = false;
+    reply->trigger();
+    QCOMPARE(replies, 1);
+
+    auto value = textPresentation();
+    ConversationMessageView::Actions actions;
+    sourceGuard(actions, [&] { return current; });
+    ConversationMessageView row(value, actions);
+    auto* original = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
+    QVERIFY(original);
+    QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
+    original->trigger();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    auto* body = row.findChild<MarkdownLabel*>();
+    QVERIFY(body);
+    current = true;
+    body->selectAll();
+    QVERIFY(body->hasSelection());
+    current = false;
+    body->copySelection();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    MarkdownCodeCopyButton code(&owner);
+    code.configure(QStringLiteral("owned code"), body->theme(), 1, [&] { return current; });
+    code.click();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    current = true;
+    code.click();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned code"));
+}
+
+void ConversationMessageViewTest::asynchronousCopiesRecheckTheSource_data() {
+    QTest::addColumn<bool>("image");
+    QTest::newRow("image-retained-owner") << true;
+    QTest::newRow("file-retained-owner") << false;
+}
+
+void ConversationMessageViewTest::asynchronousCopiesRecheckTheSource() {
+    QFETCH(bool, image);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned.png"));
+    QImage pixels(2, 3, QImage::Format_ARGB32);
+    pixels.fill(Qt::blue);
+    QVERIFY(pixels.save(path));
+    QWidget owner;
+    bool current = true;
+    auto* pool = QThreadPool::globalInstance();
+    const int before = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    QSemaphore entered, release;
+    pool->start([&] {
+        entered.release();
+        release.acquire();
+    });
+    const auto finish = qScopeGuard([&] {
+        release.release();
+        pool->waitForDone();
+        pool->setMaxThreadCount(before);
+    });
+    QVERIFY(entered.tryAcquire(1, 2000));
+    QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
+    if (image)
+        invokeCopy(&ConversationMessageActions::copyImage, path, &owner, [&] { return current; });
+    else
+        invokeCopy(&ConversationMessageActions::copyFile, path, &owner, [&] { return current; });
+    QVERIFY(!owner.findChildren<QFutureWatcherBase*>().isEmpty());
+    current = false;  // same QWidget, different account/session generation
+    release.release();
+    QTRY_VERIFY(owner.findChildren<QFutureWatcherBase*>().isEmpty());
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    if (image)
+        invokeCopy(&ConversationMessageActions::copyImage, path, &owner, [&] { return current; });
+    else
+        invokeCopy(&ConversationMessageActions::copyFile, path, &owner, [&] { return current; });
+    QVERIFY(owner.findChildren<QFutureWatcherBase*>().isEmpty());  // reject before I/O, too
+}
 
 static ConversationMessageView::Presentation textPresentation() {
     ConversationMessageView::Presentation value;
@@ -46,7 +169,9 @@ static ConversationMessageView::Presentation textPresentation() {
 
 void ConversationMessageViewTest::textKeepsItsIdentityRawSourceAndInlineTime() {
     auto value = textPresentation();
-    ConversationMessageView row(value, {});
+    ConversationMessageView::Actions owned;
+    owned.isCurrent = [] { return true; };
+    ConversationMessageView row(value, owned);
     QCOMPARE(row.logicalMessageId(), value.logicalMessageId);
     auto* body = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
     QVERIFY(body);
@@ -115,6 +240,7 @@ void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
                                                          {QStringLiteral("status"), QStringLiteral("completed")}}}};
     int expansions = 0;
     ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
     actions.toolExpansionChanged = [&](bool) { ++expansions; };
     ConversationMessageView row(value, actions);
     auto* quote = row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
@@ -153,6 +279,7 @@ void ConversationMessageViewTest::approvalsUseProjectedState() {
     value.approval = static_cast<ConversationMessageView::ApprovalState>(state);
     int decisions = 0;
     ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
     actions.approve = [&](RemoteIMApprovalAction action) {
         QCOMPARE(action, RemoteIMApprovalAction::ApproveOnce);
         ++decisions;
@@ -175,6 +302,7 @@ void ConversationMessageViewTest::menuOrderAndOwnerLifetimeAreShared() {
     ConversationMessageActions::Callbacks callbacks;
     int replies = 0;
     callbacks.reply = [&] { ++replies; };
+    callbacks.isCurrent = [] { return true; };
     callbacks.forward = [] {};
     callbacks.copy = [] {};
     callbacks.copySource = [] {};
@@ -202,11 +330,11 @@ void ConversationMessageViewTest::clipboardPreparationUsesOwnedFiles() {
     QVERIFY(image.save(imagePath));
     QWidget owner;
     QApplication::clipboard()->clear();
-    ConversationMessageActions::copyImage(imagePath, &owner);
+    ConversationMessageActions::copyImage(imagePath, &owner, [] { return true; });
     QTRY_VERIFY(QApplication::clipboard()->mimeData() && QApplication::clipboard()->mimeData()->hasImage());
     QCOMPARE(qvariant_cast<QImage>(QApplication::clipboard()->mimeData()->imageData()).size(), image.size());
     QApplication::clipboard()->clear();
-    ConversationMessageActions::copyFile(imagePath, &owner);
+    ConversationMessageActions::copyFile(imagePath, &owner, [] { return true; });
     QTRY_VERIFY(QApplication::clipboard()->mimeData() && QApplication::clipboard()->mimeData()->hasUrls());
     QCOMPARE(QApplication::clipboard()->mimeData()->urls().first().toLocalFile(), imagePath);
 }

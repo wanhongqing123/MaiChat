@@ -7,6 +7,7 @@
 #include <QString>
 #include <QWidget>
 #include <memory>
+#include <functional>
 
 #include "markdown/MarkdownTheme.h"
 
@@ -40,6 +41,11 @@ public:
     // 所以原文单独留着，「复制原始数据」用的是它。
     void setMarkdown(const QString& markdown);
     const QString& markdown() const;
+    // Optional generic-widget guard. Source-owned message rows must install an
+    // authoritative predicate so retained-page clicks/keyboard/code-copy cannot
+    // publish data after an owner/account/turn change. Called on GUI only.
+    void setInteractionGuard(std::function<bool()> current);
+    bool isInteractionCurrent() const;
 
     // 末尾那一小段附注：IM 的消息时间戳。接在正文最后一行的末尾，不另起一行。
     // 要在 setMarkdown 之前或之后设都行，两个都会触发重排。
