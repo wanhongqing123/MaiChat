@@ -212,6 +212,72 @@ void testBundledSkillCreator(const MaiFilePath& root) {
     CHECK(unchanged && unchanged.value().contents == creator.value().contents);
 }
 
+// 各兼容目录复用同一目录快照、延迟正文读取和同名歧义规则。
+void testDefaultCompatibilityRoots(const MaiFilePath& root) {
+    const auto base = child(root, "compatibility-roots");
+    const auto workspace = child(base, "repo");
+    const auto home = child(base, "home");
+    CHECK(!MaiFileSystem::createDirectories(child(workspace, ".git")));
+    const std::vector<std::string> roots{".agents", ".codex", ".claude", ".agent"};
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto name = "compat" + std::to_string(index);
+        const auto metadata =
+            "---\nname: " + name + "\ndescription: Owned compatibility fixture\n---\n";
+        writeSkill(child(workspace, roots[index] + "/skills/" + name), metadata + "PROJECT BODY\n");
+        writeSkill(child(home, roots[index] + "/skills/" + name), metadata + "USER BODY\n");
+    }
+    // 只发现 skills 子目录；厂商目录中其余内容不能成为技能来源。
+    writeSkill(child(workspace, ".codex/unrelated"),
+               "---\nname: unrelated\ndescription: Must not be discovered\n---\nEXCLUDED BODY\n");
+    MaiSkillManager manager;
+    MaiSkillManagerOptions options;
+    options.workspaceDirectory = workspace;
+    options.homeDirectory = home;
+    const auto discovered = manager.snapshot(options);
+    CHECK(discovered.isOk());
+    if (!discovered) return;
+    const auto& catalog = discovered.value();
+    CHECK(catalog.errors().empty());
+    CHECK(catalog.skills().size() == 8);
+    CHECK(!manager.find(catalog, "unrelated"));
+    const auto text = MaiSkillManager::formatCatalog(catalog);
+    CHECK(text.find("PROJECT BODY") == std::string::npos);
+    CHECK(text.find("USER BODY") == std::string::npos);
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const auto name = "compat" + std::to_string(index);
+        CHECK(!manager.find(catalog, name));
+        CHECK(MaiSkillManager::explicitMentions(catalog, "$" + name).empty());
+        std::size_t count = 0;
+        for (const auto& metadata : catalog.skills()) {
+            if (metadata.name != name) continue;
+            ++count;
+            const auto contents = manager.read(catalog, metadata.id);
+            CHECK(contents.isOk());
+            if (!contents) continue;
+            if (metadata.scope == MaiSkillScope::Workspace)
+                CHECK(contents.value().contents.find("PROJECT BODY") != std::string::npos);
+            else {
+                CHECK(metadata.scope == MaiSkillScope::User);
+                CHECK(contents.value().contents.find("USER BODY") != std::string::npos);
+            }
+        }
+        CHECK(count == 2);
+    }
+    // 显式再配置标准目录时，规范路径去重必须保留其原工作区或个人作用域。
+    for (const auto& name : roots) {
+        options.additionalRoots.push_back(child(workspace, name + "/skills"));
+        options.additionalRoots.push_back(child(workspace, name + "/skills"));
+        options.additionalRoots.push_back(child(home, name + "/skills"));
+    }
+    const auto repeated = manager.snapshot(options);
+    CHECK(repeated.isOk());
+    if (repeated) {
+        CHECK(repeated.value().skills().size() == 8);
+        for (const auto& metadata : repeated.value().skills())
+            CHECK(metadata.scope != MaiSkillScope::Additional);
+    }
+}
+
 void testDiscoveryAndRead(const MaiFilePath& root) {
     auto manager = std::make_shared<MaiSkillManager>();
     const auto workspace = child(root, "repo");
@@ -332,8 +398,9 @@ void testMetadataCompatibilityAndBudgets(const MaiFilePath& root) {
     writeSkill(child(skills, "container"),
                "---\nname: container\ndescription: [not, a, string]\n---\nBAD\n");
     writeSkill(child(skills, "unclosed"), "---\nname: unclosed\ndescription: no end\n");
-    writeSkill(child(workspace, ".agent/skills/unsupported-alias"),
-               "---\nname: unsupported-alias\ndescription: Wrong singular root\n---\nBAD\n");
+    writeSkill(
+        child(workspace, ".agent/skills/compatible-alias"),
+        "---\nname: compatible-alias\ndescription: Supported singular root\n---\nCOMPATIBLE\n");
     writeSkill(child(skills, ".hidden/hidden"),
                "---\nname: hidden\ndescription: Hidden directory\n---\nBAD\n");
     MaiSkillManagerOptions options;
@@ -341,7 +408,7 @@ void testMetadataCompatibilityAndBudgets(const MaiFilePath& root) {
     const auto discovered = manager->snapshot(options);
     CHECK(discovered.isOk());
     if (!discovered) return;
-    CHECK(discovered.value().skills().size() == 4);
+    CHECK(discovered.value().skills().size() == 5);
     CHECK(discovered.value().errors().size() == 4);
     const auto unicode = manager->read(discovered.value(), "unicode");
     CHECK(unicode.isOk());
@@ -354,7 +421,7 @@ void testMetadataCompatibilityAndBudgets(const MaiFilePath& root) {
     const auto single = manager->find(discovered.value(), "single");
     CHECK(single.isOk());
     if (single) CHECK(single.value().description == "It's a quoted # description");
-    CHECK(!manager->find(discovered.value(), "unsupported-alias"));
+    CHECK(manager->find(discovered.value(), "compatible-alias").isOk());
     CHECK(!manager->find(discovered.value(), "hidden"));
     const auto formatted = MaiSkillManager::formatCatalog(discovered.value());
     CHECK(formatted.find("catalog may be incomplete") != std::string::npos);
@@ -685,6 +752,7 @@ int main() {
     testBundledSkills(root);
     testBundledWorkflowReferences();
     testBundledSkillCreator(root);
+    testDefaultCompatibilityRoots(root);
     testDiscoveryAndRead(root);
     testMetadataCompatibilityAndBudgets(root);
     testLazyReadAndConcurrentSnapshots(root);

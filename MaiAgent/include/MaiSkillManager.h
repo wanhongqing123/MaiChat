@@ -1,4 +1,4 @@
-// 文件作用：按 Codex 的目录约定发现技能元数据，并按需读取技能正文。
+// 文件作用：按各宿主的 skills 目录约定发现技能元数据，并按需读取技能正文。
 #pragma once
 
 #include <cstddef>
@@ -13,8 +13,11 @@ enum class MaiSkillScope { Workspace, User, Additional, Builtin };
 
 // 路径保持平台原生编码。空 homeDirectory 禁用个人技能；空 workspaceDirectory
 // 禁用工作区技能。宿主提供实际用户主目录，不从模型参数接收根目录。
-// 工作区从当前目录向最近 .git 标记处逐层发现 .agents/skills；无标记时仅查当前目录。
-// additionalRoots 是宿主显式配置的技能目录，不追加 .agents/skills。
+// 工作区从当前目录向最近 .git 标记处逐层发现技能；无标记时仅查当前目录。
+// 工作区每层及个人目录都检查 .agents/skills、.codex/skills、.claude/skills、.agent/skills，
+// 不读取这些 skills 目录以外的账号或配置文件。已有目录及符号链接按规范路径去重，
+// 同名技能仍保留并要求调用方用精确目录 id 消歧，不按目录名称静默覆盖。
+// additionalRoots 是宿主显式配置的完整技能目录，不再追加任何子路径。
 // frontmatter 预算为 8..1MiB，整份正文为 1..4MiB，技能数量为 1..20000。
 // 扫描每个根最多 6 层、2000 个目录和 20000 个条目；达到限制会在目录中报告错误。
 struct MaiSkillManagerOptions {

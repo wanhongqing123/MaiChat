@@ -560,6 +560,9 @@ MaiResult<MaiSkillCatalog> MaiSkillManager::snapshot(const MaiSkillManagerOption
     data->owner = mState->owner;
     data->maxBodyBytes = options.maxBodyBytes;
     std::vector<std::pair<MaiFilePath, MaiSkillScope>> roots;
+    // 只追加各宿主约定的 skills 子目录，不能把同级账号、配置或凭据纳入发现范围。
+    const char* const standardRoots[]{".agents/skills", ".codex/skills", ".claude/skills",
+                                      ".agent/skills"};
     const auto addError = [&](const MaiFilePath& path, const MaiError& error) {
         data->errors.push_back({path, error});
     };
@@ -591,12 +594,14 @@ MaiResult<MaiSkillCatalog> MaiSkillManager::snapshot(const MaiSkillManagerOption
         if (!foundRepository) ancestors = {workspace};
         std::reverse(ancestors.begin(), ancestors.end());
         for (const auto& directory : ancestors)
-            roots.emplace_back(child(directory, ".agents/skills"), MaiSkillScope::Workspace);
+            for (const auto* relative : standardRoots)
+                roots.emplace_back(child(directory, relative), MaiSkillScope::Workspace);
     }
     if (!options.homeDirectory.isEmpty()) {
         if (!options.homeDirectory.isAbsolute())
             return {MaiErrorCode::InvalidInput, "skill home must be an absolute directory"};
-        roots.emplace_back(child(options.homeDirectory, ".agents/skills"), MaiSkillScope::User);
+        for (const auto* relative : standardRoots)
+            roots.emplace_back(child(options.homeDirectory, relative), MaiSkillScope::User);
     }
     for (const auto& root : options.additionalRoots) {
         if (!root.isAbsolute())
