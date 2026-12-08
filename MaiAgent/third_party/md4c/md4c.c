@@ -4730,8 +4730,57 @@ abort:
     return ret;
 }
 
+/* Recover only indentation already classified by the block parser. Container
+ * markers and fence indentation stay consumed; this does not parse Markdown.
+ * Keep a whole remaining tab byte, but materialize the remainder of a tab when
+ * syntax consumed only some of its columns. Original columns include quotes. */
+static void
+md_fenced_raw_indentation(MD_CTX* ctx, const MD_VERBATIMLINE* line,
+                         OFF* p_raw_beg, int* p_spaces)
+{
+    OFF start = line->beg;
+    OFF whitespace = line->beg;
+    OFF off;
+    unsigned column = 0;
+    unsigned first_column;
+    unsigned cut;
+
+    *p_raw_beg = line->beg;
+    *p_spaces = (int) line->indent;
+    while(start > 0 && !ISNEWLINE(start - 1)) start--;
+    while(whitespace > start && ISBLANK(whitespace - 1)) whitespace--;
+    for(off = start; off < whitespace; off++) {
+        if(column > UINT_MAX - 4) return;
+        column = (CH(off) == _T('\t') ? (column + 4) & ~3u : column + 1);
+    }
+    first_column = column;
+    for(off = whitespace; off < line->beg; off++) {
+        if(column > UINT_MAX - 4) return;
+        column = (CH(off) == _T('\t') ? (column + 4) & ~3u : column + 1);
+    }
+    if(line->indent > column || column - line->indent < first_column) return;
+    cut = column - line->indent;
+    column = first_column;
+    for(off = whitespace; off < line->beg; off++) {
+        unsigned next = (CH(off) == _T('\t') ? (column + 4) & ~3u : column + 1);
+        if(column >= cut) {
+            *p_raw_beg = off;
+            *p_spaces = 0;
+            return;
+        }
+        if(next > cut) {
+            *p_raw_beg = off + 1;
+            *p_spaces = (int) (next - cut);
+            return;
+        }
+        column = next;
+    }
+    *p_spaces = 0;
+}
+
 static int
-md_process_verbatim_block_contents(MD_CTX* ctx, MD_TEXTTYPE text_type, const MD_VERBATIMLINE* lines, MD_SIZE n_lines)
+md_process_verbatim_block_contents(MD_CTX* ctx, MD_TEXTTYPE text_type, const MD_VERBATIMLINE* lines,
+                                  MD_SIZE n_lines, int preserve_fenced)
 {
     static const CHAR indent_chunk_str[] = _T("                ");
     static const SZ indent_chunk_size = SIZEOF_ARRAY(indent_chunk_str) - 1;
@@ -4742,6 +4791,10 @@ md_process_verbatim_block_contents(MD_CTX* ctx, MD_TEXTTYPE text_type, const MD_
     for(line_index = 0; line_index < n_lines; line_index++) {
         const MD_VERBATIMLINE* line = &lines[line_index];
         int indent = line->indent;
+        OFF raw_beg = line->beg;
+
+        if(preserve_fenced)
+            md_fenced_raw_indentation(ctx, line, &raw_beg, &indent);
 
         MD_ASSERT(indent >= 0);
 
@@ -4752,6 +4805,8 @@ md_process_verbatim_block_contents(MD_CTX* ctx, MD_TEXTTYPE text_type, const MD_
         }
         if(indent > 0)
             MD_TEXT(text_type, indent_chunk_str, indent);
+        if(raw_beg < line->beg)
+            MD_TEXT(text_type, STR(raw_beg), line->beg - raw_beg);
 
         /* Output the code line itself. */
         MD_TEXT_INSECURE(text_type, STR(line->beg), line->end - line->beg);
@@ -4786,7 +4841,8 @@ md_process_code_block_contents(MD_CTX* ctx, int is_fenced, const MD_VERBATIMLINE
     if(n_lines == 0)
         return 0;
 
-    return md_process_verbatim_block_contents(ctx, MD_TEXT_CODE, lines, n_lines);
+    return md_process_verbatim_block_contents(ctx, MD_TEXT_CODE, lines, n_lines,
+        is_fenced && (ctx->parser.flags & MD_FLAG_PRESERVE_FENCED_CODE_WHITESPACE));
 }
 
 static int
@@ -4888,7 +4944,7 @@ md_process_leaf_block(MD_CTX* ctx, const MD_BLOCK* block)
 
         case MD_BLOCK_HTML:
             MD_CHECK(md_process_verbatim_block_contents(ctx, MD_TEXT_HTML,
-                            (const MD_VERBATIMLINE*)(block + 1), block->n_lines));
+                            (const MD_VERBATIMLINE*)(block + 1), block->n_lines, FALSE));
             break;
 
         case MD_BLOCK_TABLE:

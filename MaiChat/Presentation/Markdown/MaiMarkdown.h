@@ -52,7 +52,10 @@ typedef int (*MaiMarkdownCallback)(const MaiMarkdownEvent* event, void* context)
 
 // 同步、可重入、无共享状态。source借用至调用结束；事件及其文本只在回调期间有效。
 // inlineOnly非零时不识别块级语法，保留原始行/缩进供已有原生块布局使用；否则输出完整块事件。
+// 完整模式的围栏代码保留未被容器/围栏缩进消耗的空格与tab；部分消耗的tab仅补剩余空格列。
+// CRLF仍归一为LF；缩进代码块维持md4c默认行为，不承诺原始tab字节。
 // 返回0表示成功；非0表示解析/分配失败或回调主动终止，调用方应丢弃本次部分结果。
+// 回调返回任意非0值会立即终止后续事件，并将首个取消值作为此函数结果返回。
 // 仅调用普通解析核心，不访问文件、网络或模型；不保存/更改输入或消息存储。
 int maiMarkdownParse(const char* source, size_t length, int inlineOnly, MaiMarkdownCallback callback, void* context);
 #ifdef __cplusplus

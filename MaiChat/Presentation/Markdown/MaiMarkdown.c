@@ -15,6 +15,15 @@ typedef struct MaiMarkdownState {
     int status;
 } MaiMarkdownState;
 
+// md4c's nested MD_CHECK propagates negative errors only. Preserve the caller's
+// first cancellation code, but always return a negative value to stop traversal.
+static int dispatch(MaiMarkdownState* state, const MaiMarkdownEvent* event) {
+    if (state->status) return -1;
+    int status = state->callback(event, state->context);
+    if (status) state->status = status;
+    return status ? -1 : 0;
+}
+
 static int blockKind(MD_BLOCKTYPE type) {
     switch (type) {
         case MD_BLOCK_DOC: return MaiMarkdownDocument;
@@ -55,7 +64,7 @@ static int enterBlock(MD_BLOCKTYPE type, void* detail, void* data) {
 
     if (type == MD_BLOCK_LI && ((MD_BLOCK_LI_DETAIL*)detail)->is_task)
         e.task = (((MD_BLOCK_LI_DETAIL*)detail)->task_mark == ' ') ? 1 : 2;
-    return s->callback(&e, s->context);
+    return dispatch(s, &e);
 }
 static int leaveBlock(MD_BLOCKTYPE type, void* detail, void* data) {
     (void)detail;
@@ -63,7 +72,7 @@ static int leaveBlock(MD_BLOCKTYPE type, void* detail, void* data) {
     MaiMarkdownEvent e = {0};
     e.kind = MaiMarkdownLeaveBlock;
     e.block = blockKind(type);
-    return s->callback(&e, s->context);
+    return dispatch(s, &e);
 }
 static int emitText(MaiMarkdownState* s, const char* text, size_t length, uint32_t extra) {
     MaiMarkdownEvent e = {0};
@@ -77,11 +86,11 @@ static int emitText(MaiMarkdownState* s, const char* text, size_t length, uint32
     e.textLength = length;
     e.href = s->href;
     e.hrefLength = s->hrefLength;
-    return s->callback(&e, s->context);
+    return dispatch(s, &e);
 }
 static void entityText(const MD_CHAR* text, MD_SIZE length, void* data) {
     MaiMarkdownState* s = data;
-    if (!s->status) s->status = emitText(s, text, length, 0);
+    if (!s->status) emitText(s, text, length, 0);
 }
 typedef struct MaiAttributeBuffer {
     char* bytes;
@@ -146,7 +155,7 @@ static int onText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE length, void* d
     MaiMarkdownState* s = data;
     if (type == MD_TEXT_ENTITY) {
         md_entity_utf8(text, length, entityText, s);
-        return s->status;
+        return s->status ? -1 : 0;
     }
     if (type == MD_TEXT_NULLCHAR) return emitText(s, "\xef\xbf\xbd", 3, 0);
     if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) return emitText(s, "\n", 1, 0);
@@ -161,7 +170,8 @@ int maiMarkdownParse(const char* source, size_t length, int inlineOnly, MaiMarkd
     state.callback = callback;
     state.context = context;
     MD_PARSER parser = {0};
-    parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTMLBLOCKS | MD_FLAG_HARD_SOFT_BREAKS | MD_FLAG_CJK_STRONG_CLOSERS;
+    parser.flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTMLBLOCKS | MD_FLAG_HARD_SOFT_BREAKS | MD_FLAG_CJK_STRONG_CLOSERS
+        | MD_FLAG_PRESERVE_FENCED_CODE_WHITESPACE;
     if (inlineOnly) parser.flags |= MD_FLAG_INLINE_ONLY;
     parser.enter_block = enterBlock;
     parser.leave_block = leaveBlock;
@@ -170,5 +180,5 @@ int maiMarkdownParse(const char* source, size_t length, int inlineOnly, MaiMarkd
     parser.text = onText;
     int result = md_parse(source ? source : "", (MD_SIZE)length, &parser, &state);
     free(state.href);
-    return result ? result : state.status;
+    return state.status ? state.status : result;
 }

@@ -320,6 +320,7 @@ typedef struct MD_SPAN_WIKILINK {
 #define MD_FLAG_HARD_SOFT_BREAKS            0x8000  /* Force all soft breaks to act as hard breaks. */
 #define MD_FLAG_CJK_STRONG_CLOSERS         0x10000  /* Allow punctuation + ** + CJK text to close strong spans. */
 #define MD_FLAG_INLINE_ONLY               0x20000  /* Parse raw lines as one paragraph, without block syntax. */
+#define MD_FLAG_PRESERVE_FENCED_CODE_WHITESPACE 0x40000 /* Preserve unconsumed fenced-code tabs; partially consumed tabs remain spaces. */
 
 #define MD_FLAG_PERMISSIVEAUTOLINKS         (MD_FLAG_PERMISSIVEEMAILAUTOLINKS | MD_FLAG_PERMISSIVEURLAUTOLINKS | MD_FLAG_PERMISSIVEWWWAUTOLINKS)
 #define MD_FLAG_NOHTML                      (MD_FLAG_NOHTMLBLOCKS | MD_FLAG_NOHTMLSPANS)

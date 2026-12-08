@@ -32,3 +32,20 @@ lookup/decoder. Input is a parser-provided entity; unknown entities stay literal
 Both are opt-in and use the existing parser context cleanup. The shared native
 adapter is `MaiChat/Presentation/Markdown/MaiMarkdown.c`; each call owns its
 state and propagates callback cancellation without retaining input pointers.
+
+## Local patch: optional fenced-code whitespace (2026-12-08)
+
+`MD_FLAG_PRESERVE_FENCED_CODE_WHITESPACE` preserves unconsumed tabs in fenced
+code emitted by the native presentation adapter. It uses block-parser line
+positions and remaining indentation columns, following the existing desktop
+`CodeCopy::indentation` rule. Container markers and opening-fence indentation
+remain consumed. A tab partly consumed by syntax emits only its remaining
+columns as spaces; a wholly unconsumed tab keeps its original byte. Blank fenced
+lines are included, and existing CRLF-to-LF normalization remains unchanged.
+
+The option is enabled explicitly by `MaiMarkdown.c`. Default md4c/HTML output,
+HTML blocks and indented-code behavior remain unchanged. No platform rescanner,
+new parser, C API field or persisted-message rewrite is introduced. Regression
+coverage is `MaiMarkdownCodeWhitespaceTests.c`:29 cases including container
+nesting, partial/whole tabs, fence indentation0..3, blank lines, EOF and unchanged
+default code/HTML golden outputs.

@@ -12,6 +12,13 @@ heading level, table cells/alignment and fenced-code language. Entity decoding
 uses md4c's existing renderer, including link attributes. Unknown HTML remains
 literal; hosts may render a parser-provided `br` node as a line break.
 
+Full-mode fenced-code text preserves unconsumed spaces/tabs using the parser's
+own block boundaries. Container/fence indentation is still stripped; when that
+boundary cuts through a tab, only the remaining columns become spaces. Existing
+LF normalization applies to CRLF input. Indented-code blocks retain md4c's default
+behavior; the raw-whitespace contract is specific to fenced code. Hosts copy
+these code events directly rather than rescanning the original Markdown.
+
 Each process must link one md4c implementation. iOS exports it from MaiChatCore
 and excludes the duplicate archive from the App's aggregate static library;
 Agent document tools resolve those same symbols. Android can link this adapter
@@ -28,5 +35,13 @@ cc -g -fsanitize=address -I MaiChat/Presentation/Markdown -I MaiAgent/third_part
   MaiAgent/third_party/md4c/entity.c -o /tmp/owned-mai-markdown-test
 /tmp/owned-mai-markdown-test
 ```
+
+Repeat that compiler invocation with
+`tests/MaiMarkdownCodeWhitespaceTests.c` as the test input and a fresh output
+path to run the29-case fenced-code/default-output matrix. Repeat with
+`tests/MaiMarkdownCancellationTests.c` for20 positive/negative cancellation cases,
+including text, entity expansion, raw code and block leaves. Each test uses the
+same `MaiMarkdown.c` and single bundled md4c implementation. A canceled call emits
+no further client events and returns the first nonzero client code.
 
 The wrapper and bundled md4c headers/sources must come from the same revision.
