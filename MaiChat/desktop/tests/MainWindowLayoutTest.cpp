@@ -305,6 +305,8 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
+    void foldedToolHistoryPrefetchesEarlierContext();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
@@ -8186,6 +8188,134 @@ void MainWindowLayoutTest::clickingQuoteExpandsAndFindsAHiddenToolGroupMember() 
 }
 
 // 实际标题栏取证与正常 App 使用相同 DPI 配置，避免默认 QtTest 的 96 DPI/1x 图标路径。
+void MainWindowLayoutTest::scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch() {
+    ScopedNotificationSettings settings;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app("owner", std::move(client));
+    app.addContact("peer", "Owned history");
+    for (int i = 0; i < 120; ++i) {
+        RemoteIMMessage message;
+        message.id = QStringLiteral("prefetch-%1").arg(i);
+        message.fromUserId = "peer";
+        message.toUserId = "owner";
+        message.text = QStringLiteral("Owned history %1").arg(i);
+        message.createdAtMillis = i;
+        app.chatState().appendMessageForRestore(message);
+    }
+    app.selectPeer("peer");
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    auto rows = [&] { return window.findChildren<QWidget*>("messageRowIncoming").size(); };
+    QTRY_COMPARE(rows(), 30);
+    auto* bar = scroll->verticalScrollBar();
+    bar->setValue(qMin(100, bar->maximum()));
+    QTest::qWait(100);
+    QCOMPARE(rows(), 30);  // 程序定位本身不得偷偷读取更多历史。
+    QPointer<QWidget> anchor;
+    for (auto* label : window.findChildren<MarkdownLabel*>()) {
+        const int y = label->mapTo(scroll->viewport(), QPoint()).y();
+        if (label->plainText().startsWith("Owned history") && y > 100 && y < scroll->viewport()->height() - 100) {
+            anchor = label;
+            break;
+        }
+    }
+    QVERIFY(anchor);
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("history-before-prefetch")));
+    const QPointF point(scroll->viewport()->rect().center());
+    QWheelEvent event(point, scroll->viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(scroll->viewport(), &event);
+    const int afterWheel = anchor->mapTo(scroll->viewport(), QPoint()).y();
+    QTRY_VERIFY(rows() > 30);
+    auto* button = window.findChild<QPushButton*>("loadEarlierButton");
+    QVERIFY(button);
+    QTRY_VERIFY(button->isEnabled() || button->isHidden());
+    QVERIFY(anchor);
+    qInfo() << "history_anchor" << "after_wheel" << afterWheel << "after_prefetch"
+            << anchor->mapTo(scroll->viewport(), QPoint()).y() << "bar" << bar->value() << bar->maximum() << "rows"
+            << rows();
+    QVERIFY(qAbs(anchor->mapTo(scroll->viewport(), QPoint()).y() - afterWheel) <= 2);
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("history-after-prefetch-anchor-retained")));
+    QCOMPARE(app.chatState().messageCountWith("peer"), 120);
+    app.addContact("other", "Owned other");
+    app.chatState().receiveText("other", "Owned other peer");
+    bar->setValue(0);
+    QWheelEvent next(point, scroll->viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120), Qt::NoButton,
+                     Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(scroll->viewport(), &next);
+    QTest::qWait(1);
+    app.selectPeer("other");
+    QTest::qWait(150);
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("other"));
+    QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 1);
+    for (auto* label : window.findChildren<MarkdownLabel*>()) QVERIFY(!label->plainText().startsWith("Owned history"));
+}
+
+void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
+    ScopedNotificationSettings settings;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", "Owned folded history");
+    app.addContact("other", "Other");
+    app.selectPeer("peer");
+    for (int i = 0; i < 10; ++i) {
+        RemoteIMMessage message;
+        message.id = QStringLiteral("context-%1").arg(i);
+        message.fromUserId = "peer";
+        message.toUserId = "owner";
+        message.text = QStringLiteral("Owned earlier context %1").arg(i);
+        message.createdAtMillis = i;
+        app.chatState().appendMessageForRestore(message);
+    }
+    for (int i = 0; i < 100; ++i) {
+        const QString id = QStringLiteral("prefetch-call-%1").arg(i);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_completed", id, 1), id + "-done");
+    }
+    for (int i = 0; i < 5; ++i) {
+        RemoteIMMessage message;
+        message.id = QStringLiteral("tail-%1").arg(i);
+        message.fromUserId = "peer";
+        message.toUserId = "owner";
+        message.text = QStringLiteral("Owned recent %1").arg(i);
+        message.createdAtMillis = QDateTime::currentMSecsSinceEpoch() + 100000 + i;
+        app.chatState().appendMessageForRestore(message);
+    }
+    MainWindow window(app);
+    window.resize(1100, 760);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_COMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    auto* button = window.findChild<QPushButton*>("loadEarlierButton");
+    QVERIFY(button && button->isVisible());
+    scroll->verticalScrollBar()->setValue(0);
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("folded-history-before-prefetch")));
+    const QPointF point(scroll->viewport()->rect().center());
+    QWheelEvent wheel(point, scroll->viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(scroll->viewport(), &wheel);
+    QTRY_VERIFY(window.findChildren<QWidget*>("messageRowIncoming").size() > 100);
+    QTRY_VERIFY(button->isHidden());
+    QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
+    QVERIFY(!currentImToolGroupSummaries(window).first()->property("toolGroupExpanded").toBool());
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("folded-history-after-prefetch")));
+    app.selectPeer("other");
+    app.chatState().receiveText("other", "Owned other peer");
+    QTest::qWait(150);
+    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("other"));
+    for (auto* label : window.findChildren<MarkdownLabel*>())
+        QVERIFY(!label->plainText().startsWith("Owned earlier context"));
+}
+
 int main(int argc, char* argv[]) {
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);

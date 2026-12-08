@@ -192,6 +192,10 @@ private:
     void setImToolGroupExpanded(const QString& key, bool expanded);
     void expandImToolGroupForMessage(const QString& messageId);
     void updateLoadEarlierVisibility();
+    void requestEarlierMessages(bool manual);
+    void cancelEarlierMessages();
+    void continueEarlierMessages(const QString& peerId, quint64 generation, bool manual,
+                                 int pages, const QString& targetId);
     void updateActivityBubble();
     void scrollMessagesToBottom();
     void applyConversationFilter();
@@ -522,6 +526,11 @@ private:
     // 翻页 prepend、状态变化原位替换，避免大历史下整屏重建气泡。
     QString renderedPeerId_;
     QStringList renderedMessageIds_;
+    // 仅用户向上阅读时预取；切会话/重建令旧批次失效，避免后台刷新拖动视口。
+    quint64 earlierMessagesGeneration_ = 0;
+    bool earlierMessagesPending_ = false;
+    quint64 earlierAnchorGeneration_ = 0;
+    QMetaObject::Connection earlierAnchorConnection_;
     QHash<QString, QWidget*> messageRowById_;
     QHash<QString, RemoteIMMessageStatus> renderedStatusById_;
     QHash<QString, bool> expandedToolCards_;

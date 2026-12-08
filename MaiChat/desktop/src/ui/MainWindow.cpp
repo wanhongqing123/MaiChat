@@ -78,6 +78,7 @@
 #include <QPolygon>
 #include <QPropertyAnimation>
 #include <QResizeEvent>
+#include <QWheelEvent>
 #include <QScrollBar>
 #include <QSaveFile>
 #include <QSet>
@@ -2275,6 +2276,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         return true;
     }
   }
+  if (messageScroll_ && watched == messageScroll_->viewport() && event->type() == QEvent::Wheel) {
+    const auto* wheel = static_cast<QWheelEvent*>(event);
+    if (wheel->angleDelta().y() < 0 || wheel->pixelDelta().y() < 0) cancelEarlierMessages();
+    if (wheel->angleDelta().y() > 0 || wheel->pixelDelta().y() > 0) {
+      const QString peer = renderedPeerId_;
+      QTimer::singleShot(0, this, [this, peer] {
+        if (peer == renderedPeerId_) requestEarlierMessages(false);
+      });
+    }
+  }
   if (messageScroll_ && watched == messageScroll_->viewport() &&
       event->type() == QEvent::Resize) {
     QTimer::singleShot(0, this, [this] { updateMessageBubbleWidths(); });
@@ -2602,6 +2613,22 @@ void MainWindow::buildUi() {
   messageLayout_->setContentsMargins(28, 22, 28, 22);
   messageLayout_->setSpacing(14);
   messageScroll_->setWidget(messageContainer_);
+  // 按住滑块时不改变滚动范围；松手后才按新的阅读位置继续预取。
+  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::sliderPressed,
+          this, &MainWindow::cancelEarlierMessages);
+  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::sliderReleased, this,
+          [this] { requestEarlierMessages(false); });
+  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::actionTriggered, this,
+          [this](int) {
+            auto* bar = messageScroll_->verticalScrollBar();
+            const int before = bar->value();
+            if (bar->sliderPosition() > before) cancelEarlierMessages();
+            const QString peer = renderedPeerId_;
+            QTimer::singleShot(0, this, [this, before, peer] {
+              if (peer == renderedPeerId_ && messageScroll_->verticalScrollBar()->value() < before)
+                requestEarlierMessages(false);
+            });
+          });
 
   auto *composer = new QWidget(chatContentPane);
   composer->setObjectName(QStringLiteral("composerPanel"));
@@ -6219,6 +6246,10 @@ MainWindow::approvalDisplayState(const RemoteIMMessage &message) const {
 void MainWindow::rebuildMessageList(const QString &peerId,
                                     const QList<RemoteIMMessage> &messages) {
   QObject::disconnect(messageScrollToBottomConn_);
+  ++earlierMessagesGeneration_;
+  ++earlierAnchorGeneration_;
+  QObject::disconnect(earlierAnchorConnection_);
+  earlierMessagesPending_ = false;
   while (QLayoutItem *item = messageLayout_->takeAt(0)) {
     if (QWidget *widget = item->widget())
       delete widget;
@@ -6287,25 +6318,8 @@ void MainWindow::rebuildMessageList(const QString &peerId,
             background: #dedede;
         }
     )"));
-  connect(loadEarlierButton_, &QPushButton::clicked, this, [this] {
-    const QString peer = app_.chatState().selectedPeerId();
-    // 内存里已有但没渲染的先补一批（便宜，布局有缓存）；内存用尽才向 DB
-    // 取下一页。 两条路最后都落在 prependRenderWindow——DB
-    // 页进来时落在渲染窗口之外， 增量路径不会给它们建行，必须由这里显式扩窗口。
-    if (app_.chatState().messageCountWith(peer) <= renderedMessageIds_.size() &&
-        app_.loadEarlierMessages(peer) <= 0) {
-      return;
-    }
-    const QList<RemoteIMMessage> messages = app_.chatState().messagesWith(peer);
-    int head = messages.size();
-    for (int i = 0; i < messages.size(); ++i) {
-      if (messageRowById_.contains(messages.at(i).id)) {
-        head = i;
-        break;
-      }
-    }
-    prependRenderWindow(messages, qMax(0, head - kMessageRenderWindow), true);
-  });
+  connect(loadEarlierButton_, &QPushButton::clicked, this,
+          [this] { requestEarlierMessages(true); });
   auto *buttonRow = new QWidget(messageContainer_);
   auto *buttonRowLayout = new QHBoxLayout(buttonRow);
   buttonRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -6423,6 +6437,25 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   QScrollBar *bar = messageScroll_->verticalScrollBar();
   const int oldMax = bar->maximum();
   const int oldValue = bar->value();
+  const quint64 anchorGeneration = ++earlierAnchorGeneration_;
+  QObject::disconnect(earlierAnchorConnection_);
+  QPointer<QWidget> anchor;
+  int anchorY = 0;
+  if (keepViewport) {
+    for (const QString& id : renderedMessageIds_) {
+      QWidget* row = messageRowById_.value(id);
+      if (!row || !row->isVisible()) continue;
+      const QRect rect(row->mapTo(messageScroll_->viewport(), QPoint()), row->size());
+      if (rect.bottom() < 0 || rect.top() > messageScroll_->viewport()->height()) continue;
+      anchor = row;
+      // 折叠组摘要会搬到更早的首行，锚定摘要本身而不是即将隐藏的原父行。
+      for (auto* button : row->findChildren<QPushButton*>()) {
+        if (button->isVisible() && button->property("toolGroupCount").isValid()) { anchor = button; break; }
+      }
+      anchorY = anchor->mapTo(messageScroll_->viewport(), QPoint()).y();
+      break;
+    }
+  }
   constexpr int kLayoutBase = 1; // [0] 是加载更早按钮行
   QStringList newIds;
   for (int i = newHeadIndex; i < currentHead; ++i) {
@@ -6444,25 +6477,25 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
 
   if (!keepViewport)
     return;
-  // 高度要等下一轮布局才进滚动条范围，等 rangeChanged 再补偿，一次性触发。
+  // 锚定实际可见部件；滚动条最大值会先后经历多个布局值，不能只补偿首次范围变化。
   const QString peerId = app_.chatState().selectedPeerId();
-  QTimer::singleShot(0, this, [this, peerId, bar, oldMax, oldValue] {
-    if (renderedPeerId_ != peerId ||
-        app_.chatState().selectedPeerId() != peerId)
-      return;
-    QObject::disconnect(messageScrollToBottomConn_);
-    messageScrollToBottomConn_ =
-        connect(bar, &QAbstractSlider::rangeChanged, this,
-                [this, peerId, bar, oldMax, oldValue](int, int max) {
-                  if (renderedPeerId_ != peerId ||
-                      app_.chatState().selectedPeerId() != peerId) {
-                    QObject::disconnect(messageScrollToBottomConn_);
-                    return;
-                  }
-                  bar->setValue(oldValue + (max - oldMax));
-                  QObject::disconnect(messageScrollToBottomConn_);
-                });
-    bar->setValue(oldValue + (bar->maximum() - oldMax));
+  const auto restore = [this, peerId, bar, oldMax, oldValue, anchor, anchorY, anchorGeneration] {
+    if (anchorGeneration != earlierAnchorGeneration_ || renderedPeerId_ != peerId ||
+        app_.chatState().selectedPeerId() != peerId) return;
+    if (anchor && anchor->isVisible()) {
+      const int moved = anchor->mapTo(messageScroll_->viewport(), QPoint()).y() - anchorY;
+      if (moved) bar->setValue(bar->value() + moved);
+    } else {
+      bar->setValue(oldValue + bar->maximum() - oldMax);
+    }
+  };
+  QObject::disconnect(messageScrollToBottomConn_);
+  earlierAnchorConnection_ = connect(bar, &QAbstractSlider::rangeChanged, this,
+      [this, restore](int, int) { QTimer::singleShot(0, this, restore); });
+  QTimer::singleShot(0, this, restore);
+  QTimer::singleShot(8, this, restore);
+  QTimer::singleShot(32, this, [this, anchorGeneration] {
+    if (earlierAnchorGeneration_ == anchorGeneration) QObject::disconnect(earlierAnchorConnection_);
   });
 }
 
@@ -6789,7 +6822,7 @@ void MainWindow::applyIncrementalMessageUpdate(
   QScrollBar *bar = messageScroll_->verticalScrollBar();
   const int oldMax = bar->maximum();
   const int oldValue = bar->value();
-  const bool wasNearBottom = oldValue >= oldMax - 60;
+  const bool wasNearBottom = !earlierMessagesPending_ && oldValue >= oldMax - 60;
 
   bool prepended = false;
   bool appended = false;
@@ -6928,6 +6961,100 @@ void MainWindow::applyIncrementalMessageUpdate(
       });
 }
 
+// 接近已加载历史顶部时主动补齐阅读缓冲；不增加首屏同步创建的6条消息。
+// 自动预取每个手势最多3批，逐次从权威状态取ID，单轮最多创建6行并留出布局时间。
+void MainWindow::cancelEarlierMessages() {
+    ++earlierMessagesGeneration_;
+    ++earlierAnchorGeneration_;
+    QObject::disconnect(earlierAnchorConnection_);
+    earlierAnchorConnection_ = {};
+    if (earlierMessagesPending_) {
+        earlierMessagesPending_ = false;
+        updateLoadEarlierVisibility();
+    }
+}
+
+void MainWindow::requestEarlierMessages(bool manual) {
+    if (!messageScroll_ || earlierMessagesPending_ || renderedPeerId_.isEmpty() ||
+        renderedPeerId_ != app_.chatState().selectedPeerId())
+        return;
+    const auto* bar = messageScroll_->verticalScrollBar();
+    if (!manual && (bar->isSliderDown() || bar->value() > qMax(UiZoom::s(160), bar->pageStep()))) return;
+    const bool hasMemory = app_.chatState().messageCountWith(renderedPeerId_) > renderedMessageIds_.size();
+    if (!hasMemory && !app_.hasEarlierMessages(renderedPeerId_)) return;
+    earlierMessagesPending_ = true;
+    updateLoadEarlierVisibility();
+    const QString peer = renderedPeerId_;
+    const quint64 generation = ++earlierMessagesGeneration_;
+    QTimer::singleShot(0, this,
+                       [this, peer, generation, manual] { continueEarlierMessages(peer, generation, manual, 0, {}); });
+}
+
+void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation, bool manual, int pages,
+                                         const QString& targetId) {
+    if (generation != earlierMessagesGeneration_ || peer != renderedPeerId_ ||
+        peer != app_.chatState().selectedPeerId())
+        return;
+    const auto finish = [this] {
+        earlierMessagesPending_ = false;
+        updateLoadEarlierVisibility();
+    };
+    auto messages = app_.chatState().messagesWith(peer);
+    auto headIndex = [this](const QList<RemoteIMMessage>& list) -> int {
+        for (int i = 0; i < list.size(); ++i)
+            if (messageRowById_.contains(list.at(i).id)) return i;
+        return int(list.size());
+    };
+    int head = headIndex(messages);
+    QString target = targetId;
+    if (target.isEmpty()) {
+        if (pages >= (manual ? 1 : 3)) {
+            finish();
+            return;
+        }
+        if (head == 0 && app_.hasEarlierMessages(peer)) {
+            if (app_.loadEarlierMessages(peer) <= 0) {
+                finish();
+                return;
+            }
+            if (generation != earlierMessagesGeneration_ || peer != renderedPeerId_) return;
+            messages = app_.chatState().messagesWith(peer);
+            head = headIndex(messages);
+        }
+        if (head <= 0 || messages.isEmpty()) {
+            finish();
+            return;
+        }
+        target = messages.at(qMax(0, head - kMessageRenderWindow)).id;
+        ++pages;
+    }
+    int wanted = -1;
+    for (int i = 0; i < messages.size(); ++i)
+        if (messages.at(i).id == target) {
+            wanted = i;
+            break;
+        }
+    if (wanted < 0) {
+        finish();
+        return;
+    }  // 历史已清空/移除，不回灌旧快照。
+    if (head > wanted) {
+        prependRenderWindow(messages, qMax(wanted, head - 6), true);
+        QTimer::singleShot(16, this, [this, peer, generation, manual, pages, target] {
+            continueEarlierMessages(peer, generation, manual, pages, target);
+        });
+        return;
+    }
+    const auto* bar = messageScroll_->verticalScrollBar();
+    if (manual || bar->value() > qMax(UiZoom::s(160), bar->pageStep())) {
+        finish();
+        return;
+    }
+    QTimer::singleShot(16, this, [this, peer, generation, manual, pages] {
+        continueEarlierMessages(peer, generation, manual, pages, {});
+    });
+}
+
 void MainWindow::updateLoadEarlierVisibility() {
   if (!loadEarlierButton_)
     return;
@@ -6937,6 +7064,9 @@ void MainWindow::updateLoadEarlierVisibility() {
       app_.chatState().messageCountWith(peer) > renderedMessageIds_.size();
   loadEarlierButton_->setVisible(unrenderedInMemory ||
                                  app_.hasEarlierMessages(peer));
+  loadEarlierButton_->setEnabled(!earlierMessagesPending_);
+  loadEarlierButton_->setText(earlierMessagesPending_ ? QStringLiteral("正在加载更早的消息…")
+                                                     : QStringLiteral("加载更早的消息"));
 }
 
 void MainWindow::updateActivityBubble() {
@@ -6960,7 +7090,7 @@ void MainWindow::updateActivityBubble() {
     return;
   }
 
-  const bool wasNearBottom = messageScroll_->verticalScrollBar()->maximum() -
+  const bool wasNearBottom = !earlierMessagesPending_ && messageScroll_->verticalScrollBar()->maximum() -
                                  messageScroll_->verticalScrollBar()->value() <=
                              UiZoom::s(40);
   auto *row = new QWidget(messageContainer_);
@@ -6977,6 +7107,7 @@ void MainWindow::updateActivityBubble() {
 }
 
 void MainWindow::scrollMessagesToBottom() {
+  cancelEarlierMessages(); // 新发送/主动回到底部优先，不由旧历史锚点拉回。
   // 气泡高度依赖刚设好的宽度（自动换行），滚动条范围要到下一轮布局才正确；
   // 此刻直接读 maximum() 常拿到旧值，改为等 rangeChanged 再跳到底，一次性触发；
   // 先断开上一次挂起的连接，避免快速切换会话时处理器堆叠。
