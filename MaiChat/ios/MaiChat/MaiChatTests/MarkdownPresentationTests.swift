@@ -10,6 +10,23 @@ import UniformTypeIdentifiers
 @testable import MaiChatCore
 
 final class MarkdownPresentationTests: XCTestCase {
+    func testLinkStylingKeepsTargetsAndTextWithoutUnderlining() {
+        var source = MarkdownInlinePresentation.parse("查到 [Wine 公开实现](https://example.invalid/owned-link)，普通正文。")
+        let linkRanges = source.runs.filter { $0.link != nil }.map(\.range)
+        for range in linkRanges { source[range].underlineStyle = .single }
+        let styled = MarkdownInlineStyling.apply(to: source)
+        XCTAssertEqual(String(styled.characters), "查到 Wine 公开实现，普通正文。")
+        let links = styled.runs.filter { $0.link != nil }
+        XCTAssertEqual(links.count, 1)
+        for run in links {
+            XCTAssertEqual(run.link?.absoluteString, "https://example.invalid/owned-link")
+            XCTAssertEqual(run.foregroundColor, AppAppearance.link)
+            XCTAssertNil(run.underlineStyle)
+        }
+        XCTAssertEqual(AppTypographyTokens.linkColor, 0x0066cc)
+        XCTAssertEqual(AppTypographyTokens.linkDarkColor, 0x66b3ff)
+        XCTAssertTrue(source.runs.contains { $0.underlineStyle != nil })
+    }
     func testCjkStrongLabelsPreserveCodeAndLiteralMarkers() {
         let source = "**软解：**强制关闭 NV12 上传优化。\n**硬解 NT：**保留补 `RENDER_TARGET` 标志。"
         let parsed = MarkdownInlinePresentation.parse(source)

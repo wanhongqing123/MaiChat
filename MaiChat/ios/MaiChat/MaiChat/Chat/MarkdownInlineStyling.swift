@@ -24,7 +24,8 @@ enum MarkdownInlineStyling {
         let linkRanges = styled.runs.filter { $0.link != nil }.map(\.range)
         for range in linkRanges {
             styled[range].foregroundColor = AppAppearance.link
-            styled[range].underlineStyle = .single
+            // 链接保持可点击与可复制，只以共用蓝色呈现。
+            styled[range].underlineStyle = nil
         }
         let codeRanges = styled.runs
             .filter { $0.inlinePresentationIntent?.contains(.code) == true }

@@ -27,7 +27,7 @@ public final class MaiChatTypographyTokens {
     }
     public static final int TEXT_COLOR = 0xff171717;
     public static final int SECONDARY_COLOR = 0xff737373;
-    public static final int LINK_COLOR = 0xff262626;
+    public static final int LINK_COLOR = 0xff0066cc;
     public static final int HEADING_COLOR = 0xff111111;
     public static final int CODE_COLOR = 0xff262626;
     public static final int CODEBACKGROUND_COLOR = 0xfff5f5f5;
@@ -74,7 +74,7 @@ public final class MaiChatTypographyTokens {
     public static final int CLOUDPROGRESS_COLOR = 0xff80b9df;
     public static final int TEXT_DARK_COLOR = 0xfff5f5f5;
     public static final int SECONDARY_DARK_COLOR = 0xffa3a3a3;
-    public static final int LINK_DARK_COLOR = 0xffe5e5e5;
+    public static final int LINK_DARK_COLOR = 0xff66b3ff;
     public static final int HEADING_DARK_COLOR = 0xfffafafa;
     public static final int CODE_DARK_COLOR = 0xffe5e5e5;
     public static final int CODEBACKGROUND_DARK_COLOR = 0xff242424;

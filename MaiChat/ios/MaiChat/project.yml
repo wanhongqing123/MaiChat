@@ -7,9 +7,9 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
-    # Match the checked-in Xcode settings; build249 shares native Markdown parsing and fixes adjacent CJK strong labels.
+    # Match the checked-in Xcode settings; build250 aligns the assistant sidebar and conversation header separators.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "249"
+    CURRENT_PROJECT_VERSION: "250"
 targets:
   MaiChat:
     type: application

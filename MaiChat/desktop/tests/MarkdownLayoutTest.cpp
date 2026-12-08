@@ -35,6 +35,7 @@ class MarkdownLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void linksPaintAsBlueTextWithoutAnUnderlineAndKeepTheirTarget();
     void typographyDoesNotInheritPlatformApplicationFonts();
     void codeCopyControlsStayInsideBlocksAndOutsideSourceViewport();
     void emptyDocumentTakesNoSpace();
@@ -59,6 +60,34 @@ private slots:
     void decorativeMarkersIgnoreTextSelection();
     void deepIndentStopsGrowing();
 };
+
+void MarkdownLayoutTest::linksPaintAsBlueTextWithoutAnUnderlineAndKeepTheirTarget() {
+    auto theme = MarkdownTheme::standard(1.0);
+    QCOMPARE(theme.link, QColor("#0066cc"));
+    MarkdownLayout linked, plain;
+    linked.layout(MarkdownDocument::parse("[Wine公开实现](https://example.com/owned-link)"), theme, 500);
+    theme.text = theme.link;
+    plain.layout(MarkdownDocument::parse("Wine公开实现"), theme, 500);
+    QImage actual(520, 100, QImage::Format_ARGB32_Premultiplied), expected(actual.size(), actual.format());
+    actual.fill(Qt::white);
+    expected.fill(Qt::white);
+    {
+        QPainter painter(&actual);
+        linked.paint(&painter, QPointF(10, 10));
+    }
+    {
+        QPainter painter(&expected);
+        plain.paint(&painter, QPointF(10, 10));
+    }
+    QCOMPARE(actual, expected);  // 同样的蓝色文字不能多出链接下划线像素。
+    bool found = false;
+    for (int y = 0; y < 80 && !found; ++y)
+        for (int x = 0; x < 500 && !found; ++x)
+            found = linked.linkAt(QPointF(x, y)) == QStringLiteral("https://example.com/owned-link");
+    QVERIFY(found);
+    linked.setSelection(0, linked.textLength());
+    QCOMPARE(linked.selectedText(), QStringLiteral("Wine公开实现\n"));
+}
 
 void MarkdownLayoutTest::codeCopyControlsStayInsideBlocksAndOutsideSourceViewport() {
     const QString code = QStringLiteral("    a = 1;\n\n\treturn a;\n");

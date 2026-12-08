@@ -49,7 +49,7 @@ public enum AppTypographyTokens {
     }
     public static let textColor: UInt32 = 0x171717
     public static let secondaryColor: UInt32 = 0x737373
-    public static let linkColor: UInt32 = 0x262626
+    public static let linkColor: UInt32 = 0x0066cc
     public static let headingColor: UInt32 = 0x111111
     public static let codeColor: UInt32 = 0x262626
     public static let codeBackgroundColor: UInt32 = 0xf5f5f5
@@ -96,7 +96,7 @@ public enum AppTypographyTokens {
     public static let cloudProgressColor: UInt32 = 0x80b9df
     public static let textDarkColor: UInt32 = 0xf5f5f5
     public static let secondaryDarkColor: UInt32 = 0xa3a3a3
-    public static let linkDarkColor: UInt32 = 0xe5e5e5
+    public static let linkDarkColor: UInt32 = 0x66b3ff
     public static let headingDarkColor: UInt32 = 0xfafafa
     public static let codeDarkColor: UInt32 = 0xe5e5e5
     public static let codeBackgroundDarkColor: UInt32 = 0x242424

@@ -3,6 +3,29 @@ import XCTest
 import UIKit
 
 final class MySettingsUITests: XCTestCase {
+    @MainActor func testBlueLinksWithoutUnderlinesRemainTappableInBothEntries() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        for theme in ["light", "dark"] {
+            app.launchArguments = ["--ai-ui-test", "--markdown-breaks-ui-test", "--markdown-links-ui-test",
+                                   "-maichat.preferences.theme", theme]
+            app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+            app.launch()
+            XCTAssertTrue(app.buttons["im-conversation-bars-peer-34"].waitForExistence(timeout: 15))
+            app.buttons["im-conversation-bars-peer-34"].tap()
+            let link = app.links["Wine 公开实现"].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            capture(app, "links-\(theme)-im-blue-no-underline")
+            link.tap()
+            XCTAssertEqual(app.staticTexts["markdown-link-open-result"].label, "https://example.invalid/owned-link")
+            app.buttons["返回会话列表"].tap(); app.buttons["创作中心"].tap()
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            capture(app, "links-\(theme)-creator-blue-no-underline")
+            link.tap()
+            XCTAssertEqual(app.staticTexts["markdown-link-open-result"].label, "https://example.invalid/owned-link")
+            app.terminate()
+        }
+    }
     @MainActor func testIMStructuredToolParametersWorkingDirectoryAndOutput() {
         continueAfterFailure = false
         let app = launchIMToolTimelineFixture(structuredArguments: true)

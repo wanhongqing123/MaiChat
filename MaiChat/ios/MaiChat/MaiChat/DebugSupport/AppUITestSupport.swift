@@ -450,6 +450,28 @@ private enum IMToolTimelineUITestFixture {
     }
 }
 
+#if targetEnvironment(simulator)
+// 只在自有UI夹具显式请求时用公开scene API切换方向；不依赖模拟器重力传感器。
+private struct OwnedSceneOrientationFixture: UIViewRepresentable {
+    final class Marker: UIView {
+        private var requested = false
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard !requested, let scene = window?.windowScene,
+                  let target = ProcessInfo.processInfo.environment["MAICHAT_FIXTURE_ORIENTATION"] else { return }
+            requested = true
+            let mask: UIInterfaceOrientationMask = target == "left" ? .landscapeLeft : target == "right" ? .landscapeRight : .portrait
+            DispatchQueue.main.async {
+                self.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Marker { let view = Marker(); view.isUserInteractionEnabled = false; return view }
+    func updateUIView(_ uiView: Marker, context: Context) {}
+}
+#endif
+
 /// Exercise the production RootView and its real tab bar with content that
 /// reaches both system edges, rather than a short list or a placeholder bar.
 private struct AppBarsLayoutUITestRoot: View {
@@ -458,11 +480,26 @@ private struct AppBarsLayoutUITestRoot: View {
     @State private var toolOrderStage = 0
     @State private var imToolHasFourth = false
     @State private var sessionTaskFixtureStatus = "正在准备任务样本"
+    @State private var inspectedLink = "尚未打开链接"
 
     var body: some View {
         RootView()
             .environmentObject(appState)
+            .environment(\.openURL, OpenURLAction { url in
+                if ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-test") {
+                    inspectedLink = url.absoluteString
+                    return .handled
+                }
+                return .systemAction
+            })
+            #if targetEnvironment(simulator)
+            .background(OwnedSceneOrientationFixture())
+            #endif
             .safeAreaInset(edge: .top, spacing: 0) {
+                if ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-test") {
+                    Text(inspectedLink).font(AppTypography.metadata)
+                        .accessibilityIdentifier("markdown-link-open-result")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--notification-dnd-contract-ui-test") {
                     RemoteIMDNDContractProbe()
                 }
@@ -552,6 +589,10 @@ private struct AppBarsLayoutUITestRoot: View {
 
                     基线 `039eda1c`，编译、包校验及日志落盘检查通过，客户效果待实测。
                     """#
+                }
+                if ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-test") {
+                    messages.removeAll()
+                    markdown = "查到 [Wine 公开实现](https://example.invalid/owned-link)，普通正文。\n\n**链接保留**，`code_literal` 与复制内容不变。"
                 }
                 let ownsCopyStatusFixture = ProcessInfo.processInfo.arguments.contains("--markdown-copy-status-ui-test")
                     && markdown != nil

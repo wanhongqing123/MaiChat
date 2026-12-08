@@ -635,6 +635,7 @@ struct ChatNavigationHost: UIViewControllerRepresentable {
     @Environment(\.appFontFamily) private var fontFamily
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.openURL) private var openURL
 
     // UIKit 建立的 HostingController 不会自动继承外层自定义环境。
     // 每次更新传入相同环境，同时保留 controller 身份、导航和输入草稿。
@@ -642,6 +643,8 @@ struct ChatNavigationHost: UIViewControllerRepresentable {
         AnyView(view.environment(\.appTextScale, textScale)
             .environment(\.appFontFamily, fontFamily)
             .environment(\.colorScheme, colorScheme)
+            // 缓存的UIKit聊天页沿用宿主链接路由，不丢失正常打开/测试拦截语义。
+            .environment(\.openURL, openURL)
             .dynamicTypeSize(dynamicTypeSize)
             .font(AppTypography.resolved(AppTypography.body, scale: textScale, family: fontFamily)))
     }

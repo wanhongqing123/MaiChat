@@ -213,7 +213,7 @@ em{font-style:italic;color:#737373;}
 pre{margin:0;color:#454545;white-space:pre-wrap;}
 code{font-family:'MAICHAT_CODE_FONT';background:#ededed;color:#171717;font-size:13px;}
 pre code{background:transparent;color:#454545;}
-a{color:#171717;text-decoration:underline;}
+a{color:#171717;text-decoration:none;}
 del{color:#737373;text-decoration:line-through;}
 th{background:#ededed;color:#171717;font-weight:500;font-size:13px;}
 td{font-size:13px;}

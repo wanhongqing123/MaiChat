@@ -5,8 +5,12 @@
     "classic": {
       "title": "经典白",
       "description": "白色面板、中性文字与红色提醒，保留当前默认外观。",
-      "colors": {},
-      "dark_colors": {},
+      "colors": {
+        "link": "#0066cc"
+      },
+      "dark_colors": {
+        "link": "#66b3ff"
+      },
       "popup_border_width": 2,
       "popup_radius": 16
     },
@@ -27,7 +31,8 @@
         "inlineCodeBackground": "#e5e5e5",
         "tableHeader": "#e5e5e5",
         "tableAlternate": "#f2f2f2",
-        "quoteBackground": "#ededed"
+        "quoteBackground": "#ededed",
+        "link": "#0066cc"
       },
       "dark_colors": {
         "page": "#1c1c1c",
@@ -43,7 +48,8 @@
         "inlineCodeBackground": "#383838",
         "tableHeader": "#383838",
         "tableAlternate": "#2c2c2c",
-        "quoteBackground": "#303030"
+        "quoteBackground": "#303030",
+        "link": "#66b3ff"
       },
       "popup_border_width": 2,
       "popup_radius": 20
@@ -54,7 +60,7 @@
       "colors": {
         "text": "#000000",
         "heading": "#000000",
-        "link": "#000000",
+        "link": "#0066cc",
         "code": "#000000",
         "secondary": "#525252",
         "page": "#ffffff",
@@ -74,7 +80,7 @@
       "dark_colors": {
         "text": "#ffffff",
         "heading": "#ffffff",
-        "link": "#ffffff",
+        "link": "#66b3ff",
         "code": "#ffffff",
         "secondary": "#cccccc",
         "page": "#000000",
@@ -96,11 +102,11 @@
     },
     "redline": {
       "title": "红色点缀",
-      "description": "中性正文和普通灰色弹窗边线，用红色链接、引用线及危险操作点缀。",
+      "description": "中性正文和普通灰色弹窗边线，用红色引用线及危险操作点缀，链接统一为蓝色。",
       "colors": {
         "page": "#f5f5f5",
         "groupedPage": "#f0f0f0",
-        "link": "#a11c1c",
+        "link": "#0066cc",
         "popupBorder": "#929292",
         "quoteAccent": "#b32626",
         "focus": "#b32626",
@@ -110,7 +116,7 @@
       "dark_colors": {
         "page": "#161616",
         "groupedPage": "#0f0f0f",
-        "link": "#ffaaaa",
+        "link": "#66b3ff",
         "popupBorder": "#737373",
         "quoteAccent": "#ff9999",
         "focus": "#ff9999",

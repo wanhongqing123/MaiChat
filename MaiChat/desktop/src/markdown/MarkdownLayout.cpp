@@ -255,7 +255,8 @@ private:
             if (span.styles.testFlag(MarkdownStyle::Strike)) font.setStrikeOut(true);
             const bool isLink =
                 span.styles.testFlag(MarkdownStyle::Link) && !span.href.isEmpty();
-            if (isLink) font.setUnderline(true);
+            // 链接以共用蓝色区分，选择与点击区域保持原文字符范围。
+            if (isLink) font.setUnderline(false);
             format.setFont(font);
 
             // 颜色只能有一个，按「越具体越优先」排：行内代码 > 链接 > 删除线 >

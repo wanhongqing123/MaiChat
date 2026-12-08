@@ -5,6 +5,53 @@ import XCTest
 import UIKit
 
 final class AIAssistantUITests: XCTestCase {
+    @MainActor func testLandscapeAssistantHeadersShareSeparatorHeight() {
+        continueAfterFailure = false
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_BAR_ALIGNMENT_PROBES"] = "1"
+        defer { app.terminate() }
+        for direction in ["left", "right"] {
+            app.launchEnvironment["MAICHAT_FIXTURE_ORIENTATION"] = direction
+            XCUIDevice.shared.orientation = direction == "left" ? .landscapeRight : .landscapeLeft
+            app.launch()
+            XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
+            app.buttons["创作中心"].tap()
+            let sidebar = app.otherElements.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "ai-session-drawer", "Message row bounds")).firstMatch
+            let conversation = app.otherElements["ai-conversation-header-frame"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
+            XCTAssertTrue(conversation.waitForExistence(timeout: 10))
+            let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                app.frame.width > app.frame.height && sidebar.frame.minX >= 0
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 8), .completed)
+            func check(_ name: String) {
+                let metrics = XCTAttachment(string: "sidebar=\(sidebar.frame); conversation=\(conversation.frame)")
+                metrics.name = name + "-bounds"; metrics.lifetime = .keepAlways; add(metrics)
+                let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                shot.name = name; shot.lifetime = .keepAlways; add(shot)
+                XCTAssertEqual(sidebar.frame.minY, conversation.frame.minY, accuracy: 0.5)
+                XCTAssertEqual(sidebar.frame.maxY, conversation.frame.maxY, accuracy: 0.5,
+                               "横屏左右标题栏分隔线必须同高")
+            }
+            check("assistant-landscape-\(direction)-headers")
+            app.buttons["收起"].tap(); app.buttons["对话列表"].tap()
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            check("assistant-landscape-\(direction)-reopened")
+            app.terminate()
+        }
+        app.launchEnvironment["MAICHAT_FIXTURE_ORIENTATION"] = "portrait"
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
+        app.buttons["创作中心"].tap()
+        XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["对话列表"].isHittable)
+    }
+
     @MainActor func testConversationHeaderKeepsActionsWithoutStaticTitle() {
         continueAfterFailure = false
         let app = XCUIApplication()

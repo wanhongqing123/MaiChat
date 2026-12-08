@@ -896,7 +896,9 @@ struct AIAssistantView: View {
                 .buttonStyle(.plain)
                 .disabled(sessionActionsBlocked)
                 .foregroundStyle(AppAppearance.text)
-                .padding(.horizontal, 20).frame(height: 60)
+                // 横屏两栏并排，目录与正文共用顶栏高度，分隔线才能连续。
+                .padding(.horizontal, 20).frame(height: RemoteIMBarMetrics.headerHeight)
+                .remoteIMBarGeometryProbe("ai-session-header-frame")
                 .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
@@ -1346,7 +1348,8 @@ private struct AIHeader: View {
             AIHeaderButton(systemImage: "ellipsis", label: "更多", action: openActions)
         }
         // Static title removed; keep session/task/more actions and their labels.
-        .padding(.horizontal, 16).frame(height: 54)
+        .padding(.horizontal, 16).frame(height: RemoteIMBarMetrics.headerHeight)
+        .remoteIMBarGeometryProbe("ai-conversation-header-frame")
         .foregroundStyle(AppAppearance.text)
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
