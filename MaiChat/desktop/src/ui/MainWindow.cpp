@@ -5374,6 +5374,12 @@ void MainWindow::rebuildAgentPage() {
       QDir(accountRoot).filePath(QStringLiteral("Workspace"));
   agentPanel_->setDefaultWorkspaceDirectory(defaultWorkspace);
   if (sessionSync_) sessionSync_->setDefaultWorkspaceDirectory(defaultWorkspace);
+#if defined(MAICHAT_HAS_FFPLAY)
+  // Draft-tray preview is independent of shared message-row Host actions.
+  agentPanel_->setOpenVideoCallback([this](const QString& path,const QStringList& paths) {
+    openVideoWindow(path,paths);
+  });
+#endif
   connect(agentPanel_, &AgentChatPanel::videoCircleRequested, this,
           [this] { openVideoCircle(); });
   connect(agentPanel_, &AgentChatPanel::videoCirclePublishRequested, this,
