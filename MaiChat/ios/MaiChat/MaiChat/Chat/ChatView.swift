@@ -1358,26 +1358,7 @@ private struct GroupChatDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        if appState.hasEarlierGroupMessages(groupID: group.groupID) {
-                            Button {
-                                let anchor = messages.first?.id
-                                isLoadingEarlier = true
-                                followsLatest = false
-                                Task {
-                                    await appState.loadEarlierGroupMessages(groupID: group.groupID)
-                                    isLoadingEarlier = false
-                                    if let anchor {
-                                        proxy.scrollTo(anchor, anchor: .top)
-                                    }
-                                }
-                            } label: {
-                                if isLoadingEarlier { ProgressView() }
-                                else { Text("加载更早消息") }
-                            }
-                            .font(AppTypography.detail.weight(.medium))
-                            .disabled(isLoadingEarlier)
-                            .accessibilityIdentifier("im-group-load-earlier")
-                        }
+
 
                         if messages.isEmpty {
                             Text("群聊已创建，发条消息开始聊天吧")
@@ -1400,7 +1381,21 @@ private struct GroupChatDetailView: View {
                     .padding(.vertical, 18)
                     .background(MessageScrollPositionReader(
                         allowsBottomFollowing: false,
+                        minimumOlderDragDistance: 24,
+                        olderPrefetchDistance: 240,
                         onUserScroll: { followsLatest = false },
+                        onUserReachedTop: {
+                            guard appState.hasEarlierGroupMessages(groupID: group.groupID), !isLoadingEarlier else { return }
+                            let anchor = messages.first?.id
+                            isLoadingEarlier = true
+                            followsLatest = false
+                            Task {
+                                defer { isLoadingEarlier = false }
+                                await appState.loadEarlierGroupMessages(groupID: group.groupID)
+                                guard !Task.isCancelled else { return }
+                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                            }
+                        },
                         onNearBottomChanged: { _ in }
                     ))
                 }
@@ -3017,16 +3012,6 @@ private struct MessageListView: View {
             ScrollView {
                 // 当前可见页一次排版，稳定标识保留发送与翻页期间的消息行。
                 VStack(alignment: .leading, spacing: 14) {
-                    if hasEarlierMessages {
-                        Button {
-                            Task { await loadEarlierMessagesIfNeeded() }
-                        } label: {
-                            if isLoadingEarlierMessages { ProgressView() }
-                            else { Text("加载更早消息").font(AppTypography.metadata) }
-                        }
-                        .disabled(isLoadingEarlierMessages)
-                        .frame(maxWidth: .infinity)
-                    }
                     if !timeline.isEmpty {
                         MessageHistoryStack(items: timeline) { item in
                             switch item {
@@ -3048,6 +3033,7 @@ private struct MessageListView: View {
                             bottomCorrectionRequest: bottomCorrectionRequest,
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
+                            olderPrefetchDistance: 240,
                             onUserScroll: { scrollIntent.userDidScroll() },
                             onUserReachedTop: {
                                 Task { await loadEarlierMessagesIfNeeded() }

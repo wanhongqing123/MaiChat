@@ -4950,6 +4950,9 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertGreaterThan(number, 20, "必须至少到达顶部并读取一页数据库消息")
         XCTAssertLessThanOrEqual(number, 40,
                                  "只触发一次顶部翻页后不能由行 onAppear 连锁翻完数据库")
+        XCTAssertFalse(app.buttons["im-load-earlier"].exists)
+        XCTAssertFalse(app.buttons["加载更早消息"].exists)
+
     }
 
     func testSearchHitKeepsIMHistoryWindowBoundedAndReturnsToLatest() throws {
@@ -5830,6 +5833,34 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(app.textViews["ai-composer"].isHittable)
         #else
         throw XCTSkip("仅模拟器本地视频，不改变用户会话")
+        #endif
+    }
+
+
+    @MainActor func testLiveDeviceHistoryPageFinishes() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("仅显式启用的正常真机历史读取核对")
+        #else
+        guard ProcessInfo.processInfo.environment["MAICHAT_VERIFY_LIVE_DEVICE_HISTORY"] == "1" else {
+            throw XCTSkip("默认不读取用户真机会话")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launch()
+        let peer = app.buttons["im-conversation-whq-quarkpc"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 20))
+        peer.tap()
+        XCTAssertFalse(app.buttons["im-load-earlier"].exists)
+        let timeline = app.scrollViews.firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        let started = Date()
+        for _ in 0..<5 { timeline.swipeDown(velocity: .fast) }
+        // Only timing/state numbers enter the receipt. No user text or screenshot attachments.
+        XCTAssertTrue(timeline.isHittable)
+        XCTAssertFalse(app.buttons["加载更早消息"].exists)
+        print("live-device-auto-history gestures=5 elapsed_ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+        app.buttons["返回会话列表"].tap()
         #endif
     }
 

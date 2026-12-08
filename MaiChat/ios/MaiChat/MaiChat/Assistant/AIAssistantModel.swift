@@ -1656,6 +1656,7 @@ struct AIResponse: Codable, Sendable {
     var questions: [AIQuestion]?
     var busy: Bool?
     var turnId: String?
+    var modelRetry: ConversationRetryStatus?
     var configured: Bool?
     var model: String?
     var reasoningEffort: String?
@@ -1672,7 +1673,7 @@ struct AIResponse: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case ok, id, path, error, errorCode, changed, sessions, messages, messageUpdates, hasMessageUpdates, questionMessages, rootSessionId, permissions, questions
-        case busy, turnId, configured, model, reasoningEffort, defaultReasoningEffort, supportedReasoningEfforts, session, selectedModel, selectedReasoningEffort, selectedWire, wire, localGpuSelected, localGpuModelBytes, localGpuBackend
+        case busy, turnId, modelRetry, configured, model, reasoningEffort, defaultReasoningEffort, supportedReasoningEfforts, session, selectedModel, selectedReasoningEffort, selectedWire, wire, localGpuSelected, localGpuModelBytes, localGpuBackend
         case userMessageID = "user_message_id"
         case questionID = "question_id"
     }
@@ -2426,14 +2427,22 @@ final class AIAssistantModel: ObservableObject {
     @Published private(set) var remoteSessions: [AIRemoteSession] = []
     @Published private(set) var remoteDevices: [AIRemoteDevice] = []
     @Published private(set) var remoteSessionMutationInProgress = false
-    @Published private(set) var selectedRemote: AIRemoteSession?
+    @Published private(set) var selectedRemote: AIRemoteSession? {
+        didSet {
+            if oldValue?.id != selectedRemote?.id || oldValue?.loginSessionID != selectedRemote?.loginSessionID ||
+                oldValue?.turnId != selectedRemote?.turnId { modelRetry = nil }
+        }
+    }
     @Published var messages: [AIMessage] = []
     @Published private(set) var questionMessages: [AIMessage] = []
     // Native 点取窗口外仍在更新的旧 assistant；它们不改变根页的 oldest/before。
     @Published private var updatedRootMessages: [AIMessage] = []
     @Published var permissions: [AIPermission] = []
     @Published var questions: [AIQuestion] = []
-    @Published var selected = ""
+    @Published var selected = "" {
+        didSet { if oldValue != selected { modelRetry = nil } }
+    }
+    @Published private(set) var modelRetry: ConversationRetryStatus?
     @Published var settings = AIModelSettings()
     private var sessionDefaultReasoningEffort = "high"
     @Published private(set) var changingModelSource = false
@@ -3882,6 +3891,12 @@ final class AIAssistantModel: ObservableObject {
                 hasOlderMessages = received.count == Self.remoteHistoryPageCount
             }
         }
+        if !older, selectedRemote?.id == source.id, selectedRemote?.loginSessionID == source.loginSessionID {
+            let retry = page.modelRetry.flatMap { value in
+                value.matches(sessionId: source.sessionID, turnId: source.turnId ?? "", busy: source.busy) ? value : nil
+            }
+            if modelRetry != retry { modelRetry = retry }
+        }
         reconcileQuestionAnswerEchoes()
         reconcileRemoteToolDetailRevisions()
         Task { @MainActor [weak self] in await self?.outgoingPump?.publish() }
@@ -5103,6 +5118,12 @@ final class AIAssistantModel: ObservableObject {
             if let error = result.error { actualBackendHasError = !error.isEmpty }
             else if result.changed == true { actualBackendHasError = false }
             guard result.changed == true else { return }
+            let sessionState = result.sessions?.first { $0.id == target }
+            let retry = result.modelRetry.flatMap { value in
+                value.matches(sessionId: target, turnId: result.turnId ?? sessionState?.turnId ?? "",
+                              busy: sessionState?.busy == true) ? value : nil
+            }
+            if modelRetry != retry { modelRetry = retry }
             if let value = result.sessions, value != sessions { sessions = value }
             if let value = result.messages {
                 let knownIDs = Set(messages.map(\.id))
