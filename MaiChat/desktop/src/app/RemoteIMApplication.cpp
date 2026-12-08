@@ -446,9 +446,8 @@ void RemoteIMApplication::queryLocalMessages(const LocalMessageSearchRequest& qu
     const QString searchSession = QString::number(generation) + QLatin1Char(':') +
         QString::number(queryGeneration) + QLatin1Char(':') +
         profile.accountId + QLatin1Char(':') + profile.imUserId;
-    std::shared_ptr<LocalMessageSearchReader> reader;
-    if (database_) reader = database_->createSearchReader(searchSession);
-    if (!reader) {
+    auto source = database_;
+    if (!source) {
         LocalMessageSearchResult result;
         result.errorCode = QStringLiteral("local_storage_unavailable");
         result.limit = query.limit;
@@ -499,12 +498,26 @@ void RemoteIMApplication::queryLocalMessages(const LocalMessageSearchRequest& qu
             auto done = std::move(operation->completion);
             if (done) done(result);
         });
-    watcher->setFuture(QtConcurrent::run(messageQueryPool_,
-        [reader = std::move(reader), query, canceled, deadline]() mutable {
-        auto result = reader->search(query, canceled, deadline);
-        reader.reset(); // Release the read lease before publishing completion.
-        return result;
-    }));
+    watcher->setFuture(QtConcurrent::run(
+        messageQueryPool_, [source = std::move(source), searchSession, query, canceled, deadline]() mutable {
+            if (canceled->load() || deadline.hasExpired()) {
+                LocalMessageSearchResult stopped;
+                stopped.limit = query.limit;
+                stopped.errorCode = canceled->load() ? QStringLiteral("canceled") : QStringLiteral("query_timeout");
+                return stopped;
+            }
+            auto reader = source->createSearchReader(searchSession);
+            if (!reader) {
+                LocalMessageSearchResult unavailable;
+                unavailable.limit = query.limit;
+                unavailable.errorCode = QStringLiteral("local_storage_unavailable");
+                return unavailable;
+            }
+            auto result = reader->search(query, canceled, deadline);
+            reader.reset();  // Release the read lease before publishing completion.
+            source.reset();
+            return result;
+        }));
 }
 
 QList<RemoteIMGroup> RemoteIMApplication::groups() const { return groups_; }
@@ -959,42 +972,115 @@ bool RemoteIMApplication::hasEarlierMessages(const QString& peerId) const {
     return hasEarlierMessages_.value(peerId.trimmed(), false);
 }
 
-bool RemoteIMApplication::loadRecentPeerHistory(const QString& peerId) {
-    if (recentHistoryLoadedPeers_.contains(peerId) || !database_ || !database_->isOpen()) return false;
-    recentHistoryLoadedPeers_.insert(peerId);
-    QList<RemoteIMMessage> recent = database_->loadRecentMessages(peerId, kMessagesPageSize + 1);
-    const bool hasEarlier = recent.size() > kMessagesPageSize;
-    if (hasEarlier) recent.removeFirst();
-    const int previousCount = state_.messagesWith(peerId).size();
-    state_.appendDatabaseHistoryPage(recent);
-    if (!recent.isEmpty())
-        historyPageCursors_.insert(peerId, {recent.first().createdAtMillis, recent.first().id});
-    hasEarlierMessages_.insert(peerId, hasEarlier);
-    return state_.messagesWith(peerId).size() != previousCount;
+bool RemoteIMApplication::loadRecentPeerHistory(const QString& peer) {
+    if (!recentHistoryLoadedPeers_.contains(peer) && !pendingHistoryPeers_.contains(peer))
+        loadEarlierMessages(peer, {});
+    // Loading is asynchronous; the completion publishes the authoritative page.
+    return false;
 }
 
-int RemoteIMApplication::loadEarlierMessages(const QString& peerId) {
+void RemoteIMApplication::loadEarlierMessages(const QString& peerId, HistoryPageCompletion completion,
+                                              std::shared_ptr<std::atomic_bool> canceled) {
     const QString peer = peerId.trimmed();
-    if (peer.isEmpty() || !database_) return 0;
-    const int previousCount = state_.messagesWith(peer).size();
-    if (loadRecentPeerHistory(peer)) {
-        // Direct callers may open a preview-only conversation through this
-        // entry point. Publish that first page even when no older page exists.
-        emit stateChanged();
-        return state_.messagesWith(peer).size() - previousCount;
-    }
-    if (!hasEarlierMessages_.value(peer, false) || !historyPageCursors_.contains(peer)) return 0;
+    if (!canceled) canceled = std::make_shared<std::atomic_bool>(false);
+    const bool initial = !recentHistoryLoadedPeers_.contains(peer);
     const auto cursor = historyPageCursors_.value(peer);
-    QList<RemoteIMMessage> earlier =
-        database_->loadMessagesBefore(peer, cursor.first, cursor.second, kMessagesPageSize + 1);
-    const bool hasEarlier = earlier.size() > kMessagesPageSize;
-    if (hasEarlier) earlier.removeFirst();
-    state_.appendDatabaseHistoryPage(earlier);
-    if (!earlier.isEmpty())
-        historyPageCursors_.insert(peer, {earlier.first().createdAtMillis, earlier.first().id});
-    hasEarlierMessages_.insert(peer, hasEarlier);
-    if (!earlier.isEmpty()) emit stateChanged();
-    return earlier.size();
+    if (peer.isEmpty() || !database_ || canceled->load()) {
+        if (completion) completion(0, QStringLiteral("history_unavailable"));
+        return;
+    }
+    if (pendingHistoryPeers_.contains(peer) || pendingHistoryPeers_.size() >= 4) {
+        if (completion) completion(0, QStringLiteral("history_busy"));
+        return;
+    }
+    if (!initial && (!hasEarlierMessages_.value(peer) || !historyPageCursors_.contains(peer))) {
+        if (completion) completion(0, {});
+        return;
+    }
+    auto source = database_;
+    const QString scope = database_->toolScope();
+    const auto profile = currentAccountProfile();
+    const auto generation = connectionGeneration_;
+    const auto queryGeneration = messageQueryGeneration_->load();
+    const auto epoch = historyPeerEpochs_.value(peer);
+    const QDeadlineTimer deadline(5000);
+    struct Operation {
+        std::shared_ptr<std::atomic_bool> canceled;
+        HistoryPageCompletion done;
+        QMetaObject::Connection destroyed;
+    };
+    auto operation = std::make_shared<Operation>();
+    operation->canceled = canceled;
+    operation->done = std::move(completion);
+    operation->destroyed = connect(this, &QObject::destroyed, [operation] {
+        operation->canceled->store(true);
+        operation->done = {};
+    });
+    pendingHistoryPeers_.insert(peer);
+    const QPointer<RemoteIMApplication> self(this);
+    auto* watcher = new QFutureWatcher<LocalHistoryRows>(this);
+    connect(
+        watcher, &QFutureWatcher<LocalHistoryRows>::finished, this,
+        [this, self, watcher, operation, peer, cursor, initial, profile, generation, queryGeneration, epoch, deadline] {
+            auto page = watcher->result();
+            watcher->deleteLater();
+            QObject::disconnect(operation->destroyed);
+            pendingHistoryPeers_.remove(peer);
+            if (operation->canceled->load())
+                page.errorCode = QStringLiteral("canceled");
+            else if (deadline.hasExpired())
+                page.errorCode = QStringLiteral("history_timeout");
+            else if (connectionGeneration_ != generation || messageQueryGeneration_->load() != queryGeneration ||
+                     historyPeerEpochs_.value(peer) != epoch || (!initial && historyPageCursors_.value(peer) != cursor))
+                page.errorCode = QStringLiteral("identity_changed");
+            const auto current = currentAccountProfile();
+            if (current.loggedIn != profile.loggedIn || current.accountId != profile.accountId ||
+                current.imUserId != profile.imUserId)
+                page.errorCode = QStringLiteral("identity_changed");
+            int added = 0;
+            if (page.errorCode.isEmpty()) {
+                const bool more = page.messages.size() > kMessagesPageSize;
+                if (more) page.messages.removeFirst();
+                state_.appendDatabaseHistoryPage(page.messages);
+                // Report cursor progress even when a roaming row was already in memory.
+                added = page.messages.size();
+                recentHistoryLoadedPeers_.insert(peer);
+                if (!page.messages.isEmpty())
+                    historyPageCursors_[peer] = {page.messages.first().createdAtMillis, page.messages.first().id};
+                hasEarlierMessages_[peer] = more;
+                emit stateChanged();
+                if (!self) return;
+            }
+            if (page.errorCode == "identity_changed" && historyPeerEpochs_.value(peer) == epoch &&
+                !recentHistoryLoadedPeers_.contains(peer) && state_.selectedPeerId() == peer && !disconnecting_) {
+                QTimer::singleShot(0, this, [this, peer] { loadRecentPeerHistory(peer); });
+            }
+            // A rapid fifth selection can exceed the bounded queue. When an
+            // older owner releases a slot, hydrate the current owner once;
+            // never let a stale peer's read failure retry itself indefinitely.
+            const QString selected = state_.selectedPeerId();
+            if (!disconnecting_ && selected != peer && !selected.isEmpty() &&
+                !recentHistoryLoadedPeers_.contains(selected) && !pendingHistoryPeers_.contains(selected)) {
+                QTimer::singleShot(0, this, [this, selected] {
+                    if (state_.selectedPeerId() == selected) loadRecentPeerHistory(selected);
+                });
+            }
+            auto done = std::move(operation->done);
+            if (done) done(added, page.errorCode);
+        });
+    watcher->setFuture(QtConcurrent::run(
+        messageQueryPool_, [source = std::move(source), peer, scope, initial, cursor, canceled, deadline]() mutable {
+            if (canceled->load()) return LocalHistoryRows{{}, QStringLiteral("canceled")};
+            if (deadline.hasExpired()) return LocalHistoryRows{{}, QStringLiteral("history_timeout")};
+            auto reader = source->createSearchReader();
+            if (!reader) return LocalHistoryRows{{}, QStringLiteral("history_unavailable")};
+            auto page =
+                reader->historyPage(peer, scope, initial ? std::nullopt : std::optional<QPair<qint64, QString>>(cursor),
+                                    kMessagesPageSize + 1, canceled, deadline);
+            reader.reset();  // release the independent read handle on I/O
+            source.reset();
+            return page;
+        }));
 }
 
 void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig) {
@@ -1482,6 +1568,7 @@ void RemoteIMApplication::deleteContact(const QString& userId) {
             emit errorMessage(error.isEmpty() ? QStringLiteral("删除好友失败") : error);
             return;
         }
+        ++historyPeerEpochs_[cleanUserId];
         state_.removeContactAndMessages(cleanUserId);
         if (database_) database_->removeContactCascade(cleanUserId);
         recentHistoryLoadedPeers_.remove(cleanUserId);
@@ -1498,7 +1585,9 @@ void RemoteIMApplication::clearMessagesWith(const QString& userId) {
     state_.removeMessagesWith(peerId);
     toolEvents_->clearPeer(currentToolScope().toStdString(), peerId.toStdString());
     if (database_) database_->removeMessagesForPeer(peerId);
-    // 本地库已清空，该会话不再有「更早的消息」可翻。
+    // Reject any queued read from before this clear; it must not reinsert rows.
+    ++historyPeerEpochs_[peerId];
+    recentHistoryLoadedPeers_.insert(peerId);
     hasEarlierMessages_[peerId] = false;
     historyPageCursors_.remove(peerId);
     emit stateChanged();

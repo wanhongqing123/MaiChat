@@ -633,7 +633,7 @@ void MaiChatHostToolsTest::searchesPersistedHistoryOutsidePreviewAndOpenConversa
   checkSearch();
   QCOMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 1);
   app.selectPeer(QStringLiteral("alice"));
-  QCOMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 40);
+  QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 40);
   checkSearch();
   QCOMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 40);
 }

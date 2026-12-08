@@ -72,6 +72,8 @@ class CloudDriveDialog;
 class DesktopPasswordChangeRequests;
 struct MaiCloudVod;
 
+class ConversationHistoryTrigger;
+
 class MainWindow final : public QMainWindow {
 public:
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
@@ -191,11 +193,9 @@ private:
     void applyImToolGroupVisibility();
     void setImToolGroupExpanded(const QString& key, bool expanded);
     void expandImToolGroupForMessage(const QString& messageId);
-    void updateLoadEarlierVisibility();
-    void requestEarlierMessages(bool manual);
+    void requestEarlierMessages();
     void cancelEarlierMessages();
-    void continueEarlierMessages(const QString& peerId, quint64 generation, bool manual,
-                                 int pages, const QString& targetId);
+    void continueEarlierMessages(const QString& peerId, quint64 generation, int pages, const QString& targetId);
     void updateActivityBubble();
     void scrollMessagesToBottom();
     void applyConversationFilter();
@@ -513,6 +513,7 @@ private:
     DesktopPasswordChangeRequests* passwordChangeRequests_ = nullptr;
     QPushButton* settingsLogoutButton_ = nullptr;
     QScrollArea* messageScroll_ = nullptr;
+    ConversationHistoryTrigger* historyTrigger_ = nullptr;
     QSplitterHandle* messageComposerHandle_ = nullptr;
     QMetaObject::Connection composerResizeRangeConn_;
     bool composerResizeStartedAtBottom_ = false;
@@ -533,6 +534,7 @@ private:
     // 仅用户向上阅读时预取；切会话/重建令旧批次失效，避免后台刷新拖动视口。
     quint64 earlierMessagesGeneration_ = 0;
     bool earlierMessagesPending_ = false;
+    std::shared_ptr<std::atomic_bool> earlierMessagesCanceled_;
     quint64 earlierAnchorGeneration_ = 0;
     QMetaObject::Connection earlierAnchorConnection_;
     QHash<QString, QWidget*> messageRowById_;
@@ -573,10 +575,9 @@ private:
     QSet<QString> sentApprovalTokens_;
     QSet<QString> resolvedApprovalTokens_;
     QSet<QString> autoDeclinedApprovalTokens_;
-    QPushButton* loadEarlierButton_ = nullptr;
     // 每个会话已渲染的窗口深度：记住用户翻过的位置，切走再切回不丢历史浏览进度。
     QHash<QString, int> renderedWindowByPeer_;
-    // 顶栏搜索。范围是所有会话里「已加载」的消息——没点过「加载更早」的历史
+    // 顶栏搜索。范围是所有会话里「已加载」的消息——尚未自动分页读取的历史
     // 不在 ChatState 里，也就搜不到，结果面板上要如实说清楚。
     QPushButton* headerSearchButton_ = nullptr;
     QWidget* appTopBar_ = nullptr;

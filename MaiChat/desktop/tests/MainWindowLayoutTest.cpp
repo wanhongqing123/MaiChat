@@ -3277,13 +3277,10 @@ void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     editor->setPlainText(QStringLiteral("hello from desktop"));
     sendButton->click();
 
-    // 布局 [0] 是「加载更早」按钮行（无更早历史时隐藏），消息行从 [1] 开始。
-    QTRY_VERIFY(messageLayout->count() > 1);
-    auto* loadEarlierButton = window.findChild<QPushButton*>(QStringLiteral("loadEarlierButton"));
-    QVERIFY(loadEarlierButton != nullptr);
-    QVERIFY(loadEarlierButton->isHidden());
-    QVERIFY(messageLayout->itemAt(1)->widget() != nullptr);
-    QCOMPARE(messageLayout->itemAt(1)->widget()->objectName(), QStringLiteral("messageRowOutgoing"));
+    QTRY_VERIFY(messageLayout->count() > 0);
+    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("loadEarlierButton")) == nullptr);
+    QVERIFY(messageLayout->itemAt(0)->widget() != nullptr);
+    QCOMPARE(messageLayout->itemAt(0)->widget()->objectName(), QStringLiteral("messageRowOutgoing"));
     QVERIFY(window.findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing")) != nullptr);
 
     QVERIFY(window.findChild<QLabel*>(QStringLiteral("messageAuthorLabel")) == nullptr);
@@ -3304,7 +3301,7 @@ void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     // pending→sent 会替换消息行，始终从当前布局取对象，避免检查 deleteLater 的旧行。
-    auto* sentRow = messageLayout->itemAt(1)->widget();
+    auto* sentRow = messageLayout->itemAt(0)->widget();
     QVERIFY(sentRow != nullptr);
     QVERIFY(sentRow->findChild<QLabel*>(QStringLiteral("messageStatusLabel")) == nullptr);
     auto* sentBubble = sentRow->findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing"),
@@ -8112,8 +8109,7 @@ void MainWindowLayoutTest::remoteImToolGroupExpansionMaterializesTheKnownRun() {
     QVERIFY(currentImToolRows(window).first()->isAncestorOf(summary));
     for (int index = 0; index < originals.size(); ++index) QCOMPARE(all.at(index + 6), originals.at(index));
     for (auto* card : all) QTRY_VERIFY(card->isVisible());
-    auto* earlier = window.findChild<QPushButton*>(QStringLiteral("loadEarlierButton"));
-    QVERIFY(earlier && earlier->isHidden());
+    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("loadEarlierButton")) == nullptr);
     QCOMPARE(app.chatState().messageCountWith("peer"), 36);
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("known-36-expanded-with-original-cards")));
     QTest::mouseClick(summary, Qt::LeftButton);
@@ -8233,9 +8229,8 @@ void MainWindowLayoutTest::scrollingNearHistoryPrefetchesWithoutMovingTheReading
     QApplication::sendEvent(scroll->viewport(), &event);
     const int afterWheel = anchor->mapTo(scroll->viewport(), QPoint()).y();
     QTRY_VERIFY(rows() > 30);
-    auto* button = window.findChild<QPushButton*>("loadEarlierButton");
-    QVERIFY(button);
-    QTRY_VERIFY(button->isEnabled() || button->isHidden());
+    QVERIFY(window.findChild<QPushButton*>("loadEarlierButton") == nullptr);
+    QTRY_COMPARE(rows(), 60);
     QVERIFY(anchor);
     qInfo() << "history_anchor" << "after_wheel" << afterWheel << "after_prefetch"
             << anchor->mapTo(scroll->viewport(), QPoint()).y() << "bar" << bar->value() << bar->maximum() << "rows"
@@ -8297,8 +8292,7 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
     QTRY_COMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
     auto* scroll = window.findChild<QScrollArea*>("messageScroll");
     QVERIFY(scroll);
-    auto* button = window.findChild<QPushButton*>("loadEarlierButton");
-    QVERIFY(button && button->isVisible());
+    QVERIFY(window.findChild<QPushButton*>("loadEarlierButton") == nullptr);
     scroll->verticalScrollBar()->setValue(0);
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("folded-history-before-prefetch")));
     const QPointF point(scroll->viewport()->rect().center());
@@ -8306,7 +8300,7 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
                       Qt::NoModifier, Qt::NoScrollPhase, false);
     QApplication::sendEvent(scroll->viewport(), &wheel);
     QTRY_VERIFY(window.findChildren<QWidget*>("messageRowIncoming").size() > 100);
-    QTRY_VERIFY(button->isHidden());
+    QTRY_COMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 115);
     QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 1);
     QVERIFY(!currentImToolGroupSummaries(window).first()->property("toolGroupExpanded").toBool());
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("folded-history-after-prefetch")));

@@ -4,6 +4,7 @@
 #include "ui/UiPalette.h"
 #include "ui/MainWindow.h"
 #include "ui/MessageContextMenu.h"
+#include "ui/ConversationHistoryTrigger.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "ui/DesktopRasterImage.h"
 #include "app/DesktopPasswordChangeRequests.h"
@@ -78,7 +79,6 @@
 #include <QPolygon>
 #include <QPropertyAnimation>
 #include <QResizeEvent>
-#include <QWheelEvent>
 #include <QScrollBar>
 #include <QScopeGuard>
 #include <QSaveFile>
@@ -2277,16 +2277,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         return true;
     }
   }
-  if (messageScroll_ && watched == messageScroll_->viewport() && event->type() == QEvent::Wheel) {
-    const auto* wheel = static_cast<QWheelEvent*>(event);
-    if (wheel->angleDelta().y() < 0 || wheel->pixelDelta().y() < 0) cancelEarlierMessages();
-    if (wheel->angleDelta().y() > 0 || wheel->pixelDelta().y() > 0) {
-      const QString peer = renderedPeerId_;
-      QTimer::singleShot(0, this, [this, peer] {
-        if (peer == renderedPeerId_) requestEarlierMessages(false);
-      });
-    }
-  }
   if (messageScroll_ && watched == messageScroll_->viewport() &&
       event->type() == QEvent::Resize) {
     // 校准实际视口宽度后再让子控件绘制。延后到零时定时器会让首帧仍使用
@@ -2620,22 +2610,9 @@ void MainWindow::buildUi() {
     if (!adjustingMessageBottom_ && value < messageScroll_->verticalScrollBar()->maximum())
       followingMessageBottom_ = false;
   });
-  // 按住滑块时不改变滚动范围；松手后才按新的阅读位置继续预取。
-  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::sliderPressed,
-          this, &MainWindow::cancelEarlierMessages);
-  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::sliderReleased, this,
-          [this] { requestEarlierMessages(false); });
-  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::actionTriggered, this,
-          [this](int) {
-            auto* bar = messageScroll_->verticalScrollBar();
-            const int before = bar->value();
-            if (bar->sliderPosition() > before) cancelEarlierMessages();
-            const QString peer = renderedPeerId_;
-            QTimer::singleShot(0, this, [this, before, peer] {
-              if (peer == renderedPeerId_ && messageScroll_->verticalScrollBar()->value() < before)
-                requestEarlierMessages(false);
-            });
-          });
+  historyTrigger_ = new ConversationHistoryTrigger(
+      messageScroll_, this, [this] { return !earlierMessagesPending_ && !renderedPeerId_.isEmpty(); },
+      [this] { requestEarlierMessages(); }, [this] { cancelEarlierMessages(); });
 
   auto *composer = new QWidget(chatContentPane);
   composer->setObjectName(QStringLiteral("composerPanel"));
@@ -6253,6 +6230,7 @@ MainWindow::approvalDisplayState(const RemoteIMMessage &message) const {
 void MainWindow::rebuildMessageList(const QString &peerId,
                                     const QList<RemoteIMMessage> &messages) {
   const quint64 renderGeneration = ++messageRenderGeneration_;
+  if (historyTrigger_) historyTrigger_->reset();
   messageScroll_->setUpdatesEnabled(false);
   const auto reveal = qScopeGuard([this] {
     updateMessageBubbleWidths();
@@ -6262,6 +6240,7 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   });
   QObject::disconnect(messageScrollToBottomConn_);
   followingMessageBottom_ = false;
+  if (earlierMessagesCanceled_) earlierMessagesCanceled_->store(true);
   ++earlierMessagesGeneration_;
   ++earlierAnchorGeneration_;
   QObject::disconnect(earlierAnchorConnection_);
@@ -6276,7 +6255,6 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   messageRowById_.clear();
   renderedStatusById_.clear();
   renderedApprovalStateById_.clear();
-  loadEarlierButton_ = nullptr;
   activityBubble_ = nullptr;
   const RemoteIMActivitySignal activity = app_.activityForPeer(peerId);
   renderedEmptyView_ = messages.isEmpty() && activity.activityId.isEmpty();
@@ -6315,35 +6293,7 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     return;
   }
 
-  // 布局固定结构：[0]=加载更早按钮（无更早时隐藏），随后消息行，末尾弹簧。
-  loadEarlierButton_ =
-      new QPushButton(QStringLiteral("加载更早的消息"), messageContainer_);
-  loadEarlierButton_->setObjectName(QStringLiteral("loadEarlierButton"));
-  loadEarlierButton_->setCursor(Qt::PointingHandCursor);
-  UiZoom::setStyle(loadEarlierButton_, QStringLiteral(R"(
-        QPushButton#loadEarlierButton {
-            background: #f0f0f0;
-            border: 1px solid #dedede;
-            border-radius: 14px;
-            color: #525252;
-            font-size: @metadata;
-            font-weight: 700;
-            padding: 5px 14px;
-        }
-        QPushButton#loadEarlierButton:hover {
-            background: #dedede;
-        }
-    )"));
-  connect(loadEarlierButton_, &QPushButton::clicked, this,
-          [this] { requestEarlierMessages(true); });
-  auto *buttonRow = new QWidget(messageContainer_);
-  auto *buttonRowLayout = new QHBoxLayout(buttonRow);
-  buttonRowLayout->setContentsMargins(0, 0, 0, 0);
-  buttonRowLayout->addStretch(1);
-  buttonRowLayout->addWidget(loadEarlierButton_);
-  buttonRowLayout->addStretch(1);
-  messageLayout_->addWidget(buttonRow);
-
+  // History is fetched by scroll intent; no load-button row occupies the timeline.
   // 渲染窗口：只画尾部这批。深度取「默认窗口」和「本会话此前翻过的深度」的较大者，
   // 用户往下翻过的历史在切走再切回时不丢。全量排版的首切成本见
   // kMessageRenderWindow。
@@ -6377,7 +6327,6 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   messageLayout_->addStretch(1);
   reconcileImToolGroups(messages);
   updateActivityBubble();
-  updateLoadEarlierVisibility();
 
   QTimer::singleShot(0, this, [this, peerId, renderGeneration, renderedApprovalIds] {
     if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
@@ -6478,7 +6427,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
       break;
     }
   }
-  constexpr int kLayoutBase = 1; // [0] 是加载更早按钮行
+  constexpr int kLayoutBase = 0;
   QStringList newIds;
   for (int i = newHeadIndex; i < currentHead; ++i) {
     const RemoteIMMessage &message = messages.at(i);
@@ -6496,7 +6445,6 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   renderedWindowByPeer_.insert(app_.chatState().selectedPeerId(),
                                renderedMessageIds_.size());
   reconcileImToolGroups(messages);
-  updateLoadEarlierVisibility();
 
   settleMessageLayout();
   if (followBottom) {
@@ -6860,7 +6808,7 @@ void MainWindow::applyIncrementalMessageUpdate(
   bool prepended = false;
   bool appended = false;
   QStringList appendedApprovalIds;
-  constexpr int kLayoutBase = 1; // [0] 是加载更早按钮行
+  constexpr int kLayoutBase = 0;
   QStringList resultIds;
   resultIds.reserve(messages.size());
   for (int i = 0; i < messages.size(); ++i) {
@@ -6936,7 +6884,6 @@ void MainWindow::applyIncrementalMessageUpdate(
     messageLayout_->insertWidget(qMax(0, messageLayout_->count() - 1),
                                  activityBubble_);
   }
-  updateLoadEarlierVisibility();
 
   QTimer::singleShot(
       0, this,
@@ -6997,41 +6944,35 @@ void MainWindow::applyIncrementalMessageUpdate(
 // 接近已加载历史顶部时主动补齐阅读缓冲；不增加首屏同步创建的6条消息。
 // 自动预取每个手势最多3批，逐次从权威状态取ID，单轮最多创建6行并留出布局时间。
 void MainWindow::cancelEarlierMessages() {
+    if (earlierMessagesCanceled_) earlierMessagesCanceled_->store(true);
+    earlierMessagesCanceled_.reset();
     ++earlierMessagesGeneration_;
     ++earlierAnchorGeneration_;
     QObject::disconnect(earlierAnchorConnection_);
     earlierAnchorConnection_ = {};
-    if (earlierMessagesPending_) {
-        earlierMessagesPending_ = false;
-        updateLoadEarlierVisibility();
-    }
+    earlierMessagesPending_ = false;
 }
 
-void MainWindow::requestEarlierMessages(bool manual) {
+void MainWindow::requestEarlierMessages() {
     if (!messageScroll_ || earlierMessagesPending_ || renderedPeerId_.isEmpty() ||
         renderedPeerId_ != app_.chatState().selectedPeerId())
         return;
     const auto* bar = messageScroll_->verticalScrollBar();
-    if (!manual && (bar->isSliderDown() || bar->value() > qMax(UiZoom::s(160), bar->pageStep()))) return;
+    if (bar->isSliderDown() || bar->value() > qMax(UiZoom::s(160), bar->pageStep())) return;
     const bool hasMemory = app_.chatState().messageCountWith(renderedPeerId_) > renderedMessageIds_.size();
     if (!hasMemory && !app_.hasEarlierMessages(renderedPeerId_)) return;
     earlierMessagesPending_ = true;
-    updateLoadEarlierVisibility();
+    earlierMessagesCanceled_ = std::make_shared<std::atomic_bool>(false);
     const QString peer = renderedPeerId_;
     const quint64 generation = ++earlierMessagesGeneration_;
-    QTimer::singleShot(0, this,
-                       [this, peer, generation, manual] { continueEarlierMessages(peer, generation, manual, 0, {}); });
+    QTimer::singleShot(0, this, [this, peer, generation] { continueEarlierMessages(peer, generation, 0, {}); });
 }
 
-void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation, bool manual, int pages,
-                                         const QString& targetId) {
+void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation, int pages, const QString& targetId) {
     if (generation != earlierMessagesGeneration_ || peer != renderedPeerId_ ||
         peer != app_.chatState().selectedPeerId())
         return;
-    const auto finish = [this] {
-        earlierMessagesPending_ = false;
-        updateLoadEarlierVisibility();
-    };
+    const auto finish = [this] { earlierMessagesPending_ = false; };
     auto messages = app_.chatState().messagesWith(peer);
     auto headIndex = [this](const QList<RemoteIMMessage>& list) -> int {
         for (int i = 0; i < list.size(); ++i)
@@ -7041,18 +6982,27 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
     int head = headIndex(messages);
     QString target = targetId;
     if (target.isEmpty()) {
-        if (pages >= (manual ? 1 : 3)) {
+        if (pages >= 3) {
             finish();
             return;
         }
         if (head == 0 && app_.hasEarlierMessages(peer)) {
-            if (app_.loadEarlierMessages(peer) <= 0) {
-                finish();
-                return;
-            }
-            if (generation != earlierMessagesGeneration_ || peer != renderedPeerId_) return;
-            messages = app_.chatState().messagesWith(peer);
-            head = headIndex(messages);
+            const QPointer<MainWindow> self(this);
+            app_.loadEarlierMessages(
+                peer,
+                [self, peer, generation, pages](int loaded, const QString& error) {
+                    if (!self || self->earlierMessagesGeneration_ != generation || self->renderedPeerId_ != peer)
+                        return;
+                    if (loaded <= 0 || !error.isEmpty()) {
+                        self->earlierMessagesPending_ = false;
+                        if (!error.isEmpty() && error != "canceled" && error != "history_busy")
+                            self->showToast(QStringLiteral("历史消息暂未加载，继续滚动可重试"), 15, 1600);
+                        return;
+                    }
+                    self->continueEarlierMessages(peer, generation, pages, {});
+                },
+                earlierMessagesCanceled_);
+            return;
         }
         if (head <= 0 || messages.isEmpty()) {
             finish();
@@ -7073,33 +7023,18 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
     }  // 历史已清空/移除，不回灌旧快照。
     if (head > wanted) {
         prependRenderWindow(messages, qMax(wanted, head - 6), true);
-        QTimer::singleShot(16, this, [this, peer, generation, manual, pages, target] {
-            continueEarlierMessages(peer, generation, manual, pages, target);
+        QTimer::singleShot(16, this, [this, peer, generation, pages, target] {
+            continueEarlierMessages(peer, generation, pages, target);
         });
         return;
     }
     const auto* bar = messageScroll_->verticalScrollBar();
-    if (manual || bar->value() > qMax(UiZoom::s(160), bar->pageStep())) {
+    if (bar->value() > qMax(UiZoom::s(160), bar->pageStep())) {
         finish();
         return;
     }
-    QTimer::singleShot(16, this, [this, peer, generation, manual, pages] {
-        continueEarlierMessages(peer, generation, manual, pages, {});
-    });
-}
-
-void MainWindow::updateLoadEarlierVisibility() {
-  if (!loadEarlierButton_)
-    return;
-  const QString peer = app_.chatState().selectedPeerId();
-  // 按钮承担两件事：补渲染内存里没画的窗口外消息，以及内存用尽后向 DB 翻页。
-  const bool unrenderedInMemory =
-      app_.chatState().messageCountWith(peer) > renderedMessageIds_.size();
-  loadEarlierButton_->setVisible(unrenderedInMemory ||
-                                 app_.hasEarlierMessages(peer));
-  loadEarlierButton_->setEnabled(!earlierMessagesPending_);
-  loadEarlierButton_->setText(earlierMessagesPending_ ? QStringLiteral("正在加载更早的消息…")
-                                                     : QStringLiteral("加载更早的消息"));
+    QTimer::singleShot(16, this,
+                       [this, peer, generation, pages] { continueEarlierMessages(peer, generation, pages, {}); });
 }
 
 void MainWindow::updateActivityBubble() {
@@ -7929,53 +7864,55 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
   // 的会话列表里找，
   // 不在已渲染的行里找——渲染窗口只覆盖尾部，更早的命中要等扩窗后才有行。
   const QString prefix = sdkMsgId + QLatin1Char('#');
-  const auto findLoadedMessage = [this, &sdkMsgId, &prefix]() -> QString {
-    QString best;
-    int bestIndex = std::numeric_limits<int>::max();
-    app_.chatState().forEachMessageWith(
-        app_.chatState().selectedPeerId(),
-        [&sdkMsgId, &prefix, &best,
-         &bestIndex](const RemoteIMMessage &message) {
-          if (message.id == sdkMsgId) {
-            best = message.id;
-            return;
-          }
-          if (!message.id.startsWith(prefix))
-            return;
-          bool ok = false;
-          const int index =
-              QStringView(message.id).mid(prefix.size()).toInt(&ok);
-          if (ok && index < bestIndex) {
-            bestIndex = index;
-            best = message.id;
-          }
-        });
-    return best;
+  const auto findLoadedMessage = [this, sdkMsgId, prefix]() -> QString {
+      QString best;
+      int bestIndex = std::numeric_limits<int>::max();
+      app_.chatState().forEachMessageWith(app_.chatState().selectedPeerId(),
+                                          [&sdkMsgId, &prefix, &best, &bestIndex](const RemoteIMMessage& message) {
+                                              if (message.id == sdkMsgId) {
+                                                  best = message.id;
+                                                  return;
+                                              }
+                                              if (!message.id.startsWith(prefix)) return;
+                                              bool ok = false;
+                                              const int index = QStringView(message.id).mid(prefix.size()).toInt(&ok);
+                                              if (ok && index < bestIndex) {
+                                                  bestIndex = index;
+                                                  best = message.id;
+                                              }
+                                          });
+      return best;
   };
 
   // 被引用的消息常常比当前已加载的范围更早——重开会话只加载最近一页。
   // 用户点的是「带我去那条」，所以先按页往回加载再找，而不是直接放弃。
-  constexpr int kMaxPagesToLoad = 20;
   const QString peerId = app_.chatState().selectedPeerId();
-  for (int page = 0;; ++page) {
-    const QString hit = findLoadedMessage();
-    if (!hit.isEmpty()) {
-      // highlightMessage 内部会把渲染窗口扩到覆盖命中并滚动过去。
-      highlightMessage(hit);
-      return;
-    }
-    if (page >= kMaxPagesToLoad)
-      break;
-    if (!app_.hasEarlierMessages(peerId))
-      break;
-    if (app_.loadEarlierMessages(peerId) <= 0)
-      break;
-  }
-
-  // 翻到头也没有：原消息不在本地（别的设备发的、或本地已清理）。引用块里的
-  // 快照已经把内容显示出来了，但必须说一声——点了完全没反应最让人困惑，
-  // 而这个块还带着手型光标，等于承诺了会有反应。
-  showToast(QStringLiteral("原消息不在本地记录中"), 15, 1600);
+  const quint64 generation = messageRenderGeneration_;
+  auto step = std::make_shared<std::function<void(int)>>();
+  const std::weak_ptr<std::function<void(int)>> weakStep = step;
+  *step = [this, peerId, generation, findLoadedMessage, weakStep](int page) {
+      if (app_.chatState().selectedPeerId() != peerId || messageRenderGeneration_ != generation) return;
+      const QString hit = findLoadedMessage();
+      if (!hit.isEmpty()) {
+          highlightMessage(hit);
+          return;
+      }
+      if (page >= 20 || !app_.hasEarlierMessages(peerId)) {
+          showToast(QStringLiteral("原消息不在本地记录中"), 15, 1600);
+          return;
+      }
+      if (auto next = weakStep.lock()) {
+          const QPointer<MainWindow> self(this);
+          app_.loadEarlierMessages(peerId, [self, next, page](int loaded, const QString& error) {
+              if (!self) return;
+              if (loaded > 0 && error.isEmpty())
+                  (*next)(page + 1);
+              else if (error != "canceled")
+                  self->showToast(QStringLiteral("原消息暂不可用"), 15, 1600);
+          });
+      }
+  };
+  (*step)(0);
 }
 
 namespace {

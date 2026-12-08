@@ -2,6 +2,7 @@
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include "RemoteToolTestData.h"
 #include <QFile>
+#include <QFileInfo>
 #include <QSignalSpy>
 #include <QImage>
 #include <QJsonArray>
@@ -11,7 +12,16 @@
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QEventLoop>
+#include <QThreadPool>
+#include <QSemaphore>
+#include <QElapsedTimer>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QTimer>
+#include <QScopeGuard>
+#include <QThread>
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include "../../../MaiAgent/third_party/sqlite/sqlite3.h"
 
@@ -22,6 +32,71 @@
 #include "storage/LocalMessageDatabase.h"
 
 namespace {
+// Observe the actual SQLite open boundary, not merely SQL scheduled after it.
+// The fixture installs this forwarding VFS only while its owned pool is alive.
+class HistoryOpenProbe {
+public:
+    explicit HistoryOpenProbe(const QString& path)
+        : path_(QFileInfo(path).canonicalFilePath().toUtf8()),
+          owner_(QThread::currentThread()),
+          base_(sqlite3_vfs_find(nullptr)) {
+        forwarding_ = *base_;
+        forwarding_.zName = "maichat-owned-history-open";
+        forwarding_.xOpen = [](sqlite3_vfs*, const char* path, sqlite3_file* file, int flags, int* outFlags) {
+            auto* probe = active_.load();
+            if (path && std::strcmp(path, probe->path_.constData()) == 0 && (flags & SQLITE_OPEN_MAIN_DB)) {
+                if (QThread::currentThread() == probe->owner_)
+                    ++probe->ownerOpens;
+                else
+                    ++probe->workerOpens;
+            }
+            return probe->base_->xOpen(probe->base_, path, file, flags, outFlags);
+        };
+        active_.store(this);
+        registered = sqlite3_vfs_register(&forwarding_, 1) == SQLITE_OK;
+    }
+    ~HistoryOpenProbe() {
+        sqlite3_vfs_register(base_, 1);
+        sqlite3_vfs_unregister(&forwarding_);
+        active_.store(nullptr);
+    }
+    std::atomic<int> ownerOpens{0};
+    std::atomic<int> workerOpens{0};
+    bool registered = false;
+
+private:
+    QByteArray path_;
+    QThread* owner_;
+    sqlite3_vfs* base_;
+    sqlite3_vfs forwarding_{};
+    inline static std::atomic<HistoryOpenProbe*> active_{nullptr};
+};
+
+// The product is fully asynchronous. This wait belongs only to the test driver,
+// with owned callback state so a timeout cannot leave dangling stack references.
+int loadHistoryForTest(RemoteIMApplication& app, const QString& peer) {
+    struct Result {
+        int count = -1;
+        bool complete = false;
+    };
+    auto result = std::make_shared<Result>();
+    auto canceled = std::make_shared<std::atomic_bool>(false);
+    QEventLoop loop;
+    const QPointer<QEventLoop> target(&loop);
+    app.loadEarlierMessages(
+        peer,
+        [result, target](int count, const QString& error) {
+            result->count = error.isEmpty() ? count : -1;
+            result->complete = true;
+            if (target) target->quit();
+        },
+        canceled);
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    if (!result->complete) loop.exec();
+    if (!result->complete) canceled->store(true);
+    return result->count;
+}
+
 // Hold only SDK completions so the real parser and application can consume both
 // arrival orders. No avatar downloader, account service or real SDK is invoked.
 class AvatarTimSdkApi final : public TimSdkApi {
@@ -225,6 +300,8 @@ private slots:
     void loadsRecentPageOnStartAndPagesEarlier();
     void initialRoamingSelectionLoadsRecentLocalPage();
     void olderRoamingMessageDoesNotSkipUnloadedLocalHistory();
+    void historyPreparationKeepsTheUiResponsiveAndRejectsAClearedPage();
+    void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
     void contactDeletionHydratesAutomaticallySelectedConversation();
     void sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder();
     void liveTiesKeepArrivalOrderDuringFirstHydration();
@@ -1056,6 +1133,7 @@ void RemoteIMApplicationTest::persistsMessagesAcrossRestart() {
     RemoteIMApplication restarted(QStringLiteral("desktop-user"), std::make_unique<FakeRemoteIMClient>(),
                                   std::make_unique<LocalMessageDatabase>(dbPath));
     restarted.selectPeer(QStringLiteral("phone-user"));
+    QTRY_COMPARE(restarted.chatState().messageCountWith(QStringLiteral("phone-user")), 2);
     const QList<RemoteIMMessage> messages = restarted.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(messages.size(), 2);
     const auto sent = std::find_if(messages.cbegin(), messages.cend(), [](const RemoteIMMessage& message) {
@@ -1190,7 +1268,7 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     QVERIFY(app.hasEarlierMessages(QStringLiteral("phone-user")));
 
     app.selectPeer(QStringLiteral("phone-user"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
              QStringLiteral("phone-user-m411"));
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
@@ -1198,13 +1276,13 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     const RemoteIMMessage last = app.chatState().messagesWith(QStringLiteral("phone-user")).last();
     emit fakeClient->messagesReceived({last});
     app.selectPeer(QStringLiteral("background-user"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 40);
     app.selectPeer(QStringLiteral("phone-user"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
 
     int total = 40;
     while (app.hasEarlierMessages(QStringLiteral("phone-user"))) {
-        const int loaded = app.loadEarlierMessages(QStringLiteral("phone-user"));
+        const int loaded = loadHistoryForTest(app, QStringLiteral("phone-user"));
         QVERIFY(loaded > 0 && loaded <= 40);
         total += loaded;
         QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), total);
@@ -1212,7 +1290,7 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     QCOMPARE(total, 450);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
              QStringLiteral("phone-user-m1"));
-    QCOMPARE(app.loadEarlierMessages(QStringLiteral("phone-user")), 0);
+    QCOMPARE(loadHistoryForTest(app, QStringLiteral("phone-user")), 0);
     app.selectPeer(QStringLiteral("background-user"));
     app.selectPeer(QStringLiteral("phone-user"));
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 450);
@@ -1230,8 +1308,94 @@ void RemoteIMApplicationTest::initialRoamingSelectionLoadsRecentLocalPage() {
     QCOMPARE(preview.size(), 1);
     emit fake->messagesReceived(preview);
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id, QStringLiteral("m46"));
+}
+
+void RemoteIMApplicationTest::historyPreparationKeepsTheUiResponsiveAndRejectsAClearedPage() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("async-history.db");
+    QVERIFY(seedPagedHistory(path));
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    auto* pool = app.findChild<QThreadPool*>();
+    QVERIFY(pool);
+    pool->setMaxThreadCount(1);
+    HistoryOpenProbe opens(path);
+    QVERIFY(opens.registered);
+    auto gate = std::make_shared<QSemaphore>();
+    auto started = std::make_shared<std::atomic_bool>(false);
+    auto blocked = QtConcurrent::run(pool, [gate, started] {
+        started->store(true);
+        gate->acquire();
+    });
+    const auto releaseOnFailure = qScopeGuard([&] {
+        gate->release();
+        pool->waitForDone();
+    });
+    QTRY_VERIFY(started->load());
+    bool finished = false;
+    QString error;
+    QElapsedTimer enqueue;
+    enqueue.start();
+    app.loadEarlierMessages("phone-user", [&](int, const QString& value) {
+        error = value;
+        finished = true;
+    });
+    QVERIFY(enqueue.elapsed() < 40);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    heartbeat.start();
+    QTest::qWait(60);
+    QVERIFY(ticks >= 3);
+    QVERIFY(!finished);  // the queued SQL did not run on this UI thread
+    QCOMPARE(opens.ownerOpens.load(), 0);
+    gate->release();
+    QVERIFY(pool->waitForDone(2000));  // test driver only; do not dispatch the prepared page yet
+    QVERIFY(opens.workerOpens.load() > 0);
+    app.clearMessagesWith("phone-user");
+    QTRY_VERIFY(finished);
+    QCOMPARE(error, QStringLiteral("identity_changed"));
+    QCOMPARE(app.chatState().messageCountWith("phone-user"), 0);
+    QVERIFY(!app.hasEarlierMessages("phone-user"));
+}
+
+void RemoteIMApplicationTest::historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("history-budget.db");
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.isOpen());
+        for (int peer = 1; peer <= 5; ++peer) {
+            const QString id = QStringLiteral("peer-%1").arg(peer);
+            database.upsertContact(RemoteIMContact{id, id});
+            for (int index = 1; index <= 45; ++index) {
+                RemoteIMMessage message;
+                message.id = id + QStringLiteral("-%1").arg(index);
+                message.fromUserId = id;
+                message.toUserId = "desktop-user";
+                message.createdAtMillis = index;
+                message.text = "owned history budget fixture";
+                QVERIFY(database.insertMessageIfAbsent(message, id));
+            }
+        }
+    }
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    auto* pool = app.findChild<QThreadPool*>();
+    QVERIFY(pool);
+    pool->setMaxThreadCount(1);
+    auto gate = std::make_shared<QSemaphore>();
+    auto started = std::make_shared<std::atomic_bool>(false);
+    pool->start([gate, started] { started->store(true); gate->acquire(); });
+    const auto release = qScopeGuard([&] { gate->release(); pool->waitForDone(); });
+    QTRY_VERIFY(started->load());
+    for (int peer = 1; peer <= 5; ++peer) app.selectPeer(QStringLiteral("peer-%1").arg(peer));
+    QCOMPARE(app.chatState().messageCountWith("peer-5"), 1);
+    gate->release();
+    QTRY_COMPARE(app.chatState().messageCountWith("peer-5"), 40);
 }
 
 void RemoteIMApplicationTest::olderRoamingMessageDoesNotSkipUnloadedLocalHistory() {
@@ -1243,15 +1407,16 @@ void RemoteIMApplicationTest::olderRoamingMessageDoesNotSkipUnloadedLocalHistory
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
     app.selectPeer(QStringLiteral("phone-user"));
+    QTRY_COMPARE(app.chatState().messageCountWith(QStringLiteral("phone-user")), 40);
     LocalMessageDatabase database(path);
     const auto oldest = database.loadMessagesBefore(QStringLiteral("phone-user"), 2, QStringLiteral("m2"), 1);
     QCOMPARE(oldest.size(), 1);
     emit fake->messagesReceived(oldest);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 41);
     // A separately received old item is not the continuation cursor of the loaded DB page.
-    QCOMPARE(app.loadEarlierMessages(QStringLiteral("phone-user")), 40);
+    QCOMPARE(loadHistoryForTest(app, QStringLiteral("phone-user")), 40);
     QVERIFY(app.hasEarlierMessages(QStringLiteral("phone-user")));
-    QCOMPARE(app.loadEarlierMessages(QStringLiteral("phone-user")), 5);
+    QCOMPARE(loadHistoryForTest(app, QStringLiteral("phone-user")), 5);
     QVERIFY(!app.hasEarlierMessages(QStringLiteral("phone-user")));
     const auto all = app.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(all.size(), 85);
@@ -1268,7 +1433,7 @@ void RemoteIMApplicationTest::contactDeletionHydratesAutomaticallySelectedConver
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
     app.deleteContact(QStringLiteral("temporary-peer"));
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
 }
 
 void RemoteIMApplicationTest::sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder() {
@@ -1292,9 +1457,10 @@ void RemoteIMApplicationTest::sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrd
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
     app.selectPeer(QStringLiteral("phone-user"));
+    QTRY_COMPARE(app.chatState().messageCountWith(QStringLiteral("phone-user")), 40);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id, QStringLiteral("m0021"));
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).last().id, QStringLiteral("m0060"));
-    QCOMPARE(app.loadEarlierMessages(QStringLiteral("phone-user")), 20);
+    QCOMPARE(loadHistoryForTest(app, QStringLiteral("phone-user")), 20);
     auto all = app.chatState().messagesWith(QStringLiteral("phone-user"));
     for (int i = 0; i < 60; ++i)
         QCOMPARE(all.at(i).id, QStringLiteral("m%1").arg(i + 1, 4, 10, QLatin1Char('0')));

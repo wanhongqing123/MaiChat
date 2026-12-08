@@ -55,13 +55,24 @@ struct LocalMessageSearchResult {
     QString nextCursor;
 };
 
-// Each request owns an independent read-only handle, so the worker neither uses
-// the UI connection nor reopens an old account path after its owner is destroyed.
+struct LocalHistoryRows {
+    QList<RemoteIMMessage> messages;
+    QString errorCode;
+};
+
+// Each request owns an independent read-only handle for its query. The source
+// database must remain alive through reader creation, which belongs on I/O too;
+// the opened reader then retains its own identity across source-owner changes.
 class LocalMessageSearchReader {
 public:
     ~LocalMessageSearchReader();
     LocalMessageSearchReader(const LocalMessageSearchReader&) = delete;
     LocalMessageSearchReader& operator=(const LocalMessageSearchReader&) = delete;
+    // Full presentation DTOs use the same indexed query/decoder as ordinary
+    // history loading. Invoke on preparation I/O, not on a QWidget thread.
+    LocalHistoryRows historyPage(const QString& peer, const QString& toolScope,
+                                 const std::optional<QPair<qint64, QString>>& before, int limit,
+                                 const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline) const;
     LocalMessageSearchResult search(const LocalMessageSearchRequest& request,
                                    const std::shared_ptr<std::atomic_bool>& canceled,
                                    QDeadlineTimer deadline = QDeadlineTimer(5000)) const;
@@ -113,12 +124,18 @@ public:
     // Owner files predate SDK scoping; only cards in the connected account's
     // stable SDK/owner scope participate in ordinary chat pagination.
     void setToolScope(const QString& scope) { toolScope_ = scope; }
+    QString toolScope() const {
+        return toolScope_;
+    }
     LocalMessagePersistenceResult upsertToolCard(const QString& scope, const QString& peer,
                                                 const QString& transferId, const RemoteIMMessage& message);
 
     // Open only: no schema migration, creation or account data changes. A null
     // reader is an unavailable store, never an authoritative empty search.
     // sessionIdentity scopes cursors to the caller's current account session.
+    // Opening/stat may block: invoke on preparation I/O while retaining this
+    // source object. FULLMUTEX serializes the original handle's identity checks;
+    // subsequent query/JSON decoding uses only the independent reader.
     std::shared_ptr<LocalMessageSearchReader> createSearchReader(const QString& sessionIdentity = {}) const;
 
     // 联系人 + 全部消息（按 created_at 升序）恢复进 ChatState。

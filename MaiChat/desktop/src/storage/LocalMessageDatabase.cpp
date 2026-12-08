@@ -282,6 +282,40 @@ LocalMessageSearchResult failedSearch(const QString& error, int limit) {
     return result;
 }
 
+// One full-message projection for UI history and worker readers; payload/JSON
+// decoding stays next to the authoritative SQLite column mapping.
+LocalHistoryRows readHistoryRows(sqlite3* db, const QString& scope, const QString& peer,
+                                 const std::optional<QPair<qint64, QString>>& before, int limit) {
+    LocalHistoryRows result;
+    if (!db || peer.isEmpty() || limit <= 0) {
+        result.errorCode = "invalid_history_request";
+        return result;
+    }
+    Statement query(db);
+    QString sql = QStringLiteral("SELECT * FROM messages WHERE peer=? AND (tool_card_json='' OR tool_card_scope=?)");
+    if (before) sql += QStringLiteral(" AND (created_at < ? OR (created_at = ? AND id < ?))");
+    sql += QStringLiteral(" ORDER BY created_at DESC, id DESC LIMIT ?");
+    query.prepare(sql);
+    query.addBindValue(peer);
+    query.addBindValue(scope);
+    if (before) {
+        query.addBindValue(before->first);
+        query.addBindValue(before->first);
+        query.addBindValue(before->second);
+    }
+    query.addBindValue(limit);
+    if (!query.exec()) {
+        result.errorCode = "history_read_failed";
+        return result;
+    }
+    while (query.next()) result.messages.prepend(messageFromQuery(query));
+    if (!query.succeeded()) {
+        result.messages.clear();
+        result.errorCode = "history_read_failed";
+    }
+    return result;
+}
+
 struct SearchControl {
     std::shared_ptr<std::atomic_bool> canceled;
     QDeadlineTimer deadline;
@@ -308,6 +342,31 @@ LocalMessageSearchReader::LocalMessageSearchReader(sqlite3* database, QString id
 
 LocalMessageSearchReader::~LocalMessageSearchReader() {
     if (db_) sqlite3_close_v2(db_);
+}
+
+LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, const QString& scope,
+                                                       const std::optional<QPair<qint64, QString>>& before, int limit,
+                                                       const std::shared_ptr<std::atomic_bool>& canceled,
+                                                       QDeadlineTimer deadline) const {
+    SearchControl control{canceled, deadline, MessageSearch::PreparedQuery(QString{})};
+    if (control.stopped()) return {{}, control.error()};
+    sqlite3_progress_handler(
+        db_, 256, [](void* data) { return static_cast<SearchControl*>(data)->stopped() ? 1 : 0; }, &control);
+    sqlite3_busy_handler(
+        db_,
+        [](void* data, int) {
+            if (static_cast<SearchControl*>(data)->stopped()) return 0;
+            QThread::msleep(5);
+            return 1;
+        },
+        &control);
+    const auto cleanup = qScopeGuard([&] {
+        sqlite3_progress_handler(db_, 0, nullptr, nullptr);
+        sqlite3_busy_handler(db_, nullptr, nullptr);
+    });
+    auto result = readHistoryRows(db_, scope, peer, before, limit);
+    if (control.stopped()) return {{}, control.error()};
+    return result;
 }
 
 LocalMessageSearchResult LocalMessageSearchReader::search(
@@ -709,44 +768,12 @@ QHash<QString, bool> LocalMessageDatabase::loadRecentInto(ChatState& state, int 
 }
 
 QList<RemoteIMMessage> LocalMessageDatabase::loadRecentMessages(const QString& peer, int limit) const {
-    RemoteDiagnostics::PerformanceSpan performance("history-load");
-    QList<RemoteIMMessage> result;
-    if (!isOpen() || peer.isEmpty() || limit <= 0) return result;
-    Statement query(db_);
-    query.prepare(QStringLiteral(
-        "SELECT * FROM messages WHERE peer = ? AND (tool_card_json='' OR tool_card_scope=?) "
-        "ORDER BY created_at DESC, id DESC LIMIT ?"));
-    query.addBindValue(peer);
-    query.addBindValue(toolScope_);
-    query.addBindValue(limit);
-    query.exec();
-    while (query.next()) result.prepend(messageFromQuery(query));
-    return result;
+    return readHistoryRows(db_, toolScope_, peer, std::nullopt, limit).messages;
 }
 
-QList<RemoteIMMessage> LocalMessageDatabase::loadMessagesBefore(const QString& peer,
-                                                                qint64 beforeCreatedAt,
-                                                                const QString& beforeId,
-                                                                int limit) const {
-    RemoteDiagnostics::PerformanceSpan performance("history-load");
-    QList<RemoteIMMessage> result;
-    if (!isOpen() || peer.isEmpty() || limit <= 0) return result;
-    Statement query(db_);
-    query.prepare(QStringLiteral(
-        "SELECT * FROM messages"
-        " WHERE peer = ? AND (tool_card_json='' OR tool_card_scope=?) AND (created_at < ? OR (created_at = ? AND id < ?))"
-        " ORDER BY created_at DESC, id DESC LIMIT ?"));
-    query.addBindValue(peer);
-    query.addBindValue(toolScope_);
-    query.addBindValue(beforeCreatedAt);
-    query.addBindValue(beforeCreatedAt);
-    query.addBindValue(beforeId);
-    query.addBindValue(limit);
-    query.exec();
-    while (query.next()) {
-        result.prepend(messageFromQuery(query));  // DESC 取出，prepend 还原为升序
-    }
-    return result;
+QList<RemoteIMMessage> LocalMessageDatabase::loadMessagesBefore(const QString& peer, qint64 beforeCreatedAt,
+                                                                const QString& beforeId, int limit) const {
+    return readHistoryRows(db_, toolScope_, peer, QPair<qint64, QString>{beforeCreatedAt, beforeId}, limit).messages;
 }
 
 bool LocalMessageDatabase::persistToolFrame(const QString& scope, const QString& peer,

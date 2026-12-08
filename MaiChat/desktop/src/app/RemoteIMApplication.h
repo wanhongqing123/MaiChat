@@ -111,8 +111,14 @@ public:
 
     // 会话是否还有未加载进内存的更早消息（分页启动只载每会话最近一页）。
     bool hasEarlierMessages(const QString& peerId) const;
-    // 向上翻一页：从本地库取更早消息并入内存，返回本次加载条数。
-    int loadEarlierMessages(const QString& peerId);
+    // Connection opening, indexed reads and DTO decoding run on preparation I/O;
+    // the owning thread only merges a bounded page. Completion runs on this
+    // object's thread (immediate for rejected requests), reporting cursor rows,
+    // not unique insertions. Destruction suppresses completion; cancellation,
+    // clear/account changes and deadlines never revive the old page.
+    using HistoryPageCompletion = std::function<void(int, const QString&)>;
+    void loadEarlierMessages(const QString& peerId, HistoryPageCompletion completion,
+                             std::shared_ptr<std::atomic_bool> canceled = {});
     // Ordinary asynchronous database query used by both Agent message tools and
     // other clients. Call on this object's thread; the database scan runs on a
     // worker without reading/hydrating ChatState history. No database is an error.
@@ -341,6 +347,8 @@ private:
     // Only contiguous database pages advance this cursor. Roaming can add older
     // isolated records without making the intervening local history unreachable.
     QHash<QString, QPair<qint64, QString>> historyPageCursors_;
+    QSet<QString> pendingHistoryPeers_;
+    QHash<QString, quint64> historyPeerEpochs_;
     bool loadRecentPeerHistory(const QString& peerId);
     QList<RemoteIMGroup> groups_;
     QHash<QString, QList<RemoteIMGroupMessage>> groupMessages_;
@@ -355,7 +363,9 @@ private:
     QSet<QString> groupInitialHistoryLoaded_;
     QString selectedGroupId_;
     std::unique_ptr<RemoteIMClient> client_;
-    std::unique_ptr<LocalMessageDatabase> database_;
+    // Workers retain the original FULLMUTEX connection only to open an independent
+    // reader. Destruction cannot turn a queued request into a reopen of a new path.
+    std::shared_ptr<LocalMessageDatabase> database_;
     // Keep the shared reducer private; UI consumers need only the Qt message DTO.
     std::unique_ptr<MaiRemoteToolEvents> toolEvents_;
     QString restoredToolScope_;
