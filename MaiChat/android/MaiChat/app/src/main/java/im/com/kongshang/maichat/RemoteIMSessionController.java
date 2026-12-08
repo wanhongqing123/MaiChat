@@ -2246,6 +2246,72 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         return message;
     }
 
+    public static final class ForwardContentResult {
+        public final List<RemoteIMMessage> accepted;
+        public final String error;
+        ForwardContentResult(List<RemoteIMMessage> accepted, String error) {
+            this.accepted = Collections.unmodifiableList(new ArrayList<>(accepted)); this.error = error;
+        }
+    }
+    // Ordinary forwarding of actual content from any UI source. Validation stays
+    // on the existing I/O queue; the existing ordinary senders create real IDs
+    // and own persistence/SDK delivery. A display ref is never an SDK identity.
+    void sendForwardContentAsync(MessagePresentation.Forward content, String targetUserId,
+            java.util.function.BooleanSupplier current, java.util.function.Consumer<ForwardContentResult> completed,
+            java.util.function.Consumer<String> failed) {
+        final int generation = accountGeneration;
+        final String target = clean(targetUserId);
+        if (content == null || content.parts.isEmpty() || target.isEmpty() || target.equals(chatState.ownerUserId())) {
+            failed.accept("没有可转发的内容或目标无效"); return;
+        }
+        enqueueIO(() -> {
+            Map<String, Long> sizes = new HashMap<>();
+            try {
+                if (!current.getAsBoolean() || generation != accountGeneration) return;
+                for (MessagePresentation.ForwardPart part : content.parts) if (part.media != null) {
+                    MessagePresentation.Media media = part.media;
+                    if (media.local == null || media.local.resolvedPath.isEmpty()) throw new IOException("附件尚未加载，原消息已保留");
+                    requireForwardingFile(media.local.resolvedPath, "附件");
+                    long bytes = new File(media.local.resolvedPath).length();
+                    if (bytes <= 0) throw new IOException("附件为空或已被移动，原消息已保留");
+                    if (media.expectedBytes > 0 && bytes != media.expectedBytes) throw new IOException("附件已改变，原消息已保留");
+                    sizes.put(media.key, bytes);
+                }
+                runOnMain(() -> {
+                    if (generation != accountGeneration || !current.getAsBoolean()) return;
+                    List<RemoteIMMessage> accepted = new ArrayList<>(); String failure = "";
+                    for (MessagePresentation.ForwardPart part : content.parts) {
+                        if (generation != accountGeneration || !current.getAsBoolean()) break;
+                        try {
+                            if (part.media == null) {
+                                if (!part.rawText.trim().isEmpty()) accepted.add(sendTextMessageTo(target, part.rawText, null));
+                            } else {
+                                MessagePresentation.Media media = part.media; String path = media.local.resolvedPath;
+                                long bytes = sizes.get(media.key);
+                                switch (media.kind) {
+                                    case IMAGE: accepted.add(sendImageMessageTo(target, path, media.width, media.height, bytes)); break;
+                                    case VIDEO: accepted.add(sendVideoMessageTo(target, new RemoteIMVideoAttachment(path, media.coverPath,
+                                        (int) Math.min(Integer.MAX_VALUE, media.durationMs / 1000), media.width, media.height, bytes))); break;
+                                    case VOICE: accepted.add(sendVoiceMessageTo(target, path, (int) Math.min(Integer.MAX_VALUE, media.durationMs / 1000))); break;
+                                    case AUDIO:
+                                        // Generated music/audio is an ordinary file, never a
+                                        // fabricated SDK voice recording or an implicit transcode.
+                                    default: accepted.add(sendFileMessageTo(target, path, media.displayName,
+                                        media.mimeType.isEmpty() ? "application/octet-stream" : media.mimeType, bytes));
+                                }
+                            }
+                        } catch (IOException | RuntimeException problem) { failure = problem.getMessage() == null ? "部分内容未加入发送队列" : problem.getMessage(); break; }
+                    }
+                    if (generation != accountGeneration || !current.getAsBoolean()) return;
+                    if (accepted.isEmpty()) failed.accept(failure.isEmpty() ? "没有内容加入发送队列" : failure);
+                    else completed.accept(new ForwardContentResult(accepted, failure));
+                });
+            } catch (Exception failure) {
+                runOnMain(() -> { if (generation == accountGeneration && current.getAsBoolean()) failed.accept(failure.getMessage()); });
+            }
+        });
+    }
+
     public void forwardMessageAsync(RemoteIMMessage source, String targetUserId,
         java.util.function.Consumer<RemoteIMMessage> completed, java.util.function.Consumer<String> failed) {
         if (source == null) { failed.accept("消息不存在"); return; }
@@ -2284,69 +2350,27 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         throws IOException {
         if (source == null) throw new IllegalArgumentException("message is required");
         String target = clean(targetUserId);
-        if (target.isEmpty() || target.equals(chatState.ownerUserId())) {
-            throw new IllegalArgumentException("target user is required");
-        }
-
-        RemoteIMMessage forwarded;
+        if (target.isEmpty() || target.equals(chatState.ownerUserId())) throw new IllegalArgumentException("target user is required");
         if (source.imageAttachment() != null) {
-            RemoteIMImageAttachment attachment = source.imageAttachment();
-            if (!validated) requireForwardingFile(attachment.localPath(), "图片");
-            forwarded = chatState.queueOutgoingImageTo(
-                target,
-                attachment.localPath(),
-                attachment.width(),
-                attachment.height(),
-                attachment.sizeBytes()
-            );
-        } else if (source.voiceAttachment() != null) {
-            RemoteIMVoiceAttachment attachment = source.voiceAttachment();
-            if (!validated) requireForwardingFile(attachment.localPath(), "语音");
-            forwarded = chatState.queueOutgoingVoiceTo(
-                target,
-                attachment.localPath(),
-                attachment.durationSeconds()
-            );
-        } else if (source.fileAttachment() != null) {
-            RemoteIMFileAttachment attachment = source.fileAttachment();
-            if (!validated) requireForwardingFile(attachment.localPath(), "文件");
-            forwarded = chatState.queueOutgoingFileTo(
-                target,
-                attachment.localPath(),
-                attachment.fileName(),
-                attachment.mimeType(),
-                attachment.sizeBytes()
-            );
-        } else if (source.videoAttachment() != null) {
-            RemoteIMVideoAttachment attachment = source.videoAttachment();
-            if (!validated) requireForwardingFile(attachment.localPath(), "视频");
-            forwarded = chatState.queueOutgoingVideoTo(target, attachment);
-        } else {
-            forwarded = chatState.queueOutgoingTextTo(target, source.text());
+            RemoteIMImageAttachment item = source.imageAttachment();
+            if (!validated) requireForwardingFile(item.localPath(), "图片");
+            return sendImageMessageTo(target, item.localPath(), item.width(), item.height(), item.sizeBytes());
         }
-
-        if (!productionMode) {
-            markMessageSentAndSave(forwarded);
-            return forwarded;
+        if (source.voiceAttachment() != null) {
+            RemoteIMVoiceAttachment item = source.voiceAttachment();
+            if (!validated) requireForwardingFile(item.localPath(), "语音");
+            return sendVoiceMessageTo(target, item.localPath(), item.durationSeconds());
         }
-        persistMessage(forwarded);
-        notifyStateChanged();
-        TencentIMClient.SendCompletion completion = sendCompletion(forwarded);
-        if (forwarded.imageAttachment() != null) {
-            client.sendImage(target, forwarded.imageAttachment().localPath(),
-                RemoteIMOrigin.HUMAN, completion);
-        } else if (forwarded.voiceAttachment() != null) {
-            client.sendVoice(target, forwarded.voiceAttachment().localPath(),
-                forwarded.voiceAttachment().durationSeconds(), RemoteIMOrigin.HUMAN, completion);
-        } else if (forwarded.videoAttachment() != null) {
-            client.sendVideo(target, forwarded.videoAttachment(), RemoteIMOrigin.HUMAN, completion);
-        } else if (forwarded.fileAttachment() != null) {
-            client.sendFile(target, forwarded.fileAttachment().localPath(),
-                forwarded.fileAttachment().fileName(), RemoteIMOrigin.HUMAN, completion);
-        } else {
-            client.sendText(target, forwarded.text(), RemoteIMOrigin.HUMAN, completion);
+        if (source.fileAttachment() != null) {
+            RemoteIMFileAttachment item = source.fileAttachment();
+            if (!validated) requireForwardingFile(item.localPath(), "文件");
+            return sendFileMessageTo(target, item.localPath(), item.fileName(), item.mimeType(), item.sizeBytes());
         }
-        return forwarded;
+        if (source.videoAttachment() != null) {
+            if (!validated) requireForwardingFile(source.videoAttachment().localPath(), "视频");
+            return sendVideoMessageTo(target, source.videoAttachment());
+        }
+        return sendTextMessageTo(target, source.text(), null);
     }
 
     private static void requireForwardingFile(String path, String type) throws IOException {

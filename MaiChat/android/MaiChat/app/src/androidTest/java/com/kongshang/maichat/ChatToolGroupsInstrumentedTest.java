@@ -64,6 +64,7 @@ public final class ChatToolGroupsInstrumentedTest {
     private Instrumentation instrumentation;
     private Context target;
     private MainActivity factory;
+    private RemoteIMSessionController ownedSession;
     private MarkdownPresentationTestActivity activity;
     private ChatMessageList list;
     private NativeRemoteToolEvents reducer;
@@ -113,6 +114,16 @@ public final class ChatToolGroupsInstrumentedTest {
         });
         reducer = new NativeRemoteToolEvents();
         cards = canonicalCards();
+        LocalSettingsStore settings = new LocalSettingsStore(new File(cache, "owned-im-settings"));
+        settings.save(new RemoteIMSettings(OWNER));
+        ownedSession = new RemoteIMSessionController(settings, new LocalChatHistoryStore(new File(cache, "owned-im-history")));
+        ownedSession.chatState().upsertContact(new RemoteIMContact(PEER, "Owned tool peer"));
+        ownedSession.chatState().selectPeer(PEER);
+        onMain(() -> {
+            Field session = MainActivity.class.getDeclaredField("session"); session.setAccessible(true); session.set(factory, ownedSession);
+            Field peer = MainActivity.class.getDeclaredField("activeChatUserId"); peer.setAccessible(true); peer.set(factory, PEER);
+            Field owner = MainActivity.class.getDeclaredField("displayedOwner"); owner.setAccessible(true); owner.set(factory, OWNER);
+        });
         CountDownLatch prepared = new CountDownLatch(1);
         List<MarkdownRenderer.Presentation> texts = new ArrayList<>();
         texts.add(new MarkdownRenderer.Presentation("Owned IM tool fixture", null));
@@ -149,6 +160,12 @@ public final class ChatToolGroupsInstrumentedTest {
             ((ExecutorService) executor.get(factory)).shutdownNow();
         });
         if (reducer != null) reducer.close();
+        if (ownedSession != null) {
+            for (String name : new String[]{"ioExecutor", "messageHistoryExecutor"}) {
+                Field field = RemoteIMSessionController.class.getDeclaredField(name); field.setAccessible(true);
+                ((ExecutorService) field.get(ownedSession)).shutdownNow();
+            }
+        }
         if (target != null) for (String name : preferenceNames) assertTrue(target.deleteSharedPreferences(name));
         if (cache != null && cache.exists()) deleteOwned(cache, cache.getCanonicalPath());
         // Root pulls the reported PNGs before removing this unique evidence directory.
@@ -307,7 +324,7 @@ public final class ChatToolGroupsInstrumentedTest {
                             && visibleMessageRow(persisted.id()) != null && shownText(list, "已运行 Shell") != null);
             TextView[] heading = new TextView[1];
             onMain(() -> {
-                RemoteIMToolCardView card = visibleCards().get(0);
+                MessageToolCardView card = visibleCards().get(0);
                 assertSame(card, visibleMessageRow(persisted.id()).findViewWithTag(RemoteIMToolCardView.TAG));
                 heading[0] = (TextView) card.getChildAt(0);
                 assertEquals("已运行 Shell  ›", heading[0].getText().toString());
@@ -430,6 +447,9 @@ public final class ChatToolGroupsInstrumentedTest {
 
     private View productionRow(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
         try {
+            // Interactive production actions require their original domain row
+            // in the current owned session; no SDK/account lifecycle is started.
+            ownedSession.chatState().mergeMessages(Collections.singletonList(message));
             Method method = MainActivity.class.getDeclaredMethod("messageBubble", RemoteIMMessage.class,
                     RemoteIMContact.class, RemoteIMApprovalDisplayPolicy.State.class,
                     RemoteIMToolCard.class, RemoteIMToolCardView.State.class);
@@ -440,31 +460,56 @@ public final class ChatToolGroupsInstrumentedTest {
         }
     }
 
+    private boolean summaryRoleReported;
     private TextView summary(String text) {
-        // A summary row may wrap its shared TextView to supply the creator's
-        // bottom margin. Search only that native row shell, never Markdown bodies.
+        // The real summary now belongs to a typed ToolRun in MessageRowView.
+        // Check that role before descending, so ordinary Markdown cannot pass
+        // as a summary merely by containing the same words.
         for (int index = 0; index < list.getChildCount(); ++index) {
             View child = list.getChildAt(index);
-            if (child instanceof TextView && child.isShown()
-                    && ((TextView) child).getText().toString().contains(text)) return (TextView) child;
-            if (child instanceof android.widget.LinearLayout && ((ViewGroup) child).getChildCount() == 1) {
-                View summary = ((ViewGroup) child).getChildAt(0);
-                if (summary instanceof TextView && summary.isShown()
-                        && ((TextView) summary).getText().toString().contains(text)) return (TextView) summary;
-            }
+            if (!(child instanceof MessageRowView) || !child.isShown()) continue;
+            try {
+                Field field = MessageRowView.class.getDeclaredField("value"); field.setAccessible(true);
+                MessagePresentation value = (MessagePresentation) field.get(child);
+                for (MessagePresentation.Block block : value.blocks) if (block instanceof MessagePresentation.ToolRun
+                        && ((MessagePresentation.ToolRun) block).title.contains(text)) {
+                    MessagePresentation.ToolRun run = (MessagePresentation.ToolRun) block;
+                    TextView found = summaryText(child, run.title);
+                    if (found != null && !summaryRoleReported) {
+                        summaryRoleReported = true;
+                        Bundle report = new Bundle();
+                        report.putString("ownedToolSummaryRow", child.getClass().getSimpleName());
+                        report.putString("ownedToolSummaryBlock", block.getClass().getSimpleName());
+                        report.putInt("ownedToolSummaryOriginalCount", run.originalMembers.size());
+                        report.putString("ownedToolSummaryVisibleText", found.getText().toString());
+                        instrumentation.sendStatus(0, report);
+                    }
+                    return found;
+                }
+            } catch (ReflectiveOperationException error) { throw new AssertionError("Read the actual shared row's source role", error); }
+        }
+        return null;
+    }
+    private static TextView summaryText(View root, String actualTitle) {
+        if (!root.isShown()) return null;
+        if (root instanceof TextView && actualTitle.contentEquals(root.getContentDescription() == null ? "" : root.getContentDescription()))
+            return (TextView) root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
+            TextView found = summaryText(((ViewGroup) root).getChildAt(index), actualTitle);
+            if (found != null) return found;
         }
         return null;
     }
 
-    private List<RemoteIMToolCardView> visibleCards() {
-        List<RemoteIMToolCardView> result = new ArrayList<>();
+    private List<MessageToolCardView> visibleCards() {
+        List<MessageToolCardView> result = new ArrayList<>();
         collectCards(list, result);
         return result;
     }
 
-    private static void collectCards(View root, List<RemoteIMToolCardView> result) {
+    private static void collectCards(View root, List<MessageToolCardView> result) {
         if (!root.isShown()) return;
-        if (root instanceof RemoteIMToolCardView) result.add((RemoteIMToolCardView) root);
+        if (root instanceof MessageToolCardView) result.add((MessageToolCardView) root);
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
             for (int index = 0; index < group.getChildCount(); ++index) collectCards(group.getChildAt(index), result);

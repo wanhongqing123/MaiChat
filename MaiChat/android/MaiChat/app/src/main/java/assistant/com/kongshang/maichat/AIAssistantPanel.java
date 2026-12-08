@@ -23,6 +23,7 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Looper;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -39,6 +40,8 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import androidx.core.content.FileProvider;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -87,7 +90,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final TextView quoteText;
     private final TextView attachmentCount;
     private final MessageAdapter adapter = new MessageAdapter();
-    private final AIAssistantArtifactThumbnail artifactThumbnails = new AIAssistantArtifactThumbnail();
+    private final AIAssistantArtifactThumbnail artifactThumbnails;
     private int artifactPreviewGeneration;
     private AIAssistantController.State state;
     private AIAssistantTaskDialog taskDialog;
@@ -112,8 +115,6 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final Set<String> remoteImagePublications = new HashSet<>(), remoteImageDecodeFailures = new HashSet<>();
     private final Map<String, String> remoteImagePublicationErrors = new HashMap<>();
     // 只供只读的卡片/阶段元数据使用；折叠工具的原始输入输出不会在 bind 时反复解 JSON。
-    private static final AIAssistantToolJsonCache toolJson =
-        new AIAssistantToolJsonCache(256 * 1024, JSONObject::new);
     private List<JSONObject> messages = Collections.emptyList();
     private boolean following = true;
     private boolean historyScrolling, olderRequestPending, olderReadFinished, applyingMessages;
@@ -247,6 +248,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                      MobileBrowserTools browser) {
         super(activity);
         this.activity = activity;
+        this.artifactThumbnails = activity instanceof MainActivity ? ((MainActivity) activity).messageArtifacts() : new AIAssistantArtifactThumbnail();
         this.controller = controller;
         this.videoCircle = new MaiVideoCircle(activity);
         this.browser = browser;
@@ -641,6 +643,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         updateSessionDrawerGestureExclusion();
         if (!value) dismissActionMenu();
+        if (!value && sharedMessageMenu != null) sharedMessageMenu.close();
         if (!value) {
             invalidateVoiceTranscription();
         }
@@ -657,7 +660,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     public void onState(AIAssistantController.State next) {
         if (browser != null) browser.sessionChanged(next.selected, next.remoteSession != null);
         if (next.remoteSession != null) remoteAttachmentTargets.add(next.selected);
-        boolean changedSession = !messageOwner(state).equals(messageOwner(next));
+        boolean changedSession = !messageOwner(state).equals(messageOwner(next))
+            || state != null && state.data.optLong("remoteSelectionGeneration") != next.data.optLong("remoteSelectionGeneration");
         JSONArray nextRows = next.data.optJSONArray("messages");
         boolean cleared = !messages.isEmpty() && (nextRows == null || nextRows.length() == 0)
             || state != null && state.data.optLong("historyResetGeneration")
@@ -699,6 +703,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             pendingLatestSession = selected;
         }
         state = next;
+        if (sharedMessageMenu != null) sharedMessageMenu.dismissIfStale();
         // 明细跟随同一会话的新计量，切页时关闭旧窗口，防止旧占用串到另一会话。
         if (contextUsageDialog != null) {
             if (changedSession) contextUsageDialog.dismiss();
@@ -743,11 +748,27 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         updateActionMenu();
     }
     private void updateVisibleMessageTimes() {
+        MessageActivityPresentation next = AIAssistantMessagePresentation.activity(state, controller.modelRetry(state));
+        boolean changedCount = (activityTail == null) != (next == null);
+        String anchor = ""; int top = 0;
+        int first = list.getFirstVisiblePosition();
+        if (changedCount && !following && first < messages.size() && list.getChildCount() > 0) {
+            anchor = displayMessageId(messages.get(first)); top = list.getChildAt(0).getTop() - list.getPaddingTop();
+        }
+        activityTail = next;
+        if (changedCount) {
+            adapter.notifyDataSetChanged();
+            if (!anchor.isEmpty()) list.restoreHistory(anchor, top, messageOwner(state));
+            else if (following) locateLatest();
+        }
+        // Retry-only snapshots update one existing fixed-height tail. They do
+        // not project/rebind history or notify its message adapter.
         for (int index = 0; index < list.getChildCount(); index++) {
             View row = list.getChildAt(index);
-            if (row instanceof MessageRow) ((MessageRow) row).updateTime();
+            if (row instanceof ActivityBubbleView && next != null) ((ActivityBubbleView) row).update(next);
         }
     }
+
     private void probeVideoCircle() {
         videoCircleAccount = MaiChatAuthClient.shared(activity).accountId();
         videoCircleAvailable = false;
@@ -831,8 +852,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         // 欢迎能力目录从顶部阅读，消息仍保留底部跟随；两者共用同一滚动容器。
         boolean welcome = next.isEmpty();
         list.setStackFromBottom(!welcome);
-        list.setPadding(dp(welcome ? 16 : 24), dp(welcome ? 0 : 18),
-            dp(welcome ? 16 : 24), dp(24));
+        list.setPadding(dp(welcome ? 16 : 12), dp(welcome ? 0 : 8),
+            dp(welcome ? 16 : 12), dp(welcome ? 24 : 8));
         renderedMessagesSession = owner;
         renderedMessageHash = snapshot.messageHash;
         renderedMessageLength = snapshot.messageLength;
@@ -1482,7 +1503,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         if (agentMusicRequestActive) localMusicPlayer.close();
     }
     boolean playLocalMusic(File file) { return localMusicPlayer.open(file); }
-    void closeLocalMusic() { localMusicPlayer.close(); }
+    void closeLocalMusic() {
+        localMusicPlayer.close();
+        if (messageAudio != null) { messageAudio.close(); messageAudio = null; }
+    }
     private void refreshMusicMiniBar() {
         if (musicMiniBar == null) return;
         boolean visible = localMusicPlayer.isActive();
@@ -2920,1028 +2944,415 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             .setPositiveButton("完成", null)
             .show();
     }
-    private final class MessageAdapter extends BaseAdapter {
-        @Override
-        public int getCount() {
-            return messages.isEmpty() ? 1 : messages.size();
-        }
-        @Override
-        public Object getItem(int position) {
-            return messages.isEmpty() ? null : messages.get(position);
-        }
-        @Override
-        public long getItemId(int position) {
-            JSONObject m = (JSONObject) getItem(position);
-            return m == null ? -1 : displayMessageId(m).hashCode();
-        }
-        @Override
-        public boolean hasStableIds() {
-            return false;
-        }
-        @Override
-        public View getView(int position, View convert, ViewGroup parent) {
-            MessageRow row = convert instanceof MessageRow ? (MessageRow) convert : new MessageRow();
-            row.bind((JSONObject) getItem(position));
-            return row;
-        }
+    private MessageActionMenu sharedMessageMenu;
+    private MessageActivityPresentation activityTail;
+    private VoicePlaybackController messageAudio;
+    private MessageActionMenu messageMenu() {
+        if (sharedMessageMenu == null) sharedMessageMenu = new MessageActionMenu(activity);
+        return sharedMessageMenu;
     }
-    private final class MessageRow extends LinearLayout {
-        JSONObject message;
-        String owner = "";
-        String key = "";
-        final Map<String, TextView> parts = new HashMap<>();
-        // 正文独立保留混排容器；用户气泡、工具摘要和展开详情继续使用既有 TextView 路径。
-        final Map<String, MarkdownContentView> markdownParts = new HashMap<>();
-        final Map<String, ImageView> imageParts = new HashMap<>();
-        final Map<String, RemoteImageCard> remoteImageCards = new HashMap<>();
-        final Map<String, LinearLayout> videoParts = new HashMap<>();
-        final Map<String, Button> pdfCards = new HashMap<>();
-        final Map<String, Button> fileCards = new HashMap<>();
-        final Map<String, Button> diagnosticCards = new HashMap<>();
-        final Map<String, LinearLayout> mediaCards = new HashMap<>();
-        TextView status;
-        final Map<String, TextView> toolSummaries = new HashMap<>();
-        final Map<String, LinearLayout> toolGroups = new HashMap<>();
-        final Set<String> toolCardIds = new HashSet<>();
-        final Map<String, Button> toolDetailActions = new HashMap<>();
-        final Map<String, Button> toolDetailRestarts = new HashMap<>();
-        final Map<String, String> requestedToolDetails = new HashMap<>();
-        MessageRow() {
-            super(activity);
-            setOrientation(VERTICAL);
-            setPadding(0, dp(6), 0, dp(6));
-        }
-        void bind(JSONObject value) {
-            message = value;
-            owner = messageOwner(state);
-            if (value == null) {
-                if (!key.equals("empty")) {
-                    key = "empty";
-                    removeAllViews();
-                    parts.clear();
-                    markdownParts.clear();
-                    imageParts.clear();
-                    remoteImageCards.clear();
-                    videoParts.clear();
-                    pdfCards.clear();
-                    fileCards.clear();
-                    diagnosticCards.clear();
-                    mediaCards.clear();
-                    status = null;
-                    toolSummaries.clear();
-                    toolGroups.clear();
-                    toolCardIds.clear();
-                    toolDetailActions.clear(); toolDetailRestarts.clear(); requestedToolDetails.clear();
-                    setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-                    addView(welcomeContent(), matchWrap());
+    private VoicePlaybackController messageAudio() {
+        if (activity instanceof MainActivity) return ((MainActivity) activity).messageAudio();
+        if (messageAudio == null) messageAudio = new VoicePlaybackController();
+        return messageAudio;
+    }
+    private JSONObject displayedMessage(String displayId) {
+        for (JSONObject message : messages) if (displayMessageId(message).equals(displayId)) return message;
+        return null;
+    }
+    private JSONObject sourcePart(MessagePresentation.Source source) {
+        if (source.messageId.isEmpty()) return null;
+        for (String field : new String[]{"messages", "questionMessages", "messageDisplayUpdates"}) {
+            JSONArray rows = state == null ? null : state.data.optJSONArray(field);
+            if (rows == null) continue;
+            for (int index = 0; index < rows.length(); index++) {
+                JSONObject message = rows.optJSONObject(index);
+                if (message == null || !source.messageId.equals(message.optString("id"))) continue;
+                String session = message.optString("sessionId", selected);
+                if (!session.isEmpty() && !session.equals(source.scope.conversationId)) continue;
+                JSONArray parts = message.optJSONArray("parts");
+                if (parts != null) for (int partIndex = 0; partIndex < parts.length(); partIndex++) {
+                    JSONObject part = parts.optJSONObject(partIndex);
+                    if (part != null && source.partId.equals(part.optString("id"))) return part;
                 }
+            }
+        }
+        return null;
+    }
+    private final AIAssistantMessagePresentation.MediaLookup presentationMedia = new AIAssistantMessagePresentation.MediaLookup() {
+        @Override public MessagePresentation.Media remote(MessagePresentation.Source source, String key, JSONObject part) {
+            return remoteMedia(source, key, part);
+        }
+        @Override public boolean videoCircle(JSONObject part) { return videoCircleAvailable && MaiVideoCircle.inspectCard(part).ok(); }
+        @Override public boolean cloudSave() {
+            if (!(activity instanceof MainActivity)) return false;
+            int gate = MaiCloudDrive.availability(MaiChatAuthClient.shared(activity).accountId());
+            return gate == MaiCloudDrive.GATE_AVAILABLE || gate == MaiCloudDrive.GATE_RETRY;
+        }
+    };
+    private MessagePresentation present(JSONObject message) {
+        return AIAssistantMessagePresentation.project(state, message, expanded, presentationMedia);
+    }
+    private MessagePresentation.Media remoteMedia(MessagePresentation.Source source, String key, JSONObject part) {
+        String scope = remoteImageScope(state);
+        String signature = new JSONArray().put(scope).put(source.messageId).put(part.optString("id")).put(part.optJSONObject("remoteImage")).toString();
+        String publication = remoteImagePublicationKey(scope, source.messageId, part);
+        String cached = controller.cachedRemoteImagePath(state, source.messageId, part);
+        JSONObject receipt = part.optJSONObject("remoteImage");
+        long revision = part.toString().hashCode(), generation = receipt == null ? 0 : receipt.optLong("generation");
+        boolean ready = cached != null && !cached.isEmpty() && !remoteImageDecodeFailures.contains(signature);
+        String error = remoteImagePublicationErrors.get(publication);
+        if (error == null) error = remoteImageErrors.get(signature);
+        String phase = receipt == null ? "" : receipt.optString("state");
+        boolean pending = remoteImagePublications.contains(publication);
+        String label = error != null ? error : pending ? "正在加载图片…" : phase.equals("pending") ? "图片同步中…"
+            : phase.equals("expired") ? "图片已过期，未保留本地副本" : phase.equals("failed") ? "图片同步失败"
+            : phase.equals("ready") ? "正在加载图片…" : "图片尚未同步到这台设备";
+        List<MessagePresentation.MediaAction> actions = new ArrayList<>();
+        if (ready) { actions.add(MessagePresentation.MediaAction.PREVIEW); actions.add(MessagePresentation.MediaAction.SAVE); actions.add(MessagePresentation.MediaAction.SHARE); }
+        else if (!pending && state.remoteSession != null && state.remoteSession.optBoolean("online")) actions.add(MessagePresentation.MediaAction.PUBLISH_REMOTE_IMAGE);
+        return new MessagePresentation.Media(key, source, revision, MessagePresentation.MediaKind.IMAGE,
+            ready ? MessagePresentation.MediaState.READY : pending ? MessagePresentation.MediaState.LOADING : MessagePresentation.MediaState.REMOTE_PUBLICATION_REQUIRED,
+            "", "", "会话图片", "image/*", ready ? new MessagePresentation.LocalDisplay(cached, true, 0) : null,
+            0, 0, 0, generation, ready ? "" : label, actions);
+    }
+
+    private final class CreatorRowActions implements MessageRowActions {
+        final MessagePresentation.Scope scope;
+        final AIAssistantController.State owner;
+        final long selection, reset;
+        MessagePresentation.Binding ownedBinding;
+        java.util.function.BooleanSupplier currentView = () -> false;
+        final Map<String, java.util.function.Consumer<MessagePresentation.Media>> mediaUpdates = new HashMap<>();
+        final Set<String> metadataObserved = new HashSet<>(), cloudObserved = new HashSet<>();
+        CreatorRowActions() {
+            owner = state;
+            scope = AIAssistantMessagePresentation.scope(state);
+            selection = state.data.optLong("remoteSelectionGeneration"); reset = state.data.optLong("historyResetGeneration");
+        }
+        boolean ownerCurrent() {
+            return state != null && controller.ownsPresentationState(state) && scope.equals(AIAssistantMessagePresentation.scope(state))
+                && selection == state.data.optLong("remoteSelectionGeneration") && reset == state.data.optLong("historyResetGeneration");
+        }
+        @Override public void lifetime(MessagePresentation.Binding binding, java.util.function.BooleanSupplier current) {
+            ownedBinding = binding; currentView = current;
+        }
+        @Override public boolean current(MessagePresentation.Binding binding) {
+            return binding == ownedBinding && currentView.getAsBoolean() && ownerCurrent()
+                && displayedMessage(binding.displayRowId) != null;
+        }
+        @Override public boolean ownerCurrentForWorker(MessagePresentation.Binding binding) {
+            return scope.equals(binding.visibleScope) && controller.ownsPresentationState(owner);
+        }
+        @Override public void perform(MessagePresentation.Action action, MessagePresentation value,
+                MessagePresentation.Binding binding, String blockKey) {
+            if (!current(binding) || !value.enabled(action)) return;
+            switch (action) {
+                case COPY_BODY: copyPresentation(value.copyBody); break;
+                case COPY_INFO: copyPresentation(value.copyInfo); break;
+                case QUOTE:
+                    JSONObject message = displayedMessage(binding.displayRowId);
+                    if (message != null && !message.optBoolean("questionProjection") && binding.source.scope.equals(scope)) beginQuote(message);
+                    break;
+                case FORWARD:
+                    if (activity instanceof MainActivity) {
+                        AIAssistantController.State clicked = state;
+                        ((MainActivity) activity).showForwardContentDialog(value.forward, () -> controller.ownsPresentationState(clicked));
+                    } else Toast.makeText(activity, "当前窗口无法选择联系人", Toast.LENGTH_SHORT).show();
+                    break;
+                default:
+                    for (MessagePresentation.Block block : value.blocks) if (block instanceof MessagePresentation.Media && block.key.equals(blockKey))
+                        mediaAction(binding, (MessagePresentation.Media) block, action == MessagePresentation.Action.SAVE_MEDIA
+                            ? MessagePresentation.MediaAction.SAVE : MessagePresentation.MediaAction.SHARE);
+            }
+        }
+        @Override public void jumpToQuote(MessagePresentation.Binding binding, MessagePresentation.Source target) {
+            if (!current(binding) || !target.scope.equals(scope)) return;
+            // A quote jump is an explicit new reading intent; a queued page must
+            // not restore its earlier request-time position after this jump.
+            resetHistoryDemand(); following = false;
+            for (int index = 0; index < messages.size(); index++) if (target.messageId.equals(messages.get(index).optString("id"))) {
+                list.setSelection(index); return;
+            }
+            Toast.makeText(activity, "原消息不在已加载的历史窗口中", Toast.LENGTH_SHORT).show();
+        }
+        @Override public void preview(MessagePresentation.Binding binding, MessagePresentation.Media media, View thumbnail) {
+            readMedia(binding, media, (file, error) -> {
+                if (!current(binding) || thumbnail != null && !thumbnail.isAttachedToWindow()) return;
+                if (file == null) { mediaFailure(error); return; }
+                if (activity instanceof MainActivity) ((MainActivity) activity).openPreparedMessageMedia(file.getPath(),
+                    media.kind == MessagePresentation.MediaKind.VIDEO, presentationPlaylist(), thumbnail, () -> current(binding));
+                else mediaFailure("当前窗口不支持全屏媒体预览");
+            });
+        }
+        @Override public void mediaAction(MessagePresentation.Binding binding, MessagePresentation.Media media, MessagePresentation.MediaAction action) {
+            if (!current(binding)) return;
+            if (action == MessagePresentation.MediaAction.PUBLISH_REMOTE_IMAGE) { publishRemoteImage(binding, media); return; }
+            if (action == MessagePresentation.MediaAction.DOWNLOAD) {
+                JSONObject part = sourcePart(media.source); if (part == null) return;
+                controller.downloadRemoteAttachment(part, received -> {
+                    if (!current(binding) || received == null) return;
+                    if (activity instanceof MainActivity && (media.kind == MessagePresentation.MediaKind.IMAGE || media.kind == MessagePresentation.MediaKind.VIDEO))
+                        ((MainActivity) activity).openPreparedMessageMedia(received.file.getPath(), media.kind == MessagePresentation.MediaKind.VIDEO,
+                            new ArrayList<>(), null, () -> current(binding));
+                    else {
+                        AIAssistantController.State owner = state;
+                        sharePresentationFile(received.file, received.contentType, () -> controller.ownsPresentationState(owner), () -> current(binding));
+                    }
+                });
                 return;
             }
-            setGravity(Gravity.NO_GRAVITY);
-            setMinimumHeight(0);
-            // question 工具沿原片段顺序投影成正常正文；视图切换或历史重载也走同一路径。
-            JSONArray sourceParts = AIAssistantQuestionConversation.parts(value.optJSONArray("parts"),
-                value.optJSONArray("questionAnswerEchoes"));
-            JSONArray array = new JSONArray();
-            JSONObject detailSnapshots = state == null ? null : state.data.optJSONObject("toolDetails");
-            for (int i = 0; i < sourceParts.length(); i++) {
-                JSONObject part = sourceParts.optJSONObject(i);
-                JSONObject cached = part == null || detailSnapshots == null ? null : detailSnapshots.optJSONObject(
-                    AIAssistantToolDetails.key(value.optString("id"), part.optString("id")));
-                // The adopted read-only state owns both group and individual titles. A
-                // Completed detail must not remain labeled Running until the next history frame.
-                array.put(AIAssistantToolDetails.visiblePart(part, cached));
-            }
-            // Only adjacent tools share a disclosure. Text/media keep their original
-            // positions, and a group's first stable part ID owns its expanded state.
-            String[] kinds = new String[array.length()];
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject part = array.optJSONObject(i);
-                String kind = part == null ? "" : part.optString("kind");
-                kinds[i] = kind.equals("tool") &&
-                    (mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null) ? "media" : kind;
-            }
-            int[] groupStarts = AIAssistantPartGroups.starts(kinds);
-            String[] toolGroupIds = new String[array.length()];
-            Map<String, JSONArray> groupParts = new LinkedHashMap<>();
-            for (int i = 0; i < array.length(); i++) {
-                if (groupStarts[i] < 0) continue;
-                String groupId = "tools:" + value.optString("id") + ":"
-                    + array.optJSONObject(groupStarts[i]).optString("id");
-                toolGroupIds[i] = groupId;
-                JSONArray grouped = groupParts.get(groupId);
-                if (grouped == null) {
-                    grouped = new JSONArray();
-                    groupParts.put(groupId, grouped);
+            if (action == MessagePresentation.MediaAction.PREVIEW) { preview(binding, media, null); return; }
+            readMedia(binding, media, (file, error) -> {
+                if (!current(binding)) return;
+                if (file == null) { mediaFailure(error); return; }
+                AIAssistantController.State operationOwner = state;
+                java.util.function.BooleanSupplier ownerCurrent = () -> controller.ownsPresentationState(operationOwner);
+                switch (action) {
+                    case PLAY:
+                        messageAudio().toggle(MainActivity.audioOwner(binding, media), file.getPath(),
+                            ownerCurrent, playing -> {
+                                if (!current(binding)) return;
+                                java.util.function.Consumer<MessagePresentation.Media> changed = mediaUpdates.get(media.key);
+                                if (changed != null) changed.accept(media.withPlaying(playing));
+                            }, AIAssistantPanel.this::refreshPresentationAudio, failure -> { if (current(binding)) mediaFailure(failure); });
+                        break;
+                    case OPEN:
+                        if (media.kind == MessagePresentation.MediaKind.IMAGE || media.kind == MessagePresentation.MediaKind.VIDEO) preview(binding, media, null);
+                        else if (media.kind == MessagePresentation.MediaKind.PDF || media.mimeType.equals("application/pdf"))
+                            PdfPreviewDialog.show(activity, file, controller.workspaceDirectoryForPreview(), media.displayName);
+                        else if (MarkdownPreviewDialog.isMarkdown(media.mimeType, media.displayName))
+                            MarkdownPreviewDialog.show(activity, file, controller.workspaceDirectoryForPreview(), media.displayName, media.mimeType);
+                        else sharePresentationFile(file, media.mimeType, ownerCurrent, () -> current(binding));
+                        break;
+                    case SAVE: savePresentationMedia(file, media.kind == MessagePresentation.MediaKind.VIDEO ? "video" : "image", media.mimeType, ownerCurrent, () -> current(binding)); break;
+                    case SHARE: sharePresentationFile(file, media.mimeType, ownerCurrent, () -> current(binding)); break;
+                    case SHARE_DIAGNOSTIC: sharePresentationFile(file, "text/plain", ownerCurrent, () -> current(binding)); break;
+                    case PUBLISH_VIDEO_CIRCLE:
+                        JSONObject part = sourcePart(media.source);
+                        if (part != null && MaiVideoCircle.inspectCard(part).ok()) MaiVideoCircleDialog.confirmPublish(activity, videoCircle, part, file);
+                        break;
+                    case SAVE_CLOUD: if (activity instanceof MainActivity) ((MainActivity) activity).showCloudSave(file); break;
+                    default: break;
                 }
-                grouped.put(array.optJSONObject(i));
-            }
-            StringBuilder structure = new StringBuilder(displayMessageId(value));
-            boolean waitingForAnswer = AIAssistantQuestionConversation.waiting(value,
-                state == null ? null : state.data.optJSONArray("questions"));
-            structure.append(videoCircleAvailable).append(value.optBoolean("questionProjection"))
-                .append(value.optBoolean("fragmentContinues")).append(waitingForAnswer);
-            for (String groupId : groupParts.keySet())
-                structure.append(groupId).append(expanded.contains(groupId));
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject part = array.optJSONObject(i);
-                if (part == null || part.optString("kind").equals("reasoning")) continue;
-                structure.append(part.optString("id")).append(part.optString("kind"))
-                    .append(isRemoteImagePart(part))
-                    .append(expanded.contains(part.optString("id")))
-                    .append(mediaFromToolOutput(part) != null).append(fileFromToolOutput(part) != null);
-            }
-            JSONArray inlineMedia = value.optJSONArray("inline_media");
-            if (inlineMedia != null)
-                for (int i = 0; i < inlineMedia.length(); i++) {
-                    JSONObject item = inlineMedia.optJSONObject(i);
-                    if (item != null) structure.append(item.optString("path"))
-                        .append(displayFile(item.optString("path")) != null);
-                }
-            boolean outgoing = value.optString("role").equals("user");
-            if (!key.equals(structure.toString())) {
-                key = structure.toString();
-                removeAllViews();
-                parts.clear();
-                markdownParts.clear();
-                imageParts.clear();
-                remoteImageCards.clear();
-                videoParts.clear();
-                pdfCards.clear();
-                fileCards.clear();
-                diagnosticCards.clear();
-                mediaCards.clear();
-                status = null;
-                toolSummaries.clear();
-                toolGroups.clear();
-                toolCardIds.clear();
-                toolDetailActions.clear(); toolDetailRestarts.clear(); requestedToolDetails.clear();
-                if (outgoing) {
-                    LinearLayout bubble = column();
-                    TextView body = MaiChatTypography.body(activity);
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject part = array.optJSONObject(i);
-                        if (part == null || !part.optString("kind").equals("quote")) continue;
-                        TextView quote = text("↩  " + part.optString("preview", "已引用消息"), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                        quote.setMaxLines(2);
-                        quote.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                        bubble.addView(quote, matchWrap());
-                    }
-                    bubble.addView(body, matchWrap());
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject part = array.optJSONObject(i);
-                        if (isRemoteImagePart(part)) {
-                            RemoteImageCard card = new RemoteImageCard();
-                            bubble.addView(card, matchWrap());
-                            remoteImageCards.put(part.optString("id"), card);
-                            continue;
-                        }
-                        if (part == null || !part.optString("kind").equals("image") ||
-                            !part.optString("attachment_id").isEmpty()) continue;
-                        ImageView image = new ImageView(activity);
-                        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                        bubble.addView(image, new LayoutParams(dp(220), dp(150)));
-                        imageParts.put(part.optString("id"), image);
-                    }
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject part = array.optJSONObject(i);
-                        if (part == null || !part.optString("kind").equals("video") ||
-                            !part.optString("attachment_id").isEmpty()) continue;
-                        LinearLayout video = column();
-                        bubble.addView(video, matchWrap());
-                        videoParts.put(part.optString("id"), video);
-                    }
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject part = array.optJSONObject(i);
-                        if (part == null || part.optString("attachment_id").isEmpty()) continue;
-                        String kind = part.optString("kind");
-                        String name = part.optString("name","附件");
-                        String label = "下载" + (kind.equals("image") ? "图片" :
-                            kind.equals("video") ? "视频" :
-                            kind.equals("audio") ? "音频" : "文件") + " · " + name;
-                        Button download = button(label,label,null);
-                        download.setOnClickListener(clicked -> {
-                            download.setEnabled(false);
-                            download.setText("正在下载 · " + name);
-                            controller.downloadRemoteAttachment(part, received -> {
-                                download.setEnabled(true);
-                                download.setText(label);
-                                if (received == null) return;
-                                if ((kind.equals("image") || kind.equals("video")) &&
-                                    activity instanceof MainActivity &&
-                                    ((MainActivity) activity).openAgentMedia(
-                                        received.file.getAbsolutePath(),kind.equals("video"),
-                                        new ArrayList<>())) return;
-                                try {
-                                    Uri uri = FileProvider.getUriForFile(activity,
-                                        activity.getPackageName() + ".files",received.file);
-                                    Intent share = new Intent(Intent.ACTION_SEND);
-                                    share.setType(received.contentType);
-                                    share.putExtra(Intent.EXTRA_STREAM,uri);
-                                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                    activity.startActivity(Intent.createChooser(share,
-                                        "打开或保存会话附件"));
-                                } catch (Exception failure) {
-                                    Toast.makeText(activity,"无法打开附件",Toast.LENGTH_SHORT).show();
-                                }
-                            });
-                        });
-                        bubble.addView(download,matchWrap());
-                    }
-                    bubble.setPadding(dp(12), dp(10), dp(12), dp(10));
-                    bubble.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 16, activity));
-                    LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                    lp.gravity = Gravity.END;
-                    lp.leftMargin = dp(28);
-                    addView(bubble, lp);
-                    TextView quoteAction = text("↩  引用", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                    quoteAction.setContentDescription("引用这条消息");
-                    quoteAction.setOnClickListener(view -> beginQuote(value));
-                    LayoutParams quoteLayout = matchWrap();
-                    quoteLayout.gravity = Gravity.END;
-                    quoteLayout.topMargin = dp(4);
-                    addView(quoteAction, quoteLayout);
-                    parts.put("user", body);
-                } else {
-                    for (int i = 0; i < array.length(); i++) {
-                        JSONObject part = array.optJSONObject(i);
-                        if (part == null) continue;
-                        String id = part.optString("id"), kind = part.optString("kind");
-                        if (isRemoteImagePart(part)) {
-                            RemoteImageCard card = new RemoteImageCard();
-                            remoteImageCards.put(id, card);
-                            addView(card, matchWrap());
-                            continue;
-                        }
-                        boolean deliveredMedia = kind.equals("tool") &&
-                            (mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null);
-                        // 思考正文不创建视图；本行底部的状态文字已足够提示进度。
-                        if (kind.equals("reasoning"))
-                            continue;
-                        String toolGroupId = toolGroupIds[i];
-                        LinearLayout toolDetails = toolGroups.get(toolGroupId);
-                        if (kind.equals("tool") && !deliveredMedia && !toolGroups.containsKey(toolGroupId)) {
-                            TextView toolSummary = ToolCallPresentation.groupSummary(activity);
-                            toolSummary.setContentDescription(toolGroupTitle(groupParts.get(toolGroupId)));
-                            toolSummary.setOnClickListener(v -> {
-                                if (!expanded.add(toolGroupId)) expanded.remove(toolGroupId);
-                                adapter.notifyDataSetChanged();
-                            });
-                            addView(toolSummary, ToolCallPresentation.groupSummaryLayout(activity));
-                            toolDetails = column();
-                            toolDetails.setPadding(0, 0, 0, 0);
-                            toolDetails.setVisibility(expanded.contains(toolGroupId) ? VISIBLE : GONE);
-                            addView(toolDetails, matchWrap());
-                            toolSummaries.put(toolGroupId, toolSummary);
-                            toolGroups.put(toolGroupId, toolDetails);
-                        }
-                        if (kind.equals("question_answer")) {
-                            TextView answer = MaiChatTypography.body(activity);
-                            answer.setTextIsSelectable(true);
-                            answer.setPadding(dp(12), dp(10), dp(12), dp(10));
-                            answer.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 16, activity));
-                            parts.put(id, answer);
-                            LayoutParams answerLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                            answerLayout.gravity = Gravity.END;
-                            answerLayout.leftMargin = dp(28);
-                            answerLayout.bottomMargin = dp(12);
-                            addView(answer, answerLayout);
-                            continue;
-                        }
-                        if (kind.equals("text")) {
-                            MarkdownContentView content = new MarkdownContentView(activity);
-                            markdownParts.put(id, content);
-                            LayoutParams contentLayout = matchWrap();
-                            contentLayout.bottomMargin = dp(12);
-                            addView(content, contentLayout);
-                            continue;
-                        }
-                        // 每次工具调用保留原摘要/详情及监听器，只增加外层卡片；
-                        // 交付媒体和普通消息不进入工具卡片样式。
-                        LinearLayout toolCardHost = toolDetails;
-                        boolean toolCard = kind.equals("tool") && !deliveredMedia;
-                        if (toolCard) {
-                            toolCardIds.add(id);
-                            toolCardHost = column();
-                            ToolCallPresentation.applyCard(toolCardHost);
-                            toolDetails.addView(toolCardHost, ToolCallPresentation.cardLayout(activity));
-                        }
-                        TextView view = text("", toolCard ? MaiChatTypographyTokens.Role.DETAIL
-                            : MaiChatTypographyTokens.Role.METADATA, toolCard ? MaiChatTheme.TEXT : MaiChatTheme.SECONDARY);
-                        if (toolCard) ToolCallPresentation.applyTitle(view);
-                        parts.put(id, view);
-                        LayoutParams lp = toolCard ? ToolCallPresentation.contentLayout(activity) : matchWrap();
-                        if (!toolCard) lp.bottomMargin = dp(12);
-                        if (toolCard) toolCardHost.addView(view, lp);
-                        else addView(view, lp);
-                        if (!kind.equals("text"))
-                            view.setOnClickListener(v -> {
-                                if (!expanded.add(id))
-                                    expanded.remove(id);
-                                adapter.notifyDataSetChanged();
-                            });
-                        if (expanded.contains(id)) {
-                            TextView detail = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                            detail.setTextIsSelectable(true);
-                            detail.setTypeface(android.graphics.Typeface.MONOSPACE);
-                            if (toolCard) ToolCallPresentation.applyDetail(detail);
-                            parts.put(id + ":detail", detail);
-                            if (toolCard) toolCardHost.addView(detail, lp);
-                            else addView(detail, lp);
-                            if (kind.equals("tool") && part.optBoolean("detailsAvailable")
-                                && !AIAssistantToolDetails.hasInlineDetails(part)) {
-                                for (String field : AIAssistantToolDetails.FIELDS) {
-                                    Button load = button("", "读取工具" + AIAssistantToolDetails.fieldTitle(field), clicked -> {
-                                        JSONObject current = currentToolPart(id);
-                                        if (current != null) controller.loadToolDetail(state, message.optString("id"), current, field, true, true);
-                                    });
-                                    toolDetailActions.put(id + ":" + field, load);
-                                    if (!deliveredMedia) toolCardHost.addView(load, matchWrap());
-                                    else addView(load, matchWrap());
-                                    Button restart = button("从头读取" + AIAssistantToolDetails.fieldTitle(field),
-                                        "从头读取工具" + AIAssistantToolDetails.fieldTitle(field), clicked -> {
-                                            JSONObject current = currentToolPart(id);
-                                            if (current != null) controller.loadToolDetail(state, message.optString("id"), current, field, false, true);
-                                        });
-                                    restart.setVisibility(GONE);
-                                    toolDetailRestarts.put(id + ":" + field, restart);
-                                    if (!deliveredMedia) toolCardHost.addView(restart, matchWrap());
-                                    else addView(restart, matchWrap());
-                                }
-                            }
-                        }
-                        if (kind.equals("tool")) {
-                            Button preview = button("预览 PDF", "预览生成的 PDF", clicked -> {
-                                Object stored = clicked.getTag();
-                                if (!(stored instanceof String)) return;
-                                File pdf = controller.workspaceFile((String) stored);
-                                PdfPreviewDialog.show(activity, pdf,
-                                    controller.workspaceDirectoryForPreview());
-                            });
-                            preview.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                            preview.setPadding(dp(12), 0, dp(12), 0);
-                            preview.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
-                            preview.setVisibility(GONE);
-                            pdfCards.put(id, preview);
-                            LayoutParams cardLayout = matchWrap();
-                            cardLayout.bottomMargin = dp(12);
-                            addView(preview, cardLayout);
-                            Button diagnostic = button("分享排障日志", "分享导出的 TXT 日志", clicked -> {
-                                Object stored = clicked.getTag();
-                                if (!(stored instanceof String)) return;
-                                File report = controller.workspaceFile((String) stored);
-                                if (report != null && report.isFile()) shareDiagnosticFile(report);
-                            });
-                            diagnostic.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                            diagnostic.setPadding(dp(12), 0, dp(12), 0);
-                            diagnostic.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
-                            diagnostic.setVisibility(GONE);
-                            diagnosticCards.put(id, diagnostic);
-                            LayoutParams diagnosticLayout = matchWrap();
-                            diagnosticLayout.bottomMargin = dp(12);
-                            addView(diagnostic, diagnosticLayout);
-                            Button fileCard = button("文件", "查看或保存本轮文件", clicked -> {
-                                Object stored = clicked.getTag();
-                                if (!(stored instanceof JSONObject)) return;
-                                JSONObject artifact = (JSONObject) stored;
-                                File file = validatedAgentFile(artifact);
-                                if (file == null) {
-                                    Toast.makeText(activity, "文件已移动或不可用", Toast.LENGTH_SHORT).show();
-                                    return;
-                                }
-                                if (artifact.optString("mime_type").equals("application/pdf")) {
-                                    PdfPreviewDialog.show(activity, file, controller.workspaceDirectoryForPreview());
-                                } else if (MarkdownPreviewDialog.isMarkdown(artifact.optString("mime_type"),
-                                               artifact.optString("name"))) {
-                                    MarkdownPreviewDialog.show(activity, file, controller.workspaceDirectoryForPreview(),
-                                        artifact.optString("name"), artifact.optString("mime_type"));
-                                } else {
-                                    // 与普通附件一样显式选择打开/保存；交付卡片本身不执行或上传文件。
-                                    try {
-                                        Uri uri = FileProvider.getUriForFile(activity,
-                                            activity.getPackageName() + ".files", file);
-                                        Intent share = new Intent(Intent.ACTION_SEND);
-                                        share.setType(artifact.optString("mime_type", "application/octet-stream"));
-                                        share.putExtra(Intent.EXTRA_STREAM, uri);
-                                        share.setClipData(ClipData.newUri(activity.getContentResolver(), file.getName(), uri));
-                                        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                        activity.startActivity(Intent.createChooser(share, "打开或保存文件"));
-                                    } catch (Exception failure) {
-                                        Toast.makeText(activity, "无法打开文件", Toast.LENGTH_SHORT).show();
-                                    }
-                                }
-                            });
-                            fileCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                            fileCard.setAllCaps(false);
-                            fileCard.setPadding(dp(12), dp(10), dp(12), dp(10));
-                            fileCard.setBackground(MaiChatTheme.bordered(
-                                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
-                            fileCard.setVisibility(GONE);
-                            fileCards.put(id, fileCard);
-                            LayoutParams fileLayout = matchWrap();
-                            fileLayout.bottomMargin = dp(12);
-                            addView(fileCard, fileLayout);
-                            LinearLayout media = column();
-                            media.setVisibility(GONE);
-                            mediaCards.put(id, media);
-                            LayoutParams mediaLayout = matchWrap();
-                            mediaLayout.bottomMargin = dp(12);
-                            addView(media, mediaLayout);
-                        }
-                    }
-                    status = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                    // Runtime progress occupies the existing metadata line; a
-                    // long wait/count must not grow a historical row or displace
-                    // its reading anchor on narrow screens or larger fonts.
-                    status.setSingleLine(true);
-                    status.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    LinearLayout footer = row();
-                    footer.setGravity(Gravity.CENTER_VERTICAL);
-                    footer.addView(status, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-                    TextView quoteAction = text("↩  引用", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-                    quoteAction.setContentDescription("引用这条消息");
-                    quoteAction.setOnClickListener(view -> beginQuote(value));
-                    // 后代问题是父页的显示投影，其真实消息属于另一个会话，不能按父会话引用。
-                    quoteAction.setVisibility(value.optBoolean("questionProjection") ? GONE : VISIBLE);
-                    footer.addView(quoteAction, new LayoutParams(
-                        LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-                    footer.setVisibility(value.optBoolean("fragmentContinues") || waitingForAnswer ? GONE : VISIBLE);
-                    addView(footer, matchWrap());
-                    status.setOnClickListener(v -> {
-                        String text = AIAssistantQuestionConversation.copyText(message);
-                        ((ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE))
-                            .setPrimaryClip(ClipData.newPlainText("AI 回复", text));
+            });
+        }
+        private void readMedia(MessagePresentation.Binding binding, MessagePresentation.Media media,
+                java.util.function.BiConsumer<File, String> completed) {
+            if (!current(binding)) return;
+            AIAssistantController.State clicked = state;
+            if (clicked.remoteSession != null) {
+                JSONObject part = sourcePart(media.source);
+                if (part != null && media.kind == MessagePresentation.MediaKind.IMAGE && part.has("remoteImage")) {
+                    controller.loadRemoteImage(clicked, media.source.messageId, part, (file, error) -> {
+                        if (current(binding)) completed.accept(file, error);
                     });
-                }
-                addInlineMediaCards(inlineMedia);
-            }
-            for (Map.Entry<String, JSONArray> group : groupParts.entrySet()) {
-                String toolGroupId = group.getKey();
-                TextView toolSummary = toolSummaries.get(toolGroupId);
-                if (toolSummary == null) continue;
-                String title = toolGroupTitle(group.getValue());
-                toolSummary.setText(toolDisclosureText("⌘  " + title + (expanded.contains(toolGroupId) ? "  ⌄" : "  ›")));
-                toolSummary.setContentDescription(title);
-            }
-            if (outgoing) {
-                StringBuilder body = new StringBuilder();
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject part = array.optJSONObject(i);
-                    if (part.optString("kind").equals("text")) body.append(part.optString("text"));
-                    if (part.optString("kind").equals("image")) {
-                        ImageView image = imageParts.get(part.optString("id"));
-                        File file = displayFile(part.optString("path"));
-                        if (image != null && file != null) {
-                            MessageImageLoader.load(file.getPath(), dp(220), dp(150), image,
-                                () -> image.setContentDescription("图片无法显示"));
-                            image.setOnClickListener(view -> {
-                                if (activity instanceof MainActivity)
-                                    ((MainActivity) activity).openAgentMedia(
-                                        file.getAbsolutePath(), false, mediaPlaylist(), view);
-                            });
-                        }
-                    }
-                    if (part.optString("kind").equals("video")) {
-                        LinearLayout card = videoParts.get(part.optString("id"));
-                        File file = displayFile(part.optString("path"));
-                        if (card != null) {
-                            boolean playable = file != null;
-                            if (playable && !file.getPath().equals(card.getTag())) {
-                                card.setTag(file.getPath());
-                                showAgentMediaCard(card, file, "video", "");
-                            } else if (!playable && !"missing".equals(card.getTag())) {
-                                card.setTag("missing");
-                                card.removeAllViews();
-                                card.addView(text("视频文件已丢失", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY), matchWrap());
-                            }
-                        }
-                    }
-                }
-                TextView userText = parts.get("user");
-                String visible = mediaDisplayText(body.toString(),
-                    !imageParts.isEmpty() || !videoParts.isEmpty() || !remoteImageCards.isEmpty());
-                userText.setText(visible);
-                userText.setVisibility(visible.isEmpty() ? GONE : VISIBLE);
-            } else
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject part = array.optJSONObject(i);
-                    String id = part.optString("id"), kind = part.optString("kind");
-                    if (kind.equals("question_answer")) {
-                        TextView answer = parts.get(id);
-                        if (answer != null) answer.setText(part.optString("text"));
-                    } else if (kind.equals("text")) {
-                        MarkdownContentView content = markdownParts.get(id);
-                        if (content == null) continue;
-                        String source = part.optString("text");
-                        content.setVisibility(source.isEmpty() ? GONE : VISIBLE);
-                        if (!source.equals(content.getContentDescription())) {
-                            content.setContentDescription(source);
-                            MarkdownRenderer.bindStreaming(content, source);
-                        }
-                    } else {
-                        TextView view = parts.get(id);
-                        if (view == null) continue;
-                        String stage = seedanceToolStage(part);
-                        String statusText = toolStatus(part.optString("state"));
-                        String caption = statusText + " " + (stage == null ? part.optString("tool") : stage)
-                            + (expanded.contains(id) ? "  ⌄" : "  ›");
-                        view.setText(toolCardIds.contains(id)
-                            ? toolCardText(caption, statusText, part.optString("state"))
-                            : stage == null ? statusText + " " + part.optString("tool") + "  ›" : stage + "  ›");
-                        TextView detail = parts.get(id + ":detail");
-                        if (detail != null) {
-                            JSONObject allDetails = state.data.optJSONObject("toolDetails");
-                            JSONObject cached = allDetails == null ? null : allDetails.optJSONObject(
-                                AIAssistantToolDetails.key(value.optString("id"), id));
-                            detail.setText(AIAssistantToolDetails.displayText(part, cached));
-                            for (String field : AIAssistantToolDetails.FIELDS) {
-                                Button load = toolDetailActions.get(id + ":" + field);
-                                if (load == null) continue;
-                                JSONObject page = cached == null ? null : cached.optJSONObject(field);
-                                boolean loading = page != null && page.optBoolean("loading");
-                                load.setEnabled(!loading);
-                                load.setText((page != null && page.optBoolean("hasMore") ? "继续加载" :
-                                    page != null && page.has("error") ? "重试读取" : "重新读取")
-                                    + AIAssistantToolDetails.fieldTitle(field));
-                                Button restart = toolDetailRestarts.get(id + ":" + field);
-                                if (restart != null) {
-                                    restart.setVisibility(page != null && page.optBoolean("prefixOmitted")
-                                        && page.optBoolean("hasMore") ? VISIBLE : GONE);
-                                    restart.setEnabled(!loading);
-                                }
-                            }
-                            if (part.optBoolean("detailsAvailable") && !AIAssistantToolDetails.hasInlineDetails(part)) {
-                                String request = AIAssistantToolDetails.key(value.optString("id"), id);
-                                String revision = part.optString("detailRevision");
-                                if (!revision.equals(requestedToolDetails.put(request, revision)))
-                                    controller.loadToolDetails(state, value.optString("id"), part);
-                            }
-                        }
-                        Button pdfCard = pdfCards.get(id);
-                        if (pdfCard != null) {
-                            String path = pdfPathFromToolOutput(part);
-                            pdfCard.setVisibility(path == null ? GONE : VISIBLE);
-                            if (path != null) {
-                                pdfCard.setTag(path);
-                                pdfCard.setText("PDF  " + new File(path).getName() + "  ·  预览");
-                            }
-                        }
-                        Button diagnosticCard = diagnosticCards.get(id);
-                        if (diagnosticCard != null) {
-                            String path = diagnosticPathFromToolOutput(part);
-                            File report = path == null ? null : displayFile(path);
-                            long bytes = path == null ? 0 : displayFileBytes(path);
-                            boolean available = report != null && bytes > 0 && bytes <= 20L * 1024 * 1024;
-                            diagnosticCard.setVisibility(available ? VISIBLE : GONE);
-                            if (available) {
-                                diagnosticCard.setTag(path);
-                                diagnosticCard.setText("排障日志  " + report.getName() + "  ·  分享");
-                            }
-                        }
-                        Button fileCard = fileCards.get(id);
-                        if (fileCard != null) {
-                            JSONObject artifact = fileFromToolOutput(part);
-                            fileCard.setVisibility(artifact == null ? GONE : VISIBLE);
-                            if (artifact != null) {
-                                String name = artifact.optString("name");
-                                setFileCardLabel(fileCard, artifact, true);
-                                fileCard.setContentDescription("文件 " + name);
-                                fileCard.setTag(artifact);
-                                fileCard.setEnabled(true);
-                                int generation = artifactPreviewGeneration;
-                                long accountGeneration = MaiChatAuthClient.shared(activity).accountSessionGeneration();
-                                String owner = messageOwner(state);
-                                String thumbnailOwner = new JSONArray().put(accountGeneration).put(owner)
-                                    .put(displayMessageId(message)).put(id).put(artifact.optString("path")).toString();
-                                // Resolver/file access is deferred; a recycled row, changed account or
-                                // away/back session transition cannot receive the previous document.
-                                artifactThumbnails.bind(fileCard, thumbnailOwner, name,
-                                    artifact.optString("mime_type"), artifact.optLong("bytes"),
-                                    controller.workspaceDirectoryForPreview(), () -> validatedAgentFile(artifact),
-                                    () -> generation == artifactPreviewGeneration && owner.equals(messageOwner(state))
-                                        && accountGeneration == MaiChatAuthClient.shared(activity).accountSessionGeneration(),
-                                    available -> {
-                                        setFileCardLabel(fileCard, artifact, available);
-                                        fileCard.setEnabled(available);
-                                    });
-                            } else {
-                                artifactThumbnails.clear(fileCard);
-                            }
-                        }
-                        LinearLayout mediaCard = mediaCards.get(id);
-                        if (mediaCard != null) {
-                            JSONObject artifact = mediaFromToolOutput(part);
-                            String path = artifact == null ? "" : artifact.optString("path");
-                            String type = artifact == null ? "" : artifact.optString("type");
-                            File file = path.isEmpty() ? null : displayFile(path);
-                            boolean available = file != null;
-                            mediaCard.setVisibility(available ? VISIBLE : GONE);
-                            if (available && !file.getPath().equals(mediaCard.getTag())) {
-                                mediaCard.setTag(file.getPath());
-                                showAgentMediaCard(mediaCard, file, type,
-                                    artifact.optString("caption"), part);
-                            }
-                            if (available && part.optString("tool").equals("agent_send_media")) {
-                                view.setVisibility(GONE);
-                                if (detail != null) detail.setVisibility(GONE);
-                            }
-                        }
-                    }
-                }
-            updateTime();
-            bindRemoteImages();
-            if (!outgoing) updateImagePartSpacing();
-        }
-        private boolean isImagePartView(View view) {
-            if (view instanceof RemoteImageCard) return true;
-            if (!(view instanceof ViewGroup)) return false;
-            ViewGroup group = (ViewGroup) view;
-            return group.getChildCount() > 0 && group.getChildAt(0) instanceof MaiImageMessageRow;
-        }
-        private void updateImagePartSpacing() {
-            // AIMessageRow on iOS uses one 14pt outer gap. Keep that space
-            // outside the fitted image, and fill only what a preceding text's
-            // existing bottom margin does not already provide.
-            int gap = dp(14);
-            View previous = null;
-            boolean previousImage = false;
-            for (int index = 0; index < getChildCount(); index++) {
-                View child = getChildAt(index);
-                if (child.getVisibility() == GONE) continue;
-                boolean image = isImagePartView(child);
-                LayoutParams layout = (LayoutParams) child.getLayoutParams();
-                if (image) {
-                    int top = previous == null || previousImage ? 0
-                        : Math.max(0, gap - ((LayoutParams) previous.getLayoutParams()).bottomMargin);
-                    if (layout.topMargin != top) {
-                        layout.topMargin = top;
-                        child.setLayoutParams(layout);
-                    }
-                } else if (mediaCards.containsValue(child)
-                        && (layout.topMargin != 0 || layout.bottomMargin != dp(12))) {
-                    // Rebinding an image artifact as other media restores the
-                    // ordinary media block margins rather than retaining a gap.
-                    layout.topMargin = 0;
-                    layout.bottomMargin = dp(12);
-                    child.setLayoutParams(layout);
-                }
-                if (previousImage) {
-                    LayoutParams before = (LayoutParams) previous.getLayoutParams();
-                    int bottom = Math.max(0, gap - layout.topMargin);
-                    if (before.bottomMargin != bottom) {
-                        before.bottomMargin = bottom;
-                        previous.setLayoutParams(before);
-                    }
-                }
-                previous = child;
-                previousImage = image;
-            }
-            if (previousImage) {
-                LayoutParams last = (LayoutParams) previous.getLayoutParams();
-                if (last.bottomMargin != 0) {
-                    last.bottomMargin = 0;
-                    previous.setLayoutParams(last);
-                }
-            }
-        }
-        private void bindRemoteImages() {
-            JSONArray values = message == null ? null : message.optJSONArray("parts");
-            if (values == null || state == null) return;
-            for (int i = 0; i < values.length(); i++) {
-                JSONObject part = values.optJSONObject(i);
-                RemoteImageCard card = part == null ? null : remoteImageCards.get(part.optString("id"));
-                if (card != null) bindRemoteImage(card, state, message.optString("id"), part);
-            }
-        }
-        private JSONObject currentToolPart(String id) {
-            JSONArray values = message == null ? null : message.optJSONArray("parts");
-            if (values != null) for (int i = 0; i < values.length(); i++) {
-                JSONObject part = values.optJSONObject(i);
-                if (part != null && id.equals(part.optString("id"))) return part;
-            }
-            return null;
-        }
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
-            if (message == null) {
-                int viewport = list.getHeight() - list.getPaddingTop() - list.getPaddingBottom();
-                if (viewport > getMeasuredHeight())
-                    setMeasuredDimension(getMeasuredWidth(), viewport);
-            }
-        }
-        private void addInlineMediaCards(JSONArray items) {
-            if (items == null) return;
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null) continue;
-                String path = item.optString("path");
-                String kind = item.optString("kind");
-                if (path.isEmpty()) continue;
-                File file = displayFile(path);
-                if (file == null) continue;
-                if (kind.equals("audio")) {
-                    LinearLayout audio = column();
-                    audio.setTag(path);
-                    showAgentMediaCard(audio, file, "audio", "");
-                    LayoutParams layout = matchWrap();
-                    layout.bottomMargin = dp(8);
-                    addView(audio, layout);
-                } else if (kind.equals("video")) {
-                    LinearLayout video = column();
-                    video.setTag(file.getPath());
-                    showAgentMediaCard(video, file, "video", "");
-                    LayoutParams layout = matchWrap();
-                    layout.bottomMargin = dp(8);
-                    addView(video, layout);
-                }
-            }
-        }
-        void updateTime() {
-            if (status == null || message == null)
+                } else if (part != null && !part.optString("attachment_id").isEmpty()) {
+                    controller.downloadRemoteAttachment(part, received -> { if (current(binding)) completed.accept(received == null ? null : received.file,
+                        received == null ? "附件下载失败" : ""); });
+                } else completed.accept(null, "文件保存在所属设备，尚无可用的附件回执");
                 return;
-            long done = message.optLong("completed"), start = message.optLong("created");
-            AIAssistantController.ModelRetry retry = controller.modelRetry(state);
-            boolean showRetry = retry != null && owner.equals(messageOwner(state))
-                && state.retryMessageId.equals(message.optString("id"))
-                && message.optBoolean("active") && !message.optBoolean("questionProjection")
-                && !message.optBoolean("fragmentContinues");
-            String value = showRetry ? retry.text() : message.optBoolean("active")
-                    ? "正在思考 · " + Math.max(0, (System.currentTimeMillis() - start) / 1000) + " 秒"
-                    : done == 0 ? "已中断 · 复制"
-                                : "用时 " + Math.max(0, (done - start) / 1000) + " 秒 · 复制";
-            if (!value.contentEquals(status.getText())) status.setText(value);
-            status.setContentDescription(value);
-        }
-    }
-    // 只改变绘制样式；底层文字和可访问描述仍保留原状态/工具名，不影响复制或分组。
-    private CharSequence toolDisclosureText(String value) {
-        return ToolCallPresentation.disclosureText(value);
-    }
-    private CharSequence toolCardText(String value, String status, String state) {
-        return ToolCallPresentation.cardText(activity, value, status, state);
-    }
-    private String toolStatus(String state) {
-        return state.equals("completed") ? "已完成"
-            : state.equals("canceled")   ? "已取消"
-            : state.equals("error")      ? "失败"
-            : state.equals("pending")    ? "等待授权"
-                                         : "正在运行";
-    }
-    // 使用本次快照更新状态，不持有上一次 JSONObject；空正文也是后续流式正文的边界。
-    static Map<String, JSONArray> adjacentToolRuns(JSONArray parts) {
-        Map<String, JSONArray> result = new LinkedHashMap<>();
-        JSONArray run = null;
-        if (parts == null) return result;
-        for (int index = 0; index < parts.length(); index++) {
-            JSONObject part = parts.optJSONObject(index);
-            if (part == null || !part.optString("kind").equals("tool") ||
-                mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null) {
-                run = null;
-                continue;
             }
-            if (run == null) {
-                run = new JSONArray();
-                result.put(part.optString("id"), run);
-            }
-            run.put(part);
+            controller.readPresentationFile(clicked, media.originalPath, (prepared, error) -> {
+                if (!current(binding)) return;
+                if (prepared == null) { completed.accept(null, error); return; }
+                if (media.expectedBytes > 0 && (prepared.bytes != media.expectedBytes || !prepared.file.getName().equals(media.displayName))
+                    || media.actions.contains(MessagePresentation.MediaAction.SHARE_DIAGNOSTIC) && prepared.bytes > 20L * 1024 * 1024) {
+                    completed.accept(null, "文件已移动或不可用"); return;
+                }
+                completed.accept(prepared.file, "");
+            });
         }
-        return result;
-    }
-
-    static String toolGroupTitle(JSONArray parts) {
-        if (parts == null) return "";
-        int count = 0;
-        boolean running = false, pending = false, failed = false;
-        boolean canceled = false, allCanceled = true;
-        Map<String, Integer> names = new LinkedHashMap<>();
-        for (int i = 0; i < parts.length(); i++) {
-            JSONObject part = parts.optJSONObject(i);
-            if (part == null || !part.optString("kind").equals("tool") ||
-                mediaFromToolOutput(part) != null || fileFromToolOutput(part) != null) continue;
-            count++;
-            String name = part.optString("tool", "工具");
-            names.put(name, names.getOrDefault(name, 0) + 1);
-            String state = part.optString("state");
-            running |= state.equals("running");
-            pending |= state.equals("pending");
-            failed |= state.equals("error");
-            canceled |= state.equals("canceled");
-            allCanceled &= state.equals("canceled");
-        }
-        if (count == 0) return "";
-        String status = running ? "运行中" : pending ? "等待授权" : failed ? "有失败"
-            : allCanceled ? "已取消" : canceled ? "部分取消" : "已完成";
-        StringBuilder title = new StringBuilder("工具调用 ").append(count).append(" 次，").append(status);
-        for (Map.Entry<String, Integer> name : names.entrySet())
-            title.append(" · ").append(name.getKey()).append(" ×").append(name.getValue());
-        return title.toString();
-    }
-    private String seedanceToolStage(JSONObject part) {
-        if (!part.optString("tool").equals("seedance_video")) return null;
-        JSONObject input;
-        JSONObject output;
-        try { input = toolJson.read(part.optString("input", "{}")); }
-        catch (Exception ignored) { input = new JSONObject(); }
-        try { output = toolJson.read(part.optString("output", "{}")); }
-        catch (Exception ignored) { output = new JSONObject(); }
-        if (part.optString("state").equals("error")) return "人物替换 · 当前阶段失败";
-        String action = input.optString("action");
-        if (action.equals("prepare")) {
-            if (part.optString("state").equals("running"))
-                return "人物替换 · 正在准备素材";
-            if (output.optString("status").equals("processing"))
-                return "人物替换 · 素材处理中";
-            if (output.optString("status").equals("ready"))
-                return "人物替换 · 素材已 Active";
-        }
-        if (action.equals("delegate") || action.equals("revise")) {
-            if (part.optString("state").equals("pending"))
-                return "人物替换 · 等待付费确认";
-            String status = output.optString("status");
-            if (status.equals("queued")) return "人物替换 · 云端排队中";
-            if (status.equals("running")) return "人物替换 · 云端生成中";
-            if (status.equals("succeeded")) return "人物替换 · 已完成";
-            return "人物替换 · 正在提交";
-        }
-        if (action.equals("continue")) {
-            String status = output.optString("status");
-            if (status.equals("queued")) return "人物替换 · 云端排队中";
-            if (status.equals("running")) return "人物替换 · 云端生成中";
-            if (status.equals("succeeded")) return "人物替换 · 已完成";
-        }
-        return null;
-    }
-    static String pdfPathFromToolOutput(JSONObject part) {
-        if (!part.optString("tool").equals("generate_pdf")
-            || !part.optString("state").equals("completed")) return null;
-        String output = part.optString("output");
-        try {
-            JSONObject artifact = toolJson.read(output);
-            String path = artifact.optString("path");
-            if (artifact.optString("mime_type").equals("application/pdf")
-                && path.toLowerCase(Locale.ROOT).endsWith(".pdf")) return path;
-        } catch (org.json.JSONException ignored) { }
-        int end = output.lastIndexOf(" (");
-        if (output.startsWith("Created ") && output.endsWith(" bytes).") && end > 8) {
-            String path = output.substring(8, end);
-            if (path.toLowerCase(Locale.ROOT).endsWith(".pdf")) return path;
-        }
-        return null;
-    }
-    static String diagnosticPathFromToolOutput(JSONObject part) {
-        if (!part.optString("tool").equals("mobile_export_diagnostics")
-            || !part.optString("state").equals("completed")) return null;
-        try {
-            JSONObject artifact = toolJson.read(part.optString("output"));
-            String path = artifact.optString("path");
-            if (artifact.optString("mime_type").equals("text/plain")
-                && path.equals(new File(path).getName())
-                && path.startsWith("maichat-diagnostics-")
-                && path.toLowerCase(Locale.ROOT).endsWith(".txt")
-                && artifact.optLong("bytes") > 0
-                && artifact.optLong("bytes") <= 20L * 1024 * 1024) return path;
-        } catch (org.json.JSONException ignored) { }
-        return null;
-    }
-    private void shareDiagnosticFile(File file) {
-        Uri uri = FileProvider.getUriForFile(activity,
-            activity.getPackageName() + ".files", file);
-        Intent share = new Intent(Intent.ACTION_SEND);
-        share.setType("text/plain");
-        share.putExtra(Intent.EXTRA_STREAM, uri);
-        share.setClipData(ClipData.newUri(activity.getContentResolver(),
-            "MaiChat diagnostic log", uri));
-        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        activity.startActivity(Intent.createChooser(share, "分享 MaiChat 排障日志"));
-    }
-    static JSONObject mediaFromToolOutput(JSONObject part) {
-        if (!part.optString("tool").equals("agent_send_media")
-            || !part.optString("state").equals("completed")) return null;
-        try {
-            JSONObject artifact = toolJson.read(part.optString("output"));
-            String type = artifact.optString("type");
-            if (artifact.optString("delivery").equals("current_ai_session")
-                && !artifact.optString("path").isEmpty()
-                && (type.equals("image") || type.equals("video") || type.equals("audio"))
-                && artifact.optString("mime_type").startsWith(type + "/")) return artifact;
-        } catch (org.json.JSONException ignored) { }
-        return null;
-    }
-
-    static JSONObject fileFromToolOutput(JSONObject part) {
-        if (!part.optString("tool").equals("agent_send_file") ||
-            !part.optString("state").equals("completed")) return null;
-        try {
-            JSONObject artifact = toolJson.read(part.optString("output"));
-            // 七个契约字段须保留原生类型，不能把畸形历史输出强转为文件路径或说明。
-            // 附加字段不参与本地文件授权；实际访问仍在点击时重新解析当前工作区。
-            for (String field : new String[]{"delivery", "type", "path", "name", "mime_type", "caption"})
-                if (!(artifact.opt(field) instanceof String)) return null;
-            String path = artifact.getString("path");
-            Object rawBytes = artifact.opt("bytes");
-            if (!artifact.optString("delivery").equals("current_ai_session") ||
-                !artifact.optString("type").equals("file") || path.isEmpty() ||
-                // Core 返回通用相对路径，检查不能依赖运行 JVM 的 Windows/Android 差异。
-                path.startsWith("/") || path.indexOf('\\') >= 0 || path.matches("[A-Za-z]:/.*") ||
-                new File(path).isAbsolute() || path.indexOf(0) >= 0 ||
-                !new File(path).getName().equals(artifact.optString("name")) ||
-                artifact.optString("mime_type").isEmpty() ||
-                (!(rawBytes instanceof Integer) && !(rawBytes instanceof Long))) return null;
-            for (String component : path.split("/")) if (component.equals("..")) return null;
-            Number bytes = (Number) rawBytes;
-            if (bytes.longValue() <= 0 || bytes.longValue() > 512L * 1024 * 1024) return null;
-            return artifact;
-        } catch (org.json.JSONException ignored) { return null; }
-    }
-
-    private File validatedAgentFile(JSONObject artifact) {
-        try {
-            File file = controller.workspaceMediaForHost(artifact.optString("path"));
-            if (!file.getName().equals(artifact.optString("name")) ||
-                file.length() != artifact.optLong("bytes")) return null;
+        @Override public File resolveMediaForWorker(MessagePresentation.Binding binding, MessagePresentation.Media media) throws Exception {
+            if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("File authority check on UI thread");
+            if (!ownerCurrentForWorker(binding) || owner.remoteSession != null) throw new IOException("附件所属会话已改变");
+            File file = controller.workspaceMediaForHost(media.originalPath);
+            if (media.expectedBytes > 0 && (file.length() != media.expectedBytes || !file.getName().equals(media.displayName))) throw new IOException("文件已移动或不可用");
             return file;
-        } catch (Exception failure) { return null; }
-    }
-    private void setFileCardLabel(Button card, JSONObject artifact, boolean available) {
-        String caption = artifact.optString("caption");
-        String action = MarkdownPreviewDialog.isMarkdown(artifact.optString("mime_type"), artifact.optString("name"))
-            ? " · 查看或分享" : " · 查看或保存";
-        card.setText(artifact.optString("name") + "\n" + android.text.format.Formatter.formatFileSize(
-            activity, artifact.optLong("bytes")) + (available ? action : " · 文件已移动或不可用")
-            + (caption.isEmpty() ? "" : "\n" + caption));
-    }
-    private List<MainActivity.GalleryItem> mediaPlaylist() {
-        List<MainActivity.GalleryItem> result = new ArrayList<>();
-        if (state == null) return result;
-        Set<String> seen = new HashSet<>();
-        JSONArray all = state.data.optJSONArray("messages");
-        if (all == null) return result;
-        // 与会话里的气泡顺序一致：用户附件、正文媒体、Agent 交付的媒体。
-        for (int i = 0; i < all.length(); i++) {
-            JSONObject message = all.optJSONObject(i);
-            if (message == null) continue;
-            JSONArray parts = message.optJSONArray("parts");
-            boolean outgoing = message.optString("role").equals("user");
-            if (outgoing && parts != null) {
-                for (int j = 0; j < parts.length(); j++) {
-                    JSONObject part = parts.optJSONObject(j);
-                    if (part != null && (part.optString("kind").equals("image")
-                        || part.optString("kind").equals("video")))
-                        addPlayableMedia(result, seen, part.optString("path"),
-                            part.optString("kind").equals("video"));
-                }
+        }
+        @Override public File previewRoot(MessagePresentation.Binding binding) { return controller.workspaceDirectoryForPreview(); }
+        @Override public void observeMedia(MessagePresentation.Binding binding, MessagePresentation.Media media,
+                java.util.function.Consumer<MessagePresentation.Media> updated) {
+            if (!current(binding)) return;
+            mediaUpdates.put(media.key, updated);
+            if (media.kind == MessagePresentation.MediaKind.AUDIO || media.kind == MessagePresentation.MediaKind.VOICE) {
+                VoicePlaybackController audio = activity instanceof MainActivity ? ((MainActivity) activity).messageAudio() : messageAudio;
+                boolean playing = audio != null && audio.isPlaying(MainActivity.audioOwner(binding, media));
+                if (playing != media.playing) updated.accept(media.withPlaying(playing));
             }
-            JSONArray inline = message.optJSONArray("inline_media");
-            if (inline != null) {
-                for (int j = 0; j < inline.length(); j++) {
-                    JSONObject item = inline.optJSONObject(j);
-                    if (item != null && (item.optString("kind").equals("image")
-                        || item.optString("kind").equals("video")))
-                        addPlayableMedia(result, seen, item.optString("path"),
-                            item.optString("kind").equals("video"));
-                }
+            JSONObject part = sourcePart(media.source);
+            if (state.remoteSession == null && (media.kind == MessagePresentation.MediaKind.AUDIO || media.kind == MessagePresentation.MediaKind.VIDEO)
+                && media.local != null && metadataObserved.add(media.key)) {
+                AIAssistantController.State clicked = state;
+                controller.readPresentationMediaMetadata(clicked, media.originalPath, media.kind == MessagePresentation.MediaKind.VIDEO, (metadata, error) -> {
+                    if (current(binding) && metadata != null) {
+                        java.util.function.Consumer<MessagePresentation.Media> changed = mediaUpdates.get(media.key);
+                        if (changed != null) changed.accept(media.withMetadata(metadata.width, metadata.height, metadata.durationMs));
+                    }
+                });
             }
-            if (!outgoing && parts != null) {
-                for (int j = 0; j < parts.length(); j++) {
-                    JSONObject part = parts.optJSONObject(j);
-                    if (part == null) continue;
-                    JSONObject artifact = mediaFromToolOutput(part);
-                    if (artifact != null && (artifact.optString("type").equals("image")
-                        || artifact.optString("type").equals("video")))
-                        addPlayableMedia(result, seen, artifact.optString("path"),
-                            artifact.optString("type").equals("video"));
+            if (state.remoteSession == null && media.kind == MessagePresentation.MediaKind.VIDEO && part != null
+                && part.optString("kind").equals("tool") && cloudObserved.add(media.key)) {
+                String account = MaiChatAuthClient.shared(activity).accountId();
+                MaiCloudDrive.probe(activity, gate -> {
+                    if (!current(binding) || !account.equals(MaiChatAuthClient.shared(activity).accountId())) return;
+                    List<MessagePresentation.MediaAction> controls = new ArrayList<>(media.actions);
+                    controls.remove(MessagePresentation.MediaAction.SAVE_CLOUD);
+                    if (gate == MaiCloudDrive.GATE_AVAILABLE || gate == MaiCloudDrive.GATE_RETRY) controls.add(MessagePresentation.MediaAction.SAVE_CLOUD);
+                    java.util.function.Consumer<MessagePresentation.Media> changed = mediaUpdates.get(media.key);
+                    if (changed != null) changed.accept(media.withActions(controls));
+                });
+            }
+            if (part == null || media.kind != MessagePresentation.MediaKind.IMAGE || state.remoteSession == null) return;
+            String owner = remoteImageScope(state), signature = imageSignature(owner, media.source.messageId, part);
+            MessagePresentation.Media observed = remoteMedia(media.source, media.key, part);
+            if (observed.state != media.state || !observed.note.equals(media.note)
+                || !Objects.equals(observed.local == null ? null : observed.local.resolvedPath, media.local == null ? null : media.local.resolvedPath)) updated.accept(observed);
+            if (observed.state == MessagePresentation.MediaState.READY && observed.local != null) return;
+            JSONObject receipt = part.optJSONObject("remoteImage"); String phase = receipt == null ? "" : receipt.optString("state");
+            if ((phase.equals("ready") || phase.equals("expired") || phase.equals("pending") || phase.equals("failed")) && requestedRemoteImages.add(signature)) {
+                AIAssistantController.State clicked = state;
+                controller.loadRemoteImage(clicked, media.source.messageId, part, (file, error) -> {
+                    if (!current(binding) || !owner.equals(remoteImageScope(state))) return;
+                    if (file == null) remoteImageErrors.put(signature, phase.equals("expired") ? "图片已过期，未保留本地副本"
+                        : error == null || error.isEmpty() ? "图片加载失败，请重试" : error);
+                    notifyMedia(binding, media);
+                });
+            }
+        }
+        private void notifyMedia(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+            if (!current(binding)) return;
+            JSONObject part = sourcePart(media.source); java.util.function.Consumer<MessagePresentation.Media> updated = mediaUpdates.get(media.key);
+            if (part != null && updated != null) updated.accept(remoteMedia(media.source, media.key, part));
+        }
+        @Override public void mediaDecodeFailed(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+            if (!current(binding) || state.remoteSession == null) return;
+            JSONObject part = sourcePart(media.source); if (part == null) return;
+            String signature = imageSignature(remoteImageScope(state), media.source.messageId, part);
+            remoteImageDecodeFailures.add(signature); remoteImageErrors.put(signature, "图片无法显示，请重试"); notifyMedia(binding, media);
+        }
+        private void publishRemoteImage(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+            if (!current(binding) || state.remoteSession == null || !state.remoteSession.optBoolean("online")) return;
+            JSONObject part = sourcePart(media.source); if (part == null) return;
+            String owner = remoteImageScope(state), signature = imageSignature(owner, media.source.messageId, part);
+            String key = remoteImagePublicationKey(owner, media.source.messageId, part);
+            if (!remoteImagePublications.add(key)) return;
+            remoteImageErrors.remove(signature); remoteImageDecodeFailures.remove(signature); remoteImagePublicationErrors.remove(key);
+            notifyMedia(binding, media); AIAssistantController.State clicked = state;
+            controller.requestRemoteImagePublication(clicked, media.source.messageId, part, (file, error) -> {
+                remoteImagePublications.remove(key);
+                if (!current(binding) || !owner.equals(remoteImageScope(state))) return;
+                if (file == null) remoteImagePublicationErrors.put(key, error == null || error.isEmpty() ? "图片加载失败，请重试" : error);
+                notifyMedia(binding, media);
+            });
+        }
+        @Override public void releaseMedia(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+            mediaUpdates.remove(media.key);
+            metadataObserved.remove(media.key); cloudObserved.remove(media.key);
+            VoicePlaybackController audio = activity instanceof MainActivity ? ((MainActivity) activity).messageAudio() : messageAudio;
+            if (media.kind == MessagePresentation.MediaKind.AUDIO && audio != null) audio.stopOwner(MainActivity.audioOwner(binding, media));
+        }
+        @Override public void requestToolField(MessagePresentation.Binding binding, MessagePresentation.ToolField field) {
+            loadField(binding, field, false, false);
+        }
+        @Override public void requestToolField(MessagePresentation.Binding binding, MessagePresentation.ToolField field, boolean restart) {
+            loadField(binding, field, !restart, true);
+        }
+        private void loadField(MessagePresentation.Binding binding, MessagePresentation.ToolField field, boolean more, boolean retry) {
+            if (!current(binding)) return;
+            if (!field.source.scope.conversationId.equals(state.selected)) {
+                mediaFailure("原工具属于另一会话，当前页面只显示已有详情"); return;
+            }
+            JSONObject part = sourcePart(field.source);
+            if (part != null) controller.loadToolDetail(state, field.source.messageId, part, field.name, more, retry);
+        }
+        @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean value,
+                java.util.function.Consumer<MessagePresentation> updated) {
+            if (!current(binding)) return;
+            if (value) expanded.add(key); else expanded.remove(key);
+            JSONObject message = displayedMessage(binding.displayRowId); if (message != null) updated.accept(present(message));
+        }
+        @Override public void decide(MessagePresentation.Binding binding, MessagePresentation.DecisionBlock block, MessagePresentation.DecisionOption option) {
+            if (!current(binding) || block.kind != MessagePresentation.DecisionKind.AGENT_PERMISSION) return;
+            JSONArray permissions = state.data.optJSONArray("permissions");
+            if (permissions != null) for (int index = 0; index < permissions.length(); index++) {
+                JSONObject permission = permissions.optJSONObject(index);
+                if (permission != null && block.targetId.equals(permission.optString("id"))) {
+                    controller.action("permission", value("id", block.targetId, "decision", option.actionId), null); return;
                 }
             }
         }
+    }
+    private static String imageSignature(String scope, String messageId, JSONObject part) {
+        return new JSONArray().put(scope).put(messageId).put(part.optString("id")).put(part.optJSONObject("remoteImage")).toString();
+    }
+    private void refreshPresentationAudio() {
+        for (int index = 0; index < list.getChildCount(); index++) {
+            View row = list.getChildAt(index); if (row instanceof MessageRowView) ((MessageRowView) row).refreshAudio();
+        }
+    }
+    private void copyPresentation(String source) {
+        ((ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("MaiChat message", source));
+    }
+    private void mediaFailure(String error) { Toast.makeText(activity, error == null || error.isEmpty() ? "媒体暂不可用" : error, Toast.LENGTH_SHORT).show(); }
+    private List<MainActivity.GalleryItem> presentationPlaylist() {
+        List<MainActivity.GalleryItem> result = new ArrayList<>(); Set<String> seen = new HashSet<>();
+        for (JSONObject message : messages) for (MessagePresentation.Block block : present(message).blocks)
+            if (block instanceof MessagePresentation.Media) {
+                MessagePresentation.Media media = (MessagePresentation.Media) block;
+                if (media.local != null && media.state == MessagePresentation.MediaState.READY
+                    && (media.kind == MessagePresentation.MediaKind.IMAGE || media.kind == MessagePresentation.MediaKind.VIDEO)
+                    && seen.add(media.local.resolvedPath)) result.add(new MainActivity.GalleryItem(media.local.resolvedPath, media.kind == MessagePresentation.MediaKind.VIDEO));
+            }
         return result;
     }
 
-    private void addPlayableMedia(List<MainActivity.GalleryItem> result, Set<String> seen,
-                                  String path, boolean video) {
-        File file = controller.workspaceFile(path);
-        if (file != null && file.isFile()
-            && seen.add(video + "\0" + file.getAbsolutePath()))
-            result.add(new MainActivity.GalleryItem(file.getAbsolutePath(), video));
-    }
-
-    private boolean isRemoteImagePart(JSONObject part) {
-        return part != null && part.optString("kind").equals("image")
-            && (part.has("remoteImage") || state != null && state.remoteSession != null
-                && part.optString("attachment_id").isEmpty());
-    }
-    private void refreshVisibleRemoteImages() {
-        // 在线状态和重新发布进度不一定改变消息指纹；仅刷新现有图片卡，不改列表位置或草稿。
-        for (int i = 0; i < list.getChildCount(); i++) {
-            View row = list.getChildAt(i);
-            if (row instanceof MessageRow) ((MessageRow) row).bindRemoteImages();
+    private final class MessageAdapter extends BaseAdapter {
+        @Override public int getCount() { return messages.isEmpty() ? 1 : messages.size() + (activityTail == null ? 0 : 1); }
+        @Override public Object getItem(int position) { return position < messages.size() ? messages.get(position) : activityTail; }
+        @Override public long getItemId(int position) {
+            Object item = getItem(position); return item instanceof JSONObject ? displayMessageId((JSONObject) item).hashCode() : -1;
+        }
+        @Override public boolean hasStableIds() { return false; }
+        @Override public int getViewTypeCount() { return 3; }
+        @Override public int getItemViewType(int position) { return position < messages.size() ? 0 : activityTail != null ? 1 : 2; }
+        @Override public View getView(int position, View convert, ViewGroup parent) {
+            Object item = getItem(position);
+            if (item instanceof JSONObject) {
+                MessagePresentation value = present((JSONObject) item);
+                MessageRowView row = convert instanceof MessageRowView && ((MessageRowView) convert).matches(value.visibleScope, value.displayRowId)
+                    && ((MessageRowView) convert).actions() instanceof CreatorRowActions
+                    && ((CreatorRowActions) ((MessageRowView) convert).actions()).ownerCurrent()
+                    ? (MessageRowView) convert : new MessageRowView(activity, new CreatorRowActions(), messageMenu(), artifactThumbnails);
+                row.bind(value); return row;
+            }
+            if (activityTail != null) {
+                ActivityBubbleView row = convert instanceof ActivityBubbleView ? (ActivityBubbleView) convert : new ActivityBubbleView(activity, activityTail);
+                row.update(activityTail); return row;
+            }
+            return convert instanceof WelcomeRow ? convert : new WelcomeRow();
         }
     }
-    private final class RemoteImageCard extends LinearLayout {
-        String signature = "", rendered = "";
-        RemoteImageCard() { super(activity); setOrientation(VERTICAL); setContentDescription("会话图片"); }
+    private final class WelcomeRow extends LinearLayout {
+        WelcomeRow() { super(activity); setOrientation(VERTICAL); addView(welcomeContent(), matchWrap()); }
+        @Override protected void onMeasure(int width, int height) {
+            super.onMeasure(width, height);
+            int viewport = list.getHeight() - list.getPaddingTop() - list.getPaddingBottom();
+            if (viewport > getMeasuredHeight()) setMeasuredDimension(getMeasuredWidth(), viewport);
+        }
+    }
+
+    static Map<String, JSONArray> adjacentToolRuns(JSONArray parts) { return AIAssistantMessagePresentation.adjacentToolRuns(parts); }
+    static String toolGroupTitle(JSONArray parts) { return AIAssistantMessagePresentation.toolGroupTitle(parts); }
+    static String pdfPathFromToolOutput(JSONObject part) { return AIAssistantMessagePresentation.pdfPathFromToolOutput(part); }
+    static String diagnosticPathFromToolOutput(JSONObject part) { return AIAssistantMessagePresentation.diagnosticPathFromToolOutput(part); }
+    static JSONObject mediaFromToolOutput(JSONObject part) { return AIAssistantMessagePresentation.mediaFromToolOutput(part); }
+    static JSONObject fileFromToolOutput(JSONObject part) { return AIAssistantMessagePresentation.fileFromToolOutput(part); }
+    private void refreshVisibleRemoteImages() {
+        for (int index = 0; index < list.getChildCount(); index++) {
+            View row = list.getChildAt(index);
+            if (row instanceof MessageRowView) ((MessageRowView) row).refreshRemoteMedia();
+        }
     }
     private String remoteImageScope(AIAssistantController.State owner) {
         return owner == null ? "" : new JSONArray()
@@ -3952,126 +3363,6 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private String remoteImagePublicationKey(String scope, String messageID, JSONObject part) {
         return new JSONArray().put(scope).put(messageID).put(part.optString("id")).toString();
     }
-    private void bindRemoteImage(RemoteImageCard card, AIAssistantController.State owner,
-                                 String messageID, JSONObject part) {
-        String scope = remoteImageScope(owner);
-        String signature = new JSONArray().put(scope).put(messageID).put(part.optString("id"))
-            .put(part.optJSONObject("remoteImage")).toString();
-        String publicationKey = remoteImagePublicationKey(scope, messageID, part);
-        card.signature = signature;
-        String cached = controller.cachedRemoteImagePath(owner, messageID, part);
-        if (cached != null && !cached.isEmpty() && !remoteImageDecodeFailures.contains(signature)) {
-            showRemoteImageFile(card, owner, messageID, part, scope, signature, new File(cached));
-            return;
-        }
-        String failure = remoteImagePublicationErrors.get(publicationKey);
-        if (failure == null) failure = remoteImageErrors.get(signature);
-        if (remoteImagePublications.contains(publicationKey) || failure != null) {
-            showRemoteImagePublicationState(card, owner, messageID, part, scope, signature,
-                failure == null ? "正在加载图片…" : failure);
-            return;
-        }
-        JSONObject metadata = part.optJSONObject("remoteImage");
-        String status = metadata == null ? "" : metadata.optString("state");
-        boolean expired = status.equals("expired");
-        String label = status.equals("pending") ? "图片同步中…" : expired ? "图片已过期，未保留本地副本"
-            : status.equals("failed") ? "图片同步失败" : status.equals("ready") ? "正在加载图片…" : "图片尚未同步到这台设备";
-        if (status.equals("ready")) showRemoteImageState(card, signature, label, null);
-        else showRemoteImagePublicationState(card, owner, messageID, part, scope, signature, label);
-        // 自动读取只查已有回执；非ready状态仅探测完整本地缓存，不下载/续期。
-        if ((status.equals("ready") || expired || status.equals("pending") || status.equals("failed"))
-                && requestedRemoteImages.add(signature))
-            startRemoteImage(card, owner, messageID, part, scope, signature);
-    }
-    private void startRemoteImage(RemoteImageCard card, AIAssistantController.State owner,
-                                  String messageID, JSONObject part, String scope, String signature) {
-        if (!scope.equals(remoteImageScope(state)) || !signature.equals(card.signature)) return;
-        remoteImageErrors.remove(signature);
-        requestedRemoteImages.add(signature);
-        boolean expired = part.optJSONObject("remoteImage") != null
-            && part.optJSONObject("remoteImage").optString("state").equals("expired");
-        if (part.optJSONObject("remoteImage") != null
-                && part.optJSONObject("remoteImage").optString("state").equals("ready"))
-            showRemoteImageState(card, signature, "正在加载图片…", null);
-        controller.loadRemoteImage(owner, messageID, part, (file, error) -> {
-            if (!scope.equals(remoteImageScope(state))) return;
-            String failure = expired ? "图片已过期，未保留本地副本"
-                : error == null || error.isEmpty() ? "图片加载失败，请重试" : error;
-            if (file == null) remoteImageErrors.put(signature, failure);
-            if (signature.equals(card.signature)) {
-                if (file != null) showRemoteImageFile(card, owner, messageID, part, scope, signature, file);
-                else showRemoteImagePublicationState(card, owner, messageID, part, scope, signature, failure);
-            }
-            refreshVisibleRemoteImages();
-        });
-    }
-    private void showRemoteImagePublicationState(RemoteImageCard card, AIAssistantController.State owner,
-            String messageID, JSONObject part, String scope, String signature, String label) {
-        boolean online = owner.remoteSession != null && owner.remoteSession.optBoolean("online");
-        boolean pending = remoteImagePublications.contains(remoteImagePublicationKey(scope, messageID, part));
-        showRemoteImageState(card, signature, pending ? "正在加载图片…" : label,
-            () -> requestRemoteImagePublication(card, owner, messageID, part, scope, signature),
-            online && !pending, "");
-    }
-    private void requestRemoteImagePublication(RemoteImageCard card, AIAssistantController.State owner,
-            String messageID, JSONObject part, String scope, String signature) {
-        if (!scope.equals(remoteImageScope(state)) || !signature.equals(card.signature)
-                || state.remoteSession == null || !state.remoteSession.optBoolean("online")) return;
-        String key = remoteImagePublicationKey(scope, messageID, part);
-        if (!remoteImagePublications.add(key)) return;
-        remoteImageErrors.remove(signature); remoteImageDecodeFailures.remove(signature);
-        remoteImagePublicationErrors.remove(key);
-        showRemoteImagePublicationState(card, owner, messageID, part, scope, signature, "正在加载图片…");
-        refreshVisibleRemoteImages();
-        // 只交原消息/片段身份；不从文件名、路径或URL推断请求，也不启动模型或扫描历史。
-        controller.requestRemoteImagePublication(owner, messageID, part, (file, error) -> {
-            remoteImagePublications.remove(key);
-            if (!scope.equals(remoteImageScope(state))) return;
-            String failure = error == null || error.isEmpty() ? "图片加载失败，请重试" : error;
-            if (file == null) remoteImagePublicationErrors.put(key, failure);
-            if (signature.equals(card.signature)) {
-                if (file != null) showRemoteImageFile(card, owner, messageID, part, scope, signature, file);
-                else showRemoteImagePublicationState(card, owner, messageID, part, scope, signature, failure);
-            }
-            // 新回执可能已经发布并更换了签名；错误和在途状态按逻辑图片关联，缩略图沿当前回执绑定。
-            refreshVisibleRemoteImages();
-        });
-    }
-    private void showRemoteImageState(RemoteImageCard card, String signature, String label, Runnable retry) {
-        showRemoteImageState(card, signature, label, retry, true, "");
-    }
-    private void showRemoteImageState(RemoteImageCard card, String signature, String label, Runnable retry,
-                                      boolean requestEnabled, String disabledReason) {
-        String rendered = signature + label + (retry != null) + requestEnabled + disabledReason;
-        if (rendered.equals(card.rendered)) return;
-        card.rendered = rendered;
-        card.removeAllViews();
-        TextView status = text(label, MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
-        status.setPadding(0, dp(12), 0, dp(12));
-        card.addView(status, matchWrap());
-        if (!disabledReason.isEmpty()) card.addView(text(disabledReason,
-            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY), matchWrap());
-        // Keep recovery on the image placeholder, without exposing the source
-        // device/publication mechanism as another conversation button.
-        card.setOnClickListener(retry != null && requestEnabled ? v -> retry.run() : null);
-        card.setClickable(retry != null && requestEnabled);
-    }
-    private void showRemoteImageFile(RemoteImageCard card, AIAssistantController.State owner,
-                                     String messageID, JSONObject part, String scope, String signature, File file) {
-        String rendered = signature + "|file|" + file.getAbsolutePath();
-        if (rendered.equals(card.rendered)) return;
-        card.rendered = rendered;
-        card.setOnClickListener(null);
-        card.setClickable(false);
-        showAgentMediaCard(card, file, "image", "", null, () -> {
-            if (!scope.equals(remoteImageScope(state)) || !signature.equals(card.signature)) return;
-            String failure = "图片无法显示，请重试";
-            remoteImageDecodeFailures.add(signature);
-            remoteImageErrors.put(signature, failure);
-            showRemoteImagePublicationState(card, owner, messageID, part, scope, signature, failure);
-        });
-    }
-
     static int[] videoCardSize(int width, int height) {
         if (width <= 0 || height <= 0) return new int[] {280, 181};
         double scale = Math.min(280.0 / width, 320.0 / height);
@@ -4081,322 +3372,93 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
 
     // 根据文件类型在当前消息位置展示可点击的媒体卡片和实际缩略图。
     // 预览资源就绪后更新该卡片，不用文件名文本代替视频或图片内容。
-    private void showAgentMediaCard(LinearLayout container, File file, String type,
-                                    String caption) {
-        showAgentMediaCard(container, file, type, caption, null);
-    }
-    private void showAgentMediaCard(LinearLayout container, File file, String type,
-                                    String caption, JSONObject completedPart) {
-        showAgentMediaCard(container, file, type, caption, completedPart, null);
-    }
-    private void showAgentMediaCard(LinearLayout container, File file, String type,
-                                    String caption, JSONObject completedPart, Runnable imageFailure) {
-        container.removeAllViews();
-        if (type.equals("image") || type.equals("video")) {
-            boolean video = type.equals("video");
-            int[] initialSize = video ? videoCardSize(0, 0) : new int[] {220, 240};
-            // Images share the existing bounds-aware thumbnail row with IM:
-            // reserve the decoded aspect-ratio height, including narrow parents,
-            // rather than centering a landscape image in a fixed 240dp frame.
-            ViewGroup preview = video ? new FrameLayout(activity) : new MaiImageMessageRow(activity);
-            if (video) {
-                preview.setContentDescription("播放视频 " + file.getName());
-                android.graphics.drawable.GradientDrawable background =
-                    new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                        new int[] {Color.rgb(38, 38, 38), Color.rgb(82, 82, 82)});
-                background.setCornerRadius(dp(10));
-                preview.setBackground(background);
-                preview.setClipToOutline(true);
-            }
-            ImageView cover = video ? new ImageView(activity)
-                : new MaiImageThumbnailView(activity, initialSize[0], initialSize[1]);
-            cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            cover.setClipToOutline(false);
-            if (video) preview.addView(cover, new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-            else preview.addView(cover, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-            MessageImageLoader.load(file.getAbsolutePath(),
-                video ? dp(280) : dp(220), video ? dp(320) : dp(240), cover,
-                () -> {
-                    cover.setContentDescription("媒体无法显示");
-                    if (imageFailure != null) imageFailure.run();
-                });
-            if (video) {
-                TextView play = text("▶", MaiChatTypographyTokens.Role.TITLE, Color.WHITE);
-                play.setGravity(Gravity.CENTER);
-                play.setBackground(MaiChatTheme.rounded(Color.argb(190, 0, 0, 0), 26, activity));
-                FrameLayout.LayoutParams playLayout = new FrameLayout.LayoutParams(dp(52), dp(52));
-                playLayout.gravity = Gravity.CENTER;
-                preview.addView(play, playLayout);
-                TextView name = text(file.getName(), MaiChatTypographyTokens.Role.METADATA, Color.WHITE);
-                name.setSingleLine(true);
-                name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-                name.setTypeface(MaiChatTypography.semibold());
-                name.setPadding(dp(7), dp(4), dp(7), dp(4));
-                name.setBackground(MaiChatTheme.rounded(Color.argb(150, 0, 0, 0), 6, activity));
-                FrameLayout.LayoutParams nameLayout = new FrameLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP);
-                nameLayout.setMargins(dp(8), dp(8), dp(8), 0);
-                preview.addView(name, nameLayout);
-                name.setMaxWidth(dp(Math.max(1, initialSize[0] - 16)));
-                TextView duration = text("0:00", MaiChatTypographyTokens.Role.METADATA, Color.WHITE);
-                duration.setPadding(dp(5), dp(2), dp(5), dp(2));
-                duration.setBackground(MaiChatTheme.rounded(Color.argb(180, 0, 0, 0), 8, activity));
-                FrameLayout.LayoutParams durationLayout =
-                    new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                durationLayout.gravity = Gravity.RIGHT | Gravity.BOTTOM;
-                durationLayout.setMargins(0, 0, dp(8), dp(8));
-                preview.addView(duration, durationLayout);
-                new Thread(() -> {
-                    MediaMetadataRetriever metadata = new MediaMetadataRetriever();
-                    try {
-                        metadata.setDataSource(file.getAbsolutePath());
-                        long ms = Long.parseLong(metadata.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_DURATION));
-                        String widthText = metadata.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
-                        String heightText = metadata.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-                        String rotationText = metadata.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-                        int width = widthText == null ? 0 : Integer.parseInt(widthText);
-                        int height = heightText == null ? 0 : Integer.parseInt(heightText);
-                        int rotation = rotationText == null ? 0 : Integer.parseInt(rotationText);
-                        if (rotation == 90 || rotation == 270) {
-                            int swap = width; width = height; height = swap;
-                        }
-                        int[] size = videoCardSize(width, height);
-                        activity.runOnUiThread(() -> {
-                            if (file.getPath().equals(container.getTag())) {
-                                duration.setText(String.format(Locale.ROOT, "%d:%02d",
-                                    ms / 60000, (ms / 1000) % 60));
-                                preview.setLayoutParams(new LayoutParams(dp(size[0]), dp(size[1])));
-                                name.setMaxWidth(dp(Math.max(1, size[0] - 16)));
-                            }
-                        });
-                    } catch (Exception ignored) { }
-                    finally { try { metadata.release(); } catch (Exception ignored) { } }
-                }, "agent-video-metadata").start();
-                preview.setOnClickListener(view -> {
-                    if (!file.isFile()) {
-                        Toast.makeText(activity, "文件已被移动或删除", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    if (activity instanceof MainActivity)
-                        ((MainActivity) activity).openAgentMedia(
-                            file.getAbsolutePath(), true, mediaPlaylist());
-                });
-            } else {
-                preview.setOnClickListener(view -> {
-                    // 传实际图像层而非带标题/操作的卡片，供全屏浮层取得内容和来源坐标。
-                    if (activity instanceof MainActivity)
-                        ((MainActivity) activity).openAgentMedia(
-                            file.getAbsolutePath(), false, mediaPlaylist(), cover);
-                });
-            }
-            container.addView(preview, new LayoutParams(
-                video ? dp(initialSize[0]) : LayoutParams.WRAP_CONTENT,
-                video ? dp(initialSize[1]) : LayoutParams.WRAP_CONTENT));
-            preview.setOnLongClickListener(view -> {
-                showAgentMediaMenu(view, file, type); return true;
-            });
-        } else if (type.equals("audio")) {
-            LinearLayout audio = row();
-            audio.setGravity(Gravity.CENTER_VERTICAL);
-            audio.setPadding(dp(10), dp(10), dp(10), dp(10));
-            audio.setBackground(MaiChatTheme.rounded(MaiChatTheme.PAGE, 12, activity));
-            audio.setContentDescription("播放音频");
-            ImageButton play = new ImageButton(activity);
-            play.setImageResource(android.R.drawable.ic_media_play);
-            play.setImageTintList(android.content.res.ColorStateList.valueOf(MaiChatTheme.ACCENT));
-            play.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 19, activity));
-            play.setPadding(dp(10), dp(10), dp(10), dp(10));
-            audio.addView(play, new LayoutParams(dp(38), dp(38)));
-            LinearLayout labels = column();
-            labels.setPadding(dp(12), 0, 0, 0);
-            TextView name = text(file.getName(), MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.TEXT);
-            name.setSingleLine(true);
-            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            labels.addView(name, matchWrap());
-            TextView duration = text("0:00", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-            labels.addView(duration, matchWrap());
-            audio.addView(labels, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-            new Thread(() -> {
-                MediaMetadataRetriever metadata = new MediaMetadataRetriever();
-                try {
-                    metadata.setDataSource(file.getAbsolutePath());
-                    String value = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-                    long ms = value == null ? 0 : Long.parseLong(value);
-                    activity.runOnUiThread(() -> {
-                        if (audio.getParent() == container)
-                            duration.setText(String.format(Locale.ROOT, "%d:%02d",
-                                ms / 60000, (ms / 1000) % 60));
-                    });
-                } catch (Exception ignored) { }
-                finally { try { metadata.release(); } catch (Exception ignored) { } }
-            }, "agent-audio-metadata").start();
-            final MediaPlayer[] playback = new MediaPlayer[1];
-            final boolean[] ready = {false};
-            audio.setOnClickListener(view -> {
-                try {
-                    if (playback[0] == null) {
-                        MediaPlayer player = new MediaPlayer();
-                        playback[0] = player;
-                        player.setDataSource(file.getAbsolutePath());
-                        player.setOnPreparedListener(prepared -> {
-                            ready[0] = true;
-                            prepared.start();
-                            play.setImageResource(android.R.drawable.ic_media_pause);
-                            audio.setContentDescription("暂停音频");
-                        });
-                        player.setOnCompletionListener(done -> {
-                            play.setImageResource(android.R.drawable.ic_media_play);
-                            audio.setContentDescription("播放音频");
-                            done.seekTo(0);
-                        });
-                        player.prepareAsync();
-                    } else if (!ready[0]) {
-                        return;
-                    } else if (playback[0].isPlaying()) {
-                        playback[0].pause();
-                        play.setImageResource(android.R.drawable.ic_media_play);
-                        audio.setContentDescription("播放音频");
-                    } else {
-                        playback[0].start();
-                        play.setImageResource(android.R.drawable.ic_media_pause);
-                        audio.setContentDescription("暂停音频");
-                    }
-                } catch (Exception failure) {
-                    duration.setText("音频无法播放");
-                }
-            });
-            play.setOnClickListener(view -> audio.performClick());
-            audio.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View view) { }
-                @Override public void onViewDetachedFromWindow(View view) {
-                    if (playback[0] != null) {
-                        playback[0].release(); playback[0] = null; ready[0] = false;
-                    }
-                }
-            });
-            audio.setOnLongClickListener(view -> {
-                showAgentMediaMenu(view, file, type); return true;
-            });
-            container.addView(audio, new LayoutParams(dp(240), LayoutParams.WRAP_CONTENT));
-        }
-        if (!caption.isEmpty()) {
-            TextView description = MaiChatTypography.body(activity);
-            description.setText(caption);
-            LayoutParams descriptionLayout = matchWrap();
-            if (type.equals("image")) descriptionLayout.topMargin = dp(8);
-            container.addView(description, descriptionLayout);
-        }
-        if (type.equals("video") && completedPart != null && videoCircleAvailable &&
-            MaiVideoCircle.inspectCard(completedPart).ok()) {
-            Button publish = button("发布到视频圈", "将这条 AI 生成视频提交审核",
-                view -> MaiVideoCircleDialog.confirmPublish(activity, videoCircle,
-                    completedPart, file));
-            publish.setTextColor(MaiChatTheme.ACCENT);
-            publish.setBackground(MaiChatTheme.bordered(
-                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
-            LayoutParams publishLayout = new LayoutParams(
-                LayoutParams.WRAP_CONTENT, dp(38));
-            publishLayout.topMargin = dp(8);
-            container.addView(publish, publishLayout);
-        }
-        if (type.equals("video") && completedPart != null && file != null &&
-            activity instanceof MainActivity) {
-            String cloudAccount = MaiChatAuthClient.shared(activity).accountId();
-            Button saveCloud = button("保存到我的云盘", "将这段视频私密保存到自己的云盘",
-                view -> ((MainActivity) activity).showCloudSave(file));
-            saveCloud.setTextColor(MaiChatTheme.ACCENT);
-            saveCloud.setBackground(MaiChatTheme.bordered(
-                MaiChatTheme.ACCENT_SOFT, MaiChatTheme.BORDER, 10, activity));
-            LayoutParams cloudLayout = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(38));
-            cloudLayout.topMargin = dp(8);
-            container.addView(saveCloud, cloudLayout);
-            int cloudState = MaiCloudDrive.availability(cloudAccount);
-            saveCloud.setVisibility(cloudState == MaiCloudDrive.GATE_AVAILABLE ||
-                cloudState == MaiCloudDrive.GATE_RETRY ? VISIBLE : GONE);
-            MaiCloudDrive.probe(activity, available -> {
-                if (!cloudAccount.equals(MaiChatAuthClient.shared(activity).accountId())) return;
-                saveCloud.setVisibility(available == MaiCloudDrive.GATE_AVAILABLE ||
-                    available == MaiCloudDrive.GATE_RETRY ? VISIBLE : GONE);
-            });
-        }
-    }
-    private void showAgentMediaMenu(View anchor, File file, String type) {
-        PopupMenu menu = new PopupMenu(activity, anchor);
-        if (!type.equals("audio")) menu.getMenu().add("保存到相册");
-        menu.getMenu().add("转发或分享");
-        menu.setOnMenuItemClickListener(item -> {
-            if (item.getTitle().toString().equals("保存到相册")) saveAgentMedia(file, type);
-            else shareAgentMedia(file, type);
-            return true;
-        });
-        menu.show();
-    }
-    private void saveAgentMedia(File file, String type) {
-        if (Build.VERSION.SDK_INT < 29) {
-            Toast.makeText(activity, "请使用分享功能保存媒体", Toast.LENGTH_SHORT).show();
-            return;
-        }
+    // Existing explicit platform exports stay background operations. The shared
+    // row supplies typed capability/source identity, never performs disk work.
+    private void savePresentationMedia(File file, String type, String declaredMime, java.util.function.BooleanSupplier owner,
+                                       java.util.function.BooleanSupplier visible) {
+        if (Build.VERSION.SDK_INT < 29) { mediaFailure("请使用分享功能保存媒体"); return; }
         new Thread(() -> {
-            Uri target = null;
+            Uri target = null; boolean published = false;
             try {
-                String mime = URLConnection.guessContentTypeFromName(file.getName());
+                if (!owner.getAsBoolean()) return;
+                // Typed source metadata survives extensionless cache names. Only
+                // a concrete matching media type may override the old fallback.
+                String mime = declaredMime == null ? "" : declaredMime.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!mime.startsWith(type + "/") || !mime.matches("[a-z0-9!#$%&'+.^_`|~-]+/[a-z0-9!#$%&'+.^_`|~-]+"))
+                    mime = URLConnection.guessContentTypeFromName(file.getName());
                 if (mime == null) mime = type + "/octet-stream";
                 ContentValues values = new ContentValues();
-                values.put(MediaStore.MediaColumns.DISPLAY_NAME, file.getName());
-                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                    (type.equals("image") ? Environment.DIRECTORY_PICTURES
-                                          : Environment.DIRECTORY_MOVIES) + "/MaiChat");
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, file.getName()); values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, (type.equals("image") ? Environment.DIRECTORY_PICTURES
+                    : Environment.DIRECTORY_MOVIES) + "/MaiChat");
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 target = activity.getContentResolver().insert(type.equals("image")
                     ? MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                     : MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-                if (target == null) throw new IllegalStateException("Cannot create gallery entry");
-                try (InputStream input = new FileInputStream(file);
-                     OutputStream output = activity.getContentResolver().openOutputStream(target)) {
-                    if (output == null) throw new IllegalStateException("Cannot write gallery entry");
+                if (target == null) throw new IOException("Cannot create gallery entry");
+                try (InputStream input = new FileInputStream(file); OutputStream output = activity.getContentResolver().openOutputStream(target)) {
+                    if (output == null) throw new IOException("Cannot write gallery entry");
                     byte[] buffer = new byte[64 * 1024];
-                    int count;
-                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    for (int count; (count = input.read(buffer)) != -1;) {
+                        if (!owner.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+                        output.write(buffer, 0, count);
+                    }
                 }
+                if (!owner.getAsBoolean()) throw new java.util.concurrent.CancellationException();
                 values.clear(); values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                activity.getContentResolver().update(target, values, null, null);
-                activity.runOnUiThread(() -> Toast.makeText(activity, "已保存到相册",
-                    Toast.LENGTH_SHORT).show());
+                activity.getContentResolver().update(target, values, null, null); published = true;
+                activity.runOnUiThread(() -> { if (visible.getAsBoolean()) mediaFailure("已保存到相册"); });
             } catch (Exception failure) {
-                if (target != null) activity.getContentResolver().delete(target, null, null);
-                activity.runOnUiThread(() -> Toast.makeText(activity, "保存失败",
-                    Toast.LENGTH_SHORT).show());
+                if (!published && target != null) activity.getContentResolver().delete(target, null, null);
+                activity.runOnUiThread(() -> { if (visible.getAsBoolean()) mediaFailure("保存未完成，原文件仍已保留"); });
             }
         }, "agent-media-save").start();
     }
-    private void shareAgentMedia(File file, String type) {
+    private void sharePresentationFile(File file, String declaredMime, java.util.function.BooleanSupplier owner,
+                                       java.util.function.BooleanSupplier visible) {
         new Thread(() -> {
+            File shared = null;
             try {
-                File shared = new File(activity.getCacheDir(),
-                    UUID.randomUUID() + "-" + file.getName());
-                Files.copy(file.toPath(), shared.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                Uri uri = FileProvider.getUriForFile(activity,
-                    activity.getPackageName() + ".files", shared);
-                String mime = URLConnection.guessContentTypeFromName(file.getName());
+                if (!owner.getAsBoolean()) return;
+                shared = new File(activity.getCacheDir(), UUID.randomUUID() + "-" + file.getName());
+                try (InputStream input = new FileInputStream(file); OutputStream output = new FileOutputStream(shared)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    for (int count; (count = input.read(buffer)) != -1;) {
+                        if (!owner.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+                        output.write(buffer, 0, count);
+                    }
+                }
+                if (!owner.getAsBoolean()) throw new java.util.concurrent.CancellationException();
+                // URI canonical-path work also stays on this existing export worker.
+                Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".files", shared);
+                String mime = declaredMime.isEmpty() ? URLConnection.guessContentTypeFromName(file.getName()) : declaredMime;
                 Intent intent = new Intent(Intent.ACTION_SEND);
-                intent.setType(mime == null ? type + "/*" : mime);
+                intent.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
                 intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.setClipData(ClipData.newUri(activity.getContentResolver(), file.getName(), uri));
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                activity.runOnUiThread(() -> activity.startActivity(
-                    Intent.createChooser(intent, "转发媒体")));
+                File staged = shared;
+                java.util.concurrent.CountDownLatch dispatched = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.atomic.AtomicBoolean claimed = new java.util.concurrent.atomic.AtomicBoolean();
+                java.util.concurrent.atomic.AtomicBoolean launched = new java.util.concurrent.atomic.AtomicBoolean();
+                activity.runOnUiThread(() -> {
+                    try {
+                        if (claimed.compareAndSet(false, true) && visible.getAsBoolean() && owner.getAsBoolean()) {
+                            launched.set(true);
+                            try { activity.startActivity(Intent.createChooser(intent, "分享文件")); }
+                            catch (Exception unavailable) { launched.set(false); if (visible.getAsBoolean()) mediaFailure("无法打开分享窗口"); }
+                        }
+                    } finally { dispatched.countDown(); }
+                });
+                if (!dispatched.await(5, java.util.concurrent.TimeUnit.SECONDS)) claimed.compareAndSet(false, true);
+                if (!launched.get()) staged.delete(); // same existing export worker, never the UI thread
             } catch (Exception failure) {
-                activity.runOnUiThread(() -> Toast.makeText(activity, "无法分享媒体",
-                    Toast.LENGTH_SHORT).show());
+                if (shared != null) shared.delete();
+                activity.runOnUiThread(() -> { if (visible.getAsBoolean()) mediaFailure("无法分享文件，原文件仍已保留"); });
             }
         }, "agent-media-share").start();
     }
+
     private int dp(int value) {
         return MaiChatTheme.dp(activity, value);
     }

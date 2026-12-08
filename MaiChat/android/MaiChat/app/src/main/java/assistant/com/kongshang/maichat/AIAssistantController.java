@@ -3570,6 +3570,7 @@ public final class AIAssistantController {
     }
     private void cancelPreparationsForSession(String session, JSONObject remote) {
         preparations.cancel(outgoingOwner(session, remote));
+        preparations.cancelPrefix(outgoingOwner(session, remote) + ":presentation-read:");
         if (remote == null) preparations.cancel("incoming:" + session);
     }
     private JSONObject outgoingRuntime(String target, JSONObject remote) throws Exception {
@@ -4634,6 +4635,80 @@ public final class AIAssistantController {
             main.post(() -> completion.accept(result));
         });
     }
+    // Ordinary UI media authority/read boundary. It reuses the existing owned
+    // preparation worker and cancellation barriers, never native/model commands.
+    // Remote receipt downloads keep using their existing dedicated read API;
+    // a foreign device's relative path never authorizes an Android workspace file.
+    static final class PresentationFile {
+        final File file;
+        final long bytes;
+        final int width, height;
+        final long durationMs;
+        PresentationFile(File file, long bytes, int width, int height, long durationMs) {
+            this.file = file; this.bytes = bytes; this.width = width; this.height = height; this.durationMs = durationMs;
+        }
+    }
+    void readPresentationFile(State clicked, String path, java.util.function.BiConsumer<PresentationFile, String> completed) {
+        readPresentationFile(clicked, path, "", completed);
+    }
+    void readPresentationMediaMetadata(State clicked, String path, boolean video, java.util.function.BiConsumer<PresentationFile, String> completed) {
+        readPresentationFile(clicked, path, video ? "video" : "audio", completed);
+    }
+    private void readPresentationFile(State clicked, String path, String metadataKind, java.util.function.BiConsumer<PresentationFile, String> completed) {
+        final long epoch = nativeEpoch;
+        worker.post(() -> {
+            if (!presentationOwnerCurrent(clicked, epoch)) return;
+            if (clicked.remoteSession != null) { main.post(() -> { if (presentationOwnerCurrent(clicked, epoch))
+                completed.accept(null, "文件保存在所属设备，尚无可用的附件回执"); }); return; }
+            String key = outgoingOwner(clicked.selected, null) + ":presentation-read:" + metadataKind + ":" + path;
+            boolean started = preparations.start(key, epoch, () -> nativeEpoch, cancellation -> {
+                cancellation.check();
+                if (!presentationOwnerCurrent(clicked, epoch)) throw new IOException("附件所属会话已改变");
+                File file = workspaceMediaForHost(path);
+                int width = 0, height = 0; long duration = 0;
+                if (!metadataKind.isEmpty()) {
+                    android.media.MediaMetadataRetriever metadata = new android.media.MediaMetadataRetriever();
+                    try {
+                        metadata.setDataSource(file.getPath());
+                        String raw = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                        if (raw != null) duration = Math.max(0, Long.parseLong(raw));
+                        if (metadataKind.equals("video")) {
+                            raw = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                            if (raw != null) width = Math.max(0, Integer.parseInt(raw));
+                            raw = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                            if (raw != null) height = Math.max(0, Integer.parseInt(raw));
+                            raw = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                            if (raw != null && (raw.equals("90") || raw.equals("270"))) { int swap = width; width = height; height = swap; }
+                        }
+                    } catch (Exception unavailable) { /* Media remains explicitly playable/openable through its normal action. */ }
+                    finally { try { metadata.release(); } catch (Exception ignored) { } }
+                }
+                cancellation.check();
+                return new JSONObject().put("path", file.getCanonicalPath()).put("bytes", file.length())
+                    .put("width", width).put("height", height).put("durationMs", duration);
+            }, (value, failure) -> {
+                if (!presentationOwnerCurrent(clicked, epoch)) return;
+                PresentationFile file = failure == null && value != null
+                    ? new PresentationFile(new File(value.optString("path")), value.optLong("bytes"), value.optInt("width"),
+                        value.optInt("height"), value.optLong("durationMs")) : null;
+                String error = failure == null ? "" : safeMessage(failure);
+                main.post(() -> { if (presentationOwnerCurrent(clicked, epoch)) completed.accept(file, error); });
+            });
+            if (!started) main.post(() -> { if (presentationOwnerCurrent(clicked, epoch)) completed.accept(null, "相同附件正在准备，请稍后再试"); });
+        });
+    }
+    private boolean presentationOwnerCurrent(State clicked, long epoch) {
+        State current = state;
+        return clicked != null && clicked.ready && ownsModelConfiguration() && epoch == nativeEpoch
+            && clicked.data.optString("remoteImageAccountId").equals(accountUserId)
+            && clicked.data.optLong("remoteImageAccountGeneration", -1) == accountToolLoginGeneration
+            && clicked.selected.equals(current.selected) && (clicked.remoteSession == null ? current.remoteSession == null
+                : sameRemote(clicked.remoteSession, current.remoteSession))
+            && clicked.data.optLong("remoteSelectionGeneration") == current.data.optLong("remoteSelectionGeneration")
+            && clicked.data.optLong("historyResetGeneration") == current.data.optLong("historyResetGeneration");
+    }
+    boolean ownsPresentationState(State clicked) { return presentationOwnerCurrent(clicked, nativeEpoch); }
+
     public File workspaceFile(String relativePath) {
         if (root == null || relativePath == null || relativePath.trim().isEmpty()) return null;
         try { return resolveAppFile(relativePath); }

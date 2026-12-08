@@ -182,11 +182,13 @@ public final class AIAssistantPcParityInstrumentedTest {
                 scenario.onActivity(activity -> {
                     TextView detail = parityShown(activity.panel, result);
                     String sections = "参数\n" + names[0] + "\n\n工作目录\n" + cwd + "\n\n输出\n" + result;
-                    assertEquals("Creator renders the real Shell input as three distinct sections", sections, detail.getText().toString());
+                    String actualSections = parityNativeSections(activity.panel, names[0], cwd, result);
+                    assertEquals("Creator renders the real Shell input as three distinct sections", sections, actualSections);
                     assertTrue(detail.isTextSelectable());
-                    creatorSections.set(detail.getText().toString());
-                    detailTextStyle.set(parityTextStyle(detail)); detailStyle.set(parityViewStyle(detail));
-                    detailPixels.set(parityBackground(detail));
+                    creatorSections.set(actualSections);
+                    View details = (View) detail.getParent().getParent();
+                    detailTextStyle.set(parityTextStyle(detail)); detailStyle.set(parityViewStyle(details));
+                    detailPixels.set(parityBackground(details));
                     parityArrow(parityShown(activity.panel, creatorStatus[0] + " Shell"), true);
                     assertTrue(detail.getGlobalVisibleRect(new Rect()));
                 });
@@ -195,6 +197,13 @@ public final class AIAssistantPcParityInstrumentedTest {
                 String owner = "owned-parity-owner", peer = "owned-parity-peer";
                 String scope = new JSONArray().put("123").put(owner).toString();
                 List<RemoteIMMessage> messages = parityNativeCards(reducer, scope, owner, peer, names, cwd, result);
+                LocalSettingsStore settings = new LocalSettingsStore(new File(owned.root, "owned-parity-im-settings"));
+                settings.save(new RemoteIMSettings(owner));
+                RemoteIMSessionController imSession = new RemoteIMSessionController(settings,
+                    new LocalChatHistoryStore(new File(owned.root, "owned-parity-im-history")));
+                imSession.chatState().upsertContact(new RemoteIMContact(peer, "Owned parity peer"));
+                imSession.chatState().selectPeer(peer);
+                imSession.chatState().mergeMessages(messages);
                 AtomicReference<MainActivity> factory = new AtomicReference<>();
                 AtomicReference<ChatMessageList> list = new AtomicReference<>();
                 try {
@@ -202,15 +211,19 @@ public final class AIAssistantPcParityInstrumentedTest {
                         try {
                             ActivityInfo info = owned.original.getPackageManager().getActivityInfo(
                                 new ComponentName(owned.original, MainActivity.class), 0);
-                            // Attach resources only, as in ChatToolGroupsInstrumentedTest. No MainActivity
-                            // lifecycle, IM session, SDK, account owner or network request is started.
+                            // Attach resources without MainActivity.onCreate, then
+                            // bind only the owned offline source session for real
+                            // action fences. No SDK/account/network starts.
                             MainActivity rows = (MainActivity) InstrumentationRegistry.getInstrumentation().newActivity(
                                 MainActivity.class, owned.context, new Binder(), null, new Intent(owned.context, MainActivity.class),
                                 info, "Owned tool parity row factory", null, null, null);
                             factory.set(rows); rows.setTheme(R.style.AppTheme);
                             MaiChatTheme.configure(rows); MaiChatTypography.configure(rows);
                             Field session = MainActivity.class.getDeclaredField("session"); session.setAccessible(true);
-                            assertNull("The row factory cannot own an IM session", session.get(rows));
+                            assertNull("MainActivity.onCreate must not have created any session", session.get(rows));
+                            session.set(rows, imSession);
+                            Field activePeer = MainActivity.class.getDeclaredField("activeChatUserId"); activePeer.setAccessible(true); activePeer.set(rows, peer);
+                            Field displayed = MainActivity.class.getDeclaredField("displayedOwner"); displayed.setAccessible(true); displayed.set(rows, owner);
                             ChatMessageList im = new ChatMessageList(activity, new ChatMessageList.Renderer() {
                                 @Override public View messageView(RemoteIMMessage message) { return parityRow(rows, message, null, null); }
                                 @Override public View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
@@ -242,7 +255,7 @@ public final class AIAssistantPcParityInstrumentedTest {
                             parityBadge(title, imStatus[index], states[index]); parityArrow(title, false);
                             assertEquals(imStatus[index] + " Shell  ›", title.getText().toString());
                             assertEquals(titleStyle.get().toString(), parityTextStyle(title).toString());
-                            View card = (View) title.getParent(); assertTrue(card instanceof RemoteIMToolCardView);
+                            View card = (View) title.getParent(); assertTrue(card instanceof MessageToolCardView);
                             assertEquals(cardStyle.get().toString(), parityViewStyle(card).toString());
                             assertArrayEquals("Card fill, border and corner pixels match the creator", cardPixels.get(), parityBackground(card));
                             if (index == 0) touch.set(title);
@@ -279,6 +292,10 @@ public final class AIAssistantPcParityInstrumentedTest {
                             ((ExecutorService) executor.get(factory.get())).shutdownNow();
                         } catch (Exception error) { throw new AssertionError(error); }
                     });
+                    for (String executorName : new String[]{"ioExecutor", "messageHistoryExecutor"}) {
+                        Field executor = RemoteIMSessionController.class.getDeclaredField(executorName); executor.setAccessible(true);
+                        ((ExecutorService) executor.get(imSession)).shutdownNow();
+                    }
                 }
             }
         }
@@ -526,8 +543,18 @@ public final class AIAssistantPcParityInstrumentedTest {
                         android.widget.ProgressBar bar = activity.panel.findViewWithTag("ai-context-usage-bar");
                         assertEquals(View.VISIBLE, bar.getVisibility());
                         assertEquals(32, bar.getProgress());
-                        assertTrue(label.getGlobalVisibleRect(new android.graphics.Rect()));
                     } catch (Exception error) { throw new AssertionError(error); }
+                });
+                // A newly visible control has no laid-out rectangle inside the
+                // same onState callback. Inspect its real window after layout.
+                await(scenario, panel -> {
+                    TextView label = panel.findViewWithTag("ai-context-usage");
+                    return label.getGlobalVisibleRect(new android.graphics.Rect());
+                });
+                scenario.onActivity(activity -> {
+                    TextView label = activity.panel.findViewWithTag("ai-context-usage");
+                    assertEquals("68% left (40,000 used / 100,000)", label.getText().toString());
+                    assertTrue(label.getGlobalVisibleRect(new android.graphics.Rect()));
                 });
                 capture(scenario, owned, "explicit-known-window-presentation.png");
                 assertEquals(0, model.requests.size());
@@ -693,6 +720,13 @@ public final class AIAssistantPcParityInstrumentedTest {
         assertTrue(block.getChildAt(0) instanceof TextView);
         assertEquals(label, ((TextView) block.getChildAt(0)).getText().toString());
         assertSame(value, block.getChildAt(1));
+        Rect bounds = new Rect(); boolean pixelsVisible = value.getGlobalVisibleRect(bounds);
+        Bundle observed = new Bundle(); observed.putString("ownedToolField", label);
+        observed.putString("ownedToolFieldText", value.getText().toString());
+        observed.putBoolean("ownedToolFieldShown", value.isShown());
+        observed.putBoolean("ownedToolFieldPixelsVisible", pixelsVisible);
+        observed.putString("ownedToolFieldBounds", bounds.toShortString());
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, observed);
         return block;
     }
 

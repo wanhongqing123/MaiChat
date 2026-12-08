@@ -21,6 +21,32 @@ final class ChatMessageList extends ListView {
         default View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
             return messageView(message);
         }
+        default View bindMessage(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state, View existing) {
+            return card == null ? messageView(message) : toolView(message, card, state);
+        }
+        default View groupView(Context context, ChatMessageRows.Group group, String owner, String peer,
+                               Runnable toggle, View existing) {
+            RemoteIMMessage first = group.members.get(0);
+            boolean outgoing = first.direction() == RemoteIMMessage.Direction.OUTGOING;
+            MessagePresentation.Scope scope = new MessagePresentation.Scope(owner.isEmpty() ? outgoing ? first.fromUserId() : first.toUserId() : owner,
+                0, MessagePresentation.Channel.PRIVATE_IM, peer.isEmpty() ? outgoing ? first.toUserId() : first.fromUserId() : peer, "", "");
+            MessageRowView row = existing instanceof MessageRowView && ((MessageRowView) existing).matches(scope, group.key)
+                ? (MessageRowView) existing : new MessageRowView(context, new MessageRowActions() {
+                    private MessagePresentation.Binding binding;
+                    private java.util.function.BooleanSupplier current = () -> false;
+                    @Override public void lifetime(MessagePresentation.Binding value, java.util.function.BooleanSupplier check) { binding = value; current = check; }
+                    @Override public boolean current(MessagePresentation.Binding value) { return value == binding && current.getAsBoolean(); }
+                    @Override public boolean ownerCurrentForWorker(MessagePresentation.Binding value) { return false; }
+                    @Override public void perform(MessagePresentation.Action action, MessagePresentation value, MessagePresentation.Binding bound, String key) { throw new UnsupportedOperationException("No source action host"); }
+                    @Override public void disclosure(MessagePresentation.Binding bound, String key, boolean expanded, java.util.function.Consumer<MessagePresentation> updated) {
+                        if (current(bound)) toggle.run();
+                    }
+                }, null, null);
+            MessagePresentation summary = RemoteIMMessagePresentation.groupSummary(scope, group, message -> message.text());
+            java.util.EnumMap<MessagePresentation.Action, Boolean> disabled = new java.util.EnumMap<>(MessagePresentation.Action.class);
+            for (MessagePresentation.Action action : summary.actions.keySet()) disabled.put(action, false);
+            row.bind(summary.withActions(disabled)); return row;
+        }
     }
     private final Renderer renderer;
     private final Rows adapter = new Rows();
@@ -250,40 +276,32 @@ final class ChatMessageList extends ListView {
                 next.row = projection.rows().get(position);
                 if (next.row.group != null) {
                     ChatMessageRows.Group group = next.row.group;
-                    // The wrapper supplies the same bottom margin as a creator
-                    // summary; its root keeps the list's binding and anchor tag.
-                    android.widget.LinearLayout shell = convertView instanceof android.widget.LinearLayout
-                        ? (android.widget.LinearLayout) convertView : new android.widget.LinearLayout(getContext());
-                    shell.setOrientation(android.widget.LinearLayout.VERTICAL);
-                    if (shell.getChildCount() == 0) shell.addView(RemoteIMToolCardView.disclosure(getContext()),
-                        ToolCallPresentation.groupSummaryLayout(getContext()));
-                    android.widget.TextView summary = (android.widget.TextView) shell.getChildAt(0);
-                    summary.setText(ToolCallPresentation.disclosureText(
-                        "⌘  " + group.title + (group.expanded ? "  ⌄" : "  ›")));
-                    summary.setContentDescription(group.title + (group.expanded ? "，收起工具调用" : "，展开工具调用"));
-                    summary.setOnClickListener(ignored -> toggleGroup(group.key));
-                    shell.setTag(next); return shell;
+                    View summary = renderer.groupView(getContext(), group, owner, peer, () -> toggleGroup(group.key), convertView);
+                    summary.setTag(next); return summary;
                 }
                 next.message = next.row.message;
                 if (previous != null && Objects.equals(previous.message, next.message)
                         && previous.revision == next.revision)
                     return convertView;
-                RemoteIMToolCardView cardView = convertView == null ? null : convertView.findViewWithTag(RemoteIMToolCardView.TAG);
-                if (next.row.card != null && previous != null && previous.row != null && previous.row.card != null
+                // An existing canonical-card data adapter may be hosted by a
+                // custom ordinary renderer. Its sole underlying tool widget is
+                // still MessageToolCardView; preserve unchanged outer actions.
+                View hostedCard = convertView == null ? null : convertView.findViewWithTag(MessageToolCardView.TAG);
+                RemoteIMToolCardView legacy = hostedCard instanceof RemoteIMToolCardView ? (RemoteIMToolCardView) hostedCard : null;
+                if (legacy != null && next.row.card != null && previous != null && previous.row != null && previous.row.card != null
                     && next.row.card.groups(next.message) && previous.row.card.groups(previous.message)
                     && previous.message.id().equals(next.message.id()) && previous.message.status() == next.message.status()
-                    && previous.message.text().equals(next.message.text())
-                    && previous.message.direction() == next.message.direction()
+                    && previous.message.text().equals(next.message.text()) && previous.message.direction() == next.message.direction()
                     && previous.message.createdAtMillis() == next.message.createdAtMillis() && previous.revision == next.revision
-                    && Objects.equals(previous.message.quote(), next.message.quote()) && cardView != null) {
-                    // Output-only updates retain the mounted disclosure and output pages.
-                    // A changed text must rebind the shell's original-message actions.
-                    cardView.setCard(next.row.card);
-                } else {
-                    convertView = next.row.card == null ? renderer.messageView(next.message)
-                        : renderer.toolView(next.message, next.row.card,
-                            toolStates.computeIfAbsent(next.message.id(), ignored -> new RemoteIMToolCardView.State()));
+                    && Objects.equals(previous.message.quote(), next.message.quote())) {
+                    legacy.setCard(next.row.card); convertView.setTag(next); return convertView;
                 }
+                // The actual common row retains keyed Markdown/media/tool
+                // children for output-only updates and changed message text.
+                // The list still owns this root's unkeyed binding/anchor tag.
+                convertView = renderer.bindMessage(next.message, next.row.card,
+                    next.row.card == null ? null : toolStates.computeIfAbsent(next.message.id(),
+                        ignored -> new RemoteIMToolCardView.State()), convertView);
             } else {
                 next.activityKind = activity.kind; next.activityId = activity.activityId;
                 next.activityStartedAtMs = activity.startedAtMs;
@@ -292,7 +310,9 @@ final class ChatMessageList extends ListView {
                     && Objects.equals(previous.activityId, next.activityId)
                     && previous.activityStartedAtMs == next.activityStartedAtMs
                     && previous.taskStartedAtMs == next.taskStartedAtMs) return convertView;
-                convertView = new ActivityBubbleView(getContext(), activity);
+                convertView = new ActivityBubbleView(getContext(), RemoteIMMessagePresentation.activity(
+                    new MessagePresentation.Scope(owner, 0, MessagePresentation.Channel.PRIVATE_IM,
+                        peer.isEmpty() ? activity.activityId : peer, "", ""), activity));
             }
             convertView.setTag(next);
             return convertView;

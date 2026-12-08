@@ -94,6 +94,7 @@ public final class AIAssistantArtifactThumbnailTest {
         Button card = delivered(pdf, "application/pdf", "owned-pdf");
         assertEquals("文件 sample.pdf", card.getContentDescription());
         card.performClick();
+        await(() -> ShadowAlertDialog.getLatestAlertDialog() != null);
         assertNotNull("PDF click retains the complete paginated preview", ShadowAlertDialog.getLatestAlertDialog());
         // Real first-page pixel assertions live in DocumentThumbnailInstrumentedTest:
         // Robolectric 4.12.2 has no PdfRenderer native implementation (page count is zero).
@@ -192,8 +193,9 @@ public final class AIAssistantArtifactThumbnailTest {
         Files.write(file.toPath(), "%PDF-not-a-valid-document".getBytes(StandardCharsets.US_ASCII));
         Button card = delivered(file, "application/pdf", "owned-broken");
         assertTrue(card.getText().toString().contains("broken.pdf"));
-        assertTrue(card.getText().toString().contains("Owned fixture caption"));
+        assertNotNull("The original caption remains in the actual shared message row", findText(activity.findViewById(android.R.id.content), "Owned fixture caption"));
         card.performClick();
+        await(() -> ShadowAlertDialog.getLatestAlertDialog() != null);
         assertNotNull(ShadowAlertDialog.getLatestAlertDialog());
         assertTrue(card.isEnabled());
     }
@@ -209,7 +211,7 @@ public final class AIAssistantArtifactThumbnailTest {
             && findText(ShadowDialog.getLatestDialog().getWindow().getDecorView(), "文件过大，无法预览") != null);
         assertNotNull(findText(ShadowDialog.getLatestDialog().getWindow().getDecorView(), "文件过大，无法预览"));
         assertTrue(card.getText().toString().contains("oversize.md"));
-        assertTrue(card.getText().toString().contains("Owned fixture caption"));
+        assertNotNull("The original caption remains in the actual shared message row", findText(activity.findViewById(android.R.id.content), "Owned fixture caption"));
         assertTrue(card.isEnabled());
         assertEquals(MarkdownPreviewDialog.MAX_BYTES + 1L, file.length());
         assertMarkdownShare("oversize.md");
@@ -325,8 +327,7 @@ public final class AIAssistantArtifactThumbnailTest {
             .put("parts", new JSONArray().put(part));
         JSONObject data = new JSONObject().put("sessions", new JSONArray())
             .put("devices", new JSONArray()).put("messages", new JSONArray().put(message));
-        panel.onState(new AIAssistantController.State(data, null, session, "", "deepseek-flash",
-            "on-request", "", "", "", 0, false, true));
+        panel.onState(OwnedPresentationState.publish(controller, data, null, session));
         BaseAdapter adapter = ReflectionHelpers.getField(panel, "adapter");
         LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -338,6 +339,7 @@ public final class AIAssistantArtifactThumbnailTest {
         container.layout(0, 0, 400, container.getMeasuredHeight());
         Button card = findFileButton(container, file.getName());
         assertNotNull("The existing file delivery card must be present", card);
+        await(() -> findText(container, "Owned fixture caption") != null);
         return card;
     }
 

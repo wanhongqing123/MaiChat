@@ -82,7 +82,7 @@ public final class MarkdownContentView extends LinearLayout {
         final ImageButton copy;
         Row(Context context, boolean code) {
             this.code = code;
-            text = MaiChatTypography.body(context);
+            text = MaiChatTypography.body(new MarkdownBodyTextView(context));
             text.setGravity(Gravity.TOP | Gravity.START);
             if (code) {
                 text.setTypeface(MarkdownRenderer.codeTypeface(context));

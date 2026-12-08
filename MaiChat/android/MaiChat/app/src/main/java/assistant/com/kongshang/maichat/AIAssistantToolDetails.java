@@ -305,6 +305,24 @@ final class AIAssistantToolDetails {
         }
         return text.toString();
     }
+    // Read-only field projection for the common card. Reuse the exact existing
+    // strict command/directory reducer; captions/status remain separate from
+    // each original selectable field value and its bounded read ticket.
+    static Map<String, String> displayFields(JSONObject part, JSONObject cached) {
+        boolean inline = hasInlineDetails(part);
+        JSONObject inputPage = cached == null ? null : cached.optJSONObject("input");
+        JSONObject outputPage = cached == null ? null : cached.optJSONObject("output");
+        String rawInput = inline ? part.optString("input") : inputPage == null ? "" : inputPage.optString("text");
+        String rawOutput = inline ? part.optString("output") : outputPage == null ? "" : outputPage.optString("text");
+        CommandInput input = commandInput(part, rawInput, inline || completeText(inputPage), rawOutput, inline || completeText(outputPage));
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("input", input.parameters);
+        if (input.directory != null) values.put("workingDirectory", input.directory);
+        values.put("output", rawOutput);
+        JSONObject errorPage = cached == null ? null : cached.optJSONObject("error");
+        values.put("error", inline ? part.optString("error") : errorPage == null ? "" : errorPage.optString("text"));
+        return java.util.Collections.unmodifiableMap(values);
+    }
     private static boolean completeText(JSONObject page) {
         return page != null && page.has("text") && !page.optBoolean("hasMore") && !page.optBoolean("prefixOmitted");
     }

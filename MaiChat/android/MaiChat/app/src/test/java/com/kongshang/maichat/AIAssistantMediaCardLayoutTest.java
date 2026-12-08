@@ -42,6 +42,7 @@ public final class AIAssistantMediaCardLayoutTest {
     private LinearLayout root, card;
     private TextView following;
     private int availableWidth = 400;
+    private int sourceRevision;
 
     @Before public void setup() throws Exception {
         activity = Robolectric.buildActivity(Activity.class).setup().get();
@@ -68,11 +69,42 @@ public final class AIAssistantMediaCardLayoutTest {
     }
 
     private void render(String type) throws Exception {
-        Method method = AIAssistantPanel.class.getDeclaredMethod("showAgentMediaCard",
-            LinearLayout.class, File.class, String.class, String.class);
-        method.setAccessible(true);
-        method.invoke(panel, card, new File(activity.getCacheDir(), "owned-card.png"), type, "");
+        assertTrue("Exercise an ordinary image or video message", type.equals("image") || type.equals("video"));
+        sourceRevision++;
+        JSONObject owner = null;
+        JSONObject part = new JSONObject().put("id", "owned-media-part-" + sourceRevision).put("kind", type);
+        if (type.equals("image")) {
+            AIAssistantSessionDrawerTest.OwnedController.cachedImage = new File(activity.getCacheDir(), "owned-card-" + sourceRevision + ".png").getPath();
+            owner = new JSONObject().put("id", "owned-media-layout").put("device_slot", "owned-desktop")
+                .put("device_id", "owned-device").put("login_session_id", "owned-login").put("online", true).put("busy", false);
+            part.put("remoteImage", new JSONObject().put("state", "ready"));
+        } else {
+            File ownedRoot = new File(activity.getCacheDir(), "owned-video-layout-" + System.nanoTime());
+            File workspace = new File(ownedRoot, "Workspace"); assertTrue(workspace.mkdirs());
+            String path = "owned-video.mp4";
+            java.nio.file.Files.write(new File(workspace, path).toPath(), new byte[]{1, 2, 3, 4});
+            org.robolectric.util.ReflectionHelpers.setField(controller, "root", ownedRoot);
+            part.put("path", path).put("mimeType", "video/mp4");
+        }
+        JSONObject message = new JSONObject().put("id", "owned-image-message-" + sourceRevision).put("role", "assistant").put("created", 1).put("completed", 2)
+            .put("parts", new JSONArray().put(part));
+        JSONObject data = new JSONObject().put("sessions", new JSONArray()).put("messages", new JSONArray().put(message));
+        panel.onState(OwnedPresentationState.publish(controller, data, owner, "owned-media-layout"));
+        activity.setContentView(panel); layoutPanel();
+        assertNotNull("The production adapter must deliver the actual thumbnail", OwnedImages.target);
+        // Isolate the actual shared media component from ordinary message/time
+        // chrome for these aspect/blank-height assertions; no private Creator
+        // renderer or replacement media factory is invoked.
+        card = mediaComponent(OwnedImages.target);
+        ((ViewGroup) card.getParent()).removeView(card);
+        root.removeAllViews(); root.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(following, new LinearLayout.LayoutParams(-1, -2)); activity.setContentView(root);
         layout();
+    }
+    private void layoutPanel() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        panel.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        panel.layout(0, 0, 400, 800);
     }
 
     private void layout() {
@@ -95,8 +127,10 @@ public final class AIAssistantMediaCardLayoutTest {
     }
 
     @Test public void portraitSquareAndWideImagesKeepTheirOwnAspectRatio() throws Exception {
-        int[][] cases = {{1600, 900, 220, 124}, {100, 400, 60, 240},
-            {100, 100, 220, 220}, {400, 100, 220, 55}};
+        // Shared IM thumbnail limits are 220x180; preserve exact aspect and
+        // physical bounds instead of retaining Creator's old 240-height style.
+        int[][] cases = {{1600, 900, 220, 124}, {100, 400, 45, 180},
+            {100, 100, 180, 180}, {400, 100, 220, 55}};
         for (int[] item : cases) {
             OwnedImages.immediate = Bitmap.createBitmap(item[0], item[1], Bitmap.Config.ARGB_8888);
             render("image");
@@ -144,8 +178,10 @@ public final class AIAssistantMediaCardLayoutTest {
     @Test public void videoKeepsItsExistingFallbackFrameAndPlaybackTarget() throws Exception {
         render("video");
         View preview = card.getChildAt(0);
-        assertEquals(280, preview.getWidth());
-        assertEquals(181, preview.getHeight());
+        // Creator now uses the same IM media surface rather than its old
+        // 280x181 private factory. The ordinary IM fallback remains 190dp high.
+        assertEquals(260, preview.getWidth());
+        assertEquals(190, preview.getHeight());
         assertTrue(preview.isClickable());
         assertTrue(((FrameLayout) preview).getChildCount() > 1);
     }
@@ -177,14 +213,41 @@ public final class AIAssistantMediaCardLayoutTest {
         assertEquals(0, ((LinearLayout.LayoutParams) images.get(1).getLayoutParams()).bottomMargin);
     }
 
-    @Test public void anImageArtifactCaptionUsesIOS8PointInternalSpacing() throws Exception {
+    @Test public void anImageArtifactCaptionUsesTheCommonImCaptionInsets() throws Exception {
         OwnedImages.immediate = Bitmap.createBitmap(1600, 1000, Bitmap.Config.ARGB_8888);
-        Method method = AIAssistantPanel.class.getDeclaredMethod("showAgentMediaCard",
-            LinearLayout.class, File.class, String.class, String.class);
-        method.setAccessible(true);
-        method.invoke(panel, card, new File(activity.getCacheDir(), "owned-caption.png"), "image", "Owned image caption");
-        layout();
-        assertEquals(8, card.getChildAt(1).getTop() - card.getChildAt(0).getBottom());
+        File owner = new File(activity.getCacheDir(), "owned-caption-" + System.nanoTime());
+        File workspace = new File(owner, "Workspace"); assertTrue(workspace.mkdirs());
+        java.nio.file.Files.write(new File(workspace, "owned-caption.png").toPath(), new byte[]{1,2,3,4});
+        org.robolectric.util.ReflectionHelpers.setField(controller, "root", owner);
+        JSONObject artifact = new JSONObject().put("delivery", "current_ai_session").put("type", "image")
+            .put("path", "owned-caption.png").put("mime_type", "image/png").put("caption", "Owned image caption");
+        JSONObject part = new JSONObject().put("id", "owned-caption-part").put("kind", "tool").put("tool", "agent_send_media")
+            .put("state", "completed").put("output", artifact.toString());
+        JSONObject message = new JSONObject().put("id", "owned-caption-message").put("role", "assistant").put("created", 1).put("completed", 2)
+            .put("parts", new JSONArray().put(part));
+        JSONObject data = new JSONObject().put("sessions", new JSONArray()).put("messages", new JSONArray().put(message));
+        panel.onState(OwnedPresentationState.publish(controller, data, null, "owned-local-caption"));
+        activity.setContentView(panel); layoutPanel();
+        assertNotNull("Owned artifact metadata must reach the shared production image", OwnedImages.target);
+        View image = mediaComponent(OwnedImages.target);
+        View caption = described(panel, "Owned image caption"); assertNotNull(caption);
+        assertEquals("The common caption keeps IM's native Markdown content inset", 4, caption.getPaddingTop());
+        assertEquals(4, caption.getPaddingBottom());
+        assertEquals("Caption follows the actual image without a second fixed frame", image.getBottom(), caption.getTop());
+    }
+
+    private static LinearLayout mediaComponent(ImageView thumbnail) {
+        View ancestor = thumbnail;
+        while (ancestor.getParent() instanceof View) {
+            ancestor = (View) ancestor.getParent();
+            // Locate the production image/video stage by its role rather than
+            // assuming that the thumbnail always has exactly two ancestors.
+            if (ancestor instanceof MaiImageMessageRow || ancestor instanceof FrameLayout) {
+                assertTrue("The actual media stage belongs to its shared component", ancestor.getParent() instanceof LinearLayout);
+                return (LinearLayout) ancestor.getParent();
+            }
+        }
+        throw new AssertionError("The actual thumbnail must have a production media stage");
     }
 
     private List<View> assistantImages(boolean leadingText, boolean lastImage) throws Exception {
@@ -203,8 +266,7 @@ public final class AIAssistantMediaCardLayoutTest {
         JSONObject data = new JSONObject().put("sessions", new JSONArray().put(owner))
             .put("messages", new JSONArray().put(message)).put("remoteSelectionGeneration", 3);
         activity.setContentView(panel);
-        panel.onState(new AIAssistantController.State(data, owner, "owned-room", "", "deepseek-flash",
-            "on-request", "", "", "", 0, false, true));
+        panel.onState(OwnedPresentationState.publish(controller, data, owner, "owned-room"));
         panel.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
         panel.layout(0, 0, 400, 800);

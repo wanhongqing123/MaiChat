@@ -114,9 +114,18 @@ public final class MaiChatTypography {
         }
     }
     static TextView body(Context context) {
-        TextView view = MaiChatTheme.text(context, "", MaiChatTypographyTokens.Role.BODY, MaiChatTheme.TEXT);
+        return body(new TextView(context));
+    }
+    // Existing and specialized body views share one complete style/selection
+    // configuration; the Markdown subclass adds no independent typography.
+    static <T extends TextView> T body(T view) {
+        view.setText("");
+        apply(view, MaiChatTypographyTokens.Role.BODY);
+        view.setTextColor(MaiChatTheme.TEXT);
+        view.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        view.setIncludeFontPadding(false);
         view.setTypeface(normal());
-        view.setLineSpacing(pixels(context, MaiChatTypographyTokens.Role.BODY) * MaiChatTypographyTokens.LINEGAP_RATIO, 1);
+        view.setLineSpacing(pixels(view.getContext(), MaiChatTypographyTokens.Role.BODY) * MaiChatTypographyTokens.LINEGAP_RATIO, 1);
         view.setTextIsSelectable(true);
         return view;
     }

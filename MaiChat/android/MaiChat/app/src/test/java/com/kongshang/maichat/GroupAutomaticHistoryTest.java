@@ -12,9 +12,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -64,6 +67,9 @@ public final class GroupAutomaticHistoryTest {
         ReflectionHelpers.setField(host, "content", content);
         MaiChatTheme.configure(host);
         MaiChatTypography.configure(host);
+        // This owned host intentionally skips onCreate/SDK initialization, but
+        // its ordinary shared rows still use the production Markdown renderer.
+        MarkdownRenderer.initialize(host);
         ReflectionHelpers.callInstanceMethod(host, "renderGroupDetail",
             ReflectionHelpers.ClassParameter.from(String.class, "owned-group"));
         surface.setContentView(content);
@@ -122,30 +128,76 @@ public final class GroupAutomaticHistoryTest {
         scroll.scrollTo(0, 0);
         settle();
         LinearLayout rows = ReflectionHelpers.getField(host, "groupRows");
-        TextView before = text(rows, "Owned group message 40");
-        assertNotNull(before);
-        View beforeRow = before;
-        while (beforeRow.getParent() != rows) beforeRow = (View) beforeRow.getParent();
+        View beforeRow = groupMessageRow(rows, "owned-group-row-40", "Owned group message 40");
+        assertNotNull(beforeRow);
         int top = beforeRow.getTop() - scroll.getScrollY();
         retained.add(new RemoteIMGroupMessage("owned-group-row-60", "owned-sdk-60", "owned-group",
             "owned-group-peer", "Owned group message 60", 1_060, RemoteIMGroupMessage.Status.RECEIVED));
         ReflectionHelpers.callInstanceMethod(host, "renderGroupRows");
         settle();
-        TextView after = text(rows, "Owned group message 40");
-        assertNotNull("Live traffic must not drop the row the user is currently reading", after);
-        View afterRow = after;
-        while (afterRow.getParent() != rows) afterRow = (View) afterRow.getParent();
+        View afterRow = groupMessageRow(rows, "owned-group-row-40", "Owned group message 40");
+        assertNotNull("Live traffic must not drop the row the user is currently reading", afterRow);
         assertEquals("The live append keeps the same original message/pixel anchor", top,
             afterRow.getTop() - scroll.getScrollY());
     }
 
     private void settle() {
         for (int pass = 0; pass < 3; pass++) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            awaitMarkdownWorker();
             content.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY));
             content.layout(0, 0, 400, 720);
         }
+    }
+    private void awaitMarkdownWorker() {
+        CountDownLatch ready = new CountDownLatch(1);
+        // Queue a barrier through the ordinary worker after the real page's
+        // preparation. This does not replace parsing or any group UI callback.
+        MarkdownRenderer.preparePresentations(Collections.emptyList(), () -> true, ready::countDown);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (ready.getCount() != 0 && System.nanoTime() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            try { ready.await(2, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted waiting for the ordinary Markdown worker", error);
+            }
+        }
+        assertEquals("The real page's Markdown preparation must complete before inspecting its rows", 0, ready.getCount());
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+    private static View groupMessageRow(LinearLayout rows, String originalId, String originalMarkdown) {
+        StringBuilder mounted = new StringBuilder();
+        for (int index = 0; index < rows.getChildCount(); index++) {
+            View row = rows.getChildAt(index);
+            if (!(row instanceof MessageRowView)) continue;
+            MessagePresentation value = ReflectionHelpers.getField(row, "value");
+            if (mounted.length() > 0) mounted.append(',');
+            mounted.append(value.source.messageId);
+            if (!originalId.equals(value.source.messageId)) continue;
+            assertEquals("The actual shared row keeps the original display identity", originalId, value.displayRowId);
+            assertEquals("The message belongs to the owned group", "owned-group", value.visibleScope.conversationId);
+            assertEquals("Copy source remains the exact original message", originalMarkdown, value.copyBody);
+            MarkdownContentView markdown = markdown(row);
+            assertNotNull("The actual source row must contain its production Markdown view", markdown);
+            assertEquals("Locate the original message without normalizing its source", originalMarkdown, markdown.getMarkdown());
+            assertTrue("The original body remains visibly rendered", markdown.getText().toString().startsWith(originalMarkdown));
+            // Only this fixture's short owned message is recorded. Inline date
+            // metadata may change visible text while the original source stays exact.
+            System.out.println("Owned group anchor source=" + value.source.messageId + " display=" + value.displayRowId
+                + " markdown=" + markdown.getMarkdown() + " visible=" + markdown.getText().toString().replace("\n", "\\n"));
+            return row;
+        }
+        System.out.println("Owned group anchor not mounted: expected=" + originalId + " actual=" + mounted);
+        return null;
+    }
+    private static MarkdownContentView markdown(View root) {
+        if (root instanceof MarkdownContentView) return (MarkdownContentView) root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
+            MarkdownContentView found = markdown(((ViewGroup) root).getChildAt(index));
+            if (found != null) return found;
+        }
+        return null;
     }
     private static View named(View root, String description) {
         if (description.equals(String.valueOf(root.getContentDescription()))) return root;

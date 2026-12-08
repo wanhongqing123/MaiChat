@@ -236,7 +236,9 @@ public final class RemoteIMMessage {
         this.remoteId = clean(remoteId);
         this.fromUserId = clean(fromUserId);
         this.toUserId = clean(toUserId);
-        this.text = clean(text);
+        // Text is source content, including significant Markdown whitespace.
+        // Blank-message validation may trim, while storage/copy/render retain it.
+        this.text = text == null ? "" : text;
         this.direction = direction;
         this.status = status;
         this.createdAtMillis = createdAtMillis;

@@ -174,8 +174,11 @@ public final class ChatState {
     }
 
     public RemoteIMMessage queueOutgoingTextTo(String peerIdValue, String text) {
-        String cleanText = clean(text);
-        if (cleanText.isEmpty()) {
+        // Validate blank content without normalizing an ordinary source payload.
+        // Composer policy may trim its input, but forwarding must retain literal
+        // tabs, code indentation, leading/trailing newlines and Unicode bytes.
+        String cleanText = text == null ? "" : text;
+        if (cleanText.trim().isEmpty()) {
             throw new IllegalArgumentException("text is required");
         }
         String peerId = clean(peerIdValue);

@@ -12,14 +12,14 @@ import android.view.View;
 
 /** Only this small row animates; message history and composer stay untouched. */
 final class ActivityBubbleView extends View {
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.text.TextPaint paint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final ValueAnimator animation = ValueAnimator.ofFloat(0, 1);
-    private final RemoteIMActivitySignal signal;
+    private MessageActivityPresentation activity;
     private final float scale;
     private float phase;
-    ActivityBubbleView(Context context, RemoteIMActivitySignal signal) {
+    ActivityBubbleView(Context context, MessageActivityPresentation activity) {
         super(context);
-        this.signal = signal;
+        this.activity = activity;
         scale = getResources().getDisplayMetrics().density;
         setContentDescription(statusText());
         animation.setDuration(1200);
@@ -47,12 +47,14 @@ final class ActivityBubbleView extends View {
         paint.setTextSize(MaiChatTypography.pixels(getContext(), MaiChatTypographyTokens.Role.METADATA));
         String status = statusText();
         if (!status.contentEquals(getContentDescription())) setContentDescription(status);
-        float width = signal.kind == RemoteIMActivitySignal.Kind.HUMAN_TYPING
-            ? 60 * scale : 48 * scale + paint.measureText(status);
+        String display = android.text.TextUtils.ellipsize(status, paint, Math.max(0, getWidth() - 48 * scale),
+            android.text.TextUtils.TruncateAt.END).toString();
+        float width = activity.kind == MessageActivityPresentation.Kind.HUMAN_TYPING
+            ? 60 * scale : Math.min(getWidth(), 48 * scale + paint.measureText(display));
         paint.setColor(MaiChatTheme.GROUPED_PAGE);
         canvas.drawRoundRect(new RectF(0, 3 * scale, width, 45 * scale), 21 * scale, 21 * scale, paint);
         paint.setColor(MaiChatTheme.ACCENT);
-        if (signal.kind == RemoteIMActivitySignal.Kind.HUMAN_TYPING) {
+        if (activity.kind == MessageActivityPresentation.Kind.HUMAN_TYPING) {
             for (int i = 0; i < 3; i++) {
                 double wave = (1 + Math.sin((phase - i * .16) * 2 * Math.PI)) / 2;
                 paint.setAlpha((int) (80 + 175 * wave));
@@ -64,16 +66,25 @@ final class ActivityBubbleView extends View {
             canvas.drawArc(new RectF(13 * scale, 16 * scale, 27 * scale, 30 * scale), phase * 360, 260, false, paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(MaiChatTheme.SECONDARY);
-            canvas.drawText(status, 36 * scale, 23 * scale - (paint.ascent() + paint.descent()) / 2, paint);
+            canvas.drawText(display, 36 * scale, 23 * scale - (paint.ascent() + paint.descent()) / 2, paint);
         }
     }
+    void update(MessageActivityPresentation next) {
+        activity = next; refreshMetadata();
+    }
+    void refreshMetadata() {
+        setContentDescription(statusText()); invalidate();
+    }
     private String statusText() {
-        if (signal.kind == RemoteIMActivitySignal.Kind.HUMAN_TYPING) return "对方正在输入";
+        if (activity.kind == MessageActivityPresentation.Kind.HUMAN_TYPING) return "对方正在输入";
+        if (activity.kind == MessageActivityPresentation.Kind.RETRYING || activity.kind == MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION)
+            return activity.label;
         long now = System.currentTimeMillis();
-        long phase = Math.max(0, (now - signal.startedAtMs) / 1000);
-        long task = Math.max(0, (now - signal.taskStartedAtMs) / 1000);
-        String title = signal.kind.label.replace("…", "");
-        return title + RemoteIMActivityDurationFormatter.text(phase)
-            + "，任务总耗时" + RemoteIMActivityDurationFormatter.text(task);
+        String text = activity.label;
+        if (activity.phaseStartedAtMillis > 0)
+            text += RemoteIMActivityDurationFormatter.text(Math.max(0, (now - activity.phaseStartedAtMillis) / 1000));
+        if (activity.taskStartedAtMillis > 0)
+            text += "，任务总耗时" + RemoteIMActivityDurationFormatter.text(Math.max(0, (now - activity.taskStartedAtMillis) / 1000));
+        return text;
     }
 }

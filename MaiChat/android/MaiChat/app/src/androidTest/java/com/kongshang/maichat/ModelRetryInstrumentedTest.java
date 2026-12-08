@@ -64,7 +64,7 @@ public final class ModelRetryInstrumentedTest {
     private final AtomicInteger adapterNotifications = new AtomicInteger();
     private final JSONArray phases = new JSONArray();
     private View originalRow;
-    private TextView originalStatus;
+    private View originalStatus;
     private Rect originalRowBounds, originalStatusBounds, originalListBounds;
     private Object originalMessages;
     private int originalHash, originalLength;
@@ -117,7 +117,7 @@ public final class ModelRetryInstrumentedTest {
         controller.acceptRemoteCatalog(new JSONArray().put(reads.owner), new JSONArray(), "owned-phone");
         controller.selectRemote(reads.owner, accepted -> { if (!accepted) errors.add("Owned retry selection rejected"); });
         await("Real panel adopts the owned active source and read-only metadata receipt", () ->
-            controller.state.remoteSession != null && list.getCount() == 1 && activeRow() != null
+            controller.state.remoteSession != null && list.getCount() == 2 && activeRow() != null && tailRow() != null
                 && reads.configurationReads.get() == 1 && ((java.util.Map<?, ?>) field(controller, "outgoingReceipts")).isEmpty(),
             20_000);
         onMain(() -> {
@@ -129,8 +129,8 @@ public final class ModelRetryInstrumentedTest {
         frames();
         onMain(() -> {
             originalRow = activeRow(); assertNotNull(originalRow);
-            originalStatus = (TextView) field(originalRow, "status"); assertNotNull(originalStatus);
-            assertTrue("Start with the real normal thinking line", originalStatus.getText().toString().contains("正在思考"));
+            originalStatus = tailRow(); assertNotNull(originalStatus);
+            assertTrue("Start with the real normal thinking line", statusText().startsWith("思考中"));
             originalRowBounds = bounds(originalRow); originalStatusBounds = bounds(originalStatus);
             originalListBounds = bounds(list);
             originalMessages = field(panel, "messages");
@@ -187,7 +187,7 @@ public final class ModelRetryInstrumentedTest {
 
             publish(13, JSONObject.NULL, false);
             await("Explicit null restores the original thinking line", () -> controller.state.modelRetry == null
-                && statusText().contains("正在思考") && !statusText().contains("重试"), 10_000);
+                && statusText().startsWith("思考中") && !statusText().contains("重试"), 10_000);
             frames(); capture("cleared"); record("cleared", null);
             assertUnchangedPresentation();
             assertTrue(errors.toString(), errors.isEmpty());
@@ -225,15 +225,16 @@ public final class ModelRetryInstrumentedTest {
         onMain(() -> {
             assertOwnedWindow();
             assertSame("No message row replacement", originalRow, activeRow());
-            assertSame("No metadata TextView replacement", originalStatus, field(activeRow(), "status"));
+            assertSame("No active tail replacement", originalStatus, tailRow());
             assertSame("No message/question reprojection", originalMessages, field(panel, "messages"));
             assertEquals(originalHash, controller.state.messageHash);
             assertEquals(originalLength, controller.state.messageLength);
             assertEquals("The row keeps its actual screen rectangle", originalRowBounds, bounds(originalRow));
             assertEquals("The metadata keeps its actual screen rectangle", originalStatusBounds, bounds(originalStatus));
             assertEquals("The reading viewport stays fixed", originalListBounds, bounds(list));
-            assertEquals(1, originalStatus.getLineCount());
+            assertEquals("One fixed-height activity row", MaiChatTheme.dp(activity, 48), originalStatus.getHeight());
             assertEquals("No adapter notifications", 0, adapterNotifications.get());
+            assertEquals("Exactly one current thinking/retry tail", 1, tailCount());
             assertEquals(DRAFT, panel.composer.getText().toString());
             assertTrue(panel.composer.isEnabled()); assertTrue(panel.composer.isFocusable());
             View send = (View) field(panel, "send"); assertTrue(send.isEnabled());
@@ -251,7 +252,7 @@ public final class ModelRetryInstrumentedTest {
             .put("unchangedResponse", phase.equals("unchanged"));
         onMain(() -> {
             assertOwnedWindow();
-            View row = activeRow(); TextView status = row == null ? null : (TextView) field(row, "status");
+            View row = activeRow(); View status = tailRow();
             AIAssistantController.ModelRetry current = controller.state.modelRetry;
             observed.put("observedModelRetry", current == null ? JSONObject.NULL : new JSONObject()
                 .put("sessionId", current.sessionId).put("turnId", current.turnId)
@@ -266,7 +267,8 @@ public final class ModelRetryInstrumentedTest {
                 .put("rowBounds", rect(row == null ? new Rect() : bounds(row)))
                 .put("statusBounds", rect(status == null ? new Rect() : bounds(status)))
                 .put("listBounds", rect(bounds(list))).put("rowCount", list.getCount())
-                .put("statusText", statusText()).put("statusLines", status == null ? 0 : status.getLineCount())
+                .put("statusText", statusText()).put("tailHeightPixels", status == null ? 0 : status.getHeight())
+                .put("tailWidthPixels", status == null ? 0 : status.getWidth()).put("tailCount", tailCount())
                 .put("messageHash", controller.state.messageHash).put("messageLength", controller.state.messageLength)
                 .put("adapterNotifications", adapterNotifications.get()).put("windowFocused", activity.hasWindowFocus())
                 .put("mainDiskViolationCount", violations.size())
@@ -279,18 +281,29 @@ public final class ModelRetryInstrumentedTest {
     }
 
     private View activeRow() {
-        for (int index = 0; index < list.getChildCount(); index++) {
-            View row = list.getChildAt(index);
-            JSONObject message = (JSONObject) field(row, "message");
-            if (message != null && TURN.equals(message.optString("id"))) return row;
+        for(int index=0;index<list.getChildCount();index++) {
+            Object item=list.getItemAtPosition(list.getFirstVisiblePosition()+index);
+            if(item instanceof JSONObject && TURN.equals(((JSONObject)item).optString("id"))) return list.getChildAt(index);
         }
         return null;
     }
-
+    private int tailCount() {
+        int count=0;
+        for(int index=0;index<list.getCount();index++) {
+            Object item=list.getItemAtPosition(index);
+            if(item!=null && !(item instanceof JSONObject))count++;
+        }
+        return count;
+    }
+    private View tailRow() {
+        for(int index=0;index<list.getChildCount();index++) {
+            View child=list.getChildAt(index); if(child instanceof ActivityBubbleView)return child;
+        }
+        return null;
+    }
     private String statusText() {
-        View row = activeRow();
-        TextView status = row == null ? null : (TextView) field(row, "status");
-        return status == null ? "" : status.getText().toString();
+        View view=tailRow();
+        return view==null || view.getContentDescription()==null ? "" : view.getContentDescription().toString();
     }
 
     private void assertOwnedWindow() {

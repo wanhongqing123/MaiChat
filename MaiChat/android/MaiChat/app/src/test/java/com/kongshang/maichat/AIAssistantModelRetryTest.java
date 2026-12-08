@@ -70,7 +70,7 @@ public final class AIAssistantModelRetryTest {
 
     @Test public void localRetryUpdatesTheMountedThinkingRowWithoutRebindingMessages() throws Exception {
         View originalRow = row();
-        TextView originalStatus = status();
+        View originalStatus = status();
         Object originalMessages = ReflectionHelpers.getField(panel, "messages");
         int hash = controller.state.messageHash;
         AtomicInteger notifications = new AtomicInteger();
@@ -110,12 +110,12 @@ public final class AIAssistantModelRetryTest {
         local(new JSONObject().put("ok", true).put("changed", false), false);
         assertSame("changed=false carries no replacement retry value", retained, controller.state);
         assertFiniteRetry(status(), 1, 4);
-        TextView original = status();
+        View original = status();
         local(snapshot(SESSION, true, TURN, JSONObject.NULL), false);
         assertSame("A null progress value updates the same active metadata view", original, status());
         assertNoRetry(status());
         assertTrue("The normal active status returns without a message rebind",
-            status().getText().toString().contains("正在思考"));
+            statusText(status()).startsWith("思考中"));
     }
 
     @Test public void remoteMetadataMergesRetryAndNullWithoutAnotherHistoryRead() throws Exception {
@@ -169,7 +169,8 @@ public final class AIAssistantModelRetryTest {
             assertNoRetry(status());
         }
         local(snapshot(SESSION, false, TURN, retry(SESSION, TURN, 1, 5, 0, false)));
-        assertNoRetry(status());
+        assertEquals("Idle owners remove the activity tail", 0, tailCount());
+        assertNoRetry(status(TURN));
     }
 
     @Test public void englishDetailCannotCreateARecoveryState() throws Exception {
@@ -177,7 +178,7 @@ public final class AIAssistantModelRetryTest {
             .put("detail", "Retrying request attempt 2/5 after 500ms; waiting for connection");
         local(value);
         assertNoRetry(status());
-        assertTrue(status().getText().toString().contains("正在思考"));
+        assertTrue(statusText(status()).startsWith("思考中"));
     }
 
     @Test public void successfulCompletionClearsTheExistingRecoveryStatus() throws Exception {
@@ -199,8 +200,12 @@ public final class AIAssistantModelRetryTest {
         newest.getJSONArray("parts").getJSONObject(0).put("id", "owned-steered-text");
         value.getJSONArray("messages").put(newest);
         local(value);
-        assertFiniteRetry(status("msg_003"), 2, 5);
+        assertFiniteRetry(status(), 2, 5);
         assertNoRetry(status(TURN));
+        assertNull("The older active segment has no historical footer", status(TURN));
+        assertNull("The steering segment has no separate historical footer", status("msg_003"));
+        assertEquals("Steering still has only one current activity tail", 1, tailCount());
+        assertEquals(TURN, controller.state.modelRetry.turnId);
     }
 
     @Test public void clearAndSessionSwitchCannotCarryOldProgressIntoANewRow() throws Exception {
@@ -263,7 +268,8 @@ public final class AIAssistantModelRetryTest {
         message.put("active", false).put("completed", terminal.equals("success") ? 2000 : 0);
         if (terminal.equals("error")) next.put("error", "Owned transport failure");
         local(next);
-        assertNoRetry(status());
+        assertEquals("Completed/error/cancelled owners have no activity tail", 0, tailCount());
+        assertNoRetry(status(TURN));
     }
 
     private void remote() throws Exception {
@@ -301,39 +307,61 @@ public final class AIAssistantModelRetryTest {
     }
 
     private View row() { return row(TURN); }
-
     private View row(String id) {
-        for (int index = 0; index < list.getChildCount(); index++) {
-            View child = list.getChildAt(index);
-            JSONObject source = ReflectionHelpers.getField(child, "message");
-            if (source != null && id.equals(source.optString("id"))) return child;
+        for (int index=0;index<list.getChildCount();index++) {
+            Object item=list.getItemAtPosition(list.getFirstVisiblePosition()+index);
+            if(item instanceof JSONObject && id.equals(((JSONObject)item).optString("id"))) return list.getChildAt(index);
         }
         throw new AssertionError("The owned original active message must be visibly mounted");
     }
-
-    private TextView status() { return status(TURN); }
-
-    private TextView status(String id) {
-        TextView value = ReflectionHelpers.getField(row(id), "status");
-        assertNotNull("The production row owns its original thinking metadata", value);
-        return value;
+    private int tailCount() {
+        int count=0;
+        for(int index=0;index<list.getCount();index++) {
+            Object item=list.getItemAtPosition(index);
+            if(item!=null && !(item instanceof JSONObject)) count++;
+        }
+        return count;
     }
-
-    private static void assertFiniteRetry(TextView status, int attempt, int limit) {
-        String text = status.getText().toString();
-        assertTrue("Typed retry progress must replace the existing thinking line; actual=" + text,
-            text.contains("重试") && text.contains(attempt + "/" + limit));
+    private View status() {
+        assertEquals("Exactly one current activity tail",1,tailCount());
+        for(int index=0;index<list.getChildCount();index++) {
+            View child=list.getChildAt(index);
+            if(child instanceof ActivityBubbleView) return child;
+        }
+        throw new AssertionError("The real common activity tail must be mounted");
     }
-
-    private static void assertWaiting(TextView status, int attempt) {
-        String text = status.getText().toString();
-        assertTrue("Typed unbounded wait must be visible in the same thinking line; actual=" + text,
+    // Historical message rows may contain literal text, but never the old
+    // clickable thinking/elapsed/copy metadata footer. No clipboard action runs.
+    private View status(String id) { return oldFooter(row(id)); }
+    private static View oldFooter(View view) {
+        if(view instanceof TextView && view.isClickable()) {
+            String text=((TextView)view).getText().toString();
+            if(text.startsWith("正在思考 ·") || text.startsWith("思考中") || text.startsWith("正在重试")
+                || text.startsWith("等待网络连接") || text.startsWith("用时 ") || text.equals("已中断 · 复制")) return view;
+        }
+        if(view instanceof android.view.ViewGroup) for(int i=0;i<((android.view.ViewGroup)view).getChildCount();i++) {
+            View found=oldFooter(((android.view.ViewGroup)view).getChildAt(i)); if(found!=null)return found;
+        }
+        return null;
+    }
+    private static String statusText(View view) {
+        if(view==null)return "";
+        return view instanceof TextView ? ((TextView)view).getText().toString()
+            : view.getContentDescription()==null ? "" : view.getContentDescription().toString();
+    }
+    private static void assertFiniteRetry(View status,int attempt,int limit) {
+        String text=statusText(status);
+        assertTrue("Typed retry progress must replace the existing thinking line; actual="+text,
+            text.contains("重试") && text.contains(attempt+"/"+limit));
+    }
+    private static void assertWaiting(View status,int attempt) {
+        String text=statusText(status);
+        assertTrue("Typed unbounded wait must be visible in the same thinking line; actual="+text,
             text.contains("等待网络连接") && text.contains(String.valueOf(attempt)) && !text.contains("/0"));
     }
-
-    private static void assertNoRetry(TextView status) {
-        String text = status.getText().toString();
-        assertFalse("A stale/absent typed status cannot appear as recovery; actual=" + text,
+    private static void assertNoRetry(View status) {
+        String text=statusText(status);
+        assertFalse("A stale/absent typed status cannot appear as recovery; actual="+text,
             text.contains("重试") || text.contains("等待网络连接"));
     }
 

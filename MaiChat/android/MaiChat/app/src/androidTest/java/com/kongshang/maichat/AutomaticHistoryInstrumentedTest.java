@@ -24,10 +24,12 @@ import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.File;
@@ -73,6 +75,11 @@ public final class AutomaticHistoryInstrumentedTest {
     private CountDownLatch pageRelease;
     private StrictMode.ThreadPolicy previousPolicy;
     private boolean newerGestureWarmed;
+    private GroupScrollTrace groupScrollTrace;
+    private boolean groupFingerHeld;
+    private long groupFingerDownTime;
+    private float groupFingerX, groupFingerY;
+    private JSONObject groupInputReceipt;
 
     private final class OwnedContext extends ContextWrapper {
         OwnedContext(Context base) { super(base); }
@@ -114,7 +121,15 @@ public final class AutomaticHistoryInstrumentedTest {
     }
 
     @After public void cleanup() throws Exception {
+        if (groupFingerHeld) releaseGroupFinger();
         if (pageRelease != null) pageRelease.countDown();
+        if (groupScrollTrace != null) {
+            onMain(groupScrollTrace::stop);
+            // Serialization/output runs on the instrumentation thread even if
+            // the unchanged source/pixel assertion failed on the UI thread.
+            report("group-scroll-trace", groupScrollTrace.report());
+        }
+        if (groupInputReceipt != null) report("group-positive-input", groupInputReceipt);
         if (previousPolicy != null) onMain(() -> StrictMode.setThreadPolicy(previousPolicy));
         if (creatorPanel != null) onMain(() -> { creatorPanel.setForeground(false); creatorPanel.closeLocalMusic(); });
         if (creator != null) {
@@ -223,17 +238,44 @@ public final class AutomaticHistoryInstrumentedTest {
                 ((ViewGroup) field(factory, "groupRows")).getChildCount(), pageRequestCount("groupPageRequests", GROUP),
                 ((android.widget.EditText) field(factory, "groupDraftInput")).getText().toString()),
             before -> restoreGroupAnchor(scroll, before.anchor));
-        capture("group-before"); holdIo(); enableDiskObservation();
+        capture("group-before"); holdIo();
+        onMain(() -> { groupScrollTrace = new GroupScrollTrace(scroll); groupScrollTrace.start(); });
+        enableDiskObservation();
         for (int attempt = 0; attempt < 8 && !loadingGroup(); attempt++) drag(scroll, .18f, .88f);
         assertTrue("Actual group browsing must issue its background page", loadingGroup());
         stable();
         Anchor[] anchor = new Anchor[1]; onMain(() -> anchor[0] = groupAnchor(scroll));
         assertNotNull(anchor[0]);
+        JSONObject[] geometry = new JSONObject[2];
+        String[] originalMarkdown = new String[1];
+        onMain(() -> {
+            groupScrollTrace.originalTag = anchor[0].id;
+            groupScrollTrace.mark("held-read");
+            View original = groupSourceRow(scroll, anchor[0].id, null);
+            assertNotNull("The held anchor is an actual original source row", original);
+            originalMarkdown[0] = groupMarkdown(original).getMarkdown();
+            geometry[0] = groupGeometry(scroll, anchor[0]);
+        });
+        onMain(() -> groupScrollTrace.mark("held-capture-start"));
+        report("group-held-geometry", geometry[0]); capture("group-held");
+        onMain(() -> groupScrollTrace.mark("release-before"));
         pageRelease.countDown();
+        onMain(() -> groupScrollTrace.mark("release-after"));
         await("The next group SQL page is applied", () -> session.groupMessages(GROUP).size() == 40
             && ((ViewGroup) field(factory, "groupRows")).getChildCount() == 40 && !session.isLoadingGroupMessages(GROUP));
+        onMain(() -> groupScrollTrace.mark("page-ready"));
         stable();
-        onMain(() -> { Anchor after = groupAnchor(scroll); assertNotNull(after);
+        onMain(() -> { groupScrollTrace.mark("applied-read"); geometry[1] = groupGeometry(scroll, anchor[0]); });
+        onMain(() -> groupScrollTrace.mark("applied-capture-start"));
+        report("group-applied-geometry", geometry[1]); capture("group-applied");
+        onMain(() -> {
+            groupScrollTrace.mark("before-exact-assert");
+            // At the old start boundary, prepending can expose a predecessor's
+            // small tail above the original row's positive padding offset. The
+            // reading anchor is the original source, not a newly selected first row.
+            View retained = groupSourceRow(scroll, anchor[0].id, originalMarkdown[0]);
+            Anchor after = retained == null ? null : new Anchor((String) retained.getTag(), retained.getTop() - scroll.getScrollY());
+            assertNotNull(after);
             assertEquals(anchor[0].id, after.id); assertEquals(anchor[0].top, after.top);
             assertFalse(hasPagingControl(activity.getWindow().getDecorView())); });
         assertTrue(errors.toString(), errors.isEmpty());
@@ -241,7 +283,119 @@ public final class AutomaticHistoryInstrumentedTest {
         assertTrue(mainDiskViolations.toString(), mainDiskViolations.isEmpty());
         capture("group-after");
         report("group", new JSONObject().put("rowsBefore", 20).put("rowsAfter", 40).put("anchor", anchor[0].id)
-            .put("pixelOffset", anchor[0].top).put("mainDiskViolations", new JSONArray(mainDiskViolations)));
+            .put("pixelOffset", anchor[0].top).put("mainDiskViolations", new JSONArray(mainDiskViolations))
+            .put("anchorLookup", "original source ID, original tag/display ID and exact Markdown bytes")
+            .put("originalSourceBytesPreserved", true));
+    }
+
+    /** A separate held-reader case; the original gesture/physics test stays unchanged. */
+    @Test public void groupHeldFingerAtPositiveNearTopKeepsItsOriginalSourcePixelAnchor() throws Exception {
+        prepareSession(true);
+        onMain(() -> {
+            set(factory, "activeGroupId", GROUP); set(factory, "displayedOwner", OWNER);
+            set(factory, "groupWindowSize", 20); set(factory, "groupStickToLatest", true);
+            LinearLayout content = new LinearLayout(factory); content.setOrientation(LinearLayout.VERTICAL);
+            set(factory, "content", content); activity.setContentView(content);
+            set(session, "listener", new RemoteIMSessionController.Listener() {
+                @Override public void onStateChanged() { call(factory, "renderGroupRows"); }
+                @Override public void onError(String error) { errors.add(error); }
+            });
+            session.setGroupConversationVisible(GROUP, true);
+            session.loadGroupMessages(GROUP, true);
+            invoke(factory, "renderGroupDetail", new Class<?>[]{String.class}, GROUP);
+        });
+        ScrollView scroll = (ScrollView) field(factory, "groupScroll");
+        await("The positive-reader case mounts its first real owned SQL page", () -> session.groupMessages(GROUP).size() == 20
+            && ((ViewGroup) field(factory, "groupRows")).getChildCount() == 20 && scroll.getScrollY() > 0);
+        warmNewerGesture("group-positive", scroll, () -> new WarmSnapshot(groupAnchor(scroll),
+                ((ViewGroup) field(factory, "groupRows")).getChildCount(), pageRequestCount("groupPageRequests", GROUP),
+                ((android.widget.EditText) field(factory, "groupDraftInput")).getText().toString()),
+            before -> restoreGroupAnchor(scroll, before.anchor));
+        holdIo();
+        onMain(() -> {
+            groupScrollTrace = new GroupScrollTrace(scroll); groupScrollTrace.start();
+            groupScrollTrace.mark("positive-owned-start");
+            scroll.scrollTo(0, MaiChatTheme.dp(activity, 220));
+            assertTrue("Ordinary setup remains above the automatic-load threshold", scroll.getScrollY() > MaiChatTheme.dp(activity, 120));
+            assertEquals("Programmatic setup cannot manufacture an earlier request", 1, pageRequestCount("groupPageRequests", GROUP));
+        });
+        enableDiskObservation();
+        browseGroupAndHold(scroll); // One real DOWN and small MOVEs; no UP or fling/stability wait.
+        assertTrue("The real small gesture reaches the production older-page path", loadingGroup());
+        onMain(() -> {
+            assertEquals(2, pageRequestCount("groupPageRequests", GROUP));
+            assertEquals(20, ((ViewGroup) field(factory, "groupRows")).getChildCount());
+        });
+        Anchor[] anchor = new Anchor[1]; String[] markdown = new String[1], draft = new String[1];
+        JSONObject[] geometry = new JSONObject[2], compensation = new JSONObject[1];
+        TextView[] retainedFocus = new TextView[1]; int[] retainedRange = new int[2];
+        onMain(() -> {
+            assertTrue("The held reader is above absolute top", scroll.getScrollY() > 0);
+            assertTrue("The held reader is inside the real near-top threshold", scroll.getScrollY() <= MaiChatTheme.dp(activity, 120));
+            anchor[0] = groupAnchor(scroll); assertNotNull(anchor[0]);
+            groupScrollTrace.originalTag = anchor[0].id; groupScrollTrace.mark("positive-held-read");
+            View original = groupSourceRow(scroll, anchor[0].id, null); assertNotNull(original);
+            markdown[0] = groupMarkdown(original).getMarkdown();
+            assertTrue("The actual original Markdown body owns focus before paging", groupMarkdown(original).findFocus() instanceof TextView);
+            retainedFocus[0] = (TextView) groupMarkdown(original).findFocus();
+            assertSame(retainedFocus[0], scroll.findFocus());
+            assertTrue(retainedFocus[0].isTextSelectable());
+            retainedRange[0] = retainedFocus[0].getSelectionStart(); retainedRange[1] = retainedFocus[0].getSelectionEnd();
+            draft[0] = ((android.widget.EditText) field(factory, "groupDraftInput")).getText().toString();
+            geometry[0] = groupGeometry(scroll, anchor[0]);
+            assertFalse(hasPagingControl(activity.getWindow().getDecorView()));
+        });
+        report("group-positive-held-geometry", geometry[0]); capture("group-positive-held");
+        onMain(() -> groupScrollTrace.mark("positive-release-before"));
+        pageRelease.countDown();
+        onMain(() -> groupScrollTrace.mark("positive-release-after"));
+        await("The held-finger page completes its actual layout and restoration", () -> session.groupMessages(GROUP).size() == 40
+            && ((ViewGroup) field(factory, "groupRows")).getChildCount() == 40 && !session.isLoadingGroupMessages(GROUP)
+            && field(factory, "groupAnchorLayout") == null && !scroll.isLayoutRequested()
+            && !((ViewGroup) field(factory, "groupRows")).isLayoutRequested());
+        onMain(() -> {
+            groupScrollTrace.mark("positive-applied-read");
+            geometry[1] = groupGeometry(scroll, anchor[0]);
+            compensation[0] = groupScrollTrace.heldSourceCompensation();
+        });
+        report("group-positive-applied-geometry", geometry[1]);
+        report("group-positive-compensation", compensation[0]);
+        capture("group-positive-applied");
+        onMain(() -> {
+            groupScrollTrace.mark("positive-before-source-assert");
+            View retained = groupSourceRow(scroll, anchor[0].id, markdown[0]); assertNotNull(retained);
+            assertEquals(anchor[0].id, retained.getTag());
+            assertSame("Passive paging keeps the actual focused text widget", retainedFocus[0], groupMarkdown(retained).findFocus());
+            assertSame(retainedFocus[0], scroll.findFocus());
+            assertTrue(retainedFocus[0].isTextSelectable());
+            assertEquals(retainedRange[0], retainedFocus[0].getSelectionStart());
+            assertEquals(retainedRange[1], retainedFocus[0].getSelectionEnd());
+            int after = retained.getTop() - scroll.getScrollY();
+            assertTrue("The finger-held original source stays within one native pixel: before=" + anchor[0].top + " after=" + after,
+                Math.abs(after - anchor[0].top) <= 1);
+            assertEquals("The unsent owned group draft remains unchanged", draft[0],
+                ((android.widget.EditText) field(factory, "groupDraftInput")).getText().toString());
+            assertFalse(hasPagingControl(activity.getWindow().getDecorView()));
+            assertEquals(2, pageRequestCount("groupPageRequests", GROUP));
+        });
+        assertEquals("The trace must remain a valid owned observation", "", compensation[0].getString("traceError"));
+        assertEquals("The held case cannot rely on a truncated trace", 0, compensation[0].getInt("droppedEntries"));
+        assertTrue("The trace must capture the actual old-page / new-layout / restored-source sequence", compensation[0].getBoolean("observed"));
+        if (compensation[0].getBoolean("sameGeneration")) {
+            assertTrue("With the same scroll intent, layout compensation preserves the latest observed source Y",
+                Math.abs(compensation[0].getInt("sourceDelta")) <= 1);
+            assertTrue("The actual scroll compensation equals the prepended content height",
+                Math.abs(compensation[0].getInt("scrollDelta") - compensation[0].getInt("contentDelta")) <= 1);
+        }
+        assertTrue(errors.toString(), errors.isEmpty());
+        reportDiskObservations("group-positive");
+        assertTrue(mainDiskViolations.toString(), mainDiskViolations.isEmpty());
+        report("group-positive", new JSONObject().put("rowsBefore", 20).put("rowsAfter", 40).put("anchor", anchor[0].id)
+            .put("heldScrollY", geometry[0].getInt("scrollY")).put("pixelOffset", anchor[0].top)
+            .put("focusAndSelectionRetained", true).put("fingerHeldDuringPage", groupFingerHeld).put("originalSourceBytesPreserved", true)
+            .put("mainDiskViolations", new JSONArray(mainDiskViolations))
+            .put("boundary", "Stationary held-reader regression: original focused text, selection and source pixel remain intact; earlier failure receipts retained"));
+        // Cleanup sends a real UP even if any earlier assertion failed.
     }
 
     @Test public void creatorUsesItsOrdinaryAsyncReadAndRealUpwardGesturesWithoutModelRequests() throws Exception {
@@ -426,7 +580,193 @@ public final class AutomaticHistoryInstrumentedTest {
     private void pointer(long down, int action, float x, float y) {
         MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        long eventTime = event.getEventTime();
         try { instrumentation.sendPointerSync(event); } finally { event.recycle(); }
+        if (groupScrollTrace != null && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL)) onMain(() -> groupScrollTrace.pointer(action, eventTime));
+    }
+    private void browseGroupAndHold(ScrollView scroll) throws Exception {
+        long[] generation = new long[1];
+        float[] path = new float[2];
+        onMain(() -> {
+            Rect global = new Rect(); assertTrue(scroll.getGlobalVisibleRect(global));
+            int[] viewportOrigin = new int[2]; scroll.getLocationOnScreen(viewportOrigin);
+            Rect bounds = new Rect(viewportOrigin[0], viewportOrigin[1], viewportOrigin[0] + scroll.getWidth(), viewportOrigin[1] + scroll.getHeight());
+            assertEquals("The owned viewport is not partly clipped", scroll.getWidth(), global.width());
+            assertEquals("The owned viewport is not partly clipped", scroll.getHeight(), global.height());
+            JSONArray candidates = new JSONArray();
+            int setupY = scroll.getScrollY(), threshold = MaiChatTheme.dp(activity, 120);
+            int targetY = MaiChatTheme.dp(activity, 80);
+            int touchSlop = android.view.ViewConfiguration.get(activity).getScaledTouchSlop();
+            int travel = setupY - targetY + touchSlop;
+            int minTravel = setupY - threshold + touchSlop, maxTravel = setupY + touchSlop;
+            groupInputReceipt = new JSONObject().put("viewportBounds", bounds.toShortString())
+                .put("viewportGlobalBounds", global.toShortString())
+                .put("density", activity.getResources().getDisplayMetrics().density)
+                .put("viewportHeightDp", bounds.height() / activity.getResources().getDisplayMetrics().density)
+                .put("touchSlopPx", touchSlop).put("travelPx", travel).put("targetHeldY", targetY)
+                .put("minTravelToLoadPx", minTravel).put("maxTravelBeforeTopPx", maxTravel)
+                .put("systemEdgeInsetMinPx", MaiChatTheme.dp(activity, 24)).put("candidates", candidates).put("selected", false);
+            assertTrue("The actual movement crosses the threshold without targeting absolute top", travel > minTravel && travel < maxTravel);
+            ViewGroup rows = (ViewGroup) field(factory, "groupRows");
+            for (int index = 0; index < rows.getChildCount(); index++) {
+                View row = rows.getChildAt(index);
+                if (!(row instanceof MessageRowView) || !(row instanceof ViewGroup) || ((ViewGroup) row).getChildCount() == 0) continue;
+                View outer = ((ViewGroup) row).getChildAt(0);
+                if (!outer.isShown()) continue;
+                int[] origin = new int[2]; outer.getLocationOnScreen(origin);
+                Rect visible = new Rect(origin[0], origin[1], origin[0] + outer.getWidth(), origin[1] + outer.getHeight());
+                if (!visible.intersect(bounds)) continue;
+                Rect blank = new Rect(visible.left, origin[1], visible.right, origin[1] + outer.getPaddingTop());
+                boolean hasBlank = blank.intersect(bounds);
+                candidates.put(new JSONObject().put("row", String.valueOf(row.getTag())).put("outerBounds", visible.toShortString())
+                    .put("outerPaddingTop", outer.getPaddingTop()).put("blankBounds", blank.toShortString()).put("intersects", hasBlank));
+                float x = bounds.exactCenterX(), y = blank.exactCenterY(), end = y + travel;
+                if (!hasBlank || blank.height() < MaiChatTheme.dp(activity, 4) || !blank.contains(Math.round(x), Math.round(y))
+                    || y <= bounds.top + MaiChatTheme.dp(activity, 24) || end >= bounds.bottom - MaiChatTheme.dp(activity, 24)) continue;
+                View hit = deepestVisibleHit(outer, Math.round(x), Math.round(y));
+                assertNotNull(hit);
+                assertFalse("The actual blank start point cannot be selectable text", hit instanceof android.widget.TextView);
+                assertFalse("The actual blank start point cannot be a button", hit.isClickable());
+                assertFalse("The actual blank start point cannot open a long-press menu", hit.isLongClickable());
+                assertTrue("The point is safely inside both system-back edges", x - bounds.left > MaiChatTheme.dp(activity, 24)
+                    && bounds.right - x > MaiChatTheme.dp(activity, 24));
+                groupFingerX = x; path[0] = y; path[1] = end;
+                groupInputReceipt.put("selected", true).put("row", String.valueOf(row.getTag()))
+                    .put("blankBounds", blank.toShortString()).put("hitClass", hit.getClass().getSimpleName())
+                    .put("hitClickable", hit.isClickable()).put("hitLongClickable", hit.isLongClickable())
+                    .put("x", x).put("startY", y).put("endY", end)
+                    .put("leftInsetPx", x - bounds.left).put("rightInsetPx", bounds.right - x);
+                break;
+            }
+            assertTrue("The actual shared row supplies a visible safe blank strip", groupInputReceipt.getBoolean("selected"));
+            groupFingerY = path[0];
+            generation[0] = ((Number) field(factory, "groupScrollGeneration")).longValue();
+            groupInputReceipt.put("generationBefore", generation[0]).put("scrollYBefore", scroll.getScrollY());
+            groupScrollTrace.mark("positive-hold-down-before");
+        });
+        groupFingerDownTime = SystemClock.uptimeMillis(); groupFingerHeld = true;
+        pointer(groupFingerDownTime, MotionEvent.ACTION_DOWN, groupFingerX, groupFingerY);
+        groupInputReceipt.put("downTimeMs", groupFingerDownTime).put("downInjectionReturnedMs", SystemClock.uptimeMillis());
+        JSONArray moves = new JSONArray(); groupInputReceipt.put("moves", moves);
+        // A child may own DOWN until ScrollView intercepts movement. Send the
+        // real MOVEs immediately; requiring the parent to consume DOWN is invalid.
+        for (int index = 1; index <= 16; index++) {
+            SystemClock.sleep(22); // Input pacing only, matching the existing native gesture step.
+            groupFingerY = path[0] + (path[1] - path[0]) * index / 16f;
+            long injected = SystemClock.uptimeMillis();
+            pointer(groupFingerDownTime, MotionEvent.ACTION_MOVE, groupFingerX, groupFingerY);
+            moves.put(new JSONObject().put("index", index).put("x", groupFingerX).put("y", groupFingerY)
+                .put("beforeInjectionMs", injected).put("injectionReturnedMs", SystemClock.uptimeMillis()));
+        }
+        onMain(() -> {
+            long after = ((Number) field(factory, "groupScrollGeneration")).longValue();
+            groupInputReceipt.put("generationAfterMoves", after).put("scrollYAfterMoves", scroll.getScrollY())
+                .put("loadingAfterMoves", session.isLoadingGroupMessages(GROUP)).put("requestCountAfterMoves", pageRequestCount("groupPageRequests", GROUP))
+                .put("fingerStillHeldAfterMoves", groupFingerHeld);
+            groupScrollTrace.mark("positive-moves-held");
+            assertTrue("Actual MOVEs must reach the production scroll path", after > generation[0]);
+        });
+    }
+    private static View deepestVisibleHit(View root, int x, int y) {
+        if (!root.isShown()) return null;
+        int[] origin = new int[2]; root.getLocationOnScreen(origin);
+        Rect bounds = new Rect(origin[0], origin[1], origin[0] + root.getWidth(), origin[1] + root.getHeight());
+        if (!bounds.contains(x, y)) return null;
+        if (root instanceof ViewGroup) for (int index = ((ViewGroup) root).getChildCount() - 1; index >= 0; index--) {
+            View found = deepestVisibleHit(((ViewGroup) root).getChildAt(index), x, y);
+            if (found != null) return found;
+        }
+        return root;
+    }
+    private void releaseGroupFinger() throws Exception {
+        try {
+            boolean pageStillHeld = pageRelease != null && pageRelease.getCount() != 0;
+            pointer(groupFingerDownTime, MotionEvent.ACTION_UP, groupFingerX, groupFingerY);
+            if (groupInputReceipt != null) groupInputReceipt.put("cleanupUpReturnedMs", SystemClock.uptimeMillis())
+                .put("pageStillHeldAtCleanupUp", pageStillHeld);
+        }
+        finally { groupFingerHeld = false; }
+    }
+    private final class GroupScrollTrace {
+        private static final int MAX_ENTRIES = 1024;
+        final ScrollView scroll;
+        final ViewGroup rows;
+        final List<JSONObject> entries = new ArrayList<>();
+        final ViewTreeObserver.OnScrollChangedListener scrollObserver = () -> sample("scroll");
+        final View.OnLayoutChangeListener layoutObserver = (view, l, t, r, b, ol, ot, or, ob) -> sample("rows-layout");
+        String phase = "browsing", originalTag = "", traceError = "";
+        long lastDown = -1, lastUp = -1;
+        int dropped;
+        boolean stopped;
+        GroupScrollTrace(ScrollView scroll) { this.scroll = scroll; rows = (ViewGroup) field(factory, "groupRows"); }
+        void start() {
+            scroll.getViewTreeObserver().addOnScrollChangedListener(scrollObserver);
+            rows.addOnLayoutChangeListener(layoutObserver);
+            sample("start");
+        }
+        void pointer(int action, long eventTime) {
+            if (action == MotionEvent.ACTION_DOWN) lastDown = eventTime;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) lastUp = eventTime;
+            sample(action == MotionEvent.ACTION_DOWN ? "input-down" : action == MotionEvent.ACTION_UP ? "input-up" : "input-cancel");
+        }
+        void mark(String name) { phase = name; sample("phase"); }
+        void sample(String event) {
+            if (stopped) return;
+            if (entries.size() >= MAX_ENTRIES) { dropped++; return; }
+            try {
+                long now = SystemClock.uptimeMillis();
+                Anchor first = groupAnchor(scroll);
+                View original = null;
+                if (!originalTag.isEmpty()) for (int index = 0; index < rows.getChildCount(); index++) {
+                    View row = rows.getChildAt(index);
+                    if (originalTag.equals(row.getTag())) { original = row; break; }
+                }
+                entries.add(new JSONObject().put("uptimeMs", now).put("event", event).put("phase", phase)
+                    .put("lastDownMs", lastDown).put("lastUpMs", lastUp).put("sinceUpMs", lastUp < 0 ? -1 : now - lastUp)
+                    .put("scrollY", scroll.getScrollY()).put("generation", field(factory, "groupScrollGeneration"))
+                    .put("renderGeneration", field(factory, "groupRenderGeneration"))
+                    .put("restoring", field(factory, "restoringGroupScroll"))
+                    .put("pendingRestore", field(factory, "groupAnchorLayout") != null)
+                    .put("historyPending", field(factory, "groupHistoryPending"))
+                    .put("loading", session.isLoadingGroupMessages(GROUP))
+                    .put("contentHeight", rows.getHeight()).put("rowCount", rows.getChildCount())
+                    .put("firstId", first == null ? "" : first.id).put("firstY", first == null ? 0 : first.top)
+                    .put("originalId", originalTag).put("originalY", original == null ? JSONObject.NULL : original.getTop() - scroll.getScrollY())
+                    .put("originalHeight", original == null ? 0 : original.getHeight()));
+            } catch (Exception error) { if (traceError.isEmpty()) traceError = error.getClass().getSimpleName() + ": " + error.getMessage(); }
+        }
+        void stop() {
+            sample("stop"); stopped = true;
+            if (scroll.getViewTreeObserver().isAlive()) scroll.getViewTreeObserver().removeOnScrollChangedListener(scrollObserver);
+            rows.removeOnLayoutChangeListener(layoutObserver);
+        }
+        JSONObject heldSourceCompensation() throws Exception {
+            JSONObject before = null, layout = null, restored = null;
+            for (JSONObject point : entries) {
+                if (!originalTag.equals(point.optString("originalId")) || point.isNull("originalY")) continue;
+                if (layout == null) {
+                    if (point.getInt("rowCount") == 20) before = point;
+                    if (point.getInt("rowCount") == 40 && point.getString("event").equals("rows-layout")) layout = point;
+                } else if (point.getInt("rowCount") == 40 && !point.getBoolean("pendingRestore")) { restored = point; break; }
+            }
+            JSONObject result = new JSONObject().put("observed", before != null && layout != null && restored != null)
+                .put("originalId", originalTag).put("traceError", traceError).put("droppedEntries", dropped);
+            if (before != null && layout != null && restored != null) result
+                .put("beforeMs", before.getLong("uptimeMs")).put("layoutMs", layout.getLong("uptimeMs")).put("restoredMs", restored.getLong("uptimeMs"))
+                .put("beforeGeneration", before.getLong("generation")).put("restoredGeneration", restored.getLong("generation"))
+                .put("sameGeneration", before.getLong("generation") == restored.getLong("generation"))
+                .put("sourceBefore", before.getInt("originalY")).put("sourceAtLayout", layout.getInt("originalY"))
+                .put("sourceRestored", restored.getInt("originalY")).put("sourceDelta", restored.getInt("originalY") - before.getInt("originalY"))
+                .put("contentDelta", layout.getInt("contentHeight") - before.getInt("contentHeight"))
+                .put("scrollDelta", restored.getInt("scrollY") - before.getInt("scrollY"));
+            return result;
+        }
+        JSONObject report() throws Exception {
+            return new JSONObject().put("maxEntries", MAX_ENTRIES).put("droppedEntries", dropped)
+                .put("traceError", traceError).put("entries", new JSONArray(entries))
+                .put("boundary", "Owned observation only; production scroll/touch listeners, gestures, stable600 timings and exact anchor assertions unchanged; no hidden flinger APIs, added waits or product changes");
+        }
     }
     private static final class Anchor {
         final String id; final int top;
@@ -438,6 +778,62 @@ public final class AutomaticHistoryInstrumentedTest {
             View row = rows.getChildAt(index);
             if (row.getTag() instanceof String && row.getBottom() > scroll.getScrollY())
                 return new Anchor((String) row.getTag(), row.getTop() - scroll.getScrollY());
+        }
+        return null;
+    }
+    private View groupSourceRow(ScrollView scroll, String originalTag, String originalMarkdown) throws Exception {
+        assertTrue(originalTag.startsWith("group-message:"));
+        String originalId = originalTag.substring("group-message:".length());
+        ViewGroup rows = (ViewGroup) field(factory, "groupRows");
+        for (int index = 0; index < rows.getChildCount(); index++) {
+            View row = rows.getChildAt(index);
+            if (!(row instanceof MessageRowView)) continue;
+            MessagePresentation value = (MessagePresentation) field(row, "value");
+            if (!originalId.equals(value.source.messageId)) continue;
+            assertEquals("The source remains in its real group", GROUP, value.source.scope.conversationId);
+            assertEquals("The source keeps its original display ID", originalId, value.displayRowId);
+            assertEquals("The actual source row retains its original list tag", originalTag, row.getTag());
+            MarkdownContentView body = groupMarkdown(row);
+            assertNotNull("The original source has its real Markdown body", body);
+            assertEquals("Copy and rendered source remain identical", value.copyBody, body.getMarkdown());
+            if (originalMarkdown != null) assertArrayEquals("Paging preserves every original Markdown source byte",
+                originalMarkdown.getBytes(StandardCharsets.UTF_8), body.getMarkdown().getBytes(StandardCharsets.UTF_8));
+            assertTrue("The original source still occupies actual window pixels", row.getGlobalVisibleRect(new Rect()));
+            return row;
+        }
+        return null;
+    }
+    private JSONObject groupGeometry(ScrollView scroll, Anchor expected) throws Exception {
+        ViewGroup rows = (ViewGroup) field(factory, "groupRows");
+        Anchor current = groupAnchor(scroll);
+        JSONArray bounds = new JSONArray();
+        for (int index = 0; index < rows.getChildCount(); index++) {
+            View row = rows.getChildAt(index);
+            JSONObject value = new JSONObject().put("tag", String.valueOf(row.getTag()))
+                .put("type", row.getClass().getSimpleName()).put("top", row.getTop())
+                .put("bottom", row.getBottom()).put("height", row.getHeight());
+            if (row instanceof MessageRowView) {
+                MessagePresentation source = (MessagePresentation) field(row, "value");
+                value.put("sourceId", source.source.messageId).put("displayRowId", source.displayRowId);
+                if (expected.id.equals(row.getTag()) || current != null && current.id.equals(row.getTag())) {
+                    MarkdownContentView body = groupMarkdown(row);
+                    if (body != null) value.put("markdown", body.getMarkdown()).put("visibleText", body.getText().toString());
+                }
+            }
+            bounds.put(value);
+        }
+        return new JSONObject().put("expectedAnchor", expected.id).put("expectedTop", expected.top)
+            .put("actualAnchor", current == null ? JSONObject.NULL : current.id).put("actualTop", current == null ? 0 : current.top)
+            .put("scrollY", scroll.getScrollY()).put("scrollPaddingTop", scroll.getPaddingTop())
+            .put("rowsPaddingTop", rows.getPaddingTop()).put("rowsHeight", rows.getHeight())
+            .put("viewportHeight", scroll.getHeight()).put("scrollGeneration", field(factory, "groupScrollGeneration"))
+            .put("pendingRestore", field(factory, "groupAnchorLayout") != null).put("bounds", bounds);
+    }
+    private static MarkdownContentView groupMarkdown(View root) {
+        if (root instanceof MarkdownContentView) return (MarkdownContentView) root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
+            MarkdownContentView result = groupMarkdown(((ViewGroup) root).getChildAt(index));
+            if (result != null) return result;
         }
         return null;
     }

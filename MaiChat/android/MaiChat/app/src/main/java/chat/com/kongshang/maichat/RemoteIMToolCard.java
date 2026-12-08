@@ -6,9 +6,11 @@ import org.json.JSONObject;
 
 final class RemoteIMToolCard {
     final String json, identity, taskId, phase, tool, title, input, workingDirectory, output, error, note, metadata;
+    final String key, scopeKey, peerId;
 
     private RemoteIMToolCard(String json, JSONObject card) {
         this.json = json;
+        key = string(card, "cardKey"); scopeKey = string(card, "scopeKey"); peerId = string(card, "peerId");
         JSONArray fields = new JSONArray();
         boolean complete = true;
         for (String field : new String[] {"scopeKey", "peerId", "sourceSessionId", "threadId", "turnId"}) {

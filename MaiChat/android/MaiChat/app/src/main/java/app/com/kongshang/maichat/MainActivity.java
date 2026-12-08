@@ -247,7 +247,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private String activeChatUserId;
     private String activeGroupId;
     private String renderedGroupId;
-    private ScrollView groupScroll;
+    private HistoryScrollView groupScroll;
     private LinearLayout groupRows;
     private EditText groupDraftInput;
     private final Map<String, String> groupDrafts = new HashMap<>();
@@ -611,6 +611,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void finishChatBack() {
         if (activeChatUserId == null) return;
+        messageSelectionGeneration.incrementAndGet();
         rememberDraft();
         session.setConversationVisible(activeChatUserId, false);
         activeChatUserId = null; messageSearchTargetId = null; pendingQuote = null;
@@ -620,6 +621,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void finishGroupBack() {
         if (activeGroupId == null) return;
+        messageSelectionGeneration.incrementAndGet();
         if (groupDraftInput != null)
             groupDrafts.put(displayedOwner + "\0" + activeGroupId, groupDraftInput.getText().toString());
         session.setGroupConversationVisible(activeGroupId, false);
@@ -2471,6 +2473,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void openGroup(String groupId) {
         if (session.group(groupId) == null) return;
+        messageSelectionGeneration.incrementAndGet();
         hideKeyboard();
         if (activeChatUserId != null) {
             rememberDraft(); session.setConversationVisible(activeChatUserId,false);
@@ -2490,6 +2493,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private void openChat(String userId) {
+        messageSelectionGeneration.incrementAndGet();
         allowKeyboardLocation = true;
         rememberDraft();
         draftText = draftsByPeer.getOrDefault(displayedOwner + "\0" + userId, "");
@@ -2511,6 +2515,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private void openMessageSearchHit(RemoteIMMessageSearchHit hit) {
+        messageSelectionGeneration.incrementAndGet();
         rememberDraft();
         draftText = draftsByPeer.getOrDefault(displayedOwner + "\0" + hit.peerUserId(), "");
         if (activeChatUserId == null) {
@@ -2544,6 +2549,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             @Override public View toolView(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state) {
                 return messageBubble(message, contact(userId),
                     RemoteIMApprovalDisplayPolicy.stateFor(message.approvalRequest(), visibleApprovalStates), card, state);
+            }
+            @Override public View bindMessage(RemoteIMMessage message, RemoteIMToolCard card, RemoteIMToolCardView.State state, View existing) {
+                return messageBubble(message, contact(userId),
+                    RemoteIMApprovalDisplayPolicy.stateFor(message.approvalRequest(), visibleApprovalStates), card, state, existing);
+            }
+            @Override public View groupView(Context context, ChatMessageRows.Group group, String owner, String peer, Runnable toggle, View existing) {
+                return imToolGroupRow(group, toggle, existing);
             }
         });
         currentMessageList.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -2641,12 +2653,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         header.addView(labels,new LinearLayout.LayoutParams(0,dp(46),1));
         content.addView(header,match(dp(58)));
 
-        groupScroll = new ScrollView(this);
+        groupScroll = new HistoryScrollView(this);
         groupScroll.setFillViewport(true);
         groupScroll.setBackgroundColor(MaiChatTheme.PAGE);
         groupRows = new LinearLayout(this);
         groupRows.setOrientation(LinearLayout.VERTICAL);
-        groupRows.setPadding(dp(16),dp(12),dp(16),dp(16));
+        groupRows.setPadding(dp(12),dp(8),dp(12),dp(8));
         groupScroll.addView(groupRows,matchWrap());
         groupScroll.setOnScrollChangeListener((view,scrollX,scrollY,oldX,oldY) -> {
             if (groupRows == null || view != groupScroll || !groupId.equals(activeGroupId)
@@ -2710,7 +2722,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void requestEarlierGroupMessages(String id, ScrollView expectedScroll) {
         if (destroyed || expectedScroll != groupScroll || !id.equals(activeGroupId)
-            || groupHistoryPending || session.isLoadingGroupMessages(id)) return;
+            || groupHistoryPending || groupAnchorLayout != null || session.isLoadingGroupMessages(id)) return;
         int cached = session.groupMessages(id).size();
         if (cached <= groupWindowSize && !session.hasEarlierGroupMessages(id)) return;
         groupHistoryPending = true; groupStickToLatest = false;
@@ -2735,85 +2747,91 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     private void renderGroupRows() {
         if (groupRows == null || groupScroll == null || activeGroupId == null) return;
-        String id = activeGroupId;
+        final String id = activeGroupId, owner = session.chatState().ownerUserId();
+        final int account = session.accountGeneration();
         List<RemoteIMGroupMessage> all = session.groupMessages(id);
         int first = Math.max(0, all.size() - groupWindowSize);
-        if (groupWindowStartId != null) {
-            for (int index = 0; index < all.size(); index++) if (groupWindowStartId.equals(all.get(index).id())) {
-                first = Math.min(first, index); break;
-            }
+        if (groupWindowStartId != null) for (int index = 0; index < all.size(); index++)
+            if (groupWindowStartId.equals(all.get(index).id())) { first = Math.min(first, index); break; }
+        List<RemoteIMGroupMessage> window = new ArrayList<>(all.subList(first, all.size()));
+        groupWindowStartId = window.isEmpty() ? null : window.get(0).id();
+        groupWindowSize = Math.max(groupWindowSize, window.size());
+        final long render = ++groupRenderGeneration;
+        final LinearLayout rows = groupRows;
+        final HistoryScrollView scroll = groupScroll;
+        MessagePresentation.Scope scope = new MessagePresentation.Scope(owner, account, MessagePresentation.Channel.GROUP_IM, id, "", "");
+        List<MessagePresentation> values = new ArrayList<>();
+        List<MarkdownRenderer.Presentation> prepare = new ArrayList<>();
+        for (RemoteIMGroupMessage message : window) {
+            MessagePresentation value = RemoteIMMessagePresentation.projectGroup(scope, message, owner, session.groupSenderName(message.senderId()));
+            values.add(value);
+            View existing = rows.findViewWithTag("group-message:" + message.id());
+            if (!(existing instanceof MessageRowView) || !((MessageRowView) existing).presentationMatches(value))
+                prepare.add(new MarkdownRenderer.Presentation(message.text(), message.createdAtMillis()));
         }
-        List<RemoteIMGroupMessage> messages = all.subList(first, all.size());
-        // A live append cannot evict the first row of an already browsed page.
-        // Only a new conversation/clear may replace this loaded-window boundary.
-        groupWindowStartId = messages.isEmpty() ? null : messages.get(0).id();
-        groupWindowSize = Math.max(groupWindowSize, messages.size());
-        String anchor = "";
-        int anchorTop = 0;
-        for (int index = 0; index < groupRows.getChildCount(); index++) {
-            View child = groupRows.getChildAt(index);
-            if (child.getTag() instanceof String && ((String) child.getTag()).startsWith("group-message:")
-                && child.getBottom() > groupScroll.getScrollY()) {
-                anchor = (String) child.getTag();
-                anchorTop = child.getTop() - groupScroll.getScrollY();
-                break;
+        java.util.function.BooleanSupplier current = () -> !destroyed && rows == groupRows && scroll == groupScroll
+            && id.equals(activeGroupId) && render == groupRenderGeneration && account == session.accountGeneration()
+            && owner.equals(session.chatState().ownerUserId());
+        // Only added/changed bounded page entries need parsing. Old keyed rows
+        // keep their actual Markdown children and selected/scrolling content.
+        if (prepare.isEmpty()) applyPreparedGroupRows(id, values, rows, scroll, render, account, owner);
+        else MarkdownRenderer.preparePresentations(prepare, current, () -> {
+            if (current.getAsBoolean()) applyPreparedGroupRows(id, values, rows, scroll, render, account, owner);
+        });
+    }
+    private void applyPreparedGroupRows(String id, List<MessagePresentation> values, LinearLayout rows, HistoryScrollView scroll,
+            long render, int account, String owner) {
+        if (destroyed || rows != groupRows || scroll != groupScroll || !id.equals(activeGroupId)
+            || render != groupRenderGeneration || account != session.accountGeneration()) return;
+        String anchor = ""; int anchorTop = 0;
+        Map<String, View> previous = new HashMap<>();
+        for (int index = 0; index < rows.getChildCount(); index++) {
+            View child = rows.getChildAt(index);
+            if (child.getTag() instanceof String && ((String) child.getTag()).startsWith("group-message:")) {
+                previous.put((String) child.getTag(), child);
+                if (anchor.isEmpty() && child.getBottom() > scroll.getScrollY()) {
+                    anchor = (String) child.getTag(); anchorTop = child.getTop() - scroll.getScrollY();
+                }
             }
         }
         final String visibleAnchor = anchor;
         final int visibleTop = anchorTop;
         final boolean following = groupStickToLatest;
-        final long scrollIntent = groupScrollGeneration, render = ++groupRenderGeneration;
-        final String owner = session.chatState().ownerUserId();
-        final int account = session.accountGeneration();
-        final LinearLayout rows = groupRows;
-        final ScrollView scroll = groupScroll;
+        final long scrollIntent = groupScrollGeneration;
+        // Preserve the same focused source/selection through descendant
+        // preDraw. Explicit interaction invalidates this existing restoration;
+        // natural completion after a stable draw does not create a new intent.
+        scroll.beginPassiveLayout(() -> !destroyed && rows == groupRows && scroll == groupScroll
+            && id.equals(activeGroupId) && render == groupRenderGeneration && account == session.accountGeneration()
+            && owner.equals(session.chatState().ownerUserId()) && scrollIntent == groupScrollGeneration,
+            () -> {
+                if (!destroyed && rows == groupRows && scroll == groupScroll && id.equals(activeGroupId)
+                    && render == groupRenderGeneration && account == session.accountGeneration()
+                    && owner.equals(session.chatState().ownerUserId())) groupScrollGeneration++;
+            });
         if (groupAnchorLayout != null) rows.removeOnLayoutChangeListener(groupAnchorLayout);
-        groupRows.removeAllViews();
-        if (messages.isEmpty() && !session.isLoadingGroupMessages(id)) {
-            TextView empty = MaiChatTheme.text(this,"群聊已创建，发条消息开始聊天吧", MaiChatTypographyTokens.Role.DETAIL,
-                MaiChatTheme.SECONDARY);
-            empty.setGravity(Gravity.CENTER);
-            groupRows.addView(empty,match(dp(180)));
-        }
-        for (RemoteIMGroupMessage message : messages) {
-            boolean outgoing = message.senderId().equals(session.chatState().ownerUserId());
-            LinearLayout outer = new LinearLayout(this);
-            outer.setTag("group-message:" + message.id());
-            outer.setOrientation(LinearLayout.VERTICAL);
-            outer.setGravity(outgoing ? Gravity.END : Gravity.START);
-            LinearLayout.LayoutParams outerParams = matchWrap();
-            outerParams.bottomMargin = dp(12);
-            groupRows.addView(outer,outerParams);
-            if (!outgoing) {
-                String sender = session.groupSenderName(message.senderId());
-                TextView name = MaiChatTheme.text(this,sender, MaiChatTypographyTokens.Role.METADATA,MaiChatTheme.SECONDARY);
-                outer.addView(name,matchWrap());
+        int position = 0;
+        for (MessagePresentation value : values) {
+            String key = "group-message:" + value.displayRowId;
+            View old = previous.remove(key);
+            MessageRowView row = old instanceof MessageRowView && ((MessageRowView) old).matches(value.visibleScope, value.displayRowId)
+                && ((MessageRowView) old).actions() instanceof GroupRowActions
+                && ((GroupRowActions) ((MessageRowView) old).actions()).selectedGeneration == messageSelectionGeneration.get()
+                ? (MessageRowView) old : new MessageRowView(this, new GroupRowActions(value.visibleScope, value.source.messageId), messageMenu(), sharedMessageArtifacts);
+            row.bind(value); row.setTag(key);
+            if (row.getParent() != rows || rows.indexOfChild(row) != position) {
+                if (row.getParent() instanceof ViewGroup) ((ViewGroup) row.getParent()).removeView(row);
+                rows.addView(row, position, matchWrap());
             }
-            TextView bubble = MaiChatTheme.text(this,message.text(), MaiChatTypographyTokens.Role.DETAIL,MaiChatTheme.TEXT);
-            bubble.setPadding(dp(13),dp(10),dp(13),dp(10));
-            bubble.setBackground(MaiChatTheme.rounded(outgoing ? MaiChatTheme.ACCENT_SOFT
-                : MaiChatTheme.PANEL,14,this));
-            bubble.setTextIsSelectable(true);
-            LinearLayout.LayoutParams bubbleParams = wrapWrap();
-            bubbleParams.topMargin = dp(4);
-            bubbleParams.width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(110),
-                dp(300));
-            outer.addView(bubble,bubbleParams);
-            String delivery = message.status() == RemoteIMGroupMessage.Status.PENDING
-                ? " · 发送中" : message.status() == RemoteIMGroupMessage.Status.FAILED
-                ? " · 发送失败" : "";
-            TextView time = MaiChatTheme.text(this,
-                timestamp(message.createdAtMillis()) + delivery, MaiChatTypographyTokens.Role.METADATA,
-                message.status() == RemoteIMGroupMessage.Status.FAILED
-                    ? MaiChatTheme.DANGER : MaiChatTheme.SECONDARY);
-            time.setGravity(outgoing ? Gravity.END : Gravity.START);
-            outer.addView(time,matchWrap());
+            position++;
         }
-        // Restore by message identity after ordinary layout, before drawing.
-        // Height deltas cannot identify a row when live messages or text wrap change.
+        while (rows.getChildCount() > position) rows.removeViewAt(rows.getChildCount() - 1);
+        if (values.isEmpty() && !session.isLoadingGroupMessages(id)) {
+            TextView empty = MaiChatTheme.text(this, "群聊已创建，发条消息开始聊天吧", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
+            empty.setGravity(Gravity.CENTER); rows.addView(empty, match(dp(180)));
+        }
         groupAnchorLayout = new View.OnLayoutChangeListener() {
-            @Override public void onLayoutChange(View view, int l, int t, int r, int b,
-                    int oldL, int oldT, int oldR, int oldB) {
+            @Override public void onLayoutChange(View view, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 rows.removeOnLayoutChangeListener(this);
                 if (groupAnchorLayout == this) groupAnchorLayout = null;
                 if (destroyed || rows != groupRows || scroll != groupScroll || !id.equals(activeGroupId)
@@ -2822,13 +2840,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 restoringGroupScroll = true;
                 try {
                     if (following) scroll.fullScroll(View.FOCUS_DOWN);
-                    else if (!visibleAnchor.isEmpty()) {
-                        for (int index = 0; index < rows.getChildCount(); index++) {
-                            View child = rows.getChildAt(index);
-                            if (visibleAnchor.equals(child.getTag())) {
-                                scroll.scrollTo(0, child.getTop() - visibleTop); break;
-                            }
-                        }
+                    else if (!visibleAnchor.isEmpty()) for (int index = 0; index < rows.getChildCount(); index++) {
+                        View child = rows.getChildAt(index);
+                        if (visibleAnchor.equals(child.getTag())) { scroll.scrollTo(0, child.getTop() - visibleTop); break; }
                     }
                 } finally { restoringGroupScroll = false; }
             }
@@ -2838,6 +2852,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     private void refreshChatMessages() {
+        if (sharedMessageMenu != null) sharedMessageMenu.dismissIfStale();
         if (currentMessageList == null || activeChatUserId == null) return;
         String owner = session.chatState().ownerUserId();
         int epoch = session.conversationHistoryEpoch(activeChatUserId);
@@ -3012,6 +3027,250 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     // 按消息类型拼装同一气泡内的正文、媒体与审批状态；附件缺失时仍保留消息外壳。
     // 点击和长按动作只绑定当前消息标识，避免列表重绘后操作到相邻消息。
+    private MessageActionMenu sharedMessageMenu;
+    // Explicit navigation/selection only. A-B-A is a new UI binding even when
+    // account/peer strings are equal again; ordinary page cursors are unrelated.
+    private final java.util.concurrent.atomic.AtomicLong messageSelectionGeneration = new java.util.concurrent.atomic.AtomicLong();
+    private final AIAssistantArtifactThumbnail sharedMessageArtifacts = new AIAssistantArtifactThumbnail();
+    private MessageActionMenu messageMenu() {
+        if (sharedMessageMenu == null) sharedMessageMenu = new MessageActionMenu(this);
+        return sharedMessageMenu;
+    }
+    AIAssistantArtifactThumbnail messageArtifacts() { return sharedMessageArtifacts; }
+    void openPreparedMessageMedia(String path, boolean video, List<GalleryItem> playlist, View thumbnail,
+                                  java.util.function.BooleanSupplier current) {
+        // Only ordinary worker/cache APIs call this after authority/existence
+        // checks. No repeated path stat is performed on the UI thread.
+        if (destroyed || !current.getAsBoolean() || thumbnail != null && !thumbnail.isAttachedToWindow()) return;
+        if (video) openVideoPlayer(path, 0, playlist); else showFullScreenImage(path, playlist, thumbnail);
+    }
+    private MessagePresentation.Scope imPresentationScope(RemoteIMMessage source) {
+        boolean outgoing = source.direction() == RemoteIMMessage.Direction.OUTGOING;
+        return new MessagePresentation.Scope(outgoing ? source.fromUserId() : source.toUserId(),
+            session == null ? 0 : session.accountGeneration(), MessagePresentation.Channel.PRIVATE_IM,
+            outgoing ? source.toUserId() : source.fromUserId(), "", "");
+    }
+    private class ImRowActions implements MessageRowActions {
+        final MessagePresentation.Scope scope;
+        final long selectedGeneration = messageSelectionGeneration.get();
+        volatile RemoteIMMessage initial;
+        final RemoteIMToolCardView.State disclosure;
+        RemoteIMApprovalDisplayPolicy.State approval;
+        final Map<String, java.util.function.Consumer<MessagePresentation.Media>> mediaUpdates = new HashMap<>();
+        MessagePresentation.Binding ownedBinding;
+        java.util.function.BooleanSupplier currentView = () -> false;
+        @Override public void lifetime(MessagePresentation.Binding binding, java.util.function.BooleanSupplier current) {
+            ownedBinding = binding; currentView = current;
+        }
+        ImRowActions(MessagePresentation.Scope scope, RemoteIMMessage initial,
+                     RemoteIMToolCardView.State disclosure, RemoteIMApprovalDisplayPolicy.State approval) {
+            this.scope = scope; this.initial = initial.snapshot(); this.disclosure = disclosure; this.approval = approval;
+        }
+        private RemoteIMMessage message() {
+            if (session == null || initial == null) return null;
+            for (RemoteIMMessage source : session.chatState().messagesWith(scope.conversationId))
+                if (source.id().equals(initial.id())) return source;
+            return null;
+        }
+        @Override public boolean current(MessagePresentation.Binding binding) {
+            return binding == ownedBinding && currentView.getAsBoolean() && ownerCurrent() && scope.equals(binding.visibleScope)
+                && message() != null;
+        }
+        private boolean ownerCurrent() {
+            return !destroyed && session != null
+                && selectedGeneration == messageSelectionGeneration.get()
+                && scope.accountGeneration == session.accountGeneration()
+                && scope.accountId.equals(session.chatState().ownerUserId())
+                && scope.conversationId.equals(activeChatUserId);
+        }
+        @Override public boolean ownerCurrentForWorker(MessagePresentation.Binding binding) {
+            return !destroyed && session != null && scope.equals(binding.visibleScope)
+                && selectedGeneration == messageSelectionGeneration.get()
+                && scope.accountGeneration == session.accountGeneration();
+        }
+        private MessagePresentation presentation() {
+            RemoteIMMessage source = message(); if (source == null) return null;
+            RemoteIMToolCard card = RemoteIMToolCard.read(source, source.toolCardScope(), scope.accountId, scope.conversationId);
+            return RemoteIMMessagePresentation.project(scope, source, approval, card, disclosure,
+                sender -> quoteSenderName(sender, contact(scope.conversationId)), fullMessageText(source));
+        }
+        @Override public void perform(MessagePresentation.Action action, MessagePresentation value,
+                MessagePresentation.Binding binding, String blockKey) {
+            if (!current(binding) || !value.enabled(action)) return;
+            switch (action) {
+                case COPY_BODY: copyToClipboard(value.copyBody); break;
+                case COPY_INFO: copyToClipboard(value.copyInfo); break;
+                case QUOTE:
+                    pendingQuote = MessageQuote.from(message()); render();
+                    if (messageInput != null) { messageInput.requestFocus(); messageInput.post(() ->
+                        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT)); }
+                    break;
+                case FORWARD:
+                    int history = session.conversationHistoryEpoch(scope.conversationId);
+                    showForwardContentDialog(value.forward, () -> ownerCurrent() && history == session.conversationHistoryEpoch(scope.conversationId)); break;
+                default:
+                    for (MessagePresentation.Block block : value.blocks) if (block instanceof MessagePresentation.Media
+                        && block.key.equals(blockKey)) mediaAction(binding, (MessagePresentation.Media) block,
+                            action == MessagePresentation.Action.SAVE_MEDIA ? MessagePresentation.MediaAction.SAVE : MessagePresentation.MediaAction.SHARE);
+            }
+        }
+        @Override public void jumpToQuote(MessagePresentation.Binding binding, MessagePresentation.Source target) {
+            if (current(binding) && message().quote() != null) jumpToQuotedMessage(message().quote());
+        }
+        @Override public void preview(MessagePresentation.Binding binding, MessagePresentation.Media media, View thumbnail) {
+            if (!current(binding)) return;
+            mediaExecutor.execute(() -> {
+                try {
+                    File file = resolveMediaForWorker(binding, media);
+                    List<GalleryItem> playlist = imMediaPlaylist(scope.conversationId);
+                    runOnUiThread(() -> {
+                        if (!current(binding)) return;
+                        if (media.kind == MessagePresentation.MediaKind.IMAGE) showFullScreenImage(file.getPath(), playlist, thumbnail);
+                        else if (media.kind == MessagePresentation.MediaKind.VIDEO) openVideoPlayer(file.getPath(), 0, playlist);
+                        else if (message().fileAttachment() != null) showFilePreview(message().fileAttachment());
+                    });
+                } catch (Exception failure) { runOnUiThread(() -> { if (current(binding)) toast("附件已移动或不可用"); }); }
+            });
+        }
+        @Override public void mediaAction(MessagePresentation.Binding binding, MessagePresentation.Media media, MessagePresentation.MediaAction action) {
+            if (!current(binding)) return;
+            if (action == MessagePresentation.MediaAction.PLAY && message().voiceAttachment() != null) {
+                if (voicePlayback == null) voicePlayback = new VoicePlaybackController();
+                String audio = audioOwner(binding, media);
+                if (voicePlayback.isActive(audio)) { voicePlayback.stopOwner(audio); return; }
+                voicePlayback.toggle(audio, media.originalPath, this::ownerCurrent, playing -> {
+                    if (!current(binding)) return;
+                    java.util.function.Consumer<MessagePresentation.Media> changed = mediaUpdates.get(media.key);
+                    if (changed != null) changed.accept(media.withPlaying(playing));
+                }, MainActivity.this::refreshMessageAudio, error -> { if (current(binding)) toast(error); });
+            }
+            else if (action == MessagePresentation.MediaAction.OPEN || action == MessagePresentation.MediaAction.PREVIEW) preview(binding, media, null);
+        }
+        @Override public File resolveMediaForWorker(MessagePresentation.Binding binding, MessagePresentation.Media media) throws Exception {
+            if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("Media authority check on UI thread");
+            if (!ownerCurrentForWorker(binding)) throw new IOException("附件所属会话已改变");
+            RemoteIMMessage source = initial;
+            String path = source.imageAttachment() != null ? source.imageAttachment().localPath()
+                : source.videoAttachment() != null ? source.videoAttachment().localPath()
+                : source.voiceAttachment() != null ? source.voiceAttachment().localPath()
+                : source.fileAttachment() != null ? source.fileAttachment().localPath() : "";
+            if (path.isEmpty() || !path.equals(media.originalPath)) throw new IOException("附件身份已改变");
+            File file = new File(path); if (!file.isFile()) throw new IOException("附件不可用"); return file;
+        }
+        @Override public File previewRoot(MessagePresentation.Binding binding) { return getFilesDir().getParentFile(); }
+        @Override public void observeMedia(MessagePresentation.Binding binding, MessagePresentation.Media media,
+                java.util.function.Consumer<MessagePresentation.Media> updated) {
+            mediaUpdates.put(media.key, updated);
+            if ((media.kind == MessagePresentation.MediaKind.AUDIO || media.kind == MessagePresentation.MediaKind.VOICE) && voicePlayback != null) {
+                boolean playing = voicePlayback.isPlaying(audioOwner(binding, media));
+                if (playing != media.playing) updated.accept(media.withPlaying(playing));
+            }
+        }
+        @Override public void mediaDecodeFailed(MessagePresentation.Binding binding, MessagePresentation.Media media) { }
+        @Override public void releaseMedia(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+            mediaUpdates.remove(media.key);
+            if (media.kind == MessagePresentation.MediaKind.AUDIO && voicePlayback != null) voicePlayback.stopOwner(audioOwner(binding, media));
+        }
+        @Override public void requestToolField(MessagePresentation.Binding binding, MessagePresentation.ToolField field) { }
+        @Override public void requestToolField(MessagePresentation.Binding binding, MessagePresentation.ToolField field, boolean restart) {
+            if (!current(binding) || disclosure == null) return;
+            disclosure.limits.put(field.name, restart ? 8192 : disclosure.limits.getOrDefault(field.name, 8192) + 8192);
+        }
+        @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
+                java.util.function.Consumer<MessagePresentation> updated) {
+            if (!current(binding) || disclosure == null) return;
+            disclosure.expanded = expanded; MessagePresentation projected = presentation(); if (projected != null) updated.accept(projected);
+        }
+        @Override public void decide(MessagePresentation.Binding binding, MessagePresentation.DecisionBlock block, MessagePresentation.DecisionOption option) {
+            if (!current(binding) || message().approvalRequest() == null
+                || !message().approvalRequest().token().equals(block.targetId)) return;
+            RemoteIMApprovalAction action = RemoteIMApprovalAction.fromWireValue(option.actionId);
+            if (action == null || !message().approvalRequest().allows(action)) return;
+            try { session.sendApprovalDecision(scope.conversationId, message().approvalRequest(), action); }
+            catch (IOException | RuntimeException failure) { toast(failure.getMessage() == null ? "审批发送失败" : failure.getMessage()); refreshChatMessages(); }
+        }
+    }
+    private final class ImRunActions extends ImRowActions {
+        ChatMessageRows.Group group;
+        Runnable toggle;
+        ImRunActions(MessagePresentation.Scope scope, ChatMessageRows.Group group, Runnable toggle) {
+            super(scope, group.members.get(0), new RemoteIMToolCardView.State(), RemoteIMApprovalDisplayPolicy.State.RESOLVED);
+            this.group = group; this.toggle = toggle;
+        }
+        @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
+                java.util.function.Consumer<MessagePresentation> updated) {
+            if (current(binding) && group.key.equals(key)) toggle.run();
+        }
+    }
+    private View imToolGroupRow(ChatMessageRows.Group group, Runnable toggle, View existing) {
+        MessagePresentation.Scope scope = imPresentationScope(group.members.get(0));
+        MessageRowView row;
+        if (existing instanceof MessageRowView && ((MessageRowView) existing).matches(scope, group.key)
+            && ((MessageRowView) existing).actions() instanceof ImRunActions
+            && ((ImRowActions) ((MessageRowView) existing).actions()).ownerCurrent()) {
+            row = (MessageRowView) existing; ImRunActions host = (ImRunActions) row.actions(); host.group = group; host.toggle = toggle;
+        } else row = new MessageRowView(this, new ImRunActions(scope, group, toggle), messageMenu(), sharedMessageArtifacts);
+        row.bind(RemoteIMMessagePresentation.groupSummary(scope, group, MainActivity.this::fullMessageText));
+        return row;
+    }
+
+    private final class GroupRowActions implements MessageRowActions {
+        final MessagePresentation.Scope scope;
+        final long selectedGeneration = messageSelectionGeneration.get();
+        final String messageId;
+        MessagePresentation.Binding binding;
+        java.util.function.BooleanSupplier viewCurrent = () -> false;
+        GroupRowActions(MessagePresentation.Scope scope, String messageId) { this.scope = scope; this.messageId = messageId; }
+        @Override public void lifetime(MessagePresentation.Binding value, java.util.function.BooleanSupplier current) { binding = value; viewCurrent = current; }
+        @Override public boolean ownerCurrentForWorker(MessagePresentation.Binding value) {
+            return !destroyed && session != null && scope.equals(value.visibleScope)
+                && selectedGeneration == messageSelectionGeneration.get() && scope.accountGeneration == session.accountGeneration();
+        }
+        @Override public boolean current(MessagePresentation.Binding value) {
+            if (binding != value || !viewCurrent.getAsBoolean() || !ownerCurrentForWorker(value)
+                || !scope.conversationId.equals(activeGroupId) || !scope.accountId.equals(session.chatState().ownerUserId())) return false;
+            for (RemoteIMGroupMessage message : session.groupMessages(scope.conversationId)) if (message.id().equals(messageId)) return true;
+            return false;
+        }
+        @Override public void perform(MessagePresentation.Action action, MessagePresentation value, MessagePresentation.Binding binding, String blockKey) {
+            if (!current(binding) || !value.enabled(action)) return;
+            switch (action) {
+                case COPY_BODY: copyToClipboard(value.copyBody); break;
+                case COPY_INFO: copyToClipboard(value.copyInfo); break;
+                case FORWARD: showForwardContentDialog(value.forward, () -> ownerCurrentForWorker(binding) && scope.conversationId.equals(activeGroupId)); break;
+                default: break;
+            }
+        }
+        @Override public void disclosure(MessagePresentation.Binding binding, String key, boolean expanded,
+                java.util.function.Consumer<MessagePresentation> updated) { throw new UnsupportedOperationException("Group text has no disclosure"); }
+    }
+    static String audioOwner(MessagePresentation.Binding binding, MessagePresentation.Media media) {
+        MessagePresentation.Scope scope = binding.visibleScope;
+        return new JSONArray().put(scope.accountId).put(scope.accountGeneration).put(scope.channel.name())
+            .put(scope.conversationId).put(scope.deviceSlot).put(scope.ownerLoginId).put(binding.displayRowId).put(media.key)
+            .put(media.originalPath).put(media.local == null ? "" : media.local.resolvedPath).put(media.receiptGeneration).toString();
+    }
+    private void refreshMessageAudio() {
+        if (destroyed || currentMessageList == null) return;
+        for (int index = 0; index < currentMessageList.getChildCount(); index++) {
+            View row = currentMessageList.getChildAt(index); if (row instanceof MessageRowView) ((MessageRowView) row).refreshAudio();
+        }
+    }
+    VoicePlaybackController messageAudio() {
+        if (voicePlayback == null) voicePlayback = new VoicePlaybackController();
+        return voicePlayback;
+    }
+
+    private interface ForwardSelection {
+        void selected(String target, java.util.function.Consumer<RemoteIMSessionController.ForwardContentResult> accepted,
+                      java.util.function.Consumer<String> failed);
+    }
+    void showForwardContentDialog(MessagePresentation.Forward payload, java.util.function.BooleanSupplier current) {
+        if (session == null || payload == null || !current.getAsBoolean()) return;
+        showForwardTargetDialog((target, accepted, failed) -> session.sendForwardContentAsync(payload, target, current, accepted, failed));
+    }
+
+
     private View messageBubble(
         RemoteIMMessage message,
         RemoteIMContact peer,
@@ -3022,115 +3281,25 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     // The list supplies only a scoped canonical card. Keep its original message
     // shell, quote and actions while the read-only tool body owns disclosure.
-    private View messageBubble(
-        RemoteIMMessage message,
-        RemoteIMContact peer,
-        RemoteIMApprovalDisplayPolicy.State approvalState,
-        RemoteIMToolCard toolCard,
-        RemoteIMToolCardView.State toolState
-    ) {
-        boolean outgoing = message.direction() == RemoteIMMessage.Direction.OUTGOING;
-        boolean imageMessage = message.imageAttachment() != null;
-        LinearLayout outer = imageMessage ? new MaiImageMessageRow(this) : new LinearLayout(this);
-        outer.setOrientation(LinearLayout.HORIZONTAL);
-        outer.setGravity((outgoing ? Gravity.END : Gravity.START) | Gravity.BOTTOM);
-        outer.setPadding(0, toolCard == null ? dp(7) : 0, 0, toolCard == null ? dp(7) : 0);
-
-        LinearLayout bubble = new LinearLayout(this);
-        bubble.setOrientation(LinearLayout.VERTICAL);
-        // Images and shared tool cards own their surface. A second message shell
-        // would add another inset/background around the same Creator presentation.
-        boolean ownsSurface = imageMessage || toolCard != null;
-        bubble.setPadding(ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11),
-            ownsSurface ? 0 : dp(13), ownsSurface ? 0 : dp(11));
-        bubble.setBackground(ownsSurface ? null : MaiChatTheme.rounded(
-            outgoing ? (MaiChatTheme.isDark() ? MaiChatTypographyTokens.OUTGOINGBUBBLE_DARK_COLOR
-                : MaiChatTypographyTokens.OUTGOINGBUBBLE_COLOR) : Color.TRANSPARENT, 10, this));
-
-        if (message.quote() != null) {
-            bubble.addView(quoteBlock(message.quote(), peer), matchWrap());
-        }
-
-        String attachmentCaption = RemoteIMAttachmentCaptionPolicy.caption(message);
-        RemoteIMAttachmentCaptionPolicy.Placement captionPlacement =
-            RemoteIMAttachmentCaptionPolicy.placement(message);
-        if (captionPlacement == RemoteIMAttachmentCaptionPolicy.Placement.ABOVE) {
-            bubble.addView(attachmentCaptionView(attachmentCaption), matchWrap());
-        }
-
-        if (message.imageAttachment() != null) {
-            bubble.addView(imageMessageContent(message.imageAttachment()), wrapWrap());
-        } else if (message.voiceAttachment() != null) {
-            TextView voice = MaiChatTheme.label(
-                this,
-                (message.id().equals(playingMessageId) ? "■" : "▶")
-                    + "  " + message.voiceAttachment().durationSeconds() + " 秒", MaiChatTypographyTokens.Role.DETAIL,
-                MaiChatTheme.LINK
-            );
-            voice.setPadding(0, dp(8), dp(18), dp(4));
-            voice.setOnClickListener(view -> toggleVoicePlayback(message));
-            bubble.addView(voice, matchWrap());
-        } else if (message.videoAttachment() != null) {
-            bubble.addView(videoMessageContent(message.videoAttachment()), matchWrap());
-        } else if (message.fileAttachment() != null) {
-            bubble.addView(fileMessageContent(message.fileAttachment()), matchWrap());
-        } else if (toolCard != null) {
-            bubble.addView(new RemoteIMToolCardView(this, toolCard, toolState), matchWrap());
-        } else {
-            MarkdownContentView body = new MarkdownContentView(this);
-            MarkdownRenderer.bind(body, message.text(), usesInlineDate(message) ? message.createdAtMillis() : null);
-            bubble.addView(body, matchWrap());
-        }
-
-        if (captionPlacement == RemoteIMAttachmentCaptionPolicy.Placement.BELOW) {
-            bubble.addView(attachmentCaptionView(attachmentCaption), matchWrap());
-        }
-
-        if (message.approvalRequest() != null) {
-            bubble.addView(
-                approvalActions(message, peer, approvalState),
-                matchWrap()
-            );
-        }
-
-        bubble.setOnLongClickListener(view -> { showMessageCopyDialog(message); return true; });
-        boolean compact =
-                toolCard == null && outgoing && usesInlineDate(message) && !message.text().contains("\n") && message.text().length() < 100;
-        LinearLayout.LayoutParams bubbleParams = imageMessage || compact
-            ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        // Align the actual image, caption and quote with normal message content.
-        // External margins keep the image's zero-padding, background-free surface;
-        // MaiImageMessageRow includes them when reserving room for date/status.
-        if (imageMessage) bubbleParams.setMargins(dp(13), 0, dp(13), 0);
-        outer.addView(bubble, bubbleParams);
-        if (toolCard == null && !usesInlineDate(message)) {
-            TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-            LinearLayout.LayoutParams dateParams = wrapWrap(); dateParams.setMargins(dp(6), 0, 0, dp(11));
-            outer.addView(date, dateParams);
-        }
-        // Successful sends have no receipt view or width slot; pending and failed indicators remain.
-        if (outgoing && (message.status() == RemoteIMMessage.Status.PENDING
-                || message.status() == RemoteIMMessage.Status.FAILED)) {
-            String icon = message.status() == RemoteIMMessage.Status.FAILED ? "!" : "◷";
-            TextView status = MaiChatTheme.label(this, icon, MaiChatTypographyTokens.Role.DETAIL, statusColor(message.status()));
-            status.setContentDescription(statusText(message.status()));
-            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(dp(18), dp(24));
-            statusParams.setMargins(dp(8), 0, 0, dp(6));
-            outer.addView(status, statusParams);
-        }
-        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL);
-        row.addView(outer, matchWrap());
-        if (toolCard != null) {
-            // Keep the original message time without consuming horizontal card
-            // space; long command/output cards use the same full width as Creator.
-            TextView date = MaiChatTheme.text(this, "· " + timestamp(message.createdAtMillis()),
-                MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-            LinearLayout.LayoutParams dateParams = wrapWrap();
-            dateParams.gravity = Gravity.END; dateParams.topMargin = dp(4); dateParams.bottomMargin = dp(8);
-            row.addView(date, dateParams);
-        }
-        // Message spacing belongs to the bubble row; iOS has no per-message rule.
+    private View messageBubble(RemoteIMMessage message, RemoteIMContact peer,
+            RemoteIMApprovalDisplayPolicy.State approvalState, RemoteIMToolCard card,
+            RemoteIMToolCardView.State toolState) {
+        return messageBubble(message, peer, approvalState, card, toolState, null);
+    }
+    private View messageBubble(RemoteIMMessage message, RemoteIMContact peer,
+            RemoteIMApprovalDisplayPolicy.State approvalState, RemoteIMToolCard card,
+            RemoteIMToolCardView.State toolState, View convert) {
+        MessagePresentation.Scope scope = imPresentationScope(message);
+        ImRowActions host = convert instanceof MessageRowView && ((MessageRowView) convert).matches(scope, message.id())
+            && ((MessageRowView) convert).actions() instanceof ImRowActions ? (ImRowActions) ((MessageRowView) convert).actions() : null;
+        if (host != null && !host.ownerCurrent()) host = null;
+        if (host != null && toolState != null && host.disclosure != toolState) host = null;
+        RemoteIMToolCardView.State disclosure = toolState != null ? toolState : host == null ? new RemoteIMToolCardView.State() : host.disclosure;
+        MessageRowView row;
+        if (host == null) row = new MessageRowView(this, new ImRowActions(scope, message, disclosure, approvalState), messageMenu(), sharedMessageArtifacts);
+        else { host.initial = message.snapshot(); host.approval = approvalState; row = (MessageRowView) convert; }
+        row.bind(RemoteIMMessagePresentation.project(scope, message, approvalState, card, disclosure,
+            sender -> quoteSenderName(sender, peer), fullMessageText(message)));
         return row;
     }
 
@@ -3138,47 +3307,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         return message.imageAttachment() == null && message.videoAttachment() == null
                 && message.voiceAttachment() == null && message.fileAttachment() == null
                 && message.approvalRequest() == null;
-    }
-
-    private View attachmentCaptionView(String caption) {
-        MarkdownContentView body = new MarkdownContentView(this);
-        body.setPadding(0, dp(4), 0, dp(4));
-        MarkdownRenderer.bind(body, caption);
-        return body;
-    }
-
-    private View quoteBlock(RemoteIMQuote quote, RemoteIMContact peer) {
-        LinearLayout block = new LinearLayout(this);
-        block.setOrientation(LinearLayout.HORIZONTAL);
-        block.setGravity(Gravity.CENTER_VERTICAL);
-        block.setPadding(dp(8), dp(7), dp(10), dp(7));
-        block.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 8, this));
-
-        View accent = new View(this);
-        accent.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT, 2, this));
-        LinearLayout.LayoutParams accentParams = new LinearLayout.LayoutParams(dp(3), dp(30));
-        accentParams.setMargins(0, 0, dp(8), 0);
-        block.addView(accent, accentParams);
-
-        String sender = quoteSenderName(quote.senderId(), peer);
-        TextView text = MaiChatTheme.text(
-            this,
-            sender.isEmpty() ? quote.digest() : sender + "：" + quote.digest(), MaiChatTypographyTokens.Role.METADATA,
-            MaiChatTheme.SECONDARY
-        );
-        text.setMaxLines(2);
-        text.setEllipsize(TextUtils.TruncateAt.END);
-        block.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (!quote.messageId().isEmpty()) {
-            block.setClickable(true);
-            block.setFocusable(true);
-            block.setOnClickListener(view -> jumpToQuotedMessage(quote));
-            block.setContentDescription("跳到引用的消息：" + text.getText());
-        }
-        LinearLayout.LayoutParams params = matchWrap();
-        params.setMargins(0, dp(5), 0, dp(5));
-        block.setLayoutParams(params);
-        return block;
     }
 
     private View pendingQuoteBar(RemoteIMQuote quote) {
@@ -3240,111 +3368,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
 
     // 根据审批状态展示当前有效的操作；已经处理的请求只能显示结果，不能再次决策。
     // 提交时携带原请求标识，服务端回执晚到也不会误改另一条审批消息。
-    private View approvalActions(
-        RemoteIMMessage message,
-        RemoteIMContact peer,
-        RemoteIMApprovalDisplayPolicy.State state
-    ) {
-        LinearLayout wrapper = new LinearLayout(this);
-        wrapper.setOrientation(LinearLayout.VERTICAL);
-
-        View divider = new View(this);
-        divider.setBackgroundColor(MaiChatTheme.BORDER);
-        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(1)
-        );
-        dividerParams.setMargins(0, dp(8), 0, dp(9));
-        wrapper.addView(divider, dividerParams);
-
-        if (state == RemoteIMApprovalDisplayPolicy.State.SENT) {
-            TextView sent = MaiChatTheme.label(this, "✓  审批选择已发送", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SUCCESS);
-            sent.setContentDescription("审批选择已发送");
-            wrapper.addView(sent, match(dp(34)));
-            return wrapper;
-        }
-        if (state == RemoteIMApprovalDisplayPolicy.State.AUTO_DECLINED) {
-            TextView resolved = MaiChatTheme.label(this, "✕  审批已因新消息自动拒绝", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.DANGER);
-            resolved.setContentDescription("审批已因新消息自动拒绝");
-            wrapper.addView(resolved, match(dp(34)));
-            return wrapper;
-        }
-        if (state == RemoteIMApprovalDisplayPolicy.State.RESOLVED) {
-            TextView resolved = MaiChatTheme.label(this, "✓  审批已处理", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
-            resolved.setContentDescription("审批已处理");
-            wrapper.addView(resolved, match(dp(34)));
-            return wrapper;
-        }
-        if (state == RemoteIMApprovalDisplayPolicy.State.SENDING) {
-            TextView sending = MaiChatTheme.label(this, "◷  审批选择正在发送…", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.LINK);
-            sending.setContentDescription("审批选择正在发送");
-            wrapper.addView(sending, match(dp(34)));
-            return wrapper;
-        }
-
-        RemoteIMApprovalRequest request = message.approvalRequest();
-        for (RemoteIMApprovalAction action : request.actions()) {
-            TextView button = MaiChatTheme.label(
-                this,
-                action.title(), MaiChatTypographyTokens.Role.DETAIL,
-                action == RemoteIMApprovalAction.REJECT ? MaiChatTheme.DANGER : MaiChatTheme.ON_ACCENT
-            );
-            button.setGravity(Gravity.CENTER_VERTICAL);
-            button.setPadding(dp(12), 0, dp(12), 0);
-            button.setContentDescription("审批操作：" + action.title());
-            int background = action == RemoteIMApprovalAction.APPROVE_PREFIX
-                ? MaiChatTheme.SUCCESS
-                : action == RemoteIMApprovalAction.REJECT
-                    ? Color.TRANSPARENT
-                    : MaiChatTheme.ACCENT;
-            int border = action == RemoteIMApprovalAction.REJECT
-                ? MaiChatTheme.DANGER
-                : background;
-            button.setBackground(MaiChatTheme.bordered(background, border, 9, this));
-            button.setOnClickListener(view -> sendApprovalDecision(
-                wrapper,
-                peer.userId(),
-                request,
-                action
-            ));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(40)
-            );
-            params.setMargins(0, 0, 0, dp(8));
-            wrapper.addView(button, params);
-        }
-        return wrapper;
-    }
-
-    private void sendApprovalDecision(
-        LinearLayout actionsView,
-        String peerId,
-        RemoteIMApprovalRequest request,
-        RemoteIMApprovalAction action
-    ) {
-        // 立即反馈，但不调用会重建整棵 Activity 视图树的 render()。
-        // 控制器会在 PENDING/SENT/FAILED 状态落库后合并通知，只执行一次正式重绘。
-        actionsView.removeAllViews();
-        TextView sending = MaiChatTheme.label(
-            this,
-            "◷  审批选择正在发送…", MaiChatTypographyTokens.Role.DETAIL,
-            MaiChatTheme.LINK
-        );
-        sending.setContentDescription("审批选择正在发送");
-        actionsView.addView(sending, match(dp(34)));
-        try {
-            session.sendApprovalDecision(peerId, request, action);
-        } catch (IOException | RuntimeException error) {
-            Toast.makeText(
-                this,
-                error.getMessage() == null ? "审批发送失败" : error.getMessage(),
-                Toast.LENGTH_LONG
-            ).show();
-            render();
-        }
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     // 作用：组装聊天输入栏、附件入口和语音手势。
     // 页面状态变化和用户操作在这里衔接；退出或失败时维持已显示内容。
@@ -5742,71 +5765,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         return name == null || name.trim().isEmpty() ? "file" : name;
     }
 
-    private View imageMessageContent(RemoteIMImageAttachment attachment) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        // Keep the whole image and its aspect ratio, matching the iOS 220 x 180 bubble.
-        ImageView image = new MaiImageThumbnailView(this);
-        image.setContentDescription("预览图片");
-        image.setOnClickListener(view -> showFullScreenImage(
-            attachment.localPath(), imMediaPlaylist(activeChatUserId), view));
-        TextView imageMissing = MaiChatTheme.text(this, "图片暂不可预览", MaiChatTypographyTokens.Role.DETAIL, MaiChatTheme.SECONDARY);
-        imageMissing.setVisibility(View.GONE);
-        MessageImageLoader.load(attachment.localPath(), dp(220), dp(180), image, () -> {
-            image.setVisibility(View.GONE);
-            imageMissing.setVisibility(View.VISIBLE);
-        });
-        box.addView(imageMissing, matchWrap());
-        LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(dp(220), dp(180));
-        box.addView(image, imageParams);
-        return box;
-    }
-
-    private View videoMessageContent(RemoteIMVideoAttachment attachment) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-
-        FrameLayout stage = new FrameLayout(this);
-        stage.setBackgroundColor(MaiChatTheme.PAGE);
-        if (attachment.hasCover()) {
-            ImageView image = new ImageView(this);
-            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            MessageImageLoader.load(attachment.coverPath(), dp(260), dp(190), image, null);
-            stage.addView(image, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            ));
-        }
-
-        // 播放角标压在封面上；没有封面时它就是整个气泡的主体，仍然可点。
-        TextView badge = iconButton("▶", 22, Color.WHITE);
-        badge.setBackground(MaiChatTheme.rounded(Color.argb(150, 0, 0, 0), 22, this));
-        stage.addView(badge, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
-
-        LinearLayout.LayoutParams stageParams = match(dp(190));
-        stageParams.setMargins(0, dp(7), 0, dp(4));
-        box.addView(stage, stageParams);
-
-        box.addView(
-            MaiChatTheme.text(this, videoSubtitle(attachment), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY),
-            match(dp(22))
-        );
-        box.setOnClickListener(view -> showVideoPlayer(attachment));
-        return box;
-    }
-
-    private String videoSubtitle(RemoteIMVideoAttachment attachment) {
-        StringBuilder result = new StringBuilder();
-        if (attachment.durationSeconds() > 0) {
-            result.append(attachment.durationSeconds()).append(" 秒");
-        }
-        if (attachment.width() > 0 && attachment.height() > 0) {
-            if (result.length() > 0) result.append("  ");
-            result.append(attachment.width()).append('x').append(attachment.height());
-        }
-        return result.length() == 0 ? "视频" : result.toString();
-    }
-
     private void showVideoPlayer(RemoteIMVideoAttachment attachment) {
         String peer = activeChatUserId;
         mediaExecutor.execute(() -> {
@@ -6456,24 +6414,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         return video.command(action);
     }
 
-    private View fileMessageContent(RemoteIMFileAttachment attachment) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(7), 0, dp(3));
-        TextView title = MaiChatTheme.label(
-            this,
-            (RemoteIMGitDiffDisplayPolicy.isGitDiff(attachment) ? "Δ  " : "□  ") + attachment.fileName(), MaiChatTypographyTokens.Role.DETAIL,
-            MaiChatTheme.LINK
-        );
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        box.addView(title, match(dp(26)));
-        TextView detail = MaiChatTheme.text(this, fileSubtitle(attachment), MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        box.addView(detail, match(dp(22)));
-        box.setOnClickListener(view -> showFilePreview(attachment));
-        return box;
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     public void showFullScreenImage(String path) {
         showFullScreenImage(path, Collections.emptyList());
@@ -6849,54 +6789,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         playingMessageId = null;
     }
 
-    private void showMessageCopyDialog(RemoteIMMessage message) {
-        Dialog dialog = new Dialog(this);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(MaiChatTheme.popup(14, this));
-        TextView copy = popupTextButton("复制消息内容");
-        TextView copyFull = popupTextButton("复制完整信息");
-        TextView reply = popupTextButton("引用回复");
-        TextView forward = popupTextButton("转发");
-        reply.setOnClickListener(view -> {
-            pendingQuote = MessageQuote.from(message);
-            dialog.dismiss();
-            render();
-            if (messageInput != null) {
-                messageInput.requestFocus();
-                messageInput.post(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                    .showSoftInput(messageInput, InputMethodManager.SHOW_IMPLICIT));
-            }
-        });
-        copy.setOnClickListener(view -> {
-            copyToClipboard(message.text());
-            dialog.dismiss();
-        });
-        copyFull.setOnClickListener(view -> {
-            copyToClipboard(fullMessageText(message));
-            dialog.dismiss();
-        });
-        card.addView(reply, match(dp(46)));
-        forward.setOnClickListener(view -> {
-            dialog.dismiss();
-            showForwardMessageDialog(message);
-        });
-        card.addView(forward, match(dp(46)));
-        card.addView(copy, match(dp(46)));
-        card.addView(copyFull, match(dp(46)));
-        dialog.setContentView(card);
-        allowKeyboardLocation = false;
-        dialog.show();
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
-    }
-
     // 作用：展示消息转发目标并提交选中的转发操作。
-    private void showForwardMessageDialog(RemoteIMMessage message) {
+    private void showForwardTargetDialog(ForwardSelection selection) {
         List<RemoteIMContact> contacts = session.acceptedFriends();
         if (contacts.isEmpty()) {
             toast("还没有联系人，暂时无法转发");
@@ -6950,11 +6844,13 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 row.setContentDescription("转发给 " + displayName);
                 row.setOnClickListener(view -> {
                     row.setEnabled(false);
-                    session.forwardMessageAsync(message, contact.userId(), forwarded -> {
+                    selection.selected(contact.userId(), result -> {
                         if (destroyed) return;
-                        dialog.dismiss(); toast("正在转发给 " + displayName);
-                        if (contact.userId().equals(activeChatUserId) && currentMessageList != null) {
-                            currentMessageList.requestMessageBottomAfterUpdate(forwarded.id()); refreshChatMessages();
+                        dialog.dismiss();
+                        toast(result.error.isEmpty() ? "已加入发送队列 · " + result.accepted.size() + " 条"
+                            : "部分内容已加入发送队列：" + result.error);
+                        if (contact.userId().equals(activeChatUserId) && currentMessageList != null && !result.accepted.isEmpty()) {
+                            currentMessageList.requestMessageBottomAfterUpdate(result.accepted.get(result.accepted.size() - 1).id()); refreshChatMessages();
                         }
                     }, error -> { row.setEnabled(true); if (!destroyed) toast(error == null ? "转发失败" : error); });
                 });
