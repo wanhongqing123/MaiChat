@@ -2,6 +2,8 @@
 # Source DTO headers are data only; no App, SDK, controller or Agent runtime is
 # linked here. These implementations must not also be compiled into consumers.
 add_library(maichat_conversation_presentation STATIC
+  src/ui/ConversationToolPresentation.h
+  src/ui/ConversationToolPresentation.cpp
   src/ui/ConversationMessageView.h
   src/ui/ConversationMessageView.cpp
   src/ui/ConversationMessageActions.h

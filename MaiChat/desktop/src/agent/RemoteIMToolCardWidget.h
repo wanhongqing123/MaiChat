@@ -5,6 +5,8 @@
 #include <QHash>
 #include <QJsonObject>
 #include <functional>
+#include "ui/ConversationToolPresentation.h"
+#include "ui/ConversationMessageActions.h"
 
 class AgentToolDetailRow;
 
@@ -14,6 +16,15 @@ public:
     explicit RemoteIMToolCardWidget(const QString& id, QWidget* parent = nullptr);
     void setCard(const QJsonObject& card);
     const QJsonObject& card() const { return card_; }
+    // Source-neutral field snapshots use the same widgets as captured IM cards.
+    // No SDK/thread/token format is required; paging stays with the host.
+    void setPresentation(const ConversationToolPresentation& presentation);
+    const ConversationToolPresentation& presentation() const {
+        return presentation_;
+    }
+    void setInteractionGuard(std::function<bool()> current);
+    void setMessageActions(const ConversationMessageActions::Callbacks& actions);
+    std::function<void(const ConversationToolFieldRequest&)> fieldRequested;
     std::function<void(bool)> expansionChanged;
 
 protected:
@@ -23,8 +34,12 @@ protected:
 private:
     void refreshDetails();
     void refreshSummary();
+    void applyPresentation(const ConversationToolPresentation& presentation);
     QJsonObject card_;
     AgentToolDetailRow* detail_ = nullptr;
     QHash<QString, int> fieldLimits_;
     QString fullTitle_;
+    ConversationToolPresentation presentation_;
+    std::function<bool()> isCurrent_;
+    bool captured_ = true;
 };

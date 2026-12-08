@@ -335,14 +335,15 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     if (presentation_.logicalMessageId.isEmpty()) presentation_.logicalMessageId = message.id;
     setProperty("logicalMessageId", presentation_.logicalMessageId);
     setProperty("messageFragmentId", message.id);
+    const bool hasTool = presentation_.tool.has_value() || message.hasToolCard;
     const bool hasPermission = presentation_.permission && !presentation_.permission->targetId.isEmpty();
     const bool hasQuote = presentation_.quote && !presentation_.quote->digest.isEmpty();
     const bool outgoing = message.direction == RemoteIMMessageDirection::Outgoing;
     const bool expandedTextBubble =
-        message.hasToolCard || hasPermission ||
+        hasTool || hasPermission ||
         (!message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice &&
          (!outgoing || message.text.size() >= 50 || message.text.contains(QLatin1Char('\n'))));
-    const bool fullWidthBody = !outgoing || message.hasToolCard;
+    const bool fullWidthBody = !outgoing || hasTool;
     auto* row = this;
     row->setObjectName(outgoing ? QStringLiteral("messageRowOutgoing") : QStringLiteral("messageRowIncoming"));
     row->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -352,19 +353,18 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 
     auto* bubble = new QWidget(row);
     bubble_ = bubble;
-    bubble->setObjectName(outgoing && !message.hasToolCard ? QStringLiteral("messageBubbleOutgoing")
-                                                           : QStringLiteral("messageBubbleIncoming"));
+    bubble->setObjectName(outgoing && !hasTool ? QStringLiteral("messageBubbleOutgoing")
+                                               : QStringLiteral("messageBubbleIncoming"));
     bubble->setProperty("fullWidthBody", fullWidthBody);
     bubble->setProperty("expandedTextBubble", expandedTextBubble);
     // 普通发送正文按真实排版收窄；字数和换行并不代表它一定需要占满整行。
     // 带引用或交互卡片的气泡继续由其完整子布局决定尺寸。
-    bubble->setProperty("compactTextBubble", outgoing && !message.hasToolCard && !hasQuote && !hasPermission &&
-                                                 !message.hasImage && !message.hasFile && !message.hasVideo &&
-                                                 !message.hasVoice);
+    bubble->setProperty("compactTextBubble", outgoing && !hasTool && !hasQuote && !hasPermission && !message.hasImage &&
+                                                 !message.hasFile && !message.hasVideo && !message.hasVoice);
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
     bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
-    UiZoom::setStyle(bubble, outgoing && !message.hasToolCard
+    UiZoom::setStyle(bubble, outgoing && !hasTool
                                  ? QStringLiteral("#messageBubbleOutgoing{background:#f0f0f0;border:0;"
                                                   "border-radius:12px;}")
                                  : QStringLiteral("#messageBubbleIncoming{background:transparent;border:0;}"));
@@ -386,8 +386,8 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         bubbleLayout->addWidget(quoteBlock);
     }
 
-    const bool inlineDate = !message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice &&
-                            !hasPermission && !message.hasToolCard;
+    const bool inlineDate =
+        !message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice && !hasPermission && !hasTool;
 
     inlineTimestamp_ = inlineDate;
 
@@ -398,9 +398,23 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     contentRow->setSpacing(10);
     QLabel* deliveryStatusLabel = nullptr;
 
-    if (message.hasToolCard) {
+    if (hasTool) {
         auto* card = new RemoteIMToolCardWidget(message.id, bubble);
-        card->setCard(presentation_.toolCard);
+        if (presentation_.tool)
+            card->setPresentation(*presentation_.tool);
+        else
+            card->setCard(presentation_.toolCard);
+        card->setInteractionGuard(actionLease());
+        ConversationMessageActions::Callbacks menu;
+        menu.isCurrent = actionLease();
+        menu.reply = actions_.reply;
+        menu.forward = actions_.forward;
+        card->setMessageActions(menu);
+        card->fieldRequested = [this](const ConversationToolFieldRequest& request) {
+            const auto current = actionLease();
+            const auto callback = actions_.loadToolField;
+            if (current() && callback) callback(request);
+        };
         card->setExpanded(presentation_.toolExpanded);
         card->expansionChanged = [this](bool expanded) {
             presentation_.toolExpanded = expanded;
@@ -749,6 +763,7 @@ const QString& ConversationMessageView::logicalMessageId() const {
     return presentation_.logicalMessageId;
 }
 void ConversationMessageView::updateToolCard(const QJsonObject& card) {
+    if (presentation_.tool) return;  // a typed host fragment never becomes an SDK-card source
     presentation_.toolCard = card;
     if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setCard(card);
 }
@@ -773,6 +788,13 @@ void ConversationMessageView::updateText(const QString& source) {
         text_->setFixedHeight(qMax(UiZoom::s(20), text_->heightForWidth(text_->width())));
     }
     setAvailableWidth(presentation_.availableWidth);
+}
+void ConversationMessageView::updateToolPresentation(const ConversationToolPresentation& tool) {
+    if (!presentation_.tool || presentation_.tool->messageId != tool.messageId ||
+        presentation_.tool->partId != tool.partId)
+        return;
+    presentation_.tool = tool;
+    if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setPresentation(tool);
 }
 void ConversationMessageView::setAvailableWidth(int width) {
     presentation_.availableWidth = width;
@@ -925,6 +947,14 @@ void ConversationMessageView::updateActions(Actions actions) {
         body->setForwardHandler(actions_.forward
                                     ? std::function<void()>([this] { openForwardDialog(presentation_.message); })
                                     : std::function<void()>{});
+    }
+    if (auto* card = findChild<RemoteIMToolCardWidget*>()) {
+        card->setInteractionGuard(actionLease());
+        ConversationMessageActions::Callbacks menu;
+        menu.isCurrent = actionLease();
+        menu.reply = actions_.reply;
+        menu.forward = actions_.forward;
+        card->setMessageActions(menu);
     }
     rebuildPermissionControls();
 }

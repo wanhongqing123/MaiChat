@@ -7,22 +7,62 @@
 #include <QJsonParseError>
 #include <QPushButton>
 #include <QVBoxLayout>
+#include <QClipboard>
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QKeyEvent>
+#include "widgets/ActionPopup.h"
 
 #include "agent/AgentToolGroupWidget.h"
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
+
+namespace {
+class SourceToolLabel final : public QLabel {
+public:
+    using QLabel::QLabel;
+    std::function<bool()> current;
+    ConversationMessageActions::Callbacks messageActions;
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        if (current && !current()) {
+            event->ignore();
+            return;
+        }
+        QLabel::keyPressEvent(event);
+    }
+    void contextMenuEvent(QContextMenuEvent* event) override {
+        const auto valid = current ? current : std::function<bool()>([] { return true; });
+        if (!valid()) {
+            event->ignore();
+            return;
+        }
+        ActionPopup popup(this);
+        auto callbacks = messageActions;
+        callbacks.isCurrent = valid;
+        callbacks.copy = [this] { QApplication::clipboard()->setText(hasSelectedText() ? selectedText() : text()); };
+        // This is a prepared field slice, potentially normalized or decoded
+        // from invalid UTF-8. Do not mislabel it as original backend bytes.
+        callbacks.copySource = {};
+        callbacks.selectAll = [this] { setSelection(0, text().size()); };
+        ConversationMessageActions::populate(popup, this, callbacks);
+        popup.exec(event->globalPos());
+    }
+};
+}  // namespace
 
 const QStringList& AgentToolDetailRow::fields() {
     static const QStringList fields{QStringLiteral("input"), QStringLiteral("output"), QStringLiteral("error")};
     return fields;
 }
 
-namespace {
-const QStringList& displayFields() {
+const QStringList& AgentToolDetailRow::displayFields() {
     static const QStringList fields{QStringLiteral("input"), QStringLiteral("cwd"),
         QStringLiteral("output"), QStringLiteral("error")};
     return fields;
 }
+namespace {
 bool commandTool(const QString& tool) {
     return tool == QStringLiteral("shell") || tool == QStringLiteral("exec_command");
 }
@@ -61,7 +101,7 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     column->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
     column->setSpacing(UiZoom::s(5));
     auto* head = new QHBoxLayout;
-    metadata_ = new QLabel(this);
+    metadata_ = new SourceToolLabel(this);
     metadata_->setObjectName(QStringLiteral("remoteAgentToolDetail"));
     metadata_->setTextFormat(Qt::PlainText);
     metadata_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -100,7 +140,7 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
         UiZoom::setFont(label, UiZoom::TextRole::Detail, label->font());
         UiPalette::setStyleSheet(label, QStringLiteral("color:#737373;background:transparent;"));
         layout->addWidget(label);
-        auto* text = new QLabel(section);
+        auto* text = new SourceToolLabel(section);
         text->setObjectName(QStringLiteral("remoteAgentToolFieldText"));
         text->setProperty("detailField", field);
         text->setTextFormat(Qt::PlainText);
@@ -145,19 +185,19 @@ void AgentToolDetailRow::setTool(const QJsonObject& tool) {
     setProperty("detailKey", detailKey(tool));
 }
 
-void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
-    auto metadata = tool_;
-    if (presentation.contains(QStringLiteral("state")))
-        metadata.insert(QStringLiteral("state"), presentation.value(QStringLiteral("state")));
-    if (presentation.contains(QStringLiteral("detailSummary")))
-        metadata.insert(QStringLiteral("detailSummary"), presentation.value(QStringLiteral("detailSummary")));
-    refreshMetadata(metadata);
-    const bool expanded = presentation.value(QStringLiteral("expanded")).toBool();
-    body_->setVisible(expanded);
-    disclosure_->setText(expanded ? QStringLiteral("⌄") : QStringLiteral("›"));
-    const QString note = presentation.value(QStringLiteral("note")).toString();
-    note_->setText(note);
-    note_->setVisible(!note.isEmpty());
+ConversationToolPresentation AgentToolDetailRow::project(const QJsonObject& tool, const QJsonObject& presentation) {
+    ConversationToolPresentation result;
+    result.messageId = tool.value(QStringLiteral("messageId")).toString();
+    result.partId = tool.value(QStringLiteral("id")).toString();
+    result.toolName = tool.value(QStringLiteral("tool")).toString();
+    result.displayName = commandTool(result.toolName) ? QStringLiteral("Shell") : result.toolName;
+    result.state = presentation.contains(QStringLiteral("state"))
+                       ? presentation.value(QStringLiteral("state")).toString()
+                       : tool.value(QStringLiteral("state")).toString();
+    result.detailSummary = presentation.contains(QStringLiteral("detailSummary"))
+                               ? presentation.value(QStringLiteral("detailSummary")).toString()
+                               : tool.value(QStringLiteral("detailSummary")).toString();
+    result.note = presentation.value(QStringLiteral("note")).toString();
     QJsonObject projected = presentation;
     if (!projected.contains(QStringLiteral("cwd"))) {
         auto input = projected.value(QStringLiteral("input")).toObject();
@@ -167,19 +207,53 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
         QString cwd = QStringLiteral("尚未读取完整参数");
         if (completeInput) {
             const QString original = input.value(QStringLiteral("text")).toString();
-            cwd = workingDirectoryText(tool_.value(QStringLiteral("tool")).toString(), original,
-                output.value(QStringLiteral("canLoad")).toBool() ? QString{} : output.value(QStringLiteral("text")).toString());
-            input.insert(QStringLiteral("text"), parametersText(tool_.value(QStringLiteral("tool")).toString(), original));
+            cwd = workingDirectoryText(tool.value(QStringLiteral("tool")).toString(), original,
+                                       output.value(QStringLiteral("canLoad")).toBool()
+                                           ? QString{}
+                                           : output.value(QStringLiteral("text")).toString());
+            input.insert(QStringLiteral("text"),
+                         parametersText(tool.value(QStringLiteral("tool")).toString(), original));
             projected.insert(QStringLiteral("input"), input);
         }
         projected.insert(QStringLiteral("cwd"), QJsonObject{{QStringLiteral("text"), cwd}, {QStringLiteral("visible"), true}});
     }
+    for (const QString& name : displayFields()) {
+        const auto value = projected.value(name).toObject();
+        ConversationToolFieldPresentation field;
+        field.text = value.value(QStringLiteral("text")).toString();
+        field.button = value.value(QStringLiteral("button")).toString();
+        field.visible = value.value(QStringLiteral("visible")).toBool(true);
+        field.canLoad = value.value(QStringLiteral("canLoad")).toBool();
+        field.enabled = value.value(QStringLiteral("enabled")).toBool();
+        field.invalidUtf8 = value.value(QStringLiteral("invalidUtf8")).toBool();
+        result.fields.insert(*conversationToolField(name), field);
+    }
+    return result;
+}
+
+void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
+    refresh(project(tool_, presentation), presentation.value(QStringLiteral("expanded")).toBool());
+}
+
+void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentation, bool expanded) {
+    // Keep tool_ intact for legacy source callbacks. Only its display metadata is
+    // projected here; backend revision/availability identities are not discarded.
+    auto metadata = tool_;
+    metadata.insert(QStringLiteral("tool"), presentation.toolName);
+    metadata.insert(QStringLiteral("state"), presentation.state);
+    metadata.insert(QStringLiteral("detailSummary"), presentation.detailSummary);
+    refreshMetadata(metadata);
+    body_->setVisible(expanded);
+    disclosure_->setText(expanded ? QStringLiteral("⌄") : QStringLiteral("›"));
+    note_->setText(presentation.note);
+    note_->setVisible(!presentation.note.isEmpty());
     for (const QString& field : displayFields()) {
-        const auto value = projected.value(field).toObject();
+        const auto kind = conversationToolField(field);
+        const auto value = presentation.fields.value(*kind);
         QLabel* text = texts_.value(field);
         // 普通IM可以省略没有内容的区段；远端Session未指定时保留既有分页占位。
-        text->parentWidget()->setVisible(value.value(QStringLiteral("visible")).toBool(true));
-        const QString content = value.value(QStringLiteral("text")).toString();
+        text->parentWidget()->setVisible(value.visible);
+        const QString content = value.text;
         if (text->text() != content) {
             // 增量追加不应打断用户正在复制的既有片段；终态真正改写该片段时才清除选择。
             const int selection = text->selectionStart();
@@ -188,12 +262,12 @@ void AgentToolDetailRow::refresh(const QJsonObject& presentation) {
             if (selection >= 0 && !selected.isEmpty() && content.mid(selection, selected.size()) == selected)
                 text->setSelection(selection, selected.size());
         }
-        text->setToolTip(value.value(QStringLiteral("invalidUtf8")).toBool()
-                             ? QStringLiteral("原文包含无效 UTF-8；显示替换字符，源字节按原样分页保留") : QString());
+        text->setToolTip(value.invalidUtf8 ? QStringLiteral("原文包含无效 UTF-8；显示替换字符，源字节按原样分页保留")
+                                           : QString());
         QPushButton* more = more_.value(field);
-        more->setText(value.value(QStringLiteral("button")).toString());
-        more->setVisible(value.value(QStringLiteral("canLoad")).toBool());
-        more->setEnabled(value.value(QStringLiteral("enabled")).toBool());
+        more->setText(value.button);
+        more->setVisible(value.canLoad);
+        more->setEnabled(value.enabled);
     }
     updateGeometry();
 }
@@ -211,4 +285,13 @@ void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
     }
     if (metadata_->text() != detail) metadata_->setText(detail);
     metadata_->setVisible(!detail.isEmpty());
+}
+
+void AgentToolDetailRow::setInteractionGuard(std::function<bool()> current) {
+    static_cast<SourceToolLabel*>(metadata_)->current = current;
+    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->current = current;
+}
+void AgentToolDetailRow::setMessageActions(const ConversationMessageActions::Callbacks& actions) {
+    static_cast<SourceToolLabel*>(metadata_)->messageActions = actions;
+    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->messageActions = actions;
 }

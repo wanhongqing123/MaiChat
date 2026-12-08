@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QWidget>
 #include <functional>
+#include "ui/ConversationToolPresentation.h"
+#include "ui/ConversationMessageActions.h"
 
 class QLabel;
 class QPushButton;
@@ -18,6 +20,10 @@ public:
 
     // 保留既有远端分页详情的字段顺序和message/item复合身份，不另建第二套协议。
     static const QStringList& fields();
+    // Display order includes the derived cwd section; backend requests remain
+    // the existing input/output/error set returned by fields().
+    static const QStringList& displayFields();
+    static ConversationToolPresentation project(const QJsonObject& tool, const QJsonObject& presentation);
     static QString detailKey(const QJsonObject& tool);
     // 完整参数/回执才拆字段；未知工具与损坏/分页 JSON 保留原文，不访问其中的目录。
     static QString parametersText(const QString& tool, const QString& input);
@@ -30,6 +36,9 @@ public:
     const QJsonObject& tool() const { return tool_; }
     // presentation仍由所属面板负责加载/分页；optional detailSummary只补充耗时/退出码等元数据。
     void refresh(const QJsonObject& presentation);
+    void refresh(const ConversationToolPresentation& presentation, bool expanded = true);
+    void setInteractionGuard(std::function<bool()> current);
+    void setMessageActions(const ConversationMessageActions::Callbacks& actions);
 
 private:
     void refreshMetadata(const QJsonObject& tool);

@@ -58,6 +58,7 @@ function(maichat_verify_conversation_presentation)
     "maichat_ui_foundation|src/ui/AppMessageDialog.cpp"
     "maichat_conversation_presentation|src/ui/ConversationMessageView.cpp"
     "maichat_conversation_presentation|src/ui/ConversationMessageActions.cpp"
+    "maichat_conversation_presentation|src/ui/ConversationToolPresentation.cpp"
     "maichat_conversation_presentation|src/ui/MessageImageLoader.cpp"
     "maichat_conversation_presentation|src/agent/AgentToolGroupWidget.cpp"
     "maichat_conversation_presentation|src/agent/AgentToolDetailRow.cpp"
@@ -94,7 +95,8 @@ function(maichat_verify_conversation_presentation)
   string(REPLACE ";" "\n" _closure "${_visited}")
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/conversation-presentation-contract.txt"
     "Forbidden host/SDK closure: none\n\nTransitive target closure:\n${_closure}\n\nSingle source owners:\n${_ownership}")
-  message(STATUS "Conversation presentation has no App/Agent/SDK dependency and 9 unique source owners")
+  list(LENGTH _owned _source_count)
+  message(STATUS "Conversation presentation has no App/Agent/SDK dependency and ${_source_count} unique source owners")
 endfunction()
 
 maichat_verify_conversation_presentation()

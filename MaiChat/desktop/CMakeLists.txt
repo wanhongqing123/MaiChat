@@ -1988,6 +1988,14 @@ target_include_directories(local_message_database_test PRIVATE ../../MaiAgent/th
 target_link_libraries(local_message_database_test PRIVATE remote_im_core mai_sqlite Qt6::Test)
 
 # Logic-only tests never expose a window; they may run with the offscreen plugin.
+# Backend integration is a separate consumer; the standalone presentation test
+# below deliberately remains free of the Agent/Core dependency.
+add_executable(conversation_tool_backend_test tests/ConversationToolBackendTest.cpp)
+target_include_directories(conversation_tool_backend_test PRIVATE src)
+target_link_libraries(conversation_tool_backend_test PRIVATE maichat_conversation_presentation maiagent Qt6::Widgets Qt6::Test)
+add_test(NAME conversation_tool_backend_test COMMAND conversation_tool_backend_test)
+set_tests_properties(conversation_tool_backend_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Shared IM row contracts run without showing widgets or invoking a real App.
 add_executable(conversation_message_view_test tests/ConversationMessageViewTest.cpp)
 target_include_directories(conversation_message_view_test PRIVATE src)

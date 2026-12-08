@@ -22,6 +22,7 @@
 #include <QtMath>
 
 #include "agent/RemoteIMToolCardWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownCodeCopyButtons.h"
 #include "markdown/MarkdownLayout.h"
@@ -53,6 +54,7 @@ private slots:
     void timestampMovesOnlyBetweenLogicalTailFragments();
     void permissionStateUpdatesKeepTheBody();
     void deferredQuoteDoesNotReviveAfterRebind();
+    void typedToolFieldsUseTheHostPagingBoundary();
 };
 
 static ConversationMessageView::Presentation textPresentation();
@@ -76,6 +78,67 @@ void invokeCopy(Copy copy, const QString& path, QWidget* owner, const std::funct
         copy(path, owner);
 }
 }  // namespace
+
+void ConversationMessageViewTest::typedToolFieldsUseTheHostPagingBoundary() {
+    auto value = textPresentation();
+    QVERIFY(!value.message.hasToolCard);
+    QVERIFY(value.toolCard.isEmpty());
+    ConversationToolPresentation tool;
+    tool.messageId = "msg_real_source";
+    tool.partId = "prt_real_source";
+    tool.toolName = "exec_command";
+    tool.displayName = "Shell";
+    tool.state = "completed";
+    const QString first = QStringLiteral("owned-first-") + QStringLiteral("x").repeated(9000);
+    tool.fields[ConversationToolField::Output] = {first, QStringLiteral("继续加载"), true, true, true, false};
+    value.tool = tool;
+    value.toolExpanded = true;
+    int reads = 0;
+    bool current = true;
+    ConversationMessageView* target = nullptr;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [&] { return current; };
+    actions.loadToolField = [&](const ConversationToolFieldRequest& request) {
+        QCOMPARE(request.messageId, tool.messageId);
+        QCOMPARE(request.partId, tool.partId);
+        QCOMPARE(request.field, ConversationToolField::Output);
+        ++reads;
+        auto page = tool;
+        page.fields[ConversationToolField::Output].text += QStringLiteral("-owned-backend-next-page");
+        page.fields[ConversationToolField::Output].canLoad = false;
+        target->updateToolPresentation(page);
+    };
+    ConversationMessageView row(value, actions);
+    target = &row;
+    auto* card = row.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    QVERIFY(card->card().isEmpty());
+    QLabel* output = nullptr;
+    QPushButton* more = nullptr;
+    for (auto* label : row.findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+        if (label->property("detailField") == QStringLiteral("output")) output = label;
+    for (auto* button : row.findChildren<QPushButton*>(QStringLiteral("remoteAgentToolFieldMore")))
+        if (button->property("detailField") == QStringLiteral("output")) more = button;
+    QVERIFY(output && more);
+    QCOMPARE(output->text(), first);
+    output->setSelection(0, 5);
+    current = false;
+    more->click();
+    QCOMPARE(reads, 0);
+    current = true;
+    more->click();
+    QCOMPARE(reads, 1);
+    QCOMPARE(row.findChild<RemoteIMToolCardWidget*>(), card);
+    QCOMPARE(output->selectedText(), QStringLiteral("owned"));
+    QVERIFY(output->text().endsWith(QStringLiteral("-owned-backend-next-page")));
+    QVERIFY(more->isHidden());
+    auto foreign = tool;
+    foreign.partId = "prt_foreign";
+    row.updateToolPresentation(foreign);
+    QVERIFY(output->text().endsWith(QStringLiteral("-owned-backend-next-page")));
+    QCOMPARE(AgentToolDetailRow::displayFields(), QStringList({"input", "cwd", "output", "error"}));
+    QCOMPARE(AgentToolDetailRow::fields(), QStringList({"input", "output", "error"}));
+}
 
 void ConversationMessageViewTest::opaqueSourceTargetsDoNotRequireSdkIds_data() {
     QTest::addColumn<bool>("permission");

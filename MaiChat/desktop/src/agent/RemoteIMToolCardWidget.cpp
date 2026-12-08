@@ -54,23 +54,30 @@ RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* paren
     detail_->setDisclosureVisible(false);
     detail_->setMetadataShowsIdentity(false);
     addDetail(detail_);
-    for (const QString& field : {QStringLiteral("input"), QStringLiteral("cwd"), QStringLiteral("output"), QStringLiteral("error")}) fieldLimits_.insert(field, 8192);
+    for (const QString& field : AgentToolDetailRow::displayFields()) fieldLimits_.insert(field, 8192);
     detail_->activated = [this](const QJsonObject&, const QString& field) {
-        if (!fieldLimits_.contains(field)) return;
-        fieldLimits_[field] += 8192;
-        refreshDetails();
+        if (isCurrent_ && !isCurrent_()) return;
+        if (captured_) {
+            if (!fieldLimits_.contains(field)) return;
+            fieldLimits_[field] += 8192;
+            refreshDetails();
+        } else {
+            const auto kind = conversationToolField(field);
+            if (!kind || !AgentToolDetailRow::fields().contains(field) || !isCurrent_ ||
+                presentation_.messageId.isEmpty() || presentation_.partId.isEmpty())
+                return;
+            const auto value = presentation_.fields.value(*kind);
+            if (value.canLoad && value.enabled && fieldRequested)
+                fieldRequested({presentation_.messageId, presentation_.partId, *kind});
+        }
     };
     setExpanded(false);
 }
 
 void RemoteIMToolCardWidget::setCard(const QJsonObject& card) {
-    if (card_ == card) return;
+    if (captured_ && card_ == card) return;
+    captured_ = true;
     card_ = card;
-    const QString phase = card_.value(QStringLiteral("phase")).toString();
-    // 命令只在参数区出现；卡片标题是工具身份与状态，不能重复原脚本。
-    fullTitle_ = toolName(card_) + QStringLiteral(" · ") + agentToolStateText(
-        phase == QStringLiteral("failed") ? QStringLiteral("error") : phase);
-    refreshSummary();
     refreshDetails();
 }
 
@@ -83,8 +90,10 @@ void RemoteIMToolCardWidget::refreshDetails() {
         metadata << QStringLiteral("%1 秒").arg(item.value(QStringLiteral("durationMs")).toDouble() / 1000.0, 0, 'f', 2);
     if (item.value(QStringLiteral("exitCode")).isDouble())
         metadata << QStringLiteral("退出码 %1").arg(item.value(QStringLiteral("exitCode")).toInt());
-    detail_->setTool({{QStringLiteral("id"), id()}, {QStringLiteral("tool"), toolName(card_)},
-                      {QStringLiteral("state"), state}, {QStringLiteral("detailSummary"), metadata.join(QStringLiteral(" · "))}});
+    const QJsonObject identity{{QStringLiteral("id"), id()},
+                               {QStringLiteral("tool"), toolName(card_)},
+                               {QStringLiteral("state"), state},
+                               {QStringLiteral("detailSummary"), metadata.join(QStringLiteral(" · "))}};
     QString output = card_.value(QStringLiteral("output")).toString();
     if (output.isEmpty()) {
         for (const QString& key : {QStringLiteral("aggregatedOutput"), QStringLiteral("result"),
@@ -99,7 +108,7 @@ void RemoteIMToolCardWidget::refreshDetails() {
         card_.value(QStringLiteral("truncated")).toBool() || card_.value(QStringLiteral("outputTruncated")).toBool();
     QJsonObject presentation{{QStringLiteral("expanded"), true}, {QStringLiteral("state"), state},
         {QStringLiteral("note"), incomplete ? QStringLiteral("部分详情不可用或输出已截断。") : QString()}};
-    for (const QString& field : {QStringLiteral("input"), QStringLiteral("cwd"), QStringLiteral("output"), QStringLiteral("error")}) {
+    for (const QString& field : AgentToolDetailRow::displayFields()) {
         const QString text = values.value(field);
         int limit = qMin(fieldLimits_.value(field), static_cast<int>(text.size()));
         // QString counts UTF-16 units; do not split an emoji between two pages.
@@ -109,7 +118,7 @@ void RemoteIMToolCardWidget::refreshDetails() {
             {QStringLiteral("canLoad"), limit < text.size()}, {QStringLiteral("enabled"), true},
             {QStringLiteral("button"), QStringLiteral("显示更多")}});
     }
-    detail_->refresh(presentation);
+    applyPresentation(AgentToolDetailRow::project(identity, presentation));
     updateGeometry();
 }
 
@@ -128,4 +137,31 @@ void RemoteIMToolCardWidget::disclosureClicked() {
 void RemoteIMToolCardWidget::resizeEvent(QResizeEvent* event) {
     AgentToolGroupWidget::resizeEvent(event);
     refreshSummary();
+}
+
+void RemoteIMToolCardWidget::setPresentation(const ConversationToolPresentation& presentation) {
+    captured_ = false;
+    card_ = {};
+    applyPresentation(presentation);
+}
+void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentation& value) {
+    presentation_ = value;
+    const QString name = value.displayName.isEmpty() ? value.toolName : value.displayName;
+    fullTitle_ =
+        (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
+    refreshSummary();
+    detail_->setTool({{QStringLiteral("messageId"), value.messageId},
+                      {QStringLiteral("id"), value.partId},
+                      {QStringLiteral("tool"), value.toolName},
+                      {QStringLiteral("state"), value.state},
+                      {QStringLiteral("detailSummary"), value.detailSummary}});
+    detail_->refresh(value, true);
+    updateGeometry();
+}
+void RemoteIMToolCardWidget::setInteractionGuard(std::function<bool()> current) {
+    isCurrent_ = std::move(current);
+    detail_->setInteractionGuard(isCurrent_);
+}
+void RemoteIMToolCardWidget::setMessageActions(const ConversationMessageActions::Callbacks& actions) {
+    detail_->setMessageActions(actions);
 }

@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "model/RemoteIMMessage.h"
+#include "ui/ConversationToolPresentation.h"
 
 class MarkdownLabel;
 class QLabel;
@@ -46,6 +47,7 @@ public:
         QString logicalMessageId;
         QString timestamp;
         QJsonObject toolCard;
+        std::optional<ConversationToolPresentation> tool;
         std::optional<Quote> quote;
         std::optional<Permission> permission;
         bool toolExpanded = false;
@@ -64,7 +66,13 @@ public:
         std::function<void(const QString&)> openQuote;
         std::function<void(const PermissionDecision&)> decidePermission;
         std::function<void(bool)> toolExpansionChanged;
+        std::function<void(const ConversationToolFieldRequest&)> loadToolField;
     };
+    // Ordinary host action injection, never a content/widget factory. Source
+    // preparation owns any bounded Core read/download and completes on GUI.
+    // The host retains a row actionLease through preparation and contact picking.
+    using ForwardPreparer = std::function<void(std::function<void(RemoteIMMessage, const QString&)>)>;
+    using HostBinder = std::function<void(ConversationMessageView*, Actions, ForwardPreparer)>;
     explicit ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent = nullptr);
     const QString& logicalMessageId() const;
     // Same stable row/part: update streaming text without rebuilding attachments,
@@ -73,6 +81,7 @@ public:
     // Update the existing disclosure/detail widgets, keeping their expansion
     // and widget identities. No tool is executed from this projection.
     void updateToolCard(const QJsonObject& card);
+    void updateToolPresentation(const ConversationToolPresentation& tool);
     void setAvailableWidth(int width);
     // Rebind retained A→B→A pages without rebuilding content. Leases previously
     // copied by menus/deferred work permanently expire, even if the same source
