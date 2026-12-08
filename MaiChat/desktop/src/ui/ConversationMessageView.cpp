@@ -797,7 +797,7 @@ void ConversationMessageView::updateText(const QString& source) {
         text_ = caption;
     }
     if (text_) {
-        text_->setMarkdown(source);
+        text_->updateMarkdown(source);
         text_->setFixedHeight(qMax(UiZoom::s(20), text_->heightForWidth(text_->width())));
     }
     setAvailableWidth(presentation_.availableWidth);

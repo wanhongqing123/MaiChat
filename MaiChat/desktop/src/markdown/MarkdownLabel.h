@@ -40,6 +40,11 @@ public:
     // 原文。渲染是有损的（标题、代码围栏、链接目标都还原不回来），
     // 所以原文单独留着，「复制原始数据」用的是它。
     void setMarkdown(const QString& markdown);
+    // Same-fragment streaming append: retain code horizontal offsets and an
+    // existing selection when its rendered text can still be mapped exactly.
+    // A non-prefix replacement uses setMarkdown's full interaction reset.
+    // Never use this entry point to replace the logical owner/fragment.
+    void updateMarkdown(const QString& markdown);
     const QString& markdown() const;
     // Optional generic-widget guard. Source-owned message rows must install an
     // authoritative predicate so retained-page clicks/keyboard/code-copy cannot

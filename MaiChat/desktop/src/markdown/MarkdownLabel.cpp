@@ -97,6 +97,47 @@ void MarkdownLabel::setMarkdown(const QString& markdown) {
     invalidate();
 }
 
+void MarkdownLabel::updateMarkdown(const QString& markdown) {
+    if (markdown == runtime_->document.source()) return;
+    if (!markdown.startsWith(runtime_->document.source())) {
+        setMarkdown(markdown);
+        return;
+    }
+    const bool selected = runtime_->anchor != runtime_->cursor;
+    QString text;
+    const int first = qMin(runtime_->anchor, runtime_->cursor);
+    const bool reversed = runtime_->anchor > runtime_->cursor;
+    if (selected) {
+        ensureCurrentLayout();
+        text = runtime_->layout.selectedText();
+    }
+    // Return old layouts under their original source. Horizontal offsets are
+    // host-owned and stay outside that shared cache; synchronize clamps them
+    // to the new block width when the new layout is first needed.
+    returnLayoutToCache();
+    runtime_->document = MarkdownDocument::parse(markdown);
+    runtime_->anchor = runtime_->cursor = 0;
+    invalidate();
+    if (!text.isEmpty()) {
+        ensureCurrentLayout();
+        const QString& rendered = runtime_->layout.selectableText();
+        int position = first;
+        if (rendered.mid(position, text.size()) != text) {
+            // Closing streamed Markdown can remove visible delimiters before
+            // the selection. Move only to one unambiguous identical slice;
+            // never silently select unrelated or repeated text instead.
+            position = rendered.indexOf(text);
+            if (position >= 0 && rendered.indexOf(text, position + 1) >= 0) position = -1;
+        }
+        if (position >= 0) {
+            const int end = position + text.size();
+            runtime_->anchor = reversed ? end : position;
+            runtime_->cursor = reversed ? position : end;
+            runtime_->layout.setSelection(runtime_->anchor, runtime_->cursor);
+        }
+    }
+}
+
 const QString& MarkdownLabel::markdown() const {
     // 块树自己留着原文，不用再存一份。
     return runtime_->document.source();

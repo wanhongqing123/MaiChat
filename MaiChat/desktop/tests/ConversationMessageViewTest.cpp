@@ -18,10 +18,13 @@
 #include <QScopeGuard>
 #include <QFutureWatcher>
 #include <type_traits>
+#include <QMouseEvent>
+#include <QtMath>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownCodeCopyButtons.h"
+#include "markdown/MarkdownLayout.h"
 #include "ui/ConversationMessageActions.h"
 #include "widgets/ActionPopup.h"
 
@@ -40,6 +43,9 @@ private slots:
     void retainedOwnerCannotInvokeActionsForAnOldSource();
     void asynchronousCopiesRecheckTheSource_data();
     void asynchronousCopiesRecheckTheSource();
+    void streamingCodePreservesReadingState_data();
+    void streamingCodePreservesReadingState();
+    void replacementDoesNotRetainAnOldSelection();
 };
 
 static ConversationMessageView::Presentation textPresentation();
@@ -63,6 +69,75 @@ void invokeCopy(Copy copy, const QString& path, QWidget* owner, const std::funct
         copy(path, owner);
 }
 }  // namespace
+
+void ConversationMessageViewTest::streamingCodePreservesReadingState_data() {
+    QTest::addColumn<bool>("keepSelection");
+    QTest::newRow("existing-selection") << true;
+    QTest::newRow("existing-horizontal-offset") << false;
+}
+
+void ConversationMessageViewTest::streamingCodePreservesReadingState() {
+    QFETCH(bool, keepSelection);
+    auto value = textPresentation();
+    value.timestamp.clear();
+    value.message.text = QStringLiteral("Before\n\n```text\nHEAD_") + QStringLiteral("0123456789").repeated(12) +
+                         QStringLiteral("_TAIL_MARKER\n");  // streaming, unclosed fenced block
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    auto* body = row.findChild<MarkdownLabel*>();
+    QVERIFY(body);
+    body->resize(260, body->heightForWidth(260));
+    MarkdownLayout reference;
+    reference.layout(MarkdownDocument::parse(value.message.text), body->theme(), body->width());
+    QCOMPARE(reference.codeBlocks().size(), 1);
+    const auto& code = reference.codeBlocks().first();
+    QVERIFY(code.maximumOffset() > 0);
+    const auto mouse = [&](QEvent::Type type, const QPoint& point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(point), QPointF(point), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(body, &event);
+    };
+    const auto click = [&](const QPoint& point) {
+        mouse(QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton);
+    };
+    click(QPoint(qFloor(code.scrollTrack().right()), qRound(code.scrollTrack().center().y())));
+    const QHash<int, qreal> offsets{{0, code.maximumOffset()}};
+    const int start = reference.selectableText().indexOf(QStringLiteral("TAIL_MARKER"));
+    const auto pointFor = [&](int position) {
+        for (int y = qCeil(code.viewport.top()); y <= qFloor(code.viewport.bottom()); ++y)
+            for (int x = qCeil(code.viewport.left()); x <= qFloor(code.viewport.right()); ++x)
+                if (reference.positionAt(QPointF(x, y), offsets) == position) return QPoint(x, y);
+        return QPoint(-1, -1);
+    };
+    const QPoint from = pointFor(start), to = pointFor(start + 11);
+    QVERIFY(from.x() >= 0 && to.x() >= 0);
+    const auto selectTail = [&] {
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    };
+    selectTail();
+    QCOMPARE(body->selectedText(), QStringLiteral("TAIL_MARKER"));
+    if (!keepSelection) body->clearSelection();
+    row.updateText(value.message.text + QStringLiteral("owned streamed second line\n"));
+    body->resize(260, body->heightForWidth(260));
+    if (!keepSelection) selectTail();  // same visible pixels must still address the old tail
+    QCOMPARE(body->selectedText(), QStringLiteral("TAIL_MARKER"));
+}
+
+void ConversationMessageViewTest::replacementDoesNotRetainAnOldSelection() {
+    auto value = textPresentation();
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    auto* body = row.findChild<MarkdownLabel*>();
+    body->selectAll();
+    QVERIFY(body->hasSelection());
+    row.updateText(QStringLiteral("Different replacement"));
+    QVERIFY(!body->hasSelection());
+    QCOMPARE(body->markdown(), QStringLiteral("Different replacement"));
+}
 
 void ConversationMessageViewTest::retainedOwnerCannotInvokeActionsForAnOldSource() {
     bool current = false;
