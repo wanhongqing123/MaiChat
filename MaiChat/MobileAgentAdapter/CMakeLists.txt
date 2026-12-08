@@ -251,6 +251,7 @@ if(TARGET maiagent_graphics)
 endif()
 add_library(maichat_mobile STATIC
   MaiMobileAgent.cpp
+  MaiMobileModelRetryState.cpp
   MaiMobileSessionIM.cpp
   MaiMobileSessionIMBindingTool.cpp
   MaiAppStorageBridge.cpp
@@ -424,6 +425,9 @@ if(MAICHAT_MOBILE_TESTS)
   add_test(NAME MaiLocalInferenceLifecycleTests COMMAND MaiLocalInferenceLifecycleTests)
   set_tests_properties(MaiLocalInferenceLifecycleTests PROPERTIES TIMEOUT 15)
   # 普通 JSON/C ABI 集成测试共享同一生产库与 loopback fixture 依赖。
+  add_executable(MaiMobileModelRetryStateTests tests/MaiMobileModelRetryStateTests.cpp MaiMobileModelRetryState.cpp)
+  target_include_directories(MaiMobileModelRetryStateTests PRIVATE . ../../MaiAgent/include)
+  add_test(NAME MaiMobileModelRetryStateTests COMMAND MaiMobileModelRetryStateTests)
   foreach(mobile_test MaiMobileAgentTests MaiMobileSteeringTests MaiMobileSessionModelTests
                       MaiMobileSessionIMTests MaiMobileSessionIMBindingToolTests)
     add_executable(${mobile_test} tests/${mobile_test}.cpp)

@@ -1,6 +1,7 @@
 // 文件作用：移动端 C++ Agent 适配层；MaiMobileAgent 负责移动 Agent 生命周期、工具注册和宿主回调，本文件给出其实现。
 // 直接依赖：MaiMobileHostTools.h、MaiAgent.h、MaiAgentSendMediaTool.h、MaiAppStorageTool.h；实现与这些接口协作。
 #include "MaiMobileAgent.h"
+#include "MaiMobileModelRetryState.h"
 #include "MaiMobileSessionIM.h"
 #include "MaiMobileSessionIMBindingTool.h"
 #include "MaiMobileHostTools.h"
@@ -536,6 +537,7 @@ struct MaiMobileAgent {
     std::unordered_map<std::string, std::string> pendingDeltas;
     std::unordered_map<std::string, std::string> liveParts;
     std::unordered_map<std::string, std::string> errors;
+    MaiMobileModelRetryState modelRetries;
     std::string workspace;
     std::string model;
     MaiWireApi primaryWire = MaiWireApi::Responses;
@@ -1087,6 +1089,7 @@ struct MaiMobileAgent {
         pendingDeltas.clear();
         liveParts.clear();
         errors.clear();
+        modelRetries.clear();
         agent = std::move(replacement);
         modelClientFactory = std::move(nextModelClientFactory);
         modelProbeTools = nextProbeTools;
@@ -1128,11 +1131,15 @@ struct MaiMobileAgent {
         remotePendingMessageUpdates.clear();
         agent->eventBus().subscribe([this](const MaiEvent& event) {
             // 网络线程只合并增量，不读数据库、不解析 Markdown、不调用 UI。
-            if (event.type != MaiEventType::MessagePartDelta && event.type != MaiEventType::SessionStatus)
+            if (event.type != MaiEventType::MessagePartDelta && event.type != MaiEventType::SessionStatus &&
+                event.type != MaiEventType::ModelRequestRetrying)
                 questionStructureRevision.fetch_add(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 dirty = true;
+                modelRetries.observe(event);
+                if (event.type == MaiEventType::SessionStatus && event.detail == "running" && !event.turnId.empty())
+                    errors.erase(event.sessionId);
                 if (trackMessageUpdates && !event.messageId.empty())
                     pendingMessageUpdates[event.sessionId].insert(event.messageId);
                 if (!event.messageId.empty() && remoteTrackedRoots.count(event.sessionId) != 0)
@@ -1143,7 +1150,7 @@ struct MaiMobileAgent {
                 }
                 if (event.type == MaiEventType::MessagePartDelta)
                     pendingDeltas[event.partId] += event.delta;
-                else
+                else if (event.type != MaiEventType::ModelRequestRetrying)
                     structureChanged = true;
                 if (event.type == MaiEventType::SessionError) errors[event.sessionId] = event.detail;
             }
@@ -1467,6 +1474,15 @@ struct MaiMobileAgent {
     }
 
     // 作用：读取指定会话的有限消息快照和任务状态，计量身份始终绑定 selected。
+    Json modelRetryJson(const std::string& session, const std::string& activeTurn, bool busy) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto retry = modelRetries.current(session, activeTurn, busy);
+        if (!retry) return Json();
+        return {{"sessionId", retry->sessionId}, {"turnId", retry->turnId},
+                {"attempt", retry->status.attempt}, {"limit", retry->status.limit},
+                {"delayMs", retry->status.delayMs}, {"waitingForConnection", retry->status.waitingForConnection}};
+    }
+
     Json snapshot(const std::string& selected, bool force, int limit, bool includeMessageUpdates = false) {
         std::unordered_map<std::string, std::string> errorCopy;
         std::unordered_set<std::string> changedParts;
@@ -1524,6 +1540,8 @@ struct MaiMobileAgent {
             cachedLimit = limit;
         }
         const bool sessionBusy = agent->isBusy(selected);
+        const std::string selectedTurn = agent->activeTurnId(selected);
+        const Json selectedRetry = modelRetryJson(selected, selectedTurn, sessionBusy);
         Json messages;
         if (limit >= 0 && !reload && !changedParts.empty()) {
             std::vector<MaiMessage> changedMessages;
@@ -1581,7 +1599,8 @@ struct MaiMobileAgent {
                 {"questions", serializePendingQuestions(cachedQuestionTranscript)},
                 {"questionMessages", serializeQuestionMessages(cachedQuestionTranscript)},
                 {"busy", busy},
-                {"turnId", agent->activeTurnId(selected)},
+                {"turnId", selectedTurn},
+                {"modelRetry", selectedRetry},
                 {"model", model},
                 {"wire", maiWireApiToString(primaryWire)},
                 {"selectedModel", choice["model"]},
@@ -1604,6 +1623,8 @@ struct MaiMobileAgent {
         MaiSession session;
         if (!agent->getSession(sessionId, session)) throw std::runtime_error("Session not found.");
         const bool busy = agent->isBusy(sessionId);
+        const std::string selectedTurn = agent->activeTurnId(sessionId);
+        const Json selectedRetry = modelRetryJson(sessionId, selectedTurn, busy);
         const auto page = agent->listMessagesPage(sessionId, before, static_cast<std::size_t>(limit));
         std::vector<std::string> updatedIds;
         bool hasMessageUpdates = false;
@@ -1690,7 +1711,7 @@ struct MaiMobileAgent {
                 {"questions", serializePendingQuestions(questionTranscript)},
                 {"questionMessages", serializeQuestionMessages(questionTranscript)},
                 {"busy", busy},
-                {"turnId", agent->activeTurnId(sessionId)}};
+                {"turnId", selectedTurn}, {"modelRetry", selectedRetry}};
     }
 
     // 详情读取不消费增量快照。所有失败也带回原请求绑定，宿主可丢弃已切页/切账号的迟到响应。

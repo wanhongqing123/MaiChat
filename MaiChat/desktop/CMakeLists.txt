@@ -1986,6 +1986,12 @@ add_executable(local_message_database_test tests/LocalMessageDatabaseTest.cpp)
 target_include_directories(local_message_database_test PRIVATE ../../MaiAgent/third_party/sqlite)
 target_link_libraries(local_message_database_test PRIVATE remote_im_core mai_sqlite Qt6::Test)
 
+add_executable(mobile_model_retry_state_test
+  ../MobileAgentAdapter/tests/MaiMobileModelRetryStateTests.cpp
+  ../MobileAgentAdapter/MaiMobileModelRetryState.cpp)
+target_include_directories(mobile_model_retry_state_test PRIVATE ../MobileAgentAdapter ../../MaiAgent/include)
+add_test(NAME mobile_model_retry_state_test COMMAND mobile_model_retry_state_test)
+
 add_executable(remote_im_application_test tests/RemoteIMApplicationTest.cpp)
 target_link_libraries(remote_im_application_test PRIVATE remote_im_desktop_app remote_im_core Qt6::Test)
 

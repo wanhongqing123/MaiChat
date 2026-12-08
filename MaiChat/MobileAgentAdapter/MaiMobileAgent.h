@@ -32,6 +32,11 @@ extern "C" {
 // message 操作为 {op:"message",session,id}，只读精确查询该会话的一条记录；
 // 成功 {ok:true,messages:[记录]}，找不到/归属不符 {ok:false,errorCode:"not_found"}。
 // 不用 ID 前缀或游标模拟精读，不消费 snapshot 的增量状态，也不触发模型请求。
+// snapshot/remote_snapshot 的 modelRetry 是临时可空进度，不进入消息或模型上下文：
+// {sessionId,turnId,attempt,limit,delayMs,waitingForConnection}。attempt 是额外恢复次数，
+// 不是 HTTP 总请求数；持续等网由 bool 明确，不能只从 limit=0 猜测。
+// changed=false 沿用原快照；changed=true/null 清除。原生宿主必须核对账号、所属会话、
+// 当前 active turn 和 busy，不能把旧页/旧轮次的进度写到新会话。读取不消费其它宿主状态。
 // snapshot/remote_snapshot 的 contextUsage 复用 Core 版本化实测快照，session_id 绑定目标会话。
 // latest_sampling 表示最近主请求，turn/thread_token_usage 仅为累计；sampling_valid=false 时
 // 占用已失效。remaining_percent 为 Core 共用基线口径，缺失/小窗口为 null；绝无本地估计兜底。
