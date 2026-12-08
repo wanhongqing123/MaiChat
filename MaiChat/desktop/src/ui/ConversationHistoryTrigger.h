@@ -35,7 +35,10 @@ public:
             // or horizontal axis policy through this keyboard/scrollbar path.
             if (wheelActionsSuppressed_) return;
             const int before = bar->value();
-            if (bar->sliderPosition() > before) stop();
+            // A direction reversal while holding the thumb cancels prefetch,
+            // but retains the original press position until release. Explicit
+            // owner reset still removes that drag's qualification entirely.
+            if (bar->sliderPosition() > before) cancelPrefetch();
             const quint64 generation = generation_;
             QTimer::singleShot(0, this, [this, before, generation] {
                 if (area_ && generation == generation_ && area_->verticalScrollBar()->value() < before) queue();
@@ -68,7 +71,8 @@ protected:
     }
 
 private:
-    void stop() { reset(); if (cancel_) cancel_(); }
+    void cancelPrefetch() { ++generation_; if (cancel_) cancel_(); }
+    void stop() { thumbHeld_ = false; cancelPrefetch(); }
     void queue() {
         const quint64 generation = generation_;
         QTimer::singleShot(0, this, [this, generation] {

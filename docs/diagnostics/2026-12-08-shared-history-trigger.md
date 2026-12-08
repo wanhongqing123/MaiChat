@@ -17,3 +17,7 @@ Windows 端检查最初附件时指出 sliderReleased 无条件 queue 的真实�
 house-maichat 后续指出 Ctrl 缩放、Shift 代码横滚和水平主导手势不可触发历史。新增四个真实事件控制在旧源全部失败（init/cleanup 2 pass、4 fail）：Ctrl 和 Shift 都实际触发两次，水平 angle 主导一次，水平 pixel 主导两次。除了 viewport wheel 的直接误判，QScrollArea 转出的 actionTriggered 也会旁路过滤。
 
 修正后以 pixel delta 优先，忽略所有带修饰键或非垂直主导的 wheel，并在该事件分派期间阻止它派生的 scrollbar action 再次请求分页；原事件仍交给原控件处理，代码横滚和缩放不会被吞掉。未 show/offscreen 的相同用例全套 9/0、零 skip，证据在 `.cache/desktop-history-links-20261208/wheel-controls-{red,green}.log`。没有执行 Cocoa 窗口、屏幕抓取或真实 App 验收。
+
+## 同次拖拽反向修正
+
+独立源码 review 提醒了 held thumb 从500→600→100的边界。新增未 show 控件测试实际跑出2 pass/1 fail：保持按住时不加载正确，但松手得到0而预期1。Qt tracking 的向下 SliderMove 原本调用 stop/reset，提前清掉了本次按下资格。现在向下 action 仅取消已排队预取并前进代际，保留原按下位置；显式 owner reset、页面替换和取消手势仍清除拖动资格。相同控制及全套10/0，原纯向下/no movement/held/reset 控制未删除。证据为同目录 `thumb-reversal-{red,green}.log`；此处未声称做过原生拖拽验收。

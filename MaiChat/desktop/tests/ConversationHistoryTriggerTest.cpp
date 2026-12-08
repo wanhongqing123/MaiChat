@@ -10,6 +10,7 @@ private slots:
     void onlyUpwardIntentLoads();
     void thumbDirectionAndNoMovementAreRespected();
     void heldThumbAndPageReplacementDoNotLoad();
+    void heldThumbMayReverseDirectionBeforeRelease();
     void modifiedAndHorizontalWheelsDoNotLoad_data();
     void modifiedAndHorizontalWheelsDoNotLoad();
 };
@@ -94,6 +95,22 @@ void ConversationHistoryTriggerTest::heldThumbAndPageReplacementDoNotLoad() {
     QTest::qWait(10); QCOMPARE(loads, 0);
     wheel(area, 120); trigger.reset();
     QTest::qWait(10); QCOMPARE(loads, 0);
+}
+
+void ConversationHistoryTriggerTest::heldThumbMayReverseDirectionBeforeRelease() {
+    QObject owner;
+    QScrollArea area;
+    int loads = 0;
+    ConversationHistoryTrigger trigger(&area, &owner, [] { return true; }, [&] { ++loads; });
+    auto* bar = area.verticalScrollBar();
+    bar->setRange(0,1000); bar->setPageStep(300); bar->setValue(500);
+    bar->setSliderDown(true);
+    bar->setSliderPosition(600);
+    QTest::qWait(10); QCOMPARE(loads,0);
+    bar->setSliderPosition(100);
+    QTest::qWait(10); QCOMPARE(loads,0);
+    bar->setSliderDown(false);
+    QTRY_COMPARE(loads,1);
 }
 
 QTEST_MAIN(ConversationHistoryTriggerTest)
