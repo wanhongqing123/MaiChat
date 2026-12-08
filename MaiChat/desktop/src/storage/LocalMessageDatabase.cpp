@@ -316,6 +316,30 @@ LocalHistoryRows readHistoryRows(sqlite3* db, const QString& scope, const QStrin
     return result;
 }
 
+LocalGroupHistoryRows readGroupHistoryRows(sqlite3* db, const QString& groupId, qint64 beforeCreatedAt,
+                                           const QString& beforeId, int limit) {
+    LocalGroupHistoryRows result;
+    if (!db || groupId.isEmpty() || limit <= 0) return {{}, QStringLiteral("invalid_group_history")};
+    Statement query(db);
+    query.prepare(
+        QStringLiteral("SELECT id, group_id, sender_id, text, created_at, seq, from_self, pending, failed "
+                       "FROM im_group_messages WHERE group_id = ? "
+                       "AND (created_at < ? OR (created_at = ? AND id < ?)) "
+                       "ORDER BY created_at DESC, id DESC LIMIT ?"));
+    query.addBindValue(groupId);
+    query.addBindValue(beforeCreatedAt);
+    query.addBindValue(beforeCreatedAt);
+    query.addBindValue(beforeId);
+    query.addBindValue(limit);
+    if (!query.exec()) return {{}, QStringLiteral("group_history_read_failed")};
+    while (query.next())
+        result.messages.prepend({query.value(0).toString(), query.value(1).toString(), query.value(2).toString(),
+                                 query.value(3).toString(), query.value(4).toLongLong(), query.value(5).toLongLong(),
+                                 query.value(6).toBool(), query.value(7).toBool(), query.value(8).toBool()});
+    if (!query.succeeded()) return {{}, QStringLiteral("group_history_read_failed")};
+    return result;
+}
+
 struct SearchControl {
     std::shared_ptr<std::atomic_bool> canceled;
     QDeadlineTimer deadline;
@@ -344,16 +368,17 @@ LocalMessageSearchReader::~LocalMessageSearchReader() {
     if (db_) sqlite3_close_v2(db_);
 }
 
-LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, const QString& scope,
-                                                       const std::optional<QPair<qint64, QString>>& before, int limit,
-                                                       const std::shared_ptr<std::atomic_bool>& canceled,
-                                                       QDeadlineTimer deadline) const {
+namespace {
+template <class Read>
+auto controlledHistoryRead(sqlite3* db, const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline,
+                           Read read) {
+    using Result = decltype(read());
     SearchControl control{canceled, deadline, MessageSearch::PreparedQuery(QString{})};
-    if (control.stopped()) return {{}, control.error()};
+    if (control.stopped()) return Result{{}, control.error()};
     sqlite3_progress_handler(
-        db_, 256, [](void* data) { return static_cast<SearchControl*>(data)->stopped() ? 1 : 0; }, &control);
+        db, 256, [](void* data) { return static_cast<SearchControl*>(data)->stopped() ? 1 : 0; }, &control);
     sqlite3_busy_handler(
-        db_,
+        db,
         [](void* data, int) {
             if (static_cast<SearchControl*>(data)->stopped()) return 0;
             QThread::msleep(5);
@@ -361,12 +386,28 @@ LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, cons
         },
         &control);
     const auto cleanup = qScopeGuard([&] {
-        sqlite3_progress_handler(db_, 0, nullptr, nullptr);
-        sqlite3_busy_handler(db_, nullptr, nullptr);
+        sqlite3_progress_handler(db, 0, nullptr, nullptr);
+        sqlite3_busy_handler(db, nullptr, nullptr);
     });
-    auto result = readHistoryRows(db_, scope, peer, before, limit);
-    if (control.stopped()) return {{}, control.error()};
+    auto result = read();
+    if (control.stopped()) return Result{{}, control.error()};
     return result;
+}
+}  // namespace
+
+LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, const QString& scope,
+                                                       const std::optional<QPair<qint64, QString>>& before, int limit,
+                                                       const std::shared_ptr<std::atomic_bool>& canceled,
+                                                       QDeadlineTimer deadline) const {
+    return controlledHistoryRead(db_, canceled, deadline,
+                                 [&] { return readHistoryRows(db_, scope, peer, before, limit); });
+}
+LocalGroupHistoryRows LocalMessageSearchReader::groupHistoryPage(const QString& group,
+                                                                 const QPair<qint64, QString>& before, int limit,
+                                                                 const std::shared_ptr<std::atomic_bool>& canceled,
+                                                                 QDeadlineTimer deadline) const {
+    return controlledHistoryRead(db_, canceled, deadline,
+                                 [&] { return readGroupHistoryRows(db_, group, before.first, before.second, limit); });
 }
 
 LocalMessageSearchResult LocalMessageSearchReader::search(
@@ -1236,26 +1277,7 @@ void LocalMessageDatabase::removeGroup(const QString& groupId) {
 
 QList<RemoteIMGroupMessage> LocalMessageDatabase::groupMessagesBefore(
     const QString& groupId, qint64 beforeCreatedAt, const QString& beforeId, int limit) const {
-    QList<RemoteIMGroupMessage> result;
-    if (!isOpen() || groupId.isEmpty() || limit <= 0) return result;
-    Statement query(db_);
-    query.prepare(QStringLiteral(
-        "SELECT id, group_id, sender_id, text, created_at, seq, from_self, pending, failed "
-        "FROM im_group_messages WHERE group_id = ? "
-        "AND (created_at < ? OR (created_at = ? AND id < ?)) "
-        "ORDER BY created_at DESC, id DESC LIMIT ?"));
-    query.addBindValue(groupId);
-    query.addBindValue(beforeCreatedAt);
-    query.addBindValue(beforeCreatedAt);
-    query.addBindValue(beforeId);
-    query.addBindValue(limit);
-    if (!query.exec()) return result;
-    while (query.next()) result.prepend({query.value(0).toString(), query.value(1).toString(),
-                                        query.value(2).toString(), query.value(3).toString(),
-                                        query.value(4).toLongLong(), query.value(5).toLongLong(),
-                                        query.value(6).toBool(), query.value(7).toBool(),
-                                        query.value(8).toBool()});
-    return result;
+    return readGroupHistoryRows(db_, groupId, beforeCreatedAt, beforeId, limit).messages;
 }
 
 int LocalMessageDatabase::groupMessageCount(const QString& groupId) const {

@@ -2,6 +2,14 @@
 // and the existing disconnected FakeRemoteIMClient are used. No GUI, model or
 // SDK.
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QPointer>
+#include <QTimer>
+#include <QElapsedTimer>
+#include <QThreadPool>
+#include <QSemaphore>
+#include <QScopeGuard>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QDebug>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -15,6 +23,7 @@
 #include "im/FakeRemoteIMClient.h"
 #include "model/RemoteIMGroup.h"
 #include "storage/LocalMessageDatabase.h"
+#include "OwnedHistoryOpenProbe.h"
 
 namespace {
 const QString kGroup = QStringLiteral("owned-group-history-order");
@@ -54,6 +63,32 @@ bool seed(const QString& path, bool sameMillisecond) {
     return database.groupMessageCount(kGroup) == 61;
 }
 
+QString loadHistory(RemoteIMApplication& app, const QString& group) {
+    struct Result {
+        bool done = false;
+        QString error;
+    };
+    auto result = std::make_shared<Result>();
+    QEventLoop loop;
+    const QPointer<QEventLoop> owner(&loop);
+    auto canceled = std::make_shared<std::atomic_bool>(false);
+    app.loadEarlierGroupMessages(
+        group,
+        [owner, result](int, const QString& error) {
+            result->done = true;
+            result->error = error;
+            if (owner) owner->quit();
+        },
+        canceled);
+    QTimer::singleShot(6000, &loop, &QEventLoop::quit);
+    if (!result->done) loop.exec();
+    if (!result->done) {
+        canceled->store(true);
+        return QStringLiteral("test_history_timeout");
+    }
+    return result->error;
+}
+
 void addKeysetRows() {
     QTest::addColumn<bool>("sameMillisecond");
     QTest::newRow("distinct-timestamps") << false;
@@ -82,7 +117,80 @@ private slots:
     }
     void applicationAdvancesThreePagesWithoutDuplicateReadsOrCursorStall();
     void isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor();
+    void groupPreparationUsesWorkerAndRejectsPreparedOldOwner_data();
+    void groupPreparationUsesWorkerAndRejectsPreparedOldOwner();
 };
+
+void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner_data() {
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("retained-account-changed") << false;
+    QTest::newRow("cancel-prepared") << true;
+}
+
+void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner() {
+    QFETCH(bool, cancel);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-group-worker.db"));
+    QVERIFY(seed(path, false));
+    RemoteIMApplication app(QStringLiteral("owned-account"), std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    QString account = QStringLiteral("account-a");
+    app.setAccountProfileProvider([&] {
+        return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owned-account"), {}, {}, {}};
+    });
+    auto* pool = app.findChild<QThreadPool*>();
+    QVERIFY(pool);
+    pool->setMaxThreadCount(1);
+    HistoryOpenProbe probe(path);
+    QVERIFY(probe.registered);
+    QSemaphore entered, release;
+    pool->start([&] {
+        entered.release();
+        release.acquire();
+    });
+    const auto finish = qScopeGuard([&] {
+        release.release();
+        pool->waitForDone();
+        probe.report();
+    });
+    QVERIFY(entered.tryAcquire(1, 2000));
+    bool done = false;
+    QString error;
+    int count = -1;
+    auto canceled = std::make_shared<std::atomic_bool>(false);
+    QElapsedTimer clock;
+    clock.start();
+    app.loadEarlierGroupMessages(
+        kGroup,
+        [&](int rows, const QString& value) {
+            count = rows;
+            error = value;
+            done = true;
+        },
+        canceled);
+    QVERIFY(clock.elapsed() < 40);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    heartbeat.start();
+    QTest::qWait(60);
+    QVERIFY(ticks >= 3);
+    QVERIFY(!done);
+    QCOMPARE(probe.ownerOpens.load(), 0);
+    release.release();
+    QVERIFY(pool->waitForDone(2000));  // actual DTO captured, GUI completion still queued
+    QVERIFY(probe.workerOpens.load() > 0);
+    if (cancel)
+        canceled->store(true);
+    else
+        account = QStringLiteral("account-b");
+    QTRY_VERIFY(done);
+    QCOMPARE(count, 0);
+    QCOMPARE(error, cancel ? QStringLiteral("canceled") : QStringLiteral("identity_changed"));
+    QCOMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
+    QVERIFY(app.hasEarlierGroupMessages(kGroup));
+}
 
 void GroupHistoryOrderTest::isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor() {
     QTemporaryDir directory;
@@ -96,10 +204,11 @@ void GroupHistoryOrderTest::isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor() 
                             std::make_unique<LocalMessageDatabase>(path));
     emit fake->groupMessagesReceived({all.first()}, false);
     QCOMPARE(app.groupMessages(kGroup).first().id, messageId(1));
-    app.loadEarlierGroupMessages(kGroup);
+    QVERIFY(loadHistory(app, kGroup).isEmpty());
     QCOMPARE(app.groupMessages(kGroup).size(), 41);
     QCOMPARE(actualIds(app.groupMessages(kGroup).mid(1)), expectedIds(22, 61));
-    for (int page = 0; page < 3 && app.hasEarlierGroupMessages(kGroup); ++page) app.loadEarlierGroupMessages(kGroup);
+    for (int page = 0; page < 3 && app.hasEarlierGroupMessages(kGroup); ++page)
+        QVERIFY(loadHistory(app, kGroup).isEmpty());
     QCOMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(1, 61));
     QCOMPARE(fake->groupHistoryRequestCount(), 0);
 }
@@ -135,9 +244,9 @@ void GroupHistoryOrderTest::applicationPreservesTheEarlierPageOrder() {
     QVERIFY(app.hasEarlierGroupMessages(kGroup));
     QCOMPARE(fake->groupHistoryRequestCount(), 0);
 
-    // Exercise the exact current public synchronous production entry point.
+    // Await the actual ordinary async production completion before inspecting DTOs.
     // Never sort its result in the fixture: that would hide the prepend bug.
-    app.loadEarlierGroupMessages(kGroup);
+    QVERIFY(loadHistory(app, kGroup).isEmpty());
     const auto all = app.groupMessages(kGroup);
     observe("application-after-one-earlier-page", all);
     QCOMPARE(fake->groupHistoryRequestCount(), 0);
@@ -159,7 +268,7 @@ void GroupHistoryOrderTest::applicationAdvancesThreePagesWithoutDuplicateReadsOr
                             std::make_unique<LocalMessageDatabase>(path));
     QList<qsizetype> counts{app.groupMessages(kGroup).size()};
     for (int page = 0; page < 3; ++page) {
-        app.loadEarlierGroupMessages(kGroup);
+        QVERIFY(loadHistory(app, kGroup).isEmpty());
         counts.append(app.groupMessages(kGroup).size());
         observe("application-cursor-progress", app.groupMessages(kGroup));
     }

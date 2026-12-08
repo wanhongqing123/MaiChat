@@ -1,6 +1,7 @@
 // 文件作用：验证桌面端 IM 发收消息、附件、状态和会话切换。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include "RemoteToolTestData.h"
+#include "OwnedHistoryOpenProbe.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -35,99 +36,6 @@
 #include "storage/LocalMessageDatabase.h"
 
 namespace {
-// Observe the actual SQLite open boundary, not merely SQL scheduled after it.
-// The fixture installs this forwarding VFS only while its owned pool is alive.
-class HistoryOpenProbe {
-public:
-    explicit HistoryOpenProbe(const QString& path)
-        : input_(path),
-          canonical_(QFileInfo(path).canonicalFilePath()),
-          path_(key(canonical_, windowsPaths())),
-          owner_(QThread::currentThread()),
-          base_(sqlite3_vfs_find(nullptr)) {
-        forwarding_ = *base_;
-        forwarding_.zName = "maichat-owned-history-open";
-        forwarding_.xOpen = [](sqlite3_vfs*, const char* path, sqlite3_file* file, int flags, int* outFlags) {
-            auto* probe = active_.load();
-            if (path && (flags & SQLITE_OPEN_MAIN_DB)) {
-                const QString raw = QString::fromUtf8(path);
-                const QString normalized = key(raw, windowsPaths());
-                const bool owner = QThread::currentThread() == probe->owner_;
-                const bool matched = normalized == probe->path_;
-                {
-                    QMutexLocker lock(&probe->mutex_);
-                    probe->observed_.append(
-                        QStringLiteral("owned-vfs-open raw=%1 normalized=%2 thread=%3 matched=%4")
-                            .arg(raw, normalized, owner ? QStringLiteral("owner") : QStringLiteral("worker"))
-                            .arg(matched));
-                }
-                if (!matched) return probe->base_->xOpen(probe->base_, path, file, flags, outFlags);
-                if (owner)
-                    ++probe->ownerOpens;
-                else
-                    ++probe->workerOpens;
-            }
-            return probe->base_->xOpen(probe->base_, path, file, flags, outFlags);
-        };
-        active_.store(this);
-        registered = sqlite3_vfs_register(&forwarding_, 1) == SQLITE_OK && !canonical_.isEmpty();
-    }
-    ~HistoryOpenProbe() {
-        sqlite3_vfs_register(base_, 1);
-        sqlite3_vfs_unregister(&forwarding_);
-        active_.store(nullptr);
-    }
-    std::atomic<int> ownerOpens{0};
-    std::atomic<int> workerOpens{0};
-    bool registered = false;
-
-    // String-only observer identity, not a production authorization/path check.
-    // SQLite's Windows xOpen can use native separators, drive case or file URI
-    // spellings unlike QFileInfo's canonical fixture path. Keep full-path equality.
-    static QString key(QString path, bool windows) {
-        if (path.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
-            path = QUrl::fromEncoded(path.toUtf8()).toLocalFile();
-        if (windows) {
-            path.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            if (path.startsWith(QStringLiteral("//?/UNC/"), Qt::CaseInsensitive))
-                path = QStringLiteral("//") + path.mid(8);
-            else if (path.startsWith(QStringLiteral("//?/")))
-                path.remove(0, 4);
-            if (path.size() > 3 && path[0] == QLatin1Char('/') && path[1].isLetter() && path[2] == QLatin1Char(':'))
-                path.remove(0, 1);
-        }
-        path = QDir::cleanPath(QDir::fromNativeSeparators(path));
-        return windows ? path.toCaseFolded() : path;
-    }
-    void report() {
-        QMutexLocker lock(&mutex_);
-        if (reported_) return;
-        reported_ = true;
-        qInfo().noquote()
-            << QStringLiteral("owned-vfs-fixture input=%1 canonical=%2 normalized=%3").arg(input_, canonical_, path_);
-        for (const QString& observation : observed_) qInfo().noquote() << observation;
-    }
-
-private:
-    static bool windowsPaths() {
-#ifdef Q_OS_WIN
-        return true;
-#else
-        return false;
-#endif
-    }
-    QString input_;
-    QString canonical_;
-    QString path_;
-    QMutex mutex_;
-    QStringList observed_;
-    bool reported_ = false;
-    QThread* owner_;
-    sqlite3_vfs* base_;
-    sqlite3_vfs forwarding_{};
-    inline static std::atomic<HistoryOpenProbe*> active_{nullptr};
-};
-
 // The product is fully asynchronous. This wait belongs only to the test driver,
 // with owned callback state so a timeout cannot leave dangling stack references.
 int loadHistoryForTest(RemoteIMApplication& app, const QString& peer) {
@@ -358,6 +266,8 @@ private slots:
     void olderRoamingMessageDoesNotSkipUnloadedLocalHistory();
     void historyPreparationKeepsTheUiResponsiveAndRejectsAClearedPage();
     void historyOpenObserverNormalizesOwnedPathSpellings();
+    void lateGroupSdkHistoryCannotReviveChangedOwner_data();
+    void lateGroupSdkHistoryCannotReviveChangedOwner();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
     void contactDeletionHydratesAutomaticallySelectedConversation();
     void sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder();
@@ -640,6 +550,52 @@ void RemoteIMApplicationTest::avatarUpdateRejectsCanceledOrInvalidAccountBeforeS
     });
     QTRY_VERIFY(finished);
     QVERIFY(fake->lastAvatarUrl().isEmpty());
+}
+
+void RemoteIMApplicationTest::lateGroupSdkHistoryCannotReviveChangedOwner_data() {
+    QTest::addColumn<bool>("membership");
+    QTest::newRow("account-changed") << false;
+    QTest::newRow("membership-removed") << true;
+}
+void RemoteIMApplicationTest::lateGroupSdkHistoryCannotReviveChangedOwner() {
+    QFETCH(bool, membership);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-late-sdk.db"));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, QStringLiteral("owned-fake-signature"));
+    app.addContact(QStringLiteral("friend"), QStringLiteral("Owned friend"));
+    fake->deferNextGroupHistory();
+    RemoteIMGroup group;
+    app.createGroup(QStringLiteral("Owned group"), {QStringLiteral("friend")},
+                    [&](bool ok, const QString&, const auto& value) {
+                        QVERIFY(ok);
+                        group = value;
+                    });
+    QTRY_VERIFY(!group.groupId.isEmpty());
+    QCOMPARE(fake->groupHistoryRequestCount(), 1);
+    QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+    if (membership) {
+        fake->removeGroupForTest(group.groupId);
+        app.refreshGroups();
+        QTRY_VERIFY(app.groups().isEmpty());
+    } else
+        app.setAccountProfileProvider(
+            [] { return RemoteIMApplication::AccountProfile{true, "new-account", "owner", {}, {}, {}}; });
+    RemoteIMGroupMessage late;
+    late.id = "owned-late-row";
+    late.groupId = group.groupId;
+    late.senderId = "friend";
+    late.text = "must not enter old owner";
+    late.createdAtMillis = 1;
+    late.sequence = 1;
+    fake->finishDeferredGroupHistory({late});
+    QCoreApplication::processEvents();
+    QVERIFY(app.groupMessages(group.groupId).isEmpty());
+    QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+    LocalMessageDatabase database(path);
+    QCOMPARE(database.groupMessageCount(group.groupId), 0);
 }
 
 void RemoteIMApplicationTest::groupChatIsSeparateFromDirectMessagesAndSurvivesRestart() {

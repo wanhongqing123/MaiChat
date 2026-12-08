@@ -149,7 +149,8 @@ public:
     void createGroup(const QString& name, const QStringList& memberIds,
                      RemoteIMGroupCompletion completion);
     bool sendGroupText(const QString& groupId, const QString& text);
-    void loadEarlierGroupMessages(const QString& groupId);
+    void loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion = {},
+                                  std::shared_ptr<std::atomic_bool> canceled = {});
 
     void connectToService(int sdkAppId, const QString& userSig);
     void disconnectFromService(RemoteIMCompletion completion = {});
@@ -332,7 +333,8 @@ private:
                        const QString& cardKey, const QString& cardJson, bool isNewCard, bool live);
     void mergeGroup(const RemoteIMGroup& group);
     void ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live);
-    void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence);
+    void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence, HistoryPageCompletion completion = {},
+                               std::shared_ptr<std::atomic_bool> canceled = {});
     void persistMessage(const RemoteIMMessage& message);
     // 发送成功后用 SDK 稳定 id 替换本地临时 UUID（内存+库），返回生效的 id。
     QString adoptRemoteMessageId(const QString& localId, const QString& remoteMessageId);
@@ -359,10 +361,14 @@ private:
     // Database keyset progress is independent of SDK sequence/display order and
     // isolated roaming arrivals, exactly like private historyPageCursors_.
     QHash<QString, QPair<qint64, QString>> groupHistoryCursors_;
+    QSet<QString> pendingGroupHistory_;
+    QHash<QString, quint64> groupHistoryEpochs_;
     void loadRecentGroupHistory(const QString& groupId);
     QHash<QString, bool> groupHasEarlierRemote_;
     QHash<QString, qint64> groupOlderSequence_;
     QSet<QString> groupHistoryInFlight_;
+    QHash<QString, quint64> groupHistoryRequests_;
+    quint64 nextGroupHistoryRequest_ = 0;
     bool groupRefreshInFlight_ = false;
     QSet<QString> groupInitialHistoryLoaded_;
     QString selectedGroupId_;

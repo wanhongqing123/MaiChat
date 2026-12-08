@@ -59,6 +59,10 @@ struct LocalHistoryRows {
     QList<RemoteIMMessage> messages;
     QString errorCode;
 };
+struct LocalGroupHistoryRows {
+    QList<RemoteIMGroupMessage> messages;
+    QString errorCode;
+};
 
 // Each request owns an independent read-only handle for its query. The source
 // database must remain alive through reader creation, which belongs on I/O too;
@@ -73,6 +77,9 @@ public:
     LocalHistoryRows historyPage(const QString& peer, const QString& toolScope,
                                  const std::optional<QPair<qint64, QString>>& before, int limit,
                                  const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline) const;
+    LocalGroupHistoryRows groupHistoryPage(const QString& groupId, const QPair<qint64, QString>& before, int limit,
+                                           const std::shared_ptr<std::atomic_bool>& canceled,
+                                           QDeadlineTimer deadline) const;
     LocalMessageSearchResult search(const LocalMessageSearchRequest& request,
                                    const std::shared_ptr<std::atomic_bool>& canceled,
                                    QDeadlineTimer deadline = QDeadlineTimer(5000)) const;
