@@ -2289,7 +2289,9 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
   }
   if (messageScroll_ && watched == messageScroll_->viewport() &&
       event->type() == QEvent::Resize) {
-    QTimer::singleShot(0, this, [this] { updateMessageBubbleWidths(); });
+    // 校准实际视口宽度后再让子控件绘制。延后到零时定时器会让首帧仍使用
+    // 构造时的窄上限，附件即使有最小尺寸也会被气泡裁成细条。
+    updateMessageBubbleWidths();
   }
   return QMainWindow::eventFilter(watched, event);
 }

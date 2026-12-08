@@ -8439,11 +8439,38 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
         app.chatState().appendMessageForRestore(message);
     }
     MainWindow window(app);
+    class AttachmentPaintObserver final : public QObject {
+    public:
+        QHash<QString, QList<bool>> contained;
+        bool eventFilter(QObject* object, QEvent* event) override {
+            if (event->type() == QEvent::Paint) {
+                auto* media = qobject_cast<QWidget*>(object);
+                QWidget* bubble = media ? media->parentWidget() : nullptr;
+                if (bubble) contained[media->objectName()].append(bubble->rect().contains(
+                    QRect(media->mapTo(bubble, QPoint()), media->size())));
+            }
+            return false;
+        }
+    } paintObserver;
+    for (const char* name : {"messageImageLabel", "messageVideoButton", "messageFileButton"})
+        for (QWidget* media : window.findChildren<QWidget*>(QString::fromLatin1(name)))
+            media->installEventFilter(&paintObserver);
     window.resize(1300, 1000); window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     const auto bubbles = window.findChildren<QWidget*>("messageBubbleOutgoing");
     QCOMPARE(bubbles.size(), 3);
     for (QWidget* bubble : bubbles) {
+        // A timestamp can remain technically inside a collapsed bubble while the
+        // attachment is clipped outside it. Verify the visible content as well.
+        QWidget* attachment = bubble->findChild<QWidget*>("messageImageLabel");
+        if (!attachment) attachment = bubble->findChild<QWidget*>("messageVideoButton");
+        if (!attachment) attachment = bubble->findChild<QWidget*>("messageFileButton");
+        QVERIFY(attachment);
+        qInfo() << "owned_attachment_geometry" << attachment->objectName()
+                << "bubble" << bubble->geometry() << "hint" << bubble->sizeHint()
+                << "minimumHint" << bubble->minimumSizeHint()
+                << "maximum" << bubble->maximumSize() << "media" << attachment->geometry();
+        QTRY_VERIFY(bubble->rect().contains(QRect(attachment->mapTo(bubble, QPoint()), attachment->size())));
         auto* date = bubble->findChild<QLabel*>("messageTimeLabel");
         QVERIFY(date);
         QCOMPARE(date->parentWidget(), bubble);
@@ -8452,6 +8479,12 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
     auto* button = window.findChild<QPushButton*>("messageVideoButton");
     QVERIFY(button);
     QTRY_VERIFY(button->icon().pixmap(button->iconSize()).toImage().pixelColor(5, 5).blue() > 180);
+    for (const char* name : {"messageImageLabel", "messageVideoButton", "messageFileButton"}) {
+        const QString key = QString::fromLatin1(name);
+        QTRY_VERIFY(!paintObserver.contained.value(key).isEmpty());
+        qInfo() << "owned_attachment_actual_paints_contained" << key << paintObserver.contained.value(key);
+        QVERIFY(!paintObserver.contained.value(key).contains(false));
+    }
     const QString capture = qEnvironmentVariable("MAICHAT_VIDEO_COVER_CAPTURE_DIR");
     if (!capture.isEmpty()) {
         QVERIFY(QDir().mkpath(capture));
