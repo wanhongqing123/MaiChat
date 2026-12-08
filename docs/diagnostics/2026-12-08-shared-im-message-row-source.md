@@ -16,7 +16,7 @@
 
 ## 给源适配器的接口
 
-- 链接 `remote_im_desktop_ui`，包含 `ui/ConversationMessageView.h`。
+- 789初版仍将实现放在 `remote_im_desktop_ui`；后续独立分层已改为链接 `maichat_conversation_presentation`，包含 `ui/ConversationMessageView.h`。见 `2026-12-08-conversation-presentation-layers.md`，不可为复用消息行而让 agent 反链整个 remoteUI。
 - Presentation.message 直接使用既有 RemoteIMMessage 展示 DTO；message.id 是稳定 fragment/part ID，logicalMessageId 是动作针对的原消息 ID。多 part 源按原顺序投影，不伪造 SDK 消息或新持久化记录。
 - timestamp 由源准备，空值省略时间；toolCard 是源 worker 已解码的现有工具卡对象；approval 是权威审批状态；toolExpanded 是 UI 偏好；availableWidth 使用当前实际行宽。
 - Actions 只传 reply/forward/preview/save/openQuote/approve 和展开偏好回调。宿主须在保留页面的回调中核验当前 session/account 代际；控件存活本身不等于源仍有效。

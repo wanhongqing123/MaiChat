@@ -373,11 +373,13 @@ add_library(maichat_markdown
 target_include_directories(maichat_markdown PUBLIC src)
 target_link_libraries(maichat_markdown PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets PRIVATE mai_md4c)
 
+include(cmake/MaiPresentationFoundation.cmake)
+
 add_library(maichat_pdf_preview STATIC
   src/ui/PdfPreviewDialog.h
   src/ui/PdfPreviewDialog.cpp)
 target_include_directories(maichat_pdf_preview PUBLIC src)
-target_link_libraries(maichat_pdf_preview PUBLIC Qt6::Widgets)
+target_link_libraries(maichat_pdf_preview PUBLIC Qt6::Widgets PRIVATE maichat_ui_foundation)
 if(APPLE)
   enable_language(OBJCXX)
   target_sources(maichat_pdf_preview PRIVATE src/ui/PdfPreviewMac.mm)
@@ -424,8 +426,6 @@ add_library(remote_im_core
   src/model/MessageSearch.h
   src/model/MessageSearch.cpp
   src/model/PinyinInitials.cpp
-  src/diagnostics/PerformanceLog.h
-  src/diagnostics/PerformanceLog.cpp
   src/diagnostics/RemoteDiagnosticsEvidence.h
   src/diagnostics/RemoteDiagnosticsEvidence.cpp
   src/diagnostics/RemoteDiagnosticsProtocol.h
@@ -487,7 +487,7 @@ add_library(remote_im_core
 target_include_directories(remote_im_core PUBLIC src)
 target_link_libraries(remote_im_core PUBLIC Qt6::Core ZLIB::ZLIB
   mai_curl_download
-  PRIVATE mai_md4c Qt6::Concurrent CURL::libcurl)
+  PRIVATE mai_md4c Qt6::Concurrent CURL::libcurl maichat_performance_metrics)
 if(APPLE)
   target_link_libraries(remote_im_core PRIVATE
     "-framework ApplicationServices"
@@ -519,6 +519,7 @@ if(WIN32)
 endif()
 
 include(cmake/MaiImageComponents.cmake)
+include(cmake/MaiConversationPresentation.cmake)
 
 add_library(remote_im_desktop_app
   src/auth/DesktopAuthClient.h
@@ -561,8 +562,6 @@ add_library(remote_im_desktop_ui
   src/app/DesktopPasswordChangeRequests.cpp
   src/ui/PasswordChangeDialog.h
   src/ui/PasswordChangeDialog.cpp
-  src/ui/AppMessageDialog.h
-  src/ui/AppMessageDialog.cpp
   src/ui/AppTextInputDialog.h
   src/ui/AppTextInputDialog.cpp
   src/ui/RemoteDiagnosticsDialog.h
@@ -577,10 +576,6 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
-  src/ui/ConversationMessageView.h
-  src/ui/ConversationMessageView.cpp
-  src/ui/ConversationMessageActions.h
-  src/ui/ConversationMessageActions.cpp
   src/agent/DesktopSessionImBridge.h
   src/agent/DesktopSessionImBridge.cpp
   src/MaiChatTools/DesktopSessionImBindingTools.h
@@ -591,8 +586,6 @@ add_library(remote_im_desktop_ui
   src/MaiChatTools/DesktopCloudDriveTools.cpp
   ../MaiChatTools/MaiCloudDriveTools.h
   ../MaiChatTools/MaiCloudDriveTools.cpp
-  src/ui/MessageImageLoader.h
-  src/ui/MessageImageLoader.cpp
   src/ui/FilePreviewDialog.h
   src/ui/FilePreviewDialog.cpp
   src/ui/ImagePreviewDialog.h
@@ -621,8 +614,6 @@ add_library(remote_im_desktop_ui
   src/ui/RemoteDesktopSessionCard.cpp
   src/ui/RemoteInputCapture.h
   src/ui/RemoteInputCapture.cpp
-  src/ui/UiZoom.h
-  src/ui/UiZoom.cpp
 )
 set(MAICHAT_QUIRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/quirc")
 target_sources(remote_im_desktop_ui PRIVATE
@@ -634,7 +625,7 @@ target_include_directories(remote_im_desktop_ui PRIVATE "${MAICHAT_QUIRC_DIR}"
   ../MaiChatTools ../../MaiAgent/third_party/nlohmann)
 target_include_directories(remote_im_desktop_ui PUBLIC src)
 target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_im_core
-  maichat_agent Qt6::Widgets Qt6::Svg
+  maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
 target_link_libraries(remote_im_desktop_ui PRIVATE Qt6::Concurrent CURL::libcurl)
 target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation)
@@ -979,12 +970,6 @@ add_library(maichat_agent
   src/agent/AgentSessionTaskDialog.cpp
   src/agent/StarterCatalog.h
   src/agent/StarterCatalog.cpp
-  src/agent/AgentToolGroupWidget.h
-  src/agent/AgentToolGroupWidget.cpp
-  src/agent/AgentToolDetailRow.h
-  src/agent/AgentToolDetailRow.cpp
-  src/agent/RemoteIMToolCardWidget.h
-  src/agent/RemoteIMToolCardWidget.cpp
   src/agent/RemoteAgentPanel.h
   src/agent/RemoteAgentPanel.cpp
   src/agent/AgentSessionList.h
@@ -1037,7 +1022,7 @@ target_include_directories(maichat_agent PRIVATE ../Media ../MaiChatTools
 target_compile_definitions(maichat_agent PRIVATE ASIO_STANDALONE _WEBSOCKETPP_CPP11_STRICT_)
 target_link_libraries(maichat_agent PUBLIC
   Qt6::Core Qt6::Widgets Qt6::Concurrent
-  maiagent maichat_markdown maichat_pdf_preview maichat_agent_document_thumbnail mai_video_circle_client)
+  maiagent maichat_markdown maichat_conversation_presentation maichat_pdf_preview maichat_agent_document_thumbnail mai_video_circle_client)
 target_link_libraries(maichat_agent PRIVATE ${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY})
 # 历史显示投影是普通共享能力；面板/远端快照直接链接它，不依赖最终 App 的偶然链接顺序。
 target_link_libraries(maichat_agent PRIVATE maichat_image_presentation Qt6::Svg mai_im_history)
@@ -1320,16 +1305,16 @@ add_executable(desktop_screen_capture_bar_test
   src/agent/DesktopScreenCaptureBar.h
   src/agent/DesktopScreenCaptureBar.cpp
   src/agent/DesktopScreenCaptureControl.h
-  src/agent/DesktopScreenCaptureControl.cpp
-  src/ui/UiZoom.cpp)
+  src/agent/DesktopScreenCaptureControl.cpp)
 target_include_directories(desktop_screen_capture_bar_test PRIVATE src)
 target_link_libraries(desktop_screen_capture_bar_test PRIVATE
-  maiagent maichat_markdown Qt6::Widgets Qt6::Concurrent Qt6::Test)
+  maiagent maichat_ui_foundation Qt6::Widgets Qt6::Concurrent Qt6::Test)
 add_test(NAME desktop_screen_capture_bar_test COMMAND desktop_screen_capture_bar_test)
 target_compile_definitions(agent_panel_session_test PRIVATE
   MAICHAT_AGENT_VIDEO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4"
   MAICHAT_AGENT_AUDIO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/lame/testcase.wav")
-# UiZoom 在 remote_im_desktop_ui 里，而 AgentChatPanel 用它做缩放，所以要一起链。
+# Panel integration exercises the App host; shared zoom/message widgets now
+# belong to the lower foundation/presentation libraries, not this host target.
 target_link_libraries(agent_panel_session_test PRIVATE remote_im_desktop_ui remote_im_desktop_app
   remote_im_core maichat_agent maichat_markdown Qt6::Widgets Qt6::Test)
 
@@ -1919,11 +1904,7 @@ endif()
 
 add_executable(pdf_preview_dialog_test tests/PdfPreviewDialogTest.cpp)
 target_link_libraries(pdf_preview_dialog_test PRIVATE maichat_pdf_preview Qt6::Test)
-if(WIN32)
-  # 独立 Windows PDF 测试也需 UiZoom 及其文本刷新依赖；与产品使用同一 Markdown 实现。
-  target_sources(pdf_preview_dialog_test PRIVATE src/ui/UiZoom.cpp)
-  target_link_libraries(pdf_preview_dialog_test PRIVATE Qt6::Concurrent maichat_markdown)
-endif()
+
 
 if(WIN32 AND MAICHAT_ENABLE_FFMPEG)
   add_executable(desktop_ffmpeg_filter_test tests/DesktopFfmpegFilterTest.cpp)
@@ -1994,7 +1975,7 @@ target_link_libraries(local_message_database_test PRIVATE remote_im_core mai_sql
 # Shared IM row contracts run without showing widgets or invoking a real App.
 add_executable(conversation_message_view_test tests/ConversationMessageViewTest.cpp)
 target_include_directories(conversation_message_view_test PRIVATE src)
-target_link_libraries(conversation_message_view_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
+target_link_libraries(conversation_message_view_test PRIVATE maichat_conversation_presentation Qt6::Widgets Qt6::Test)
 add_test(NAME conversation_message_view_test COMMAND conversation_message_view_test)
 set_tests_properties(conversation_message_view_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
@@ -2481,3 +2462,6 @@ foreach(_consumer IN LISTS _maichat_presentation_consumers)
     endforeach()
   endif()
 endforeach()
+
+# Validate the completed graph after all product and standalone test targets exist.
+include(cmake/VerifyConversationPresentation.cmake)
