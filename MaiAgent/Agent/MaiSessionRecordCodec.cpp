@@ -2,6 +2,7 @@
 #include "MaiSessionRecordCodec.h"
 
 #include <cstdint>
+#include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <set>
@@ -220,7 +221,8 @@ Json errorJson(const MaiError& value) {
                                   {"retry_after_ms", advice.retryAfterMs},
                                   {"saw_output", advice.sawOutput},
                                   {"wait_for_connection", advice.waitForConnection},
-                                  {"maximum_delay_ms", advice.maximumDelayMs}};
+                                  {"maximum_delay_ms", advice.maximumDelayMs},
+                                  {"jitter_ratio", advice.jitterRatio}};
     }
     return result;
 }
@@ -248,6 +250,15 @@ bool readError(const Json& value, MaiError& result) {
              !read(*found, "maximum_delay_ms", advice.maximumDelayMs)) ||
             advice.maximumDelayMs < 0 || (advice.waitForConnection && advice.sawOutput))
             return false;
+        // Missing jitter preserves old deterministic records; an explicit
+        // malformed value must not silently change the recorded retry policy.
+        if (const auto jitter = found->find("jitter_ratio"); jitter != found->end()) {
+            if (!jitter->is_number()) return false;
+            advice.jitterRatio = jitter->get<double>();
+            if (!std::isfinite(advice.jitterRatio) || advice.jitterRatio < 0 ||
+                advice.jitterRatio > 1)
+                return false;
+        }
         result.withRetryAdvice(advice);
     }
     return true;
