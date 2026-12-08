@@ -35,3 +35,13 @@
 iOS 的 Creator/IM 消息壳、菜单和每条消息旧 footer 仍未全部迁为同一组件；本批仅收口完整 Markdown 语法和既有共用正文的值投影，不宣称用户最初的全平台消息界面合并目标已经完成。
 
 `ChatView.before.swift` 仅留作原生验收前的原始实现/回退参考；legacy抽取与CLI产物均只在任务cache，不进入产品构建。Debug模拟器使用小stub EXE与MaiChat.debug.dylib，回执同时记录真正逻辑dylib和MaiChatCore.framework，不拿stub的SHA代替完整逻辑身份。
+
+## 独立 review 的 sourceNote 范围修正
+
+`4c8ba8d36` 后 Windows owner 的只读审查发现一项 P2：在通用 Paragraph 投影中按文字匹配“此消息来自 imcli”，会把非末尾的顶层段落、引用子段和列表子段误染为 metadata/accent chip。对方仅审源码，未代跑 Swift 或原生 UI。
+
+本机先补 A=`此消息来自 imcli\n\n后续正文`、B=`> 此消息来自 imcli`、C=`- 此消息来自 imcli`，以及真正顶层末尾提示的正控制；测试字符串包含真实换行。同时覆盖 entity、后续 divider 和强样式边界。生产代码未改时17项实跑得到5条失败，正控制保留；原结果位于 `native/source-note-red.log`。修复时另补空 markup 的负控制，不把该新增断言算入此前的5条失败。
+
+窄修使所有通用 Paragraph 默认保持普通语义，仅在 document 的最后一个直接子 Paragraph 上投影 transport note；要求未加样式/链接、原字面 marker 和其后仅运输空白。引用/列表递归不再有该分类，也不从 entity 或空 markup 反推运输提示。保留原文与文档 ordinal，不改 C、共享解析器或原始消息。修后同17项实际0失败。
+
+表格字体宽度测量仍是 SwiftUI body 的布局工作。本次删除测量中的二次语法解析，不代表所有字体或布局计算均已后台化。原生 UI、选择/横滚、完整消息壳/menu/footer 的待验边界继续有效。

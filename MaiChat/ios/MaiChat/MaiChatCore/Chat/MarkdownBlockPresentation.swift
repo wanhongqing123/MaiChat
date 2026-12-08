@@ -164,17 +164,37 @@ private final class MarkdownBlockBuilder {
         }
     }
 
-    func blocks() -> [MarkdownBlockPresentation] { roots.flatMap(project) }
+    func blocks() -> [MarkdownBlockPresentation] {
+        roots.flatMap { root in
+            guard root.block == Int32(MaiMarkdownDocument.rawValue) else { return project(root) }
+            return root.children.enumerated().flatMap { index, node -> [MarkdownBlockPresentation] in
+                let values = project(node)
+                // A transport footer is a document-boundary annotation, never
+                // a property of arbitrary paragraph text inside quotes/lists.
+                guard index == root.children.count - 1,
+                      node.block == Int32(MaiMarkdownParagraph.rawValue),
+                      let value = values.first, values.count == 1,
+                      case .paragraph(let inline) = value.kind,
+                      inline.text == "此消息来自 imcli",
+                      inline.attributed.runs.allSatisfy({ $0.link == nil &&
+                          ($0.inlinePresentationIntent == nil || $0.inlinePresentationIntent!.isEmpty) }),
+                      let offset = node.firstTextOffset, offset <= source.count else { return values }
+                let marker = Array("此消息来自 imcli".utf8)
+                guard source[offset...].starts(with: marker) else { return values }
+                // Only trailing transport whitespace may follow the literal
+                // marker, not entities, empty markup or hidden link definitions.
+                let suffix = source[(offset + marker.count)...]
+                guard suffix.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 == 32 }) else { return values }
+                return [MarkdownBlockPresentation(id: value.id, kind: .sourceNote(inline))]
+            }
+        }
+    }
 
     private func project(_ node: MarkdownBlockNode) -> [MarkdownBlockPresentation] {
         let kind: MarkdownBlockPresentationKind
         switch node.block {
         case Int32(MaiMarkdownParagraph.rawValue):
-            let inline = MarkdownInlineContent(node.inline)
-            let literal = node.inline.runs.allSatisfy {
-                $0.link == nil && ($0.inlinePresentationIntent == nil || $0.inlinePresentationIntent!.isEmpty)
-            }
-            kind = literal && inline.text == "此消息来自 imcli" ? .sourceNote(inline) : .paragraph(inline)
+            kind = .paragraph(MarkdownInlineContent(node.inline))
         case Int32(MaiMarkdownHeading.rawValue):
             kind = .heading(level: Int(node.event.headingLevel), text: MarkdownInlineContent(node.inline))
         case Int32(MaiMarkdownCodeBlock.rawValue):

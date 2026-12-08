@@ -185,6 +185,51 @@ final class MarkdownBlockPresentationTests: XCTestCase {
         XCTAssertEqual(document.source, source)
     }
 
+    func testTransportMarkerAtBeginningOfDocumentRemainsBody() throws {
+        let source = "此消息来自 imcli\n\n后续正文"
+        let document = MarkdownDocumentPresentation.parse(source)
+        XCTAssertEqual(document.source, source)
+        XCTAssertEqual(document.blocks.count, 2)
+        if case .paragraph(let text) = document.blocks[0].kind { XCTAssertEqual(text.text, "此消息来自 imcli") }
+        else { XCTFail("A non-final marker is ordinary body text") }
+        let entity = MarkdownDocumentPresentation.parse("此消息来自 imcl&#105;")
+        if case .paragraph = try XCTUnwrap(entity.blocks.first).kind {} else { XCTFail("An entity is not a literal transport marker") }
+        let decorated = MarkdownDocumentPresentation.parse("此消息来自 imcli[]()")
+        if case .paragraph = try XCTUnwrap(decorated.blocks.first).kind {} else { XCTFail("Empty markup is not a literal transport suffix") }
+        let followed = MarkdownDocumentPresentation.parse("此消息来自 imcli\n\n---")
+        if case .paragraph = try XCTUnwrap(followed.blocks.first).kind {} else { XCTFail("A later non-paragraph block still prevents promotion") }
+    }
+
+    func testTransportMarkerInQuoteRemainsBody() throws {
+        let source = "> 此消息来自 imcli"
+        let document = MarkdownDocumentPresentation.parse(source)
+        XCTAssertEqual(document.source, source)
+        guard case .quote(let value) = try XCTUnwrap(document.blocks.first).kind else { return XCTFail("Expected quote") }
+        if case .paragraph(let text) = try XCTUnwrap(value.blocks.first).kind { XCTAssertEqual(text.text, "此消息来自 imcli") }
+        else { XCTFail("A quoted paragraph is never a transport chip") }
+    }
+
+    func testTransportMarkerInListRemainsBody() throws {
+        let source = "- 此消息来自 imcli"
+        let document = MarkdownDocumentPresentation.parse(source)
+        XCTAssertEqual(document.source, source)
+        guard case .list(let value) = try XCTUnwrap(document.blocks.first).kind else { return XCTFail("Expected list") }
+        let block = try XCTUnwrap(value.items.first?.blocks.first)
+        if case .paragraph(let text) = block.kind { XCTAssertEqual(text.text, "此消息来自 imcli") }
+        else { XCTFail("A list item paragraph is never a transport chip") }
+    }
+
+    func testFinalTopLevelTransportMarkerRemainsNote() throws {
+        for source in ["此消息来自 imcli", "正文\n\n此消息来自 imcli", "正文\n\n此消息来自 imcli\n\n"] {
+            let document = MarkdownDocumentPresentation.parse(source)
+            XCTAssertEqual(document.source, source)
+            guard case .sourceNote(let text) = try XCTUnwrap(document.blocks.last).kind else { return XCTFail("Expected final top-level transport chip") }
+            XCTAssertEqual(text.text, "此消息来自 imcli")
+        }
+        let styled = MarkdownDocumentPresentation.parse("**此消息来自 imcli**")
+        if case .paragraph = try XCTUnwrap(styled.blocks.first).kind {} else { XCTFail("Styled content remains body") }
+    }
+
     func testCopiedAttributesOutliveTheCParseAndLaterDocuments() throws {
         let first = MarkdownDocumentPresentation.parse("[first](https://example.invalid/first)")
         _ = MarkdownDocumentPresentation.parse("[second](https://example.invalid/second)")
