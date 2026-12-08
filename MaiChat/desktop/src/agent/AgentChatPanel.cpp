@@ -1648,6 +1648,7 @@ struct AgentChatPanel::HistoryRead {
 
 struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     AgentController* controller = nullptr;
+    ConversationMessageView::HostBinder hostBinder;
     QString sessionId;
     QHash<QString, std::shared_ptr<ConversationState>> savedConversations;
     QStringList savedConversationLru;
@@ -3163,6 +3164,10 @@ QStringList AgentChatPanel::currentVideoPaths() const {
 
 void AgentChatPanel::setForwardMediaCallback(std::function<void(const QString&, const QString&)> callback) {
     forwardMedia_ = std::move(callback);
+}
+
+void AgentChatPanel::setConversationHostBinder(ConversationMessageView::HostBinder binder) {
+    runtime_->hostBinder = std::move(binder);
 }
 
 void AgentChatPanel::setVideoCircleAvailable(bool available) {

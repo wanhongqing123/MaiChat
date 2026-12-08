@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QWidget>
 #include "auth/DesktopVideoCircleAccess.h"
+#include "ui/ConversationMessageView.h"
 
 #include <functional>
 #include <memory>
@@ -23,6 +24,9 @@ public:
     ~RemoteAgentPanel() override;
 
     void setCommandHandler(CommandHandler handler);
+    // Source adapters own reads and authorization; the window supplies only
+    // ordinary IM host actions for the already-created shared message row.
+    void setConversationHostBinder(ConversationMessageView::HostBinder binder);
     // The authenticated host supplies this scope; discovery JSON is not an
     // authority for account identity. Changes invalidate owner-bound reads/tasks.
     void setToolDetailScope(const QString& accountId, quint64 generation);

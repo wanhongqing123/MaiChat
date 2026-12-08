@@ -102,6 +102,14 @@ public:
     // 调用方须先核当前账号/工作区及 localPath；不发送或自动执行文件。
     void openFilePreview(const RemoteIMFileAttachment& attachment);
 
+    // Host-only actions shared by ordinary IM and the two Creator adapters.
+    // prepare completes once on the GUI thread, after any source-worker I/O.
+    // Source-owned reply/quote/permission/tool callbacks remain unchanged.
+    void bindConversationHostActions(
+        ConversationMessageView* row, ConversationMessageView::Actions sourceActions,
+        ConversationMessageView::ForwardPreparer prepare);
+
+
     // 通知点击统一入口：定位会话并唤起窗口，保留最大化/全屏状态。
     void openConversationFromNotification(const QString& peerId);
     // 会话失效时先把远程桌面 stop 信令交给 IM，再由调用方登出 IM SDK。
@@ -177,7 +185,7 @@ private:
     void appendContactGroupSection(const QString& groupName,
                                    const QList<RemoteIMContact>& members);
     void toggleContactGroupCollapsed(const QString& groupName);
-    void openForwardDialog(const RemoteIMMessage& message);
+    void openForwardDialog(const RemoteIMMessage& message, const std::function<bool()>& current);
     void renameContactGroup(const QString& groupName);
     void deleteContactGroup(const QString& groupName);
     void appendMoveToGroupMenu(QMenu& menu, const QString& userId, const QString& currentGroup);

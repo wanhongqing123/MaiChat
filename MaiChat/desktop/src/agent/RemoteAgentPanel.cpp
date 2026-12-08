@@ -642,6 +642,7 @@ struct RemoteAgentPanel::Runtime {
     bool observedBusy = false;
     qint64 commandSentAt = 0;
     CommandHandler command;
+    ConversationMessageView::HostBinder hostBinder;
     HistoryHandler history;
     DownloadHandler download;
 };
@@ -1105,6 +1106,10 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     refreshTaskEntry();
     requestSessionModel();
 }
+void RemoteAgentPanel::setConversationHostBinder(ConversationMessageView::HostBinder binder) {
+    runtime_->hostBinder = std::move(binder);
+}
+
 void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 generation) {
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
     runtime_->historyTrigger->reset();

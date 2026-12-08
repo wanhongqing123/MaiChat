@@ -2003,6 +2003,14 @@ target_link_libraries(conversation_message_view_test PRIVATE maichat_conversatio
 add_test(NAME conversation_message_view_test COMMAND conversation_message_view_test)
 set_tests_properties(conversation_message_view_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(creator_host_binding_test tests/CreatorHostBindingTest.cpp)
+target_link_libraries(creator_host_binding_test PRIVATE
+  remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent
+  maichat_conversation_presentation Qt6::Widgets Qt6::Test)
+add_test(NAME creator_host_binding_test COMMAND creator_host_binding_test
+  -o "${CMAKE_BINARY_DIR}/creator_host_binding_test.txt,txt")
+set_tests_properties(creator_host_binding_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(conversation_history_trigger_test tests/ConversationHistoryTriggerTest.cpp)
 target_include_directories(conversation_history_trigger_test PRIVATE src)
 target_link_libraries(conversation_history_trigger_test PRIVATE Qt6::Widgets Qt6::Test)
