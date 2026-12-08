@@ -195,6 +195,9 @@
 		C6A026120800000000000202 /* md4c.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000102 /* md4c.c */; };
 		C6A026120800000000000203 /* md4c-html.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000103 /* md4c-html.c */; };
 		C6A026120800000000000204 /* entity.c in Sources */ = {isa = PBXBuildFile; fileRef = C6A026120800000000000104 /* entity.c */; };
+		452BFC4A86DC2484B5940FFB /* MarkdownBlockPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */; };
+		9DDF6058569A37168A92CE16 /* MarkdownInlinePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */; };
+		05613FE59B7280C073A2D86F /* MarkdownBlockPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -427,6 +430,9 @@
 		C6A026120800000000000102 /* md4c.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/md4c.c"; sourceTree = SOURCE_ROOT; };
 		C6A026120800000000000103 /* md4c-html.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/md4c-html.c"; sourceTree = SOURCE_ROOT; };
 		C6A026120800000000000104 /* entity.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "../../../MaiAgent/third_party/md4c/entity.c"; sourceTree = SOURCE_ROOT; };
+		D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MaiChatCore/Chat/MarkdownBlockPresentation.swift"; sourceTree = SOURCE_ROOT; };
+		D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MaiChatCore/Chat/MarkdownInlinePresentation.swift"; sourceTree = SOURCE_ROOT; };
+		4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MaiChatTests/MarkdownBlockPresentationTests.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -784,6 +790,7 @@
 				E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */,
 				59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */,
 				0194E7C7F438293A088E45E0 /* MarkdownPresentationTests.swift */,
+				4E70CC59A2D5A9F279860B21 /* MarkdownBlockPresentationTests.swift */,
 				C6A0261208000000000001F1 /* ConversationRetryStatusTests.swift */,
 				975D1B034E3ED14E787A9284 /* MasterChatStateTests.swift */,
 				5CF89D1E5551CD9CA33C43A4 /* MobileSMSInboxTests.swift */,
@@ -894,6 +901,8 @@
 			isa = PBXGroup;
 			children = (
 				C6A026120800000000000100 /* NativeMarkdown.swift */,
+				D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */,
+				D4564D620CC2E42F818988D4 /* MarkdownBlockPresentation.swift */,
 				C6A0261208000000000001F0 /* ConversationRetryStatus.swift */,
 				C6A026120800000000000101 /* MaiMarkdown.c */,
 				C6A026120800000000000102 /* md4c.c */,
@@ -1190,6 +1199,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				C6A026120800000000000200 /* NativeMarkdown.swift in Sources */,
+				9DDF6058569A37168A92CE16 /* MarkdownInlinePresentation.swift in Sources */,
+				452BFC4A86DC2484B5940FFB /* MarkdownBlockPresentation.swift in Sources */,
 				C6A0261208000000000002F0 /* ConversationRetryStatus.swift in Sources */,
 				C6A026120800000000000201 /* MaiMarkdown.c in Sources */,
 				C6A026120800000000000202 /* md4c.c in Sources */,
@@ -1239,6 +1250,7 @@
 				9647FC458C5CF43214B64E71 /* LocalChatHistoryStoreTests.swift in Sources */,
 				E33E3494243A3DDB309C0D94 /* MarkdownInlineStyling.swift in Sources */,
 				3ED72F9BC221AED70A3677F5 /* MarkdownPresentationTests.swift in Sources */,
+				05613FE59B7280C073A2D86F /* MarkdownBlockPresentationTests.swift in Sources */,
 				C6A0261208000000000002F1 /* ConversationRetryStatusTests.swift in Sources */,
 				5BFEB4C291120FC8B8A03DBB /* MasterChatStateTests.swift in Sources */,
 				19AC531DF862B4E8460E9AFC /* MessageBubbleLayout.swift in Sources */,

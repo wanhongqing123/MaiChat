@@ -7,6 +7,14 @@ struct NativeMarkdownEvent {
     let block: Int32
     let task: Int32
     let styles: UInt32
+    let headingLevel: Int32
+    let listStart: Int32
+    let listTight: Int32
+    let alignment: Int32
+    let language: String
+    // An integer range copied while the C source buffer is borrowed, never a
+    // retained pointer. Presentation markers can reject escaped/entity text.
+    let sourceOffset: Int?
     let text: String
     let href: String
 
@@ -27,6 +35,15 @@ struct NativeMarkdownEvent {
 
 private final class NativeMarkdownCollector {
     var events: [NativeMarkdownEvent] = []
+    var sourceAddress: UInt = 0
+    var sourceLength = 0
+    func sourceOffset(of text: UnsafePointer<CChar>?, length: Int) -> Int? {
+        guard let text, sourceAddress != 0, length >= 0 else { return nil }
+        let address = UInt(bitPattern: text)
+        guard address >= sourceAddress, address - sourceAddress <= UInt(sourceLength) else { return nil }
+        let offset = Int(address - sourceAddress)
+        return length <= sourceLength - offset ? offset : nil
+    }
 }
 
 private func copyMarkdownBytes(_ bytes: UnsafePointer<CChar>?, _ count: Int) -> String {
@@ -40,6 +57,9 @@ private let collectMarkdownEvent: @convention(c) (UnsafePointer<MaiMarkdownEvent
     let collector = Unmanaged<NativeMarkdownCollector>.fromOpaque(context).takeUnretainedValue()
     let e = event.pointee
     collector.events.append(NativeMarkdownEvent(kind: e.kind, block: e.block, task: e.task, styles: e.styles,
+        headingLevel: e.headingLevel, listStart: e.listStart, listTight: e.listTight, alignment: e.alignment,
+        language: copyMarkdownBytes(e.language, e.languageLength),
+        sourceOffset: collector.sourceOffset(of: e.text, length: e.textLength),
         text: copyMarkdownBytes(e.text, e.textLength), href: copyMarkdownBytes(e.href, e.hrefLength)))
     return 0
 }
@@ -49,7 +69,9 @@ enum NativeMarkdown {
         let collector = NativeMarkdownCollector()
         let bytes = Array(source.utf8)
         let status = bytes.withUnsafeBytes { buffer in
-            maiMarkdownParse(buffer.baseAddress?.assumingMemoryBound(to: CChar.self), buffer.count,
+            collector.sourceAddress = buffer.baseAddress.map { UInt(bitPattern: $0) } ?? 0
+            collector.sourceLength = buffer.count
+            return maiMarkdownParse(buffer.baseAddress?.assumingMemoryBound(to: CChar.self), buffer.count,
                              inlineOnly ? 1 : 0, collectMarkdownEvent, Unmanaged.passUnretained(collector).toOpaque())
         }
         return status == 0 ? collector.events : nil
@@ -62,44 +84,7 @@ enum NativeMarkdown {
     }
 
     static func previewBlocks(_ source: String) -> [String]? {
-        guard let events = events(source, inlineOnly: false) else { return nil }
-        var blocks: [String] = []
-        var text = AttributedString()
-        var quoteDepth = 0
-        var literalStart = false
-        var task = ""
-        func flush() {
-            guard !text.characters.isEmpty else { return }
-            var plain = String(MarkdownInlinePresentation.renderingLineBreaks(in: text).characters)
-            if !literalStart, quoteDepth > 0 {
-                let quote = MarkdownQuotePresentation(plain)
-                if let kind = quote.kind { plain = kind.title + "：" + quote.text }
-            }
-            blocks.append(task + plain)
-            text = AttributedString(); literalStart = false; task = ""
-        }
-        for event in events {
-            if event.kind == Int32(MaiMarkdownText.rawValue) {
-                if text.characters.isEmpty {
-                    literalStart = event.styles & UInt32(MaiMarkdownCode.rawValue) != 0 || !event.href.isEmpty
-                }
-                text += MarkdownInlinePresentation.renderingLineBreaks(in: event.attributedText)
-                continue
-            }
-            if event.block == Int32(MaiMarkdownQuote.rawValue) {
-                flush()
-                quoteDepth += event.kind == Int32(MaiMarkdownEnterBlock.rawValue) ? 1 : -1
-                continue
-            }
-            if [MaiMarkdownParagraph, MaiMarkdownHeading, MaiMarkdownListItem,
-                MaiMarkdownCodeBlock, MaiMarkdownTableCell, MaiMarkdownTableHeaderCell, MaiMarkdownDivider].contains(where: { Int32($0.rawValue) == event.block }) {
-                flush()
-                if event.kind == Int32(MaiMarkdownEnterBlock.rawValue), event.block == Int32(MaiMarkdownListItem.rawValue) {
-                    task = event.task == 2 ? "☑ " : event.task == 1 ? "☐ " : ""
-                }
-            }
-        }
-        flush()
-        return blocks
+        let document = MarkdownDocumentPresentation.parse(source)
+        return document.parsed ? document.previewTextBlocks : nil
     }
 }

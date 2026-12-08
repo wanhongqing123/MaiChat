@@ -5368,23 +5368,11 @@ private struct StatusIcon: View {
 private struct PreparedMarkdown: Sendable {
     let source: String
     let blocks: [MarkdownBlock]
-    let inline: [String: AttributedString]
 }
 
 private final class PreparedMarkdownBox {
     let value: PreparedMarkdown
     init(_ value: PreparedMarkdown) { self.value = value }
-}
-
-private struct PreparedMarkdownInlineKey: EnvironmentKey {
-    static let defaultValue: [String: AttributedString] = [:]
-}
-
-private extension EnvironmentValues {
-    var preparedMarkdownInline: [String: AttributedString] {
-        get { self[PreparedMarkdownInlineKey.self] }
-        set { self[PreparedMarkdownInlineKey.self] = newValue }
-    }
 }
 
 private final class MarkdownRenderCache: @unchecked Sendable {
@@ -5398,27 +5386,9 @@ private final class MarkdownRenderCache: @unchecked Sendable {
     func prepare(_ text: String) -> PreparedMarkdown {
         dispatchPrecondition(condition: .notOnQueue(.main))
         if let cached = cached(text) { return cached }
-        let blocks = parseMarkdownBlocks(text)
-        var inline: [String: AttributedString] = [:]
-        func append(_ value: String) {
-            guard inline[value] == nil else { return }
-            let parsed = MarkdownInlinePresentation.parse(value)
-            // 字号由呈现环境提供，解析缓存跨字号复用。
-            inline[value] = parsed
-        }
-        for block in blocks {
-            switch block.kind {
-            case .markdown(let value), .sourceNote(let value), .heading(_, let value): append(value)
-            case .list(let list): list.items.forEach { append($0.text) }
-            case .quote(let quote): append(quote.text)
-            case .table(let table):
-                table.headers.forEach(append)
-                table.rows.forEach { $0.forEach(append) }
-            case .code, .divider: break
-            }
-        }
-        let result = PreparedMarkdown(source: text, blocks: blocks, inline: inline)
-        let cost = text.utf8.count * 4 + inline.values.reduce(0) { $0 + $1.characters.count * 8 }
+        let document = MarkdownDocumentPresentation.parse(cleanRemoteIMMessageDisplayText(text))
+        let result = PreparedMarkdown(source: text, blocks: document.blocks)
+        let cost = max(1, text.utf8.count) * 12
         values.setObject(PreparedMarkdownBox(result), forKey: text as NSString, cost: cost)
         return result
     }
@@ -5498,24 +5468,58 @@ struct MarkdownLikeText: View {
             retainedDocument ?? (prepared?.source == source ? prepared : nil) ?? MarkdownRenderCache.shared.cached(source)
             ?? (retainsPreviousWhilePreparing ? prepared : nil)
         let blocks = document?.blocks ?? []
-        return VStack(alignment: .leading,
-                      spacing: AppTypography.paragraphSpacing * textScale) {
+        return VStack(alignment: .leading, spacing: AppTypography.paragraphSpacing * textScale) {
             if document == nil { ProgressView() }
+            MarkdownPreparedBlocksView(blocks: blocks, trailingTimestamp: trailingTimestamp)
+        }
+        .font(bodyFont)
+        .lineSpacing(AppTypography.lineSpacing * textScale)
+        .tint(AppAppearance.accent)
+        .lineLimit(nil)
+        .multilineTextAlignment(.leading)
+        .environment(\.markdownAssistantTypography, assistantTypography)
+        .task(id: source) {
+            if prepared?.source == source { return }
+            if let cached = MarkdownRenderCache.shared.cached(source) { prepared = cached; return }
+            do {
+                let source = source
+                let result = try await RemoteIMBackgroundWork.parse { MarkdownRenderCache.shared.prepare(source) }
+                guard !Task.isCancelled else { return }
+                prepared = result
+            } catch { }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // 普通态长按统一交给 MessageActionDialog。这里启用系统选择会优先弹出
+        // Copy / Share…，绕过 MaiChat 的自绘菜单；需要选字时由“选择”动作切换到
+        // 不触发系统菜单的文本视图 MenuSuppressingTextView。
+    }
+}
+
+// Both ordinary IM and Creator consume this same shared-parser value tree.
+// Type erasure only breaks the recursive SwiftUI body type for list/quote
+// children; sources never provide view factories or alternate renderers.
+private struct MarkdownPreparedBlocksView: View {
+    let blocks: [MarkdownBlock]
+    var trailingTimestamp: String? = nil
+    @Environment(\.appTextScale) private var textScale
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppTypography.paragraphSpacing * textScale) {
+            // Empty trailing quote/list content still owns its one logical
+            // message time. The outer document uses this same path, not a copy.
             if blocks.isEmpty, let trailingTimestamp {
                 MarkdownInlineText(text: "", trailingTimestamp: trailingTimestamp)
             }
             ForEach(blocks) { block in
                 let timestamp = block.id == blocks.last?.id ? trailingTimestamp : nil
                 switch block.kind {
-                case .markdown(let text):
+                case .paragraph(let text):
                     MarkdownInlineText(text: text, trailingTimestamp: timestamp)
                 case .sourceNote(let text):
                     MarkdownTrailingDate(timestamp: timestamp) {
                         MarkdownInlineText(text: text)
                             .font(AppTypography.metadata.weight(.semibold))
                             .foregroundStyle(AppAppearance.accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 4))
                     }
                 case .heading(let level, let text):
@@ -5537,75 +5541,23 @@ struct MarkdownLikeText: View {
                 }
             }
         }
-        .font(bodyFont)
-        .lineSpacing(AppTypography.lineSpacing * textScale)
-        .tint(AppAppearance.accent)
-        .lineLimit(nil)
-        .multilineTextAlignment(.leading)
-        .environment(\.preparedMarkdownInline, document?.inline ?? [:])
-        .environment(\.markdownAssistantTypography, assistantTypography)
-        .task(id: source) {
-            if prepared?.source == source { return }
-            if let cached = MarkdownRenderCache.shared.cached(source) { prepared = cached; return }
-            do {
-                let source = source
-                let result = try await RemoteIMBackgroundWork.parse { MarkdownRenderCache.shared.prepare(source) }
-                guard !Task.isCancelled else { return }
-                prepared = result
-            } catch { }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        // 普通态长按统一交给 MessageActionDialog。这里启用系统选择会优先弹出
-        // Copy / Share…，绕过 MaiChat 的自绘菜单；需要选字时由“选择”动作切换到
-        // 不触发系统菜单的文本视图 MenuSuppressingTextView。
     }
 }
 
-private struct MarkdownBlock: Identifiable, Sendable {
-    let id = UUID()
-    let kind: MarkdownBlockKind
-}
+private typealias MarkdownBlock = MarkdownBlockPresentation
+private typealias MarkdownList = MarkdownListPresentation
+private typealias MarkdownTable = MarkdownTablePresentation
 
-private enum MarkdownBlockKind: Sendable {
-    case markdown(String)
-    case sourceNote(String)
-    case heading(level: Int, text: String)
-    case list(MarkdownList)
-    case code(language: String, text: String, lineCount: Int)
-    case table(MarkdownTable)
-    case quote(MarkdownQuotePresentation)
-    case divider
-}
-
-private struct MarkdownList: Sendable {
-    let items: [MarkdownListItem]
-}
-
-private struct MarkdownListItem: Identifiable, Sendable {
-    let id = UUID()
-    var text: String
-    var marker: String = "•"
-    var indent: Int = 0
-    var isChecked: Bool? = nil
-}
-
-private struct MarkdownTable: Sendable {
-    let headers: [String]
-    let rows: [[String]]
-    init(headers: [String], rows: [[String]]) {
-        self.headers = headers
-        self.rows = rows
-    }
+private extension MarkdownTablePresentation {
     func columnWidths(family: AppFontFamily) -> [CGFloat] {
-        // 语义缓存不存字形宽度。字体变化时按所选字体测量，不能沿用系统字形的列宽。
         let count = max(headers.count, rows.map(\.count).max() ?? 0)
         return (0..<count).map { column in
-            let values = [headers[safe: column] ?? ""] + rows.map { $0[safe: column] ?? "" }
+            let values: [MarkdownInlineContent] = [headers[safe: column] ?? ""] + rows.map { $0[safe: column] ?? "" }
             let font = AppTypography.uiFont(.body, weight: .semibold, scale: 1, family: family)
-            let longest = values.flatMap { value in
-                String(MarkdownInlinePresentation.parse(value).characters).components(separatedBy: .newlines)
-            }.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-            // 基准测量只做一次；呈现时统一乘当前比例。长列可横向滚动，避免挤窄数字和中英文。
+            // These are already-decoded runs. Re-parsing here would activate
+            // literal escapes and duplicate the background parser on UI.
+            let longest = values.flatMap { $0.text.components(separatedBy: .newlines) }
+                .map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
             return min(260, max(112, ceil(longest) + 24))
         }
     }
@@ -5628,13 +5580,12 @@ private struct MarkdownTrailingDate<Content: View>: View {
 }
 
 private struct MarkdownInlineText: View {
-    let text: String
+    let text: MarkdownInlineContent
     var trailingTimestamp: String? = nil
-    @Environment(\.preparedMarkdownInline) private var inline
     @Environment(\.appTextScale) private var textScale
     @Environment(\.markdownAssistantTypography) private var assistantTypography
     var body: some View {
-        var rendered = MarkdownInlineStyling.apply(to: inline[text] ?? AttributedString(text), scale: textScale)
+        var rendered = MarkdownInlineStyling.apply(to: text.attributed, scale: textScale)
         if let trailingTimestamp {
             var date = AttributedString("  · " + trailingTimestamp)
             date.font = AppTypography.resolved(AppTypography.metadata.weight(.semibold), scale: textScale)
@@ -5649,7 +5600,7 @@ private struct MarkdownInlineText: View {
 }
 
 private struct MarkdownQuoteView: View {
-    let quote: MarkdownQuotePresentation
+    let quote: MarkdownQuoteBlockPresentation
     var trailingTimestamp: String? = nil
     @Environment(\.markdownAssistantTypography) private var assistantTypography
 
@@ -5682,8 +5633,8 @@ private struct MarkdownQuoteView: View {
                     .font(AppTypography.detail.weight(.semibold))
                     .foregroundStyle(accent)
             }
-            if !quote.text.isEmpty || trailingTimestamp != nil {
-                MarkdownInlineText(text: quote.text, trailingTimestamp: trailingTimestamp)
+            if !quote.blocks.isEmpty || trailingTimestamp != nil {
+                AnyView(MarkdownPreparedBlocksView(blocks: quote.blocks, trailingTimestamp: trailingTimestamp))
                     .foregroundStyle(RemoteIMStyle.textSecondary)
             }
         }
@@ -5700,7 +5651,7 @@ private struct MarkdownQuoteView: View {
 
 private struct MarkdownHeadingView: View {
     let level: Int
-    let text: String
+    let text: MarkdownInlineContent
     var trailingTimestamp: String? = nil
     @Environment(\.markdownAssistantTypography) private var assistantTypography
 
@@ -5722,7 +5673,7 @@ private struct MarkdownListView: View {
 
     @Environment(\.appTextScale) private var textScale
     var body: some View {
-        VStack(alignment: .leading, spacing: AppTypography.lineSpacing * textScale) {
+        VStack(alignment: .leading, spacing: (list.isTight ? AppTypography.lineSpacing : AppTypography.paragraphSpacing) * textScale) {
             ForEach(list.items) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Group {
@@ -5737,14 +5688,12 @@ private struct MarkdownListView: View {
                     }
                     .font(AppTypography.body)
                     .frame(minWidth: 16, alignment: .trailing)
-                    MarkdownInlineText(text: item.text,
-                        trailingTimestamp: item.id == list.items.last?.id ? trailingTimestamp : nil)
+                    AnyView(MarkdownPreparedBlocksView(blocks: item.blocks,
+                        trailingTimestamp: item.id == list.items.last?.id ? trailingTimestamp : nil))
                         .font(AppTypography.body)
                         .foregroundStyle(RemoteIMStyle.textPrimary)
-                        .lineSpacing(AppTypography.lineSpacing * textScale)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.leading, CGFloat(min(item.indent, 4)) * 12)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -5758,6 +5707,8 @@ private struct MarkdownCodeBlock: View {
     @State private var copied = false
     @State private var copyFeedbackID: UUID?
     @Environment(\.markdownAssistantTypography) private var assistantTypography
+
+    private var displayCode: String { code.hasSuffix("\n") ? String(code.dropLast()) : code }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -5794,7 +5745,7 @@ private struct MarkdownCodeBlock: View {
             .background(AppAppearance.tableHeader)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code.isEmpty ? " " : code)
+                Text(displayCode.isEmpty ? " " : displayCode)
                     .font(MarkdownCodeTypography.font(size: AppTypography.uiFont(.detail).pointSize))
                     .lineSpacing(4)
                     .foregroundStyle(RemoteIMStyle.textPrimary)
@@ -5843,7 +5794,8 @@ private struct MarkdownTableView: View {
                         tableCell(
                             table.headers[safe: column] ?? "",
                             isHeader: true,
-                            width: widths[column]
+                            width: widths[column],
+                            alignment: table.alignments[safe: column] ?? .unspecified
                         )
                     }
                 }
@@ -5854,7 +5806,8 @@ private struct MarkdownTableView: View {
                             tableCell(
                                 row[safe: column] ?? "",
                                 isHeader: false,
-                                width: widths[column]
+                                width: widths[column],
+                                alignment: table.alignments[safe: column] ?? .unspecified
                             )
                         }
                     }
@@ -5874,267 +5827,29 @@ private struct MarkdownTableView: View {
         }
     }
 
-    private func tableCell(_ text: String, isHeader: Bool, width: CGFloat) -> some View {
+    private func tableCell(_ text: MarkdownInlineContent, isHeader: Bool, width: CGFloat,
+                           alignment: MarkdownColumnAlignment) -> some View {
         MarkdownInlineText(text: text)
             .font(AppTypography.body.weight(isHeader ? .semibold : .regular))
             .foregroundStyle(RemoteIMStyle.textPrimary)
             .lineLimit(nil)
             .lineSpacing(AppTypography.lineSpacing * textScale)
-            .frame(width: max(1, width - 24), alignment: .topLeading)
+            .multilineTextAlignment(alignment == .center ? .center : alignment == .trailing ? .trailing : .leading)
+            .frame(width: max(1, width - 24), alignment: alignment == .center ? .top : alignment == .trailing ? .topTrailing : .topLeading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(width: width, alignment: .topLeading)
     }
 }
 
-/// 把一条 IM 文本拆为 Markdown、代码块和来源提示等可单独排版的段落。
-/// 扫描时先规范换行；遇到特殊段落先提交已累计正文，避免代码边界吞掉普通文字。
-private func parseMarkdownBlocks(_ source: String) -> [MarkdownBlock] {
-    let displayText = cleanRemoteIMMessageDisplayText(source)
-    let lines = displayText
-        .replacingOccurrences(of: "\r\n", with: "\n")
-        .replacingOccurrences(of: "\r", with: "\n")
-        .components(separatedBy: "\n")
-    var blocks: [MarkdownBlock] = []
-    var markdownLines: [String] = []
-    var index = 0
-
-    func flushMarkdown() {
-        let text = markdownLines
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        markdownLines.removeAll()
-        if !text.isEmpty {
-            blocks.append(MarkdownBlock(kind: .markdown(text)))
-        }
-    }
-
-    // 按原始行顺序扫描；每个分支必须消费至少一行，防止畸形输入造成死循环。
-    while index < lines.count {
-        let line = lines[index]
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if index == lines.count - 1, trimmed == "此消息来自 imcli" {
-            flushMarkdown()
-            blocks.append(MarkdownBlock(kind: .sourceNote(trimmed)))
-            index += 1
-            continue
-        }
-
-        if trimmed.hasPrefix("```") {
-            flushMarkdown()
-            let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            index += 1
-            var codeLines: [String] = []
-            while index < lines.count {
-                let codeLine = lines[index]
-                if codeLine.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("```") {
-                    index += 1
-                    break
-                }
-                codeLines.append(codeLine)
-                index += 1
-            }
-            blocks.append(
-                MarkdownBlock(
-                    kind: .code(
-                        language: language, text: codeLines.joined(separator: "\n"), lineCount: max(1, codeLines.count))
-                ))
-            continue
-        }
-
-        if trimmed.isEmpty {
-            flushMarkdown()
-            index += 1
-            continue
-        }
-
-        if trimmed.hasPrefix(">") {
-            flushMarkdown()
-            var quoteLines: [String] = []
-            while index < lines.count {
-                let quoted = lines[index].trimmingCharacters(in: .whitespaces)
-                guard quoted.hasPrefix(">") else { break }
-                let content = quoted.dropFirst()
-                quoteLines.append(String(content.first == " " ? content.dropFirst() : content))
-                index += 1
-            }
-            blocks.append(MarkdownBlock(kind: .quote(MarkdownQuotePresentation(quoteLines.joined(separator: "\n")))))
-            continue
-        }
-
-        let rule = trimmed.filter { !$0.isWhitespace }
-        if rule.count >= 3, let marker = rule.first, ["-", "*", "_"].contains(String(marker)),
-            rule.allSatisfy({ $0 == marker })
-        {
-            flushMarkdown()
-            blocks.append(MarkdownBlock(kind: .divider))
-            index += 1
-            continue
-        }
-
-        if let heading = parseMarkdownHeading(line) {
-            flushMarkdown()
-            blocks.append(MarkdownBlock(kind: .heading(level: heading.level, text: heading.text)))
-            index += 1
-            continue
-        }
-
-        if let parsed = parseMarkdownTable(lines: lines, startIndex: index) {
-            flushMarkdown()
-            blocks.append(MarkdownBlock(kind: .table(parsed.table)))
-            index = parsed.endIndex
-            continue
-        }
-
-        if let parsed = parseMarkdownList(lines: lines, startIndex: index) {
-            flushMarkdown()
-            blocks.append(MarkdownBlock(kind: .list(parsed.list)))
-            index = parsed.endIndex
-            continue
-        }
-
-        markdownLines.append(line)
-        index += 1
-    }
-
-    flushMarkdown()
-    return blocks.isEmpty ? [MarkdownBlock(kind: .markdown(displayText))] : blocks
-}
-
+// Strip only an actual leading transport marker. Whitespace belongs to the
+// Markdown grammar (especially indented code); do not globally trim the source.
 private func cleanRemoteIMMessageDisplayText(_ source: String) -> String {
-    var text = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    let invisibleAICLIPrefix = "\u{2063}\u{200B}\u{200C}\u{200D}\u{2063}"
-    if text.hasPrefix(invisibleAICLIPrefix) {
-        text.removeFirst(invisibleAICLIPrefix.count)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    for prefix in ["\u{2063}\u{200B}\u{200C}\u{200D}\u{2063}",
+                   "【AICLI 输出】", "[AICLI 输出]", "【AICLI输出】", "[AICLI输出]"] {
+        if source.hasPrefix(prefix) { return String(source.dropFirst(prefix.count)) }
     }
-    for prefix in ["【AICLI 输出】", "[AICLI 输出]", "【AICLI输出】", "[AICLI输出]"] {
-        if text.hasPrefix(prefix) {
-            text.removeFirst(prefix.count)
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
-    return text
-}
-
-private func parseMarkdownHeading(_ line: String) -> (level: Int, text: String)? {
-    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    var level = 0
-    for character in trimmed {
-        if character == "#" {
-            level += 1
-        } else {
-            break
-        }
-    }
-    guard level > 0, level <= 6 else { return nil }
-    let markerEnd = trimmed.index(trimmed.startIndex, offsetBy: level)
-    guard markerEnd < trimmed.endIndex, trimmed[markerEnd] == " " else { return nil }
-    let textStart = trimmed.index(after: markerEnd)
-    let headingText = String(trimmed[textStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !headingText.isEmpty else { return nil }
-    return (level, headingText)
-}
-
-private func parseMarkdownList(lines: [String], startIndex: Int) -> (list: MarkdownList, endIndex: Int)? {
-    guard parseMarkdownListItem(lines[startIndex]) != nil else { return nil }
-    var items: [MarkdownListItem] = []
-    var index = startIndex
-
-    while index < lines.count {
-        let line = lines[index]
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { break }
-
-        if let item = parseMarkdownListItem(line) {
-            items.append(item)
-            index += 1
-            continue
-        }
-
-        if line.first?.isWhitespace == true, !items.isEmpty {
-            items[items.count - 1].text += "\n" + trimmed
-            index += 1
-            continue
-        }
-
-        break
-    }
-
-    guard !items.isEmpty else { return nil }
-    return (MarkdownList(items: items), index)
-}
-
-private func parseMarkdownListItem(_ line: String) -> MarkdownListItem? {
-    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    let indent = line.prefix(while: { $0.isWhitespace }).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } / 2
-    for marker in ["- ", "* ", "+ "] {
-        if trimmed.hasPrefix(marker) {
-            let text = String(trimmed.dropFirst(marker.count))
-            if let task = MarkdownTaskPresentation.parse(text) {
-                return MarkdownListItem(text: task.text, indent: indent, isChecked: task.checked)
-            }
-            return MarkdownListItem(text: text, indent: indent)
-        }
-    }
-    let digits = trimmed.prefix(while: { $0.isASCII && $0.isNumber })
-    if !digits.isEmpty, digits.count <= 9 {
-        let suffix = trimmed.dropFirst(digits.count)
-        if suffix.hasPrefix(". ") || suffix.hasPrefix(") ") {
-            return MarkdownListItem(text: String(suffix.dropFirst(2)), marker: String(digits) + ".", indent: indent)
-        }
-    }
-    return nil
-}
-
-private func parseMarkdownTable(lines: [String], startIndex: Int) -> (table: MarkdownTable, endIndex: Int)? {
-    guard startIndex + 1 < lines.count else { return nil }
-    let headerLine = lines[startIndex]
-    let separatorLine = lines[startIndex + 1]
-    guard headerLine.contains("|"), isMarkdownTableSeparator(separatorLine) else { return nil }
-
-    let headers = splitMarkdownTableRow(headerLine)
-    guard !headers.isEmpty else { return nil }
-
-    var rows: [[String]] = []
-    var index = startIndex + 2
-    while index < lines.count {
-        let line = lines[index]
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, line.contains("|") else { break }
-        let cells = splitMarkdownTableRow(line)
-        guard !cells.isEmpty else { break }
-        rows.append(cells)
-        index += 1
-    }
-
-    return (MarkdownTable(headers: headers, rows: rows), index)
-}
-
-private func splitMarkdownTableRow(_ line: String) -> [String] {
-    var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.hasPrefix("|") {
-        trimmed.removeFirst()
-    }
-    if trimmed.hasSuffix("|") {
-        trimmed.removeLast()
-    }
-    return trimmed
-        .split(separator: "|", omittingEmptySubsequences: false)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-}
-
-private func isMarkdownTableSeparator(_ line: String) -> Bool {
-    let cells = splitMarkdownTableRow(line)
-    guard !cells.isEmpty else { return false }
-    return cells.allSatisfy { cell in
-        let compact = cell.replacingOccurrences(of: " ", with: "")
-        let hyphenCount = compact.filter { $0 == "-" }.count
-        return hyphenCount >= 3 && compact.allSatisfy { character in
-            character == "-" || character == ":"
-        }
-    }
+    return source
 }
 
 private extension Array {
