@@ -43,12 +43,45 @@ QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
     return QString();
 }
 
+QString fileAttachmentText(const RemoteIMFileAttachment& attachment) {
+    const QString displayName =
+        attachment.fileName.isEmpty() ? QFileInfo(attachment.localPath).fileName() : attachment.fileName;
+    QString subtitle;
+    QString icon = QStringLiteral("📄");
+    if (isGitDiffFile(attachment)) {
+        icon = QStringLiteral("Δ");
+        subtitle = QStringLiteral("代码 Diff · 点击查看");
+    } else if (isHtmlFile(attachment)) {
+        subtitle = QStringLiteral("HTML 文件，点击预览");
+    } else if (isMarkdownFile(attachment)) {
+        subtitle = QStringLiteral("Markdown 文件，点击预览");
+    } else if (isVideoFile(attachment)) {
+        icon = QStringLiteral("🎬");
+        const QString size = fileSizeText(attachment.sizeBytes);
+        subtitle =
+            size.isEmpty() ? QStringLiteral("视频，点击另存为") : QStringLiteral("视频 · %1，点击另存为").arg(size);
+    } else {
+        // 普通文件：无内嵌预览，点击直接另存为；有大小时一并展示。
+        const QString size = fileSizeText(attachment.sizeBytes);
+        subtitle =
+            size.isEmpty() ? QStringLiteral("文件，点击另存为") : QStringLiteral("文件 · %1，点击另存为").arg(size);
+    }
+    return QStringLiteral("%1 %2\n%3")
+        .arg(icon)
+        .arg(displayName.isEmpty() ? QStringLiteral("file") : displayName)
+        .arg(subtitle);
+}
+
 class ClickableImageLabel final : public QLabel {
 public:
     explicit ClickableImageLabel(QString imagePath, std::function<void(const QString&, QWidget*)> onClick,
                                  QWidget* parent = nullptr)
         : QLabel(parent), imagePath_(std::move(imagePath)), onClick_(std::move(onClick)) {
         setCursor(Qt::PointingHandCursor);
+    }
+
+    void setImagePath(const QString& path) {
+        imagePath_ = path;
     }
 
 protected:
@@ -332,6 +365,13 @@ QWidget* ConversationMessageView::createQuoteBlock(QWidget* parent) {
 ConversationMessageView::ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent)
     : QWidget(parent), presentation_(std::move(presentation)), actions_(std::move(actions)) {
     const RemoteIMMessage& message = presentation_.message;
+    const QString mediaPath = message.hasImage   ? message.image.localPath
+                              : message.hasVoice ? message.voice.localPath
+                              : message.hasVideo ? message.video.localPath
+                                                 : message.file.localPath;
+    attachmentState_ = presentation_.attachmentState.value_or(mediaPath.trimmed().isEmpty() ? AttachmentState::Pending
+                                                                                            : AttachmentState::Ready);
+
     if (presentation_.logicalMessageId.isEmpty()) presentation_.logicalMessageId = message.id;
     setProperty("logicalMessageId", presentation_.logicalMessageId);
     setProperty("messageFragmentId", message.id);
@@ -425,8 +465,12 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         {
             auto* imageLabel = new ClickableImageLabel(
                 message.image.localPath,
-                [this](const QString& path, QWidget* source) { openImagePreview(path, source); }, bubble);
+                [this](const QString& path, QWidget* source) {
+                    if (activateAttachment()) openImagePreview(path, source);
+                },
+                bubble);
             imageLabel->setObjectName(QStringLiteral("messageImageLabel"));
+            image_ = imageLabel;
             // 高分屏（DPR>1）按物理分辨率解码并声明
             // DPR，否则缩略图被绘制层二次放大而发虚； 控件尺寸用逻辑值（物理尺寸 /
             // DPR）。
@@ -436,13 +480,6 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             imageLabel->setAlignment((outgoing ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::AlignVCenter);
             // 先按目标尺寸占位，避免解码回来时气泡高度突变把列表顶得乱跳。
             imageLabel->setMinimumSize((QSizeF(targetPixels) / thumbDpr).toSize());
-            // 共享图片加载器后台解码，GUI线程仅将结果贴回同一个QLabel。
-            MessageImageLoader::instance().loadInto(message.image.localPath, targetPixels, imageLabel,
-                                                    [imageLabel, thumbDpr] {
-                                                        imageLabel->setText(QStringLiteral("图片暂不可预览"));
-                                                        imageLabel->setMinimumSize(QSize(0, 0));
-                                                        Q_UNUSED(thumbDpr);
-                                                    });
             imageLabel->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(imageLabel, &QWidget::customContextMenuRequested, this, [this, imageLabel](const QPoint& position) {
                 showMediaMenu(imageLabel, position, MediaKind::Image);
@@ -453,6 +490,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         // 语音气泡：时长 + 点击用系统播放器打开。腾讯 IM 的语音多是 AMR/SILK，
         // Qt Multimedia 在 Windows 上不一定解得了，交给系统关联程序更可靠。
         auto* voiceButton = new QPushButton(bubble);
+        voice_ = voiceButton;
         voiceButton->setObjectName(QStringLiteral("messageVoiceButton"));
         voiceButton->setCursor(Qt::PointingHandCursor);
         const int seconds = qMax(1, message.voice.durationSeconds);
@@ -474,8 +512,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                 background: #f5f5f5;
             }
         )"));
-        connect(voiceButton, &QPushButton::clicked, this, [this, path = message.voice.localPath]() {
-            if (!isCurrent()) return;
+        connect(voiceButton, &QPushButton::clicked, this, [this]() {
+            if (!activateAttachment()) return;
+            const QString path = presentation_.message.voice.localPath;
             if (path.trimmed().isEmpty() || !QFile::exists(path)) {
                 AppMessageDialog::show(window(), AppMessageDialog::Kind::Warning, QStringLiteral("无法播放"),
                                        QStringLiteral("语音尚未下载完成或本地缓存已被清理。"));
@@ -492,6 +531,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         // 视频气泡：封面 + 中心播放角标，点击开播。封面拿不到（老消息、或生成失败）
         // 时退化成深色底 + 角标，仍然可点——不能因为没有封面就让视频打不开。
         auto* videoButton = new QPushButton(bubble);
+        video_ = videoButton;
         videoButton->setObjectName(QStringLiteral("messageVideoButton"));
         videoButton->setCursor(Qt::PointingHandCursor);
         videoButton->setFlat(true);
@@ -532,80 +572,53 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         // 老版 Mac 上传的封面可能就是占位图。本地视频存在时从原文件后台解码
         // 首帧，失败才沿用 SDK 封面；不改消息原文或下载状态，不在 UI 线程解码。
         const QSize targetPixels = (QSizeF(coverWidth, coverHeight) * coverDpr).toSize();
-        const auto showFrame = [videoButton, targetPixels, coverDpr, paintPlayBadge](const QPixmap& loaded) {
-            QPixmap composed = loaded.scaled(targetPixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            composed.setDevicePixelRatio(coverDpr);
-            paintPlayBadge(composed);
-            videoButton->setIcon(QIcon(composed));
+        refreshVideoFrame_ = [this, videoButton, targetPixels, coverDpr, paintPlayBadge, cover] {
+            videoButton->setIcon(QIcon(cover));
+            const auto generation = attachmentEpoch_;
+            const QPointer<ConversationMessageView> alive(this);
+            const auto showFrame = [alive, generation, videoButton, targetPixels, coverDpr,
+                                    paintPlayBadge](const QPixmap& loaded) {
+                if (!alive || alive->attachmentEpoch_ != generation) return;
+                QPixmap composed =
+                    loaded.scaled(targetPixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+                composed.setDevicePixelRatio(coverDpr);
+                paintPlayBadge(composed);
+                videoButton->setIcon(QIcon(composed));
+            };
+            const auto loadCover = [alive, generation, videoButton, targetPixels, showFrame] {
+                if (!alive || alive->attachmentEpoch_ != generation) return;
+                const QString path = alive->presentation_.message.video.coverPath;
+                if (!path.trimmed().isEmpty())
+                    MessageImageLoader::instance().load(path, targetPixels, videoButton, showFrame, {}, true);
+            };
+            const QString path = presentation_.message.video.localPath;
+            if (attachmentState_ == AttachmentState::Ready && !path.trimmed().isEmpty())
+                MessageImageLoader::instance().load(path, targetPixels, videoButton, showFrame, loadCover, true);
+            else
+                loadCover();
         };
-        const auto loadCover = [path = message.video.coverPath, targetPixels, videoButton, showFrame] {
-            if (!path.trimmed().isEmpty())
-                MessageImageLoader::instance().load(path, targetPixels, videoButton, showFrame, {}, true);
-        };
-        if (!message.video.localPath.trimmed().isEmpty())
-            MessageImageLoader::instance().load(message.video.localPath, targetPixels, videoButton, showFrame,
-                                                loadCover, true);
-        else
-            loadCover();
         videoButton->setFixedSize(coverWidth, coverHeight);
         UiPalette::setStyleSheet(videoButton, QStringLiteral("QPushButton#messageVideoButton { border: none; "
                                                              "padding: 0; background: transparent; }"));
-        const QString durationText = message.video.durationSeconds > 0
-                                         ? QStringLiteral("%1:%2")
-                                               .arg(message.video.durationSeconds / 60, 2, 10, QLatin1Char('0'))
-                                               .arg(message.video.durationSeconds % 60, 2, 10, QLatin1Char('0'))
-                                         : QString();
-        const QString sizeText = fileSizeText(message.video.sizeBytes);
-        QStringList parts;
-        if (!durationText.isEmpty()) parts << durationText;
-        if (!sizeText.isEmpty()) parts << sizeText;
-        videoButton->setToolTip(parts.isEmpty()
-                                    ? QStringLiteral("点击播放")
-                                    : QStringLiteral("点击播放 · %1").arg(parts.join(QStringLiteral(" · "))));
-        connect(videoButton, &QPushButton::clicked, this,
-                [this, attachment = message.video]() { openVideoPreview(attachment); });
+        connect(videoButton, &QPushButton::clicked, this, [this] {
+            if (activateAttachment()) openVideoPreview(presentation_.message.video);
+        });
         videoButton->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(videoButton, &QWidget::customContextMenuRequested, this, [this, videoButton](const QPoint& position) {
             showMediaMenu(videoButton, position, MediaKind::Video);
         });
         contentRow->addWidget(videoButton);
-        if (!parts.isEmpty()) {
-            auto* metaLabel = new QLabel(parts.join(QStringLiteral(" · ")), bubble);
-            UiZoom::setStyle(metaLabel, QStringLiteral("color: #737373; font-size: @metadata;"));
-            contentRow->addWidget(metaLabel);
-        }
+        videoMetadata_ = new QLabel(bubble);
+        UiZoom::setStyle(videoMetadata_, QStringLiteral("color:#737373;font-size:@metadata;"));
+        contentRow->addWidget(videoMetadata_);
     } else if (message.hasFile) {
         // 文件气泡优先使用用户可读名称，并按文档、差异、视频或普通文件选择打开行为。
         // 预览不可用时保留另存为入口，不把尚未下载的缓存路径当成可复制文件。
         auto* fileButton = new QPushButton(bubble);
+        file_ = fileButton;
         fileButton->setObjectName(QStringLiteral("messageFileButton"));
         fileButton->setCursor(Qt::PointingHandCursor);
-        const QString displayName =
-            message.file.fileName.isEmpty() ? QFileInfo(message.file.localPath).fileName() : message.file.fileName;
-        QString subtitle;
-        QString icon = QStringLiteral("📄");
-        if (isGitDiffFile(message.file)) {
-            icon = QStringLiteral("Δ");
-            subtitle = QStringLiteral("代码 Diff · 点击查看");
-        } else if (isHtmlFile(message.file)) {
-            subtitle = QStringLiteral("HTML 文件，点击预览");
-        } else if (isMarkdownFile(message.file)) {
-            subtitle = QStringLiteral("Markdown 文件，点击预览");
-        } else if (isVideoFile(message.file)) {
-            icon = QStringLiteral("🎬");
-            const QString size = fileSizeText(message.file.sizeBytes);
-            subtitle =
-                size.isEmpty() ? QStringLiteral("视频，点击另存为") : QStringLiteral("视频 · %1，点击另存为").arg(size);
-        } else {
-            // 普通文件：无内嵌预览，点击直接另存为；有大小时一并展示。
-            const QString size = fileSizeText(message.file.sizeBytes);
-            subtitle =
-                size.isEmpty() ? QStringLiteral("文件，点击另存为") : QStringLiteral("文件 · %1，点击另存为").arg(size);
-        }
-        fileButton->setText(QStringLiteral("%1 %2\n%3")
-                                .arg(icon)
-                                .arg(displayName.isEmpty() ? QStringLiteral("file") : displayName)
-                                .arg(subtitle));
+        fileButton->setText(fileAttachmentText(message.file));
         fileButton->setMinimumWidth(UiZoom::s(220));
         fileButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         UiZoom::setStyle(fileButton, QStringLiteral(R"(
@@ -624,7 +637,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                 background: #f5f5f5;
             }
         )"));
-        connect(fileButton, &QPushButton::clicked, this, [this, attachment = message.file]() {
+        connect(fileButton, &QPushButton::clicked, this, [this]() {
+            if (!activateAttachment()) return;
+            const auto& attachment = presentation_.message.file;
             if (isPreviewableDocument(attachment)) {
                 openFilePreview(attachment);
             } else {
@@ -737,6 +752,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
     if (outgoing) rowLayout->addStretch(1);
     rowLayout->addLayout(bubbleRow);
+    refreshAttachment();
 }
 
 void ConversationMessageView::applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded) {
@@ -827,8 +843,14 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     menu.reply = actions_.reply;
     menu.forward = actions_.forward;
     const auto& message = presentation_.message;
+    if (attachmentState_ != AttachmentState::Ready) {
+        ConversationMessageActions::populate(popup, source, menu);
+        popup.exec(source->mapToGlobal(position));
+        return;
+    }
+    menu.isCurrent = attachmentLease();
     if (kind == MediaKind::Image) {
-        menu.copy = [this, path = message.image.localPath, current = actionLease()] {
+        menu.copy = [this, path = message.image.localPath, current = attachmentLease()] {
             ConversationMessageActions::copyImage(path, this, current);
         };
         if (actions_.previewImage)
@@ -841,7 +863,7 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     } else if (kind == MediaKind::Video) {
         if (actions_.previewVideo) menu.preview = [this, video = message.video] { openVideoPreview(video); };
     } else if (kind == MediaKind::File) {
-        menu.copy = [this, path = message.file.localPath, current = actionLease()] {
+        menu.copy = [this, path = message.file.localPath, current = attachmentLease()] {
             ConversationMessageActions::copyFile(path, this, current);
         };
         if (actions_.previewFile && isPreviewableDocument(message.file))
@@ -991,4 +1013,188 @@ void ConversationMessageView::setPermissionState(ApprovalState state) {
     if (!presentation_.permission || presentation_.permission->state == state) return;
     presentation_.permission->state = state;
     rebuildPermissionControls();
+}
+
+bool ConversationMessageView::activateAttachment() {
+    if (!isCurrent()) return false;
+    if (attachmentState_ == AttachmentState::Ready) return true;
+    if (attachmentState_ == AttachmentState::Failed && actions_.retryAttachment) actions_.retryAttachment();
+    return false;
+}
+
+std::function<bool()> ConversationMessageView::attachmentLease() const {
+    const QPointer<ConversationMessageView> owner(const_cast<ConversationMessageView*>(this));
+    const quint64 epoch = attachmentEpoch_;
+    const auto current = actionLease();
+    return [owner, epoch, current] { return owner && owner->attachmentEpoch_ == epoch && current(); };
+}
+
+bool ConversationMessageView::updateAttachment(const RemoteIMMessage& value, AttachmentState state) {
+    const auto& old = presentation_.message;
+    if (value.id != old.id || value.hasImage != old.hasImage || value.hasVoice != old.hasVoice ||
+        value.hasVideo != old.hasVideo || value.hasFile != old.hasFile || (!image_ && !voice_ && !video_ && !file_))
+        return false;
+    const bool same =
+        old.image.localPath == value.image.localPath && old.image.width == value.image.width &&
+        old.image.height == value.image.height && old.image.sizeBytes == value.image.sizeBytes &&
+        old.voice.localPath == value.voice.localPath && old.voice.durationSeconds == value.voice.durationSeconds &&
+        old.file.localPath == value.file.localPath && old.file.fileName == value.file.fileName &&
+        old.file.mimeType == value.file.mimeType && old.file.sizeBytes == value.file.sizeBytes &&
+        old.video.localPath == value.video.localPath && old.video.coverPath == value.video.coverPath &&
+        old.video.fileName == value.video.fileName && old.video.durationSeconds == value.video.durationSeconds &&
+        old.video.sizeBytes == value.video.sizeBytes;
+    if (same && attachmentState_ == state) return true;
+    auto& target = presentation_.message;
+    target.image = value.image;
+    target.voice = value.voice;
+    target.video = value.video;
+    target.file = value.file;
+    attachmentState_ = state;
+    presentation_.attachmentState = state;
+    ++attachmentEpoch_;
+    refreshAttachment();
+    updateGeometry();
+    return true;
+}
+
+void ConversationMessageView::refreshAttachment() {
+    if (!image_ && !voice_ && !video_ && !file_) return;
+    const auto& message = presentation_.message;
+    const QString path = image_   ? message.image.localPath
+                         : voice_ ? message.voice.localPath
+                         : video_ ? message.video.localPath
+                                  : message.file.localPath;
+    if (attachmentState_ == AttachmentState::Ready && (path.trimmed().isEmpty() || path.contains(QChar(0))))
+        attachmentState_ = AttachmentState::Failed;
+    presentation_.attachmentState = attachmentState_;
+    const bool ready = attachmentState_ == AttachmentState::Ready;
+    const bool failed = attachmentState_ == AttachmentState::Failed;
+    const auto cursor = ready || (failed && bool(actions_.retryAttachment)) ? Qt::PointingHandCursor : Qt::ArrowCursor;
+    if (image_) {
+        auto* label = static_cast<ClickableImageLabel*>(image_);
+        label->setImagePath(path);
+        label->setCursor(cursor);
+        label->setToolTip(failed && actions_.retryAttachment ? QStringLiteral("加载失败，点击重试") : QString());
+        label->setProperty("attachmentState", ready    ? QStringLiteral("ready")
+                                              : failed ? QStringLiteral("failed")
+                                                       : QStringLiteral("pending"));
+        label->setProperty("pendingImageKey", QStringLiteral("media-update-%1").arg(attachmentEpoch_));
+        label->setPixmap(QPixmap());
+        label->setText(failed ? QStringLiteral("图片加载失败") : QStringLiteral("正在加载图片…"));
+        if (ready) {
+            const QPointer<ConversationMessageView> owner(this);
+            const quint64 epoch = attachmentEpoch_;
+            const QSize pixels = (QSizeF(UiZoom::s(280), UiZoom::s(200)) * label->devicePixelRatioF()).toSize();
+            MessageImageLoader::instance().load(
+                path, pixels, label,
+                [owner, epoch, label](const QPixmap& image) {
+                    if (owner && owner->attachmentEpoch_ == epoch) label->setPixmap(image);
+                },
+                [owner, epoch] {
+                    if (!owner || owner->attachmentEpoch_ != epoch) return;
+                    owner->attachmentState_ = AttachmentState::Failed;
+                    owner->refreshAttachment();
+                });
+        }
+    }
+    if (voice_) {
+        voice_->setCursor(cursor);
+        const int seconds = qMax(1, message.voice.durationSeconds);
+        voice_->setText(ready    ? QStringLiteral("🔊 语音 %1\"").arg(seconds)
+                        : failed ? QStringLiteral("语音加载失败")
+                                 : QStringLiteral("正在加载语音…"));
+        voice_->setMinimumWidth(UiZoom::s(120 + qMin(seconds, 30) * 4));
+    }
+    if (file_) {
+        file_->setCursor(cursor);
+        file_->setText(ready
+                           ? fileAttachmentText(message.file)
+                           : QStringLiteral("📄 %1\n%2")
+                                 .arg(message.file.fileName.isEmpty() ? QStringLiteral("附件") : message.file.fileName,
+                                      failed ? QStringLiteral("附件加载失败") : QStringLiteral("正在加载附件…")));
+    }
+    if (video_) {
+        video_->setCursor(cursor);
+        video_->setProperty("pendingImageKey", QStringLiteral("media-update-%1").arg(attachmentEpoch_));
+        if (refreshVideoFrame_) refreshVideoFrame_();
+        QStringList parts;
+        if (message.video.durationSeconds > 0)
+            parts << QStringLiteral("%1:%2")
+                         .arg(message.video.durationSeconds / 60, 2, 10, QLatin1Char('0'))
+                         .arg(message.video.durationSeconds % 60, 2, 10, QLatin1Char('0'));
+        const QString size = fileSizeText(message.video.sizeBytes);
+        if (!size.isEmpty()) parts << size;
+        if (!ready) parts << (failed ? QStringLiteral("视频加载失败") : QStringLiteral("正在加载视频…"));
+        videoMetadata_->setText(parts.join(QStringLiteral(" · ")));
+        videoMetadata_->setVisible(!parts.isEmpty());
+        video_->setToolTip(ready ? (parts.isEmpty()
+                                        ? QStringLiteral("点击播放")
+                                        : QStringLiteral("点击播放 · %1").arg(parts.join(QStringLiteral(" · "))))
+                                 : parts.join(QStringLiteral(" · ")));
+    }
+}
+
+void ConversationMessageView::updatePermission(std::optional<Permission> permission) {
+    if (permission && permission->targetId.isEmpty()) permission.reset();
+    bool same = bool(permission) == bool(presentation_.permission);
+    if (same && permission) {
+        const auto& old = *presentation_.permission;
+        same = old.targetId == permission->targetId && old.choices.size() == permission->choices.size();
+        for (int index = 0; same && index < old.choices.size(); ++index)
+            same = old.choices[index].kind == permission->choices[index].kind &&
+                   old.choices[index].key == permission->choices[index].key &&
+                   old.choices[index].title == permission->choices[index].title;
+    }
+    if (same) {
+        if (permission) setPermissionState(permission->state);
+        return;
+    }
+    presentation_.permission = std::move(permission);
+    const auto& message = presentation_.message;
+    const bool outgoing = message.direction == RemoteIMMessageDirection::Outgoing;
+    const bool hasTool = presentation_.tool.has_value() || message.hasToolCard;
+    const bool hasPermission = presentation_.permission.has_value();
+    auto* column = static_cast<QVBoxLayout*>(bubble_->layout());
+    if (hasPermission && !outgoing && !permissionHost_) {
+        permissionHost_ = new QWidget(bubble_);
+        auto* controls = new QVBoxLayout(permissionHost_);
+        controls->setContentsMargins(0, 0, 0, 0);
+        controls->setSpacing(7);
+        int position = time_ ? column->indexOf(time_) : column->count();
+        if (text_ && (message.hasImage || message.hasFile) && !message.captionAbove) position = column->indexOf(text_);
+        column->insertWidget(qMax(0, position), permissionHost_);
+    } else if (!hasPermission && permissionHost_) {
+        permissionHost_->setEnabled(false);
+        permissionHost_->hide();
+        for (auto* child : permissionHost_->findChildren<QWidget*>())
+            child->setObjectName(QStringLiteral("expiredPermissionControl"));
+        column->removeWidget(permissionHost_);
+        permissionHost_->deleteLater();
+        permissionHost_ = nullptr;
+    }
+    const bool inlineTime =
+        !message.hasImage && !message.hasVoice && !message.hasVideo && !message.hasFile && !hasTool && !hasPermission;
+    if (inlineTime != inlineTimestamp_) {
+        const QString timestamp = presentation_.timestamp;
+        setTimestamp({});
+        inlineTimestamp_ = inlineTime;
+        setTimestamp(timestamp);
+    }
+    const bool compact = outgoing && !hasTool && !presentation_.quote && !hasPermission && !message.hasImage &&
+                         !message.hasFile && !message.hasVideo && !message.hasVoice;
+    const bool expanded = hasTool || hasPermission ||
+                          (!message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice &&
+                           (!outgoing || message.text.size() >= 50 || message.text.contains(QLatin1Char('\n'))));
+    bubble_->setProperty("compactTextBubble", compact);
+    bubble_->setProperty("expandedTextBubble", expanded);
+    const int vertical = UiZoom::s(8);
+    const int optical =
+        compact
+            ? qMin(vertical, qRound(UiZoom::textPixels(UiZoom::TextRole::Body) * TypographyTokens::kLineGapRatio / 2))
+            : 0;
+    column->setContentsMargins(bubble_->property("fullWidthBody").toBool() ? 0 : UiZoom::s(14), vertical + optical,
+                               UiZoom::s(14), vertical - optical);
+    updateActions(actions_);
+    setAvailableWidth(presentation_.availableWidth);
+    updateGeometry();
 }

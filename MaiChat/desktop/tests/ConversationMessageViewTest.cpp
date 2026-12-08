@@ -20,6 +20,8 @@
 #include <type_traits>
 #include <QMouseEvent>
 #include <QtMath>
+#include <QDesktopServices>
+#include <QUrl>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentToolDetailRow.h"
@@ -28,6 +30,16 @@
 #include "markdown/MarkdownLayout.h"
 #include "ui/ConversationMessageActions.h"
 #include "widgets/ActionPopup.h"
+
+class OwnedFileUrlReceiver final : public QObject {
+    Q_OBJECT
+public:
+    QUrl value;
+public slots:
+    void receive(const QUrl& url) {
+        value = url;
+    }
+};
 
 class ConversationMessageViewTest : public QObject {
     Q_OBJECT
@@ -55,6 +67,11 @@ private slots:
     void permissionStateUpdatesKeepTheBody();
     void deferredQuoteDoesNotReviveAfterRebind();
     void typedToolFieldsUseTheHostPagingBoundary();
+    void pendingImageHasAnExplicitStablePlaceholder();
+    void lateAttachmentValuesKeepTheirRow_data();
+    void lateAttachmentValuesKeepTheirRow();
+    void livePermissionAttachesAndRetractsWithoutRebuildingContent();
+    void latePermissionMovesInlineTimeWithoutReplacingBody();
 };
 
 static ConversationMessageView::Presentation textPresentation();
@@ -78,6 +95,205 @@ void invokeCopy(Copy copy, const QString& path, QWidget* owner, const std::funct
         copy(path, owner);
 }
 }  // namespace
+
+void ConversationMessageViewTest::latePermissionMovesInlineTimeWithoutReplacingBody() {
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    auto* body = row.findChild<MarkdownLabel*>();
+    QVERIFY(body->plainText().endsWith(value.timestamp));
+    ConversationMessageView::Permission permission;
+    permission.targetId = "per_late_source";
+    permission.choices = {{ConversationMessageView::PermissionChoiceKind::Approve, "approved", "同意本次"},
+                          {ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
+    row.updatePermission(permission);
+    QCOMPARE(row.findChild<MarkdownLabel*>(), body);
+    QVERIFY(!body->plainText().contains(value.timestamp));
+    QVERIFY(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")));
+    row.updatePermission(std::nullopt);
+    QCOMPARE(row.findChild<MarkdownLabel*>(), body);
+    QVERIFY(body->plainText().endsWith(value.timestamp));
+    QVERIFY(!row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")));
+}
+
+void ConversationMessageViewTest::livePermissionAttachesAndRetractsWithoutRebuildingContent() {
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    ConversationToolPresentation tool;
+    tool.messageId = "msg_real";
+    tool.partId = value.message.id;
+    tool.toolName = "exec_command";
+    tool.state = "running";
+    tool.fields[ConversationToolField::Output].text = "owned output";
+    value.tool = tool;
+    value.quote = ConversationMessageView::Quote{"msg_quote", {}, "owned snapshot"};
+    QStringList targets;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.decidePermission = [&](const auto& decision) { targets.append(decision.targetId); };
+    ConversationMessageView row(value, actions);
+    auto* card = row.findChild<RemoteIMToolCardWidget*>();
+    auto* time = row.findChild<QLabel*>(QStringLiteral("messageTimeLabel"));
+    auto* quote = row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
+    QVERIFY(card && time && quote);
+    const auto before = row.actionLease();
+    ConversationMessageView::Permission permission;
+    permission.targetId = "per_live_actual";
+    permission.choices = {{ConversationMessageView::PermissionChoiceKind::Approve, "approved", "同意本次"},
+                          {ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
+    row.updatePermission(permission);
+    QVERIFY(!before());
+    auto* old = row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"));
+    QVERIFY(old);
+    old->click();
+    QCOMPARE(targets, QStringList({permission.targetId}));
+    const auto lease = row.actionLease();
+    permission.targetId = "per_second_actual";
+    row.updatePermission(permission);
+    QVERIFY(!lease());
+    old->click();
+    QCOMPARE(targets.size(), 1);
+    row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"))->click();
+    QCOMPARE(targets.last(), permission.targetId);
+    const auto active = row.actionLease();
+    row.updatePermission(std::nullopt);
+    QVERIFY(!active());
+    QVERIFY(!row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton")));
+    QCOMPARE(row.findChild<RemoteIMToolCardWidget*>(), card);
+    QCOMPARE(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")), time);
+    QCOMPARE(row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock")), quote);
+}
+
+void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow_data() {
+    QTest::addColumn<int>("kind");
+    QTest::newRow("image") << 0;
+    QTest::newRow("voice") << 1;
+    QTest::newRow("video") << 2;
+    QTest::newRow("file") << 3;
+}
+
+void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
+    QFETCH(int, kind);
+    QTemporaryDir directory;
+    const QString imagePath = directory.filePath(QStringLiteral("owned.png"));
+    QImage image(12, 8, QImage::Format_ARGB32);
+    image.fill(Qt::green);
+    QVERIFY(image.save(imagePath));
+    auto value = textPresentation();
+    value.message.hasImage = kind == 0;
+    value.message.hasVoice = kind == 1;
+    value.message.hasVideo = kind == 2;
+    value.message.hasFile = kind == 3;
+    value.attachmentState = ConversationMessageView::AttachmentState::Pending;
+    const QString object = kind == 0   ? QStringLiteral("messageImageLabel")
+                           : kind == 1 ? QStringLiteral("messageVoiceButton")
+                           : kind == 2 ? QStringLiteral("messageVideoButton")
+                                       : QStringLiteral("messageFileButton");
+    RemoteIMMessage ready = value.message;
+    QString expected;
+    if (kind == 0) {
+        ready.image = {imagePath, 12, 8, 100};
+        expected = imagePath;
+    }
+    if (kind == 1) {
+        expected = directory.filePath(QStringLiteral("owned.wav"));
+        QVERIFY(QFile::copy(QFINDTESTDATA("../../../MaiAgent/third_party/lame/testcase.wav"), expected));
+        ready.voice = {expected, 17};
+    }
+    if (kind == 2) {
+        expected = directory.filePath(QStringLiteral("owned.mp4"));
+        QVERIFY(QFile::copy(QFINDTESTDATA("../../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4"), expected));
+        ready.video = {expected, QStringLiteral("late.mp4"), imagePath, 42, 100};
+    }
+    if (kind == 3) {
+        expected = directory.filePath(QStringLiteral("owned.md"));
+        QFile file(expected);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("owned attachment");
+        file.close();
+        ready.file = {expected, QStringLiteral("late.md"), QStringLiteral("text/markdown"), 16};
+    }
+    int previews = 0, retries = 0;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.previewImage = [&](const QString& path, QWidget*) {
+        QCOMPARE(path, expected);
+        ++previews;
+    };
+    actions.previewVideo = [&](const auto& file) {
+        QCOMPARE(file.localPath, expected);
+        ++previews;
+    };
+    actions.previewFile = [&](const auto& file) {
+        QCOMPARE(file.localPath, expected);
+        QCOMPARE(file.fileName, QStringLiteral("late.md"));
+        ++previews;
+    };
+    actions.retryAttachment = [&] { ++retries; };
+    ConversationMessageView row(value, actions);
+    auto* control = row.findChild<QWidget*>(object);
+    QVERIFY(control);
+    auto* time = row.findChild<QLabel*>(QStringLiteral("messageTimeLabel"));
+    QVERIFY(time);
+    auto* body = row.findChild<MarkdownLabel*>();
+    const auto lease = row.actionLease();
+    QVERIFY(row.updateAttachment(ready, ConversationMessageView::AttachmentState::Ready));
+    QCOMPARE(row.findChild<QWidget*>(object), control);
+    QCOMPARE(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")), time);
+    QCOMPARE(row.findChild<MarkdownLabel*>(), body);
+    QVERIFY(lease());
+    OwnedFileUrlReceiver receiver;
+    if (kind == 1) QDesktopServices::setUrlHandler(QStringLiteral("file"), &receiver, "receive");
+    const auto reset = qScopeGuard([&] {
+        if (kind == 1) QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+    });
+    const auto activate = [&] {
+        if (auto* button = qobject_cast<QPushButton*>(control))
+            button->click();
+        else {
+            QMouseEvent event(QEvent::MouseButtonRelease, QPointF(1, 1), QPointF(1, 1), Qt::LeftButton, Qt::NoButton,
+                              Qt::NoModifier);
+            QApplication::sendEvent(control, &event);
+        }
+    };
+    if (kind == 0) {
+        auto* label = qobject_cast<QLabel*>(control);
+        QTRY_VERIFY(!label->pixmap().isNull());
+    }
+    activate();
+    if (kind == 1)
+        QCOMPARE(receiver.value.toLocalFile(), expected);
+    else
+        QCOMPARE(previews, 1);
+    auto foreign = ready;
+    foreign.id = QStringLiteral("different-fragment");
+    QVERIFY(!row.updateAttachment(foreign, ConversationMessageView::AttachmentState::Ready));
+    QVERIFY(row.updateAttachment(ready, ConversationMessageView::AttachmentState::Failed));
+    activate();
+    QCOMPARE(retries, 1);
+    QCOMPARE(row.findChild<QWidget*>(object), control);
+    QCOMPARE(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")), time);
+    if (kind == 0)
+        QCOMPARE(qobject_cast<QLabel*>(control)->text(), QStringLiteral("图片加载失败"));
+    else if (kind == 2)
+        QVERIFY(control->toolTip().contains(QStringLiteral("视频加载失败")));
+    else
+        QVERIFY(qobject_cast<QPushButton*>(control)->text().contains(QStringLiteral("加载失败")));
+}
+
+void ConversationMessageViewTest::pendingImageHasAnExplicitStablePlaceholder() {
+    auto value = textPresentation();
+    value.message.hasImage = true;
+    value.message.text.clear();
+    value.attachmentState = ConversationMessageView::AttachmentState::Pending;
+    ConversationMessageView row(value, {});
+    auto* image = row.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
+    QVERIFY(image);
+    QCOMPARE(image->text(), QStringLiteral("正在加载图片…"));
+    QVERIFY(image->minimumWidth() > 0 && image->minimumHeight() > 0);
+}
 
 void ConversationMessageViewTest::typedToolFieldsUseTheHostPagingBoundary() {
     auto value = textPresentation();

@@ -10,6 +10,7 @@
 
 class MarkdownLabel;
 class QLabel;
+class QPushButton;
 
 // Canonical IM message row. Local/remote Creator adapters supply the same DTO
 // and callbacks; the renderer knows no SDK, Core, session controller or storage.
@@ -18,6 +19,7 @@ class QLabel;
 class ConversationMessageView final : public QWidget {
 public:
     enum class ApprovalState { Available, Sending, Sent, Resolved, AutoDeclined };
+    enum class AttachmentState { Pending, Ready, Failed };
     struct Quote {
         QString targetId;  // Opaque source target: a real Core message ID or real SDK quote ID.
         QString sender;
@@ -50,6 +52,7 @@ public:
         std::optional<ConversationToolPresentation> tool;
         std::optional<Quote> quote;
         std::optional<Permission> permission;
+        std::optional<AttachmentState> attachmentState;
         bool toolExpanded = false;
         int availableWidth = 0;
     };
@@ -67,6 +70,7 @@ public:
         std::function<void(const PermissionDecision&)> decidePermission;
         std::function<void(bool)> toolExpansionChanged;
         std::function<void(const ConversationToolFieldRequest&)> loadToolField;
+        std::function<void()> retryAttachment;
     };
     // Ordinary host action injection, never a content/widget factory. Source
     // preparation owns any bounded Core read/download and completes on GUI.
@@ -91,6 +95,14 @@ public:
     std::function<bool()> actionLease() const;
     void setTimestamp(const QString& timestamp);
     void setPermissionState(ApprovalState state);
+    // Live requests may arrive after the tool/body row. Attach, replace or remove
+    // only the ordinary permission region; real target/choice changes expire old
+    // action leases without rebuilding any content/quote/time/media widgets.
+    void updatePermission(std::optional<Permission> permission);
+    // Same source fragment and attachment kind only. The host owns authenticated
+    // download, local-path authorization and owner fencing; no tokens/URLs or
+    // download work enter this component. Children/time/actions stay in place.
+    bool updateAttachment(const RemoteIMMessage& value, AttachmentState state);
     static void applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded);
 
 private:
@@ -99,6 +111,9 @@ private:
     void showMediaMenu(QWidget* source, const QPoint& position, MediaKind kind);
     QWidget* createQuoteBlock(QWidget* parent);
     void rebuildPermissionControls();
+    void refreshAttachment();
+    bool activateAttachment();
+    std::function<bool()> attachmentLease() const;
     void beginReplyTo(const RemoteIMMessage&);
     void openForwardDialog(const RemoteIMMessage&);
     void openImagePreview(const QString& path, QWidget* source);
@@ -113,6 +128,14 @@ private:
     QLabel* time_ = nullptr;
     bool inlineTimestamp_ = false;
     quint64 actionsEpoch_ = 1;
+    quint64 attachmentEpoch_ = 1;
+    AttachmentState attachmentState_ = AttachmentState::Pending;
+    QLabel* image_ = nullptr;
+    QPushButton* voice_ = nullptr;
+    QPushButton* video_ = nullptr;
+    QPushButton* file_ = nullptr;
+    QLabel* videoMetadata_ = nullptr;
+    std::function<void()> refreshVideoFrame_;
 };
 
 // Classification is shared with host preview routing; it performs no I/O.
