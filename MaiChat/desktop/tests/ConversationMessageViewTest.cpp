@@ -46,6 +46,13 @@ private slots:
     void streamingCodePreservesReadingState_data();
     void streamingCodePreservesReadingState();
     void replacementDoesNotRetainAnOldSelection();
+    void opaqueSourceTargetsDoNotRequireSdkIds_data();
+    void opaqueSourceTargetsDoNotRequireSdkIds();
+    void rebindExpiresOldActionsAndCopies_data();
+    void rebindExpiresOldActionsAndCopies();
+    void timestampMovesOnlyBetweenLogicalTailFragments();
+    void permissionStateUpdatesKeepTheBody();
+    void deferredQuoteDoesNotReviveAfterRebind();
 };
 
 static ConversationMessageView::Presentation textPresentation();
@@ -69,6 +76,204 @@ void invokeCopy(Copy copy, const QString& path, QWidget* owner, const std::funct
         copy(path, owner);
 }
 }  // namespace
+
+void ConversationMessageViewTest::opaqueSourceTargetsDoNotRequireSdkIds_data() {
+    QTest::addColumn<bool>("permission");
+    QTest::newRow("core-quote") << false;
+    QTest::newRow("core-permission") << true;
+}
+
+void ConversationMessageViewTest::opaqueSourceTargetsDoNotRequireSdkIds() {
+    QFETCH(bool, permission);
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    QVERIFY(!value.message.hasQuote && !value.message.hasApprovalRequest);
+    QVERIFY(value.message.quote.msgId.isEmpty() && value.message.approvalRequest.token.isEmpty());
+    if (permission) {
+        ConversationMessageView::Permission request;
+        request.targetId = QStringLiteral("per_actual-core-request");
+        request.choices = {
+            {ConversationMessageView::PermissionChoiceKind::Approve, QStringLiteral("approved"),
+             QStringLiteral("同意本次")},
+            {ConversationMessageView::PermissionChoiceKind::Reject, QStringLiteral("denied"), QStringLiteral("拒绝")}};
+        value.permission = request;
+    } else
+        value.quote = ConversationMessageView::Quote{QStringLiteral("msg_actual-core-target"), QStringLiteral("source"),
+                                                     QStringLiteral("real source snapshot")};
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    if (permission)
+        QVERIFY(row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton")));
+    else
+        QVERIFY(row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock")));
+}
+
+void ConversationMessageViewTest::rebindExpiresOldActionsAndCopies_data() {
+    QTest::addColumn<bool>("image");
+    QTest::newRow("image-aba") << true;
+    QTest::newRow("file-aba") << false;
+}
+
+void ConversationMessageViewTest::rebindExpiresOldActionsAndCopies() {
+    QFETCH(bool, image);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned.png"));
+    QImage pixels(2, 3, QImage::Format_ARGB32);
+    pixels.fill(Qt::blue);
+    QVERIFY(pixels.save(path));
+    bool available = true;
+    int oldReplies = 0, newReplies = 0;
+    ConversationMessageView::Actions first;
+    first.isCurrent = [&] { return available; };
+    first.reply = [&] { ++oldReplies; };
+    ConversationMessageView row(textPresentation(), first);
+    auto* body = row.findChild<MarkdownLabel*>();
+    body->selectAll();
+    const QString selection = body->selectedText();
+    const QPointer<QAction> oldRaw = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
+    const auto oldLease = row.actionLease();
+    ActionPopup oldMenu(&row);
+    ConversationMessageActions::Callbacks oldCallbacks;
+    oldCallbacks.isCurrent = oldLease;
+    oldCallbacks.reply = first.reply;
+    ConversationMessageActions::populate(oldMenu, &row, oldCallbacks);
+    auto* oldReply = oldMenu.findChild<QAction*>(QStringLiteral("messageReplyAction"));
+    QVERIFY(oldReply);
+    auto* pool = QThreadPool::globalInstance();
+    const int threads = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    QSemaphore entered, release;
+    pool->start([&] {
+        entered.release();
+        release.acquire();
+    });
+    const auto finish = qScopeGuard([&] {
+        release.release();
+        pool->waitForDone();
+        pool->setMaxThreadCount(threads);
+    });
+    QVERIFY(entered.tryAcquire(1, 2000));
+    QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
+    if (image)
+        ConversationMessageActions::copyImage(path, &row, oldLease);
+    else
+        ConversationMessageActions::copyFile(path, &row, oldLease);
+    available = false;
+    ConversationMessageView::Actions next;
+    next.isCurrent = [&] { return available; };
+    next.reply = [&] { ++newReplies; };
+    row.updateActions(next);
+    available = true;  // retained A->B->A, same mutable predicate returns true again
+    QVERIFY(!oldLease());
+    QVERIFY(row.actionLease()());
+    QCOMPARE(row.findChild<MarkdownLabel*>(), body);
+    QCOMPARE(body->selectedText(), selection);
+    oldReply->trigger();
+    QCOMPARE(oldReplies, 0);
+    QCOMPARE(newReplies, 0);
+    if (oldRaw) oldRaw->trigger();
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    auto* raw = row.findChild<QAction*>(QStringLiteral("copyOriginalDataAction"));
+    QVERIFY(raw);
+    QVERIFY(raw != oldRaw.data());
+    raw->trigger();
+    QCOMPARE(QApplication::clipboard()->text(), textPresentation().message.text);
+    QApplication::clipboard()->setText(QStringLiteral("owned sentinel"));
+    release.release();
+    QTRY_VERIFY(row.findChildren<QFutureWatcherBase*>().isEmpty());
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned sentinel"));
+    ActionPopup fresh(&row);
+    ConversationMessageActions::Callbacks freshCallbacks;
+    freshCallbacks.isCurrent = row.actionLease();
+    freshCallbacks.reply = next.reply;
+    ConversationMessageActions::populate(fresh, &row, freshCallbacks);
+    fresh.findChild<QAction*>(QStringLiteral("messageReplyAction"))->trigger();
+    QCOMPARE(newReplies, 1);
+    if (image)
+        ConversationMessageActions::copyImage(path, &row, row.actionLease());
+    else
+        ConversationMessageActions::copyFile(path, &row, row.actionLease());
+    QTRY_VERIFY(QApplication::clipboard()->mimeData() && QApplication::clipboard()->mimeData()->hasUrls());
+}
+
+void ConversationMessageViewTest::timestampMovesOnlyBetweenLogicalTailFragments() {
+    auto first = textPresentation();
+    auto second = first;
+    second.message.id = "part-tail";
+    second.timestamp.clear();
+    ConversationMessageView a(first, {}), b(second, {});
+    auto* bodyA = a.findChild<MarkdownLabel*>();
+    auto* bodyB = b.findChild<MarkdownLabel*>();
+    a.setTimestamp({});
+    b.setTimestamp(first.timestamp);
+    QCOMPARE(a.findChild<MarkdownLabel*>(), bodyA);
+    QCOMPARE(b.findChild<MarkdownLabel*>(), bodyB);
+    QVERIFY(!bodyA->plainText().contains(first.timestamp));
+    QVERIFY(bodyB->plainText().endsWith(first.timestamp));
+}
+
+void ConversationMessageViewTest::permissionStateUpdatesKeepTheBody() {
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    ConversationMessageView::Permission permission;
+    permission.targetId = "per_actual-request";
+    permission.choices = {{ConversationMessageView::PermissionChoiceKind::Approve, "approved", "同意本次"},
+                          {ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
+    value.permission = permission;
+    int decisions = 0;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.decidePermission = [&](const auto& decision) {
+        QCOMPARE(decision.targetId, permission.targetId);
+        QCOMPARE(decision.choiceKey, QStringLiteral("approved"));
+        ++decisions;
+    };
+    ConversationMessageView row(value, actions);
+    auto* body = row.findChild<MarkdownLabel*>();
+    auto* old = row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"));
+    QVERIFY(old);
+    old->click();
+    QCOMPARE(decisions, 1);
+    row.setPermissionState(ConversationMessageView::ApprovalState::Sending);
+    QCOMPARE(row.findChild<MarkdownLabel*>(), body);
+    QVERIFY(!row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton")));
+    QVERIFY(row.findChild<QLabel*>(QStringLiteral("approvalSentLabel")));
+    old->click();
+    QCOMPARE(decisions, 1);
+    row.setPermissionState(ConversationMessageView::ApprovalState::Available);
+    row.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"))->click();
+    QCOMPARE(decisions, 2);
+}
+
+void ConversationMessageViewTest::deferredQuoteDoesNotReviveAfterRebind() {
+    auto value = textPresentation();
+    value.quote = ConversationMessageView::Quote{"msg_actual-core", {}, "source snapshot"};
+    int oldCalls = 0, newCalls = 0;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.openQuote = [&](const QString&) { ++oldCalls; };
+    ConversationMessageView row(value, actions);
+    auto* quote = row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
+    QVERIFY(quote);
+    const auto release = [&] {
+        QMouseEvent event(QEvent::MouseButtonRelease, QPointF(1, 1), QPointF(1, 1), Qt::LeftButton, Qt::NoButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(quote, &event);
+    };
+    release();
+    actions.openQuote = [&](const QString& target) {
+        QCOMPARE(target, value.quote->targetId);
+        ++newCalls;
+    };
+    row.updateActions(actions);
+    QCoreApplication::processEvents();
+    QCOMPARE(oldCalls, 0);
+    QCOMPARE(newCalls, 0);
+    release();
+    QCoreApplication::processEvents();
+    QCOMPARE(newCalls, 1);
+}
 
 void ConversationMessageViewTest::streamingCodePreservesReadingState_data() {
     QTest::addColumn<bool>("keepSelection");
@@ -305,9 +510,8 @@ void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble() {
 
 void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
     auto value = textPresentation();
-    value.message.hasQuote = true;
-    value.message.quote.msgId = QStringLiteral("original-owned");
-    value.message.quote.digest = QStringLiteral("original snapshot");
+    value.quote =
+        ConversationMessageView::Quote{QStringLiteral("original-owned"), {}, QStringLiteral("original snapshot")};
     value.message.hasToolCard = true;
     value.toolCard =
         QJsonObject{{QStringLiteral("toolType"), QStringLiteral("commandExecution")},
@@ -320,7 +524,7 @@ void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
     ConversationMessageView row(value, actions);
     auto* quote = row.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
     QVERIFY(quote);
-    QCOMPARE(quote->property("quoteMsgId").toString(), value.message.quote.msgId);
+    QCOMPARE(quote->property("quoteTargetId").toString(), value.quote->targetId);
     auto* card = row.findChild<RemoteIMToolCardWidget*>();
     QVERIFY(card);
     QCOMPARE(card->card(), value.toolCard);
@@ -348,15 +552,20 @@ void ConversationMessageViewTest::approvalsUseProjectedState() {
     QFETCH(int, state);
     auto value = textPresentation();
     value.message.direction = RemoteIMMessageDirection::Incoming;
-    value.message.hasApprovalRequest = true;
-    value.message.approvalRequest.token = QStringLiteral("approval-owned");
-    value.message.approvalRequest.actions = {RemoteIMApprovalAction::ApproveOnce, RemoteIMApprovalAction::Reject};
-    value.approval = static_cast<ConversationMessageView::ApprovalState>(state);
+    ConversationMessageView::Permission permission;
+    permission.targetId = QStringLiteral("per-owned");
+    permission.choices = {
+        {ConversationMessageView::PermissionChoiceKind::Approve, QStringLiteral("approved"),
+         QStringLiteral("同意本次")},
+        {ConversationMessageView::PermissionChoiceKind::Reject, QStringLiteral("denied"), QStringLiteral("拒绝")}};
+    permission.state = static_cast<ConversationMessageView::ApprovalState>(state);
+    value.permission = permission;
     int decisions = 0;
     ConversationMessageView::Actions actions;
     actions.isCurrent = [] { return true; };
-    actions.approve = [&](RemoteIMApprovalAction action) {
-        QCOMPARE(action, RemoteIMApprovalAction::ApproveOnce);
+    actions.decidePermission = [&](const ConversationMessageView::PermissionDecision& decision) {
+        QCOMPARE(decision.targetId, QStringLiteral("per-owned"));
+        QCOMPARE(decision.choiceKey, QStringLiteral("approved"));
         ++decisions;
     };
     ConversationMessageView row(value, actions);

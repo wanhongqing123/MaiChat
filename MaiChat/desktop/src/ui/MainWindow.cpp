@@ -7663,7 +7663,23 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     presentation.timestamp = messageTimeText(message);
     presentation.toolCard = message.hasToolCard ? cachedImToolCardData(message) : QJsonObject{};
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
-    presentation.approval = approvalDisplayState(message);
+    if (message.hasQuote && !message.quote.digest.isEmpty())
+        presentation.quote =
+            ConversationMessageView::Quote{message.quote.msgId, message.quote.senderId, message.quote.digest};
+    if (message.hasApprovalRequest && message.approvalRequest.isValid()) {
+        ConversationMessageView::Permission request;
+        request.targetId = message.approvalRequest.token;
+        request.state = approvalDisplayState(message);
+        for (const auto action : message.approvalRequest.actions) {
+            const auto kind = action == RemoteIMApprovalAction::Reject
+                                  ? ConversationMessageView::PermissionChoiceKind::Reject
+                              : action == RemoteIMApprovalAction::ApprovePrefix
+                                  ? ConversationMessageView::PermissionChoiceKind::Remember
+                                  : ConversationMessageView::PermissionChoiceKind::Approve;
+            request.choices.append({kind, remoteIMApprovalActionWireName(action), remoteIMApprovalActionTitle(action)});
+        }
+        presentation.permission = request;
+    }
     presentation.availableWidth = messageBubbleMaximumWidth();
     ConversationMessageView::Actions actions;
     const QPointer<MainWindow> owner(this);
@@ -7705,8 +7721,12 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
         owner->expandedToolCards_.insert(id, expanded);
         if (owner->expandedToolCards_.size() > 4096) owner->expandedToolCards_.erase(owner->expandedToolCards_.begin());
     };
-    actions.approve = [owner, token = message.approvalRequest.token,
-                       messageId = message.id](RemoteIMApprovalAction action) {
+    actions.decidePermission = [owner, token = message.approvalRequest.token, allowed = message.approvalRequest.actions,
+                                messageId = message.id](const ConversationMessageView::PermissionDecision& decision) {
+        RemoteIMApprovalAction action;
+        if (decision.targetId != token || !remoteIMApprovalActionFromWireName(decision.choiceKey, &action) ||
+            !allowed.contains(action))
+            return;
         if (!owner || owner->submittingApprovalTokens_.contains(token) || owner->sentApprovalTokens_.contains(token) ||
             owner->resolvedApprovalTokens_.contains(token) || owner->autoDeclinedApprovalTokens_.contains(token))
             return;

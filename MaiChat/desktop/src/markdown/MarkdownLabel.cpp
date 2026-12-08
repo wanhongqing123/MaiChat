@@ -151,6 +151,10 @@ bool MarkdownLabel::isInteractionCurrent() const {
     return !runtime_->interactionCurrent || runtime_->interactionCurrent();
 }
 
+std::function<bool()> MarkdownLabel::interactionGuardSnapshot() const {
+    return runtime_->interactionCurrent ? runtime_->interactionCurrent : std::function<bool()>([] { return true; });
+}
+
 void MarkdownLabel::setTrailingNote(const QString& text, const QColor& color, int pixelSize) {
     returnLayoutToCache();
     runtime_->noteText = text;
