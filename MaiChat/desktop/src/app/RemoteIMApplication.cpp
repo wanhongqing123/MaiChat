@@ -573,6 +573,7 @@ void RemoteIMApplication::selectGroup(const QString& groupId) {
         })) return;
     setHumanTypingActive(false);
     selectedGroupId_ = id;
+    loadRecentGroupHistory(id);
     groupUnreadCounts_.remove(id);
     client_->markGroupRead(id, {});
     emit groupsChanged();
@@ -610,6 +611,7 @@ void RemoteIMApplication::refreshGroups() {
                 ++self->groupHistoryEpochs_[group.groupId];
                 self->groupMessages_.remove(group.groupId);
                 self->groupHistoryCursors_.remove(group.groupId);
+                self->recentGroupHistoryLoaded_.remove(group.groupId);
                 self->groupHasEarlierLocal_.remove(group.groupId);
                 self->pendingGroupPreviews_.remove(group.groupId);
                 self->groupUnreadCounts_.remove(group.groupId);
@@ -851,14 +853,9 @@ void RemoteIMApplication::fetchGroupHistoryPage(const QString& groupId, qint64 b
 }
 
 void RemoteIMApplication::loadRecentGroupHistory(const QString& groupId) {
-    if (!database_) return;
-    auto page = database_->groupMessagesBefore(groupId, std::numeric_limits<qint64>::max(), QStringLiteral("~"),
-                                               kGroupPageSize + 1);
-    const bool more = page.size() > kGroupPageSize;
-    if (more) page.removeFirst();
-    groupHasEarlierLocal_[groupId] = more;
-    if (!page.isEmpty()) groupHistoryCursors_[groupId] = {page.first().createdAtMillis, page.first().id};
-    groupMessages_[groupId] = std::move(page);
+    if (!database_ || recentGroupHistoryLoaded_.contains(groupId) || pendingGroupHistory_.contains(groupId)) return;
+    groupHasEarlierLocal_[groupId] = true;  // unknown until the bounded first page completes
+    loadEarlierGroupMessages(groupId, {});
 }
 
 void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion,
@@ -878,14 +875,16 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
         if (completion) completion(0, QStringLiteral("history_busy"));
         return;
     }
-    if (!database_ || !groupHasEarlierLocal_.value(group) || !groupHistoryCursors_.contains(group)) {
+    const bool initial = !recentGroupHistoryLoaded_.contains(group);
+    if (!database_ || (!initial && (!groupHasEarlierLocal_.value(group) || !groupHistoryCursors_.contains(group)))) {
         if (groupHasEarlierRemote_.value(group) && groupOlderSequence_.value(group) > 0)
             fetchGroupHistoryPage(group, groupOlderSequence_.value(group), std::move(completion), canceled);
         else if (completion)
-            completion(0, {});
+            completion(0, groupHistoryInFlight_.contains(group) ? QStringLiteral("history_busy") : QString());
         return;
     }
-    const auto cursor = groupHistoryCursors_.value(group);
+    const auto cursor = initial ? QPair<qint64, QString>{std::numeric_limits<qint64>::max(), QStringLiteral("~")}
+                                : groupHistoryCursors_.value(group);
     const auto profile = currentAccountProfile();
     const auto generation = connectionGeneration_;
     const auto query = messageQueryGeneration_->load();
@@ -908,7 +907,7 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
     const QPointer<RemoteIMApplication> self(this);
     auto* watcher = new QFutureWatcher<LocalGroupHistoryRows>(this);
     connect(watcher, &QFutureWatcher<LocalGroupHistoryRows>::finished, this,
-            [this, self, watcher, operation, group, cursor, profile, generation, query, epoch, deadline] {
+            [this, self, watcher, operation, group, cursor, initial, profile, generation, query, epoch, deadline] {
                 auto page = watcher->result();
                 watcher->deleteLater();
                 QObject::disconnect(operation->destroyed);
@@ -919,7 +918,8 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                 else if (deadline.hasExpired())
                     page.errorCode = QStringLiteral("history_timeout");
                 else if (connectionGeneration_ != generation || messageQueryGeneration_->load() != query ||
-                         groupHistoryEpochs_.value(group) != epoch || groupHistoryCursors_.value(group) != cursor ||
+                         groupHistoryEpochs_.value(group) != epoch ||
+                         (!initial && groupHistoryCursors_.value(group) != cursor) ||
                          current.loggedIn != profile.loggedIn || current.accountId != profile.accountId ||
                          current.imUserId != profile.imUserId)
                     page.errorCode = QStringLiteral("identity_changed");
@@ -928,6 +928,7 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                     const bool more = page.messages.size() > kGroupPageSize;
                     if (more) page.messages.removeFirst();
                     groupHasEarlierLocal_[group] = more;
+                    recentGroupHistoryLoaded_.insert(group);
                     if (!page.messages.isEmpty())
                         groupHistoryCursors_[group] = {page.messages.first().createdAtMillis, page.messages.first().id};
                     auto& items = groupMessages_[group];
@@ -949,8 +950,19 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                     QTimer::singleShot(0, this, [this, selected] {
                         if (state_.selectedPeerId() == selected) loadRecentPeerHistory(selected);
                     });
+                if (initial && page.errorCode == QStringLiteral("identity_changed") &&
+                    groupHistoryEpochs_.value(group) == epoch && !recentGroupHistoryLoaded_.contains(group) &&
+                    !disconnecting_)
+                    QTimer::singleShot(0, this, [this, group] { loadRecentGroupHistory(group); });
+                const QString selectedGroup = selectedGroupId_;
+                if (!selectedGroup.isEmpty() && !recentGroupHistoryLoaded_.contains(selectedGroup) &&
+                    !pendingGroupHistory_.contains(selectedGroup) && !disconnecting_)
+                    QTimer::singleShot(0, this, [this, selectedGroup] {
+                        if (selectedGroupId_ == selectedGroup) loadRecentGroupHistory(selectedGroup);
+                    });
                 auto done = std::move(operation->done);
                 if (done) done(count, page.errorCode);
+                if (self) emit self->groupLocalHistoryFinished(group, page.errorCode.isEmpty());
             });
     watcher->setFuture(
         QtConcurrent::run(messageQueryPool_, [source = std::move(source), group, cursor, canceled, deadline]() mutable {
@@ -1185,6 +1197,12 @@ void RemoteIMApplication::loadEarlierMessages(const QString& peerId, HistoryPage
                     if (state_.selectedPeerId() == selected) loadRecentPeerHistory(selected);
                 });
             }
+            const QString selectedGroup = selectedGroupId_;
+            if (!selectedGroup.isEmpty() && !recentGroupHistoryLoaded_.contains(selectedGroup) &&
+                !pendingGroupHistory_.contains(selectedGroup) && !disconnecting_)
+                QTimer::singleShot(0, this, [this, selectedGroup] {
+                    if (selectedGroupId_ == selectedGroup) loadRecentGroupHistory(selectedGroup);
+                });
             auto done = std::move(operation->done);
             if (done) done(added, page.errorCode);
         });

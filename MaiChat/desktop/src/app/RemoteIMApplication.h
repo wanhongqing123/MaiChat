@@ -151,6 +151,9 @@ public:
     bool sendGroupText(const QString& groupId, const QString& text);
     void loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion = {},
                                   std::shared_ptr<std::atomic_bool> canceled = {});
+    bool isGroupHistoryLoading(const QString& groupId) const {
+        return pendingGroupHistory_.contains(groupId) || groupHistoryInFlight_.contains(groupId);
+    }
 
     void connectToService(int sdkAppId, const QString& userSig);
     void disconnectFromService(RemoteIMCompletion completion = {});
@@ -275,6 +278,9 @@ signals:
     void friendRequestSent();
     void groupsChanged();
     void groupHistoryFinished(const QString& groupId, bool ok);
+    // Local completion is distinct from initial SDK history readiness used by
+    // ordinary group tools. It also releases a busy upward UI intent on cancel.
+    void groupLocalHistoryFinished(const QString& groupId, bool ok);
     // 远程桌面信令：借道 IM 文本通道，但不入库、不进消息列表、不计未读。
     // 由 UI 层转交给 RemoteDesktopController 处理。
     void remoteDesktopSignalReceived(const QString& fromUserId, const QString& text);
@@ -362,6 +368,7 @@ private:
     // isolated roaming arrivals, exactly like private historyPageCursors_.
     QHash<QString, QPair<qint64, QString>> groupHistoryCursors_;
     QSet<QString> pendingGroupHistory_;
+    QSet<QString> recentGroupHistoryLoaded_;
     QHash<QString, quint64> groupHistoryEpochs_;
     void loadRecentGroupHistory(const QString& groupId);
     QHash<QString, bool> groupHasEarlierRemote_;

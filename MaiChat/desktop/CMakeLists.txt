@@ -1983,6 +1983,11 @@ target_link_libraries(tim_sdk_remote_im_client_test PRIVATE remote_im_core Qt6::
 add_executable(markdown_renderer_test tests/MarkdownRendererTest.cpp)
 target_link_libraries(markdown_renderer_test PRIVATE remote_im_core Qt6::Test)
 
+add_executable(group_automatic_history_test tests/GroupAutomaticHistoryTest.cpp)
+target_link_libraries(group_automatic_history_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
+add_test(NAME group_automatic_history_test COMMAND group_automatic_history_test)
+set_tests_properties(group_automatic_history_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Owned, headless keyset/order regression for ordinary group history.
 add_executable(group_history_order_test tests/GroupHistoryOrderTest.cpp)
 target_link_libraries(group_history_order_test PRIVATE remote_im_desktop_app Qt6::Test)

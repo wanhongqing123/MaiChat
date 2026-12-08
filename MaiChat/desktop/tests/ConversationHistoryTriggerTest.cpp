@@ -50,6 +50,7 @@ void ConversationHistoryTriggerTest::modifiedAndHorizontalWheelsDoNotLoad() {
     QApplication::sendEvent(area.viewport(), &event);
     QTest::qWait(10);
     QCOMPARE(loads, 0);
+    QCOMPARE(trigger.userRevision(), quint64(0));
 }
 
 void ConversationHistoryTriggerTest::onlyUpwardIntentLoads() {
@@ -62,6 +63,7 @@ void ConversationHistoryTriggerTest::onlyUpwardIntentLoads() {
     bar->setRange(0, 1000); bar->setPageStep(300); bar->setValue(100);
     QTest::qWait(10);
     QCOMPARE(loads, 0); // no range/setValue/onAppear drainage
+    QCOMPARE(trigger.userRevision(), quint64(0));
     wheel(area, -120); QTest::qWait(10); QCOMPARE(loads, 0);
     wheel(area, 120); QTRY_COMPARE(loads, 1);
     available = false; wheel(area, 120); QTest::qWait(10); QCOMPARE(loads, 1);

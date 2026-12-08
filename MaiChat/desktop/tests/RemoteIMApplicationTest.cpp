@@ -638,7 +638,7 @@ void RemoteIMApplicationTest::groupChatIsSeparateFromDirectMessagesAndSurvivesRe
     RemoteIMApplication reopened(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                                  std::make_unique<LocalMessageDatabase>(path));
     QCOMPARE(reopened.groups().size(), 1);
-    QCOMPARE(reopened.groupMessages(reopened.groups().first().groupId).size(), 3);
+    QTRY_COMPARE(reopened.groupMessages(reopened.groups().first().groupId).size(), 3);
     QVERIFY(reopened.chatState().messages().isEmpty());
 }
 

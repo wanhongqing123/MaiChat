@@ -119,7 +119,29 @@ private slots:
     void isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor();
     void groupPreparationUsesWorkerAndRejectsPreparedOldOwner_data();
     void groupPreparationUsesWorkerAndRejectsPreparedOldOwner();
+    void initialGroupPageUsesTheSameWorkerReader();
 };
+
+void GroupHistoryOrderTest::initialGroupPageUsesTheSameWorkerReader() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-initial-group.db"));
+    QVERIFY(seed(path, false));
+    auto database = std::make_unique<LocalMessageDatabase>(path);
+    HistoryOpenProbe probe(path);
+    QVERIFY(probe.registered);
+    RemoteIMApplication app(QStringLiteral("owned-account"), std::make_unique<FakeRemoteIMClient>(),
+                            std::move(database));
+    auto* pool = app.findChild<QThreadPool*>();
+    QVERIFY(pool);
+    const auto finish = qScopeGuard([&] {
+        pool->waitForDone();
+        probe.report();
+    });
+    QVERIFY(app.groupMessages(kGroup).isEmpty());
+    QTRY_COMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
+    QCOMPARE(probe.ownerOpens.load(), 0);
+    QVERIFY(probe.workerOpens.load() > 0);
+}
 
 void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner_data() {
     QTest::addColumn<bool>("cancel");
@@ -134,6 +156,7 @@ void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner
     QVERIFY(seed(path, false));
     RemoteIMApplication app(QStringLiteral("owned-account"), std::make_unique<FakeRemoteIMClient>(),
                             std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
     QString account = QStringLiteral("account-a");
     app.setAccountProfileProvider([&] {
         return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owned-account"), {}, {}, {}};
@@ -188,7 +211,7 @@ void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner
     QTRY_VERIFY(done);
     QCOMPARE(count, 0);
     QCOMPARE(error, cancel ? QStringLiteral("canceled") : QStringLiteral("identity_changed"));
-    QCOMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
+    QTRY_COMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
     QVERIFY(app.hasEarlierGroupMessages(kGroup));
 }
 
@@ -202,6 +225,7 @@ void GroupHistoryOrderTest::isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor() 
     auto* fake = client.get();
     RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
     emit fake->groupMessagesReceived({all.first()}, false);
     QCOMPARE(app.groupMessages(kGroup).first().id, messageId(1));
     QVERIFY(loadHistory(app, kGroup).isEmpty());
@@ -240,7 +264,7 @@ void GroupHistoryOrderTest::applicationPreservesTheEarlierPageOrder() {
     auto* fake = client.get();
     RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
-    QCOMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
+    QTRY_COMPARE(actualIds(app.groupMessages(kGroup)), expectedIds(42, 61));
     QVERIFY(app.hasEarlierGroupMessages(kGroup));
     QCOMPARE(fake->groupHistoryRequestCount(), 0);
 
@@ -266,6 +290,7 @@ void GroupHistoryOrderTest::applicationAdvancesThreePagesWithoutDuplicateReadsOr
     auto* fake = client.get();
     RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
     QList<qsizetype> counts{app.groupMessages(kGroup).size()};
     for (int page = 0; page < 3; ++page) {
         QVERIFY(loadHistory(app, kGroup).isEmpty());

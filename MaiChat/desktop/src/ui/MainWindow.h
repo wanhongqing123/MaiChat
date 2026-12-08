@@ -255,6 +255,14 @@ private:
     void openCreateGroupDialog();
     void openGroupConversation(const QString& groupId);
     void refreshGroupConversation();
+    struct GroupAnchor {
+        QString id;
+        int top = 0;
+    };
+    GroupAnchor groupViewportAnchor() const;
+    QWidget* createGroupMessageRow(const RemoteIMGroupMessage& message);
+    void requestEarlierGroupMessages();
+    void cancelEarlierGroupMessages();
     // 处理消息框里的 Ctrl+V：把剪贴板里的图片/文件作为内联对象插入到输入框中（不立即发送），
     // 返回 true 表示已消费；否则返回 false 交给 QTextEdit 默认粘贴文本。
     bool handleComposerPaste();
@@ -444,7 +452,19 @@ private:
     QVBoxLayout* groupMessageLayout_ = nullptr;
     QTextEdit* groupMessageEditor_ = nullptr;
     QPushButton* groupSendButton_ = nullptr;
-    QPushButton* groupLoadEarlierButton_ = nullptr;
+    ConversationHistoryTrigger* groupHistoryTrigger_ = nullptr;
+    QHash<QString, QWidget*> groupRows_;
+    QHash<QString, GroupAnchor> groupAnchors_;
+    QString renderedGroupId_;
+    quint64 groupPageGeneration_ = 0;
+    quint64 groupRestoreGeneration_ = 0;
+    QMetaObject::Connection groupAnchorConnection_;
+    bool groupRestoreApplying_ = false;
+    quint64 groupRequestGeneration_ = 0;
+    bool groupEarlierPending_ = false;
+    bool groupEarlierIntent_ = false;
+    std::shared_ptr<std::atomic_bool> groupHistoryCanceled_;
+    QLabel* groupEmpty_ = nullptr;
     QString activeGroupId_;
     QWidget* cloudDrivePage_ = nullptr;
     QWidget* contactsPage_ = nullptr;

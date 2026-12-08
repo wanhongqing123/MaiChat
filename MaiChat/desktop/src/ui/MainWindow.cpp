@@ -2570,14 +2570,41 @@ void MainWindow::buildUi() {
   groupMessageLayout_->setContentsMargins(UiZoom::s(28), UiZoom::s(18),
                                           UiZoom::s(28), UiZoom::s(18));
   groupMessageLayout_->setSpacing(UiZoom::s(12));
-  groupLoadEarlierButton_ = new QPushButton(QStringLiteral("加载更早消息"), groupMessageContainer_);
-  groupLoadEarlierButton_->setObjectName(QStringLiteral("groupLoadEarlierButton"));
-  groupLoadEarlierButton_->setFlat(true);
-  groupLoadEarlierButton_->setCursor(Qt::PointingHandCursor);
-  UiPalette::setStyleSheet(groupLoadEarlierButton_, QStringLiteral("color:#171717; padding:8px;"));
-  groupMessageLayout_->addWidget(groupLoadEarlierButton_, 0, Qt::AlignHCenter);
   groupMessageLayout_->addStretch(1);
   groupMessageScroll_->setWidget(groupMessageContainer_);
+  groupHistoryTrigger_ = new ConversationHistoryTrigger(
+      groupMessageScroll_, this,
+      [this] {
+          return !activeGroupId_.isEmpty() && !groupEarlierPending_ &&
+                 (app_.hasEarlierGroupMessages(activeGroupId_) || app_.isGroupHistoryLoading(activeGroupId_));
+      },
+      [this] { requestEarlierGroupMessages(); }, [this] { cancelEarlierGroupMessages(); });
+  const auto retryGroupIntent = [this](const QString& group, bool) {
+      if (group == activeGroupId_ && groupEarlierIntent_ && !groupEarlierPending_)
+          QTimer::singleShot(0, this, [this] {
+              if (groupEarlierIntent_) requestEarlierGroupMessages();
+          });
+  };
+  connect(&app_, &RemoteIMApplication::groupLocalHistoryFinished, this, retryGroupIntent);
+  connect(&app_, &RemoteIMApplication::groupHistoryFinished, this, retryGroupIntent);
+  connect(&app_, &RemoteIMApplication::stateChanged, this, [this] {
+      if (groupEarlierIntent_ && !groupEarlierPending_)
+          QTimer::singleShot(0, this, [this] {
+              if (groupEarlierIntent_) requestEarlierGroupMessages();
+          });
+  });
+  connect(&app_, &RemoteIMApplication::connectionChanged, this, [this](bool) {
+      cancelEarlierGroupMessages();
+      ++groupPageGeneration_;
+  });
+  connect(chatConversationStack_, &QStackedWidget::currentChanged, this, [this](int) {
+      if (chatConversationStack_->currentWidget() == groupConversationPane_) return;
+      if (!renderedGroupId_.isEmpty()) groupAnchors_[renderedGroupId_] = groupViewportAnchor();
+      cancelEarlierGroupMessages();
+      ++groupPageGeneration_;
+      if (groupHistoryTrigger_) groupHistoryTrigger_->reset();
+  });
+
   groupLayout->addWidget(groupMessageScroll_, 1);
   auto *groupComposer = new QWidget(groupConversationPane_);
   groupComposer->setObjectName(QStringLiteral("groupComposer"));
@@ -3685,9 +3712,6 @@ void MainWindow::bindSignals() {
         QPoint(addContactButton_->width() - menuWidth,
                addContactButton_->height() + UiZoom::s(6))));
   });
-  connect(groupLoadEarlierButton_, &QPushButton::clicked, this, [this] {
-    if (!activeGroupId_.isEmpty()) app_.loadEarlierGroupMessages(activeGroupId_);
-  });
   connect(groupMessageEditor_, &QTextEdit::textChanged, this, [this] {
     groupSendButton_->setEnabled(!groupMessageEditor_->toPlainText().trimmed().isEmpty()
                                  && app_.isConnected());
@@ -3905,9 +3929,13 @@ void MainWindow::refreshGroupConversation() {
     break;
   }
   if (!found) {
-    activeGroupId_.clear();
-    chatConversationStack_->setCurrentIndex(0);
-    return;
+      cancelEarlierGroupMessages();
+      ++groupPageGeneration_;
+      if (groupHistoryTrigger_) groupHistoryTrigger_->reset();
+      renderedGroupId_.clear();
+      activeGroupId_.clear();
+      chatConversationStack_->setCurrentIndex(0);
+      return;
   }
   groupTitleLabel_->setText(selected.name);
   groupSubtitleLabel_->setText(selected.memberCount > 0
@@ -3915,26 +3943,164 @@ void MainWindow::refreshGroupConversation() {
       : QStringLiteral("群聊"));
   groupSendButton_->setEnabled(app_.isConnected() &&
                                 !groupMessageEditor_->toPlainText().trimmed().isEmpty());
-  groupLoadEarlierButton_->setVisible(app_.hasEarlierGroupMessages(activeGroupId_));
-  auto *scroll = groupMessageScroll_->verticalScrollBar();
-  const int beforeValue = scroll->value();
-  const int beforeMax = scroll->maximum();
-  const bool atBottom = beforeMax - beforeValue <= UiZoom::s(12);
-  // The header button and stretch remain stable. Only message rows are replaced.
-  while (groupMessageLayout_->count() > 2) {
-    QLayoutItem* item = groupMessageLayout_->takeAt(1);
-    if (QWidget* widget = item->widget()) { widget->hide(); widget->deleteLater(); }
-    delete item;
+  auto* scroll = groupMessageScroll_->verticalScrollBar();
+  const bool same = renderedGroupId_ == activeGroupId_;
+  GroupAnchor anchor = same ? groupViewportAnchor() : groupAnchors_.value(activeGroupId_);
+  const bool tail =
+      same ? (scroll->maximum() - scroll->value() <= UiZoom::s(12) && !groupEarlierIntent_) : anchor.id.isEmpty();
+  if (!same) {
+      if (!renderedGroupId_.isEmpty()) groupAnchors_[renderedGroupId_] = groupViewportAnchor();
+      cancelEarlierGroupMessages();
+      if (groupHistoryTrigger_) groupHistoryTrigger_->reset();
+      ++groupPageGeneration_;
+      for (auto* row : groupRows_) {
+          groupMessageLayout_->removeWidget(row);
+          row->hide();
+          row->deleteLater();
+      }
+      groupRows_.clear();
+      renderedGroupId_ = activeGroupId_;
   }
-  const QList<RemoteIMGroupMessage> messages = app_.groupMessages(activeGroupId_);
+  if (groupEmpty_) {
+      groupMessageLayout_->removeWidget(groupEmpty_);
+      groupEmpty_->hide();
+      groupEmpty_->deleteLater();
+      groupEmpty_ = nullptr;
+  }
+  const auto messages = app_.groupMessages(activeGroupId_);
+  QSet<QString> ids;
+  int position = 0;
+  for (const auto& message : messages) {
+      ids.insert(message.id);
+      auto* row = groupRows_.value(message.id);
+      if (!row) {
+          row = createGroupMessageRow(message);
+          groupRows_.insert(message.id, row);
+      } else {
+          auto* body = row->findChild<QLabel*>(QStringLiteral("groupMessageText"));
+          if (body && body->text() != message.text) {
+              const int start = body->selectionStart();
+              const QString selected = body->selectedText();
+              body->setText(message.text);
+              if (start >= 0 && message.text.mid(start, selected.size()) == selected)
+                  body->setSelection(start, selected.size());
+          }
+          if (auto* meta = row->findChild<QLabel*>(QStringLiteral("groupMessageMetadata")))
+              meta->setText(
+                  message.failed ? QStringLiteral("发送失败")
+                  : message.pending
+                      ? QStringLiteral("发送中…")
+                      : QDateTime::fromMSecsSinceEpoch(message.createdAtMillis).toString(QStringLiteral("HH:mm")));
+      }
+      if (position >= groupMessageLayout_->count() || groupMessageLayout_->itemAt(position)->widget() != row) {
+          groupMessageLayout_->removeWidget(row);
+          groupMessageLayout_->insertWidget(position, row);
+      }
+      ++position;
+  }
+  for (auto it = groupRows_.begin(); it != groupRows_.end();) {
+      if (ids.contains(it.key())) {
+          ++it;
+          continue;
+      }
+      auto* row = it.value();
+      groupMessageLayout_->removeWidget(row);
+      row->hide();
+      row->deleteLater();
+      it = groupRows_.erase(it);
+  }
   if (messages.isEmpty()) {
-    auto *empty = new QLabel(QStringLiteral("还没有消息，发一条文字开始聊天"), groupMessageContainer_);
-    empty->setObjectName(QStringLiteral("groupEmptyState"));
-    empty->setAlignment(Qt::AlignCenter);
-    UiPalette::setStyleSheet(empty, QStringLiteral("color:#a3a3a3;padding:35px;"));
-    groupMessageLayout_->insertWidget(1, empty);
+      groupEmpty_ =
+          new QLabel(app_.isGroupHistoryLoading(activeGroupId_) ? QStringLiteral("正在加载群消息…")
+                                                                : QStringLiteral("还没有消息，发一条文字开始聊天"),
+                     groupMessageContainer_);
+      groupEmpty_->setObjectName(QStringLiteral("groupEmptyState"));
+      groupEmpty_->setAlignment(Qt::AlignCenter);
+      UiPalette::setStyleSheet(groupEmpty_, QStringLiteral("color:#a3a3a3;padding:35px;"));
+      groupMessageLayout_->insertWidget(0, groupEmpty_);
   }
-  for (const RemoteIMGroupMessage& message : messages) {
+  const QString group = activeGroupId_;
+  const quint64 page = groupPageGeneration_;
+  const quint64 restore = ++groupRestoreGeneration_;
+  const quint64 intent = groupHistoryTrigger_ ? groupHistoryTrigger_->userRevision() : 0;
+  QObject::disconnect(groupAnchorConnection_);
+  const auto restoreViewport = [this, group, page, restore, intent, anchor, tail] {
+      if (activeGroupId_ != group || renderedGroupId_ != group || groupPageGeneration_ != page ||
+          groupRestoreGeneration_ != restore ||
+          (groupHistoryTrigger_ && groupHistoryTrigger_->userRevision() != intent)) {
+          QObject::disconnect(groupAnchorConnection_);
+          return;
+      }
+      if (groupRestoreApplying_) return;
+      groupRestoreApplying_ = true;
+      auto* bar = groupMessageScroll_->verticalScrollBar();
+      if (tail)
+          bar->setValue(bar->maximum());
+      else if (auto* row = groupRows_.value(anchor.id))
+          bar->setValue(bar->value() + row->mapTo(groupMessageScroll_->viewport(), QPoint()).y() - anchor.top);
+      groupRestoreApplying_ = false;
+      groupAnchors_[group] = groupViewportAnchor();
+  };
+  // Font/layout work can publish several range changes after the first queued
+  // layout pass. Keep the same source anchor through them, fenced by both page
+  // and newer user intent; a scalar max-delta cannot identify that source.
+  groupAnchorConnection_ =
+      connect(scroll, &QAbstractSlider::rangeChanged, this, [restoreViewport](int, int) { restoreViewport(); });
+  QTimer::singleShot(0, this, [this, restoreViewport] {
+      groupMessageLayout_->activate();
+      QCoreApplication::sendPostedEvents(groupMessageContainer_, QEvent::LayoutRequest);
+      restoreViewport();
+  });
+}
+
+MainWindow::GroupAnchor MainWindow::groupViewportAnchor() const {
+    if (!groupMessageScroll_) return {};
+    const auto viewport = groupMessageScroll_->viewport();
+    for (int index = 0; index < groupMessageLayout_->count(); ++index) {
+        auto* row = groupMessageLayout_->itemAt(index)->widget();
+        if (!row || row->property("groupMessageId").toString().isEmpty()) continue;
+        const QPoint point = row->mapTo(viewport, QPoint());
+        if (point.y() + row->height() > 0) return {row->property("groupMessageId").toString(), point.y()};
+    }
+    return {};
+}
+void MainWindow::cancelEarlierGroupMessages() {
+    QObject::disconnect(groupAnchorConnection_);
+    ++groupRequestGeneration_;
+    groupEarlierIntent_ = false;
+    groupEarlierPending_ = false;
+    if (groupHistoryCanceled_) groupHistoryCanceled_->store(true);
+    groupHistoryCanceled_.reset();
+}
+void MainWindow::requestEarlierGroupMessages() {
+    if (activeGroupId_.isEmpty() || groupEarlierPending_) return;
+    if (!app_.hasEarlierGroupMessages(activeGroupId_) && !app_.isGroupHistoryLoading(activeGroupId_)) {
+        groupEarlierIntent_ = false;
+        return;
+    }
+    groupEarlierIntent_ = true;
+    groupEarlierPending_ = true;
+    groupHistoryCanceled_ = std::make_shared<std::atomic_bool>(false);
+    const QString group = activeGroupId_;
+    const quint64 generation = ++groupRequestGeneration_;
+    const quint64 page = groupPageGeneration_;
+    const QPointer<MainWindow> owner(this);
+    app_.loadEarlierGroupMessages(
+        group,
+        [owner, group, generation, page](int, const QString& error) {
+            if (!owner || owner->activeGroupId_ != group || owner->groupRequestGeneration_ != generation ||
+                owner->groupPageGeneration_ != page)
+                return;
+            owner->groupEarlierPending_ = false;
+            if (error != QStringLiteral("history_busy")) owner->groupEarlierIntent_ = false;
+            if (!error.isEmpty() && error != QStringLiteral("history_busy") && error != QStringLiteral("canceled") &&
+                error != QStringLiteral("identity_changed"))
+                owner->showToast(QStringLiteral("群历史暂未加载，继续滚动可重试"), 15, 1600);
+        },
+        groupHistoryCanceled_);
+}
+
+QWidget* MainWindow::createGroupMessageRow(const RemoteIMGroupMessage& message) {
     auto *row = new QWidget(groupMessageContainer_);
     row->setObjectName(QStringLiteral("groupMessageRow"));
     row->setProperty("groupMessageId", message.id);
@@ -3971,6 +4137,7 @@ void MainWindow::refreshGroupConversation() {
     body->setTextInteractionFlags(Qt::TextSelectableByMouse);
     UiZoom::setStyle(body, QStringLiteral("color:#171717;font-size: @detail;"));
     auto *meta = new QLabel(bubble);
+    meta->setObjectName(QStringLiteral("groupMessageMetadata"));
     UiZoom::setStyle(meta, QStringLiteral("color:#a3a3a3;font-size: @metadata;"));
     meta->setText(message.failed ? QStringLiteral("发送失败") :
         message.pending ? QStringLiteral("发送中…") :
@@ -3980,13 +4147,7 @@ void MainWindow::refreshGroupConversation() {
     bubbleLayout->addWidget(meta, 0, Qt::AlignRight);
     rowLayout->addWidget(bubble);
     if (!message.fromSelf) rowLayout->addStretch(1);
-    groupMessageLayout_->insertWidget(groupMessageLayout_->count() - 1, row);
-  }
-  QTimer::singleShot(0, this, [this, scroll, beforeValue, beforeMax, atBottom] {
-    if (!scroll || activeGroupId_.isEmpty()) return;
-    if (atBottom) scroll->setValue(scroll->maximum());
-    else scroll->setValue(beforeValue + qMax(0, scroll->maximum() - beforeMax));
-  });
+    return row;
 }
 
 void MainWindow::refreshContacts() {
