@@ -22,7 +22,7 @@ struct VideoCoverImage {
 
 // 生成封面并写进 outputDirectory。
 // 先问系统要缩略图（Windows 走资源管理器那套缩略图提供程序，拿到的就是真实画面），
-// 系统给不出来就画一张占位封面——宁可是一张比例正确的占位图，也不能因为拿不到首帧
+// 系统给不出来就共用进程内视频首帧解码；解码失败才画比例正确的占位封面，不能因为拿不到首帧
 // 就整条视频消息发不出去。
 VideoCoverImage createVideoCoverImage(const QString& videoPath,
                                       const VideoFileMetadata& metadata,

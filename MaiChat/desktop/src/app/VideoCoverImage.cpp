@@ -1,6 +1,7 @@
 // 文件作用：桌面端应用启动和窗口装配；VideoCoverImage 负责视频封面帧的加载与缩放，本文件给出其实现。
 // 实现边界：与 VideoCoverImage 的公开声明配套，调用方通过相应接口进入。
 #include "app/VideoCoverImage.h"
+#include "MaiImageDecode.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -198,15 +199,27 @@ VideoCoverImage createVideoCoverImage(const QString& videoPath,
     const QString outputPathWithoutSuffix = QDir(outputDirectory).filePath(stem);
 
     QImage image = loadSystemVideoThumbnail(videoPath, kCoverMaxEdge);
-    bool fromSystem = !image.isNull();
-    if (!fromSystem) image = renderPlaceholderVideoCover(metadata);
+    const bool fromSystem = !image.isNull();
+    bool fromFrame = false;
+    if (image.isNull() && QFileInfo(videoPath).isFile()) {
+        // macOS has no shell-thumbnail adapter. Reuse the in-process first-frame
+        // decoder already shared by video cards instead of uploading a play icon.
+        const QByteArray path = QFileInfo(videoPath).absoluteFilePath().toUtf8();
+        const auto frame = maiImageDecodeFile(path.constData(), kCoverMaxEdge, kCoverMaxEdge);
+        if (frame.rgba) {
+            image = QImage(frame.rgba, frame.width, frame.height, frame.stride, QImage::Format_RGBA8888).copy();
+        }
+        maiImageDecodeFree(frame.rgba);
+        fromFrame = !image.isNull();
+    }
+    if (image.isNull()) image = renderPlaceholderVideoCover(metadata);
 
     const VideoCoverImage cover = writeVideoCoverImage(image, outputPathWithoutSuffix);
     // 封面是这条链路上最容易"没报错但结果不对"的一环（系统给不出缩略图、JPEG 插件
     // 缺失），把选到的来源和落盘结果都记下来，排障时不用猜。
     qInfo().noquote() << QStringLiteral("video cover: source=%1 size=%2x%3 type=%4 bytes=%5 ok=%6")
                              .arg(fromSystem ? QStringLiteral("system-thumbnail")
-                                             : QStringLiteral("placeholder"))
+                                             : fromFrame ? QStringLiteral("video-frame") : QStringLiteral("placeholder"))
                              .arg(cover.width)
                              .arg(cover.height)
                              .arg(cover.type)

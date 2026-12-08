@@ -1,6 +1,7 @@
 // 文件作用：验证桌面端视频封面比例、占位图和 SDK 必需字段。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <QFileInfo>
+#include <QDir>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QTest>
@@ -17,6 +18,7 @@ private slots:
     void placeholderIsNotABlankFrame();
     void writesACoverWithEverySdkRequiredField();
     void createReturnsAUsableCoverEvenWithoutASystemThumbnail();
+    void aRealVideoProducesItsFrameInsteadOfThePlaceholder();
 };
 
 void VideoCoverImageTest::placeholderKeepsTheVideoAspectRatio() {
@@ -105,6 +107,26 @@ void VideoCoverImageTest::createReturnsAUsableCoverEvenWithoutASystemThumbnail()
     QCOMPARE(cover.width, 800);
     QCOMPARE(cover.height, 600);
     QVERIFY(cover.sizeBytes > 0);
+}
+
+void VideoCoverImageTest::aRealVideoProducesItsFrameInsteadOfThePlaceholder() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = QFINDTESTDATA("fixtures/video-lifecycle.mp4");
+    QVERIFY(!path.isEmpty());
+    const auto metadata = readVideoFileMetadata(path);
+    const auto result = createVideoCoverImage(path, metadata, directory.path());
+    QVERIFY(result.valid);
+    const QImage image(result.path);
+    QVERIFY(!image.isNull());
+    // The owned clip starts with a solid blue frame, not a dark play icon.
+    const QColor corner = image.pixelColor(5, 5);
+    QVERIFY(corner.blue() > 180 && corner.red() < 50 && corner.green() < 50);
+    const QString capture = qEnvironmentVariable("MAICHAT_VIDEO_COVER_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+        QVERIFY(QDir().mkpath(capture));
+        QVERIFY(image.save(QDir(capture).filePath("real-video-cover.png")));
+    }
 }
 
 QTEST_MAIN(VideoCoverImageTest)

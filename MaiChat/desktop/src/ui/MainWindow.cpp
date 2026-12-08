@@ -8360,21 +8360,23 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
     paintPlayBadge(cover);
     videoButton->setIcon(QIcon(cover));
     videoButton->setIconSize(QSize(coverWidth, coverHeight));
-    // 真封面后台解码，回来再换上；解不出来就一直是占位图，不影响播放。
-    if (!message.video.coverPath.trimmed().isEmpty()) {
-      MessageImageLoader::instance().load(
-          message.video.coverPath,
-          (QSizeF(coverWidth, coverHeight) * coverDpr).toSize(), videoButton,
-          [videoButton, coverWidth, coverHeight, coverDpr,
-           paintPlayBadge](const QPixmap &loaded) {
-            QPixmap composed = loaded.scaled(
-                (QSizeF(coverWidth, coverHeight) * coverDpr).toSize(),
-                Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-            composed.setDevicePixelRatio(coverDpr);
-            paintPlayBadge(composed);
-            videoButton->setIcon(QIcon(composed));
-          }, {}, true);
-    }
+    // 老版 Mac 上传的封面可能就是占位图。本地视频存在时从原文件后台解码
+    // 首帧，失败才沿用 SDK 封面；不改消息原文或下载状态，不在 UI 线程解码。
+    const QSize targetPixels = (QSizeF(coverWidth, coverHeight) * coverDpr).toSize();
+    const auto showFrame = [videoButton, targetPixels, coverDpr, paintPlayBadge](const QPixmap& loaded) {
+      QPixmap composed = loaded.scaled(targetPixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+      composed.setDevicePixelRatio(coverDpr);
+      paintPlayBadge(composed);
+      videoButton->setIcon(QIcon(composed));
+    };
+    const auto loadCover = [path = message.video.coverPath, targetPixels, videoButton, showFrame] {
+      if (!path.trimmed().isEmpty())
+        MessageImageLoader::instance().load(path, targetPixels, videoButton, showFrame, {}, true);
+    };
+    if (QFileInfo(message.video.localPath).isFile())
+      MessageImageLoader::instance().load(message.video.localPath, targetPixels, videoButton, showFrame, loadCover, true);
+    else
+      loadCover();
     videoButton->setFixedSize(coverWidth, coverHeight);
     UiPalette::setStyleSheet(videoButton,
         QStringLiteral("QPushButton#messageVideoButton { border: none; "
@@ -8719,13 +8721,13 @@ QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
   bubbleRow->addWidget(bubble);
   int trailingWidth = deliveryStatusLabel ? UiZoom::s(24) : 0;
   if (!inlineDate) {
-    // 附件和审批控件已经占据单独部件；日期贴在底边，避免增加整行元数据高度。
+    // 附件/语音/审批的时间也属于气泡内部，在内容下方右对齐。
+    // 不挤占气泡外的横向空间，图片配文和视频卡片使用同一条路径。
     auto *date =
         new QLabel(QStringLiteral("· ") + messageTimeText(message), row);
     date->setObjectName(QStringLiteral("messageTimeLabel"));
     date->setProperty("messageTimestamp", messageTimeText(message));
-    bubbleRow->addWidget(date, 0, Qt::AlignBottom);
-    trailingWidth += date->sizeHint().width() + UiZoom::s(8);
+    bubbleLayout->addWidget(date, 0, Qt::AlignRight);
   }
   if (deliveryStatusLabel)
     bubbleRow->addWidget(deliveryStatusLabel, 0, Qt::AlignVCenter);

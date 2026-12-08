@@ -308,6 +308,7 @@ private slots:
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void foldedToolHistoryPrefetchesEarlierContext();
     void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
+    void attachmentTimestampsStayInsideAndLocalVideoRepairsAnOldPlaceholder();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
     void remoteImToolCommandsGroupAndCollapseByDefault();
     void remoteImSingleToolSummaryAndThreeDetailFields();
@@ -8404,6 +8405,58 @@ void MainWindowLayoutTest::peerSwitchKeepsTheLatestMessageStableDuringDeferredHi
     QTest::qWait(150);
     QCOMPARE(app.chatState().messageCountWith("a"), 81);
     QVERIFY(qAbs(bar->value() - before) <= 2);
+}
+
+void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnOldPlaceholder() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString video = QFINDTESTDATA("fixtures/video-lifecycle.mp4");
+    QVERIFY(!video.isEmpty());
+    const QString image = directory.filePath("owned.png");
+    QImage pixels(160, 90, QImage::Format_RGB32);
+    pixels.fill(Qt::red);
+    QVERIFY(pixels.save(image));
+    const QString cover = directory.filePath("old-placeholder.png");
+    pixels.fill(QColor(0x11, 0x18, 0x27));
+    QVERIFY(pixels.save(cover));
+    const QString file = directory.filePath("owned.txt");
+    QFile text(file); QVERIFY(text.open(QIODevice::WriteOnly)); text.write("Owned attachment"); text.close();
+    RemoteIMApplication app("owner", std::make_unique<FakeRemoteIMClient>());
+    app.addContact("peer", "Owned media");
+    app.selectPeer("peer");
+    for (int kind = 0; kind < 3; ++kind) {
+        RemoteIMMessage message;
+        message.id = QStringLiteral("owned-media-%1").arg(kind);
+        message.fromUserId = "owner"; message.toUserId = "peer";
+        message.direction = RemoteIMMessageDirection::Outgoing;
+        message.status = RemoteIMMessageStatus::Sent;
+        message.createdAtMillis = QDateTime::currentMSecsSinceEpoch();
+        message.text = QStringLiteral("Owned caption %1").arg(kind);
+        message.hasImage = kind == 0; message.hasVideo = kind == 1; message.hasFile = kind == 2;
+        message.image.localPath = image;
+        message.video.localPath = video; message.video.coverPath = cover;
+        message.file.localPath = file; message.file.fileName = "owned.txt";
+        app.chatState().appendMessageForRestore(message);
+    }
+    MainWindow window(app);
+    window.resize(1300, 1000); window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto bubbles = window.findChildren<QWidget*>("messageBubbleOutgoing");
+    QCOMPARE(bubbles.size(), 3);
+    for (QWidget* bubble : bubbles) {
+        auto* date = bubble->findChild<QLabel*>("messageTimeLabel");
+        QVERIFY(date);
+        QCOMPARE(date->parentWidget(), bubble);
+        QVERIFY(bubble->rect().contains(QRect(date->mapTo(bubble, QPoint()), date->size())));
+    }
+    auto* button = window.findChild<QPushButton*>("messageVideoButton");
+    QVERIFY(button);
+    QTRY_VERIFY(button->icon().pixmap(button->iconSize()).toImage().pixelColor(5, 5).blue() > 180);
+    const QString capture = qEnvironmentVariable("MAICHAT_VIDEO_COVER_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+        QVERIFY(QDir().mkpath(capture));
+        QVERIFY(window.grab().save(QDir(capture).filePath("attachments-with-internal-time.png")));
+    }
 }
 
 int main(int argc, char* argv[]) {
