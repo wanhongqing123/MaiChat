@@ -80,6 +80,10 @@ private:
     void sendPrompt(const QJsonObject& action, const QString& retryId = {});
     void removeOptimisticMessage(const QString& id);
     void renderMessages();
+    void bindSharedMessageRow(const QString& itemId);
+    void prepareVideoPlayback(const QString& itemId,
+                              ConversationMessageView::VideoPlaybackCompletion completion);
+    void rebindSharedMessageRows();
     void beginReply(const QString& messageId, const QString& preview);
     void clearReply();
     void syncToolDetailMetadata(const QJsonObject& tool);
@@ -89,9 +93,9 @@ private:
     void invalidateToolDetailRequests(bool clearCache);
     void refreshToolDetailViews();
     QJsonObject toolDetailPresentation(const QJsonObject& tool) const;
-    void renderImage(class QLabel* card, const QString& messageId, const QJsonObject& part);
-    void openImagePreview(class QLabel* card);
-    void resetImagePreview();
+    ConversationToolPresentation sharedToolPresentation(const QJsonObject& tool) const;
+    void prepareRemoteAttachment(ConversationMessageView* row, const QString& messageId,
+                                 const QJsonObject& part, bool retry = false);
     void updateThinking();
     void renderRequests(const QJsonObject& payload);
     void updateControls();

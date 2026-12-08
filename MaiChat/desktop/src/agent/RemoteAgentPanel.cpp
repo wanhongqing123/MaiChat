@@ -16,7 +16,6 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QEvent>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -65,7 +64,6 @@
 #include "ui/ComposerTextEdit.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
-#include "ui/ImagePreviewDialog.h"
 #include "agent/DesktopSessionAttachments.h"
 
 namespace {
@@ -99,42 +97,6 @@ struct ImageCancellation {
     void cancel() {
         canceled = true;
         mai_cloud_drive_cancel_request(transfer);
-    }
-};
-
-class RemoteImageLabel final : public QLabel {
-public:
-    std::function<void()> activated;
-    RemoteImageLabel() {
-        setScaledContents(true);
-        setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    }
-    bool hasHeightForWidth() const override { return !pixmap().isNull(); }
-    int heightForWidth(int width) const override {
-        const auto image = pixmap();
-        if (image.isNull()) return QLabel::heightForWidth(width);
-        // The shared decoder bounds the thumbnail; layout scales it down for
-        // a narrow reading column while retaining its original aspect ratio.
-        const int inner = qBound(1, width - margin() * 2, image.width());
-        return qMax(1, qRound(double(image.height()) * inner / image.width())) + margin() * 2;
-    }
-protected:
-    void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && !pixmap().isNull() && activated) {
-            activated();
-            event->accept();
-            return;
-        }
-        QLabel::mousePressEvent(event);
-    }
-    void keyPressEvent(QKeyEvent* event) override {
-        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) &&
-            !pixmap().isNull() && activated) {
-            activated();
-            event->accept();
-            return;
-        }
-        QLabel::keyPressEvent(event);
     }
 };
 
@@ -352,81 +314,6 @@ const QStringList& toolDetailFields() {
     return AgentToolDetailRow::fields();
 }
 
-class RemoteToolGroupCard final : public AgentToolGroupWidget {
-public:
-    std::function<void(const QJsonObject&, const QString&)> activated;
-    std::function<QJsonObject(const QJsonObject&)> presentation;
-    explicit RemoteToolGroupCard(const QString& id) : AgentToolGroupWidget(id) {
-        setObjectName(QStringLiteral("remoteAgentToolGroup"));
-        disclosureButton()->setObjectName(QStringLiteral("remoteAgentToolGroupDisclosure"));
-    }
-
-    void setTools(const QJsonArray& tools) {
-        QStringList states;
-        QStringList names;
-        QSet<QString> wanted;
-        for (const auto& value : tools) {
-            const QJsonObject tool = value.toObject();
-            const QString id = tool.value(QStringLiteral("id")).toString();
-            wanted.insert(id);
-            const QString state = tool.value(QStringLiteral("state")).toString();
-            states.append(state);
-            names.append(tool.value(QStringLiteral("tool")).toString());
-            AgentToolDetailRow* row = rows_.value(id, nullptr);
-            if (!row) {
-                row = new AgentToolDetailRow;
-                row->activated = [this](const QJsonObject& tool, const QString& field) {
-                    if (activated) activated(tool, field);
-                };
-                addDetail(row);
-                rows_.insert(id, row);
-            }
-            row->setTool(tool);
-            if (presentation) row->refresh(presentation(tool));
-        }
-        for (const QString& id : rows_.keys())
-            if (!wanted.contains(id)) removeDetail(rows_.take(id));
-        setTitle(agentToolGroupTitle(states, names));
-        refreshDetails();
-        updateGeometry();
-    }
-
-    void refreshDetails() {
-        if (presentation) {
-            QStringList states;
-            QStringList tools;
-            for (auto* row : rows_) {
-                const auto value = presentation(row->tool());
-                row->refresh(value);
-                states.append(value.value(QStringLiteral("state")).toString(
-                    row->tool().value(QStringLiteral("state")).toString()));
-                tools.append(row->tool().value(QStringLiteral("tool")).toString());
-            }
-            setTitle(agentToolGroupTitle(states, tools));
-        }
-        refreshWidth(isExpanded());
-    }
-
-protected:
-    void disclosureClicked() override { refreshWidth(!isExpanded()); }
-
-private:
-    void refreshWidth(bool groupExpanded) {
-        bool detailExpanded = false;
-        if (groupExpanded && presentation)
-            for (auto* row : rows_)
-                detailExpanded |= presentation(row->tool()).value(QStringLiteral("expanded")).toBool();
-        // MarkdownView intentionally keeps metadata-only Maximum widgets at
-        // their natural width. A readable detail uses the available column;
-        // collapsing restores the original compact group without a global rule.
-        const auto policy = detailExpanded ? QSizePolicy::Preferred : QSizePolicy::Maximum;
-        if (sizePolicy().horizontalPolicy() == policy) return;
-        setSizePolicy(policy, QSizePolicy::Fixed);
-        updateGeometry();
-    }
-    QHash<QString, AgentToolDetailRow*> rows_;
-};
-
 QIcon actionIcon(bool stop, const QColor& color) {
     QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
@@ -568,14 +455,29 @@ struct RemoteAgentPanel::Runtime {
     QString quoteMessageId;
     QString quotePreview;
     quint64 replyScopeRevision = 0;
-    QHash<QString, QString> replySources;
-    QHash<QString, QString> replyPreviews;
+    struct MessageRow {
+        QPointer<ConversationMessageView> row;
+        QString messageId;
+        QStringList partIds;
+        bool ordinary = false;
+        bool tool = false;
+        QJsonObject attachmentPart;
+        RemoteIMMessage attachment;
+        ConversationMessageView::AttachmentState attachmentState =
+            ConversationMessageView::AttachmentState::Pending;
+    };
+    QHash<QString, MessageRow> messageRows;
     QPushButton* send = nullptr;
     QPushButton* stop = nullptr;
     QPushButton* recover = nullptr;
     QString outboxFile;
     QJsonArray outbox;
     QHash<QString, QString> controlRequests;
+    QHash<QString, QPointer<ConversationMessageView>> permissionRows;
+    QHash<QString, QJsonObject> permissionSources;
+    QHash<QString, QString> permissionCommands;
+    QHash<QString, quint64> permissionCommandScopes;
+    QSet<QString> permissionsInFlight;
     QHash<QString, QJsonObject> owners;
     bool restoringDraft = false;
     bool storageUsable = true;
@@ -615,16 +517,10 @@ struct RemoteAgentPanel::Runtime {
         while (acceptedAnswerOrder.size() > 64) acceptedAnswerEchoes.remove(acceptedAnswerOrder.takeFirst());
     }
     QMap<QString, QString> rendered;
-    QHash<QString, RemoteToolGroupCard*> toolGroups;
-    QHash<QString, QLabel*> imageCards;
     ImageAccessProvider imageAccess;
     quint64 imageGeneration = 0;
     QString imageAccount;
     QHash<QString, std::shared_ptr<ImageCancellation>> imageTransfers;
-    QPointer<ImagePreviewDialog> imagePreview;
-    std::shared_ptr<ImageCancellation> previewCancellation;
-    quint64 previewGeneration = 0;
-    QString previewIdentity;
     QSet<QString> optimisticMessages;
     QHash<QString, QString> drafts;
     QHash<QString, QStringList> attachmentDrafts;
@@ -878,25 +774,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         [this] { requestHistory(runtime_->oldest, kRemoteHistoryPageSize); },
         [this] { ++runtime_->historyScrollRevision; });
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
-    runtime_->view->setContextMenuReplyResolver([this](const QString& itemId) -> MarkdownView::ReplyAction {
-        const QString message = runtime_->replySources.value(itemId);
-        const QString owner = sessionKey(runtime_->session);
-        if (message.isEmpty() || !runtime_->command || !runtime_->session.value(QStringLiteral("online")).toBool() ||
-            !runtime_->questions.isEmpty() || !runtime_->recoveredQuestions.value(owner).isEmpty()) return {};
-        const QString preview = runtime_->replyPreviews.value(message, QStringLiteral("消息"));
-        const QString account = runtime_->detailAccount;
-        const quint64 generation = runtime_->detailAccountGeneration;
-        const quint64 revision = runtime_->replyScopeRevision;
-        QPointer<RemoteAgentPanel> guard(this);
-        return [guard, owner, message, preview, account, generation, revision] {
-            if (!guard || sessionKey(guard->runtime_->session) != owner ||
-                guard->runtime_->detailAccount != account || guard->runtime_->detailAccountGeneration != generation ||
-                guard->runtime_->replyScopeRevision != revision || !guard->runtime_->questions.isEmpty() ||
-                !guard->runtime_->recoveredQuestions.value(owner).isEmpty() ||
-                !guard->runtime_->session.value(QStringLiteral("online")).toBool()) return;
-            guard->beginReply(message, preview);
-        };
-    });
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);
     runtime_->view->setTheme(conversationTheme);
@@ -1039,32 +916,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
         updateControls();
     });
-    connect(runtime_->view, &MarkdownView::linkActivated, this, [this](const QString& href) {
-        const QString retryPrefix = QStringLiteral("maichat-input-retry:");
-        if (href.startsWith(retryPrefix)) {
-            sendPrompt({}, href.mid(retryPrefix.size()));
-            return;
-        }
-        const QString prefix = QStringLiteral("maichat-attachment:");
-        if (!href.startsWith(prefix) || !runtime_->download) return;
-        const QString id = href.mid(prefix.size());
-        static const QRegularExpression valid(QStringLiteral("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
-        if (!valid.match(id).hasMatch()) return;
-        const QJsonObject session = runtime_->session;
-        showStatus(QStringLiteral("正在下载会话附件…"));
-        QPointer<RemoteAgentPanel> guard(this);
-        runtime_->download(session, id, [guard, session](const QString& path, const QString& error) {
-            if (!guard || sessionKey(session) != sessionKey(guard->runtime_->session)) return;
-            if (!error.isEmpty()) {
-                guard->showStatus(error, true);
-                return;
-            }
-            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
-                guard->showStatus(QStringLiteral("已下载到 %1，无法自动打开").arg(path));
-            else
-                guard->showStatus({});
-        });
-    });
     runtime_->historyTimeout.setSingleShot(true);
     runtime_->historyTimeout.setInterval(30'000);
     connect(&runtime_->historyTimeout, &QTimer::timeout, this, [this] {
@@ -1080,7 +931,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
 
 RemoteAgentPanel::~RemoteAgentPanel() {
     invalidateSessionTasks();
-    resetImagePreview();
     for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
     if (!runtime_->session.isEmpty()) {
         runtime_->drafts.insert(sessionKey(runtime_->session), runtime_->editor->toPlainText());
@@ -1106,10 +956,11 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     refreshTaskEntry();
     requestSessionModel();
 }
+
 void RemoteAgentPanel::setConversationHostBinder(ConversationMessageView::HostBinder binder) {
     runtime_->hostBinder = std::move(binder);
+    rebindSharedMessageRows();
 }
-
 void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 generation) {
     if (runtime_->detailAccount == accountId && runtime_->detailAccountGeneration == generation) return;
     runtime_->historyTrigger->reset();
@@ -1426,8 +1277,52 @@ QJsonObject RemoteAgentPanel::toolDetailPresentation(const QJsonObject& tool) co
     return presentation;
 }
 
+ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
+    const QJsonObject& tool) const {
+    const auto source = toolDetailPresentation(tool);
+    const auto detail = runtime_->toolDetails.value(toolDetailKey(tool));
+    ConversationToolPresentation value;
+    value.messageId = tool.value(QStringLiteral("messageId")).toString();
+    value.partId = tool.value(QStringLiteral("id")).toString();
+    value.toolName = tool.value(QStringLiteral("tool")).toString();
+    value.state = source.value(QStringLiteral("state")).toString();
+    value.note = source.value(QStringLiteral("note")).toString();
+    for (const auto& name : toolDetailFields()) {
+        const auto type = conversationToolField(name);
+        if (!type) continue;
+        const auto field = source.value(name).toObject();
+        value.fields.insert(*type, {field.value(QStringLiteral("text")).toString(),
+                                    field.value(QStringLiteral("button")).toString(), true,
+                                    field.value(QStringLiteral("canLoad")).toBool(),
+                                    field.value(QStringLiteral("enabled")).toBool(),
+                                    field.value(QStringLiteral("invalidUtf8")).toBool()});
+    }
+    const auto input = detail.fields.value(QStringLiteral("input"));
+    const auto output = detail.fields.value(QStringLiteral("output"));
+    const bool completeInput =
+        input.loaded && !input.hasMore && input.error.isEmpty() && !input.invalidUtf8;
+    const QString cwd =
+        completeInput
+            ? AgentToolDetailRow::workingDirectoryText(
+                  value.toolName, input.text,
+                  output.loaded && !output.hasMore && !output.invalidUtf8 ? output.text : QString())
+            : QStringLiteral("尚未读取完整参数");
+    value.fields.insert(ConversationToolField::WorkingDirectory,
+                        {cwd, {}, true, false, false, false});
+    if (completeInput)
+        value.fields[ConversationToolField::Input].text =
+            AgentToolDetailRow::parametersText(value.toolName, input.text);
+    return value;
+}
+
 void RemoteAgentPanel::refreshToolDetailViews() {
-    for (auto* group : runtime_->toolGroups) group->refreshDetails();
+    for (const auto& binding : runtime_->messageRows) {
+        if (!binding.row || !binding.tool || binding.partIds.isEmpty()) continue;
+        const auto key = binding.messageId + QChar(0x1f) + binding.partIds.first();
+        const auto detail = runtime_->toolDetails.constFind(key);
+        if (detail != runtime_->toolDetails.cend())
+            binding.row->updateToolPresentation(sharedToolPresentation(detail->metadata));
+    }
 }
 
 void RemoteAgentPanel::activateToolDetail(const QJsonObject& tool, const QString& field) {
@@ -1606,11 +1501,17 @@ void RemoteAgentPanel::setDownloadHandler(DownloadHandler handler) {
 }
 
 void RemoteAgentPanel::setImageAccessProvider(ImageAccessProvider provider) {
-    resetImagePreview();
     for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
     runtime_->imageTransfers.clear();
     runtime_->imageAccess = std::move(provider);
     ++runtime_->imageGeneration;
+    for (const auto& item : runtime_->messageRows.keys()) {
+        const auto value = runtime_->messageRows.value(item);
+        if (value.row && !value.attachmentPart.isEmpty()) {
+            bindSharedMessageRow(item);
+            prepareRemoteAttachment(value.row, value.messageId, value.attachmentPart, true);
+        }
+    }
 }
 
 QJsonObject RemoteAgentPanel::session() const {
@@ -1877,8 +1778,6 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->historyTrigger->reset();
         ++runtime_->replyScopeRevision;
         clearReply();
-        runtime_->replySources.clear();
-        runtime_->replyPreviews.clear();
         runtime_->contextModelChanging = false;
         runtime_->contextRefreshPending = false;
         runtime_->contextOwnerBusy = remote.value(QStringLiteral("busy")).toBool();
@@ -1890,7 +1789,6 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->effortOptions->hide();
         runtime_->modelStatus.clear();
         runtime_->modelStatusOwner.clear();
-        resetImagePreview();
         for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
         runtime_->imageTransfers.clear();
         ++runtime_->imageGeneration;
@@ -1915,9 +1813,9 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->historyMessageIds.clear();
         runtime_->questionMessages.clear();
         runtime_->questions = {};
+        renderRequests({});
         runtime_->rendered.clear();
-        runtime_->toolGroups.clear();
-        runtime_->imageCards.clear();
+        runtime_->messageRows.clear();
         runtime_->optimisticMessages.clear();
         runtime_->view->clear();
         runtime_->thinking = nullptr;
@@ -2002,6 +1900,11 @@ void RemoteAgentPanel::refreshHistory() {
 }
 
 bool RemoteAgentPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Resize)
+        for (const auto& binding : runtime_->messageRows)
+            if (binding.row)
+                binding.row->setAvailableWidth(
+                    qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
     if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Wheel)
         ++runtime_->historyScrollRevision;
     return QWidget::eventFilter(watched, event);
@@ -2147,11 +2050,25 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
     action.insert(QStringLiteral("requestId"), requestId);
     if (!clearDraft) {
         runtime_->controlRequests.insert(requestId, sessionKey(owner));
+        if (action.value(QStringLiteral("action")) == QStringLiteral("permission"))
+            runtime_->permissionCommands.insert(requestId,
+                                                action.value(QStringLiteral("id")).toString());
+        const auto scope = runtime_->replyScopeRevision;
+        if (runtime_->permissionCommands.contains(requestId))
+            runtime_->permissionCommandScopes.insert(requestId, scope);
         QPointer<RemoteAgentPanel> guard(this);
-        runtime_->command(owner, action, [guard, owner, requestId](const QString& error) {
+        runtime_->command(owner, action, [guard, owner, requestId, scope](const QString& error) {
             if (!guard || error.isEmpty()) return;
             guard->runtime_->controlRequests.remove(requestId);
-            if (sessionKey(owner) == sessionKey(guard->runtime_->session)) guard->showStatus(error, true);
+            const auto permission = guard->runtime_->permissionCommands.take(requestId);
+            guard->runtime_->permissionCommandScopes.remove(requestId);
+            if (sessionKey(owner) == sessionKey(guard->runtime_->session) &&
+                guard->runtime_->replyScopeRevision == scope) {
+                guard->runtime_->permissionsInFlight.remove(permission);
+                if (const auto row = guard->runtime_->permissionRows.value(permission))
+                    row->setPermissionState(ConversationMessageView::ApprovalState::Available);
+                guard->showStatus(error, true);
+            }
         });
         return;
     }
@@ -2590,6 +2507,21 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
         if (id.isEmpty()) id = payload.value(QStringLiteral("command_id")).toString();
         if (runtime_->controlRequests.value(id) == sessionKey(remote)) {
             runtime_->controlRequests.remove(id);
+            const auto permission = runtime_->permissionCommands.take(id);
+            const auto scope = runtime_->permissionCommandScopes.take(id);
+            if (!permission.isEmpty() && scope == runtime_->replyScopeRevision) {
+                const auto result = payload.value(QStringLiteral("result")).toObject();
+                if (!result.value(QStringLiteral("ok")).toBool()) {
+                    runtime_->permissionsInFlight.remove(permission);
+                    if (const auto row = runtime_->permissionRows.value(permission))
+                        row->setPermissionState(ConversationMessageView::ApprovalState::Available);
+                    showStatus(
+                        result.value(QStringLiteral("error"))
+                            .toString(QStringLiteral("所属设备未接受此决定，请确认后重试。")),
+                        true);
+                } else if (const auto row = runtime_->permissionRows.value(permission))
+                    row->setPermissionState(ConversationMessageView::ApprovalState::Sent);
+            }
             return;
         }
         if (id.isEmpty()) return;
@@ -2784,7 +2716,7 @@ void RemoteAgentPanel::renderMessages() {
         if (content.isEmpty()) content = QStringLiteral("已发送会话附件");
         if (state == QStringLiteral("unknown") || state == QStringLiteral("held") ||
             state == QStringLiteral("rejected"))
-            content += QStringLiteral("\n\n[重试确认](maichat-input-retry:%1)").arg(request);
+            content += QStringLiteral("\n\n发送结果待确认，可取回草稿后重试。");
         QJsonObject message = runtime_->messages.value(optimistic);
         message.insert(QStringLiteral("id"), optimistic);
         message.insert(QStringLiteral("role"), QStringLiteral("user"));
@@ -2802,6 +2734,10 @@ void RemoteAgentPanel::renderMessages() {
         QJsonArray tools;
         QJsonObject image;
         QString sourceMessageId;
+        QJsonObject source;
+        QStringList partIds;
+        QString logicalId;
+        bool ordinary = false;
     };
     const QString ownerKey = sessionKey(runtime_->session);
     QMap<QString, QJsonObject> displayed = runtime_->messages;
@@ -2886,17 +2822,23 @@ void RemoteAgentPanel::renderMessages() {
     const QList<QJsonObject> ordered = questionDisplayTimeline(displayed);
     QVector<Segment> segments;
     QSet<QString> renderedQuestions;
-    QHash<QString, QString> previews;
     for (const QJsonObject& message : ordered) {
         const QString messageId = message.value(QStringLiteral("id")).toString();
         const QString sourceId = message.value(QStringLiteral("source_message_id")).toString(messageId);
         const QJsonArray parts = message.value(QStringLiteral("parts")).toArray();
+        const auto sourcePartIds = [](const QJsonArray& values) {
+            QStringList ids;
+            for (const auto& value : values) {
+                const auto id = value.toObject().value(QStringLiteral("id")).toString();
+                if (!id.isEmpty()) ids.append(id);
+            }
+            return ids;
+        };
         const bool projection = message.value(QStringLiteral("questionProjection")).toBool();
         const bool ordinaryRole = message.value(QStringLiteral("role")) == QStringLiteral("user") ||
                                   message.value(QStringLiteral("role")) == QStringLiteral("assistant");
         const bool replyable = ordinaryRole && !projection && !message.contains(QStringLiteral("historyDisplay")) &&
                                !runtime_->optimisticMessages.contains(sourceId);
-        if (replyable) previews.insert(sourceId, messageText(message).simplified().left(80));
         const auto style = message.value(QStringLiteral("role")) == QStringLiteral("user")
                                ? MarkdownView::Style::Bubble
                                : MarkdownView::Style::Document;
@@ -2907,11 +2849,22 @@ void RemoteAgentPanel::renderMessages() {
         for (const QJsonValue& value : parts)
             hasTools |= value.toObject().value(QStringLiteral("kind")) == QStringLiteral("tool");
         for (const QJsonValue& value : parts)
-            hasImage |= value.toObject().value(QStringLiteral("kind")) == QStringLiteral("image") &&
-                        value.toObject().value(QStringLiteral("remoteImage")).isObject();
+            hasImage |= QStringList{QStringLiteral("image"), QStringLiteral("video"),
+                                    QStringLiteral("audio"), QStringLiteral("file")}
+                            .contains(value.toObject().value(QStringLiteral("kind")).toString());
         if (!hasQuestion && !projection && !hasTools && !hasImage) {
             const QString text = messageText(message);
-            if (!text.isEmpty()) segments.append({messageId, text, style, {}, {}, replyable ? sourceId : QString()});
+            if (!text.isEmpty())
+                segments.append({messageId,
+                                 text,
+                                 style,
+                                 {},
+                                 {},
+                                 replyable ? sourceId : QString(),
+                                 message,
+                                 sourcePartIds(parts),
+                                 sourceId,
+                                 replyable});
             continue;
         }
         QJsonArray ordinary;
@@ -2938,30 +2891,63 @@ void RemoteAgentPanel::renderMessages() {
                 const QString prefix = firstPartId.isEmpty() ? messageId : sourceId;
                 const QString id = firstOrdinary && messageId == sourceId && !projection
                                        ? sourceId : prefix + QStringLiteral(":segment:") + first;
-                segments.append({id, text, style, {}, {}, replyable ? sourceId : QString()});
+                segments.append({id,
+                                 text,
+                                 style,
+                                 {},
+                                 {},
+                                 replyable ? sourceId : QString(),
+                                 message,
+                                 sourcePartIds(ordinary),
+                                 sourceId,
+                                 replyable});
                 firstOrdinary = false;
             }
             ordinary = {};
             ++run;
         };
         const auto flushTools = [&] {
-            if (tools.isEmpty()) return;
-            const QString id = QStringLiteral("remote-tool-group:") +
-                               tools.first().toObject().value(QStringLiteral("id")).toString();
-            const QString fingerprint = QString::fromUtf8(QJsonDocument(tools).toJson(QJsonDocument::Compact));
-            segments.append({id, fingerprint, MarkdownView::Style::Document, tools});
+            for (const auto& value : tools) {
+                const auto tool = value.toObject();
+                const QString id = QStringLiteral("remote-tool:") + sourceId + QChar(0x1f) +
+                                   tool.value(QStringLiteral("id")).toString();
+                const QJsonArray single{value};
+                const QString fingerprint =
+                    QString::fromUtf8(QJsonDocument(single).toJson(QJsonDocument::Compact));
+                segments.append({id,
+                                 fingerprint,
+                                 MarkdownView::Style::Document,
+                                 single,
+                                 {},
+                                 {},
+                                 message,
+                                 sourcePartIds(single),
+                                 sourceId,
+                                 replyable});
+            }
             tools = {};
         };
         for (int index = 0; index < parts.size(); ++index) {
             const QJsonObject part = parts[index].toObject();
             const QString kind = part.value(QStringLiteral("kind")).toString();
             if (kind == QStringLiteral("reasoning")) continue;
-            if (kind == QStringLiteral("image") && part.value(QStringLiteral("remoteImage")).isObject()) {
+            if (QStringList{QStringLiteral("image"), QStringLiteral("video"),
+                            QStringLiteral("audio"), QStringLiteral("file")}
+                    .contains(kind)) {
                 flushTools();
                 flush();
                 const auto id = sourceId + QStringLiteral(":image:") + partIdentity(part, index);
-                segments.append({id, QString::fromUtf8(QJsonDocument(part).toJson(QJsonDocument::Compact)),
-                                 style, {}, part, sourceId});
+                segments.append(
+                    {id,
+                     QString::fromUtf8(QJsonDocument(part).toJson(QJsonDocument::Compact)),
+                     style,
+                     {},
+                     part,
+                     sourceId,
+                     message,
+                     sourcePartIds(QJsonArray{part}),
+                     sourceId,
+                     replyable});
                 continue;
             }
             const QString question = questionPartText(part);
@@ -3006,12 +2992,30 @@ void RemoteAgentPanel::renderMessages() {
             const QString partId = part.value(QStringLiteral("id")).toString(messageId + QStringLiteral(":question"));
             if (renderedQuestions.contains(partId)) continue;
             renderedQuestions.insert(partId);
-            segments.append({QStringLiteral("remote-question:") + partId, question, MarkdownView::Style::Document});
+            segments.append({QStringLiteral("remote-question:") + partId,
+                             question,
+                             MarkdownView::Style::Document,
+                             {},
+                             {},
+                             {},
+                             message,
+                             {partId},
+                             sourceId,
+                             false});
             QString answer = part.value(QStringLiteral("state")) == QStringLiteral("completed")
                                  ? part.value(QStringLiteral("output")).toString()
                                  : answerEchoes.value(partId);
             if (!answer.isEmpty())
-                segments.append({QStringLiteral("remote-answer:") + partId, answer, MarkdownView::Style::Bubble});
+                segments.append({QStringLiteral("remote-answer:") + partId,
+                                 answer,
+                                 MarkdownView::Style::Bubble,
+                                 {},
+                                 {},
+                                 {},
+                                 message,
+                                 {partId},
+                                 sourceId,
+                                 false});
         }
         flushTools();
         flush();
@@ -3019,11 +3023,7 @@ void RemoteAgentPanel::renderMessages() {
     const bool followedLatest = runtime_->view->isAtBottom();
     QSet<QString> wanted;
     bool changed = segments.size() != runtime_->rendered.size();
-    runtime_->replySources.clear();
-    runtime_->replyPreviews = previews;
     for (const Segment& segment : segments) {
-        if (segment.tools.isEmpty() && segment.image.isEmpty() && !segment.sourceMessageId.isEmpty())
-            runtime_->replySources.insert(segment.id, segment.sourceMessageId);
         wanted.insert(segment.id);
         changed |= runtime_->rendered.value(segment.id) != segment.text;
     }
@@ -3039,62 +3039,109 @@ void RemoteAgentPanel::renderMessages() {
         if (wanted.contains(old)) continue;
         // MarkdownView defers widget destruction. A merged/split group must
         // stop painting and receiving input during this update immediately.
-        if (RemoteToolGroupCard* group = runtime_->toolGroups.take(old)) group->hide();
-        if (QLabel* image = runtime_->imageCards.take(old)) {
-            image->hide();
-            const auto identity = image->property("imageIdentity").toString();
-            if (runtime_->previewIdentity == identity) resetImagePreview();
-            if (const auto transfer = runtime_->imageTransfers.take(identity)) transfer->cancel();
-        }
+        if (const auto row = runtime_->messageRows.value(old).row)
+            if (const auto transfer =
+                    runtime_->imageTransfers.take(row->property("imageIdentity").toString()))
+                transfer->cancel();
+        if (const auto binding = runtime_->messageRows.take(old); binding.row) binding.row->hide();
         runtime_->view->removeItem(old);
         runtime_->rendered.remove(old);
     }
     for (const Segment& segment : segments) {
-        if (!segment.image.isEmpty()) {
-            auto* card = runtime_->imageCards.value(segment.id, nullptr);
-            if (!card) {
-                card = new RemoteImageLabel;
-                card->setObjectName(QStringLiteral("remoteSessionImage"));
-                card->setAccessibleName(QStringLiteral("远端图片"));
-                card->setToolTip(QStringLiteral("查看大图"));
-                card->setFocusPolicy(Qt::StrongFocus);
-                QPointer<RemoteAgentPanel> guard(this);
-                QPointer<QLabel> label(card);
-                static_cast<RemoteImageLabel*>(card)->activated = [guard, label] {
-                    if (guard && label) guard->openImagePreview(label.data());
-                };
-                card->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-                card->setMargin(UiZoom::s(10));
-                card->setMinimumHeight(UiZoom::s(42));
-                if (segment.style == MarkdownView::Style::Bubble)
-                    UiPalette::setStyleSheet(card, QStringLiteral("background:#f0f0f0;border-radius:12px;color:#737373;"));
-                else UiPalette::setStyleSheet(card, QStringLiteral("color:#737373;"));
-                runtime_->view->addWidget(segment.id, card);
-                runtime_->imageCards.insert(segment.id, card);
-            }
-            renderImage(card, segment.sourceMessageId, segment.image);
-        } else if (!segment.tools.isEmpty()) {
-            RemoteToolGroupCard* group = runtime_->toolGroups.value(segment.id, nullptr);
-            if (!group) {
-                group = new RemoteToolGroupCard(segment.id);
-                group->activated = [this](const QJsonObject& tool, const QString& field) {
-                    activateToolDetail(tool, field);
-                };
-                group->presentation = [this](const QJsonObject& tool) { return toolDetailPresentation(tool); };
-                runtime_->view->addWidget(segment.id, group);
-                runtime_->toolGroups.insert(segment.id, group);
-            }
-            if (runtime_->rendered.value(segment.id) != segment.text) group->setTools(segment.tools);
-        } else if (!runtime_->rendered.contains(segment.id))
-            runtime_->view->addItem(segment.id, segment.style, segment.text);
-        else if (runtime_->rendered.value(segment.id) != segment.text)
-            runtime_->view->updateItem(segment.id, segment.text);
+        {
+            auto binding = runtime_->messageRows.value(segment.id);
+            if (!binding.row) {
+                ConversationMessageView::Presentation presentation;
+                presentation.logicalMessageId = segment.logicalId;
+                presentation.message.id =
+                    segment.partIds.isEmpty() ? segment.id : segment.partIds.first();
+                presentation.message.text =
+                    segment.tools.isEmpty() && segment.image.isEmpty() ? segment.text : QString();
+                if (!segment.image.isEmpty()) {
+                    const auto kind = segment.image.value(QStringLiteral("kind")).toString();
+                    const auto name =
+                        segment.image.value(QStringLiteral("name"))
+                            .toString(segment.image.value(QStringLiteral("filename")).toString());
+                    if (kind == QStringLiteral("image"))
+                        presentation.message.hasImage = true;
+                    else if (kind == QStringLiteral("video")) {
+                        presentation.message.hasVideo = true;
+                        presentation.message.video.fileName = name;
+                    } else if (kind == QStringLiteral("audio")) {
+                        presentation.message.hasVoice = true;
+                        presentation.message.voice.durationSeconds = 0;
+                    } else {
+                        presentation.message.hasFile = true;
+                        presentation.message.file.fileName = name;
+                        presentation.message.file.mimeType =
+                            segment.image.value(QStringLiteral("mimeType")).toString();
+                    }
+                    presentation.attachmentState =
+                        ConversationMessageView::AttachmentState::Pending;
+                }
+                if (!segment.tools.isEmpty()) {
+                    const auto tool = segment.tools.first().toObject();
+                    presentation.tool = sharedToolPresentation(tool);
+                    presentation.toolExpanded =
+                        runtime_->toolDetails.value(toolDetailKey(tool)).expanded;
+                }
+                const bool outgoing = segment.style == MarkdownView::Style::Bubble;
+                presentation.message.direction = outgoing ? RemoteIMMessageDirection::Outgoing
+                                                          : RemoteIMMessageDirection::Incoming;
+                presentation.message.status =
+                    outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
+                presentation.availableWidth =
+                    qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48));
+                for (const auto& value : segment.source.value(QStringLiteral("parts")).toArray()) {
+                    const auto part = value.toObject();
+                    if (part.value(QStringLiteral("kind")) == QStringLiteral("quote")) {
+                        presentation.quote = ConversationMessageView::Quote{
+                            part.value(QStringLiteral("messageId")).toString(),
+                            {},
+                            part.value(QStringLiteral("preview")).toString()};
+                        break;
+                    }
+                }
+                const auto attachment = presentation.message;
+                auto* row = new ConversationMessageView(std::move(presentation), {});
+                row->setProperty("sourceItemId", segment.id);
+                row->setProperty("sourceMessageId", segment.logicalId);
+                row->setProperty("sourcePartId", segment.partIds.value(0));
+                row->setProperty("sourcePartIds", segment.partIds);
+                row->setProperty("sourceEntityKind", QStringLiteral("message"));
+                runtime_->view->addWidget(segment.id, row);
+                runtime_->messageRows.insert(
+                    segment.id, {row, segment.logicalId, segment.partIds, segment.ordinary,
+                                 !segment.tools.isEmpty(), segment.image, attachment});
+                bindSharedMessageRow(segment.id);
+            } else if (!segment.image.isEmpty()) {
+                runtime_->messageRows[segment.id].attachmentPart = segment.image;
+            } else if (!segment.tools.isEmpty())
+                binding.row->updateToolPresentation(
+                    sharedToolPresentation(segment.tools.first().toObject()));
+            else if (runtime_->rendered.value(segment.id) != segment.text)
+                binding.row->updateText(segment.text);
+            if (!segment.image.isEmpty())
+                prepareRemoteAttachment(runtime_->messageRows.value(segment.id).row,
+                                        segment.logicalId, segment.image);
+        }
         runtime_->rendered.insert(segment.id, segment.text);
     }
     // Reorder existing rows only. Prepending or a late question projection must
     // retain Markdown selection, layout caches and the original row lifetime.
     for (int index = segments.size() - 2; index >= 0; --index)
         runtime_->view->moveItemBefore(segments[index].id, segments[index + 1].id);
+    // One original message time belongs to its actual final visible fragment.
+    QHash<QString, QString> tails;
+    for (const auto& segment : segments) tails.insert(segment.logicalId, segment.id);
+    for (const auto& segment : segments)
+        if (const auto row = runtime_->messageRows.value(segment.id).row) {
+            const qint64 created = segment.source.value(QStringLiteral("created")).toInteger();
+            row->setTimestamp(
+                tails.value(segment.logicalId) == segment.id && created > 0
+                    ? QDateTime::fromMSecsSinceEpoch(created).toString(QStringLiteral("HH:mm"))
+                    : QString());
+        }
     runtime_->view->endBatchUpdates();
     const auto refresh = runtime_->toolRefresh;
     runtime_->toolRefresh.clear();
@@ -3104,6 +3151,224 @@ void RemoteAgentPanel::renderMessages() {
     refreshToolDetailViews();
     updateThinking();
     if (followedLatest) runtime_->view->scrollToBottom();
+}
+
+void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
+    const auto binding = runtime_->messageRows.value(itemId);
+    if (!binding.row) return;
+    const QPointer<RemoteAgentPanel> panel(this);
+    const QPointer<ConversationMessageView> row = binding.row;
+    const QString owner = sessionKey(runtime_->session);
+    const QString account = runtime_->detailAccount;
+    const quint64 accountGeneration = runtime_->detailAccountGeneration;
+    const quint64 revision = runtime_->replyScopeRevision;
+    const quint64 imageGeneration = runtime_->imageGeneration;
+    const bool hasAttachment = !binding.attachmentPart.isEmpty();
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [panel, row, owner, account, accountGeneration, revision, itemId,
+                         imageGeneration, hasAttachment] {
+        return panel && row && sessionKey(panel->runtime_->session) == owner &&
+               panel->runtime_->detailAccount == account &&
+               panel->runtime_->detailAccountGeneration == accountGeneration &&
+               panel->runtime_->replyScopeRevision == revision &&
+               (!hasAttachment || panel->runtime_->imageGeneration == imageGeneration) &&
+               panel->runtime_->messageRows.value(itemId).row == row &&
+               panel->runtime_->view->contains(itemId);
+    };
+    if (binding.ordinary)
+        actions.reply = [panel, binding, owner] {
+            if (!panel || !panel->runtime_->command ||
+                !panel->runtime_->session.value(QStringLiteral("online")).toBool() ||
+                !panel->runtime_->questions.isEmpty() ||
+                !panel->runtime_->recoveredQuestions.value(owner).isEmpty())
+                return;
+            const auto current = panel->runtime_->messages.value(
+                binding.messageId, panel->runtime_->windowUpdates.value(binding.messageId));
+            if (current.isEmpty()) return;
+            panel->beginReply(binding.messageId, messageText(current).simplified().left(80));
+        };
+    if (binding.tool && !binding.partIds.isEmpty()) {
+        const QString key = binding.messageId + QChar(0x1f) + binding.partIds.first();
+        actions.toolExpansionChanged = [panel, key](bool expanded) {
+            if (!panel || !panel->runtime_->toolDetails.contains(key)) return;
+            auto& detail = panel->runtime_->toolDetails[key];
+            detail.expanded = expanded;  // explicit desired state, never a second toggle
+            if (expanded && !detail.restartRequired)
+                for (const auto& field : toolDetailFields())
+                    panel->requestToolDetailPage(key, field);
+            panel->refreshToolDetailViews();
+        };
+        actions.loadToolField = [panel, binding, key](const ConversationToolFieldRequest& request) {
+            if (!panel || request.messageId != binding.messageId ||
+                request.partId != binding.partIds.first() ||
+                request.field == ConversationToolField::WorkingDirectory)
+                return;
+            const auto detail = panel->runtime_->toolDetails.constFind(key);
+            if (detail != panel->runtime_->toolDetails.cend())
+                panel->activateToolDetail(detail->metadata,
+                                          conversationToolFieldName(request.field));
+        };
+    }
+    if (hasAttachment)
+        actions.retryAttachment = [panel, itemId] {
+            if (!panel) return;
+            const auto value = panel->runtime_->messageRows.value(itemId);
+            if (value.row)
+                panel->prepareRemoteAttachment(value.row, value.messageId, value.attachmentPart,
+                                               true);
+        };
+    if (hasAttachment && binding.attachment.hasVideo)
+        actions.prepareVideoPlayback =
+            [panel, itemId](ConversationMessageView::VideoPlaybackCompletion done) {
+                if (panel) panel->prepareVideoPlayback(itemId, std::move(done));
+            };
+    ConversationMessageView::ForwardPreparer prepare;
+    if (binding.ordinary)
+        prepare = [panel, binding](std::function<void(RemoteIMMessage, const QString&)> done) {
+            if (!panel) return;
+            RemoteIMMessage value;
+            value.id = binding.partIds.isEmpty() ? binding.messageId : binding.partIds.first();
+            if (!binding.attachmentPart.isEmpty()) {
+                const auto current = panel->runtime_->messageRows.value(
+                    binding.row->property("sourceItemId").toString());
+                if (!current.row ||
+                    current.attachmentState != ConversationMessageView::AttachmentState::Ready) {
+                    done(std::move(value), QStringLiteral("附件尚未准备完成，请加载后重试。"));
+                    return;
+                }
+                done(current.attachment, {});
+                return;
+            }
+            if (binding.tool && !binding.partIds.isEmpty()) {
+                const auto key = binding.messageId + QChar(0x1f) + binding.partIds.first();
+                const auto detail = panel->runtime_->toolDetails.constFind(key);
+                if (detail == panel->runtime_->toolDetails.cend()) {
+                    done(std::move(value), QStringLiteral("原工具详情已不存在。"));
+                    return;
+                }
+                const auto tool = panel->sharedToolPresentation(detail->metadata);
+                value.text = tool.toolName + QStringLiteral(" · ") + agentToolStateText(tool.state);
+                for (auto it = tool.fields.cbegin(); it != tool.fields.cend(); ++it) {
+                    if (!it->visible || it->text.isEmpty()) continue;
+                    value.text += QStringLiteral("\n\n") + conversationToolFieldName(it.key()) +
+                                  QStringLiteral("\n") + it->text;
+                    if (it->canLoad) value.text += QStringLiteral("\n（详情尚未全部读取）");
+                }
+                if (!tool.note.isEmpty()) value.text += QStringLiteral("\n\n") + tool.note;
+                done(std::move(value), {});
+                return;
+            }
+            const auto current = panel->runtime_->messages.value(
+                binding.messageId, panel->runtime_->windowUpdates.value(binding.messageId));
+            if (current.isEmpty()) {
+                done(std::move(value), QStringLiteral("原消息已不存在，无法转发。"));
+                return;
+            }
+            QJsonArray parts;
+            for (const auto& item : current.value(QStringLiteral("parts")).toArray()) {
+                const auto part = item.toObject();
+                const auto id = part.value(QStringLiteral("id")).toString();
+                if (!binding.partIds.isEmpty() && !binding.partIds.contains(id)) continue;
+                const auto kind = part.value(QStringLiteral("kind")).toString();
+                if (kind != QStringLiteral("text") && kind != QStringLiteral("quote")) {
+                    done(std::move(value), QStringLiteral("请先准备此附件后再转发。"));
+                    return;
+                }
+                parts.append(part);
+            }
+            QJsonObject selected = current;
+            selected.insert(QStringLiteral("parts"), parts);
+            value.text = messageText(selected);
+            if (value.text.isEmpty()) {
+                done(std::move(value), QStringLiteral("原消息没有可转发的正文。"));
+                return;
+            }
+            done(std::move(value), {});
+        };
+    if (runtime_->hostBinder)
+        runtime_->hostBinder(row, std::move(actions), std::move(prepare));
+    else
+        row->updateActions(std::move(actions));
+}
+
+void RemoteAgentPanel::prepareVideoPlayback(
+    const QString& itemId, ConversationMessageView::VideoPlaybackCompletion completion) {
+    const auto chosen = runtime_->messageRows.value(itemId);
+    if (!chosen.row || !chosen.attachment.hasVideo ||
+        chosen.attachmentState != ConversationMessageView::AttachmentState::Ready) {
+        completion({}, QStringLiteral("视频正在准备，请稍后重试。"));
+        return;
+    }
+    struct SourceVideo {
+        QString messageId;
+        QString partId;
+        RemoteIMVideoAttachment attachment;
+    };
+    QList<SourceVideo> sources;
+    for (const auto& value : runtime_->messageRows)
+        if (value.row && value.attachment.hasVideo &&
+            value.attachmentState == ConversationMessageView::AttachmentState::Ready)
+            sources.append({value.messageId, value.partIds.value(0), value.attachment.video});
+    std::sort(sources.begin(), sources.end(), [](const auto& first, const auto& second) {
+        return first.messageId < second.messageId ||
+               (first.messageId == second.messageId && first.partId < second.partId);
+    });
+    const QString owner = sessionKey(runtime_->session);
+    const QString account = runtime_->detailAccount;
+    const auto accountGeneration = runtime_->detailAccountGeneration;
+    const auto scope = runtime_->replyScopeRevision;
+    const auto imageGeneration = runtime_->imageGeneration;
+    const QPointer<ConversationMessageView> row(chosen.row);
+    const QPointer<RemoteAgentPanel> panel(this);
+    struct Prepared {
+        ConversationMessageView::VideoPlayback value;
+        QString error;
+    };
+    auto* watcher = new QFutureWatcher<Prepared>(this);
+    connect(watcher, &QFutureWatcher<Prepared>::finished, this,
+            [panel, row, watcher, owner, account, accountGeneration, scope, imageGeneration,
+             completion = std::move(completion)] {
+                auto result = watcher->result();
+                watcher->deleteLater();
+                if (!panel || !row || sessionKey(panel->runtime_->session) != owner ||
+                    panel->runtime_->detailAccount != account ||
+                    panel->runtime_->detailAccountGeneration != accountGeneration ||
+                    panel->runtime_->replyScopeRevision != scope ||
+                    panel->runtime_->imageGeneration != imageGeneration)
+                    return;
+                completion(std::move(result.value), result.error);
+            });
+    // Existing authenticated downloads own these local snapshots; Row and Host
+    // never perform a whole-playlist file scan or open another backend/player.
+    watcher->setFuture(QtConcurrent::run([current = chosen.attachment.video, sources] {
+        Prepared result;
+        const QFileInfo selected(current.localPath);
+        if (!selected.isFile() || !selected.isReadable()) {
+            result.error = QStringLiteral("视频文件已移动或暂不可读取。");
+            return result;
+        }
+        result.value.attachment = current;
+        result.value.attachment.localPath = selected.canonicalFilePath();
+        result.value.attachment.sizeBytes = selected.size();
+        for (const auto& source : sources) {
+            const QFileInfo file(source.attachment.localPath);
+            if (!file.isFile() || !file.isReadable()) continue;
+            const auto path = file.canonicalFilePath();
+            if (!result.value.playlist.contains(path)) result.value.playlist.append(path);
+        }
+        if (!result.value.playlist.contains(result.value.attachment.localPath))
+            result.value.playlist.prepend(result.value.attachment.localPath);
+        return result;
+    }));
+}
+
+void RemoteAgentPanel::rebindSharedMessageRows() {
+    for (const auto& item : runtime_->messageRows.keys()) {
+        if (const auto row = runtime_->messageRows.value(item).row)
+            row->setAvailableWidth(
+                qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+        bindSharedMessageRow(item);
+    }
 }
 
 void RemoteAgentPanel::beginReply(const QString& messageId, const QString& preview) {
@@ -3122,162 +3387,116 @@ void RemoteAgentPanel::clearReply() {
     if (runtime_->quoteStrip) runtime_->quoteStrip->hide();
 }
 
-void RemoteAgentPanel::renderImage(QLabel* card, const QString& messageId, const QJsonObject& part) {
-    const auto image = part.value(QStringLiteral("remoteImage")).toObject();
-    const auto state = image.value(QStringLiteral("state")).toString();
+void RemoteAgentPanel::prepareRemoteAttachment(ConversationMessageView* row,
+                                               const QString& messageId, const QJsonObject& part,
+                                               bool retry) {
+    if (!row) return;
     const auto access = runtime_->imageAccess ? runtime_->imageAccess() : DesktopVideoCircleAccess{};
     if (runtime_->imageAccount != access.accountId) {
-        resetImagePreview();
         for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
         runtime_->imageTransfers.clear();
         runtime_->imageAccount = access.accountId;
         ++runtime_->imageGeneration;
+        for (const auto& id : runtime_->messageRows.keys())
+            if (!runtime_->messageRows.value(id).attachmentPart.isEmpty()) bindSharedMessageRow(id);
     }
     const auto owner = runtime_->session;
-    const auto partId = part.value(QStringLiteral("id")).toString();
-    const QString identity = access.accountId + QLatin1Char(':') + sessionKey(owner) + QLatin1Char(':') +
-        messageId + QLatin1Char(':') + partId + QLatin1Char(':') +
-        QString::fromUtf8(QJsonDocument(image).toJson(QJsonDocument::Compact));
-    if (card->property("imageIdentity").toString() == identity) return;
-    if (runtime_->previewIdentity == card->property("imageIdentity").toString()) resetImagePreview();
-    if (const auto transfer = runtime_->imageTransfers.take(card->property("imageIdentity").toString()))
-        transfer->cancel();
-    card->setProperty("imageIdentity", identity);
-    card->setProperty("imageState", state);
-    card->setProperty("imageAccount", access.accountId);
-    card->setProperty("imageCachePath", QString());
-    card->setCursor(Qt::ArrowCursor);
-    card->setPixmap({});
-    card->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-    if (state != QStringLiteral("ready") &&
-        !(state == QStringLiteral("expired") && !image.value(QStringLiteral("attachment_id")).toString().isEmpty())) {
-        card->setText(state == QStringLiteral("pending") ? QStringLiteral("图片正在发布…") :
-                      state == QStringLiteral("expired") ? QStringLiteral("图片已过期") :
-                      QStringLiteral("图片发布失败"));
-        return;
-    }
-    if (!access.isValid()) {
-        card->setText(QStringLiteral("登录后查看图片"));
-        return;
-    }
-    card->setText(QStringLiteral("图片加载中…"));
-    const DesktopSessionRoom room{owner.value(QStringLiteral("device_slot")).toString(),
-        image.value(QStringLiteral("owner_login_session_id")).toString(), owner.value(QStringLiteral("id")).toString()};
-    struct ImageResult { QImage pixels; QString error; QString path; };
+    const QString partId = part.value(QStringLiteral("id")).toString();
+    const QString itemId = row->property("sourceItemId").toString();
+    const QString identity = access.accountId + QChar(0x1f) + sessionKey(owner) + QChar(0x1f) +
+                             messageId + QChar(0x1f) + partId + QChar(0x1f) +
+                             QString::fromUtf8(QJsonDocument(part).toJson(QJsonDocument::Compact));
+    if (!retry && row->property("imageIdentity").toString() == identity) return;
+    if (const auto previous =
+            runtime_->imageTransfers.take(row->property("imageIdentity").toString()))
+        previous->cancel();
+    row->setProperty("imageIdentity", identity);
+    row->setProperty("imageAccount", access.accountId);
+    auto& binding = runtime_->messageRows[itemId];
+    binding.attachmentPart = part;
+    auto empty = binding.attachment;
+    empty.image.localPath.clear();
+    empty.video.localPath.clear();
+    empty.voice.localPath.clear();
+    empty.file.localPath.clear();
+    binding.attachment = empty;
+    binding.attachmentState = ConversationMessageView::AttachmentState::Pending;
+    row->updateAttachment(empty, binding.attachmentState);
+    const auto image = part.value(QStringLiteral("remoteImage")).toObject();
+    const auto state = image.value(QStringLiteral("state")).toString();
     const auto generation = runtime_->imageGeneration;
+    const auto scope = runtime_->replyScopeRevision;
+    const auto accountGeneration = runtime_->detailAccountGeneration;
     const auto cancellation = std::make_shared<ImageCancellation>();
     runtime_->imageTransfers.insert(identity, cancellation);
-    QPointer<RemoteAgentPanel> guard(this);
-    QPointer<QLabel> label(card);
-    auto* watcher = new QFutureWatcher<ImageResult>(this);
-    connect(watcher, &QFutureWatcher<ImageResult>::finished, this,
-        [guard, label, watcher, generation, identity, access, owner, cancellation] {
-            const auto result = watcher->result();
-            watcher->deleteLater();
-            if (guard && guard->runtime_->imageTransfers.value(identity) == cancellation)
-                guard->runtime_->imageTransfers.remove(identity);
-            if (!guard || !label || guard->runtime_->imageGeneration != generation ||
-                label->property("imageIdentity").toString() != identity ||
-                sessionKey(guard->runtime_->session) != sessionKey(owner) || !guard->runtime_->imageAccess ||
-                guard->runtime_->imageAccess().accountId != access.accountId) return;
-            if (!result.error.isEmpty()) {
-                label->setText(result.error);
-                label->setProperty("imageState", result.error == QStringLiteral("图片已过期")
-                    ? QStringLiteral("expired") : QStringLiteral("failed"));
-                return;
-            }
-            label->setText({});
-            const auto pixmap = QPixmap::fromImage(result.pixels);
-            label->setMinimumHeight(0);
-            label->setPixmap(pixmap);
-            label->setMaximumSize(pixmap.width() + label->margin() * 2, pixmap.height() + label->margin() * 2);
-            label->setProperty("imageState", QStringLiteral("ready"));
-            label->setProperty("imageCachePath", result.path);
-            label->setCursor(Qt::PointingHandCursor);
-            label->updateGeometry();
-            // MarkdownView owns this row's geometry without a QLayout. Notify
-            // its widget filter explicitly; updateGeometry alone informs the
-            // viewport and leaves the former pending-label height in place.
-            QEvent layout(QEvent::LayoutRequest);
-            QCoreApplication::sendEvent(label.data(), &layout);
-        });
-    watcher->setFuture(QtConcurrent::run([access, room, messageId, partId, image, cancellation] {
-        const auto downloaded = DesktopSessionAttachments::downloadTemporaryImage(
-            access, room, messageId, partId, image, cancellation->transfer);
-        if (!downloaded.ok()) return ImageResult{{}, downloaded.error};
-        MaiImageReadOptions options{};
-        options.max_encoded_bytes = 20'000'000;
-        options.max_source_pixels = 100'000'000;
-        options.max_output_width = 480;
-        options.max_output_height = 360;
-        options.is_canceled = [](void* context) {
-            return static_cast<ImageCancellation*>(context)->canceled.load() ? 1 : 0;
-        };
-        options.context = cancellation.get();
-        const auto decoded = desktopReadRasterFile(downloaded.path, options);
-        return decoded.image.isNull() ? ImageResult{{}, QStringLiteral("图片无法解码")}
-                                     : ImageResult{decoded.image, {}, downloaded.path};
-    }));
-}
-
-void RemoteAgentPanel::resetImagePreview() {
-    ++runtime_->previewGeneration;
-    if (runtime_->previewCancellation) runtime_->previewCancellation->cancel();
-    runtime_->previewCancellation.reset();
-    runtime_->previewIdentity.clear();
-    if (runtime_->imagePreview) runtime_->imagePreview->close();
-    runtime_->imagePreview.clear();
-}
-
-void RemoteAgentPanel::openImagePreview(QLabel* card) {
-    const auto access = runtime_->imageAccess ? runtime_->imageAccess() : DesktopVideoCircleAccess{};
-    const auto path = card->property("imageCachePath").toString();
-    if (!access.isValid() || access.accountId != card->property("imageAccount").toString() ||
-        path.isEmpty() || card->property("imageState").toString() != QStringLiteral("ready")) return;
-    resetImagePreview();
-    const auto identity = card->property("imageIdentity").toString();
-    const auto owner = sessionKey(runtime_->session);
-    const auto generation = runtime_->previewGeneration;
-    const auto cancellation = std::make_shared<ImageCancellation>();
-    runtime_->previewCancellation = cancellation;
-    runtime_->previewIdentity = identity;
-    QPointer<RemoteAgentPanel> guard(this);
-    QPointer<QLabel> label(card);
-    auto* watcher = new QFutureWatcher<DesktopRasterImageResult>(this);
-    connect(watcher, &QFutureWatcher<DesktopRasterImageResult>::finished, this,
-        [guard, label, watcher, cancellation, generation, identity, owner, access] {
-            const auto decoded = watcher->result();
-            watcher->deleteLater();
-            if (!guard || !label || cancellation->canceled || guard->runtime_->previewGeneration != generation ||
-                guard->runtime_->previewIdentity != identity || sessionKey(guard->runtime_->session) != owner ||
-                label->property("imageIdentity").toString() != identity || !guard->runtime_->imageAccess ||
-                guard->runtime_->imageAccess().accountId != access.accountId) return;
-            guard->runtime_->previewCancellation.reset();
-            if (decoded.image.isNull()) {
-                guard->showStatus(QStringLiteral("图片无法打开"), true);
-                return;
-            }
-            // Preview uses only the previously committed local original and
-            // the ordinary codec. It cannot renew a URL or trigger an upload.
-            auto* dialog = new ImagePreviewDialog(QPixmap::fromImage(decoded.image), guard.data());
-            dialog->setObjectName(QStringLiteral("remoteSessionImagePreview"));
-            dialog->setAttribute(Qt::WA_DeleteOnClose);
-            dialog->setModal(false);
-            dialog->setWindowModality(Qt::NonModal);
-            guard->runtime_->imagePreview = dialog;
-            dialog->show();
-        });
-    watcher->setFuture(QtConcurrent::run([path, cancellation] {
-        MaiImageReadOptions options{};
-        options.max_encoded_bytes = 20'000'000;
-        options.max_source_pixels = 100'000'000;
-        options.max_output_width = options.max_output_height = 4096;
-        options.is_canceled = [](void* context) {
-            return static_cast<ImageCancellation*>(context)->canceled.load() ? 1 : 0;
-        };
-        options.context = cancellation.get();
-        return desktopReadRasterFile(path, options);
-    }));
+    const QPointer<RemoteAgentPanel> panel(this);
+    const QPointer<ConversationMessageView> source(row);
+    const auto finish = [panel, source, owner, generation, scope, accountGeneration, identity,
+                         itemId, cancellation, access,
+                         temporary = !image.isEmpty()](const QString& path, const QString& error) {
+        if (!panel || !source || cancellation->canceled ||
+            panel->runtime_->imageGeneration != generation ||
+            panel->runtime_->replyScopeRevision != scope ||
+            panel->runtime_->detailAccountGeneration != accountGeneration ||
+            sessionKey(panel->runtime_->session) != sessionKey(owner) ||
+            source->property("imageIdentity").toString() != identity ||
+            (temporary && (!panel->runtime_->imageAccess ||
+                           panel->runtime_->imageAccess().accountId != access.accountId)))
+            return;
+        if (panel->runtime_->imageTransfers.value(identity) == cancellation)
+            panel->runtime_->imageTransfers.remove(identity);
+        auto& current = panel->runtime_->messageRows[itemId];
+        const bool ready = error.isEmpty() && !path.isEmpty();
+        if (current.attachment.hasImage)
+            current.attachment.image.localPath = path;
+        else if (current.attachment.hasVideo)
+            current.attachment.video.localPath = path;
+        else if (current.attachment.hasVoice)
+            current.attachment.voice.localPath = path;
+        else
+            current.attachment.file.localPath = path;
+        current.attachmentState = ready ? ConversationMessageView::AttachmentState::Ready
+                                        : ConversationMessageView::AttachmentState::Failed;
+        source->setToolTip(error);
+        source->updateAttachment(current.attachment, current.attachmentState);
+    };
+    if (!image.isEmpty()) {
+        if (state == QStringLiteral("pending")) {
+            runtime_->imageTransfers.remove(identity);
+            return;
+        }
+        if (!access.isValid() ||
+            (state != QStringLiteral("ready") &&
+             !(state == QStringLiteral("expired") &&
+               !image.value(QStringLiteral("attachment_id")).toString().isEmpty()))) {
+            finish({}, access.isValid() ? QStringLiteral("图片暂不可用")
+                                        : QStringLiteral("登录后查看图片"));
+            return;
+        }
+        const DesktopSessionRoom room{
+            owner.value(QStringLiteral("device_slot")).toString(),
+            image.value(QStringLiteral("owner_login_session_id")).toString(),
+            owner.value(QStringLiteral("id")).toString()};
+        auto* watcher = new QFutureWatcher<DesktopSessionAttachmentResult>(this);
+        connect(watcher, &QFutureWatcher<DesktopSessionAttachmentResult>::finished, this,
+                [watcher, finish] {
+                    const auto result = watcher->result();
+                    watcher->deleteLater();
+                    finish(result.path, result.error);
+                });
+        watcher->setFuture(
+            QtConcurrent::run([access, room, messageId, partId, image, cancellation] {
+                return DesktopSessionAttachments::downloadTemporaryImage(
+                    access, room, messageId, partId, image, cancellation->transfer);
+            }));
+    } else {
+        const auto attachment = part.value(QStringLiteral("attachment_id")).toString();
+        if (attachment.isEmpty() || !runtime_->download) {
+            finish({}, QStringLiteral("附件在所属设备，暂不可下载"));
+            return;
+        }
+        runtime_->download(owner, attachment, finish);
+    }
 }
 
 void RemoteAgentPanel::updateThinking() {
@@ -3304,36 +3523,110 @@ void RemoteAgentPanel::updateThinking() {
 }
 
 void RemoteAgentPanel::renderRequests(const QJsonObject& payload) {
-    while (QLayoutItem* item = runtime_->requestsLayout->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
-    for (const QJsonValue& value : payload.value(QStringLiteral("permissions")).toArray()) {
-        const QJsonObject permission = value.toObject();
+    QSet<QString> wanted;
+    const QString owner = sessionKey(runtime_->session);
+    const QString account = runtime_->detailAccount;
+    const quint64 accountGeneration = runtime_->detailAccountGeneration;
+    const quint64 scope = runtime_->replyScopeRevision;
+    for (const auto& value : payload.value(QStringLiteral("permissions")).toArray()) {
+        const auto permission = value.toObject();
         const QString id = permission.value(QStringLiteral("id")).toString();
         if (id.isEmpty()) continue;
-        auto* row = new QWidget(runtime_->requests);
-        auto* line = new QHBoxLayout(row);
-        line->addWidget(
-            new QLabel(QStringLiteral("请求批准 · %1").arg(permission.value(QStringLiteral("tool")).toString()), row),
-            1);
-        const auto addDecision = [&](const QString& title, const QString& decision) {
-            auto* button = new QPushButton(title, row);
-            line->addWidget(button);
-            connect(button, &QPushButton::clicked, this, [this, id, decision] {
-                sendAction({{QStringLiteral("action"), QStringLiteral("permission")},
-                            {QStringLiteral("id"), id},
-                            {QStringLiteral("decision"), decision}},
-                           false);
-            });
+        wanted.insert(id);
+        runtime_->permissionSources.insert(id, permission);
+        ConversationMessageView::Permission request;
+        request.targetId = id;
+        request.state = runtime_->permissionsInFlight.contains(id)
+                            ? ConversationMessageView::ApprovalState::Sending
+                            : ConversationMessageView::ApprovalState::Available;
+        using Kind = ConversationMessageView::PermissionChoiceKind;
+        const bool remembers = permission.value(QStringLiteral("rememberOnApproval")).toBool();
+        request.choices.append(
+            {Kind::Approve, QStringLiteral("approved"),
+             remembers ? QStringLiteral("允许并记住") : QStringLiteral("允许一次")});
+        if (permission.value(QStringLiteral("allowForSession")).toBool() && !remembers)
+            request.choices.append({Kind::Remember, QStringLiteral("approved_for_session"),
+                                    QStringLiteral("本次会话允许")});
+        request.choices.append({Kind::Reject, QStringLiteral("denied"), QStringLiteral("拒绝")});
+        auto row = runtime_->permissionRows.value(id);
+        if (!row) {
+            ConversationMessageView::Presentation presentation;
+            // The current host payload has a real permission ID but no owning
+            // message/part ID. Preserve that separate entity; never guess a
+            // target tool from its title or manufacture SDK approval metadata.
+            presentation.logicalMessageId = id;
+            presentation.message.id = id;
+            presentation.message.text =
+                QStringLiteral("请求批准 · %1")
+                    .arg(permission.value(QStringLiteral("tool")).toString());
+            presentation.permission = request;
+            presentation.availableWidth =
+                qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(16));
+            row = new ConversationMessageView(std::move(presentation), {}, runtime_->requests);
+            row->setProperty("sourceEntityKind", QStringLiteral("permission"));
+            runtime_->requestsLayout->addWidget(row);
+            runtime_->permissionRows.insert(id, row);
+        } else
+            row->updatePermission(request);
+        ConversationMessageView::Actions actions;
+        const QPointer<RemoteAgentPanel> panel(this);
+        actions.isCurrent = [panel, row, owner, account, accountGeneration, scope, id] {
+            return panel && row && sessionKey(panel->runtime_->session) == owner &&
+                   panel->runtime_->detailAccount == account &&
+                   panel->runtime_->detailAccountGeneration == accountGeneration &&
+                   panel->runtime_->replyScopeRevision == scope &&
+                   panel->runtime_->permissionRows.value(id) == row &&
+                   panel->runtime_->permissionSources.contains(id) &&
+                   panel->runtime_->session.value(QStringLiteral("online")).toBool();
         };
-        addDecision(QStringLiteral("允许一次"), QStringLiteral("approved"));
-        if (permission.value(QStringLiteral("allowForSession")).toBool())
-            addDecision(QStringLiteral("本次会话允许"), QStringLiteral("approved_for_session"));
-        addDecision(QStringLiteral("拒绝"), QStringLiteral("denied"));
-        runtime_->requestsLayout->addWidget(row);
+        actions.decidePermission =
+            [panel, row, id](const ConversationMessageView::PermissionDecision& decision) {
+                if (!panel || !row || decision.targetId != id ||
+                    panel->runtime_->permissionsInFlight.contains(id) ||
+                    !panel->runtime_->permissionSources.contains(id) || !panel->runtime_->command)
+                    return;
+                const auto source = panel->runtime_->permissionSources.value(id);
+                const bool allowed =
+                    decision.choiceKey == QStringLiteral("approved") ||
+                    decision.choiceKey == QStringLiteral("denied") ||
+                    (decision.choiceKey == QStringLiteral("approved_for_session") &&
+                     source.value(QStringLiteral("allowForSession")).toBool() &&
+                     !source.value(QStringLiteral("rememberOnApproval")).toBool());
+                if (!allowed) return;
+                panel->runtime_->permissionsInFlight.insert(id);
+                row->setPermissionState(ConversationMessageView::ApprovalState::Sending);
+                panel->sendAction({{QStringLiteral("action"), QStringLiteral("permission")},
+                                   {QStringLiteral("id"), id},
+                                   {QStringLiteral("decision"), decision.choiceKey}},
+                                  false);
+            };
+        // Permission identity/choices can change independently of message content.
+        // This is a source binding, with no reply/forward/tool capability.
+        const QString bindingKey =
+            owner + QChar(0x1f) + account + QChar(0x1f) + QString::number(accountGeneration) +
+            QChar(0x1f) + QString::number(scope) + QChar(0x1f) + id + QChar(0x1f) +
+            QString::number(permission.value(QStringLiteral("allowForSession")).toBool()) +
+            QString::number(remembers);
+        if (row->property("sourcePermissionBinding").toString() != bindingKey) {
+            if (runtime_->hostBinder)
+                runtime_->hostBinder(row, std::move(actions), {});
+            else
+                row->updateActions(std::move(actions));
+            row->setProperty("sourcePermissionBinding", bindingKey);
+        }
     }
-    runtime_->requests->setVisible(runtime_->requestsLayout->count() > 0);
+    for (const auto& id : runtime_->permissionRows.keys()) {
+        if (wanted.contains(id)) continue;
+        const auto row = runtime_->permissionRows.take(id);
+        runtime_->permissionSources.remove(id);
+        runtime_->permissionsInFlight.remove(id);
+        if (row) {
+            row->hide();
+            runtime_->requestsLayout->removeWidget(row);
+            row->deleteLater();
+        }
+    }
+    runtime_->requests->setVisible(!wanted.isEmpty());
 }
 
 void RemoteAgentPanel::updateControls() {

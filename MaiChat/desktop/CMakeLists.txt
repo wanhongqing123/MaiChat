@@ -966,6 +966,10 @@ add_library(maichat_agent
   src/MaiChatTools/DesktopPdfPasswordPrompt.cpp
   src/agent/AgentChatPanel.h
   src/agent/AgentChatPanel.cpp
+  src/agent/CreatorMediaProjection.h
+  src/agent/CreatorMediaProjection.cpp
+  src/agent/CreatorToolSourceDisplay.h
+  src/agent/CreatorToolSourceDisplay.cpp
   src/agent/AgentSessionTaskDialog.h
   src/agent/AgentSessionTaskDialog.cpp
   src/agent/StarterCatalog.h
@@ -2013,6 +2017,14 @@ target_link_libraries(conversation_message_view_test PRIVATE maichat_conversatio
 add_test(NAME conversation_message_view_test COMMAND conversation_message_view_test)
 set_tests_properties(conversation_message_view_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# The shared production row is checked through both real Creator source adapters.
+add_executable(creator_shared_message_row_test tests/CreatorSharedMessageRowTest.cpp)
+target_link_libraries(creator_shared_message_row_test PRIVATE
+  remote_im_desktop_ui maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Test)
+add_test(NAME creator_shared_message_row_test COMMAND creator_shared_message_row_test
+  -o "${CMAKE_BINARY_DIR}/creator_shared_message_row_test.txt,txt")
+set_tests_properties(creator_shared_message_row_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(creator_host_binding_test tests/CreatorHostBindingTest.cpp)
 target_link_libraries(creator_host_binding_test PRIVATE
   remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent
@@ -2375,6 +2387,8 @@ add_test(NAME creator_retry_progress_test COMMAND creator_retry_progress_test
   -o "${CMAKE_CURRENT_BINARY_DIR}/creator_retry_progress_test.txt,txt")
 add_test(NAME desktop_music_player_dialog_test COMMAND desktop_music_player_dialog_test)
 if(TARGET maichat_ffplay_hosted)
+  target_include_directories(agent_panel_session_test PRIVATE ../Media/FfplayCompat)
+  target_link_libraries(agent_panel_session_test PRIVATE maichat_ffplay_hosted)
   target_compile_definitions(desktop_music_player_dialog_test PRIVATE MAICHAT_HAS_FFPLAY=1)
   add_executable(MaiFfplayAudioSessionTest tests/MaiFfplayAudioSessionTest.cpp)
   target_include_directories(MaiFfplayAudioSessionTest PRIVATE ../Media/FfplayCompat)

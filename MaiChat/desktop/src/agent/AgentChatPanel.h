@@ -23,37 +23,12 @@ struct MaiMessagePart;
 struct MaiSession;
 struct MaiContextStatus;
 
-// AI 助手的聊天页。
-//
-// ── 为什么不能照搬「跟人聊天」那一页 ──────────────────────────────
-//
-// 交互对齐 Codex 桌面端。差别不是审美偏好，是内容性质决定的：
-//
-//   **助手的回答不是气泡。** 人发的消息短，气泡合适；模型的回答动辄几百字带列表和代码，
-//   塞进一个 520px 的窄气泡里就是一根面条，读起来极累。所以回答是整列宽的正文，
-//   只有**用户**那一侧保留气泡。
-//
-//   **整个展示区是一个 MarkdownView**，不是一条消息一个部件。它自己排版自己绘制，
-//   按可见区裁剪；跨消息选区、复制原始 Markdown、链接命中都在那一层。
-//   主题和 IM 共用一份 MarkdownTheme——外观要调只改一个地方。
-//
-//   **正文使用页面可用宽度。** 只保留 MarkdownView 自己的页边距，不在宽屏上
-//   人为留出两块空白。
-//
-//   **输入区与 IM 共用 ComposerTextEdit。** 发送按钮嵌在右下角；附件可通过
-//   文件选择、拖放或粘贴进入，普通文件仅保留路径引用，图像/视频沿用媒体导入。
-//   模型、权限和配置属于页面级设置，放到页头。
-//
-// ── 另外两种非气泡的东西 ────────────────────────────────────────
-//
-//   思考条   一行淡色文字（「思考了 3 秒 ›」），点开看草稿。默认收着但**要动**——
-//            真实的推理模型思考期能有十几秒，那段时间一个正文字都不会来，
-//            屏幕上完全没反应的话和卡死分不开。
-//   工具行   默认只显示一行摘要，点开才看命令与输出。它表示「发生了一件事」，
-//            不是「谁说了句话」。等授权时就地长出按钮，不弹对话框——
-//            弹窗会打断阅读，而且会训练用户条件反射点「允许」。
-//
-// 线程：只在主线程上跑。AgentController 已经把核心的事件排队搬过来了。
+// Creator source adapter. The concrete message/body/tool/media/permission entity
+// is ConversationMessageView, shared with ordinary IM and remote Creator.
+// MarkdownView owns ordered real-part rows, retained pages and reading anchors;
+// the one Controller worker owns authoritative reads and prepared snapshots.
+// Source callbacks retain actual session/account generations. Status, composer,
+// questions and child-task business actions stay with this panel on GUI.
 class AgentChatPanel final : public QWidget {
     Q_OBJECT
 
@@ -86,9 +61,8 @@ public:
     void refreshModelConfiguration();
     // 账号凭据确认可用后，原位更新当前会话模型；不重建消息、编辑器或滚动视图。
     bool applySelectedModel(const QString& model);
+    // Composer draft preview only; persisted message media uses HostBinder.
     void setOpenVideoCallback(std::function<void(const QString&, const QStringList&)> callback);
-    void setForwardMediaCallback(
-        std::function<void(const QString&, const QString&)> callback);
     void setVideoCircleAvailable(bool available);
     void setCloudDriveAvailable(bool available);
 
@@ -133,8 +107,6 @@ private:
     // 这两个是这个面板专用的部件，别处用不上，所以做成嵌套私有类、定义在 .cpp 里。
     // 它们要能点（展开、授权），画不出来，所以嵌进 MarkdownView 里当部件用。
     class ThinkingLine;
-    class ToolCard;
-    class ToolGroupCard;
     class SubAgentCard;
 
     // 冷页先显示最近少量完整消息，其余分页内容在事件循环中分批补齐。
@@ -204,12 +176,19 @@ private:
     void refreshComposerMediaTray();
     void removeComposerMedia(const QString& resourceName);
     void updateComposerPlaceholder();
-    void appendUserImages(const QString& messageId, const QStringList& paths);
-    void appendUserVideos(const QString& messageId, const QStringList& paths);
 
     // 流式期间往某条回答后面追加。攒一小会儿再刷进视图，
     // 每个 delta 都重排是 O(n^2)。
     void appendAnswerDelta(const QString& messageId, const QString& partId, const QString& delta);
+    void putSharedMessageRow(const QString& itemId, const QString& owner,
+                             ConversationMessageView::Presentation presentation,
+                             bool ordinary = true, const QString& sourcePartId = {});
+    void bindSharedMessageRow(const QString& itemId);
+    void prepareVideoPlayback(const QString& itemId,
+                              ConversationMessageView::VideoPlaybackCompletion completion);
+    void rebindSharedMessageRows();
+    void refreshMessageTimestamp(const QString& messageId);
+    void jumpToSourceMessage(const QString& messageId);
     void recordMessageItem(const QString& messageId, const QString& itemId);
     void flushAnswers();
 
@@ -217,10 +196,12 @@ private:
     void startPendingThinking();
     void clearPendingThinking();
     bool refreshModelRetryProgress();
-    // 同一消息里的工具只在连续片段内合组；迟到状态仍按 partId 回填原组。
-    // 调用方借出已经读取的所属消息，只在本次同步调用期间使用，不再重复读取整段历史。
-    ToolCard* toolCardFor(const QString& partId, const MaiMessage& message);
-    ToolGroupCard* toolGroupFor(const QString& partId, const MaiMessage& message);
+    // Ordinary tools use the same typed message entity and bounded field reader as IM.
+    void projectToolPart(const QString& owner, const QString& messageId,
+                         const MaiMessagePart& part);
+    ConversationToolPresentation sharedToolPresentation(const QString& partId) const;
+    void refreshSharedTool(const QString& partId);
+    void loadToolField(const ConversationToolFieldRequest& request);
     void refreshToolCard(const QString& messageId, const QString& partId);
     void appendPdfPreview(const QString& messageId, const QString& partId, const QString& output,
                           const QString& workspace);
@@ -232,15 +213,10 @@ private:
     // Imported history remains passive; callers must exclude its reference-only projection.
     bool appendStoredImagePart(const QString& messageId, const QString& partId, const QString& path,
                                const QString& workspace);
-    // Ordinary typed parts and explicit delivery receipts share the renderer and,
-    // within one assistant message, the same unchanged canonical image file card.
-    // Preserve captions/actions and original stored parts; never deduplicate across
-    // messages or alter video/audio publication eligibility.
-    bool appendResolvedMediaCard(const QString& messageId, const QString& partId, const QString& path,
-                                 const QString& type, const QString& caption,
-                                 const std::function<void()>& publishVideo = {});
+    bool appendPreparedMedia(const QString& messageId, const QString& itemId,
+                             std::optional<ConversationMessageView::Quote> quote = std::nullopt);
+    void appendMediaDeliveryActions(const QString& itemId);
     void appendTextMediaCards(const QString& messageId, const QString& text, const QString& workspace);
-    QStringList currentVideoPaths() const;
     void showApproval(const QString& permissionId);
 
     // 模型中途问了一句。
@@ -256,12 +232,6 @@ private:
     // 核心待回答列表是权威状态；协调迟到的回答/取消事件，不消费输入草稿。
     bool reconcileQuestion();
 
-    // 按钮按下时才去查 permissionId。存一份在卡片上的话，
-    // 多端同时开着时别人先裁决了，这里存的就是个过期的 id。
-    void replyForPart(const QString& partId, bool forSession, bool approve);
-
-    void appendUserBubble(const QString& text, const QString& quotedPreview = QString());
-    void appendQuoteAction(const QString& messageId);
     void beginQuote(const QString& messageId);
     void clearQuote();
     void appendNotice(const QString& text, bool isError);
@@ -278,7 +248,6 @@ private:
     struct Runtime;
     std::unique_ptr<Runtime> runtime_;
     std::function<void(const QString&, const QStringList&)> openVideo_;
-    std::function<void(const QString&, const QString&)> forwardMedia_;
     QString defaultWorkspaceDirectory_;
     bool defaultWorkspaceConfigured_ = false;
 };

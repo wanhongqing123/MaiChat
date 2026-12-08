@@ -3,6 +3,8 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/CreatorMediaProjection.h"
+#include "agent/CreatorToolSourceDisplay.h"
 #include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
@@ -103,7 +105,6 @@
 #include "ui/ComposerResizeSplitter.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ImagePreviewDialog.h"
-#include "ui/MainWindow.h"
 #include "ui/MessageImageLoader.h"
 #include "ui/PdfPreviewDialog.h"
 #include "ui/UiZoom.h"
@@ -399,47 +400,7 @@ QString toolPrimaryArgument(const QString& tool, const QString& arguments) {
     return object.value(key).toString().simplified();
 }
 
-// 结构化参数转成多行文本：长字符串字段（命令、脚本、正文）直接显示原文，
-// 短字段用"键: 值"，嵌套结构用紧凑 JSON 并截断。解析失败退回原文。
-// 目的是让详情块可读：原始 JSON 的引号、转义换行和包装字段全部去掉。
-QString formatToolArguments(const QString& arguments) {
-    const QJsonDocument document = QJsonDocument::fromJson(arguments.toUtf8());
-    if (!document.isObject()) return arguments.trimmed();
-    const QJsonObject object = document.object();
-    if (object.isEmpty()) return QStringLiteral("{}");
-    QStringList lines;
-    for (const QString& key : object.keys()) {
-        const QJsonValue value = object.value(key);
-        if (value.isString()) {
-            const QString text = value.toString();
-            if (text.contains(QLatin1Char('\n')) || text.size() > 64)
-                lines << key + QStringLiteral(":\n") + text;
-            else
-                lines << key + QStringLiteral(": ") + text;
-            continue;
-        }
-        if (value.isDouble()) {
-            const double number = value.toDouble();
-            lines << key + QStringLiteral(": ") +
-                          (number == static_cast<double>(static_cast<qlonglong>(number))
-                               ? QString::number(static_cast<qlonglong>(number))
-                               : QString::number(number));
-        } else if (value.isBool()) {
-            lines << key + QStringLiteral(": ") + (value.toBool() ? QStringLiteral("true")
-                                                                  : QStringLiteral("false"));
-        } else if (value.isNull() || value.isUndefined()) {
-            lines << key + QStringLiteral(": null");
-        } else {
-            const QJsonDocument nested(value.isArray() ? QJsonDocument(value.toArray())
-                                                       : QJsonDocument(value.toObject()));
-            QString compact = QString::fromUtf8(nested.toJson(QJsonDocument::Compact));
-            if (compact.size() > 240) compact = compact.left(240) + QStringLiteral("…");
-            lines << key + QStringLiteral(": ") + compact;
-        }
-    }
-    return lines.join(QLatin1Char('\n'));
-}
-
+// Source status wording is independent of the shared widget's presentation.
 QString toolActionText(const QString& tool, const QString& argument, MaiToolState state, bool waitingForUser) {
     QString action;
     if (waitingForUser) {
@@ -976,7 +937,7 @@ protected:
 class AgentChatPanel::SubAgentCard final : public QFrame {
 public:
     explicit SubAgentCard(QWidget* parent = nullptr) : QFrame(parent) {
-        // 和 ToolCard 一样按 id 选：QLabel 本身是 QFrame 的子类，
+        // 和消息行一样按 id 选：QLabel 本身是 QFrame 的子类，
         // 按类型选会把卡里每个标签也套上边框。
         setObjectName(QStringLiteral("agentSubTaskCard"));
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -1161,415 +1122,101 @@ private:
 //
 // 等授权时它**就地**长出按钮，不弹对话框：弹窗会打断阅读，
 // 而且会训练用户条件反射点"允许"——那正是这道闸门要防的事。
-class AgentChatPanel::ToolCard final : public QFrame {
-public:
-    quint64 retainedSourceBytes() const {
-        // Collapsed receipts can be much larger than the visible QLabel text.
-        return (quint64(tool_.capacity()) + quint64(arguments_.capacity()) + quint64(primaryArgument_.capacity()) +
-                quint64(detailText_.capacity()) + quint64(detailSource_.capacity())) * sizeof(QChar);
-    }
-    explicit ToolCard(QWidget* parent = nullptr) : QFrame(parent) {
-        // **必须给它一个 objectName，样式表按 id 选。**
-        //
-        // QLabel 自己就是 QFrame 的子类，所以 "QFrame{border:...}" 会把卡片里
-        // 每一个标签也套上边框和圆角——真机上看到的就是一堆框里套框。
-        // 按 id 选只命中这张卡本身。
-        setObjectName(QStringLiteral("agentToolCard"));
-        auto* column = new QVBoxLayout(this);
-        // 只调整卡片视觉留白；现有展开、授权和详情的装配顺序保持一致。
-        column->setContentsMargins(UiZoom::s(12), UiZoom::s(10), UiZoom::s(12), UiZoom::s(10));
-        column->setSpacing(UiZoom::s(8));
-
-        auto* head = new QHBoxLayout;
-        head->setSpacing(UiZoom::s(8));
-        icon_ = makeLabel(QStringLiteral("⌘"), UiZoom::TextRole::Metadata, kInkFaint);
-        icon_->setWordWrap(false);
-        name_ = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkSoft);
-        name_->setObjectName(QStringLiteral("agentToolTitle"));
-        name_->setWordWrap(false);
-        name_->setMinimumWidth(0);
-        name_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        QFont nameFont = name_->font();
-        nameFont.setWeight(QFont::DemiBold);
-        UiZoom::setFont(name_, UiZoom::TextRole::Metadata, nameFont);
-        UiZoom::setStyle(name_, QStringLiteral("color:#404040;background:transparent;"));
-        state_ = makeLabel(QString(), UiZoom::TextRole::Metadata, kInkFaint);
-        state_->setWordWrap(false);
-        expand_ = new QPushButton(QStringLiteral("›"));
-        expand_->setObjectName(QStringLiteral("agentToolDisclosure"));
-        expand_->setCursor(Qt::PointingHandCursor);
-        expand_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
-        UiPalette::setStyleSheet(expand_,
-            UiZoom::scaleQss(QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;"
-                                            "border-radius:7px;padding:0;}"
-                                            "QPushButton:hover{background:#f5f5f5;color:#171717;}")));
-        expand_->hide();
-        head->addWidget(icon_);
-        // The title owns the flexible slot; a separate stretch would give an
-        // Ignored label zero width even when the card itself fills the column.
-        head->addWidget(name_, 1);
-        head->addWidget(state_);
-        head->addWidget(expand_);
-        column->addLayout(head);
-
-        detail_ = makeLabel(QString(), UiZoom::TextRole::Detail, kInk);
-        detail_->setObjectName(QStringLiteral("agentToolDetail"));
-        detail_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-        detail_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        detail_->setTextFormat(Qt::PlainText);
-        QFont detailFont = detail_->font();
-        // UiZoom preserves explicit fixed-font families for the TypeWriter role.
-        detailFont.setStyleHint(QFont::TypeWriter);
-        detailFont.setFamily(QFontDatabase::systemFont(QFontDatabase::FixedFont).family());
-        UiZoom::setFont(detail_, UiZoom::TextRole::Detail, detailFont);
-        UiPalette::setStyleSheet(detail_,
-            // 浅蓝详情承托原有纯文本，不改变内容、截断规则或懒加载行为。
-            UiZoom::scaleQss(QStringLiteral("QLabel#agentToolDetail{background:#fafafa;"
-                                            "border:1px solid #ededed;"
-                                            "border-radius:10px;color:#171717;padding:12px;}")));
-        detail_->hide();
-        column->addWidget(detail_);
-
-        approval_ = new QWidget(this);
-        auto* buttons = new QHBoxLayout(approval_);
-        buttons->setContentsMargins(0, 0, 0, 0);
-        buttons->setSpacing(UiZoom::s(7));
-        allow_ = new QPushButton(QStringLiteral("允许"));
-        deny_ = new QPushButton(QStringLiteral("拒绝"));
-        always_ = new QPushButton(QStringLiteral("本会话都允许"));
-        UiZoom::setStyle(allow_, QStringLiteral("QPushButton{background:%1;color:#fff;"
-                                                "border:none;border-radius:8px;"
-                                                "padding:4px 14px;}"
-                                                "QPushButton:hover{background:#171717;}")
-                                     .arg(kAccent));
-        UiZoom::setStyle(deny_, QStringLiteral("QPushButton{background:#fff;color:%1;border:1px solid %2;"
-                                               "border-radius:8px;padding:4px 14px;}"
-                                               "QPushButton:hover{background:#f5f5f5;}")
-                                    .arg(kInk, QStringLiteral("#dedede")));
-        UiPalette::setStyleSheet(always_,
-            UiZoom::scaleQss(QStringLiteral("QPushButton{background:transparent;color:%1;border:none;"
-                                            "padding:4px 6px;text-decoration:underline;}")
-                                 .arg(kInkSoft)));
-        for (QPushButton* button : {allow_, deny_, always_}) {
-            QFont font = button->font();
-            font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
-            UiZoom::setFont(button, UiZoom::TextRole::Metadata, font);
-            button->setCursor(Qt::PointingHandCursor);
-            buttons->addWidget(button);
-        }
-        buttons->addStretch(1);
-        approval_->hide();
-        column->addWidget(approval_);
-
-        QObject::connect(expand_, &QPushButton::clicked, this, [this] {
-            expanded_ = !expanded_;
-            if (expanded_) ensureDetail();
-            detail_->setVisible(expanded_ && !detailText_.isEmpty());
-            expand_->setText(expanded_ ? QStringLiteral("⌄") : QStringLiteral("›"));
-        });
-
-        apply(MaiToolState::Pending, false);
-    }
-
-    void setCall(const QString& tool, const QString& arguments) {
-        tool_ = tool;
-        arguments_ = arguments;
-        detailDirty_ = true;
-        primaryArgument_ = toolPrimaryArgument(tool, arguments);
-        refreshSummary();
-    }
-
-    void apply(MaiToolState toolState, bool waitingForUser) {
-        const char* edge = "#a3a3a3";
-        const char* badge = "#f5f5f5";
-        QString label;
-        const bool wasWaiting = waiting_;
-        stateValue_ = toolState;
-        waiting_ = waitingForUser;
-        if (isPaidGenerationTool(tool_) && wasWaiting && !waitingForUser) {
-            expanded_ = false;
-            detail_->hide();
-            expand_->setText(QStringLiteral("›"));
-        }
-        switch (toolState) {
-            case MaiToolState::Pending:
-                edge = waitingForUser ? "#737373" : "#a3a3a3";
-                badge = waitingForUser ? "#fafafa" : "#f5f5f5";
-                label = waitingForUser ? QStringLiteral("等你点头") : QStringLiteral("排队中");
-                break;
-            case MaiToolState::Running:
-                edge = "#171717";
-                badge = "#f5f5f5";
-                label = QStringLiteral("执行中…");
-                break;
-            case MaiToolState::Completed:
-                edge = "#737373";
-                badge = "#f5f5f5";
-                label = QStringLiteral("完成");
-                break;
-            case MaiToolState::Error:
-                edge = "#c62828";
-                badge = "#f5f5f5";
-                label = QStringLiteral("失败");
-                break;
-            case MaiToolState::Canceled:
-                edge = "#a3a3a3";
-                label = QStringLiteral("已取消");
-                break;
-        }
-        state_->setText(label);
-        UiZoom::setStyle(state_, QStringLiteral("color:%1;background:%2;border:none;"
-                                                "border-radius:9px;padding:3px 8px;")
-                                     .arg(edge, badge));
-        UiZoom::setStyle(this, QStringLiteral("QFrame#agentToolCard{background:#ffffff;"
-                                              "border:1px solid #ededed;border-radius:13px;}"));
-        UiZoom::setStyle(icon_, QStringLiteral("color:%1;background:%2;border:none;"
-                                               "border-radius:8px;padding:4px 6px;")
-                                    .arg(edge, badge));
-        approval_->setVisible(waitingForUser);
-        always_->setVisible(waitingForUser && allowForSession_ && !rememberOnApproval_ && !isVideoTaskManagement());
-        if (waitingForUser && !allowForSession_) {
-            expanded_ = true;
-            ensureDetail();
-            detail_->setVisible(!detailText_.isEmpty());
-            expand_->setText(QStringLiteral("⌄"));
-        }
-        refreshSummary();
-    }
-
-    void setApprovalBehavior(bool allow, bool rememberOnApproval, int fileCount) {
-        allowForSession_ = allow;
-        rememberOnApproval_ = rememberOnApproval;
-        if (isRealValidationLink())
-            allow_->setText(QStringLiteral("生成验证链接"));
-        else if (isVideoTaskManagement())
-            allow_->setText(videoTaskManagementAction(tool_, arguments_) == QStringLiteral("delete")
-                                ? QStringLiteral("确认删除")
-                                : QStringLiteral("确认取消任务"));
-        else if (isPaidGenerationTool(tool_))
-            allow_->setText(paidGenerationTitle(tool_, arguments_).contains(QStringLiteral("编辑"))
-                                ? QStringLiteral("确认编辑")
-                                : QStringLiteral("确认生成"));
-        else
-            allow_->setText(rememberOnApproval ? QStringLiteral("允许并记住") : QStringLiteral("允许"));
-        deny_->setText(isVideoTaskManagement()                                 ? QStringLiteral("返回")
-                       : isPaidGenerationTool(tool_) || isRealValidationLink() ? QStringLiteral("取消")
-                                                                               : QStringLiteral("拒绝"));
-        always_->setText(fileCount == 1  ? QStringLiteral("本会话允许此文件")
-                         : fileCount > 1 ? QStringLiteral("本会话允许这些文件")
-                                         : QStringLiteral("本会话都允许"));
-        always_->setVisible(waiting_ && allowForSession_ && !rememberOnApproval_ && !isRealValidationLink() &&
-                            !isVideoTaskManagement());
-    }
-
-    void setDetail(const QString& text) {
-        // Bound the hidden preview without trimming or concatenating the full
-        // output. Command receipts must remain valid JSON until disclosure;
-        // QString shares their storage, and the decoded display stays bounded.
-        const bool commandReceipt = tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin") ||
-                                    tool_ == QStringLiteral("shell");
-        detailSource_ = commandReceipt ? text : text.left(12000);
-        detailTruncated_ = !commandReceipt && text.size() > 12000;
-        detailDirty_ = true;
-        expand_->setVisible(!detailSource_.isEmpty() || !arguments_.isEmpty());
-        if (expanded_) ensureDetail();
-    }
-
-    void ensureDetail() {
-        if (!detailDirty_) return;
-        detailDirty_ = false;
-        const QString& text = detailSource_;
-        QString rendered;
-        if (tool_ == QStringLiteral("exec_command") || tool_ == QStringLiteral("write_stdin") ||
-            tool_ == QStringLiteral("shell")) {
-            // 目录来自完整回执或明确参数；未知目录不按当前会话路径补造。
-            QJsonObject receipt = QJsonDocument::fromJson(text.toUtf8()).object();
-            QString output = text;
-            if (receipt.value(QStringLiteral("output")).isString()) {
-                output = receipt.take(QStringLiteral("output")).toString();
-                receipt.remove(QStringLiteral("initial_working_directory"));
-                // Keep execution/recovery facts, while decoding stdout exactly once.
-                if (!receipt.isEmpty()) output = formatToolArguments(
-                    QString::fromUtf8(QJsonDocument(receipt).toJson(QJsonDocument::Compact))) +
-                    QStringLiteral("\n\n") + output;
-            }
-            rendered = QStringLiteral("参数\n") + AgentToolDetailRow::parametersText(tool_, arguments_) +
-                QStringLiteral("\n\n工作目录\n") + AgentToolDetailRow::workingDirectoryText(tool_, arguments_, text) +
-                QStringLiteral("\n\n输出\n") + output;
-        } else if (tool_ == QStringLiteral("maichat_send_text") || tool_ == QStringLiteral("maichat_reply_message") ||
-                   tool_ == QStringLiteral("maichat_broadcast_text")) {
-            const QJsonObject object = QJsonDocument::fromJson(arguments_.toUtf8()).object();
-            QString recipients = object.value(QStringLiteral("peer_id")).toString();
-            if (tool_ == QStringLiteral("maichat_broadcast_text")) {
-                QStringList values;
-                for (const QJsonValue& value : object.value(QStringLiteral("peer_ids")).toArray())
-                    values.append(value.toString());
-                recipients = values.join(QStringLiteral("、"));
-            }
-            rendered = QStringLiteral("收件人：%1\n\n消息内容：\n%2")
-                           .arg(recipients, object.value(QStringLiteral("text")).toString());
-            const QString replyTo = object.value(QStringLiteral("message_id")).toString();
-            if (!replyTo.isEmpty()) rendered += QStringLiteral("\n\n回复消息：%1").arg(replyTo);
-            if (!text.trimmed().isEmpty()) rendered += QStringLiteral("\n\n") + text.trimmed();
-        } else if (isRealValidationLink()) {
-            rendered = QStringLiteral(
-                "将创建一次性 H5 链接，请由照片中的本人打开并完成验证。"
-                "认证凭证有效期为 30 分钟。");
-        } else if (isVideoTaskManagement()) {
-            const QJsonObject input = QJsonDocument::fromJson(arguments_.toUtf8()).object();
-            const bool deleting = videoTaskManagementAction(tool_, arguments_) == QStringLiteral("delete");
-            rendered = deleting ? (tool_ == QStringLiteral("seedance_video")
-                                       ? QStringLiteral("删除方舟中的已结束任务记录和本地索引；已"
-                                                        "保存的视频保留。")
-                                       : QStringLiteral("只删除本地已交付任务记录；云端任务和视频保留。"))
-                                : QStringLiteral("仅排队中的任务可以取消；运行中的任务会被平台拒绝。");
-            rendered += QStringLiteral("\n任务：") + input.value(QStringLiteral("conversation_id")).toString();
-        } else if (isPaidGenerationTool(tool_)) {
-            rendered = paidGenerationDetail(tool_, arguments_);
-            if (!text.trimmed().isEmpty()) rendered += QStringLiteral("\n\n") + text.trimmed();
-        } else {
-            rendered = QStringLiteral("参数\n") + formatToolArguments(arguments_) +
-                QStringLiteral("\n\n工作目录\n") + AgentToolDetailRow::workingDirectoryText(tool_, arguments_, text) +
-                QStringLiteral("\n\n输出\n") + text;
-        }
-        constexpr int kMaxDetailCharacters = 12000;
-        if (rendered.size() > kMaxDetailCharacters || detailTruncated_) {
-            rendered = rendered.left(kMaxDetailCharacters) + QStringLiteral("\n\n…（输出过长，已截断显示）");
-        }
-        detailText_ = rendered;
-        detail_->setText(detailText_);
-        detail_->setVisible(expanded_ && !detailText_.isEmpty());
-        expand_->setVisible(!detailText_.isEmpty());
-    }
-
-    // 卡片自己记着在不在等人点头。
-    //
-    // 需要它是因为两条消息分别到：permissionAsked 打开授权态，
-    // 而紧接着的 message.part.updated 只说"这个片段变了"、不说在等人。
-    // 刷新时不问一句就会把刚亮起来的按钮关掉。
-    bool isWaitingForUser() const {
-        return waiting_;
-    }
-
-    QPushButton* allowButton() const {
-        return allow_;
-    }
-    QPushButton* denyButton() const {
-        return deny_;
-    }
-    QPushButton* alwaysButton() const {
-        return always_;
-    }
-
-private:
-    bool isVideoTaskManagement() const {
-        return !videoTaskManagementAction(tool_, arguments_).isEmpty();
-    }
-    bool isRealValidationLink() const {
-        if (tool_ != QStringLiteral("ark_assets")) return false;
-        const QJsonObject input = QJsonDocument::fromJson(arguments_.toUtf8()).object();
-        return input.value(QStringLiteral("action")).toString() == QStringLiteral("begin_real_validation");
-    }
-
-    void refreshSummary() {
-        const QJsonObject input = QJsonDocument::fromJson(arguments_.toUtf8()).object();
-        const bool preparingSeedance = tool_ == QStringLiteral("seedance_video") &&
-                                       input.value(QStringLiteral("action")).toString() == QStringLiteral("prepare");
-        if (preparingSeedance) {
-            if (stateValue_ == MaiToolState::Error)
-                name_->setText(QStringLiteral("人物替换 · 素材准备失败"));
-            else if (stateValue_ == MaiToolState::Completed)
-                name_->setText(QStringLiteral("人物替换 · 素材状态已更新"));
-            else
-                name_->setText(QStringLiteral("人物替换 · 正在准备素材"));
-        } else if (isRealValidationLink() && waiting_)
-            name_->setText(QStringLiteral("创建真人验证链接"));
-        else if (isVideoTaskManagement() && waiting_)
-            name_->setText(videoTaskManagementAction(tool_, arguments_) == QStringLiteral("delete")
-                               ? QStringLiteral("删除视频任务记录")
-                               : QStringLiteral("取消视频任务"));
-        else if (isPaidGenerationTool(tool_) && waiting_)
-            name_->setText(paidGenerationTitle(tool_, arguments_));
-        else
-            // 工具身份与状态分开；参数只在详情中出现，避免再次把长命令做成标题。
-            name_->setText(tool_);
-    }
-
-    QLabel* icon_ = nullptr;
-    QLabel* name_ = nullptr;
-    QLabel* state_ = nullptr;
-    QLabel* detail_ = nullptr;
-    QPushButton* expand_ = nullptr;
-    QWidget* approval_ = nullptr;
-    QPushButton* allow_ = nullptr;
-    QPushButton* deny_ = nullptr;
-    QPushButton* always_ = nullptr;
-    QString tool_;
-    QString arguments_;
-    QString primaryArgument_;
-    QString detailText_;
-    QString detailSource_;
-    bool detailDirty_ = true;
-    bool detailTruncated_ = false;
-    MaiToolState stateValue_ = MaiToolState::Pending;
-    bool waiting_ = false;
-    bool expanded_ = false;
-    bool allowForSession_ = true;
-    bool rememberOnApproval_ = false;
+struct CreatorLocalToolSnapshot {
+    ConversationToolPresentation presentation;
+    QString revision;
+    QString callId;
+    std::optional<CreatorCommandReceiptPreview> commandPreview;
+    std::optional<ConversationMessageView::Permission> permission;
 };
 
-class AgentChatPanel::ToolGroupCard final : public AgentToolGroupWidget {
-public:
-    explicit ToolGroupCard(const QString& id, QWidget* parent = nullptr) : AgentToolGroupWidget(id, parent) {}
-
-    void addCard(ToolCard* card) {
-        addDetail(card);
-    }
-
-    void removeCard(ToolCard* card) {
-        removeDetail(card);
-    }
-
-    int cardCount() const {
-        return detailCount();
-    }
-
-    void showApproval() {
-        autoExpanded_ = true;
-        setExpanded(true);
-    }
-
-    void setSummary(const MaiMessage& message, const QHash<QString, ToolCard*>& visibleCards) {
-        QStringList states;
-        QStringList tools;
-        bool running = false;
-        bool pending = false;
-        for (const MaiMessagePart& part : message.parts) {
-            const auto* tool = std::get_if<MaiToolPart>(&part.body);
-            // 同一 assistant 消息可以有多个连续工具组，摘要只统计本组所属卡片。
-            ToolCard* card = visibleCards.value(fromUtf8(part.id), nullptr);
-            if (!tool || !card || !isAncestorOf(card)) continue;
-            states.append(QString::fromLatin1(maiToolStateToString(tool->state)));
-            tools.append(fromUtf8(tool->tool));
-            running |= tool->state == MaiToolState::Running;
-            pending |= tool->state == MaiToolState::Pending;
+// Called only on Controller's serial backend worker. No widget, source cache,
+// filesystem discovery or model/tool execution is involved in this projection.
+CreatorLocalToolSnapshot prepareCreatorLocalTool(
+    const QString& messageId, const MaiMessagePart& part,
+    const std::vector<MaiPermissionRequest>& permissions, const QString& owner) {
+    const auto& tool = std::get<MaiToolPart>(part.body);
+    CreatorLocalToolSnapshot result;
+    auto& value = result.presentation;
+    value.messageId = messageId;
+    value.partId = fromUtf8(part.id);
+    value.toolName = fromUtf8(tool.tool);
+    value.state = QString::fromLatin1(maiToolStateToString(tool.state));
+    result.callId = fromUtf8(tool.callId);
+    result.revision = fromUtf8(maiToolDetailRevision(tool));
+    const QString input = fromUtf8(tool.input);
+    const QString output = fromUtf8(tool.output);
+    // Modern retained full stdout already comes from the ordinary raw output
+    // API. Only legacy JSON receipts need the existing readable display layer.
+    if (!tool.execution || tool.execution->outputId.empty())
+        result.commandPreview = prepareCreatorCommandReceipt(
+            value.toolName,
+            QByteArray::fromRawData(tool.output.data(), qsizetype(tool.output.size())));
+    value.fields.insert(
+        ConversationToolField::WorkingDirectory,
+        {result.commandPreview && !result.commandPreview->workingDirectory.isEmpty()
+             ? result.commandPreview->workingDirectory
+             : AgentToolDetailRow::workingDirectoryText(value.toolName, input,
+                                                        result.commandPreview ? QString() : output),
+         {},
+         true,
+         false,
+         false,
+         false});
+    for (const auto field : {ConversationToolField::Input, ConversationToolField::Output,
+                             ConversationToolField::Error})
+        value.fields.insert(
+            field, {QStringLiteral("尚未读取"), QStringLiteral("读取"), true, true, true, false});
+    const auto arguments = QJsonDocument::fromJson(input.toUtf8()).object();
+    const bool validation =
+        value.toolName == QStringLiteral("ark_assets") &&
+        arguments.value(QStringLiteral("action")) == QStringLiteral("begin_real_validation");
+    const QString taskAction = videoTaskManagementAction(value.toolName, input);
+    for (const auto& pending : permissions) {
+        if (fromUtf8(pending.sessionId) != owner || fromUtf8(pending.messageId) != messageId ||
+            fromUtf8(pending.partId) != value.partId)
+            continue;
+        ConversationMessageView::Permission permission;
+        permission.targetId = fromUtf8(pending.id);
+        using Kind = ConversationMessageView::PermissionChoiceKind;
+        const QString allow =
+            validation ? QStringLiteral("生成验证链接")
+            : !taskAction.isEmpty()
+                ? (taskAction == QStringLiteral("delete") ? QStringLiteral("确认删除")
+                                                          : QStringLiteral("确认取消任务"))
+            : isPaidGenerationTool(value.toolName)
+                ? (paidGenerationTitle(value.toolName, input).contains(QStringLiteral("编辑"))
+                       ? QStringLiteral("确认编辑")
+                       : QStringLiteral("确认生成"))
+            : pending.rememberOnApproval ? QStringLiteral("允许并记住")
+                                         : QStringLiteral("允许");
+        permission.choices.append({Kind::Approve, QStringLiteral("approved"), allow});
+        if (pending.allowForSession && !pending.rememberOnApproval && !validation &&
+            taskAction.isEmpty()) {
+            const int count = int(pending.approvalKeys.size());
+            permission.choices.append({Kind::Remember, QStringLiteral("approved_for_session"),
+                                       count == 1  ? QStringLiteral("本会话允许此文件")
+                                       : count > 1 ? QStringLiteral("本会话允许这些文件")
+                                                   : QStringLiteral("本会话都允许")});
         }
-        setTitle(agentToolGroupTitle(states, tools));
-        if (!running && !pending && autoExpanded_) {
-            autoExpanded_ = false;
-            setExpanded(false);
-        }
+        permission.choices.append({Kind::Reject, QStringLiteral("denied"),
+                                   !taskAction.isEmpty() ? QStringLiteral("返回")
+                                   : isPaidGenerationTool(value.toolName) || validation
+                                       ? QStringLiteral("取消")
+                                       : QStringLiteral("拒绝")});
+        if (validation)
+            value.displayName = QStringLiteral("创建真人验证链接");
+        else if (!taskAction.isEmpty())
+            value.displayName = taskAction == QStringLiteral("delete")
+                                    ? QStringLiteral("删除视频任务记录")
+                                    : QStringLiteral("取消视频任务");
+        else if (isPaidGenerationTool(value.toolName))
+            value.displayName = paidGenerationTitle(value.toolName, input);
+        result.permission = std::move(permission);
+        break;
     }
-
-protected:
-    void disclosureClicked() override {
-        autoExpanded_ = false;
-    }
-
-private:
-    bool autoExpanded_ = false;
-};
+    return result;
+}
 
 // The active page uses these same indexes as retained pages. Moving this base
 // alongside MarkdownView::PageState keeps the raw widget pointers attached to
@@ -1589,17 +1236,29 @@ struct AgentChatPanel::ConversationState {
     QHash<QString, int> userTextCharacters;
     ThinkingLine* pendingThinking = nullptr;
     QString pendingThinkingItemId;
-    // Interactive cards remain owned by the same retained Markdown page.
-    QHash<QString, ToolCard*> toolCards;
-    QHash<QString, ToolGroupCard*> toolGroups;
-    QHash<QString, ToolGroupCard*> toolCardGroups;
-    struct ImageCard {
-        QString rowId;
-        QPointer<QLabel> caption;
+    struct ToolField {
+        QByteArray raw;
+        QString text;
+        QString error;
+        qint64 nextOffset = 0;
+        bool loaded = false;
+        bool pending = false;
+        bool invalidUtf8 = false;
     };
-    // 同一助手消息可同时保存 typed image 和显式交付回执；它们共享图片卡，不修改原始 part。
-    // 索引与会话页面一起保存/回收，不跨消息、跨会话或按文件内容全局去重。
-    QHash<QString, QHash<QString, ImageCard>> messageImageCards;
+    struct ToolDetail {
+        CreatorLocalToolSnapshot snapshot;
+        QString owner;
+        QMap<ConversationToolField, ToolField> fields;
+        quint64 generation = 0;
+        bool expanded = false;
+        bool restartRequired = false;
+    };
+    QHash<QString, ToolDetail> toolDetails;
+    // Row-local prepared attachment values support retained action rebinding.
+    // Fresh forward/retry still queries the unique authoritative source worker.
+    QHash<QString, CreatorPreparedMedia> mediaRows;
+    QHash<QString, QHash<QString, QString>> messageImageRows;
+    QSet<QString> auxiliaryItems;
     QHash<QString, SubAgentCard*> subAgentCards;
     // child session -> (parent message, spawn part). Keep receipts even when
     // the child metadata arrives later, and retain them with the same page.
@@ -1608,6 +1267,17 @@ struct AgentChatPanel::ConversationState {
     QHash<QString, QString> answers;
     QSet<QString> renderedUserMessages;
     QMap<QString, QStringList> messageItems;
+    struct MessageRow {
+        QPointer<ConversationMessageView> row;
+        QString owner;
+        QString messageId;
+        QString partId;
+        bool ordinary = true;
+    };
+    // GUI identity indexes move with their owning retained page. Core history
+    // stays in the one backend; row actions prepare current source on its worker.
+    QHash<QString, MessageRow> messageRows;
+    QHash<QString, qint64> messageTimes;
     QSet<QString> dirtyAnswers;
     QHash<QString, QByteArray> messageFingerprints;
     quint64 retainedSourceBytes = 0;
@@ -1637,6 +1307,8 @@ struct AgentChatPanel::HistoryRead {
     std::vector<MaiMessage> page;
     QHash<QString, MaiSession> sessions;
     QHash<QString, MaiMessage> messages;
+    QHash<QString, CreatorLocalToolSnapshot> toolSnapshots;
+    QHash<QString, CreatorPreparedMedia> mediaSnapshots;
     std::vector<MaiPermissionRequest> permissions;
     std::vector<MaiSubAgentInfo> children;
     QHash<QString, MaiMessage> childLatest;
@@ -1748,6 +1420,14 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
 void AgentChatPanel::cancelHistoryRead() {
     if (runtime_->historyTrigger) runtime_->historyTrigger->reset();
     runtime_->historyCancellation->store(true);
+    for (auto& detail : runtime_->toolDetails) {
+        ++detail.generation;
+        for (auto& field : detail.fields)
+            if (field.pending) {
+                field.pending = false;
+                field.error = QStringLiteral("读取已中断，请重试");
+            }
+    }
     runtime_->historyCancellation = std::make_shared<std::atomic<bool>>(false);
     runtime_->historyReadInFlight = false;
     runtime_->queuedHistoryReads.clear();
@@ -1876,8 +1556,12 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                 }
             }
             result->questions = captureMaiQuestionTranscript(agent, sessionId, childHistory);
-            for (const auto& historical : result->questions.childMessages)
-                lineage(fromUtf8(historical.ownerSessionId));
+            for (const auto& historical : result->questions.childMessages) {
+                const auto owner = fromUtf8(historical.ownerSessionId);
+                lineage(owner);
+                result->messages.insert(owner + QChar(0x1f) + fromUtf8(historical.message.id),
+                                        historical.message);
+            }
             for (const auto& pending : result->questions.pending) {
                 result->belongs.insert(fromUtf8(pending.sessionId));
                 capture(fromUtf8(pending.sessionId), fromUtf8(pending.messageId));
@@ -1894,6 +1578,42 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                     result->messages.insert(id + QChar(0x1f) + fromUtf8(page.front().id),
                                             page.front());
                 }
+            }
+            for (auto it = result->messages.cbegin(); it != result->messages.cend(); ++it) {
+                const QString owner = it.key().section(QChar(0x1f), 0, 0);
+                const auto session = result->sessions.constFind(owner);
+                if (session != result->sessions.cend()) {
+                    auto media = prepareCreatorMessageMedia(it.value(), session.value());
+                    const auto mentions =
+                        localMediaMentions(fromUtf8(it->text()), fromUtf8(session->directory));
+                    QStringList textParts;
+                    for (const auto& part : it->parts)
+                        if (std::holds_alternative<MaiTextPart>(part.body))
+                            textParts.append(fromUtf8(part.id));
+                    for (int index = 0; index < mentions.size() && !textParts.isEmpty(); ++index) {
+                        const auto& mention = mentions[index];
+                        const auto item = fromUtf8(it->id) + QStringLiteral("-text-media-") +
+                                          QString::number(index);
+                        auto value = prepareCreatorMediaPath(
+                            item, textParts.first(), mention.path,
+                            mention.video ? QStringLiteral("video") : QStringLiteral("audio"));
+                        value.messageId = fromUtf8(it->id);
+                        value.sourcePartIds = textParts;
+                        value.message.direction = it->role == MaiRole::User
+                                                      ? RemoteIMMessageDirection::Outgoing
+                                                      : RemoteIMMessageDirection::Incoming;
+                        media.insert(item, std::move(value));
+                    }
+                    for (auto value = media.cbegin(); value != media.cend(); ++value)
+                        result->mediaSnapshots.insert(owner + QChar(0x1f) + value.key(),
+                                                      value.value());
+                }
+                for (const auto& part : it->parts)
+                    if (std::holds_alternative<MaiToolPart>(part.body))
+                        result->toolSnapshots.insert(
+                            owner + QChar(0x1f) + fromUtf8(part.id),
+                            prepareCreatorLocalTool(fromUtf8(it->id), part, result->permissions,
+                                                    owner));
             }
             const auto outcome = agent.getTurnOutcome(sessionId);
             if (outcome) {
@@ -2086,19 +1806,6 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     // 48px 给正文和宽表格留出明确的页面边界，同时仍使用窗口剩余宽度。
     runtime_->view = new MarkdownView(this);
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
-    runtime_->view->setContextMenuReplyResolver([this](const QString& itemId) -> MarkdownView::ReplyAction {
-        for (auto it = runtime_->messageItems.cbegin(); it != runtime_->messageItems.cend(); ++it) {
-            if (!it.value().contains(itemId) ||
-                !runtime_->view->contains(it.key() + QStringLiteral("-quote-action"))) continue;
-            const QString owner = runtime_->sessionId;
-            const QString message = it.key();
-            QPointer<AgentChatPanel> guard(this);
-            return [guard, owner, message] {
-                if (guard && guard->runtime_->sessionId == owner) guard->beginQuote(message);
-            };
-        }
-        return {};
-    });
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);
     runtime_->view->setTheme(conversationTheme);
@@ -2839,13 +2546,15 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             flushAnswers();
             MaiSession current;
             if (readSession(runtime_->sessionId, current)) {
-                for (const QString& id : runtime_->loadedMessageIds) appendQuoteAction(id);
+                for (const QString& id : runtime_->loadedMessageIds) refreshMessageTimestamp(id);
                 const auto recent = runtime_->historyRead->page;
                 if (!recent.empty() && recent.front().role == MaiRole::Assistant &&
-                    recent.front().completed != 0)
+                    recent.front().completed != 0) {
+                    appendStoredMessage(recent.front(), current);
                     appendTextMediaCards(fromUtf8(recent.front().id),
                                          fromUtf8(recent.front().text()),
                                          fromUtf8(current.directory));
+                }
             }
             refreshContextSize();
             scrollToBottom();
@@ -2969,24 +2678,13 @@ void AgentChatPanel::receiveStoredToolChange(const QString& sessionId, const QSt
                     scrollToBottom();
                     return;
                 }
-        ToolCard* card = runtime_->toolCards.value(partId, nullptr);
-        ToolGroupCard* group = runtime_->toolCardGroups.value(partId, nullptr);
-        if (!card || !group) return;
         MaiMessage message;
         if (!readMessage(sessionId, messageId, message)) return;
-        {
-            for (const MaiMessagePart& part : message.parts) {
-                if (fromUtf8(part.id) != partId) continue;
-                const auto* tool = std::get_if<MaiToolPart>(&part.body);
-                if (!tool) return;
-                card->apply(tool->state,
-                            card->isWaitingForUser() && tool->state == MaiToolState::Pending);
-                card->setDetail(tool->state == MaiToolState::Error ? fromUtf8(tool->error)
-                                                                   : fromUtf8(tool->output));
-                group->setSummary(message, runtime_->toolCards);
+        for (const auto& part : message.parts)
+            if (fromUtf8(part.id) == partId && std::holds_alternative<MaiToolPart>(part.body)) {
+                projectToolPart(sessionId, messageId, part);
                 return;
             }
-        }
         return;
     }
     clearPendingThinking();
@@ -3136,38 +2834,9 @@ void AgentChatPanel::setOpenVideoCallback(std::function<void(const QString&, con
     openVideo_ = std::move(callback);
 }
 
-QStringList AgentChatPanel::currentVideoPaths() const {
-    MaiSession session;
-    if (!runtime_->controller->agent().getSession(toUtf8(runtime_->sessionId), session)) return {};
-    const QString workspace = fromUtf8(session.directory);
-    QStringList paths;
-    for (const MaiMessage& message : runtime_->controller->agent().listMessages(toUtf8(runtime_->sessionId))) {
-        if (message.role != MaiRole::Assistant) continue;
-        for (const MaiMessagePart& part : message.parts) {
-            const auto* tool = std::get_if<MaiToolPart>(&part.body);
-            if (!tool || tool->tool != "agent_send_media" || tool->state != MaiToolState::Completed) continue;
-            const QJsonObject artifact = QJsonDocument::fromJson(fromUtf8(tool->output).toUtf8()).object();
-            if (artifact.value(QStringLiteral("delivery")).toString() != QStringLiteral("current_ai_session") ||
-                artifact.value(QStringLiteral("type")).toString() != QStringLiteral("video"))
-                continue;
-            const QString path = fromUtf8(
-                maiResolvePathWithinRoot(toUtf8(workspace), toUtf8(artifact.value(QStringLiteral("path")).toString())));
-            if (QFileInfo(path).isFile() && !paths.contains(path)) paths.append(path);
-        }
-        for (const LocalMediaMention& mention : localMediaMentions(fromUtf8(message.text()), workspace)) {
-            if (mention.video && QFileInfo(mention.path).isFile() && !paths.contains(mention.path))
-                paths.append(mention.path);
-        }
-    }
-    return paths;
-}
-
-void AgentChatPanel::setForwardMediaCallback(std::function<void(const QString&, const QString&)> callback) {
-    forwardMedia_ = std::move(callback);
-}
-
 void AgentChatPanel::setConversationHostBinder(ConversationMessageView::HostBinder binder) {
     runtime_->hostBinder = std::move(binder);
+    rebindSharedMessageRows();
 }
 
 void AgentChatPanel::setVideoCircleAvailable(bool available) {
@@ -3181,6 +2850,7 @@ void AgentChatPanel::setVideoCircleAvailable(bool available) {
             ++it;
         }
     }
+    for (const auto& item : runtime_->mediaRows.keys()) appendMediaDeliveryActions(item);
 }
 
 void AgentChatPanel::setCloudDriveAvailable(bool available) {
@@ -3193,6 +2863,7 @@ void AgentChatPanel::setCloudDriveAvailable(bool available) {
             ++it;
         }
     }
+    for (const auto& item : runtime_->mediaRows.keys()) appendMediaDeliveryActions(item);
 }
 
 void AgentChatPanel::selectApprovalPolicy(MaiApprovalPolicy policy) {
@@ -3302,6 +2973,10 @@ void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlan
         runtime_->view->restorePage(runtime_->retainedPage);
         runtime_->retainedPage.reset();
     }
+    // Bind this activation once, including an explicit reopen of the same ID.
+    // The later authoritative warm read only updates content; rebinding there
+    // would expire menus and pause audio the user has already resumed.
+    rebindSharedMessageRows();
 
     profile.mark("restore_page");
     if (runtime_->directory.isEmpty())
@@ -3391,7 +3066,15 @@ void AgentChatPanel::saveConversationPage() {
         runtime_->retainedSourceBytes = 0;
         for (const QString& answer : runtime_->answers)
             runtime_->retainedSourceBytes += quint64(answer.capacity()) * sizeof(QChar);
-        for (const ToolCard* card : runtime_->toolCards) runtime_->retainedSourceBytes += card->retainedSourceBytes();
+        for (const auto& detail : runtime_->toolDetails) {
+            for (const auto& field : detail.fields)
+                runtime_->retainedSourceBytes +=
+                    quint64(field.raw.capacity()) + quint64(field.text.capacity()) * sizeof(QChar);
+            if (detail.snapshot.commandPreview)
+                runtime_->retainedSourceBytes +=
+                    quint64(detail.snapshot.commandPreview->rawPrefix.capacity()) +
+                    quint64(detail.snapshot.commandPreview->text.capacity()) * sizeof(QChar);
+        }
         for (const SubAgentCard* card : runtime_->subAgentCards)
             runtime_->retainedSourceBytes += card->retainedSourceBytes();
         runtime_->retainedSourceBytes += quint64(runtime_->loadedMessageIds.size() + runtime_->messageShapes.size() +
@@ -3567,23 +3250,11 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
     // approved card may already say Running when this page is saved, so refresh
     // every recorded owner before restoring authoritative pending permissions.
     for (auto it = runtime_->approvalOwners.cbegin(); it != runtime_->approvalOwners.cend(); ++it) {
-        ToolCard* card = runtime_->toolCards.value(it.key(), nullptr);
-        if (!card) continue;
         MaiMessage message;
-        if (readMessage(it->first, it->second, message)) {
-            for (const MaiMessagePart& part : message.parts) {
-                if (fromUtf8(part.id) != it.key()) continue;
-                if (const auto* tool = std::get_if<MaiToolPart>(&part.body)) {
-                    card->apply(tool->state, false);
-                    card->setDetail(fromUtf8(tool->state == MaiToolState::Error ? tool->error : tool->output));
-                    if (ToolGroupCard* group = runtime_->toolCardGroups.value(it.key(), nullptr))
-                        group->setSummary(message, runtime_->toolCards);
-                }
-                break;
-            }
-        } else {
-            card->apply(MaiToolState::Canceled, false);
-        }
+        if (!readMessage(it->first, it->second, message)) continue;
+        for (const auto& part : message.parts)
+            if (fromUtf8(part.id) == it.key() && std::holds_alternative<MaiToolPart>(part.body))
+                projectToolPart(it->first, it->second, part);
     }
     // 权限事件只交付一次。切换会话后从审批闸门恢复可操作状态，
     // 不能把存储中的 Pending 片段直接绘成“排队中”。
@@ -3658,6 +3329,7 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
 bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSession& selectedSession,
                                          const QByteArray& snapshotFingerprint) {
     const QString messageId = fromUtf8(message.id);
+    runtime_->messageTimes.insert(messageId, message.created);
     const QByteArray fingerprint =
         snapshotFingerprint.isEmpty() ? storedMessageFingerprint(message) : snapshotFingerprint;
     if (message.completed != 0 && runtime_->messageFingerprints.value(messageId) == fingerprint) return false;
@@ -3727,11 +3399,11 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
             textFragments.push_back(content);
             if (message.completed == 0 && !content.isEmpty()) activeAssistantHasVisibleActivity = true;
             runtime_->answers.insert(partId, content);
-            if (!runtime_->view->contains(partId))
-                runtime_->view->addItem(partId, MarkdownView::Style::Document, content);
-            else
-                runtime_->view->updateItem(partId, content);
-            recordMessageItem(fromUtf8(message.id), partId);
+            ConversationMessageView::Presentation row;
+            row.logicalMessageId = messageId;
+            row.message.id = partId;
+            row.message.text = content;
+            putSharedMessageRow(partId, runtime_->sessionId, std::move(row));
         } else if (std::get_if<MaiReasoningPart>(&part.body)) {
             // 历史思考正文不进入界面；仍在执行的会话统一显示短状态。
             continue;
@@ -3754,27 +3426,20 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
                 // A pending generic tool card may have become a media card
                 // while this conversation was hidden. Reuse the normal live
                 // transition to remove that obsolete generic card.
-                if (runtime_->toolCards.contains(partId)) refreshToolCard(messageId, partId);
+                if (runtime_->toolDetails.contains(partId)) refreshToolCard(messageId, partId);
                 continue;
             }
-            ToolCard* card = toolCardFor(partId, message);
-            card->setCall(fromUtf8(tool->tool), fromUtf8(tool->input));
-            card->apply(tool->state, false);
-            card->setDetail(tool->state == MaiToolState::Error ? fromUtf8(tool->error) : fromUtf8(tool->output));
+            projectToolPart(runtime_->sessionId, messageId, part);
             recordSubAgentSpawn(messageId, part);
             if (tool->state == MaiToolState::Completed && tool->tool == "generate_pdf")
                 appendPdfPreview(fromUtf8(message.id), partId, fromUtf8(tool->output),
                                  fromUtf8(selectedSession.directory));
         }
     }
-    QSet<ToolGroupCard*> groups;
-    for (const MaiMessagePart& part : message.parts)
-        if (ToolGroupCard* group = runtime_->toolCardGroups.value(fromUtf8(part.id), nullptr)) groups.insert(group);
-    for (ToolGroupCard* group : groups) group->setSummary(message, runtime_->toolCards);
     if (message.completed != 0)
         appendTextMediaCards(fromUtf8(message.id), textFragments.join(QLatin1Char('\n')),
                              fromUtf8(selectedSession.directory));
-    appendQuoteAction(fromUtf8(message.id));
+    refreshMessageTimestamp(fromUtf8(message.id));
     return activeAssistantHasVisibleActivity;
 }
 
@@ -3846,8 +3511,14 @@ void AgentChatPanel::startEarlierPageRead(const QString& sessionId, quint64 page
 bool AgentChatPanel::eventFilter(QObject* watched, QEvent* event) {
     // Every user wheel can supersede a deferred anchor. The shared trigger
     // alone classifies paging intent; modified code scrolling passes through.
-    if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Wheel)
-        ++runtime_->historyScrollRevision;
+    if (runtime_->view && watched == runtime_->view->viewport()) {
+        if (event->type() == QEvent::Wheel) ++runtime_->historyScrollRevision;
+        if (event->type() == QEvent::Resize)
+            for (const auto& binding : runtime_->messageRows)
+                if (binding.row)
+                    binding.row->setAvailableWidth(
+                        qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+    }
     return QWidget::eventFilter(watched, event);
 }
 
@@ -4003,47 +3674,74 @@ void AgentChatPanel::applyPendingHistory() {
 void AgentChatPanel::appendStoredUserMessage(const MaiMessage& message, const MaiSession& session) {
     if (message.role != MaiRole::User) return;
     const QString messageId = fromUtf8(message.id);
+    runtime_->messageTimes.insert(messageId, message.created);
     if (runtime_->renderedUserMessages.contains(messageId)) return;
     runtime_->messageFingerprints.insert(messageId, storedMessageFingerprint(message));
     runtime_->messageShapes.insert(messageId, storedMessageShape(message));
     runtime_->renderedUserMessages.insert(messageId);
     runtime_->loadedMessageIds.insert(messageId);
     if (runtime_->oldestMessage.isEmpty() || messageId < runtime_->oldestMessage) runtime_->oldestMessage = messageId;
-    runtime_->userTextCharacters.insert(messageId, fromUtf8(message.text()).size());
+    const QString sourceText = fromUtf8(message.text());
+    runtime_->userTextCharacters.insert(messageId, sourceText.size());
     QStringList images;
     QStringList videos;
-    for (const MaiMessagePart& part : message.parts) {
+    std::optional<ConversationMessageView::Quote> quote;
+    for (const auto& part : message.parts) {
         if (const auto* image = std::get_if<MaiImagePart>(&part.body)) {
-            const QString stored = fromUtf8(image->path);
-            images.push_back(QFileInfo(stored).isAbsolute() ? stored
-                                                            : QDir(fromUtf8(session.directory)).filePath(stored));
+            const auto stored = fromUtf8(image->path);
+            images.append(QFileInfo(stored).isAbsolute()
+                              ? stored
+                              : QDir(fromUtf8(session.directory)).filePath(stored));
         } else if (const auto* video = std::get_if<MaiVideoPart>(&part.body)) {
-            const QString stored = fromUtf8(video->path);
-            videos.push_back(QFileInfo(stored).isAbsolute() ? stored
-                                                            : QDir(fromUtf8(session.directory)).filePath(stored));
+            const auto stored = fromUtf8(video->path);
+            videos.append(QFileInfo(stored).isAbsolute()
+                              ? stored
+                              : QDir(fromUtf8(session.directory)).filePath(stored));
+        } else if (const auto* value = std::get_if<MaiQuotePart>(&part.body)) {
+            quote = ConversationMessageView::Quote{
+                fromUtf8(value->messageId), {}, fromUtf8(value->preview)};
         }
     }
-    const QString sourceText = fromUtf8(message.text());
-    QString userText = sourceText;
-    for (const MaiMessagePart& part : message.parts)
-        if (const auto* quote = std::get_if<MaiQuotePart>(&part.body))
-            userText = QStringLiteral("> ↩ %1\n\n%2").arg(fromUtf8(quote->preview).simplified(), userText);
-    if (!images.isEmpty() && userText.trimmed() == QStringLiteral("请查看这些图片。")) userText.clear();
-    if (!userText.isEmpty()) {
-        runtime_->view->addItem(messageId, MarkdownView::Style::Bubble, userText);
-        recordMessageItem(messageId, messageId);
+    bool first = true;
+    for (const auto& part : message.parts) {
+        const auto* text = std::get_if<MaiTextPart>(&part.body);
+        if (!text || text->text.empty()) continue;
+        const auto body = fromUtf8(text->text);
+        if (!images.isEmpty() && body.trimmed() == QStringLiteral("请查看这些图片。")) continue;
+        ConversationMessageView::Presentation row;
+        row.logicalMessageId = messageId;
+        row.message.id = fromUtf8(part.id);
+        row.message.text = body;
+        row.message.direction = RemoteIMMessageDirection::Outgoing;
+        row.message.status = RemoteIMMessageStatus::Sent;
+        if (first) row.quote = quote;
+        putSharedMessageRow(fromUtf8(part.id), runtime_->sessionId, std::move(row));
+        first = false;
     }
-    appendUserImages(messageId, images);
-    appendUserVideos(messageId, videos);
+    for (const auto& part : message.parts)
+        if (std::holds_alternative<MaiImagePart>(part.body) ||
+            std::holds_alternative<MaiVideoPart>(part.body)) {
+            if (appendPreparedMedia(messageId, fromUtf8(part.id) + QStringLiteral("-agent-media"),
+                                    first ? quote : std::nullopt))
+                first = false;
+        }
+    if (first && quote)
+        for (const auto& part : message.parts)
+            if (std::holds_alternative<MaiQuotePart>(part.body)) {
+                ConversationMessageView::Presentation row;
+                row.logicalMessageId = messageId;
+                row.message.id = fromUtf8(part.id);
+                row.message.direction = RemoteIMMessageDirection::Outgoing;
+                row.quote = quote;
+                putSharedMessageRow(fromUtf8(part.id), runtime_->sessionId, std::move(row));
+                break;
+            }
     appendTextMediaCards(messageId, sourceText, fromUtf8(session.directory));
-    appendQuoteAction(messageId);
-    // A queued user message is an atomic timeline anchor, including its media
-    // and quote footer. Later question parts must retain their actual position.
+    refreshMessageTimestamp(messageId);
+    // Question order is attached to actual message parts, not a reply footer.
     if (!message.parts.empty()) {
-        QStringList anchors = runtime_->messageItems.value(messageId);
-        const QString footer = messageId + QStringLiteral("-quote-action");
-        if (runtime_->view->contains(footer)) anchors.append(footer);
-        runtime_->questionTimeline[fromUtf8(message.parts.back().id)] = anchors;
+        runtime_->questionTimeline[fromUtf8(message.parts.back().id)] =
+            runtime_->messageItems.value(messageId);
         positionQuestionTranscript();
     }
     updateWelcomeVisibility();
@@ -4057,8 +3755,11 @@ void AgentChatPanel::appendAnswerDelta(const QString& messageId, const QString& 
     const bool isNew = source.isEmpty() && !runtime_->view->contains(partId);
     source += delta;
     if (isNew) {
-        runtime_->view->addItem(partId, MarkdownView::Style::Document, source);
-        recordMessageItem(messageId, partId);
+        ConversationMessageView::Presentation row;
+        row.logicalMessageId = messageId;
+        row.message.id = partId;
+        row.message.text = source;
+        putSharedMessageRow(partId, runtime_->sessionId, std::move(row));
         updateWelcomeVisibility();
         scrollToBottom();
         return;
@@ -4072,56 +3773,384 @@ void AgentChatPanel::flushAnswers() {
     if (runtime_->dirtyAnswers.isEmpty()) return;
     const bool wasAtBottom = runtime_->view->isAtBottom();
     for (const QString& partId : runtime_->dirtyAnswers) {
-        runtime_->view->updateItem(partId, runtime_->answers.value(partId));
+        if (const auto row = runtime_->messageRows.value(partId).row)
+            row->updateText(runtime_->answers.value(partId));
     }
     runtime_->dirtyAnswers.clear();
     // 正在看历史的时候不要把人拽回底部。
     if (wasAtBottom) runtime_->view->scrollToBottom();
 }
 
-void AgentChatPanel::appendUserBubble(const QString& text, const QString& quotedPreview) {
-    // 只有用户这一侧保留气泡。人发的消息短，气泡合适；
-    // 而且右侧那块底色让"谁说的"一眼可辨，不用头像也不用名字。
-    //
-    // 宽度不用自己量了：视图先按上限排一遍、再按**量出来的**自然宽度收窄。
-    // 原来是拿 QFontMetrics 估的，估窄了最后一个字会被挤到下一行
-    // （"你好"两个字排成两行就是这么来的）。
-    const QString displayed =
-        quotedPreview.isEmpty() ? text : QStringLiteral("> ↩ %1\n\n%2").arg(quotedPreview.simplified(), text);
-    runtime_->view->addItem(QStringLiteral("local-%1").arg(++runtime_->noticeSerial), MarkdownView::Style::Bubble,
-                            displayed);
-    updateWelcomeVisibility();
-    scrollToBottom();
-}
-
-void AgentChatPanel::appendQuoteAction(const QString& messageId) {
-    if (messageId.isEmpty() || runtime_->projectedQuestionMessages.contains(messageId)) return;
-    const auto items = runtime_->messageItems.value(messageId);
-    QString anchor;
-    for (auto it = items.crbegin(); it != items.crend(); ++it)
-        if (runtime_->view->contains(*it)) {
-            anchor = *it;
-            break;
-        }
-    // 还没有可见正文/工具的 assistant 不显示空引用占位。
-    if (anchor.isEmpty()) return;
-    const QString id = messageId + QStringLiteral("-quote-action");
-    if (runtime_->view->contains(id)) {
-        runtime_->view->moveItemAfter(id, anchor);
+void AgentChatPanel::putSharedMessageRow(const QString& itemId, const QString& owner,
+                                         ConversationMessageView::Presentation presentation,
+                                         bool ordinary, const QString& sourcePartId) {
+    auto found = runtime_->messageRows.find(itemId);
+    if (found != runtime_->messageRows.end() && found->row) {
+        if (presentation.tool)
+            found->row->updateToolPresentation(*presentation.tool);
+        else if (presentation.attachmentState)
+            found->row->updateAttachment(presentation.message, *presentation.attachmentState);
+        else
+            found->row->updateText(presentation.message.text);
+        found->row->updatePermission(presentation.permission);
+        recordMessageItem(presentation.logicalMessageId, itemId);
         return;
     }
-    auto* button = new QPushButton(QStringLiteral("↩  引用"));
-    button->setObjectName(QStringLiteral("agentQuoteAction"));
-    button->setProperty("messageId", messageId);
-    button->setAccessibleName(QStringLiteral("引用这条消息"));
-    button->setCursor(Qt::PointingHandCursor);
-    button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    UiZoom::setStyle(button, QStringLiteral("QPushButton{background:transparent;border:none;color:#737373;"
-                                            "font-size: @metadata;padding:2px 0;text-align:left;}"
-                                            "QPushButton:hover{color:#171717;}"));
-    connect(button, &QPushButton::clicked, this, [this, messageId] { beginQuote(messageId); });
-    runtime_->view->addWidget(id, button);
-    runtime_->view->moveItemAfter(id, anchor);
+    const QString message = presentation.logicalMessageId;
+    const QString part = sourcePartId.isEmpty() ? presentation.message.id : sourcePartId;
+    presentation.availableWidth = qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48));
+    auto* row = new ConversationMessageView(std::move(presentation), {});
+    row->setProperty("sourceItemId", itemId);
+    row->setProperty("sourceMessageId", message);
+    row->setProperty("sourcePartId", part);
+    row->setProperty("sourcePartIds", QStringList{part});
+    row->setProperty("sourceEntityKind", QStringLiteral("message"));
+    runtime_->view->addWidget(itemId, row);
+    runtime_->messageRows.insert(itemId, {row, owner, message, part, ordinary});
+    bindSharedMessageRow(itemId);
+    recordMessageItem(message, itemId);
+}
+
+void AgentChatPanel::bindSharedMessageRow(const QString& itemId) {
+    const auto binding = runtime_->messageRows.value(itemId);
+    if (!binding.row) return;
+    const QPointer<AgentChatPanel> panel(this);
+    const QPointer<ConversationMessageView> row = binding.row;
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [panel, row, selected, generation, itemId] {
+        return panel && row && panel->runtime_->sessionId == selected &&
+               panel->runtime_->historyGeneration == generation &&
+               panel->runtime_->messageRows.value(itemId).row == row &&
+               panel->runtime_->view->contains(itemId);
+    };
+    if (binding.ordinary && binding.owner == selected) {
+        actions.reply = [panel, id = binding.messageId] {
+            if (panel) panel->beginQuote(id);
+        };
+        actions.openQuote = [panel](const QString& id) {
+            if (panel) panel->jumpToSourceMessage(id);
+        };
+    }
+    if (runtime_->toolDetails.contains(binding.partId)) {
+        actions.toolExpansionChanged = [panel, part = binding.partId](bool expanded) {
+            if (!panel || !panel->runtime_->toolDetails.contains(part)) return;
+            auto& detail = panel->runtime_->toolDetails[part];
+            detail.expanded = expanded;
+            if (expanded)
+                for (const auto field :
+                     {ConversationToolField::Input, ConversationToolField::Output,
+                      ConversationToolField::Error})
+                    panel->loadToolField({detail.snapshot.presentation.messageId, part, field});
+        };
+        actions.loadToolField = [panel, binding](const ConversationToolFieldRequest& request) {
+            if (panel && request.messageId == binding.messageId && request.partId == binding.partId)
+                panel->loadToolField(request);
+        };
+        actions.decidePermission =
+            [panel,
+             part = binding.partId](const ConversationMessageView::PermissionDecision& decision) {
+                if (!panel) return;
+                const auto detail = panel->runtime_->toolDetails.constFind(part);
+                if (detail == panel->runtime_->toolDetails.cend() || !detail->snapshot.permission ||
+                    detail->snapshot.permission->targetId != decision.targetId)
+                    return;
+                bool allowed = false;
+                for (const auto& choice : detail->snapshot.permission->choices)
+                    allowed |= choice.key == decision.choiceKey;
+                if (!allowed) return;
+                if (decision.choiceKey == QStringLiteral("denied"))
+                    panel->runtime_->controller->denyPermission(decision.targetId);
+                else
+                    panel->runtime_->controller->approvePermission(
+                        decision.targetId,
+                        decision.choiceKey == QStringLiteral("approved_for_session"));
+                if (const auto row = panel->runtime_->messageRows.value(part).row)
+                    row->setPermissionState(ConversationMessageView::ApprovalState::Sending);
+            };
+    }
+    if (runtime_->mediaRows.contains(itemId)) {
+        if (runtime_->mediaRows.value(itemId).message.hasVideo)
+            actions.prepareVideoPlayback =
+                [panel, itemId](ConversationMessageView::VideoPlaybackCompletion done) {
+                    if (panel) panel->prepareVideoPlayback(itemId, std::move(done));
+                };
+        actions.retryAttachment = [panel, binding, itemId] {
+            if (!panel) return;
+            panel->requestHistoryRead(0, {}, {binding.messageId}, [panel, binding, itemId] {
+                if (panel) panel->appendPreparedMedia(binding.messageId, itemId);
+            });
+        };
+    }
+    ConversationMessageView::ForwardPreparer prepare;
+    if (binding.ordinary && binding.owner == selected) {
+        const auto toolDetail = runtime_->toolDetails.constFind(binding.partId);
+        const QString toolRevision =
+            toolDetail == runtime_->toolDetails.cend() ? QString() : toolDetail->snapshot.revision;
+        QString renderedTool;
+        if (toolDetail != runtime_->toolDetails.cend()) {
+            const auto value = sharedToolPresentation(binding.partId);
+            renderedTool = value.toolName + QStringLiteral(" · ") + agentToolStateText(value.state);
+            for (auto it = value.fields.cbegin(); it != value.fields.cend(); ++it) {
+                if (!it->visible || it->text.isEmpty()) continue;
+                renderedTool += QStringLiteral("\n\n") + conversationToolFieldName(it.key()) +
+                                QStringLiteral("\n") + it->text;
+                if (it->canLoad) renderedTool += QStringLiteral("\n（详情尚未全部读取）");
+            }
+            if (!value.note.isEmpty()) renderedTool += QStringLiteral("\n\n") + value.note;
+        }
+        prepare = [panel, selected, generation, binding, itemId, toolRevision,
+                   renderedTool](std::function<void(RemoteIMMessage, const QString&)> done) {
+            if (!panel || panel->runtime_->sessionId != selected ||
+                panel->runtime_->historyGeneration != generation)
+                return;
+            struct Prepared {
+                RemoteIMMessage value;
+                QString error;
+                quint64 revision = 0;
+            };
+            auto result = std::make_shared<Prepared>();
+            auto* controller = panel->runtime_->controller;
+            const auto canceled = panel->runtime_->historyCancellation;
+            controller->readOnWorker(
+                panel,
+                [controller, binding, itemId, toolRevision, renderedTool, result](MaiAgent& agent) {
+                    result->revision = controller->storageEventRevision(binding.owner);
+                    result->value.id = itemId;
+                    MaiMessage message;
+                    MaiSession session;
+                    if (!agent.getSession(toUtf8(binding.owner), session) ||
+                        !agent.getMessage(toUtf8(binding.owner), toUtf8(binding.messageId),
+                                          message) ||
+                        maiProjectIMHistoryForDisplay(message).state !=
+                            MaiIMHistoryDisplayState::NotImported) {
+                        result->error = QStringLiteral("原消息已不存在或不可转发。");
+                        return;
+                    }
+                    auto media = prepareCreatorMessageMedia(message, session);
+                    if (itemId.startsWith(binding.messageId + QStringLiteral("-text-media-"))) {
+                        bool valid = false;
+                        const int index =
+                            itemId.mid((binding.messageId + QStringLiteral("-text-media-")).size())
+                                .toInt(&valid);
+                        const auto mentions = localMediaMentions(fromUtf8(message.text()),
+                                                                 fromUtf8(session.directory));
+                        if (valid && index >= 0 && index < mentions.size()) {
+                            auto value = prepareCreatorMediaPath(
+                                itemId, binding.partId, mentions[index].path,
+                                mentions[index].video ? QStringLiteral("video")
+                                                      : QStringLiteral("audio"));
+                            media.insert(itemId, value);
+                        }
+                    }
+                    if (const auto found = media.constFind(itemId); found != media.cend()) {
+                        if (found->state != ConversationMessageView::AttachmentState::Ready) {
+                            result->error = QStringLiteral("附件已移动或无法读取。");
+                            return;
+                        }
+                        result->value = found->message;
+                        if (result->value.hasVoice) {
+                            const QFileInfo file(result->value.voice.localPath);
+                            result->value.hasVoice = false;
+                            result->value.hasFile = true;
+                            result->value.file = {file.canonicalFilePath(), file.fileName(),
+                                                  QMimeDatabase().mimeTypeForFile(file).name(),
+                                                  file.size()};
+                        }
+                        return;
+                    }
+                    for (const auto& part : message.parts) {
+                        if (fromUtf8(part.id) != binding.partId) continue;
+                        if (const auto* text = std::get_if<MaiTextPart>(&part.body))
+                            result->value.text = fromUtf8(text->text);
+                        else if (const auto* tool = std::get_if<MaiToolPart>(&part.body)) {
+                            if (fromUtf8(maiToolDetailRevision(*tool)) != toolRevision)
+                                result->error =
+                                    QStringLiteral("工具详情已更新，请重新读取后转发。");
+                            else
+                                result->value.text = renderedTool;
+                        }
+                    }
+                    if (result->value.text.isEmpty() && result->error.isEmpty())
+                        result->error = QStringLiteral("原消息没有可转发的正文。");
+                },
+                [panel, controller, binding, selected, generation, result, done = std::move(done)] {
+                    if (!panel || panel->runtime_->sessionId != selected ||
+                        panel->runtime_->historyGeneration != generation)
+                        return;
+                    if (controller->storageEventRevision(binding.owner) != result->revision)
+                        done({}, QStringLiteral("原消息已更新，请重新选择后转发。"));
+                    else
+                        done(std::move(result->value), result->error);
+                },
+                canceled);
+        };
+    }
+    if (runtime_->hostBinder)
+        runtime_->hostBinder(row, std::move(actions), std::move(prepare));
+    else
+        row->updateActions(std::move(actions));
+}
+
+void AgentChatPanel::prepareVideoPlayback(
+    const QString& itemId, ConversationMessageView::VideoPlaybackCompletion completion) {
+    const auto binding = runtime_->messageRows.value(itemId);
+    if (!binding.row || !runtime_->mediaRows.value(itemId).message.hasVideo) {
+        completion({}, QStringLiteral("原视频已不存在。"));
+        return;
+    }
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    const auto canceled = runtime_->historyCancellation;
+    auto* controller = runtime_->controller;
+    struct Prepared {
+        ConversationMessageView::VideoPlayback value;
+        QString error;
+        quint64 revision = 0;
+    };
+    auto result = std::make_shared<Prepared>();
+    controller->readOnWorker(
+        this,
+        [controller, binding, itemId, canceled, result](MaiAgent& agent) {
+            result->revision = controller->storageEventRevision(binding.owner);
+            MaiSession session;
+            MaiMessage current;
+            if (!agent.getSession(toUtf8(binding.owner), session) ||
+                !agent.getMessage(toUtf8(binding.owner), toUtf8(binding.messageId), current)) {
+                result->error = QStringLiteral("原视频已不存在。");
+                return;
+            }
+            const auto mediaFor = [&session](const MaiMessage& message) {
+                auto media = prepareCreatorMessageMedia(message, session);
+                // Literal local media references use the same existing source
+                // discovery policy, with all inspection confined to this worker.
+                if (maiProjectIMHistoryForDisplay(message).state ==
+                    MaiIMHistoryDisplayState::NotImported) {
+                    const auto mentions =
+                        localMediaMentions(fromUtf8(message.text()), fromUtf8(session.directory));
+                    QString firstPart;
+                    for (const auto& part : message.parts)
+                        if (std::holds_alternative<MaiTextPart>(part.body)) {
+                            firstPart = fromUtf8(part.id);
+                            break;
+                        }
+                    for (int index = 0; index < mentions.size() && !firstPart.isEmpty(); ++index) {
+                        if (!mentions[index].video) continue;
+                        const QString item = fromUtf8(message.id) + QStringLiteral("-text-media-") +
+                                             QString::number(index);
+                        media.insert(item,
+                                     prepareCreatorMediaPath(item, firstPart, mentions[index].path,
+                                                             QStringLiteral("video")));
+                    }
+                }
+                return media;
+            };
+            const auto currentMedia = mediaFor(current);
+            const auto chosen = currentMedia.constFind(itemId);
+            if (chosen == currentMedia.cend() || !chosen->message.hasVideo ||
+                chosen->state != ConversationMessageView::AttachmentState::Ready) {
+                result->error = QStringLiteral("视频文件已移动或暂不可读取。");
+                return;
+            }
+            result->value.attachment = chosen->message.video;
+            // Read keyset pages from the one authoritative backend. Preserve
+            // source-message/part order without retaining a second history list.
+            QString cursor;
+            QStringList ordered;
+            while (!canceled->load()) {
+                const auto page = agent.listMessagesPage(toUtf8(binding.owner), toUtf8(cursor), 40);
+                if (page.empty()) break;
+                QStringList batch;
+                for (auto message = page.crbegin(); message != page.crend(); ++message) {
+                    const auto media = mediaFor(*message);
+                    for (const auto& part : message->parts) {
+                        const auto candidate =
+                            media.constFind(fromUtf8(part.id) + QStringLiteral("-agent-media"));
+                        if (candidate != media.cend() && candidate->message.hasVideo &&
+                            candidate->state == ConversationMessageView::AttachmentState::Ready)
+                            batch.append(candidate->message.video.localPath);
+                    }
+                    QStringList mentions;
+                    const QString prefix = fromUtf8(message->id) + QStringLiteral("-text-media-");
+                    for (auto value = media.cbegin(); value != media.cend(); ++value)
+                        if (value.key().startsWith(prefix) && value->message.hasVideo &&
+                            value->state == ConversationMessageView::AttachmentState::Ready)
+                            mentions.append(value.key());
+                    std::sort(mentions.begin(), mentions.end());
+                    for (const auto& id : mentions)
+                        batch.append(media.value(id).message.video.localPath);
+                }
+                ordered = batch + ordered;
+                const auto next = fromUtf8(page.back().id);
+                if (next == cursor || page.size() < 40) break;
+                cursor = next;
+            }
+            for (const auto& path : ordered)
+                if (!result->value.playlist.contains(path)) result->value.playlist.append(path);
+            const auto selectedPath = result->value.attachment.localPath;
+            if (!result->value.playlist.contains(selectedPath))
+                result->value.playlist.prepend(selectedPath);
+        },
+        [this, controller, binding, selected, generation, result,
+         completion = std::move(completion)] {
+            if (runtime_->sessionId != selected || runtime_->historyGeneration != generation)
+                return;
+            if (controller->storageEventRevision(binding.owner) != result->revision)
+                completion({}, QStringLiteral("视频信息已更新，请重新选择后播放。"));
+            else
+                completion(std::move(result->value), result->error);
+        },
+        canceled);
+}
+
+void AgentChatPanel::rebindSharedMessageRows() {
+    const auto items = runtime_->messageRows.keys();
+    for (const auto& item : items) {
+        if (const auto row = runtime_->messageRows.value(item).row)
+            row->setAvailableWidth(
+                qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+        bindSharedMessageRow(item);
+    }
+}
+
+void AgentChatPanel::refreshMessageTimestamp(const QString& messageId) {
+    QPointer<ConversationMessageView> last;
+    for (const auto& item : runtime_->messageItems.value(messageId)) {
+        if (!runtime_->view->contains(item)) continue;
+        const auto row = runtime_->messageRows.value(item).row;
+        if (row) row->setTimestamp({});
+        // A later non-message artifact remains the actual tail until its source
+        // adapter supplies the common row. Never stamp an earlier body twice.
+        if (!runtime_->auxiliaryItems.contains(item)) last = row;
+    }
+    if (last) {
+        const auto created = runtime_->messageTimes.value(messageId);
+        last->setTimestamp(
+            created > 0 ? QDateTime::fromMSecsSinceEpoch(created).toString(QStringLiteral("HH:mm"))
+                        : QString());
+    }
+}
+
+void AgentChatPanel::jumpToSourceMessage(const QString& id) {
+    if (id.isEmpty()) return;
+    const quint64 revision = runtime_->historyScrollRevision;
+    requestHistoryRead(0, {}, {id}, [this, id, revision] {
+        MaiMessage message;
+        MaiSession session;
+        if (!readMessage(runtime_->sessionId, id, message) ||
+            !readSession(runtime_->sessionId, session))
+            return;
+        appendStoredMessage(message, session);
+        if (runtime_->historyScrollRevision != revision) return;
+        for (const auto& item : runtime_->messageItems.value(id)) {
+            const auto rect = runtime_->view->itemRect(item);
+            if (rect.height() > 0) {
+                runtime_->view->verticalScrollBar()->setValue(qRound(rect.top()));
+                break;
+            }
+        }
+    });
 }
 
 void AgentChatPanel::recordMessageItem(const QString& messageId, const QString& itemId) {
@@ -4136,20 +4165,14 @@ void AgentChatPanel::recordMessageItem(const QString& messageId, const QString& 
                 break;
             }
         if (anchor.isEmpty()) {
-            // 消息 ID 按核心存储的时间序排序。所属消息尚无可见条目时，
-            // 以前一条已显示消息的末尾为锚，避免迟到首片段落到新用户消息之后。
             auto previous = runtime_->messageItems.lowerBound(messageId);
             while (previous != runtime_->messageItems.begin() && anchor.isEmpty()) {
                 --previous;
-                const QString footer = previous.key() + QStringLiteral("-quote-action");
-                if (runtime_->view->contains(footer))
-                    anchor = footer;
-                else
-                    for (auto it = previous.value().crbegin(); it != previous.value().crend(); ++it)
-                        if (runtime_->view->contains(*it)) {
-                            anchor = *it;
-                            break;
-                        }
+                for (auto it = previous.value().crbegin(); it != previous.value().crend(); ++it)
+                    if (runtime_->view->contains(*it)) {
+                        anchor = *it;
+                        break;
+                    }
             }
         }
         if (!anchor.isEmpty())
@@ -4158,9 +4181,9 @@ void AgentChatPanel::recordMessageItem(const QString& messageId, const QString& 
             auto successor = runtime_->messageItems.upperBound(messageId);
             QString next;
             while (successor != runtime_->messageItems.end() && next.isEmpty()) {
-                for (const QString& id : successor.value())
-                    if (runtime_->view->contains(id)) {
-                        next = id;
+                for (const auto& item : successor.value())
+                    if (runtime_->view->contains(item)) {
+                        next = item;
                         break;
                     }
                 ++successor;
@@ -4170,15 +4193,13 @@ void AgentChatPanel::recordMessageItem(const QString& messageId, const QString& 
         }
         items.append(itemId);
     }
-    const QString footer = messageId + QStringLiteral("-quote-action");
-    if (runtime_->view->contains(footer)) appendQuoteAction(messageId);
-    // Core part IDs are time-ordered. Track the actual displayed part anchors,
-    // so a later root part cannot be inserted before an earlier child question
-    // merely because the root message itself began first.
+    refreshMessageTimestamp(messageId);
+    // Source part IDs retain question/child chronology independently of rows.
     QString timelineId;
     if (itemId.startsWith(QStringLiteral("tool-group-prt_")))
         timelineId = itemId.mid(11);
-    else if (itemId.startsWith(QStringLiteral("prt_")) && !itemId.endsWith(QStringLiteral("-question")) &&
+    else if (itemId.startsWith(QStringLiteral("prt_")) &&
+             !itemId.endsWith(QStringLiteral("-question")) &&
              !itemId.endsWith(QStringLiteral("-answer")))
         timelineId = itemId;
     if (!timelineId.isEmpty()) runtime_->questionTimeline[timelineId] = QStringList{itemId};
@@ -4213,8 +4234,7 @@ void AgentChatPanel::positionQuestionTranscript() {
         }
         for (int index = 1; index < it.value().size(); ++index)
             runtime_->view->moveItemAfter(it.value()[index], it.value()[index - 1]);
-        const QString owner = runtime_->questionMessageIds.value(it.key());
-        if (runtime_->view->contains(owner + QStringLiteral("-quote-action"))) appendQuoteAction(owner);
+        refreshMessageTimestamp(runtime_->questionMessageIds.value(it.key()));
     }
 }
 
@@ -4354,72 +4374,192 @@ bool AgentChatPanel::refreshModelRetryProgress() {
     return true;
 }
 
-AgentChatPanel::ToolGroupCard* AgentChatPanel::toolGroupFor(const QString& partId, const MaiMessage& message) {
-    if (ToolGroupCard* group = runtime_->toolCardGroups.value(partId, nullptr)) return group;
-    QString groupId = partId;
-    // 首个工具 part.id 是稳定的组身份。正文与有独立可见产物的工具断组，
-    // 隐藏 reasoning 不断组；流式更新和重新加载历史使用同一个判定。
-    // 消息由外层已有查询借入，避免历史重放时每张工具卡再次加载整个会话。
-    QString firstTool;
-    for (const MaiMessagePart& part : message.parts) {
-        if (std::holds_alternative<MaiReasoningPart>(part.body)) continue;
-        const auto* tool = std::get_if<MaiToolPart>(&part.body);
-        if (!tool) {
-            firstTool.clear();
-            continue;
+void AgentChatPanel::projectToolPart(const QString& owner, const QString& messageId,
+                                     const MaiMessagePart& part) {
+    if (!runtime_->historyRead || !std::holds_alternative<MaiToolPart>(part.body)) return;
+    const QString id = fromUtf8(part.id);
+    const auto found = runtime_->historyRead->toolSnapshots.constFind(owner + QChar(0x1f) + id);
+    if (found == runtime_->historyRead->toolSnapshots.cend()) return;
+    auto& detail = runtime_->toolDetails[id];
+    const auto previousPermission = detail.snapshot.permission;
+    const auto samePermission = [](const auto& first, const auto& second) {
+        if (first.has_value() != second.has_value()) return false;
+        if (!first) return true;
+        if (first->targetId != second->targetId || first->choices.size() != second->choices.size())
+            return false;
+        for (int index = 0; index < first->choices.size(); ++index) {
+            const auto& a = first->choices[index];
+            const auto& b = second->choices[index];
+            if (a.kind != b.kind || a.key != b.key || a.title != b.title) return false;
         }
-        // 这些工具在正文流中插入问答或独立产物，后续工具不能跨过它合组。
-        const bool separateArtifact =
-            tool->tool == "agent_send_media" || tool->tool == "agent_send_file" ||
-            tool->tool == "generate_pdf" || tool->tool == "question" ||
-            tool->tool == "spawn_agent";
-        if (separateArtifact || firstTool.isEmpty()) firstTool = fromUtf8(part.id);
-        if (fromUtf8(part.id) == partId) {
-            groupId = firstTool;
-            break;
-        }
-        if (separateArtifact) firstTool.clear();
+        return true;
+    };
+    if (!detail.snapshot.revision.isEmpty() && detail.snapshot.revision != found->revision) {
+        ++detail.generation;
+        detail.fields.clear();
+        detail.restartRequired = false;
     }
-    auto found = runtime_->toolGroups.constFind(groupId);
-    if (found != runtime_->toolGroups.constEnd()) return found.value();
-    auto* group = new ToolGroupCard(groupId);
-    runtime_->view->addWidget(QStringLiteral("tool-group-") + groupId, group);
-    recordMessageItem(fromUtf8(message.id), QStringLiteral("tool-group-") + groupId);
-    runtime_->toolGroups.insert(groupId, group);
-    return group;
+    detail.snapshot = found.value();
+    detail.owner = owner;
+    ConversationMessageView::Presentation value;
+    value.logicalMessageId = messageId;
+    value.message.id = id;
+    value.tool = sharedToolPresentation(id);
+    value.toolExpanded = detail.expanded;
+    value.permission = detail.snapshot.permission;
+    const auto existing = runtime_->messageRows.value(id).row;
+    putSharedMessageRow(id, owner, std::move(value));
+    if (existing) {
+        existing->updatePermission(detail.snapshot.permission);
+        if (!samePermission(previousPermission, detail.snapshot.permission))
+            bindSharedMessageRow(id);
+    }
+    if (detail.snapshot.permission)
+        runtime_->approvalOwners.insert(id, qMakePair(owner, messageId));
 }
 
-AgentChatPanel::ToolCard* AgentChatPanel::toolCardFor(const QString& partId, const MaiMessage& message) {
-    auto found = runtime_->toolCards.constFind(partId);
-    if (found != runtime_->toolCards.constEnd()) return found.value();
-
-    ToolGroupCard* group = toolGroupFor(partId, message);
-    auto* card = new ToolCard(group);
-    card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    group->addCard(card);
-    runtime_->toolCards.insert(partId, card);
-    runtime_->toolCardGroups.insert(partId, group);
-
-    connect(card->allowButton(), &QPushButton::clicked, this, [this, partId] { replyForPart(partId, false, true); });
-    connect(card->alwaysButton(), &QPushButton::clicked, this, [this, partId] { replyForPart(partId, true, true); });
-    connect(card->denyButton(), &QPushButton::clicked, this, [this, partId] { replyForPart(partId, false, false); });
-    return card;
+ConversationToolPresentation AgentChatPanel::sharedToolPresentation(const QString& id) const {
+    const auto detail = runtime_->toolDetails.value(id);
+    auto value = detail.snapshot.presentation;
+    if (detail.restartRequired)
+        value.note = QStringLiteral("详情已更新，请重读；旧页不会拼入新版结果");
+    for (const auto type : {ConversationToolField::Input, ConversationToolField::Output,
+                            ConversationToolField::Error}) {
+        const auto field = detail.fields.value(type);
+        ConversationToolFieldPresentation projected;
+        projected.text = field.loaded            ? field.text
+                         : field.pending         ? QStringLiteral("正在读取…")
+                         : field.error.isEmpty() ? QStringLiteral("尚未读取")
+                                                 : field.error;
+        if (field.loaded && !field.error.isEmpty())
+            projected.text += QStringLiteral("\n\n") + field.error;
+        projected.canLoad = !field.pending && (detail.restartRequired || !field.loaded ||
+                                               field.nextOffset != 0 || !field.error.isEmpty());
+        projected.enabled = !field.pending;
+        projected.invalidUtf8 = field.invalidUtf8;
+        projected.button = detail.restartRequired   ? QStringLiteral("重读详情")
+                           : field.pending          ? QStringLiteral("正在读取…")
+                           : !field.error.isEmpty() ? QStringLiteral("重试")
+                           : field.loaded           ? QStringLiteral("继续加载")
+                                                    : QStringLiteral("读取");
+        value.fields.insert(type, std::move(projected));
+    }
+    return value;
 }
 
-void AgentChatPanel::replyForPart(const QString& partId, bool forSession, bool approve) {
-    for (const MaiPermissionRequest& pending : runtime_->controller->agent().listPendingPermissions()) {
-        if (fromUtf8(pending.partId) != partId) continue;
-        const QString permissionId = fromUtf8(pending.id);
-        if (approve) {
-            runtime_->controller->approvePermission(permissionId, forSession);
-        } else {
-            runtime_->controller->denyPermission(permissionId);
-        }
-        if (ToolCard* card = runtime_->toolCards.value(partId, nullptr)) {
-            card->apply(MaiToolState::Running, false);
-        }
+void AgentChatPanel::refreshSharedTool(const QString& id) {
+    if (const auto row = runtime_->messageRows.value(id).row)
+        row->updateToolPresentation(sharedToolPresentation(id));
+}
+
+void AgentChatPanel::loadToolField(const ConversationToolFieldRequest& request) {
+    auto found = runtime_->toolDetails.find(request.partId);
+    if (found == runtime_->toolDetails.end() ||
+        found->snapshot.presentation.messageId != request.messageId ||
+        request.field == ConversationToolField::WorkingDirectory)
+        return;
+    auto& detail = found.value();
+    if (detail.restartRequired) {
+        const auto owner = detail.owner;
+        const auto messageId = request.messageId;
+        requestHistoryRead(0, {}, {owner + QChar(0x1f) + messageId},
+                           [this, request, owner, messageId] {
+                               MaiMessage message;
+                               if (!readMessage(owner, messageId, message)) return;
+                               for (const auto& part : message.parts)
+                                   if (fromUtf8(part.id) == request.partId) {
+                                       projectToolPart(owner, messageId, part);
+                                       auto& current = runtime_->toolDetails[request.partId];
+                                       current.restartRequired = false;
+                                       current.fields.clear();
+                                       ++current.generation;
+                                       loadToolField(request);
+                                       return;
+                                   }
+                           });
         return;
     }
+    auto& field = detail.fields[request.field];
+    if (field.pending || (field.loaded && field.nextOffset == 0 && field.error.isEmpty())) return;
+    MaiToolDetailQuery query;
+    query.messageId = toUtf8(request.messageId);
+    query.partId = toUtf8(request.partId);
+    query.field = toUtf8(conversationToolFieldName(request.field));
+    query.offsetBytes = field.loaded ? std::size_t(field.nextOffset) : 0;
+    query.expectedRevision = toUtf8(detail.snapshot.revision);
+    const auto owner = detail.owner;
+    const auto selected = runtime_->sessionId;
+    const auto generation = runtime_->historyGeneration;
+    const auto detailGeneration = detail.generation;
+    const auto canceled = runtime_->historyCancellation;
+    auto* controller = runtime_->controller;
+    struct Result {
+        std::optional<MaiResult<MaiToolDetailPage>> page;
+        QByteArray raw;
+        QString text;
+        quint64 revision = 0;
+    };
+    auto result = std::make_shared<Result>();
+    field.pending = true;
+    field.error.clear();
+    refreshSharedTool(request.partId);
+    const QByteArray previousBytes = field.raw;
+    const auto preview = detail.snapshot.commandPreview;
+    const auto toolName = detail.snapshot.presentation.toolName;
+    controller->readOnWorker(
+        this,
+        [controller, owner, query, result, previousBytes, preview, toolName](MaiAgent& agent) {
+            result->revision = controller->storageEventRevision(owner);
+            result->page.emplace(agent.readToolDetail(toUtf8(owner), query));
+            if (result->page->isOk()) {
+                result->raw = previousBytes;
+                const auto& bytes = result->page->value().text;
+                result->raw.append(bytes.data(), qsizetype(bytes.size()));
+                result->text =
+                    query.field == "output"
+                        ? creatorToolOutputDisplay(toolName, preview, result->raw,
+                                                   qsizetype(result->page->value().totalBytes),
+                                                   query.offsetBytes != 0)
+                        : QString::fromUtf8(result->raw);
+            }
+        },
+        [this, controller, owner, selected, generation, detailGeneration, request, query, result] {
+            if (runtime_->sessionId != selected || runtime_->historyGeneration != generation)
+                return;
+            auto found = runtime_->toolDetails.find(request.partId);
+            if (found == runtime_->toolDetails.end() || found->generation != detailGeneration ||
+                !result->page)
+                return;
+            auto& detail = found.value();
+            auto& field = detail.fields[request.field];
+            field.pending = false;
+            const auto& resultPage = *result->page;
+            if (controller->storageEventRevision(owner) != result->revision ||
+                (!resultPage && resultPage.error().code() == MaiErrorCode::Busy)) {
+                ++detail.generation;
+                detail.fields.clear();
+                detail.restartRequired = true;
+            } else if (!resultPage) {
+                field.error = fromUtf8(resultPage.error().message());
+            } else {
+                const auto& page = resultPage.value();
+                if (page.messageId != query.messageId || page.partId != query.partId ||
+                    page.field != query.field || page.revision != query.expectedRevision ||
+                    page.offsetBytes != query.offsetBytes) {
+                    detail.fields.clear();
+                    ++detail.generation;
+                    detail.restartRequired = true;
+                } else {
+                    field.raw = result->raw;
+                    field.text = result->text;
+                    field.loaded = true;
+                    field.nextOffset = qint64(page.nextOffsetBytes);
+                    field.invalidUtf8 |= !page.textIsValidUtf8;
+                }
+            }
+            refreshSharedTool(request.partId);
+        },
+        canceled);
 }
 
 void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& partId) {
@@ -4460,37 +4600,22 @@ void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& pa
                                                fromUtf8(session.directory))
                          : appendAgentMediaCard(messageId, partId, fromUtf8(tool->output),
                                                 fromUtf8(session.directory)))) {
-                    ToolCard* existing = runtime_->toolCards.take(partId);
-                    ToolGroupCard* group = runtime_->toolCardGroups.take(partId);
-                    if (existing && group) group->removeCard(existing);
-                    if (group && group->cardCount() == 0) {
-                        runtime_->toolGroups.remove(group->id());
-                        runtime_->view->removeItem(QStringLiteral("tool-group-") + group->id());
-                    } else if (group) {
-                        group->setSummary(message, runtime_->toolCards);
-                    }
+                    if (const auto binding = runtime_->messageRows.take(partId); binding.row)
+                        binding.row->hide();
+                    runtime_->view->removeItem(partId);
+                    runtime_->toolDetails.remove(partId);
                     scrollToBottom();
                     return;
                 }
             }
 
-            ToolCard* card = toolCardFor(partId, message);
-            card->setCall(fromUtf8(tool->tool), fromUtf8(tool->input));
-            // 还在等人点头的话，卡片保持授权态——那个状态由 permissionAsked 打开，
-            // 这里不要把它关掉。
-            const bool waiting = card->isWaitingForUser();
-            card->apply(tool->state, waiting && tool->state == MaiToolState::Pending);
-            if (tool->state == MaiToolState::Completed && !tool->output.empty()) {
-                card->setDetail(fromUtf8(tool->output));
-                if (tool->tool == "generate_pdf") {
-                    MaiSession session;
-                    if (readSession(runtime_->sessionId, session))
-                        appendPdfPreview(messageId, partId, fromUtf8(tool->output), fromUtf8(session.directory));
-                }
-            } else if (tool->state == MaiToolState::Error || tool->state == MaiToolState::Canceled) {
-                card->setDetail(fromUtf8(tool->error));
+            projectToolPart(runtime_->sessionId, messageId, part);
+            if (tool->state == MaiToolState::Completed && tool->tool == "generate_pdf") {
+                MaiSession session;
+                if (readSession(runtime_->sessionId, session))
+                    appendPdfPreview(messageId, partId, fromUtf8(tool->output),
+                                     fromUtf8(session.directory));
             }
-            runtime_->toolCardGroups.value(partId)->setSummary(message, runtime_->toolCards);
             recordSubAgentSpawn(messageId, part);
             scrollToBottom();
             return;
@@ -4499,575 +4624,118 @@ void AgentChatPanel::refreshToolCard(const QString& messageId, const QString& pa
     }
 }
 
-bool AgentChatPanel::appendAgentFileCard(const QString& messageId, const QString& partId, const QString& output,
-                                         const QString& workspace) {
-    const QString id = partId + QStringLiteral("-agent-file");
-    if (runtime_->view->contains(id)) return true;
-    const auto artifact = QJsonDocument::fromJson(output.toUtf8()).object();
-    const QString relative = artifact.value(QStringLiteral("path")).toString();
-    const QString name = artifact.value(QStringLiteral("name")).toString();
-    const QString mime = artifact.value(QStringLiteral("mime_type")).toString();
-    const qint64 bytes = artifact.value(QStringLiteral("bytes")).toInteger(-1);
-    if (artifact.value(QStringLiteral("delivery")).toString() != QStringLiteral("current_ai_session") ||
-        artifact.value(QStringLiteral("type")).toString() != QStringLiteral("file") || relative.isEmpty() ||
-        QFileInfo(relative).isAbsolute() || name.isEmpty() || mime.isEmpty() || bytes <= 0 ||
-        bytes > 512LL * 1024 * 1024)
-        return false;
-
-    // 原生按钮不把自有布局计入 sizeHint；显式沿布局测量，兼顾 Cocoa 和窄聊天列。
-    class FileCardButton final : public QPushButton {
-    public:
-        using QPushButton::QPushButton;
-        QSize sizeHint() const override {
-            return {UiZoom::s(340), heightForWidth(UiZoom::s(340))};
-        }
-        QSize minimumSizeHint() const override {
-            return {64, 0};
-        }
-        bool hasHeightForWidth() const override {
-            // QWidgetItem reads our layout directly: a hidden/failed preview has
-            // no HFW layout, so advertise its metadata sizeHint instead of -1.
-            return layout() && layout()->hasHeightForWidth();
-        }
-        int heightForWidth(int width) const override {
-            if (!layout()) return QPushButton::sizeHint().height();
-            const int height = layout()->totalHeightForWidth(width);
-            return height >= 0 ? height : layout()->sizeHint().height();
-        }
-    };
-    auto* card = new QWidget;
-    card->setObjectName(QStringLiteral("agentFileCard"));
-    card->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    card->setMaximumWidth(UiZoom::s(340));
-    auto* column = new QVBoxLayout(card);
-    column->setContentsMargins(0, 0, 0, 0);
-    auto* open = new FileCardButton(card);
-    open->setObjectName(QStringLiteral("agentFileOpen"));
-    open->setAccessibleName(QStringLiteral("打开文件 %1").arg(name));
-    open->setCursor(Qt::PointingHandCursor);
-    open->setMaximumWidth(UiZoom::s(340));
-    UiZoom::setStyle(
-        open,
-        QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #dedede;"
-                       "border-radius:12px;text-align:left;color:#171717;} QPushButton:hover{background:#f0f0f0;}"));
-    auto* buttonColumn = new QVBoxLayout(open);
-    buttonColumn->setContentsMargins(UiZoom::s(14), UiZoom::s(12), UiZoom::s(14), UiZoom::s(12));
-    auto* row = new QHBoxLayout;
-    row->setContentsMargins(0, 0, 0, 0);
-    buttonColumn->addLayout(row);
-    auto* symbol = new QLabel(QStringLiteral("▤"), open);
-    UiZoom::setStyle(symbol, QStringLiteral("font-size:@heading3;color:#171717;background:transparent;"));
-    row->addWidget(symbol);
-    auto* labels = new QVBoxLayout;
-    auto* title = new QLabel(name, open);
-    title->setTextFormat(Qt::PlainText);
-    title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    title->setObjectName(QStringLiteral("agentFileName"));
-    UiZoom::setStyle(title, QStringLiteral("font-size:@detail;color:#171717;background:transparent;"));
-    title->setToolTip(name);
-    title->setText(title->fontMetrics().elidedText(name, Qt::ElideMiddle, UiZoom::s(270)));
-    labels->addWidget(title);
-    auto* detail = new QLabel(QStringLiteral("正在检查文件…"), open);
-    detail->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    detail->setObjectName(QStringLiteral("agentFileDetail"));
-    UiZoom::setStyle(detail, QStringLiteral("font-size:@metadata;color:#737373;background:transparent;"));
-    labels->addWidget(detail);
-    row->addLayout(labels, 1);
-    column->addWidget(open);
-    const QString caption = artifact.value(QStringLiteral("caption")).toString();
-    if (!caption.isEmpty()) {
-        auto* label = new QLabel(caption, card);
-        label->setWordWrap(true);
-        UiZoom::setStyle(label, QStringLiteral("font-size:@metadata;color:#737373;"));
-        column->addWidget(label);
-    }
-
-    const QPointer<AgentChatPanel> panel(this);
-    const QPointer<QWidget> cardGuard(card);
-    const QString ownerSession = runtime_->sessionId;
-    const auto ownsWorkspace = [panel, ownerSession, workspace] {
-        MaiSession current;
-        return panel && panel->runtime_->controller->agent().getSession(toUtf8(ownerSession), current) &&
-               current.directory == toUtf8(workspace);
-    };
-    AgentDocumentThumbnailView* thumbnail = nullptr;
-    if (agentDocumentThumbnailKind(relative, mime) != AgentDocumentThumbnailKind::Unsupported) {
-        thumbnail = new AgentDocumentThumbnailView(
-            open, ownsWorkspace,
-            [] { return std::make_pair(UiZoom::markdownScale(), UiZoom::fontFamilies().first()); },
-            [cardGuard, openGuard = QPointer<QPushButton>(open)] {
-                if (!cardGuard || !openGuard) return;
-                // MarkdownView observes the outer row, not nested layout requests.
-                // Remeasure loading/fallback transitions before the next paint so
-                // a newly visible preview cannot squeeze metadata into a few pixels.
-                if (openGuard->layout()) openGuard->layout()->invalidate();
-                openGuard->updateGeometry();
-                if (cardGuard->layout()) cardGuard->layout()->invalidate();
-                cardGuard->updateGeometry();
-                QEvent request(QEvent::LayoutRequest);
-                QApplication::sendEvent(cardGuard.data(), &request);
-            });
-        buttonColumn->addWidget(thumbnail);
-    }
-    // 首次展示与点击都复用普通 Core 校验，元数据 I/O 不挤占 GUI 或模型事件回调。
-    const auto validate = [panel, cardGuard, open, detail, thumbnail, workspace, relative, name, mime, bytes,
-                           ownerSession, ownsWorkspace](bool preview) {
-        if (!panel || !cardGuard) return;
-        open->setEnabled(false);
-        // 同一个 session 可换工作区；排队前和回填时都核对所属 session 的原始目录。
-        if (!ownsWorkspace()) {
-            if (thumbnail) thumbnail->clear();
-            if (!panel || !cardGuard) return;  // Layout notification may remove the card.
-            detail->setText(QStringLiteral("文件已移动或不可用"));
-            return;
-        }
-        auto* watcher = new QFutureWatcher<MaiResult<MaiAgentFile>>(cardGuard);
-        QObject::connect(
-            watcher, &QFutureWatcher<MaiResult<MaiAgentFile>>::finished, cardGuard,
-            [watcher, panel, cardGuard, open, detail, thumbnail, workspace, name, mime, bytes, preview, ownerSession,
-             ownsWorkspace] {
-                const auto result = watcher->result();
-                watcher->deleteLater();
-                if (!panel || !cardGuard) return;
-                const bool valid = ownsWorkspace() && result && result.value().name == toUtf8(name) &&
-                                   result.value().mimeType == toUtf8(mime) &&
-                                   result.value().bytes == std::uint64_t(bytes);
-                detail->setText(valid ? QStringLiteral("%1 · 预览或另存为").arg(QLocale().formattedDataSize(bytes))
-                                      : QStringLiteral("文件已移动或不可用"));
-                QString path;
-                if (valid) {
-                    path = QDir(workspace).filePath(fromUtf8(result.value().relativePath));
-                    if (thumbnail) {
-                        AgentDocumentThumbnailRequest request;
-                        request.path = path;
-                        request.allowedRoot = workspace;
-                        request.mimeType = mime;
-                        thumbnail->setDocument(request);
-                    }
-                } else if (thumbnail) {
-                    thumbnail->clear();
-                }
-                if (!panel || !cardGuard) return;  // Synchronous row remeasurement can delete its owner.
-                open->setEnabled(valid);
-                // A 的存活卡片即使暂时切到 B，也应完成元数据回填；只有预览要求 A 可见。
-                if (!valid || !preview || panel->sessionId() != ownerSession) return;
-                // 与 IM 文件卡片共用现有 PDF/Markdown/HTML 预览和其它类型的另存为。
-                if (auto* main = dynamic_cast<MainWindow*>(panel->window()))
-                    main->openFilePreview(RemoteIMFileAttachment{path, name, mime, bytes});
-            });
-        watcher->setFuture(QtConcurrent::run([workspace, relative] {
-            MaiToolContext context;
-            context.root = toUtf8(workspace);
-            return maiPrepareAgentFile(toUtf8(relative), context);
-        }));
-    };
-    connect(open, &QPushButton::clicked, card, [validate] { validate(true); });
-    validate(false);
-    runtime_->view->addWidget(id, card);
-    recordMessageItem(messageId, id);
-    scrollToBottom();
-    return true;
-}
-
-void AgentChatPanel::appendPdfPreview(const QString& messageId, const QString& partId, const QString& output,
-                                      const QString& workspace) {
-    const QString id = partId + QStringLiteral("-pdf-preview");
-    if (runtime_->view->contains(id)) return;
-    const QJsonObject artifact = QJsonDocument::fromJson(output.toUtf8()).object();
-    QString relative;
-    if (artifact.value(QStringLiteral("mime_type")).toString() == QStringLiteral("application/pdf")) {
-        relative = artifact.value(QStringLiteral("path")).toString();
-    } else if (output.startsWith(QStringLiteral("Created ")) && output.endsWith(QStringLiteral(" bytes)."))) {
-        const int end = output.lastIndexOf(QStringLiteral(" ("));
-        if (end > 8) relative = output.mid(8, end - 8);
-    }
-    if (relative.isEmpty() || !relative.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) return;
-
-    auto* button = new QPushButton(QStringLiteral("PDF  %1   ·   预览").arg(QFileInfo(relative).fileName()));
-    button->setObjectName(QStringLiteral("agentPdfPreviewButton"));
-    button->setCursor(Qt::PointingHandCursor);
-    button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    UiPalette::setStyleSheet(button,
-        UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid "
-                                        "#dedede;border-radius:9px;"
-                                        "color:#171717;padding:10px 15px;text-align:left;font-size: @detail;}"
-                                        "QPushButton:hover{background:#f0f0f0;border-color:#171717;}")));
-    connect(button, &QPushButton::clicked, this, [this, workspace, relative] {
-        const QString path =
-            QFileInfo(relative).isAbsolute() ? QDir::cleanPath(relative) : QDir(workspace).absoluteFilePath(relative);
-        showPdfPreview(this, path, QFileInfo(relative).fileName());
-    });
-    runtime_->view->addWidget(id, button);
-    recordMessageItem(messageId, id);
-    scrollToBottom();
-}
-
-bool AgentChatPanel::appendAgentMediaCard(const QString& messageId, const QString& partId, const QString& output,
-                                          const QString& workspace) {
-    const QString id = partId + QStringLiteral("-agent-media");
-    if (runtime_->view->contains(id)) return true;
-    const QJsonObject artifact = QJsonDocument::fromJson(output.toUtf8()).object();
-    if (artifact.value(QStringLiteral("delivery")).toString() != QStringLiteral("current_ai_session")) return false;
-    const QString relative = artifact.value(QStringLiteral("path")).toString();
-    const QString type = artifact.value(QStringLiteral("type")).toString();
-    const QString mime = artifact.value(QStringLiteral("mime_type")).toString();
-    if (relative.isEmpty() ||
-        !QStringList{QStringLiteral("image"), QStringLiteral("video"), QStringLiteral("audio")}.contains(type) ||
-        !mime.startsWith(type + QLatin1Char('/')))
-        return false;
-    const QString path = fromUtf8(maiResolvePathWithinRoot(toUtf8(workspace), toUtf8(relative)));
-    if (path.isEmpty() || !QFileInfo(path).isFile()) return false;
-
-    // Only the explicit completed-video receipt establishes publication eligibility.
-    // The shared renderer itself accepts ordinary resolved media without tool JSON.
-    std::function<void()> publishVideo;
-    if (type == QStringLiteral("video")) {
-        const QJsonObject completedCard{{QStringLiteral("tool"), QStringLiteral("agent_send_media")},
-                                        {QStringLiteral("state"), QStringLiteral("completed")},
-                                        {QStringLiteral("output"), artifact}};
-        const QByteArray cardBytes = QJsonDocument(completedCard).toJson(QJsonDocument::Compact);
-        MaiVideoCircleResult eligibility{};
-        mai_video_circle_inspect_card(cardBytes.constData(), &eligibility);
-        if (eligibility.status == MAI_VIDEO_CIRCLE_OK)
-            publishVideo = [this, cardBytes, path] {
-                emit videoCirclePublishRequested(QString::fromUtf8(cardBytes), path);
-            };
-        mai_video_circle_result_free(&eligibility);
-    }
-    return appendResolvedMediaCard(messageId, partId, path, type, artifact.value(QStringLiteral("caption")).toString(),
-                                   publishVideo);
-}
-
-bool AgentChatPanel::appendStoredImagePart(const QString& messageId, const QString& partId, const QString& stored,
-                                           const QString& workspace) {
-    const QString id = partId + QStringLiteral("-agent-media");
-    if (runtime_->view->contains(id)) return true;
-    // This path comes from an ordinary stored MaiImagePart. Never discover images
-    // by scanning tool arguments or historical import envelopes for file names.
-    const QFileInfo file(QFileInfo(stored).isAbsolute() ? stored : QDir(workspace).absoluteFilePath(stored));
-    if (!file.isFile() || !file.isReadable() || file.size() <= 0 || file.size() > 32ll * 1024 * 1024) {
-        auto* unavailable = new QLabel(QStringLiteral("图片暂不可用"));
-        unavailable->setObjectName(QStringLiteral("agentStoredImageUnavailable"));
-        runtime_->view->addWidget(id, unavailable);
-        recordMessageItem(messageId, id);
-        return true;
-    }
-    return appendResolvedMediaCard(messageId, partId, file.canonicalFilePath(), QStringLiteral("image"), {});
-}
-
-bool AgentChatPanel::appendResolvedMediaCard(const QString& messageId, const QString& partId, const QString& path,
-                                             const QString& type, const QString& caption,
-                                             const std::function<void()>& publishVideo) {
-    const QString id = partId + QStringLiteral("-agent-media");
-    QString imageKey;
-    const auto mergeImageCaption = [&](QLabel* label) {
-        if (!label || caption.isEmpty()) return;
-        QStringList captions = label->property("imageCaptions").toStringList();
-        if (captions.contains(caption)) return;
-        captions.append(caption);
-        label->setProperty("imageCaptions", captions);
-        label->setText(captions.join(QStringLiteral("\n\n")));
-        label->show();
-    };
-    if (type == QStringLiteral("image")) {
-        const QFileInfo file(path);
-        const QString canonical = file.canonicalFilePath();
-        if (canonical.isEmpty()) return false;
-        // 只复用当前消息中同一个未变化的文件。相对/绝对路径和符号链接归一，
-        // 不按 basename 或图像字节合并；改写同一路径后也保留独立观察。
-        imageKey = canonical + QChar(u'\0') + QString::number(file.size()) + QLatin1Char(':') +
-                   QString::number(file.lastModified().toMSecsSinceEpoch());
-        const auto existing = runtime_->messageImageCards.value(messageId).value(imageKey);
-        if (!existing.rowId.isEmpty() && existing.caption && runtime_->view->contains(existing.rowId)) {
-            mergeImageCaption(existing.caption.data());
-            // 保留首张卡的时间线位置及查看/保存/转发动作；回执仍由调用方正常收起工具卡。
+bool AgentChatPanel::appendPreparedMedia(const QString& messageId, const QString& itemId,
+                                         std::optional<ConversationMessageView::Quote> quote) {
+    if (!runtime_->historyRead) return false;
+    const auto found =
+        runtime_->historyRead->mediaSnapshots.constFind(runtime_->sessionId + QChar(0x1f) + itemId);
+    if (found == runtime_->historyRead->mediaSnapshots.cend()) return false;
+    auto media = found.value();
+    if (!media.canonicalImageKey.isEmpty()) {
+        const QString existing =
+            runtime_->messageImageRows.value(messageId).value(media.canonicalImageKey);
+        if (!existing.isEmpty() && existing != itemId &&
+            runtime_->messageRows.value(existing).row) {
+            auto* row = runtime_->messageRows.value(existing).row.data();
+            auto parts = row->property("sourcePartIds").toStringList();
+            for (const auto& part : media.sourcePartIds)
+                if (!parts.contains(part)) parts.append(part);
+            row->setProperty("sourcePartIds", parts);
+            auto captions = row->property("sourceCaptions").toStringList();
+            if (!media.message.text.isEmpty() && !captions.contains(media.message.text))
+                captions.append(media.message.text);
+            row->setProperty("sourceCaptions", captions);
+            row->updateText(captions.join(QStringLiteral("\n\n")));
             return true;
         }
     }
-    if (runtime_->view->contains(id)) return true;
-
-    auto* card = new QWidget;
-    auto* layout = new QVBoxLayout(card);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
-    if (type == QStringLiteral("image") || type == QStringLiteral("video")) {
-        const bool video = type == QStringLiteral("video");
-        const QSize previewSize = video ? QSize(240, 135) : QSize(220, 180);
-        auto* preview = new QFrame(card);
-        // 媒体预览必须有可见边界：白底截图贴在白色聊天背景上会完全隐形，
-        // 用户分不清哪里是图片。浅灰底 + 中等深度边框保证任何浅色图都有轮廓。
-        preview->setObjectName(QStringLiteral("agentMediaPreview"));
-        UiPalette::setStyleSheet(preview,
-            QStringLiteral("QFrame#agentMediaPreview{background:#f0f0f0;"
-                           "border:1px solid #d4d4d4;border-radius:8px;}"));
-        preview->setFixedSize(previewSize);
-        auto* cover = new QLabel(preview);
-        // Reserve the pending delivery as well as any current pixmap; saved
-        // pages are re-sampled before subsequent admissions/evictions.
-        cover->setProperty("maichatRetainedPixelBytes", quint64(previewSize.width()) * previewSize.height() * 4);
-        if (video) {
-            cover->setObjectName(QStringLiteral("agentMediaVideoCover"));
-            UiPalette::setStyleSheet(cover, QStringLiteral("background:#171717;"));
-        }
-        cover->setGeometry(QRect(QPoint(0, 0), previewSize));
-        cover->setAlignment(Qt::AlignCenter);
-        MessageImageLoader::instance().load(
-            path, previewSize * 3, cover,
-            [cover, previewSize, video](const QPixmap& pixels) {
-                cover->setPixmap(pixels.scaled(previewSize,
-                                               video ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio,
-                                               Qt::SmoothTransformation));
-            },
-            {}, video);
-        if (type == QStringLiteral("image")) {
-            auto* open = new QPushButton(preview);
-            open->setObjectName(QStringLiteral("agentMediaImageOpen"));
-            open->setGeometry(QRect(QPoint(0, 0), previewSize));
-            open->setCursor(Qt::PointingHandCursor);
-            UiPalette::setStyleSheet(open, QStringLiteral("background:transparent;border:0"));
-            connect(open, &QPushButton::clicked, this, [this, card, path] {
-                const QScreen* screen = QGuiApplication::primaryScreen();
-                const qreal dpr = screen ? screen->devicePixelRatio() : 1;
-                const QSize size = screen ? screen->availableGeometry().size() : QSize(1200, 900);
-                MessageImageLoader::instance().load(path, (QSizeF(size) * dpr).toSize(), card,
-                                                    [this](const QPixmap& image) {
-                                                        ImagePreviewDialog dialog(image, this);
-                                                        dialog.exec();
-                                                    });
-            });
-        } else {
-            auto* play = new QPushButton(QStringLiteral("▶"), preview);
-            play->setObjectName(QStringLiteral("agentMediaVideoPlay"));
-            play->setGeometry(96, 52, 48, 48);
-            play->setCursor(Qt::PointingHandCursor);
-            play->setToolTip(QStringLiteral("播放视频"));
-            UiZoom::setStyle(play,
-                             QStringLiteral("QPushButton#agentMediaVideoPlay{background:rgba(23,23,23,195);"
-                                            "border:1px solid rgba(255,255,255,125);border-radius:24px;"
-                                            "color:white;font-size: @title;padding-left:3px;}"
-                                            "QPushButton#agentMediaVideoPlay:hover{background:rgba(23,23,23,230);}"));
-            connect(play, &QPushButton::clicked, this, [this, path] {
-                if (openVideo_) openVideo_(path, currentVideoPaths());
-            });
-            auto* duration = new QLabel(QStringLiteral("0:00"), preview);
-            duration->setAlignment(Qt::AlignCenter);
-            duration->setGeometry(186, 107, 46, 22);
-            UiPalette::setStyleSheet(duration, QStringLiteral("color:white;background:rgba(0,0,0,175);border-radius:7px;"));
-            // 普通 avformat 探测在工作线程执行；卡片展示时长不会打开播放器或音频设备。
-            auto* metadata = new DesktopAudioPlayback(preview);
-            metadata->setObjectName(QStringLiteral("agentMediaVideoMetadata"));
-            duration->setObjectName(QStringLiteral("agentMediaVideoDuration"));
-            connect(metadata, &DesktopAudioPlayback::durationChanged, duration, [duration](qint64 microseconds) {
-                const qint64 seconds = qMax<qint64>(0, microseconds / 1000000);
-                duration->setText(QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
-            });
-            connect(metadata, &DesktopAudioPlayback::errorOccurred, duration,
-                    [duration](const QString& error) { duration->setToolTip(error); });
-            metadata->setSource(path);
-        }
-        layout->addWidget(preview);
-    } else {
-        auto* audioCard = new QPushButton(card);
-        audioCard->setObjectName(QStringLiteral("agentMediaAudioPlay"));
-        audioCard->setAccessibleName(QStringLiteral("播放音频"));
-        audioCard->setCursor(Qt::PointingHandCursor);
-        audioCard->setFixedSize(240, 58);
-        UiPalette::setStyleSheet(audioCard,
-            QStringLiteral("QPushButton#agentMediaAudioPlay{background:#f5f5f5;border:0;"
-                           "border-radius:12px;text-align:left;}"
-                           "QPushButton#agentMediaAudioPlay:hover{background:#f0f0f0;}"));
-        auto* row = new QHBoxLayout(audioCard);
-        row->setContentsMargins(10, 9, 10, 9);
-        row->setSpacing(12);
-        auto* symbol = new QLabel(QStringLiteral("▶"), audioCard);
-        symbol->setObjectName(QStringLiteral("agentMediaAudioSymbol"));
-        symbol->setFixedSize(38, 38);
-        symbol->setAlignment(Qt::AlignCenter);
-        UiZoom::setStyle(symbol, QStringLiteral("QLabel#agentMediaAudioSymbol{background:#ededed;border-radius:19px;"
-                                                "color:#171717;font-size: @heading3;}"));
-        row->addWidget(symbol);
-        auto* labels = new QVBoxLayout;
-        labels->setContentsMargins(0, 0, 0, 0);
-        labels->setSpacing(2);
-        const QString fileName = QFileInfo(path).fileName();
-        auto* name = new QLabel(audioCard);
-        name->setText(name->fontMetrics().elidedText(fileName, Qt::ElideMiddle, 160));
-        name->setToolTip(fileName);
-        UiZoom::setStyle(name, QStringLiteral("color:#171717;background:transparent;border:none;font-size: @detail;"));
-        auto* duration = new QLabel(QStringLiteral("0:00"), audioCard);
-        duration->setObjectName(QStringLiteral("agentMediaAudioDuration"));
-        UiZoom::setStyle(duration,
-                         QStringLiteral("color:#737373;background:transparent;border:none;font-size: @metadata;"));
-        labels->addWidget(name);
-        labels->addWidget(duration);
-        row->addLayout(labels, 1);
-        auto* audio = new DesktopAudioPlayback(card);
-        audio->setObjectName(QStringLiteral("agentInlineAudioPlayback"));
-        connect(audioCard, &QPushButton::clicked, audio, [audio] {
-            if (audio->state() == DesktopAudioPlayback::State::Playing ||
-                audio->state() == DesktopAudioPlayback::State::Starting)
-                audio->pause();
-            else
-                audio->play();
-        });
-        connect(audio, &DesktopAudioPlayback::stateChanged, audioCard,
-                [audioCard, symbol](DesktopAudioPlayback::State state) {
-                    const bool playing =
-                        state == DesktopAudioPlayback::State::Playing || state == DesktopAudioPlayback::State::Starting;
-                    symbol->setText(playing ? QStringLiteral("Ⅱ") : QStringLiteral("▶"));
-                    if (state != DesktopAudioPlayback::State::Error) audioCard->setToolTip({});
-                    audioCard->setAccessibleName(playing ? QStringLiteral("暂停音频")
-                                                 : state == DesktopAudioPlayback::State::Ended
-                                                     ? QStringLiteral("重播音频")
-                                                     : QStringLiteral("播放音频"));
-                });
-        connect(audio, &DesktopAudioPlayback::durationChanged, duration, [duration](qint64 microseconds) {
-            const qint64 seconds = qMax<qint64>(0, microseconds / 1000000);
-            duration->setText(QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0')));
-        });
-        connect(audio, &DesktopAudioPlayback::errorOccurred, audioCard,
-                [audioCard](const QString& error) { audioCard->setToolTip(error); });
-        audio->setSource(path);
-        layout->addWidget(audioCard);
+    ConversationMessageView::Presentation value;
+    value.logicalMessageId = messageId;
+    value.message = media.message;
+    value.attachmentState = media.state;
+    value.quote = std::move(quote);
+    runtime_->mediaRows.insert(itemId, media);
+    putSharedMessageRow(itemId, runtime_->sessionId, std::move(value), true, media.partId);
+    const auto row = runtime_->messageRows.value(itemId).row;
+    if (row) {
+        row->setProperty("sourcePartIds", media.sourcePartIds);
+        row->setProperty("sourceCaptions", media.message.text.isEmpty()
+                                               ? QStringList{}
+                                               : QStringList{media.message.text});
     }
-    QLabel* imageCaption = nullptr;
-    if (type == QStringLiteral("image") || !caption.isEmpty()) {
-        auto* label = new QLabel(card);
-        label->setWordWrap(true);
-        layout->addWidget(label);
-        if (type == QStringLiteral("image")) {
-            imageCaption = label;
-            label->setObjectName(QStringLiteral("agentMediaImageCaption"));
-            label->setTextFormat(Qt::PlainText);
-            label->hide();
-            mergeImageCaption(label);
-        } else
-            label->setText(caption);
-    }
-    if (type == QStringLiteral("video")) {
-        auto* saveCloud = new QPushButton(QStringLiteral("保存到视频云盘"), card);
-        saveCloud->setObjectName(QStringLiteral("agentMediaCloudDriveSave"));
-        saveCloud->setAccessibleName(QStringLiteral("将这个视频保存到我的私人云盘"));
-        saveCloud->setCursor(Qt::PointingHandCursor);
-        UiPalette::setStyleSheet(saveCloud,
-            QStringLiteral("QPushButton{background:#f0f0f0;color:#171717;border:0;border-radius:8px;"
-                           "padding:8px 13px;text-align:left;font-weight:600;}"
-                           "QPushButton:hover{background:#ededed;}"));
-        saveCloud->setVisible(runtime_->cloudDriveAvailable);
-        runtime_->cloudDriveSaveButtons.append(saveCloud);
-        connect(saveCloud, &QPushButton::clicked, this, [this, path] { emit cloudDriveSaveRequested(path); });
-        layout->addWidget(saveCloud, 0, Qt::AlignLeft);
-        if (publishVideo) {
-            auto* publish = new QPushButton(QStringLiteral("发布到视频圈"), card);
-            publish->setObjectName(QStringLiteral("agentMediaVideoCirclePublish"));
-            publish->setAccessibleName(QStringLiteral("发布这个已完成的 AI 视频到视频圈"));
-            publish->setCursor(Qt::PointingHandCursor);
-            UiPalette::setStyleSheet(publish,
-                QStringLiteral("QPushButton{background:#f0f0f0;color:#171717;border:0;border-radius:8px;"
-                               "padding:8px 13px;text-align:left;font-weight:600;}"
-                               "QPushButton:hover{background:#ededed;}"));
-            publish->setVisible(runtime_->videoCircleAvailable);
-            runtime_->videoCirclePublishButtons.append(publish);
-            connect(publish, &QPushButton::clicked, this, [publishVideo] { publishVideo(); });
-            layout->addWidget(publish, 0, Qt::AlignLeft);
-        }
-    }
-    card->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(card, &QWidget::customContextMenuRequested, this, [this, card, path, type](const QPoint& point) {
-        QMenu menu(card);
-        QAction* save = menu.addAction(QStringLiteral("保存副本…"));
-        QAction* forward = forwardMedia_ ? menu.addAction(QStringLiteral("转发给联系人…")) : nullptr;
-        QAction* selected = menu.exec(card->mapToGlobal(point));
-        if (selected == save) {
-            const QString destination =
-                QFileDialog::getSaveFileName(this, QStringLiteral("保存媒体"), QFileInfo(path).fileName());
-            if (!destination.isEmpty() && QDir::cleanPath(destination) != QDir::cleanPath(path)) {
-                auto* watcher = new QFutureWatcher<bool>(this);
-                connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher] {
-                    const bool saved = watcher->result();
-                    watcher->deleteLater();
-                    if (!saved)
-                        QMessageBox::warning(this, QStringLiteral("保存失败"),
-                                             QStringLiteral("媒体文件无法写入所选位置。"));
-                });
-                watcher->setFuture(QtConcurrent::run([path, destination] {
-                    QFile input(path);
-                    QSaveFile output(destination);
-                    if (!input.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly)) return false;
-                    while (!input.atEnd()) {
-                        const QByteArray bytes = input.read(1024 * 1024);
-                        if (bytes.isEmpty() || output.write(bytes) != bytes.size()) return false;
-                    }
-                    return output.commit();
-                }));
-            }
-        } else if (selected && selected == forward) {
-            forwardMedia_(path, type);
-        }
-    });
-    runtime_->view->addWidget(id, card);
-    if (imageCaption)
-        runtime_->messageImageCards[messageId].insert(imageKey, ConversationState::ImageCard{id, imageCaption});
-    recordMessageItem(messageId, id);
-    scrollToBottom();
+    if (!media.canonicalImageKey.isEmpty())
+        runtime_->messageImageRows[messageId].insert(media.canonicalImageKey, itemId);
+    appendMediaDeliveryActions(itemId);
     return true;
 }
 
-void AgentChatPanel::appendTextMediaCards(const QString& messageId, const QString& text, const QString& workspace) {
-    // 以整条消息为单位决定：少量实际文件显示气泡，五个及以上仍是原文字清单。
-    const QVector<LocalMediaMention> mentions = localMediaMentions(text, workspace);
-    for (int index = 0; index < mentions.size(); ++index) {
-        const QString id = messageId + QStringLiteral("-text-media-") + QString::number(index);
-        if (runtime_->view->contains(id)) continue;
-        const LocalMediaMention mention = mentions.at(index);
-        auto* button = new QPushButton(QStringLiteral("%1  %2").arg(
-            mention.video ? QStringLiteral("▶") : QStringLiteral("♫"), QFileInfo(mention.path).fileName()));
-        button->setObjectName(QStringLiteral("agentTextMediaBubble"));
-        button->setCursor(Qt::PointingHandCursor);
-        button->setMaximumWidth(320);
-        button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-        UiPalette::setStyleSheet(button,
-            UiZoom::scaleQss(QStringLiteral("QPushButton{background:#f5f5f5;border:1px solid #dedede;"
-                                            "border-radius:10px;color:#171717;padding:11px 15px;"
-                                            "text-align:left;font-size: @detail;}"
-                                            "QPushButton:hover{background:#f0f0f0;border-color:#171717;}")));
-        if (mention.video) {
-            connect(button, &QPushButton::clicked, this, [this, path = mention.path] {
-                if (QFileInfo(path).isFile() && openVideo_)
-                    openVideo_(path, currentVideoPaths());
-                else
-                    appendNotice(QStringLiteral("文件已被移动或删除。"), true);
-            });
-        } else {
-            auto* audio = new DesktopAudioPlayback(button);
-            audio->setObjectName(QStringLiteral("agentInlineAudioPlayback"));
-            connect(button, &QPushButton::clicked, audio, [audio] {
-                if (audio->state() == DesktopAudioPlayback::State::Playing ||
-                    audio->state() == DesktopAudioPlayback::State::Starting)
-                    audio->pause();
-                else
-                    audio->play();
-            });
-            connect(audio, &DesktopAudioPlayback::stateChanged, button,
-                    [button, name = QFileInfo(mention.path).fileName()](DesktopAudioPlayback::State state) {
-                        const bool playing = state == DesktopAudioPlayback::State::Playing ||
-                                             state == DesktopAudioPlayback::State::Starting;
-                        button->setText(
-                            QStringLiteral("%1  %2").arg(playing ? QStringLiteral("❚❚") : QStringLiteral("♫"), name));
-                        if (state != DesktopAudioPlayback::State::Error) button->setToolTip({});
-                        button->setAccessibleName(playing ? QStringLiteral("暂停音频")
-                                                  : state == DesktopAudioPlayback::State::Ended
-                                                      ? QStringLiteral("重播音频")
-                                                      : QStringLiteral("播放音频"));
-                    });
-            connect(audio, &DesktopAudioPlayback::errorOccurred, button,
-                    [button](const QString& error) { button->setToolTip(error); });
-            audio->setSource(mention.path);
-        }
-        runtime_->view->addWidget(id, button);
-        recordMessageItem(messageId, id);
-        scrollToBottom();
+void AgentChatPanel::appendMediaDeliveryActions(const QString& itemId) {
+    const auto media = runtime_->mediaRows.value(itemId);
+    const auto row = runtime_->messageRows.value(itemId).row;
+    if (!row || !media.message.hasVideo ||
+        media.state != ConversationMessageView::AttachmentState::Ready ||
+        (!runtime_->cloudDriveAvailable &&
+         (!runtime_->videoCircleAvailable || media.publishCard.isEmpty())))
+        return;
+    const QString id = itemId + QStringLiteral("-delivery-actions");
+    if (runtime_->view->contains(id)) return;
+    // These are source business actions only. Media, menus, player, captions and
+    // timestamps belong exclusively to the common message entity above them.
+    auto* actions = new QWidget;
+    auto* layout = new QHBoxLayout(actions);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* save = new QPushButton(QStringLiteral("保存到视频云盘"), actions);
+    save->setObjectName(QStringLiteral("agentMediaCloudDriveSave"));
+    save->setVisible(runtime_->cloudDriveAvailable);
+    runtime_->cloudDriveSaveButtons.append(save);
+    layout->addWidget(save);
+    connect(save, &QPushButton::clicked, this, [this, row, path = media.message.video.localPath] {
+        if (row && row->actionLease()()) emit cloudDriveSaveRequested(path);
+    });
+    if (!media.publishCard.isEmpty()) {
+        auto* publish = new QPushButton(QStringLiteral("发布到视频圈"), actions);
+        publish->setObjectName(QStringLiteral("agentMediaVideoCirclePublish"));
+        publish->setVisible(runtime_->videoCircleAvailable);
+        runtime_->videoCirclePublishButtons.append(publish);
+        layout->addWidget(publish);
+        connect(publish, &QPushButton::clicked, this, [this, row, media] {
+            if (row && row->actionLease()())
+                emit videoCirclePublishRequested(media.publishCard, media.message.video.localPath);
+        });
     }
+    layout->addStretch();
+    runtime_->view->addWidget(id, actions);
+    runtime_->auxiliaryItems.insert(id);
+    recordMessageItem(media.messageId, id);
+}
+
+bool AgentChatPanel::appendAgentFileCard(const QString& messageId, const QString& partId,
+                                         const QString&, const QString&) {
+    return appendPreparedMedia(messageId, partId + QStringLiteral("-agent-file"));
+}
+void AgentChatPanel::appendPdfPreview(const QString& messageId, const QString& partId,
+                                      const QString&, const QString&) {
+    appendPreparedMedia(messageId, partId + QStringLiteral("-pdf-preview"));
+}
+bool AgentChatPanel::appendAgentMediaCard(const QString& messageId, const QString& partId,
+                                          const QString&, const QString&) {
+    return appendPreparedMedia(messageId, partId + QStringLiteral("-agent-media"));
+}
+bool AgentChatPanel::appendStoredImagePart(const QString& messageId, const QString& partId,
+                                           const QString&, const QString&) {
+    return appendPreparedMedia(messageId, partId + QStringLiteral("-agent-media"));
+}
+void AgentChatPanel::appendTextMediaCards(const QString& messageId, const QString&,
+                                          const QString&) {
+    if (!runtime_->historyRead) return;
+    const QString prefix =
+        runtime_->sessionId + QChar(0x1f) + messageId + QStringLiteral("-text-media-");
+    QStringList items;
+    for (auto it = runtime_->historyRead->mediaSnapshots.cbegin();
+         it != runtime_->historyRead->mediaSnapshots.cend(); ++it)
+        if (it.key().startsWith(prefix)) items.append(it.value().message.id);
+    std::sort(items.begin(), items.end());
+    for (const auto& item : items) appendPreparedMedia(messageId, item);
 }
 
 void AgentChatPanel::noteOtherSession(const QString& sessionId, const QString& text, const QString& partId) {
@@ -5144,20 +4812,20 @@ void AgentChatPanel::recordSubAgentSpawn(const QString& messageId, const MaiMess
 void AgentChatPanel::positionSubAgentCard(const QString& sessionId) {
     const auto spawn = runtime_->subAgentSpawns.constFind(sessionId);
     if (spawn == runtime_->subAgentSpawns.constEnd()) return;
-    ToolGroupCard* group = runtime_->toolCardGroups.value(spawn->second, nullptr);
     const QString cardId = QStringLiteral("sub-") + sessionId;
-    if (!group || !runtime_->view->contains(cardId)) return;
-    const QString anchor = QStringLiteral("tool-group-") + group->id();
+    runtime_->auxiliaryItems.insert(cardId);
+    const QString anchor = spawn->second;
+    if (!runtime_->view->contains(anchor) || !runtime_->view->contains(cardId)) return;
     auto& items = runtime_->messageItems[spawn->first];
     if (!items.contains(anchor)) return;
     items.removeAll(cardId);
     items.insert(items.indexOf(anchor) + 1, cardId);
     runtime_->view->moveItemAfter(cardId, anchor);
     // Child questions share the same part timeline. Treat the card as the end
-    // of this spawn without changing following parent text or the quote footer.
+    // of this spawn without changing following parent text or its real part anchors.
     runtime_->questionTimeline[spawn->second] = QStringList{anchor, cardId};
     positionQuestionTranscript();
-    if (runtime_->view->contains(spawn->first + QStringLiteral("-quote-action"))) appendQuoteAction(spawn->first);
+    refreshMessageTimestamp(spawn->first);
 }
 
 bool AgentChatPanel::appendQuestionPart(const QString& owner, const QString& messageId, const MaiMessagePart& part) {
@@ -5173,23 +4841,33 @@ bool AgentChatPanel::appendQuestionPart(const QString& owner, const QString& mes
     runtime_->questionPartIds.insert(partId);
     runtime_->questionTimelineParts.insert(partId);
     runtime_->questionMessageIds.insert(partId, messageId);
+    MaiMessage sourceMessage;
+    if (readMessage(owner, messageId, sourceMessage))
+        runtime_->messageTimes.insert(messageId, sourceMessage.created);
     const QString questionItem = partId + QStringLiteral("-question");
     if (owner != runtime_->sessionId) {
         runtime_->projectedQuestionMessages.insert(messageId);
     }
-    runtime_->view->addItem(questionItem, MarkdownView::Style::Document, text);
-    recordMessageItem(messageId, questionItem);
+    ConversationMessageView::Presentation question;
+    question.logicalMessageId = messageId;
+    question.message.id = questionItem;
+    question.message.text = text;
+    putSharedMessageRow(questionItem, owner, std::move(question), false, partId);
     if (tool->state == MaiToolState::Completed && !tool->output.empty()) {
         const QString answerItem = partId + QStringLiteral("-answer");
-        runtime_->view->addItem(answerItem, MarkdownView::Style::Bubble, fromUtf8(tool->output));
-        recordMessageItem(messageId, answerItem);
+        ConversationMessageView::Presentation answer;
+        answer.logicalMessageId = messageId;
+        answer.message.id = answerItem;
+        answer.message.text = fromUtf8(tool->output);
+        answer.message.direction = RemoteIMMessageDirection::Outgoing;
+        putSharedMessageRow(answerItem, owner, std::move(answer), false, partId);
         // Completion can arrive after following assistant text; keep the answer
         // immediately after its question rather than after that later text.
         runtime_->view->moveItemAfter(answerItem, questionItem);
         auto& items = runtime_->messageItems[messageId];
         items.removeAll(answerItem);
         items.insert(items.indexOf(questionItem) + 1, answerItem);
-        if (runtime_->view->contains(messageId + QStringLiteral("-quote-action"))) appendQuoteAction(messageId);
+        refreshMessageTimestamp(messageId);
     }
     QStringList visible{questionItem};
     if (runtime_->view->contains(partId + QStringLiteral("-answer")))
@@ -5266,18 +4944,12 @@ void AgentChatPanel::showApproval(const QString& permissionId) {
         if (!readBelongsToSession(owner)) return;
         MaiMessage message;
         if (!readMessage(owner, fromUtf8(pending.messageId), message)) return;
-        ToolCard* card = toolCardFor(fromUtf8(pending.partId), message);
         runtime_->approvalOwners.insert(fromUtf8(pending.partId), qMakePair(owner, fromUtf8(pending.messageId)));
-        card->setCall(fromUtf8(pending.toolName), fromUtf8(pending.arguments));
-        const int fileCount = !pending.approvalKeys.empty() && pending.approvalKeys.front().rfind("file:", 0) == 0
-                                  ? static_cast<int>(pending.approvalKeys.size())
-                                  : 0;
-        card->setApprovalBehavior(pending.allowForSession, pending.rememberOnApproval, fileCount);
-        card->setDetail(QString());
-        card->apply(MaiToolState::Pending, true);
-        ToolGroupCard* group = runtime_->toolCardGroups.value(fromUtf8(pending.partId));
-        group->setSummary(message, runtime_->toolCards);
-        group->showApproval();
+        for (const auto& part : message.parts)
+            if (part.id == pending.partId) {
+                projectToolPart(owner, fromUtf8(pending.messageId), part);
+                break;
+            }
         scrollToBottom();
         return;
     }
@@ -5827,105 +5499,6 @@ void AgentChatPanel::updateComposerPlaceholder() {
                                              : QStringLiteral("添加说明（可选）"));
 }
 
-void AgentChatPanel::appendUserImages(const QString& messageId, const QStringList& paths) {
-    for (const QString& path : paths) {
-        MaiImageReadOptions options{};
-        options.max_output_width = UiZoom::s(560);
-        options.max_output_height = UiZoom::s(420);
-        const QPixmap pixmap = QPixmap::fromImage(desktopReadRasterFile(path, options).image);
-        if (pixmap.isNull()) continue;
-        // Keep the sent image at the trailing edge, but give its actual pixels
-        // a native button hit target. A passive QLabel cannot open a preview.
-        const QPixmap thumbnail =
-            pixmap.scaled(UiZoom::s(280), UiZoom::s(210), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        const QSize thumbnailSize = (QSizeF(thumbnail.size()) / thumbnail.devicePixelRatioF()).toSize();
-        auto* preview = new QWidget;
-        auto* row = new QHBoxLayout(preview);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->addStretch(1);
-        auto* open = new QPushButton(preview);
-        open->setObjectName(QStringLiteral("agentUserImageOpen"));
-        open->setAutoDefault(false);
-        open->setFocusPolicy(Qt::StrongFocus);
-        open->setFixedSize(thumbnailSize);
-        open->setCursor(Qt::PointingHandCursor);
-        UiPalette::setStyleSheet(open, QStringLiteral("background:transparent;border:0;padding:0;"));
-        open->setToolTip(QStringLiteral("查看大图：%1").arg(QFileInfo(path).fileName()));
-        open->setAccessibleName(QStringLiteral("查看图片 %1").arg(QFileInfo(path).fileName()));
-        auto* image = new QLabel(open);
-        image->setPixmap(thumbnail);
-        image->setAlignment(Qt::AlignCenter);
-        image->setGeometry(QRect(QPoint(), thumbnailSize));
-        image->setAttribute(Qt::WA_TransparentForMouseEvents);
-        row->addWidget(open);
-        const QString id = QStringLiteral("local-image-%1").arg(++runtime_->noticeSerial);
-        connect(open, &QPushButton::clicked, this, [this, open, path, id] {
-            const QScreen* target = screen();
-            const qreal dpr = target ? target->devicePixelRatio() : 1;
-            const QSize viewport = target ? target->availableGeometry().size() : QSize(1200, 900);
-            const QString session = runtime_->sessionId;
-            const QPointer<AgentChatPanel> panel(this);
-            // Reuse the ordinary bounded loader and zoom/pan dialog. Bind the
-            // result to this retained message item, not its viewport visibility:
-            // scrolling may hide a valid item while a large image is decoding.
-            MessageImageLoader::instance().load(path, (QSizeF(viewport) * dpr).toSize(), open,
-                [panel, session, id](const QPixmap& image) {
-                    if (!panel || panel->sessionId() != session || !panel->runtime_->view->contains(id)) return;
-                    auto* dialog = new ImagePreviewDialog(image, panel.data());
-                    dialog->setAttribute(Qt::WA_DeleteOnClose);
-                    dialog->exec();
-                },
-                [panel, session, id] {
-                    if (panel && panel->sessionId() == session && panel->runtime_->view->contains(id))
-                        panel->appendNotice(QStringLiteral("图片无法打开，文件可能已移动、删除或损坏。"), true);
-                });
-        });
-        runtime_->view->addWidget(id, preview);
-        recordMessageItem(messageId, id);
-    }
-}
-
-void AgentChatPanel::appendUserVideos(const QString& messageId, const QStringList& paths) {
-    for (const QString& path : paths) {
-        if (!QFileInfo(path).isFile()) continue;
-        auto* card = new QWidget;
-        card->setFixedWidth(240);
-        auto* layout = new QVBoxLayout(card);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(7);
-        auto* preview = new QWidget(card);
-        preview->setFixedSize(240, 135);
-        auto* cover = new QLabel(preview);
-        cover->setGeometry(0, 0, 240, 135);
-        cover->setPixmap(
-            QPixmap::fromImage(videoDraftImage({})).scaled(240, 135, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-        MessageImageLoader::instance().load(path, QSize(480, 270), cover, [cover, path](const QPixmap& pixels) {
-            cover->setPixmap(QPixmap::fromImage(videoDraftImage(pixels.toImage()))
-                                 .scaled(240, 135, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-        }, {}, true);
-        auto* play = new QPushButton(preview);
-        play->setObjectName(QStringLiteral("agentUserVideoPlay"));
-        play->setAccessibleName(QStringLiteral("播放视频 %1").arg(QFileInfo(path).fileName()));
-        play->setGeometry(96, 43, 48, 48);
-        play->setCursor(Qt::PointingHandCursor);
-        UiPalette::setStyleSheet(play,
-            QStringLiteral("QPushButton{background:transparent;border:0;}"
-                           "QPushButton:hover{background:rgba(255,255,255,45);border-radius:24px;}"));
-        connect(play, &QPushButton::clicked, this, [this, path, paths] {
-            if (openVideo_) openVideo_(path, paths);
-        });
-        layout->addWidget(preview);
-        auto* name = new QLabel(QFileInfo(path).fileName(), card);
-        UiZoom::setStyle(name, QStringLiteral("color:#171717;background:transparent;border:0;font-size: @metadata;"));
-        name->setText(name->fontMetrics().elidedText(name->text(), Qt::ElideMiddle, 238));
-        name->setToolTip(path);
-        layout->addWidget(name);
-        const QString id = QStringLiteral("local-video-%1").arg(++runtime_->noticeSerial);
-        runtime_->view->addWidget(id, card);
-        recordMessageItem(messageId, id);
-    }
-}
-
 void AgentChatPanel::onSend() {
     // A fast next Send can arrive before the queued QuestionAsked callback.
     // Capture authoritative pending ownership before choosing send versus answer.
@@ -5983,7 +5556,13 @@ void AgentChatPanel::onSend() {
         if (composerFilePaths().isEmpty() && composerImagePaths().isEmpty() && composerVideoPaths().isEmpty())
             runtime_->editor->clear();
         const QString answerItem = fromUtf8(captured.partId) + QStringLiteral("-answer");
-        runtime_->view->addItem(answerItem, MarkdownView::Style::Bubble, answer);
+        ConversationMessageView::Presentation echo;
+        echo.logicalMessageId = fromUtf8(captured.messageId);
+        echo.message.id = answerItem;
+        echo.message.text = answer;
+        echo.message.direction = RemoteIMMessageDirection::Outgoing;
+        putSharedMessageRow(answerItem, fromUtf8(captured.sessionId), std::move(echo), false,
+                            fromUtf8(captured.partId));
         recordMessageItem(fromUtf8(captured.messageId), answerItem);
         const QString questionItem = fromUtf8(captured.partId) + QStringLiteral("-question");
         runtime_->view->moveItemAfter(answerItem, questionItem);

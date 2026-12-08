@@ -102,6 +102,7 @@ private slots:
     void returningToTheSameOwnerRejectsItsSupersededPage();
     void destroyedPanelDropsItsPendingCompletion();
     void modifiedWheelsAndNonUpwardThumbsDoNotRequestHistory();
+    void permissionFailureWithoutErrorOffersAReadableRetry();
 };
 
 void RemoteCreatorAutomaticHistoryTest::historyHasNoLoadEarlierButton() {
@@ -346,6 +347,58 @@ void RemoteCreatorAutomaticHistoryTest::modifiedWheelsAndNonUpwardThumbsDoNotReq
     QCOMPARE(requests.last().limit, 8);
     deliverPage(panel, requests.last(), 2, 9);
     QTRY_VERIFY(view->contains(ownedMessageId(2)));
+}
+
+void RemoteCreatorAutomaticHistoryTest::permissionFailureWithoutErrorOffersAReadableRetry() {
+    QTemporaryDir spool;
+    QList<HistoryRequest> requests;
+    RemoteAgentPanel panel(nullptr, spool.filePath(QStringLiteral("owned-permission.json")));
+    recordHistory(panel, requests);
+    QJsonObject command;
+    QJsonObject commandOwner;
+    int decisions = 0;
+    panel.setCommandHandler(
+        [&](const QJsonObject& owner, const QJsonObject& value, RemoteAgentPanel::Completion done) {
+            if (value.value(QStringLiteral("action")) == QStringLiteral("permission")) {
+                command = value;
+                commandOwner = owner;
+                ++decisions;
+            }
+            done({});
+        });
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    panel.openSession(ownedRemote(QStringLiteral("ses_owned_permission_failure")));
+    QCOMPARE(requests.size(), 1);
+    auto payload = ownedPage(0, 0);
+    payload.insert(
+        QStringLiteral("permissions"),
+        QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("per_owned_readable_failure")},
+                               {QStringLiteral("tool"), QStringLiteral("owned_no_execution")},
+                               {QStringLiteral("allowForSession"), false}}});
+    panel.receivePayload(requests.first().owner, QStringLiteral("history_page"), payload);
+    auto* approve = panel.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"));
+    QVERIFY(approve && approve->isEnabled());
+    QTest::mouseClick(approve, Qt::LeftButton);
+    QCOMPARE(decisions, 1);
+    QCOMPARE(command.value(QStringLiteral("id")).toString(),
+             QStringLiteral("per_owned_readable_failure"));
+    const QString request = command.value(QStringLiteral("requestId")).toString();
+    QVERIFY(!request.isEmpty());
+    panel.receivePayload(commandOwner, QStringLiteral("event"),
+                         {{QStringLiteral("type"), QStringLiteral("command_result")},
+                          {QStringLiteral("command_id"), request},
+                          {QStringLiteral("result"), QJsonObject{{QStringLiteral("ok"), false}}}});
+    bool readable = false;
+    for (const auto* label : panel.findChildren<QLabel*>())
+        readable |= label->text().contains(QStringLiteral("所属设备未接受此决定")) &&
+                    !label->text().contains(QStringLiteral("???"));
+    QVERIFY(readable);
+    QTRY_VERIFY(
+        panel.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton")) &&
+        panel.findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton"))->isEnabled());
+    QCOMPARE(decisions, 1);  // Failure does not resend a decision or execute a tool.
 }
 
 QTEST_MAIN(RemoteCreatorAutomaticHistoryTest)

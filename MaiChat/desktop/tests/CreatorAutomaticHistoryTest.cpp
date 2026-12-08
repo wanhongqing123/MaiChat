@@ -3,6 +3,9 @@
 // hook.
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QDataStream>
+#include <QFile>
+#include <QLabel>
 #include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -24,8 +27,12 @@
 #include <thread>
 
 #include "MaiMemoryStore.h"
+#include "agent/CreatorToolSourceDisplay.h"
 #include "MaiSessionStore.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/RemoteIMToolCardWidget.h"
+#include "ui/DesktopAudioPlayback.h"
+#include "CreatorMessageRowTestHelpers.h"
 #include "agent/AgentController.h"
 #include "markdown/MarkdownView.h"
 #include "ui/UiPalette.h"
@@ -47,12 +54,15 @@ struct ReadGate {
     std::string session;
     bool olderOnly = false;
     bool metadataOnly = false;
+    bool messageOnly = false;
+    std::string message;
     std::atomic<bool> armed{false};
     std::atomic<bool> entered{false};
     std::atomic<bool> released{false};
     std::atomic<bool> timedOut{false};
     std::atomic<int> guiReads{0};
     std::atomic<int> heldPageReads{0};
+    std::atomic<int> heldMessageReads{0};
     std::atomic<int> clearCalls{0};
     std::atomic<int> clearedRemaining{-1};
     std::string clearedOwner;
@@ -63,11 +73,13 @@ struct ReadGate {
         session = selected.toStdString();
         olderOnly = onlyOlder;
         metadataOnly = false;
+        messageOnly = false;
         entered = false;
         released = false;
         timedOut = false;
         guiReads = 0;
         heldPageReads = 0;
+        heldMessageReads = 0;
         armed = true;
     }
 
@@ -76,7 +88,7 @@ struct ReadGate {
     }
 
     void holdPage(const std::string& selected, const std::string& before, std::size_t limit) {
-        if (!armed || metadataOnly || selected != session || limit != 40 ||
+        if (!armed || metadataOnly || messageOnly || selected != session || limit != 40 ||
             (olderOnly && before.empty()))
             return;
         ++heldPageReads;
@@ -87,6 +99,20 @@ struct ReadGate {
     void armMetadata(const QString& selected) {
         arm(selected);
         metadataOnly = true;
+    }
+
+    void armMessage(const QString& selected, const QString& id) {
+        arm(selected);
+        message = id.toStdString();
+        messageOnly = true;
+    }
+
+    void holdMessage(const std::string& selected, const std::string& id) {
+        if (!armed || !messageOnly || selected != session || id != message ||
+            entered.exchange(true))
+            return;
+        ++heldMessageReads;
+        awaitRelease();
     }
 
     void holdMetadata(const std::string& selected) {
@@ -177,7 +203,9 @@ public:
                     MaiMessage& out) const override {
         gate_->traceRead();
         std::lock_guard<std::mutex> lock(backendMutex_);
-        return backend_->getMessage(id, message, out);
+        const bool found = backend_->getMessage(id, message, out);
+        gate_->holdMessage(id, message);
+        return found;
     }
     bool mutateSession(const std::string& id,
                        const std::function<void(MaiSession&)>& change) override {
@@ -304,10 +332,7 @@ void sendUpwardWheel(MarkdownView& view) {
 }
 
 QString documentText(MarkdownView& view) {
-    view.selectAll();
-    const QString text = view.selectedText();
-    view.clearSelection();
-    return text;
+    return CreatorMessageRowTestHelpers::documentText(view);
 }
 
 bool waitForHistoryItem(MarkdownView& view, const QString& id, int timeout = 1500) {
@@ -361,6 +386,10 @@ private slots:
     void upwardIntentSurvivesAnAcceptedMetadataRead();
     void queuedOlderIntentCannotOutliveItsQualification_data();
     void queuedOlderIntentCannotOutliveItsQualification();
+    void typedToolFieldsUseTheBackgroundCanonicalReader_data();
+    void typedToolFieldsUseTheBackgroundCanonicalReader();
+    void commandPreviewCannotRestoreAnOlderCanonicalRevision();
+    void warmMetadataCompletionCannotPauseManuallyResumedAudio();
 };
 
 void CreatorAutomaticHistoryTest::historyHasNoManualLoadEarlierButton() {
@@ -442,10 +471,8 @@ void CreatorAutomaticHistoryTest::upwardWheelLoadsOneOlderPageAndRetainsItsPixel
     const auto release = qScopeGuard([&] { fixture.gate->release(); });
     sendUpwardWheel(*view);
     const QString anchor = partId(fixture.first, 81);
-    QPointer<QPushButton> original;
-    for (QPushButton* button : panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
-        if (button->property("messageId").toString() == messageId(fixture.first, 81))
-            original = button;
+    QPointer<ConversationMessageView> original =
+        CreatorMessageRowTestHelpers::fragment(*view, anchor);
     QVERIFY(original);
     QTRY_VERIFY_WITH_TIMEOUT(fixture.gate->entered.load(), 1000);
     for (int index = 0; index < 4; ++index) sendUpwardWheel(*view);
@@ -881,15 +908,15 @@ void CreatorAutomaticHistoryTest::releasingHeldThumbResumesOnlyTheFetchedPage() 
     QVERIFY(view);
     panel.openSession(fixture.first);
     QVERIFY(waitForHistoryItem(*view, partId(fixture.first, 79)));
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 6);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 6);
     fixture.gate->arm(fixture.first, true);
     fixture.gate->release();
     auto* bar = view->verticalScrollBar();
     bar->setSliderDown(true);
     QTest::qWait(50);
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 6);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 6);
     bar->setSliderDown(false);  // No movement resumes projection, never a new page.
-    QTRY_COMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QTRY_COMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 40);
     QCOMPARE(fixture.gate->heldPageReads.load(), 0);
     QVERIFY(!view->contains(partId(fixture.first, 39)));
     QCOMPARE(fixture.gate->guiReads.load(), 0);
@@ -916,7 +943,7 @@ void CreatorAutomaticHistoryTest::metadataReadCannotStrandAnAlreadyFetchedPage()
     QSignalSpy ready(&panel, SIGNAL(historyPageReady(QString)));
     panel.openSession(fixture.first);
     QVERIFY(waitForHistoryItem(*view, partId(fixture.first, 79)));
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 6);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 6);
     fixture.gate->armMetadata(fixture.first);
     const auto release = qScopeGuard([&] { fixture.gate->release(); });
     panel.refreshModelConfiguration();
@@ -935,7 +962,7 @@ void CreatorAutomaticHistoryTest::metadataReadCannotStrandAnAlreadyFetchedPage()
     QTRY_VERIFY(released);
     QVERIFY(!fixture.gate->timedOut);
     QTRY_VERIFY(!ready.isEmpty());
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 40);
     QVERIFY(!view->contains(partId(fixture.first, 39)));
     QCOMPARE(fixture.gate->guiReads.load(), 0);
 }
@@ -962,7 +989,7 @@ void CreatorAutomaticHistoryTest::upwardIntentSurvivesAnAcceptedMetadataRead() {
     panel.openSession(fixture.first);
     QTRY_COMPARE(ready.count(), 1);
     QVERIFY(view->contains(partId(fixture.first, 81)));
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 40);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 40);
     auto olderQueries = std::make_shared<std::atomic<int>>(0);
     const auto owner = fixture.first.toStdString();
     fixture.gate->pageCaptured = [owner, olderQueries](const std::string& selected,
@@ -992,7 +1019,7 @@ void CreatorAutomaticHistoryTest::upwardIntentSurvivesAnAcceptedMetadataRead() {
     QCOMPARE(olderQueries->load(), 1);
     QVERIFY(view->contains(partId(fixture.first, 41)));
     QVERIFY(!view->contains(partId(fixture.first, 40)));
-    QCOMPARE(panel.findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")).size(), 80);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerIds(*view).size(), 80);
     QCOMPARE(fixture.gate->guiReads.load(), 0);
     QVERIFY(!fixture.gate->timedOut);
 }
@@ -1059,6 +1086,256 @@ void CreatorAutomaticHistoryTest::queuedOlderIntentCannotOutliveItsQualification
     QCOMPARE(panel.sessionId(), switchOwner ? fixture.second : fixture.first);
     QCOMPARE(fixture.gate->guiReads.load(), 0);
     QVERIFY(!fixture.gate->timedOut);
+}
+
+void CreatorAutomaticHistoryTest::typedToolFieldsUseTheBackgroundCanonicalReader_data() {
+    QTest::addColumn<QString>("action");
+    QTest::newRow("read-more") << QStringLiteral("read-more");
+    QTest::newRow("owner-switch") << QStringLiteral("switch");
+    QTest::newRow("destroy") << QStringLiteral("destroy");
+}
+
+void CreatorAutomaticHistoryTest::typedToolFieldsUseTheBackgroundCanonicalReader() {
+    QFETCH(QString, action);
+    OwnedHistory fixture;
+    const QString ownerMessage = messageId(fixture.first, 120);
+    const QString toolPart = QStringLiteral("prt_owned_canonical_field");
+    const std::string output = "OWNED_TOOL_FIELD\n" + std::string(9000, 'x');
+    MaiMessage message;
+    QVERIFY(fixture.authority->getMessage(fixture.first.toStdString(), ownerMessage.toStdString(),
+                                          message));
+    MaiToolPart tool;
+    tool.tool = "exec_command";
+    tool.callId = "owned_no_execution_call";
+    tool.state = MaiToolState::Completed;
+    tool.input = R"({"cmd":"owned fixture only","workdir":"owned_source_directory"})";
+    tool.output = output;
+    message.parts.push_back({toolPart.toStdString(), std::move(tool), message.created});
+    fixture.authority->putMessage(fixture.first.toStdString(), message);
+    AgentController controller(AgentController::ModelConfig{}, QString(),
+                               std::move(fixture.prepared), {});
+    auto panel = std::make_unique<AgentChatPanel>(controller);
+    panel->resize(1000, 720);
+    panel->show();
+    QVERIFY(QTest::qWaitForWindowExposed(panel.get()));
+    auto* view = panel->findChild<MarkdownView*>();
+    QVERIFY(view);
+    QSignalSpy ready(panel.get(), &AgentChatPanel::historyPageReady);
+    panel->openSession(fixture.first);
+    QTRY_COMPARE(ready.count(), 1);
+    QVERIFY(drainHistoryWorker(controller));
+    auto* row = CreatorMessageRowTestHelpers::fragment(*view, toolPart);
+    QVERIFY2(row, "The actual owned Core tool part must mount the concrete common message entity");
+    auto* card = row->findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    const auto oldLease = row->actionLease();
+    fixture.gate->armMessage(fixture.first, ownerMessage);
+    const auto release = qScopeGuard([&] { fixture.gate->release(); });
+    QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
+    QTRY_VERIFY(fixture.gate->entered.load());
+    if (action == QStringLiteral("switch"))
+        panel->openSession(fixture.second);
+    else if (action == QStringLiteral("destroy"))
+        panel.reset();
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, this, [&] {
+        if (fixture.gate->entered && !fixture.gate->released && ++ticks >= 5)
+            fixture.gate->release();
+    });
+    heartbeat.start();
+    QTRY_VERIFY(fixture.gate->released.load());
+    QVERIFY2(!fixture.gate->timedOut,
+             "Canonical tool field I/O blocked GUI heartbeat until its watchdog");
+    QVERIFY(ticks >= 5);
+    QCOMPARE(fixture.gate->heldMessageReads.load(), 1);
+    QCOMPARE(fixture.gate->guiReads.load(), 0);
+    QVERIFY(drainHistoryWorker(controller));
+    if (action != QStringLiteral("read-more")) {
+        QVERIFY(!oldLease());
+        if (panel) {
+            QTRY_VERIFY(view->contains(partId(fixture.second, 120)));
+            QVERIFY(!CreatorMessageRowTestHelpers::fragment(*view, toolPart));
+        }
+        return;
+    }
+    const auto outputText = [row]() -> QLabel* {
+        for (auto* label : row->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+            if (label->property("detailField") == QStringLiteral("output")) return label;
+        return nullptr;
+    };
+    QTRY_VERIFY(outputText() &&
+                outputText()->text().startsWith(QStringLiteral("OWNED_TOOL_FIELD")));
+    QCOMPARE(outputText()->text(), QString::fromUtf8(output.data(), 4096));
+    QPushButton* more = nullptr;
+    for (auto* button : row->findChildren<QPushButton*>(QStringLiteral("remoteAgentToolFieldMore")))
+        if (button->property("detailField") == QStringLiteral("output")) more = button;
+    QVERIFY(more && more->isVisible());
+    QTest::mouseClick(more, Qt::LeftButton);
+    QTRY_COMPARE(outputText()->text().size(), 8192);
+    QTest::mouseClick(more, Qt::LeftButton);
+    QTRY_COMPARE(outputText()->text(), QString::fromUtf8(output.data(), qsizetype(output.size())));
+    QVERIFY(!more->isVisible());
+    QCOMPARE(CreatorMessageRowTestHelpers::fragment(*view, toolPart), row);
+    QCOMPARE(fixture.gate->guiReads.load(), 0);
+}
+
+void CreatorAutomaticHistoryTest::commandPreviewCannotRestoreAnOlderCanonicalRevision() {
+    OwnedHistory fixture(1);
+    const auto message = messageId(fixture.first, 0);
+    const QString part = QStringLiteral("prt_owned_command_preview_revision");
+    MaiMessage source;
+    QVERIFY(
+        fixture.authority->getMessage(fixture.first.toStdString(), message.toStdString(), source));
+    MaiToolPart tool;
+    tool.tool = "exec_command";
+    tool.callId = "owned_preview_no_execution";
+    tool.state = MaiToolState::Completed;
+    tool.output = R"({"chunk_id":"owned_old","output":"OLD_OWNED_STDOUT\n"})";
+    source.parts.push_back({part.toStdString(), std::move(tool), 1});
+    fixture.authority->putMessage(fixture.first.toStdString(), source);
+    AgentController controller(AgentController::ModelConfig{}, QString(),
+                               std::move(fixture.prepared), {});
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
+    panel.openSession(fixture.first);
+    QTRY_COMPARE(ready.count(), 1);
+    QVERIFY(drainHistoryWorker(controller));
+    auto* row = CreatorMessageRowTestHelpers::fragment(*view, part);
+    QVERIFY(row);
+    auto* card = row->findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    fixture.gate->armMessage(fixture.first, message);
+    const auto release = qScopeGuard([&] { fixture.gate->release(); });
+    card->disclosureButton()->click();
+    QTRY_VERIFY(fixture.gate->entered.load());
+    auto& changed = std::get<MaiToolPart>(source.parts.back().body);
+    changed.output = R"({"chunk_id":"owned_new","output":"NEW_OWNED_STDOUT\n"})";
+    fixture.authority->putMessage(fixture.first.toStdString(), source);
+    MaiEvent committed;
+    committed.id = "evt_owned_command_preview_revision";
+    committed.type = MaiEventType::MessagePartUpdated;
+    committed.sessionId = fixture.first.toStdString();
+    committed.messageId = message.toStdString();
+    committed.partId = part.toStdString();
+    controller.agent().eventBus().publish(committed);
+    fixture.gate->release();
+    QVERIFY(drainHistoryWorker(controller));
+    QVERIFY(drainHistoryWorker(controller));
+    const auto output = [row]() -> QLabel* {
+        for (auto* field : row->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+            if (field->property("detailField") == QStringLiteral("output")) return field;
+        return nullptr;
+    };
+    QVERIFY(output());
+    QVERIFY(!output()->text().contains(QStringLiteral("OLD_OWNED_STDOUT")));
+    QPushButton* load = nullptr;
+    for (auto* button : row->findChildren<QPushButton*>(QStringLiteral("remoteAgentToolFieldMore")))
+        if (button->property("detailField") == QStringLiteral("output")) load = button;
+    QVERIFY(load);
+    load->click();
+    QTRY_VERIFY(output()->text().contains(QStringLiteral("NEW_OWNED_STDOUT")));
+    QVERIFY(!output()->text().contains(QStringLiteral("OLD_OWNED_STDOUT")));
+    QVERIFY(!output()->text().contains(QStringLiteral("\\n")));
+    QCOMPARE(fixture.gate->guiReads.load(), 0);
+    QVERIFY(!fixture.gate->timedOut);
+}
+
+void CreatorAutomaticHistoryTest::warmMetadataCompletionCannotPauseManuallyResumedAudio() {
+    OwnedHistory fixture(1);
+    const auto path = fixture.directory.filePath(QStringLiteral("owned-warm-resume.wav"));
+    {
+        QFile wave(path);
+        QVERIFY(wave.open(QIODevice::WriteOnly));
+        QDataStream out(&wave);
+        out.setByteOrder(QDataStream::LittleEndian);
+        constexpr quint32 dataBytes = 16000 * 5 * 2;
+        QVERIFY(out.writeRawData("RIFF", 4) == 4);
+        out << quint32(36 + dataBytes);
+        QVERIFY(out.writeRawData("WAVEfmt ", 8) == 8);
+        out << quint32(16) << quint16(1) << quint16(1) << quint32(16000) << quint32(32000)
+            << quint16(2) << quint16(16);
+        QVERIFY(out.writeRawData("data", 4) == 4);
+        out << dataBytes;
+        const QByteArray silence(dataBytes, char(0));
+        QCOMPARE(out.writeRawData(silence.constData(), silence.size()), silence.size());
+        QCOMPARE(out.status(), QDataStream::Ok);
+    }
+    const auto message = messageId(fixture.first, 0);
+    const QString part = QStringLiteral("prt_owned_warm_resume_audio");
+    MaiMessage source;
+    QVERIFY(
+        fixture.authority->getMessage(fixture.first.toStdString(), message.toStdString(), source));
+    MaiToolPart receipt;
+    receipt.tool = "agent_send_media";
+    receipt.callId = "owned_warm_resume_no_execution";
+    receipt.state = MaiToolState::Completed;
+    receipt.output =
+        R"({"delivery":"current_ai_session","type":"audio","path":"owned-warm-resume.wav","mime_type":"audio/wav"})";
+    source.parts.push_back({part.toStdString(), std::move(receipt), 1});
+    fixture.authority->putMessage(fixture.first.toStdString(), source);
+    AgentController controller(AgentController::ModelConfig{}, QString(),
+                               std::move(fixture.prepared), {});
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 720);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
+    panel.openSession(fixture.first);
+    QTRY_COMPARE(ready.count(), 1);
+    auto* row =
+        CreatorMessageRowTestHelpers::fragment(*view, part + QStringLiteral("-agent-media"));
+    QVERIFY(row);
+    const QPointer<ConversationMessageView> original(row);
+    auto* play = row->findChild<QPushButton*>(QStringLiteral("messageVoiceButton"));
+    auto* audio = row->findChild<DesktopAudioPlayback*>();
+    QVERIFY(play && audio);
+    QTRY_COMPARE_WITH_TIMEOUT(audio->durationUs(), qint64(5000000), 3000);
+    play->click();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        audio->state() == DesktopAudioPlayback::State::Playing && audio->positionUs() > 100000,
+        3000);
+    const auto oldOwnerLease = row->actionLease();
+    panel.openSession(fixture.second);
+    QTRY_COMPARE(audio->state(), DesktopAudioPlayback::State::Paused);
+    QTRY_COMPARE(ready.count(), 2);
+    QVERIFY(!oldOwnerLease());
+    const auto pausedAt = audio->positionUs();
+    fixture.gate->armMetadata(fixture.first);
+    const auto release = qScopeGuard([&] { fixture.gate->release(); });
+    panel.openSession(fixture.first);
+    QTRY_VERIFY(fixture.gate->entered.load());
+    QCOMPARE(CreatorMessageRowTestHelpers::fragment(*view, part + QStringLiteral("-agent-media")),
+             row);
+    QCOMPARE(audio->state(), DesktopAudioPlayback::State::Paused);
+    const auto activationLease = row->actionLease();
+    QVERIFY(activationLease());
+    play->click();
+    QTRY_VERIFY_WITH_TIMEOUT(audio->state() == DesktopAudioPlayback::State::Playing &&
+                                 audio->positionUs() > pausedAt + 50000,
+                             1000);
+    QVERIFY(!fixture.gate->released);
+    QVERIFY(!fixture.gate->timedOut);
+    const auto beforeWarmCompletion = audio->positionUs();
+    fixture.gate->release();
+    QTRY_COMPARE(ready.count(), 3);
+    QVERIFY(original);
+    QVERIFY(activationLease());  // Same-owner reconciliation is not another binding.
+    QVERIFY(!oldOwnerLease());   // The old A->B->A lease stays permanently expired.
+    QTRY_VERIFY_WITH_TIMEOUT(audio->state() == DesktopAudioPlayback::State::Playing &&
+                                 audio->positionUs() > beforeWarmCompletion + 50000,
+                             1000);
+    QCOMPARE(fixture.gate->guiReads.load(), 0);
+    QVERIFY(!fixture.gate->timedOut);
+    audio->stop();
 }
 
 int main(int argc, char** argv) {
