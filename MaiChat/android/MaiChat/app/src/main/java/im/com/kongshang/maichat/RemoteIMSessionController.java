@@ -161,6 +161,10 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.Set<String> loadingPeers = new java.util.HashSet<>();
     private final Map<String, Integer> pageRequests = new HashMap<>();
+    // A queued read can be revoked without waiting for the shared IO worker.
+    // Only main publishes pages; workers consult the token before touching SQL.
+    private final Map<String, java.util.concurrent.atomic.AtomicBoolean> conversationPageCancellations =
+        new java.util.concurrent.ConcurrentHashMap<>();
     // 工具 writer 在落库前读取同一个撤销代际；主线程清空历史后不能由迟到片段复活。
     private final Map<String, Integer> peerEpochs = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<String> acceptedFriendUserIds = new java.util.HashSet<>();
@@ -178,6 +182,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     private final Map<String, String> groupHistoryCursorById = new HashMap<>();
     private final java.util.Set<String> loadingGroupIds = new java.util.HashSet<>();
     private final Map<String, Integer> groupPageRequests = new HashMap<>();
+    private final Map<String, java.util.concurrent.atomic.AtomicBoolean> groupPageCancellations =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> groupSenderNames = new HashMap<>();
     private final java.util.Set<String> requestedGroupSenderNames = new java.util.HashSet<>();
     private final java.util.Set<String> synchronizedGroupIds = new java.util.HashSet<>();
@@ -376,6 +382,12 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         selfProfileState.accept(new RemoteIMContact(chatState.ownerUserId(), nickname(), ""));
         unreadByUserId.clear(); presenceByUserId.clear(); hasEarlierByUserId.clear();
         oldestLoadedCreatedAtByUserId.clear(); oldestLoadedMessageIdByUserId.clear();
+        for (java.util.concurrent.atomic.AtomicBoolean cancellation : conversationPageCancellations.values())
+            cancellation.set(true);
+        conversationPageCancellations.clear();
+        for (java.util.concurrent.atomic.AtomicBoolean cancellation : groupPageCancellations.values())
+            cancellation.set(true);
+        groupPageCancellations.clear();
         loadingPeers.clear(); pageRequests.clear(); peerEpochs.clear(); pendingVideoMedia.clear(); mediaRevision++;
         visibleConversationUserId = "";
         visibleGroupId = "";
@@ -1048,10 +1060,22 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     public void setGroupConversationVisible(String groupId, boolean visible) {
         String id = clean(groupId);
         if (visible) {
+            if (!visibleGroupId.isEmpty() && !visibleGroupId.equals(id)) cancelGroupPage(visibleGroupId);
             visibleGroupId = id;
             unreadByGroupId.remove(id);
-        } else if (visibleGroupId.equals(id)) visibleGroupId = "";
+        } else if (visibleGroupId.equals(id)) {
+            visibleGroupId = "";
+            cancelGroupPage(id);
+        }
         notifyStateChanged();
+    }
+
+    private void cancelGroupPage(String id) {
+        java.util.concurrent.atomic.AtomicBoolean cancellation = groupPageCancellations.remove(id);
+        if (cancellation != null) cancellation.set(true);
+        groupPageRequests.put(id, groupPageRequests.getOrDefault(id, 0) + 1);
+        loadingGroupIds.remove(id);
+        finishGroupHistoryWaiters(id, "群历史读取已取消");
     }
 
     public void refreshJoinedGroups() {
@@ -1212,16 +1236,26 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         String owner = chatState.ownerUserId();
         int request = groupPageRequests.getOrDefault(id, 0) + 1;
         groupPageRequests.put(id, request);
+        java.util.concurrent.atomic.AtomicBoolean cancellation = new java.util.concurrent.atomic.AtomicBoolean();
+        groupPageCancellations.put(id, cancellation);
         loadingGroupIds.add(id);
         notifyStateChanged();
         if (initial) {
             enqueueIO(() -> {
-                List<RemoteIMGroupMessage> cached = historyStore.loadGroupPage(owner,id,null,null,20);
+                if (cancellation.get()) return;
+                List<RemoteIMGroupMessage> cached;
+                try { cached = historyStore.loadGroupPage(owner,id,null,null,20); }
+                catch (RuntimeException failure) {
+                    failGroupPage(id, owner, generation, request, cancellation, failure); return;
+                }
                 runOnMain(() -> {
-                    if (generation != accountGeneration || groupPageRequests.getOrDefault(id,0) != request) return;
+                    if (cancellation.get() || generation != accountGeneration
+                        || !owner.equals(chatState.ownerUserId()) || !groupsById.containsKey(id)
+                        || groupPageRequests.getOrDefault(id,0) != request) return;
                     for (RemoteIMGroupMessage message : cached) mergeGroupMessage(message);
                     if (!groupTransportReady()) {
                         loadingGroupIds.remove(id);
+                        groupPageCancellations.remove(id, cancellation);
                         hasEarlierByGroupId.put(id,cached.size() == 20);
                     }
                     notifyStateChanged();
@@ -1231,12 +1265,13 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             });
         }
         if (!groupTransportReady()) {
-            if (!initial) loadEarlierCachedGroupMessages(id, owner, generation, request);
+            if (!initial) loadEarlierCachedGroupMessages(id, owner, generation, request, cancellation);
             return;
         }
         String cursor = initial ? null : groupHistoryCursorById.get(id);
         if (!initial && (cursor == null || cursor.isEmpty())) {
             loadingGroupIds.remove(id);
+            groupPageCancellations.remove(id, cancellation);
             hasEarlierByGroupId.put(id, false);
             notifyStateChanged();
             finishGroupHistoryWaiters(id,null);
@@ -1245,8 +1280,11 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         client.groupHistory(id, cursor, new TencentIMClient.GroupHistoryCompletion() {
             @Override public void onSuccess(TencentIMClient.GroupHistoryPage page) {
                 runOnMain(() -> {
-                    if (generation != accountGeneration || groupPageRequests.getOrDefault(id,0) != request) return;
+                    if (cancellation.get() || generation != accountGeneration
+                        || !owner.equals(chatState.ownerUserId()) || !groupsById.containsKey(id)
+                        || groupPageRequests.getOrDefault(id,0) != request) return;
                     loadingGroupIds.remove(id);
+                    groupPageCancellations.remove(id, cancellation);
                     for (RemoteIMGroupMessage message : page.messages()) {
                         mergeGroupMessage(message); persistGroupMessage(message);
                     }
@@ -1259,8 +1297,10 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             }
             @Override public void onError(int code, String message) {
                 runOnMain(() -> {
-                    if (generation != accountGeneration || groupPageRequests.getOrDefault(id,0) != request) return;
+                    if (cancellation.get() || generation != accountGeneration
+                        || !owner.equals(chatState.ownerUserId()) || groupPageRequests.getOrDefault(id,0) != request) return;
                     loadingGroupIds.remove(id);
+                    groupPageCancellations.remove(id, cancellation);
                     reportError(message);
                     notifyStateChanged();
                     finishGroupHistoryWaiters(id,message);
@@ -1270,20 +1310,40 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     }
 
     private void loadEarlierCachedGroupMessages(String groupId, String owner,
-                                                 int generation, int request) {
+            int generation, int request, java.util.concurrent.atomic.AtomicBoolean cancellation) {
         List<RemoteIMGroupMessage> loaded = groupMessagesById.getOrDefault(groupId,Collections.emptyList());
         RemoteIMGroupMessage oldest = loaded.isEmpty() ? null : loaded.get(0);
         enqueueIO(() -> {
-            List<RemoteIMGroupMessage> page = historyStore.loadGroupPage(owner,groupId,
-                oldest == null ? null : oldest.createdAtMillis(),oldest == null ? null : oldest.id(),20);
+            if (cancellation.get()) return;
+            List<RemoteIMGroupMessage> page;
+            try {
+                page = historyStore.loadGroupPage(owner,groupId,
+                    oldest == null ? null : oldest.createdAtMillis(),oldest == null ? null : oldest.id(),20);
+            } catch (RuntimeException failure) {
+                failGroupPage(groupId, owner, generation, request, cancellation, failure); return;
+            }
             runOnMain(() -> {
-                if (generation != accountGeneration || groupPageRequests.getOrDefault(groupId,0) != request) return;
+                if (cancellation.get() || generation != accountGeneration
+                    || !owner.equals(chatState.ownerUserId()) || !groupsById.containsKey(groupId)
+                    || groupPageRequests.getOrDefault(groupId,0) != request) return;
                 loadingGroupIds.remove(groupId);
+                groupPageCancellations.remove(groupId, cancellation);
                 for (RemoteIMGroupMessage message : page) mergeGroupMessage(message);
                 hasEarlierByGroupId.put(groupId,page.size() == 20);
                 notifyStateChanged();
                 finishGroupHistoryWaiters(groupId,null);
             });
+        });
+    }
+
+    private void failGroupPage(String id, String owner, int generation, int request,
+            java.util.concurrent.atomic.AtomicBoolean cancellation, RuntimeException failure) {
+        runOnMain(() -> {
+            if (cancellation.get() || generation != accountGeneration || !owner.equals(chatState.ownerUserId())
+                || groupPageRequests.getOrDefault(id, 0) != request) return;
+            loadingGroupIds.remove(id); groupPageCancellations.remove(id, cancellation);
+            String message = "读取群历史失败：" + failure.getMessage();
+            reportError(message); notifyStateChanged(); finishGroupHistoryWaiters(id, message);
         });
     }
 
@@ -1845,8 +1905,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                     if (clearGeneration != accountGeneration || !ownerUserId.equals(chatState.ownerUserId())) return;
                     chatState.removeMessagesWith(cleanUserId);
                     peerEpochs.put(cleanUserId, peerEpochs.getOrDefault(cleanUserId, 0) + 1);
-                    pageRequests.put(cleanUserId, pageRequests.getOrDefault(cleanUserId, 0) + 1);
-                    loadingPeers.remove(cleanUserId);
+                    cancelConversationPage(cleanUserId);
                     enqueueIO(() -> { toolEvents.reset(); historyStore.deleteConversation(ownerUserId, cleanUserId); });
                     unreadByUserId.remove(cleanUserId);
                     hasEarlierByUserId.put(cleanUserId, false);
@@ -2297,6 +2356,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     }
 
     public void selectContact(String userId) {
+        String previous = chatState.selectedPeerId();
+        if (previous != null && !previous.equals(clean(userId))) cancelConversationPage(previous);
         chatState.selectPeer(userId);
         unreadByUserId.remove(clean(userId));
         notifyStateChanged();
@@ -2306,10 +2367,13 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         if (!visible || !clean(userId).equals(visibleConversationUserId)) stopHumanTyping();
         String cleanUserId = clean(userId);
         if (visible) {
+            if (!visibleConversationUserId.isEmpty() && !visibleConversationUserId.equals(cleanUserId))
+                cancelConversationPage(visibleConversationUserId);
             visibleConversationUserId = cleanUserId;
             unreadByUserId.remove(cleanUserId);
         } else if (visibleConversationUserId.equals(cleanUserId)) {
             visibleConversationUserId = "";
+            cancelConversationPage(cleanUserId);
             if (productionMode) chatState.retainRecentMessages(cleanUserId, 20);
         }
     }
@@ -2332,33 +2396,44 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     public void loadInitialMessages(String userId) { loadMessagePage(userId, true); }
 
     public boolean loadEarlierMessages(String userId) {
-        if (!productionMode || isLoadingMessages(userId)) return false;
+        if (!productionMode || destroyed || requiresLogin() || clean(userId).isEmpty()
+            || isLoadingMessages(userId) || !hasEarlierMessages(userId)) return false;
         loadMessagePage(userId, false);
         return true;
     }
 
     private void loadMessagePage(String userId, boolean initial) {
-        if (!productionMode || requiresLogin()) return;
+        if (!productionMode || destroyed || requiresLogin()) return;
         String peer = clean(userId), owner = chatState.ownerUserId();
-        if (peer.isEmpty()) return;
+        if (peer.isEmpty() || loadingPeers.contains(peer)) return;
         int generation = accountGeneration;
+        int peerEpoch = conversationHistoryEpoch(peer);
         int request = pageRequests.getOrDefault(peer, 0) + 1;
         pageRequests.put(peer, request); loadingPeers.add(peer);
+        java.util.concurrent.atomic.AtomicBoolean cancellation = new java.util.concurrent.atomic.AtomicBoolean();
+        conversationPageCancellations.put(peer, cancellation);
         Long cursorTime = initial ? null : oldestLoadedCreatedAtByUserId.get(peer);
         String cursorId = initial ? null : oldestLoadedMessageIdByUserId.get(peer);
         enqueueIO(() -> {
+            if (cancellation.get()) return;
             AndroidChatHistoryStore.Page page;
             try { page = historyStore.loadConversationPage(owner, peer, cursorTime, cursorId, 20); }
             catch (RuntimeException error) {
                 runOnMain(() -> {
-                    if (generation == accountGeneration && pageRequests.getOrDefault(peer, 0) == request)
+                    if (!cancellation.get() && generation == accountGeneration
+                        && pageRequests.getOrDefault(peer, 0) == request) {
                         loadingPeers.remove(peer);
+                        conversationPageCancellations.remove(peer, cancellation);
+                    }
                 });
                 throw error;
             }
             runOnMain(() -> {
-                if (generation != accountGeneration || pageRequests.getOrDefault(peer, 0) != request) return;
+                if (cancellation.get() || generation != accountGeneration || !owner.equals(chatState.ownerUserId())
+                    || peerEpoch != conversationHistoryEpoch(peer)
+                    || pageRequests.getOrDefault(peer, 0) != request) return;
                 loadingPeers.remove(peer);
+                conversationPageCancellations.remove(peer, cancellation);
                 java.util.Set<String> loadedIds = new java.util.HashSet<>();
                 for (RemoteIMMessage message : chatState.messages()) loadedIds.add(message.id());
                 List<RemoteIMMessage> additional = new ArrayList<>();
@@ -2373,6 +2448,15 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             });
         });
     }
+
+    private void cancelConversationPage(String peer) {
+        java.util.concurrent.atomic.AtomicBoolean cancellation = conversationPageCancellations.remove(peer);
+        if (cancellation != null) cancellation.set(true);
+        pageRequests.put(peer, pageRequests.getOrDefault(peer, 0) + 1);
+        loadingPeers.remove(peer);
+    }
+
+    int conversationHistoryEpoch(String peer) { return peerEpochs.getOrDefault(clean(peer), 0); }
 
     public List<RemoteIMMessageSearchHit> searchMessages(String query, int limit) {
         String cleanQuery = clean(query);
@@ -2476,6 +2560,11 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
 
     public void destroy() {
         if (!productionMode) return;
+        for (java.util.concurrent.atomic.AtomicBoolean cancellation : conversationPageCancellations.values())
+            cancellation.set(true);
+        for (java.util.concurrent.atomic.AtomicBoolean cancellation : groupPageCancellations.values())
+            cancellation.set(true);
+        conversationPageCancellations.clear(); groupPageCancellations.clear();
         cancelAccountRequests();
         selfAvatarUrl = null;
         authClient.setSessionTerminationListener(null);

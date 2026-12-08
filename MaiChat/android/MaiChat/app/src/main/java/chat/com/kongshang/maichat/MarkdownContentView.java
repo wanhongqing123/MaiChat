@@ -19,7 +19,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import io.noties.markwon.Markwon;
 import io.noties.markwon.core.spans.CodeBlockSpan;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -170,7 +169,7 @@ public final class MarkdownContentView extends LinearLayout {
 
     boolean isCurrentPresentation(Object token) { return binding == token; }
 
-    void applyPresentation(Object token, Spanned presentation, Markwon markwon) {
+    void applyPresentation(Object token, Spanned presentation) {
         if (!isCurrentPresentation(token)) return;
         rendered = presentation;
         List<Chunk> chunks = split(presentation);
@@ -195,7 +194,7 @@ public final class MarkdownContentView extends LinearLayout {
                 row.text.setText(chunk.text, TextView.BufferType.SPANNABLE);
                 row.copy.setEnabled(row.text.length() > 0);
             }
-            else markwon.setParsedMarkdown(row.text, chunk.text);
+            else MarkdownRenderer.apply(row.text, chunk.text);
             if (anchor >= 0 && cursor >= 0 && row.text.getText() instanceof Spannable) {
                 int length = row.text.length();
                 Selection.setSelection((Spannable) row.text.getText(), Math.min(anchor, length), Math.min(cursor, length));

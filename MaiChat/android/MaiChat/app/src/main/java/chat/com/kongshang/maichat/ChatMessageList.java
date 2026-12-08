@@ -82,6 +82,15 @@ final class ChatMessageList extends ListView {
     void restoreMessage(String id, int offset) {
         position = Position.RESTORE; targetId = id; targetOffset = offset; requestLayout();
     }
+    boolean hasPendingHistoryRestore() { return position == Position.RESTORE; }
+    @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+        // A prepend may schedule a pre-draw restore while the same drag is
+        // still active. A newer finger movement always supersedes that intent.
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+            || event.getActionMasked() == android.view.MotionEvent.ACTION_MOVE && position != Position.NONE)
+            cancelPositionIntent();
+        return super.onTouchEvent(event);
+    }
     private int targetPosition() {
         if (position == Position.LATEST) return adapter.getCount() - 1;
         for (int index = 0; index < adapter.getCount(); index++)

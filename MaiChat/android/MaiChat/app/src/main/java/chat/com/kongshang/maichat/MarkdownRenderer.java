@@ -18,10 +18,9 @@ import io.noties.markwon.ext.tables.TablePlugin;
 import io.noties.markwon.ext.tables.TableAwareMovementMethod;
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin;
 import io.noties.markwon.ext.tasklist.TaskListPlugin;
-import io.noties.markwon.linkify.LinkifyPlugin;
 import io.noties.markwon.movement.MovementMethodPlugin;
 
-/** CommonMark/GFM parsing is serialized off the UI thread; only applying spans touches views. */
+/** Shared md4c parsing is serialized off the UI thread; Markwon only projects owned native events. */
 public final class MarkdownRenderer {
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final Object parseLock = new Object();
@@ -67,7 +66,7 @@ public final class MarkdownRenderer {
         markwon = Markwon.builder(context.getApplicationContext())
             .usePlugin(new io.noties.markwon.AbstractMarkwonPlugin() {
                 @Override public void configureVisitor(io.noties.markwon.MarkwonVisitor.Builder builder) {
-                    // 只处理 CommonMark 的真实 HTML 节点，代码、转义和链接地址仍保留原意。
+                    // 只处理共享解析器的真实 HTML 节点，代码、转义和链接地址仍保留原意。
                     // 不启用整个 HTML 插件，避免其它标签改变聊天排版或请求外部资源。
                     builder.on(org.commonmark.node.HtmlInline.class, (visitor, node) -> {
                         String literal = node.getLiteral();
@@ -76,7 +75,7 @@ public final class MarkdownRenderer {
                 }
                 @Override public void configureTheme(io.noties.markwon.core.MarkwonTheme.Builder theme) {
                     theme.linkColor(dark ? MaiChatTypographyTokens.LINK_DARK_COLOR : MaiChatTypographyTokens.LINK_COLOR)
-                            .isLinkUnderlined(true)
+                            .isLinkUnderlined(false)
                             .listItemColor(MaiChatTheme.ACCENT)
                             .blockMargin(Math.round(24 * density))
                             .bulletWidth(Math.round(3 * density))
@@ -125,11 +124,16 @@ public final class MarkdownRenderer {
             .usePlugin(StrikethroughPlugin.create())
             // Markwon reads its application context, which may not carry the Activity theme.
             .usePlugin(TaskListPlugin.create(MaiChatTheme.ACCENT, MaiChatTheme.SECONDARY, MaiChatTheme.ON_ACCENT))
-            .usePlugin(LinkifyPlugin.create())
             .usePlugin(MovementMethodPlugin.create(TableAwareMovementMethod.create()))
             .build();
     }
-    private static String source(String value) { return value == null ? "" : value.replace("\r\n", "\n"); }
+    private static String source(String value) { return value == null ? "" : value; }
+    // This ordinary projection boundary also permits UI/lifecycle tests to use
+    // explicit semantic events without introducing another source parser.
+    static Spanned project(MaiNativeMarkdown.Event[] events) {
+        return markwon.render(MaiMarkdownProjection.document(events));
+    }
+    static void apply(TextView view, Spanned presentation) { markwon.setParsedMarkdown(view, presentation); }
     private static Spanned prepare(String value, Long timestamp) {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new IllegalStateException("Markdown parsing on UI thread");
@@ -138,8 +142,8 @@ public final class MarkdownRenderer {
         if (ready == null) {
             // Thumbnail workers share the parser, but must never hold initialize's
             // class monitor while parsing: initialize is also called from UI binds.
-            try { synchronized (parseLock) { ready = markwon.toMarkdown(source(value)); } }
-            catch (RuntimeException | StackOverflowError error) {
+            try { synchronized (parseLock) { ready = project(MaiNativeMarkdown.parse(source(value), false)); } }
+            catch (RuntimeException | LinkageError | StackOverflowError error) {
                 android.util.Log.w("MaiChat.markdown", "Could not render message; showing plain text", error);
                 ready = new android.text.SpannedString(source(value));
             }
@@ -231,10 +235,10 @@ public final class MarkdownRenderer {
     static void bind(MarkdownContentView view, String value, Long timestamp) {
         Object token = view.beginPresentation(value);
         Spanned ready = cache.get(cacheKey(value, timestamp));
-        if (ready != null) { view.applyPresentation(token, ready, markwon); return; }
+        if (ready != null) { view.applyPresentation(token, ready); return; }
         worker.execute(() -> {
             Spanned parsed = prepare(value, timestamp);
-            main.post(() -> view.applyPresentation(token, parsed, markwon));
+            main.post(() -> view.applyPresentation(token, parsed));
         });
     }
     static void bindStreaming(TextView view, String value) { bind(view, value, null, true); }

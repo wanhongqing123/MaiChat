@@ -68,6 +68,53 @@ public final class AIAssistantController {
         String send(JSONObject owner, JSONObject request, java.util.function.BiConsumer<String, String> sent,
                     java.util.function.BiConsumer<JSONObject, JSONObject> received) throws Exception;
     }
+    // Immutable UI-only projection. It never becomes a native/model message or
+    // a transport hint, and clicking still performs the authoritative checks.
+    static final class DisplayFile {
+        final String path;
+        final boolean regular;
+        final long bytes;
+        DisplayFile(String path, boolean regular, long bytes) {
+            this.path = path; this.regular = regular; this.bytes = bytes;
+        }
+    }
+    // Transient display of the existing Core retry loop. This value is never a
+    // message, a retry scheduler or persisted state, and never parses error prose.
+    static final class ModelRetry {
+        final String sessionId, turnId;
+        final int attempt, limit;
+        final long delayMs;
+        final boolean waitingForConnection;
+        private ModelRetry(String sessionId, String turnId, int attempt, int limit,
+                           long delayMs, boolean waitingForConnection) {
+            this.sessionId = sessionId; this.turnId = turnId;
+            this.attempt = attempt; this.limit = limit; this.delayMs = delayMs;
+            this.waitingForConnection = waitingForConnection;
+        }
+        static ModelRetry from(JSONObject value, String selected, JSONObject runtime, boolean busy) {
+            if (value == null || !busy || selected.isEmpty()
+                || !(value.opt("sessionId") instanceof String) || !(value.opt("turnId") instanceof String)
+                || !integer(value.opt("attempt")) || !integer(value.opt("limit"))
+                || !integer(value.opt("delayMs")) || !(value.opt("waitingForConnection") instanceof Boolean))
+                return null;
+            String session = value.optString("sessionId"), turn = value.optString("turnId");
+            long attempt = ((Number) value.opt("attempt")).longValue();
+            long limit = ((Number) value.opt("limit")).longValue();
+            long delay = ((Number) value.opt("delayMs")).longValue();
+            boolean waiting = value.optBoolean("waitingForConnection");
+            if (!session.equals(selected) || turn.isEmpty() || !turn.equals(runtime.optString("turnId"))
+                || attempt < 1 || attempt > Integer.MAX_VALUE || limit < 0 || limit > Integer.MAX_VALUE
+                || delay < 0 || (waiting ? limit != 0 : limit < 1 || attempt > limit)) return null;
+            return new ModelRetry(session, turn, (int) attempt, (int) limit, delay, waiting);
+        }
+        private static boolean integer(Object value) {
+            return value instanceof Integer || value instanceof Long;
+        }
+        String text() {
+            return waitingForConnection ? "等待网络连接 · 第 " + attempt + " 次重试"
+                : "正在重试 · " + attempt + "/" + limit;
+        }
+    }
     static final class State {
         final JSONObject data;
         final JSONObject remoteSession;
@@ -77,11 +124,22 @@ public final class AIAssistantController {
         final boolean remoteCommandPending;
         final boolean ready;
         final int messageHash, messageLength;
+        final Map<String, DisplayFile> displayFiles;
+        final ModelRetry modelRetry;
+        final String retryMessageId;
         State(JSONObject data, JSONObject remoteSession, String selected, String baseUrl,
               String model, String policy, String error, String syncStatus,
               String restoreDraft, int restoreGeneration, boolean remoteCommandPending,
               boolean ready) {
+            this(data, remoteSession, selected, baseUrl, model, policy, error, syncStatus,
+                restoreDraft, restoreGeneration, remoteCommandPending, ready, java.util.Collections.emptyMap());
+        }
+        private State(JSONObject data, JSONObject remoteSession, String selected, String baseUrl,
+              String model, String policy, String error, String syncStatus,
+              String restoreDraft, int restoreGeneration, boolean remoteCommandPending,
+              boolean ready, Map<String, DisplayFile> displayFiles) {
             this.data = data;
+            this.displayFiles = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(displayFiles));
             // State 交给主线程后不再共享可变目录对象，避免点击捕获过程中轮次被后台改写。
             try { this.remoteSession = remoteSession == null ? null : new JSONObject(remoteSession.toString()); }
             catch (Exception invalid) { throw new IllegalArgumentException("Invalid remote owner snapshot", invalid); }
@@ -102,14 +160,38 @@ public final class AIAssistantController {
             this.restoreGeneration = restoreGeneration;
             this.remoteCommandPending = remoteCommandPending;
             this.ready = ready;
+            this.modelRetry = ready ? ModelRetry.from(data.optJSONObject("modelRetry"), selected,
+                runtime(selected), busy()) : null;
+            this.retryMessageId = modelRetry == null ? "" : newestActiveRootMessage(data.optJSONArray("messages"));
             // 在工作线程计算可见消息指纹，UI 只在正文或工具状态变化时重绑列表。
             JSONArray messages = data.optJSONArray("messages");
             String encoded = (messages == null ? "" : messages.toString())
                 + String.valueOf(data.optJSONArray("questionMessages")) + String.valueOf(data.optJSONArray("questions"))
                 + String.valueOf(data.optJSONArray("questionAnswerEchoes")) + String.valueOf(data.optJSONArray("messageDisplayUpdates"))
                 + String.valueOf(data.optJSONObject("toolDetails"));
+            StringBuilder fileIdentity = new StringBuilder(encoded);
+            for (Map.Entry<String, DisplayFile> entry : this.displayFiles.entrySet()) {
+                DisplayFile file = entry.getValue();
+                fileIdentity.append('\0').append(entry.getKey()).append('\0').append(file.path)
+                    .append('\0').append(file.regular).append('\0').append(file.bytes);
+            }
+            encoded = fileIdentity.toString();
             this.messageHash = encoded.hashCode();
             this.messageLength = encoded.length();
+        }
+        private static String newestActiveRootMessage(JSONArray messages) {
+            JSONObject newest = null;
+            if (messages != null) for (int index = 0; index < messages.length(); index++) {
+                JSONObject message = messages.optJSONObject(index);
+                if (message == null || !message.optString("role").equals("assistant")
+                    || !message.optBoolean("active") || message.optBoolean("questionProjection")) continue;
+                if (newest == null || message.optString("id").compareTo(newest.optString("id")) > 0)
+                    newest = message;
+            }
+            // Steering can create a newer assistant whose ID is not the initial
+            // turn ID. Only that one root row displays progress; child question
+            // projections and earlier active segments keep their own metadata.
+            return newest == null ? "" : newest.optString("id");
         }
         JSONObject runtime(String session) {
             if (remoteSession != null && session.equals(remoteSession.optString("id"))) return remoteSession;
@@ -346,6 +428,7 @@ public final class AIAssistantController {
     private volatile JSONObject data = new JSONObject();
     private final AIAssistantMessagePages localPages = new AIAssistantMessagePages();
     private final AIAssistantMessagePages remotePages = new AIAssistantMessagePages(true);
+    private long historyResetGeneration;
     private JSONArray remoteSessions = new JSONArray();
     private JSONArray remoteDevices = new JSONArray();
     private final Map<String, Long> remoteCreatePendingUntil = new HashMap<>();
@@ -1507,6 +1590,12 @@ public final class AIAssistantController {
         }
     }
 
+    // A queued UI callback cannot display progress from an obsolete account or
+    // State, even when the replacement owner reuses a session/message ID.
+    ModelRetry modelRetry(State visible) {
+        return visible != null && visible == state && ownsModelConfiguration() ? visible.modelRetry : null;
+    }
+
     private void requireModelOwner() throws IOException {
         if (!ownsModelConfiguration()) throw new IOException("账号已切换，未修改主模型");
     }
@@ -1598,8 +1687,10 @@ public final class AIAssistantController {
     }
     private void refresh(boolean force) {
         try {
+            if (!ownsModelConfiguration()) return;
             AIAssistantMessagePages.Ticket page = localPages.select("local:" + selected);
             JSONObject result = invokeNativeAgent(localPages.snapshotRequest(selected, force));
+            if (!ownsModelConfiguration()) return;
             if (result.optBoolean("changed")) {
                 hideReasoningText(result);
                 attachMediaMentions(result);
@@ -1632,11 +1723,12 @@ public final class AIAssistantController {
     /** Existing history read APIs provide actual earlier rows; a failed read keeps its cursor and rows. */
     void loadOlder(Consumer<Boolean> completion) {
         final State clicked = state;
+        final long epoch = nativeEpoch;
         worker.post(() -> {
             boolean remote = clicked.remoteSession != null;
             String owner = remote ? pageOwner(clicked.remoteSession)
                 : "local:" + clicked.selected;
-            if (closed || !clicked.selected.equals(state.selected)
+            if (closed || epoch != nativeEpoch || !clicked.selected.equals(state.selected)
                 || (remote && !sameRemote(clicked.remoteSession, selectedRemote))
                 || (!remote && selectedRemote != null)) {
                 main.post(() -> completion.accept(false)); return;
@@ -1650,10 +1742,9 @@ public final class AIAssistantController {
                 publishState();
                 if (remote) {
                     int selection = remoteSelectionGeneration;
-                    sessionSync.readRemoteHistory(clicked.remoteSession, ticket.before,
-                pages.olderLimit(), (page, failure) -> worker.post(() -> {
+                    java.util.function.BiConsumer<JSONObject, String> completed = (page, failure) -> worker.post(() -> {
                         boolean accepted = false;
-                        if (!closed && selection == remoteSelectionGeneration
+                        if (!closed && epoch == nativeEpoch && selection == remoteSelectionGeneration
                             && sameRemote(clicked.remoteSession, selectedRemote) && pages.matches(ticket)) {
                             try {
                                 if (!failure.isEmpty() || page == null || !page.optBoolean("ok"))
@@ -1666,15 +1757,29 @@ public final class AIAssistantController {
                             publishState();
                         }
                         boolean result = accepted; main.post(() -> completion.accept(result));
-                    }));
+                    });
+                    // Ordinary read adapters and production sync share exactly
+                    // the same ticket/selection publication checks.
+                    if (sessionReads != null)
+                        sessionReads.history(clicked.remoteSession, ticket.before, pages.olderLimit(), completed);
+                    else if (sessionSync != null)
+                        sessionSync.readRemoteHistory(clicked.remoteSession, ticket.before, pages.olderLimit(), completed);
+                    else throw new IOException("所属设备历史读取暂不可用");
                     return;
                 }
                 JSONObject result = invokeNativeAgent(pages.pageRequest(clicked.selected, ticket));
+                if (closed || epoch != nativeEpoch || selectedRemote != null
+                    || !clicked.selected.equals(selected) || !pages.matches(ticket)) {
+                    main.post(() -> completion.accept(false)); return;
+                }
                 hideReasoningText(result); attachMediaMentions(result);
                 boolean accepted = pages.acceptOlder(ticket, result.optJSONArray("messages"));
                 applyMessagePages(data, pages); error = ""; publishState();
                 main.post(() -> completion.accept(accepted));
             } catch (Exception problem) {
+                if (closed || epoch != nativeEpoch || !pages.matches(ticket)) {
+                    main.post(() -> completion.accept(false)); return;
+                }
                 pages.failOlder(ticket); error = safeMessage(problem);
                 try { applyMessagePages(remote ? remoteData : data, pages); } catch (Exception ignored) { }
                 publishState(); main.post(() -> completion.accept(false));
@@ -1748,6 +1853,9 @@ public final class AIAssistantController {
         }
     }
     private void publishState() {
+        if (Looper.myLooper() != worker.getLooper()) {
+            worker.post(this::publishState); return;
+        }
         String imageSelection = remoteSelectionGeneration + ":" + (selectedRemote == null ? "" : pageOwner(selectedRemote));
         if (!imageSelection.equals(remoteImageSelection)) {
             preparations.cancelPrefix("remote-image:");
@@ -1774,6 +1882,7 @@ public final class AIAssistantController {
             visible.put("sessions", combined);
             visible.put("devices", new JSONArray(remoteDevices.toString()));
             visible.put("remoteSelectionGeneration", remoteSelectionGeneration);
+            visible.put("historyResetGeneration", historyResetGeneration);
             // A clicked State must belong to this account generation, even if another account has the same remote IDs.
             visible.put("remoteImageAccountId", accountUserId);
             visible.put("remoteImageAuthAccountId", remoteImageAuthAccountId);
@@ -1790,7 +1899,12 @@ public final class AIAssistantController {
             visible.put("defaultReasoningEffort", reasoningEffort);
             visible.put("outgoingRecovery", outgoingPreferences == null ? new JSONObject()
                 : new JSONObject(outgoingPreferences.getString("recovery", "{}")));
-        } catch (Exception ignored) { visible = data; }
+        } catch (Exception ignored) {
+            // A failed decoration must never expose the domain object to later
+            // UI projection/sanitization writes.
+            try { visible = new JSONObject(data.toString()); }
+            catch (Exception invalid) { visible = new JSONObject(); }
+        }
         String status = pendingRemoteSelection != null
             ? "正在读取 " + pendingRemoteSelection.optString("device_name") + " 的对话…"
             : selectedRemote == null ? "" : remoteCommandStatus;
@@ -1806,7 +1920,8 @@ public final class AIAssistantController {
         } catch (IOException ignored) { /* 保留私有记录，不能因发布界面而清除内容。 */ }
         State next = new State(visible, visibleOwner, shown, baseUrl, model, policy,
             error, status, remoteRestoreDraft, remoteRestoreGeneration,
-            selectedRemote != null && !pendingRemoteCommandIds.isEmpty(), ready);
+            selectedRemote != null && !pendingRemoteCommandIds.isEmpty(), ready,
+            prepareDisplayFiles(visible, selectedRemote != null));
         state = next;
         Listener target = listener;
         if (target != null)
@@ -1814,6 +1929,53 @@ public final class AIAssistantController {
                 if (listener == target && !closed)
                     target.onState(next);
             });
+    }
+
+    private Map<String, DisplayFile> prepareDisplayFiles(JSONObject snapshot, boolean remote) {
+        if (Looper.myLooper() == Looper.getMainLooper())
+            throw new IllegalStateException("History file projection must run off the UI thread");
+        snapshot.remove("displayFiles"); snapshot.remove("_displayFile");
+        java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+        for (String field : new String[]{"messages", "messageDisplayUpdates", "questionMessages"}) {
+            JSONArray messages = snapshot.optJSONArray(field);
+            if (messages == null) continue;
+            for (int index = 0; index < messages.length(); index++) {
+                JSONObject message = messages.optJSONObject(index);
+                if (message == null) continue;
+                message.remove("displayFiles"); message.remove("_displayFile");
+                JSONArray parts = message.optJSONArray("parts");
+                if (parts != null) for (int partIndex = 0; partIndex < parts.length(); partIndex++) {
+                    JSONObject part = parts.optJSONObject(partIndex);
+                    if (part == null) continue;
+                    part.remove("displayFiles"); part.remove("_displayFile");
+                    if (remote) continue;
+                    if (!part.optString("path").isEmpty()) paths.add(part.optString("path"));
+                    String tool = part.optString("tool");
+                    boolean fileOutput = tool.equals("agent_send_media") || tool.equals("agent_send_file")
+                        || tool.equals("generate_pdf") || tool.equals("mobile_export_diagnostics");
+                    if (fileOutput && !part.optString("output").isEmpty()) try {
+                        JSONObject artifact = new JSONObject(part.optString("output"));
+                        if (!artifact.optString("path").isEmpty()) paths.add(artifact.optString("path"));
+                    } catch (org.json.JSONException | StackOverflowError ignored) { /* Invalid artifact metadata grants no file access. */ }
+                }
+                JSONArray inline = message.optJSONArray("inline_media");
+                if (inline != null) for (int mediaIndex = 0; mediaIndex < inline.length(); mediaIndex++) {
+                    JSONObject item = inline.optJSONObject(mediaIndex);
+                    if (item == null) continue;
+                    item.remove("displayFiles"); item.remove("_displayFile");
+                    if (!remote && !item.optString("path").isEmpty()) paths.add(item.optString("path"));
+                }
+            }
+        }
+        Map<String, DisplayFile> files = new java.util.LinkedHashMap<>();
+        for (String path : paths) {
+            try {
+                File file = workspaceFile(path);
+                boolean regular = file != null && file.isFile();
+                files.put(path, new DisplayFile(file == null ? "" : file.getPath(), regular, regular ? file.length() : 0));
+            } catch (RuntimeException unavailable) { files.put(path, new DisplayFile("", false, 0)); }
+        }
+        return files;
     }
 
     JSONArray localSessionsForSync() {
@@ -2845,7 +3007,7 @@ public final class AIAssistantController {
         worker.post(() -> {
             boolean initialCutover = payload.optBoolean("initialHistoryPage") && pendingRemoteSelection == null
                 && expectedSelection + 1 == remoteSelectionGeneration;
-            if (closed || expectedRevision >= 0 && expectedRevision != remotePayloadRevision
+            if (!ownsModelConfiguration() || expectedRevision >= 0 && expectedRevision != remotePayloadRevision
                 || expectedSelection >= 0 && expectedSelection != remoteSelectionGeneration && !initialCutover) return;
             if (payload.optString("type").equals("command_result")) {
                 String command = payload.optString("command_id");
@@ -2898,11 +3060,14 @@ public final class AIAssistantController {
                 publishState();
                 return;
             }
+            // Unchanged snapshots carry no replacement metadata. In particular,
+            // absence/null here cannot clear an already displayed retry value.
+            if (payload.has("changed") && !payload.optBoolean("changed")) return;
             JSONArray received = payload.optJSONArray("messages");
             if (!payload.optBoolean("ok") || received == null) return;
             final AIAssistantMessagePages.Ticket snapshotTicket = remotePages.select(pageOwner(owner));
             if (payload.optBoolean("busy") && olderInitialTurn(payload.optString("turnId"), owner.optString("turnId")))
-                for (String name : new String[] {"busy", "turnId", "permissions", "questions", "questionMessages"})
+                for (String name : new String[] {"busy", "turnId", "modelRetry", "permissions", "questions", "questionMessages"})
                     payload.remove(name); // A later initial turn is already known, even if the intervening idle was missed.
             final boolean mailboxSnapshot = expectedSelection < 0 && !payload.optBoolean("initialHistoryPage");
             if (mailboxSnapshot && (!remotePages.admitMailboxEnvelope(envelope.optLong("id")) ||
@@ -2918,7 +3083,7 @@ public final class AIAssistantController {
             }
             final boolean initialAfterLive = payload.optBoolean("initialHistoryPage") && pendingRemoteSelection == null;
             if (initialAfterLive && !remotePages.initialHistoryAdvancesCurrent(payload, owner.optString("turnId")))
-                for (String name : new String[] {"busy", "turnId", "permissions", "questions", "questionMessages"})
+                for (String name : new String[] {"busy", "turnId", "modelRetry", "permissions", "questions", "questionMessages"})
                     payload.remove(name);
             ++remotePayloadRevision;
             // 群历史/状态事件比 15 秒 presence 更新更快；busy 与 turnId 必须一起更新所有者快照。
@@ -2958,6 +3123,14 @@ public final class AIAssistantController {
                 if (payload.has("permissions")) remoteData.put("permissions", payload.optJSONArray("permissions"));
                 if (payload.has("questions")) remoteData.put("questions", payload.optJSONArray("questions"));
                 if (payload.has("questionMessages")) remoteData.put("questionMessages", payload.optJSONArray("questionMessages"));
+                // Same-owner live metadata updates do not replace/re-read the
+                // message window. The runtime/turn guards above reject this
+                // field together with obsolete busy/turn metadata; explicit null
+                // from the current snapshot clears the transient progress.
+                if (payload.has("modelRetry")) {
+                    JSONObject retry = payload.optJSONObject("modelRetry");
+                    remoteData.put("modelRetry", retry == null ? JSONObject.NULL : new JSONObject(retry.toString()));
+                }
                 // 老版本所属设备未提供时清除旧值，不能无限复用上次成功计量。
                 remoteData.put("contextUsage", payload.optJSONObject("contextUsage"));
             } catch (Exception failure) { error = safeMessage(failure); publishState(); return; }
@@ -3716,7 +3889,9 @@ public final class AIAssistantController {
                     new JSONObject(values.toString()).put("op", operation).put("session", target);
                 if (operation.equals("stop")) request.put("turnId", stopBinding.turnId());
                 JSONObject result = invokeNativeAgent(request);
-                if (operation.equals("clear") && selected.equals(target)) localPages.reset();
+                if (operation.equals("clear") && selected.equals(target)) {
+                    localPages.reset(); historyResetGeneration++;
+                }
                 if (operation.equals("create"))
                     selected = result.getString("id");
                 if (operation.equals("delete") && selected.equals(target))

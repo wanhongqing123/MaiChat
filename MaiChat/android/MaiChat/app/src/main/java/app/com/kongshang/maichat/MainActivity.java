@@ -252,8 +252,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private EditText groupDraftInput;
     private final Map<String, String> groupDrafts = new HashMap<>();
     private boolean groupStickToLatest;
-    private String groupFirstRenderedId;
     private int groupWindowSize = 20;
+    private String groupWindowStartId;
+    private boolean groupHistoryPending, restoringGroupScroll;
+    private long groupRenderGeneration, groupScrollGeneration, groupHistoryDemand;
+    private View.OnLayoutChangeListener groupAnchorLayout;
     private String activeFriendProfileUserId;
     private String draftText = "";
     private MaiSessionIMBindingService sessionIMBindings;
@@ -278,6 +281,11 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private volatile long presentationRequest;
     private int messageWindowSize = 20;
     private String messageWindowStartId;
+    // A page remains in flight until its prepared rows are applied, not merely
+    // until SQL returns. Cached-window expansion uses the same gate.
+    private boolean earlierPresentationPending;
+    private String chatHistoryOwner = "";
+    private int chatHistoryEpoch;
 
     private boolean voiceMode;
     private boolean holdingVoice;
@@ -2523,6 +2531,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         RemoteIMContact peer = contact(userId);
         if (peer == null) { activeChatUserId = null; renderConversationList(); return; }
         renderedChatUserId = userId;
+        earlierPresentationPending = false;
+        chatHistoryOwner = session.chatState().ownerUserId();
+        chatHistoryEpoch = session.conversationHistoryEpoch(userId);
         waitingForChatEntry = true;
         content.addView(chatDetailHeader(peer), match(dp(52)));
         currentMessageList = new ChatMessageList(this, new ChatMessageList.Renderer() {
@@ -2549,26 +2560,63 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         chatComposer = composer();
         renderedVoiceMode = voiceMode; renderedQuote = pendingQuote;
         content.addView(chatComposer, matchWrap());
-        currentMessageList.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+        configureChatHistoryPaging(currentMessageList, userId);
+        refreshChatMessages();
+    }
+
+    // History gestures belong to the message list, independently of header and
+    // composer creation. Both new and retained pages install the same policy.
+    private void configureChatHistoryPaging(ChatMessageList list, String userId) {
+        list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            private int previousFirst = -1, previousTop;
             @Override public void onScrollStateChanged(android.widget.AbsListView view, int state) {
-                browsingHistory = state == SCROLL_STATE_TOUCH_SCROLL;
-                if (browsingHistory) { currentMessageList.cancelPositionIntent(); stickToLatestMessage = false; }
-            }
-            @Override public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
-                if (browsingHistory && first == 0 && session.hasEarlierMessages(userId)
-                        && !session.isLoadingMessages(userId)) {
-                    messageWindowSize += 20;
-                    session.loadEarlierMessages(userId);
+                if (view != currentMessageList || !userId.equals(activeChatUserId)) return;
+                browsingHistory = state != SCROLL_STATE_IDLE;
+                if (state == SCROLL_STATE_TOUCH_SCROLL) {
+                    previousFirst = view.getFirstVisiblePosition();
+                    previousTop = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
+                }
+                if (browsingHistory) {
+                    currentMessageList.cancelPositionIntent(); stickToLatestMessage = false;
                 }
             }
+            @Override public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
+                if (view != currentMessageList || !userId.equals(activeChatUserId)) return;
+                int top = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
+                boolean upward = previousFirst >= 0 && (first < previousFirst
+                    || first == previousFirst && top > previousTop);
+                previousFirst = first; previousTop = top;
+                if (browsingHistory && upward && first <= 2)
+                    requestEarlierChatMessages(userId, (ChatMessageList) view);
+            }
         });
-        refreshChatMessages();
+    }
+
+    private void requestEarlierChatMessages(String peer, ChatMessageList list) {
+        // Adapter callbacks can precede the next layout's ID restore. That
+        // restore is still part of the current page's presentation transaction.
+        if (destroyed || list != currentMessageList || !peer.equals(activeChatUserId)
+            || earlierPresentationPending || list.hasPendingHistoryRestore() || session.isLoadingMessages(peer)) return;
+        int cached = session.chatState().messagesWith(peer).size();
+        if (cached > messageWindowSize) {
+            earlierPresentationPending = true;
+            messageWindowSize = Math.min(cached, messageWindowSize + 20);
+            refreshChatMessages();
+        } else if (session.hasEarlierMessages(peer)) {
+            earlierPresentationPending = true;
+            if (session.loadEarlierMessages(peer)) messageWindowSize += 20;
+            else earlierPresentationPending = false;
+        }
     }
 
     private void renderGroupDetail(String groupId) {
         RemoteIMGroup group = session.group(groupId);
         if (group == null) { activeGroupId = null; renderConversationList(); return; }
         renderedGroupId = groupId;
+        if (groupRows != null && groupAnchorLayout != null) groupRows.removeOnLayoutChangeListener(groupAnchorLayout);
+        groupAnchorLayout = null; groupHistoryPending = false;
+        groupWindowStartId = null;
+        groupHistoryDemand++; groupRenderGeneration++; groupScrollGeneration++;
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -2601,9 +2649,17 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         groupRows.setPadding(dp(16),dp(12),dp(16),dp(16));
         groupScroll.addView(groupRows,matchWrap());
         groupScroll.setOnScrollChangeListener((view,scrollX,scrollY,oldX,oldY) -> {
-            if (groupRows == null || groupScroll == null) return;
+            if (groupRows == null || view != groupScroll || !groupId.equals(activeGroupId)
+                || restoringGroupScroll) return;
+            groupScrollGeneration++;
             groupStickToLatest = scrollY >= Math.max(0,groupRows.getHeight()
                 - groupScroll.getHeight() - dp(48));
+            if (scrollY < oldY && scrollY <= dp(120)) requestEarlierGroupMessages(groupId, groupScroll);
+        });
+        groupScroll.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                || event.getActionMasked() == android.view.MotionEvent.ACTION_MOVE) groupScrollGeneration++;
+            return false;
         });
         content.addView(groupScroll,new LinearLayout.LayoutParams(-1,0,1));
 
@@ -2649,40 +2705,70 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             groupStickToLatest = true;
         });
         content.addView(composer,matchWrap());
-        groupFirstRenderedId = null;
         renderGroupRows();
-        groupScroll.post(() -> { if (groupScroll != null) groupScroll.fullScroll(View.FOCUS_DOWN); });
+    }
+
+    private void requestEarlierGroupMessages(String id, ScrollView expectedScroll) {
+        if (destroyed || expectedScroll != groupScroll || !id.equals(activeGroupId)
+            || groupHistoryPending || session.isLoadingGroupMessages(id)) return;
+        int cached = session.groupMessages(id).size();
+        if (cached <= groupWindowSize && !session.hasEarlierGroupMessages(id)) return;
+        groupHistoryPending = true; groupStickToLatest = false;
+        long demand = ++groupHistoryDemand;
+        String owner = session.chatState().ownerUserId();
+        int account = session.accountGeneration();
+        if (cached > groupWindowSize) {
+            groupWindowSize = Math.min(cached, groupWindowSize + 20);
+            // Finish the current scroll callback before mutating its child tree.
+            // The render captures the live reading anchor, never an old request anchor.
+            expectedScroll.post(() -> {
+                if (destroyed || demand != groupHistoryDemand || expectedScroll != groupScroll
+                    || !id.equals(activeGroupId) || account != session.accountGeneration()
+                    || !owner.equals(session.chatState().ownerUserId())) return;
+                renderGroupRows();
+            });
+        } else {
+            groupWindowSize += 20;
+            session.loadGroupMessages(id, false);
+        }
     }
 
     private void renderGroupRows() {
         if (groupRows == null || groupScroll == null || activeGroupId == null) return;
         String id = activeGroupId;
         List<RemoteIMGroupMessage> all = session.groupMessages(id);
-        List<RemoteIMGroupMessage> messages = all.subList(
-            Math.max(0,all.size() - groupWindowSize),all.size());
-        int oldHeight = groupRows.getHeight();
-        int oldScrollY = groupScroll.getScrollY();
-        String firstId = messages.isEmpty() ? null : messages.get(0).id();
-        boolean prepended = false;
-        if (groupFirstRenderedId != null) for (int index = 1; index < messages.size(); index++)
-            if (groupFirstRenderedId.equals(messages.get(index).id())) { prepended = true; break; }
-        groupFirstRenderedId = firstId;
-        groupRows.removeAllViews();
-        if (all.size() > groupWindowSize || session.hasEarlierGroupMessages(id)
-            || session.isLoadingGroupMessages(id)
-            && messages.isEmpty()) {
-            TextView load = MaiChatTheme.label(this,
-                session.isLoadingGroupMessages(id) ? "正在加载…" : "加载更早消息", MaiChatTypographyTokens.Role.DETAIL,MaiChatTheme.LINK);
-            load.setGravity(Gravity.CENTER);
-            load.setContentDescription("加载更早群消息");
-            load.setEnabled(!session.isLoadingGroupMessages(id));
-            load.setOnClickListener(view -> {
-                groupWindowSize += 20;
-                if (all.size() > groupWindowSize - 20) renderGroupRows();
-                else session.loadGroupMessages(id,false);
-            });
-            groupRows.addView(load,match(dp(48)));
+        int first = Math.max(0, all.size() - groupWindowSize);
+        if (groupWindowStartId != null) {
+            for (int index = 0; index < all.size(); index++) if (groupWindowStartId.equals(all.get(index).id())) {
+                first = Math.min(first, index); break;
+            }
         }
+        List<RemoteIMGroupMessage> messages = all.subList(first, all.size());
+        // A live append cannot evict the first row of an already browsed page.
+        // Only a new conversation/clear may replace this loaded-window boundary.
+        groupWindowStartId = messages.isEmpty() ? null : messages.get(0).id();
+        groupWindowSize = Math.max(groupWindowSize, messages.size());
+        String anchor = "";
+        int anchorTop = 0;
+        for (int index = 0; index < groupRows.getChildCount(); index++) {
+            View child = groupRows.getChildAt(index);
+            if (child.getTag() instanceof String && ((String) child.getTag()).startsWith("group-message:")
+                && child.getBottom() > groupScroll.getScrollY()) {
+                anchor = (String) child.getTag();
+                anchorTop = child.getTop() - groupScroll.getScrollY();
+                break;
+            }
+        }
+        final String visibleAnchor = anchor;
+        final int visibleTop = anchorTop;
+        final boolean following = groupStickToLatest;
+        final long scrollIntent = groupScrollGeneration, render = ++groupRenderGeneration;
+        final String owner = session.chatState().ownerUserId();
+        final int account = session.accountGeneration();
+        final LinearLayout rows = groupRows;
+        final ScrollView scroll = groupScroll;
+        if (groupAnchorLayout != null) rows.removeOnLayoutChangeListener(groupAnchorLayout);
+        groupRows.removeAllViews();
         if (messages.isEmpty() && !session.isLoadingGroupMessages(id)) {
             TextView empty = MaiChatTheme.text(this,"群聊已创建，发条消息开始聊天吧", MaiChatTypographyTokens.Role.DETAIL,
                 MaiChatTheme.SECONDARY);
@@ -2692,6 +2778,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         for (RemoteIMGroupMessage message : messages) {
             boolean outgoing = message.senderId().equals(session.chatState().ownerUserId());
             LinearLayout outer = new LinearLayout(this);
+            outer.setTag("group-message:" + message.id());
             outer.setOrientation(LinearLayout.VERTICAL);
             outer.setGravity(outgoing ? Gravity.END : Gravity.START);
             LinearLayout.LayoutParams outerParams = matchWrap();
@@ -2722,27 +2809,50 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             time.setGravity(outgoing ? Gravity.END : Gravity.START);
             outer.addView(time,matchWrap());
         }
-        if (groupStickToLatest) {
-            groupScroll.post(() -> {
-                if (id.equals(activeGroupId) && groupScroll != null)
-                    groupScroll.fullScroll(View.FOCUS_DOWN);
-            });
-        } else if (prepended) {
-            groupRows.post(() -> {
-                if (id.equals(activeGroupId) && groupScroll != null)
-                    groupScroll.scrollTo(0,oldScrollY + Math.max(0,groupRows.getHeight() - oldHeight));
-            });
-        }
+        // Restore by message identity after ordinary layout, before drawing.
+        // Height deltas cannot identify a row when live messages or text wrap change.
+        groupAnchorLayout = new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View view, int l, int t, int r, int b,
+                    int oldL, int oldT, int oldR, int oldB) {
+                rows.removeOnLayoutChangeListener(this);
+                if (groupAnchorLayout == this) groupAnchorLayout = null;
+                if (destroyed || rows != groupRows || scroll != groupScroll || !id.equals(activeGroupId)
+                    || render != groupRenderGeneration || account != session.accountGeneration()
+                    || !owner.equals(session.chatState().ownerUserId()) || scrollIntent != groupScrollGeneration) return;
+                restoringGroupScroll = true;
+                try {
+                    if (following) scroll.fullScroll(View.FOCUS_DOWN);
+                    else if (!visibleAnchor.isEmpty()) {
+                        for (int index = 0; index < rows.getChildCount(); index++) {
+                            View child = rows.getChildAt(index);
+                            if (visibleAnchor.equals(child.getTag())) {
+                                scroll.scrollTo(0, child.getTop() - visibleTop); break;
+                            }
+                        }
+                    }
+                } finally { restoringGroupScroll = false; }
+            }
+        };
+        rows.addOnLayoutChangeListener(groupAnchorLayout);
+        if (!session.isLoadingGroupMessages(id)) groupHistoryPending = false;
     }
 
     private void refreshChatMessages() {
         if (currentMessageList == null || activeChatUserId == null) return;
+        String owner = session.chatState().ownerUserId();
+        int epoch = session.conversationHistoryEpoch(activeChatUserId);
+        if (!owner.equals(chatHistoryOwner) || epoch != chatHistoryEpoch) {
+            chatHistoryOwner = owner; chatHistoryEpoch = epoch;
+            earlierPresentationPending = false;
+            messageWindowSize = 20; messageWindowStartId = null;
+        }
         if (waitingForChatEntry && session.isLoadingMessages(activeChatUserId)) {
             currentMessageList.setVisibility(View.INVISIBLE); chatEmptyState.setVisibility(View.GONE); return;
         }
         String peer = activeChatUserId;
         ChatMessageList list = currentMessageList;
         long request = ++presentationRequest;
+        int account = session.accountGeneration();
         List<RemoteIMMessage> all = session.chatState().messagesWith(peer);
         List<RemoteIMMessage> values = new ArrayList<>();
         int first = messageSearchTargetId != null ? 0 : Math.max(0, all.size() - messageWindowSize);
@@ -2772,8 +2882,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 sources.add(new MarkdownRenderer.Presentation(
                         message.text(), usesInlineDate(message) ? message.createdAtMillis() : null));
         }
-        MarkdownRenderer.preparePresentations(sources, () -> !destroyed && request == presentationRequest, () -> {
-            if (list != currentMessageList || !peer.equals(activeChatUserId)) return;
+        MarkdownRenderer.preparePresentations(sources, () -> !destroyed && request == presentationRequest
+            && account == session.accountGeneration() && epoch == session.conversationHistoryEpoch(peer), () -> {
+            if (list != currentMessageList || !peer.equals(activeChatUserId)
+                || !owner.equals(session.chatState().ownerUserId())) return;
             RemoteIMActivitySignal activity = session.activity(peer);
             visibleApprovalStates = RemoteIMApprovalDisplayPolicy.statesFor(values);
             list.update(values, activity,
@@ -2786,6 +2898,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             waitingForChatEntry = false;
             if (!values.isEmpty()) messageWindowStartId = values.get(0).id();
             messageWindowSize = Math.max(messageWindowSize, values.size());
+            if (!session.isLoadingMessages(peer)) earlierPresentationPending = false;
             if (!session.isLoadingMessages(peer)) stickToLatestMessage = false;
             if (messageSearchTargetId != null) {
                 messageSearchTargetId = null;

@@ -99,6 +99,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private final Map<String, String> drafts = new HashMap<>();
     private final Map<String, List<AIAssistantController.ImportedFile>> attachments = new HashMap<>();
     private final Map<String, Integer> pendingMediaImports = new HashMap<>();
+    private List<AIAssistantController.ImportedFile> renderedAttachmentFiles = Collections.emptyList();
+    private String renderedAttachmentOwner = "";
+    private int renderedAttachmentPending = -1;
     private final Set<String> deletedSessions = new HashSet<>();
     private final Set<String> remoteAttachmentTargets = new HashSet<>();
     private final Set<String> expanded = new HashSet<>();
@@ -113,9 +116,13 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         new AIAssistantToolJsonCache(256 * 1024, JSONObject::new);
     private List<JSONObject> messages = Collections.emptyList();
     private boolean following = true;
-    private String olderAnchorId = "";
-    private int olderAnchorTop;
-    private final Button older;
+    private boolean historyScrolling, olderRequestPending, olderReadFinished, applyingMessages;
+    private int previousHistoryFirst = -1, previousHistoryTop;
+    private long historyDemandGeneration, historyScrollGeneration;
+    private volatile long messagePreparation;
+    private boolean preparingMessages;
+    private String preparingOwner = "";
+    private int preparingHash, preparingLength;
     private boolean visibleToUser = true;
     private File pendingCameraFile;
     private Consumer<String> pendingAgentCamera, pendingAgentMusic;
@@ -163,11 +170,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         public void run() {
             if (!isAttachedToWindow() || !visibleToUser)
                 return;
-            for (int i = 0; i < list.getChildCount(); ++i) {
-                View row = list.getChildAt(i);
-                if (row instanceof MessageRow)
-                    ((MessageRow) row).updateTime();
-            }
+            updateVisibleMessageTimes();
             postDelayed(this, 1000);
         }
     };
@@ -299,35 +302,33 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         // 内容保留留白，滚动指示条独立贴视图边缘，与 iOS 的全宽滚动区域一致。
         list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
         list.setClipToPadding(false);
-        older = button("显示更早消息", "显示更早消息", v -> {
-            if (state == null || state.data.optBoolean("loadingOlder")) return;
-            int first = list.getFirstVisiblePosition();
-            int index = Math.max(0, first - list.getHeaderViewsCount());
-            int child = Math.max(0, list.getHeaderViewsCount() - first);
-            View row = list.getChildAt(child);
-            olderAnchorId = index < messages.size() ? displayMessageId(messages.get(index)) : "";
-            olderAnchorTop = row == null ? 0 : row.getTop() - list.getPaddingTop();
-            following = false; pendingLatestSession = "";
-            String owner = messageOwner(state);
-            controller.loadOlder(success -> {
-                if (owner.equals(messageOwner(state)) && !success) olderAnchorId = "";
-            });
-        });
-        // 首次快照尚未返回时不能显示历史入口；只在确认有更早消息后再露出。
-        older.setVisibility(GONE);
-        list.addHeaderView(older, null, false);
         list.setAdapter(adapter);
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(AbsListView view, int scrollState) {
+                historyScrolling = scrollState != SCROLL_STATE_IDLE;
+                if (scrollState == SCROLL_STATE_TOUCH_SCROLL) {
+                    // The first user movement may precede an onScroll callback
+                    // after a new/cleared page. Start from the actual viewport.
+                    previousHistoryFirst = view.getFirstVisiblePosition();
+                    previousHistoryTop = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
+                }
                 if (scrollState != SCROLL_STATE_IDLE) {
                     following = false;
                     pendingLatestSession = "";
+                    list.cancelHistoryRestore();
                 } else if (atBottom())
                     following = true;
             }
             @Override
-            public void onScroll(AbsListView view, int first, int count, int total) {}
+            public void onScroll(AbsListView view, int first, int count, int total) {
+                int top = view.getChildCount() == 0 ? 0 : view.getChildAt(0).getTop();
+                boolean upward = previousHistoryFirst >= 0 && (first < previousHistoryFirst
+                    || first == previousHistoryFirst && top > previousHistoryTop);
+                previousHistoryFirst = first; previousHistoryTop = top;
+                if (historyScrolling && upward && first <= 2 && !applyingMessages && !list.restoringHistory)
+                    requestOlderHistory();
+            }
         });
         list.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (following && b - t != ob - ot)
@@ -628,6 +629,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     void setForeground(boolean value) {
         visibleToUser = value;
+        if (!value) resetHistoryDemand();
         if (!value) dismissTaskDialog();
         if (browser != null) browser.setVisible(value);
         if (!value && sessionDrawerHost != null) {
@@ -656,6 +658,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         if (browser != null) browser.sessionChanged(next.selected, next.remoteSession != null);
         if (next.remoteSession != null) remoteAttachmentTargets.add(next.selected);
         boolean changedSession = !messageOwner(state).equals(messageOwner(next));
+        JSONArray nextRows = next.data.optJSONArray("messages");
+        boolean cleared = !messages.isEmpty() && (nextRows == null || nextRows.length() == 0)
+            || state != null && state.data.optLong("historyResetGeneration")
+                != next.data.optLong("historyResetGeneration");
+        if (changedSession || cleared) resetHistoryDemand();
+        if (cleared && !changedSession) { following = true; pendingLatestSession = next.selected; }
         if (taskDialog != null && (changedSession
                 || taskDialogAccountGeneration != MaiChatAuthClient.shared(activity).accountSessionGeneration()))
             dismissTaskDialog();
@@ -686,7 +694,6 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 quotedMessage = null;
                 quoteSession = "";
             }
-            olderAnchorId = "";
             expanded.clear();
             following = true;
             pendingLatestSession = selected;
@@ -727,10 +734,19 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         updateAttachments();
         updateQuote();
         updateMessages();
+        // Retry-only snapshots keep the same message fingerprint, rows and
+        // reading anchor. Update only mounted metadata, before another layout.
+        updateVisibleMessageTimes();
         refreshVisibleRemoteImages();
         updatePending();
         refreshSessionDrawer();
         updateActionMenu();
+    }
+    private void updateVisibleMessageTimes() {
+        for (int index = 0; index < list.getChildCount(); index++) {
+            View row = list.getChildAt(index);
+            if (row instanceof MessageRow) ((MessageRow) row).updateTime();
+        }
     }
     private void probeVideoCircle() {
         videoCircleAccount = MaiChatAuthClient.shared(activity).accountId();
@@ -748,12 +764,12 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     private void updateMessages() {
         if (state == null)
             return;
-        older.setVisibility(state.data.optBoolean("hasOlderMessages") ? VISIBLE : GONE);
-        older.setEnabled(!state.data.optBoolean("loadingOlder"));
         if (renderedMessagesSession.equals(messageOwner(state))
             && renderedMessageHash == state.messageHash
-            && renderedMessageLength == state.messageLength
-            && (olderAnchorId.isEmpty() || state.data.optBoolean("loadingOlder")))
+            && renderedMessageLength == state.messageLength)
+            return;
+        if (preparingMessages && preparingOwner.equals(messageOwner(state))
+            && preparingHash == state.messageHash && preparingLength == state.messageLength)
             return;
         JSONArray array = AIAssistantQuestionConversation.messages(state.data.optJSONArray("messages"),
             state.data.optJSONArray("questionMessages"), state.data.optJSONArray("questions"),
@@ -761,48 +777,128 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         int count = array.length();
         List<JSONObject> next = new ArrayList<>();
         for (int i = 0; i < count; i++) next.add(array.optJSONObject(i));
+        AIAssistantController.State snapshot = state;
+        String owner = messageOwner(snapshot);
+        long preparation = ++messagePreparation;
+        List<MarkdownRenderer.Presentation> sources = new ArrayList<>();
+        if (olderRequestPending && !snapshot.data.optBoolean("loadingOlder")) {
+            Set<String> known = new HashSet<>();
+            for (JSONObject message : messages) known.add(displayMessageId(message));
+            Set<String> needed = new LinkedHashSet<>();
+            int first = Math.max(0, list.getFirstVisiblePosition());
+            for (int index = first; index < Math.min(messages.size(), first + 24); index++)
+                needed.add(displayMessageId(messages.get(index)));
+            for (JSONObject message : next) {
+                if (message.optString("role").equals("user")
+                    || known.contains(displayMessageId(message)) && !needed.contains(displayMessageId(message))) continue;
+                JSONArray parts = message.optJSONArray("parts");
+                if (parts != null) for (int index = 0; index < parts.length(); index++) {
+                    JSONObject part = parts.optJSONObject(index);
+                    if (part != null && part.optString("kind").equals("text") && !part.optString("text").isEmpty())
+                        sources.add(new MarkdownRenderer.Presentation(part.optString("text"), null));
+                }
+            }
+        }
+        preparingMessages = !sources.isEmpty();
+        preparingOwner = owner; preparingHash = snapshot.messageHash; preparingLength = snapshot.messageLength;
+        if (preparingMessages) {
+            // SQL/remote reads already finish on the controller worker. Prepare
+            // only this bounded added page and the current viewport before bind.
+            MarkdownRenderer.preparePresentations(sources,
+                () -> visibleToUser && preparation == messagePreparation,
+                () -> {
+                    if (preparation == messagePreparation && owner.equals(messageOwner(state))
+                        && snapshot.messageHash == state.messageHash && snapshot.messageLength == state.messageLength)
+                        applyPreparedMessages(next, snapshot);
+                });
+        } else applyPreparedMessages(next, snapshot);
+    }
+    private void applyPreparedMessages(List<JSONObject> next, AIAssistantController.State snapshot) {
+        String owner = messageOwner(snapshot);
+        if (!owner.equals(messageOwner(state))) return;
+        // Capture at publication, after any scrolling performed while IO/parsing
+        // was pending. A request-time anchor would replay an obsolete gesture.
+        String anchor = "";
+        int top = 0;
+        int first = list.getFirstVisiblePosition();
+        if (!following && renderedMessagesSession.equals(owner) && first < messages.size() && list.getChildCount() > 0) {
+            anchor = displayMessageId(messages.get(first));
+            top = list.getChildAt(0).getTop() - list.getPaddingTop();
+        }
+        preparingMessages = false;
+        applyingMessages = true;
         messages = next;
         // 欢迎能力目录从顶部阅读，消息仍保留底部跟随；两者共用同一滚动容器。
         boolean welcome = next.isEmpty();
         list.setStackFromBottom(!welcome);
         list.setPadding(dp(welcome ? 16 : 24), dp(welcome ? 0 : 18),
             dp(welcome ? 16 : 24), dp(24));
-        renderedMessagesSession = messageOwner(state);
-        renderedMessageHash = state.messageHash;
-        renderedMessageLength = state.messageLength;
+        renderedMessagesSession = owner;
+        renderedMessageHash = snapshot.messageHash;
+        renderedMessageLength = snapshot.messageLength;
         adapter.notifyDataSetChanged();
-        // 按稳定消息 ID 与行内像素位置还原前插锚点，不能把用户拉回最新消息。
-        if (!olderAnchorId.isEmpty() && !state.data.optBoolean("loadingOlder")) {
-            String anchor = olderAnchorId, owner = messageOwner(state);
-            int top = olderAnchorTop;
-            olderAnchorId = "";
-            for (int i = 0; i < next.size(); i++) if (anchor.equals(displayMessageId(next.get(i)))) {
-                final int position = i + list.getHeaderViewsCount();
-                list.post(() -> { if (owner.equals(messageOwner(state))) list.setSelectionFromTop(position, top); });
-                break;
-            }
-        }
+        if (!anchor.isEmpty()) list.restoreHistory(anchor, top, owner);
+        applyingMessages = false;
+        finishOlderPresentation();
         if (following)
             locateLatest();
         if (!next.isEmpty() && selected.equals(pendingLatestSession)) {
             String target = selected;
             pendingLatestSession = "";
             list.post(() -> {
-                if (!target.equals(selected)) return;
+                if (!target.equals(selected) || !following) return;
                 following = true;
                 list.setSelection(list.getCount() - 1);
                 locateLatest();
             });
         }
     }
+    private void requestOlderHistory() {
+        // Do not interpret a temporary adapter position as another gesture
+        // while the current page still owes its normal-layout anchor restore.
+        if (!visibleToUser || state == null || state.selected.isEmpty() || olderRequestPending
+            || preparingMessages || list.hasPendingHistoryRestore() || state.data.optBoolean("loadingOlder")
+            || !state.data.optBoolean("hasOlderMessages")) return;
+        olderRequestPending = true; olderReadFinished = false;
+        following = false; pendingLatestSession = "";
+        long demand = ++historyDemandGeneration;
+        String owner = messageOwner(state);
+        controller.loadOlder(success -> {
+            if (demand != historyDemandGeneration || !owner.equals(messageOwner(state))) return;
+            olderReadFinished = true;
+            if (!success) olderRequestPending = false;
+            else finishOlderPresentation();
+        });
+    }
+    private void finishOlderPresentation() {
+        if (olderReadFinished && !preparingMessages && state != null && !state.data.optBoolean("loadingOlder")
+            && renderedMessagesSession.equals(messageOwner(state)) && renderedMessageHash == state.messageHash
+            && renderedMessageLength == state.messageLength) olderRequestPending = false;
+    }
+    private void resetHistoryDemand() {
+        historyDemandGeneration++; messagePreparation++;
+        olderRequestPending = false; olderReadFinished = false; preparingMessages = false;
+        previousHistoryFirst = -1; historyScrollGeneration++;
+        if (list != null) list.cancelHistoryRestore();
+    }
     private static String displayMessageId(JSONObject message) {
         return message.optString("displayId", message.optString("id"));
     }
+    private File displayFile(String path) {
+        AIAssistantController.DisplayFile file = state == null ? null : state.displayFiles.get(path);
+        return file != null && file.regular && !file.path.isEmpty() ? new File(file.path) : null;
+    }
+    private long displayFileBytes(String path) {
+        AIAssistantController.DisplayFile file = state == null ? null : state.displayFiles.get(path);
+        return file == null ? 0 : file.bytes;
+    }
     private static String messageOwner(AIAssistantController.State value) {
         if (value == null) return "";
-        if (value.remoteSession == null) return "local:" + value.selected;
-        return new JSONArray().put(value.remoteSession.optString("device_slot"))
-            .put(value.remoteSession.optString("login_session_id")).put(value.selected).toString();
+        String owner = value.remoteSession == null ? "local:" + value.selected
+            : new JSONArray().put(value.remoteSession.optString("device_slot"))
+                .put(value.remoteSession.optString("login_session_id")).put(value.selected).toString();
+        return owner + "\0" + value.data.optString("remoteImageAccountId") + "\0"
+            + value.data.optLong("remoteImageAccountGeneration");
     }
     private boolean atBottom() {
         if (list.getCount() == 0)
@@ -815,8 +911,36 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         list.showLatestContent();
     }
     private final class LatestMessageList extends ListView {
+        private String restoreId = "", restoreOwner = "";
+        private int restoreTop;
+        private long restoreScrollGeneration;
+        private boolean restoringHistory;
         LatestMessageList() {
             super(activity);
+        }
+        void restoreHistory(String id, int top, String owner) {
+            restoreId = id; restoreTop = top; restoreOwner = owner;
+            restoreScrollGeneration = historyScrollGeneration;
+            requestLayout();
+        }
+        boolean hasPendingHistoryRestore() { return !restoreId.isEmpty(); }
+        void cancelHistoryRestore() { restoreId = ""; historyScrollGeneration++; }
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                || event.getActionMasked() == MotionEvent.ACTION_MOVE && !restoreId.isEmpty()) cancelHistoryRestore();
+            return super.onTouchEvent(event);
+        }
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            if (restoreId.isEmpty()) return;
+            String id = restoreId; restoreId = "";
+            if (!restoreOwner.equals(messageOwner(state)) || restoreScrollGeneration != historyScrollGeneration) return;
+            for (int index = 0; index < messages.size(); index++) if (id.equals(displayMessageId(messages.get(index)))) {
+                restoringHistory = true;
+                try { setSelectionFromTop(index, restoreTop); layoutChildren(); }
+                finally { restoringHistory = false; }
+                break;
+            }
         }
         // 短消息使用系统的底部堆叠；当最后一条消息本身高于视口时，必须等真实行高
         // 可用后设置负偏移，才能看到该消息末尾，不能按字符数估算高度。
@@ -1039,6 +1163,16 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     // 只重绘当前会话的横向草稿托盘；缩略图、序号和移除操作都绑定同一份附件列表。
     private void updateAttachments() {
         if (attachmentTray == null) return;
+        List<AIAssistantController.ImportedFile> files = currentAttachments();
+        int pendingCount = pendingMediaImports.getOrDefault(selected, 0);
+        String owner = messageOwner(state);
+        // A history-only state change must not re-resolve the same unsent media
+        // or replace its mounted thumbnail. Import/removal/owner changes rebind.
+        if (!voiceMode && owner.equals(renderedAttachmentOwner) && files.equals(renderedAttachmentFiles)
+            && pendingCount == renderedAttachmentPending) return;
+        renderedAttachmentOwner = owner;
+        renderedAttachmentFiles = new ArrayList<>(files);
+        renderedAttachmentPending = pendingCount;
         attachmentTray.removeAllViews();
         if (!currentAttachments().isEmpty() && voiceMode) setVoiceMode(false);
         composer.setHint(currentAttachments().isEmpty() ? "可按住转文字" : "添加说明（可选）");
@@ -1111,7 +1245,6 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             params.setMargins(0, dp(4), dp(6), dp(4));
             attachmentTray.addView(chip, params);
         }
-        int pendingCount = pendingMediaImports.getOrDefault(selected, 0);
         if (pendingCount > 0) {
             TextView loading = text("正在添加媒体（" + pendingCount + "）…", MaiChatTypographyTokens.Role.METADATA,
                 MaiChatTheme.SECONDARY);
@@ -2814,6 +2947,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private final class MessageRow extends LinearLayout {
         JSONObject message;
+        String owner = "";
         String key = "";
         final Map<String, TextView> parts = new HashMap<>();
         // 正文独立保留混排容器；用户气泡、工具摘要和展开详情继续使用既有 TextView 路径。
@@ -2839,6 +2973,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         }
         void bind(JSONObject value) {
             message = value;
+            owner = messageOwner(state);
             if (value == null) {
                 if (!key.equals("empty")) {
                     key = "empty";
@@ -2920,7 +3055,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             if (inlineMedia != null)
                 for (int i = 0; i < inlineMedia.length(); i++) {
                     JSONObject item = inlineMedia.optJSONObject(i);
-                    if (item != null) structure.append(item.optString("path"));
+                    if (item != null) structure.append(item.optString("path"))
+                        .append(displayFile(item.optString("path")) != null);
                 }
             boolean outgoing = value.optString("role").equals("user");
             if (!key.equals(structure.toString())) {
@@ -3216,6 +3352,11 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         }
                     }
                     status = text("", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
+                    // Runtime progress occupies the existing metadata line; a
+                    // long wait/count must not grow a historical row or displace
+                    // its reading anchor on narrow screens or larger fonts.
+                    status.setSingleLine(true);
+                    status.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     LinearLayout footer = row();
                     footer.setGravity(Gravity.CENTER_VERTICAL);
                     footer.addView(status, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
@@ -3251,7 +3392,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     if (part.optString("kind").equals("text")) body.append(part.optString("text"));
                     if (part.optString("kind").equals("image")) {
                         ImageView image = imageParts.get(part.optString("id"));
-                        File file = controller.workspaceFile(part.optString("path"));
+                        File file = displayFile(part.optString("path"));
                         if (image != null && file != null) {
                             MessageImageLoader.load(file.getPath(), dp(220), dp(150), image,
                                 () -> image.setContentDescription("图片无法显示"));
@@ -3264,9 +3405,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                     }
                     if (part.optString("kind").equals("video")) {
                         LinearLayout card = videoParts.get(part.optString("id"));
-                        File file = controller.workspaceFile(part.optString("path"));
+                        File file = displayFile(part.optString("path"));
                         if (card != null) {
-                            boolean playable = file != null && file.isFile();
+                            boolean playable = file != null;
                             if (playable && !file.getPath().equals(card.getTag())) {
                                 card.setTag(file.getPath());
                                 showAgentMediaCard(card, file, "video", "");
@@ -3350,9 +3491,9 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                         Button diagnosticCard = diagnosticCards.get(id);
                         if (diagnosticCard != null) {
                             String path = diagnosticPathFromToolOutput(part);
-                            File report = path == null ? null : controller.workspaceFile(path);
-                            boolean available = report != null && report.isFile()
-                                && report.length() > 0 && report.length() <= 20L * 1024 * 1024;
+                            File report = path == null ? null : displayFile(path);
+                            long bytes = path == null ? 0 : displayFileBytes(path);
+                            boolean available = report != null && bytes > 0 && bytes <= 20L * 1024 * 1024;
                             diagnosticCard.setVisibility(available ? VISIBLE : GONE);
                             if (available) {
                                 diagnosticCard.setTag(path);
@@ -3394,8 +3535,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                             JSONObject artifact = mediaFromToolOutput(part);
                             String path = artifact == null ? "" : artifact.optString("path");
                             String type = artifact == null ? "" : artifact.optString("type");
-                            File file = path.isEmpty() ? null : controller.workspaceFile(path);
-                            boolean available = file != null && file.isFile();
+                            File file = path.isEmpty() ? null : displayFile(path);
+                            boolean available = file != null;
                             mediaCard.setVisibility(available ? VISIBLE : GONE);
                             if (available && !file.getPath().equals(mediaCard.getTag())) {
                                 mediaCard.setTag(file.getPath());
@@ -3499,7 +3640,8 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
                 String path = item.optString("path");
                 String kind = item.optString("kind");
                 if (path.isEmpty()) continue;
-                File file = new File(path);
+                File file = displayFile(path);
+                if (file == null) continue;
                 if (kind.equals("audio")) {
                     LinearLayout audio = column();
                     audio.setTag(path);
@@ -3521,10 +3663,17 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             if (status == null || message == null)
                 return;
             long done = message.optLong("completed"), start = message.optLong("created");
-            status.setText(message.optBoolean("active")
+            AIAssistantController.ModelRetry retry = controller.modelRetry(state);
+            boolean showRetry = retry != null && owner.equals(messageOwner(state))
+                && state.retryMessageId.equals(message.optString("id"))
+                && message.optBoolean("active") && !message.optBoolean("questionProjection")
+                && !message.optBoolean("fragmentContinues");
+            String value = showRetry ? retry.text() : message.optBoolean("active")
                     ? "正在思考 · " + Math.max(0, (System.currentTimeMillis() - start) / 1000) + " 秒"
                     : done == 0 ? "已中断 · 复制"
-                                : "用时 " + Math.max(0, (done - start) / 1000) + " 秒 · 复制");
+                                : "用时 " + Math.max(0, (done - start) / 1000) + " 秒 · 复制";
+            if (!value.contentEquals(status.getText())) status.setText(value);
+            status.setContentDescription(value);
         }
     }
     // 只改变绘制样式；底层文字和可访问描述仍保留原状态/工具名，不影响复制或分组。
@@ -4156,7 +4305,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             publishLayout.topMargin = dp(8);
             container.addView(publish, publishLayout);
         }
-        if (type.equals("video") && completedPart != null && file != null && file.isFile() &&
+        if (type.equals("video") && completedPart != null && file != null &&
             activity instanceof MainActivity) {
             String cloudAccount = MaiChatAuthClient.shared(activity).accountId();
             Button saveCloud = button("保存到我的云盘", "将这段视频私密保存到自己的云盘",

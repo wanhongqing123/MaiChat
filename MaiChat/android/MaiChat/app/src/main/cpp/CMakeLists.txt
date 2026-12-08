@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(../../../../../../MobileAgentAdapter mobile)
 add_library(maichat_agent SHARED MaiAgentJni.cpp MaiChatAuthJni.cpp
+  MaiMarkdownJni.cpp ../../../../../../Presentation/Markdown/MaiMarkdown.c
   MaiAndroidNetworkRouteJni.cpp
   MaiAppStorageJni.cpp
   MaiRemoteToolEventsJni.cpp
@@ -15,6 +16,7 @@ add_library(maichat_agent SHARED MaiAgentJni.cpp MaiChatAuthJni.cpp
   media/MaiImageDecodeJni.cpp media/MaiFfplayJni.cpp
   media/TencentRealtimeSpeechWebSocketJni.cpp)
 target_include_directories(maichat_agent PRIVATE
+  ../../../../../../Presentation/Markdown
   ../../../../../../Network
   ../../../../../../Media
   ../../../../../../Portrait
@@ -22,7 +24,7 @@ target_include_directories(maichat_agent PRIVATE
   ../../../../../../SessionSync
   ../../../../../../../MaiAgent/third_party/nlohmann
   ../../../../../../../MaiAgent/include)
-target_link_libraries(maichat_agent PRIVATE maichat_mobile mai_session_im mai_curl_download
+target_link_libraries(maichat_agent PRIVATE maichat_mobile mai_session_im mai_curl_download mai_md4c
   mai_video_circle_client mai_cloud_drive_client mai_cloud_vod mai_avatar_client CURL::libcurl maichat_ffplay_hosted
   jnigraphics android log)
 if(TARGET maiagent_obs_gles)

@@ -30,7 +30,7 @@ android {
         applicationId "com.kongshang.maichat"
         minSdk 26
         targetSdk 34
-        versionCode 299
+        versionCode 300
         versionName "4.0.4"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -267,7 +267,6 @@ dependencies {
     implementation "io.noties.markwon:ext-tables:4.6.2"
     implementation "io.noties.markwon:ext-strikethrough:4.6.2"
     implementation "io.noties.markwon:ext-tasklist:4.6.2"
-    implementation "io.noties.markwon:linkify:4.6.2"
 
     implementation "com.google.code.gson:gson:2.8.5"
     implementation "com.tencent.imsdk:imsdk-plus:9.0.7665"
