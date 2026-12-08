@@ -3,10 +3,12 @@
 #include <QJsonObject>
 #include <QWidget>
 #include <functional>
+#include <optional>
 
 #include "model/RemoteIMMessage.h"
 
 class MarkdownLabel;
+class QLabel;
 
 // Canonical IM message row. Local/remote Creator adapters supply the same DTO
 // and callbacks; the renderer knows no SDK, Core, session controller or storage.
@@ -15,14 +17,37 @@ class MarkdownLabel;
 class ConversationMessageView final : public QWidget {
 public:
     enum class ApprovalState { Available, Sending, Sent, Resolved, AutoDeclined };
+    struct Quote {
+        QString targetId;  // Opaque source target: a real Core message ID or real SDK quote ID.
+        QString sender;
+        QString digest;
+    };
+    enum class PermissionChoiceKind { Approve, Remember, Reject };
+    struct PermissionChoice {
+        PermissionChoiceKind kind = PermissionChoiceKind::Reject;
+        QString key;  // The source's actual decision key; the view never parses a wire enum.
+        QString title;
+    };
+    struct Permission {
+        QString targetId;
+        QList<PermissionChoice> choices;
+        ApprovalState state = ApprovalState::Available;
+    };
+    struct PermissionDecision {
+        QString targetId;
+        QString choiceKey;
+    };
     struct Presentation {
         // message.id identifies the stable fragment; actions target logicalMessageId.
         // Adapters project these values without sending/persisting another IM message.
         RemoteIMMessage message;
+        // The transport-specific quote/approval members of message are ignored.
+        // Source adapters fill the ordinary values below with real source IDs.
         QString logicalMessageId;
         QString timestamp;
         QJsonObject toolCard;
-        ApprovalState approval = ApprovalState::Available;
+        std::optional<Quote> quote;
+        std::optional<Permission> permission;
         bool toolExpanded = false;
         int availableWidth = 0;
     };
@@ -37,7 +62,7 @@ public:
         std::function<void(const RemoteIMFileAttachment&)> previewFile;
         std::function<void(const RemoteIMFileAttachment&)> saveFile;
         std::function<void(const QString&)> openQuote;
-        std::function<void(RemoteIMApprovalAction)> approve;
+        std::function<void(const PermissionDecision&)> decidePermission;
         std::function<void(bool)> toolExpansionChanged;
     };
     explicit ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent = nullptr);
@@ -49,13 +74,22 @@ public:
     // and widget identities. No tool is executed from this projection.
     void updateToolCard(const QJsonObject& card);
     void setAvailableWidth(int width);
+    // Rebind retained A→B→A pages without rebuilding content. Leases previously
+    // copied by menus/deferred work permanently expire, even if the same source
+    // identity becomes current again. New interactions use the new binding.
+    // Call on activation/binding changes, not on every streamed content delta.
+    void updateActions(Actions actions);
+    std::function<bool()> actionLease() const;
+    void setTimestamp(const QString& timestamp);
+    void setPermissionState(ApprovalState state);
     static void applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded);
 
 private:
     bool isCurrent() const;
     enum class MediaKind { Image, Voice, Video, File };
     void showMediaMenu(QWidget* source, const QPoint& position, MediaKind kind);
-    QWidget* createQuoteBlock(const RemoteIMMessage& message, QWidget* parent);
+    QWidget* createQuoteBlock(QWidget* parent);
+    void rebuildPermissionControls();
     void beginReplyTo(const RemoteIMMessage&);
     void openForwardDialog(const RemoteIMMessage&);
     void openImagePreview(const QString& path, QWidget* source);
@@ -66,6 +100,10 @@ private:
     Actions actions_;
     QWidget* bubble_ = nullptr;
     MarkdownLabel* text_ = nullptr;
+    QWidget* permissionHost_ = nullptr;
+    QLabel* time_ = nullptr;
+    bool inlineTimestamp_ = false;
+    quint64 actionsEpoch_ = 1;
 };
 
 // Classification is shared with host preview routing; it performs no I/O.

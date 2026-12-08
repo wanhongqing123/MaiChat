@@ -125,11 +125,18 @@ public:
             if (isInteractionCurrent()) QDesktopServices::openUrl(QUrl(href));
         });
 
-        copyOriginalDataAction_ = new QAction(QStringLiteral("复制原始数据"), this);
-        copyOriginalDataAction_->setObjectName(QStringLiteral("copyOriginalDataAction"));
-        connect(copyOriginalDataAction_, &QAction::triggered, this, [this]() {
-            if (isInteractionCurrent()) QApplication::clipboard()->setText(markdown());
-        });
+        resetOriginalAction();
+    }
+    void setInteractionGuard(std::function<bool()> current) override {
+        MarkdownLabel::setInteractionGuard(std::move(current));
+        resetOriginalAction();
+    }
+    void setTimestamp(const QString& timestamp) {
+        setProperty("messageTimestamp", timestamp);
+        setTrailingNote(timestamp.isEmpty() ? QString() : QStringLiteral("  \u00b7 ") + timestamp,
+                        UiPalette::resolveColor(QColor(QStringLiteral("#171717"))),
+                        UiZoom::textPixels(UiZoom::TextRole::Metadata));
+        updateContentHeight();
     }
 
     void setMessageMarkdown(const QString& markdown, const QString& timestamp = {}) {
@@ -159,7 +166,7 @@ protected:
         ActionPopup popup(this);
         const QString anchor = linkAt(event->pos());
         ConversationMessageActions::Callbacks actions;
-        actions.isCurrent = [this] { return isInteractionCurrent(); };
+        actions.isCurrent = interactionGuardSnapshot();
         actions.reply = replyHandler_;
         actions.forward = forwardHandler_;
         actions.copy = [this] {
@@ -186,6 +193,19 @@ public:
     }
 
 private:
+    void resetOriginalAction() {
+        if (copyOriginalDataAction_) {
+            copyOriginalDataAction_->setEnabled(false);
+            copyOriginalDataAction_->setObjectName(QStringLiteral("expiredCopyOriginalDataAction"));
+            copyOriginalDataAction_->deleteLater();
+        }
+        copyOriginalDataAction_ = new QAction(QStringLiteral("复制原始数据"), this);
+        copyOriginalDataAction_->setObjectName(QStringLiteral("copyOriginalDataAction"));
+        const auto current = interactionGuardSnapshot();
+        connect(copyOriginalDataAction_, &QAction::triggered, this, [this, current] {
+            if (current()) QApplication::clipboard()->setText(markdown());
+        });
+    }
     QAction* copyOriginalDataAction_ = nullptr;
     std::function<void()> replyHandler_;
     std::function<void()> forwardHandler_;
@@ -251,17 +271,18 @@ QString ConversationMessageFile::fileSizeText(qint64 bytes) {
     return QStringLiteral("%1 GB").arg(QString::number(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2));
 }
 
-QWidget* ConversationMessageView::createQuoteBlock(const RemoteIMMessage& message, QWidget* parent) {
-    if (!message.hasQuote || message.quote.digest.isEmpty()) return nullptr;
+QWidget* ConversationMessageView::createQuoteBlock(QWidget* parent) {
+    if (!presentation_.quote || presentation_.quote->digest.isEmpty()) return nullptr;
 
-    const QString quoteMsgId = message.quote.msgId;
-    // 只有拿得到原始 SDK 消息 ID 时才做成可点的。没有 ID 的引用块照常显示，
+    const auto& quote = *presentation_.quote;
+    const QString quoteMsgId = quote.targetId;
+    // 只有源提供真实目标 ID 时才做成可点的。没有 ID 的引用块照常显示，
     // 但既不给手型光标也不装点击处理——点了没反应比不可点更让人困惑。
     QWidget* block = quoteMsgId.isEmpty() ? new QWidget(parent) : new ClickableWidget(parent, [this, quoteMsgId] {
-        // Dispatch after the source widget event; the row lifetime fences
-        // the callback if a page switch destroys this message meanwhile.
-        QTimer::singleShot(0, this, [this, quoteMsgId] {
-            if (isCurrent() && actions_.openQuote) actions_.openQuote(quoteMsgId);
+        const auto current = actionLease();
+        const auto callback = actions_.openQuote;
+        QTimer::singleShot(0, this, [current, callback, quoteMsgId] {
+            if (current() && callback) callback(quoteMsgId);
         });
     });
     block->setObjectName(QStringLiteral("messageQuoteBlock"));
@@ -274,10 +295,11 @@ QWidget* ConversationMessageView::createQuoteBlock(const RemoteIMMessage& messag
     bar->setFixedWidth(UiZoom::s(3));
     layout->addWidget(bar);
 
-    const QString sender = message.quote.senderId.trimmed();
+    const QString sender = quote.sender.trimmed();
     auto* text = new ElidedLabel(block);
     text->setObjectName(QStringLiteral("messageQuoteText"));
-    text->setFullText(sender.isEmpty() ? message.quote.digest : sender + QStringLiteral("：") + message.quote.digest);
+    text->setTextFormat(Qt::PlainText);
+    text->setFullText(sender.isEmpty() ? quote.digest : sender + QStringLiteral("：") + quote.digest);
     // 引用块是单行摘要，超出用省略号，绝不让它把气泡撑高。
     text->setWordWrap(false);
     text->setTextInteractionFlags(Qt::NoTextInteraction);
@@ -286,7 +308,7 @@ QWidget* ConversationMessageView::createQuoteBlock(const RemoteIMMessage& messag
 
     if (!quoteMsgId.isEmpty()) {
         block->setCursor(Qt::PointingHandCursor);
-        block->setProperty("quoteMsgId", quoteMsgId);
+        block->setProperty("quoteTargetId", quoteMsgId);
     }
 
     UiZoom::setStyle(block, QStringLiteral(R"(
@@ -313,9 +335,11 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     if (presentation_.logicalMessageId.isEmpty()) presentation_.logicalMessageId = message.id;
     setProperty("logicalMessageId", presentation_.logicalMessageId);
     setProperty("messageFragmentId", message.id);
+    const bool hasPermission = presentation_.permission && !presentation_.permission->targetId.isEmpty();
+    const bool hasQuote = presentation_.quote && !presentation_.quote->digest.isEmpty();
     const bool outgoing = message.direction == RemoteIMMessageDirection::Outgoing;
     const bool expandedTextBubble =
-        message.hasToolCard || message.hasApprovalRequest ||
+        message.hasToolCard || hasPermission ||
         (!message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice &&
          (!outgoing || message.text.size() >= 50 || message.text.contains(QLatin1Char('\n'))));
     const bool fullWidthBody = !outgoing || message.hasToolCard;
@@ -334,9 +358,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubble->setProperty("expandedTextBubble", expandedTextBubble);
     // 普通发送正文按真实排版收窄；字数和换行并不代表它一定需要占满整行。
     // 带引用或交互卡片的气泡继续由其完整子布局决定尺寸。
-    bubble->setProperty("compactTextBubble", outgoing && !message.hasToolCard && !message.hasQuote &&
-                                                 !message.hasApprovalRequest && !message.hasImage && !message.hasFile &&
-                                                 !message.hasVideo && !message.hasVoice);
+    bubble->setProperty("compactTextBubble", outgoing && !message.hasToolCard && !hasQuote && !hasPermission &&
+                                                 !message.hasImage && !message.hasFile && !message.hasVideo &&
+                                                 !message.hasVoice);
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
     bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
@@ -358,12 +382,14 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubbleLayout->setSpacing(7);
 
     // 引用块在正文之上，和聊天软件的惯例一致：先看到「在回复什么」，再看到回复内容。
-    if (QWidget* quoteBlock = createQuoteBlock(message, bubble)) {
+    if (QWidget* quoteBlock = createQuoteBlock(bubble)) {
         bubbleLayout->addWidget(quoteBlock);
     }
 
     const bool inlineDate = !message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice &&
-                            !message.hasApprovalRequest && !message.hasToolCard;
+                            !hasPermission && !message.hasToolCard;
+
+    inlineTimestamp_ = inlineDate;
 
     // 工具卡及媒体/文本分支只负责气泡主体；时间、投递状态和审批控件在主体之后统一组装。
     // 附件路径可能暂时没有实体文件，视图要保留可恢复的占位与打开反馈。
@@ -598,7 +624,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     } else {
         // 纯文本由 Markdown 视图统一排版；回复和转发仍引用这条消息的稳定标识。
         auto* markdownView = new ConversationMarkdownText(bubble);
-        markdownView->setInteractionGuard([this] { return isCurrent(); });
+        markdownView->setInteractionGuard(actionLease());
         text_ = markdownView;
         if (actions_.reply) markdownView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
@@ -631,68 +657,13 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     }
     bubbleLayout->addLayout(contentRow);
 
-    if (!outgoing && message.hasApprovalRequest && message.approvalRequest.isValid()) {
-        // 审批按钮读取消息模型的最新决定状态；网络回调后重新按模型刷新本行。
-        // 已处理、正在发送和可点击必须互斥，避免重复提交审批。
-        const QString token = message.approvalRequest.token;
-        const ApprovalState approvalState = presentation_.approval;
-        if (approvalState != ApprovalState::Available) {
-            const bool sent = approvalState == ApprovalState::Sent;
-            const bool autoDeclined = approvalState == ApprovalState::AutoDeclined;
-            const bool resolved = approvalState == ApprovalState::Resolved;
-            auto* sentLabel = new QLabel(autoDeclined ? QStringLiteral("✕ 审批已因新消息自动拒绝")
-                                         : resolved   ? QStringLiteral("✓ 审批已处理")
-                                         : sent       ? QStringLiteral("✓ 审批选择已发送")
-                                                      : QStringLiteral("审批选择正在发送…"),
-                                         bubble);
-            sentLabel->setObjectName(QStringLiteral("approvalSentLabel"));
-            UiZoom::setStyle(sentLabel, QStringLiteral("QLabel#approvalSentLabel{color:%1;font-size: @detail;"
-                                                       "font-weight:700;"
-                                                       "padding:7px 2px;background:transparent;}")
-                                            .arg(autoDeclined ? QStringLiteral("#737373")
-                                                 : resolved   ? QStringLiteral("#737373")
-                                                              : QStringLiteral("#737373")));
-            bubbleLayout->addWidget(sentLabel);
-        } else {
-            auto* divider = new QFrame(bubble);
-            divider->setFrameShape(QFrame::HLine);
-            UiPalette::setStyleSheet(divider, QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
-            bubbleLayout->addWidget(divider);
-
-            auto* actions = new QHBoxLayout();
-            actions->setContentsMargins(0, 0, 0, 0);
-            actions->setSpacing(UiZoom::s(8));
-            for (RemoteIMApprovalAction action : message.approvalRequest.actions) {
-                auto* button = new QPushButton(remoteIMApprovalActionTitle(action), bubble);
-                const bool reject = action == RemoteIMApprovalAction::Reject;
-                const bool persistent = action == RemoteIMApprovalAction::ApprovePrefix;
-                button->setObjectName(action == RemoteIMApprovalAction::ApproveOnce
-                                          ? QStringLiteral("approvalApproveOnceButton")
-                                      : persistent ? QStringLiteral("approvalApprovePrefixButton")
-                                                   : QStringLiteral("approvalRejectButton"));
-                button->setCursor(Qt::PointingHandCursor);
-                button->setMinimumHeight(UiZoom::s(38));
-                button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                UiZoom::setStyle(button,
-                                 reject ? QStringLiteral("QPushButton{background:transparent;border:"
-                                                         "1px solid #c62828;"
-                                                         "border-radius:9px;color:#c62828;font-size:"
-                                                         "13px;font-weight:700;padding:7px 10px;}"
-                                                         "QPushButton:hover{background:#f5f5f5;}")
-                                        : QStringLiteral("QPushButton{background:%1;border:1px solid "
-                                                         "%1;border-radius:9px;"
-                                                         "color:white;font-size: @detail;font-weight:700;padding:"
-                                                         "7px 10px;}"
-                                                         "QPushButton:hover{background:%2;border-color:%2;}")
-                                              .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
-                                                   persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
-                connect(button, &QPushButton::clicked, this, [this, action] {
-                    if (isCurrent() && actions_.approve) actions_.approve(action);
-                });
-                actions->addWidget(button);
-            }
-            bubbleLayout->addLayout(actions);
-        }
+    if (!outgoing && hasPermission) {
+        permissionHost_ = new QWidget(bubble);
+        auto* controls = new QVBoxLayout(permissionHost_);
+        controls->setContentsMargins(0, 0, 0, 0);
+        controls->setSpacing(7);
+        bubbleLayout->addWidget(permissionHost_);
+        rebuildPermissionControls();
     }
 
     // 图片/文件带配文时：配文与附件同属一条气泡，上下位置按发送时的排版走。
@@ -701,7 +672,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
         !message.text.startsWith(QStringLiteral("[文件消息] "))) {
         auto* captionView = new ConversationMarkdownText(bubble);
-        captionView->setInteractionGuard([this] { return isCurrent(); });
+        captionView->setInteractionGuard(actionLease());
         text_ = captionView;
         if (actions_.reply) captionView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
@@ -741,6 +712,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         // 不挤占气泡外的横向空间，图片配文和视频卡片使用同一条路径。
         auto* date = new QLabel(QStringLiteral("· ") + presentation_.timestamp, row);
         date->setObjectName(QStringLiteral("messageTimeLabel"));
+        time_ = date;
         date->setProperty("messageTimestamp", presentation_.timestamp);
         bubbleLayout->addWidget(date, 0, Qt::AlignRight);
     }
@@ -787,7 +759,7 @@ void ConversationMessageView::updateText(const QString& source) {
     if (!text_ && (presentation_.message.hasImage || presentation_.message.hasFile) && !source.trimmed().isEmpty() &&
         !source.startsWith(QStringLiteral("[图片消息] ")) && !source.startsWith(QStringLiteral("[文件消息] "))) {
         auto* caption = new ConversationMarkdownText(bubble_);
-        caption->setInteractionGuard([this] { return isCurrent(); });
+        caption->setInteractionGuard(actionLease());
         if (actions_.reply) caption->setReplyHandler(actions_.reply);
         if (actions_.forward) caption->setForwardHandler(actions_.forward);
         caption->setMessageMarkdown(source);
@@ -829,13 +801,13 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     if (!isCurrent()) return;
     ActionPopup popup(source);
     ConversationMessageActions::Callbacks menu;
-    menu.isCurrent = actions_.isCurrent;
+    menu.isCurrent = actionLease();
     menu.reply = actions_.reply;
     menu.forward = actions_.forward;
     const auto& message = presentation_.message;
     if (kind == MediaKind::Image) {
-        menu.copy = [this, path = message.image.localPath] {
-            ConversationMessageActions::copyImage(path, this, actions_.isCurrent);
+        menu.copy = [this, path = message.image.localPath, current = actionLease()] {
+            ConversationMessageActions::copyImage(path, this, current);
         };
         if (actions_.previewImage)
             menu.preview = [this, source, path = message.image.localPath] { openImagePreview(path, source); };
@@ -847,8 +819,8 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
     } else if (kind == MediaKind::Video) {
         if (actions_.previewVideo) menu.preview = [this, video = message.video] { openVideoPreview(video); };
     } else if (kind == MediaKind::File) {
-        menu.copy = [this, path = message.file.localPath] {
-            ConversationMessageActions::copyFile(path, this, actions_.isCurrent);
+        menu.copy = [this, path = message.file.localPath, current = actionLease()] {
+            ConversationMessageActions::copyFile(path, this, current);
         };
         if (actions_.previewFile && isPreviewableDocument(message.file))
             menu.preview = [this, file = message.file] { openFilePreview(file); };
@@ -860,4 +832,133 @@ void ConversationMessageView::showMediaMenu(QWidget* source, const QPoint& posit
 
 bool ConversationMessageView::isCurrent() const {
     return actions_.isCurrent && actions_.isCurrent();
+}
+
+void ConversationMessageView::rebuildPermissionControls() {
+    if (!permissionHost_ || !presentation_.permission) return;
+    auto* column = static_cast<QVBoxLayout*>(permissionHost_->layout());
+    for (auto* child : permissionHost_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        child->setEnabled(false);
+        child->hide();
+        child->setObjectName(QStringLiteral("expiredPermissionControl"));
+        child->deleteLater();
+    }
+    while (auto* item = column->takeAt(0)) {
+        if (auto* childLayout = item->layout())
+            delete childLayout;
+        else
+            delete item;
+    }
+    const ApprovalState approvalState = presentation_.permission->state;
+    if (approvalState != ApprovalState::Available) {
+        const bool sent = approvalState == ApprovalState::Sent;
+        const bool autoDeclined = approvalState == ApprovalState::AutoDeclined;
+        const bool resolved = approvalState == ApprovalState::Resolved;
+        auto* sentLabel = new QLabel(autoDeclined ? QStringLiteral("✕ 审批已因新消息自动拒绝")
+                                     : resolved   ? QStringLiteral("✓ 审批已处理")
+                                     : sent       ? QStringLiteral("✓ 审批选择已发送")
+                                                  : QStringLiteral("审批选择正在发送…"),
+                                     permissionHost_);
+        sentLabel->setObjectName(QStringLiteral("approvalSentLabel"));
+        UiZoom::setStyle(sentLabel, QStringLiteral("QLabel#approvalSentLabel{color:%1;font-size: @detail;"
+                                                   "font-weight:700;"
+                                                   "padding:7px 2px;background:transparent;}")
+                                        .arg(autoDeclined ? QStringLiteral("#737373")
+                                             : resolved   ? QStringLiteral("#737373")
+                                                          : QStringLiteral("#737373")));
+        column->addWidget(sentLabel);
+    } else {
+        auto* divider = new QFrame(permissionHost_);
+        divider->setFrameShape(QFrame::HLine);
+        UiPalette::setStyleSheet(divider, QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
+        column->addWidget(divider);
+
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(0, 0, 0, 0);
+        actions->setSpacing(UiZoom::s(8));
+        for (const auto& choice : presentation_.permission->choices) {
+            auto* button = new QPushButton(choice.title, permissionHost_);
+            button->setEnabled(!choice.key.isEmpty() && !choice.title.isEmpty());
+            const bool reject = choice.kind == PermissionChoiceKind::Reject;
+            const bool persistent = choice.kind == PermissionChoiceKind::Remember;
+            button->setObjectName(choice.kind == PermissionChoiceKind::Approve
+                                      ? QStringLiteral("approvalApproveOnceButton")
+                                  : persistent ? QStringLiteral("approvalApprovePrefixButton")
+                                               : QStringLiteral("approvalRejectButton"));
+            button->setCursor(Qt::PointingHandCursor);
+            button->setMinimumHeight(UiZoom::s(38));
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            UiZoom::setStyle(button,
+                             reject ? QStringLiteral("QPushButton{background:transparent;border:"
+                                                     "1px solid #c62828;"
+                                                     "border-radius:9px;color:#c62828;font-size:"
+                                                     "13px;font-weight:700;padding:7px 10px;}"
+                                                     "QPushButton:hover{background:#f5f5f5;}")
+                                    : QStringLiteral("QPushButton{background:%1;border:1px solid "
+                                                     "%1;border-radius:9px;"
+                                                     "color:white;font-size: @detail;font-weight:700;padding:"
+                                                     "7px 10px;}"
+                                                     "QPushButton:hover{background:%2;border-color:%2;}")
+                                          .arg(persistent ? QStringLiteral("#737373") : QStringLiteral("#171717"),
+                                               persistent ? QStringLiteral("#525252") : QStringLiteral("#171717")));
+            const PermissionDecision decision{presentation_.permission->targetId, choice.key};
+            const auto current = actionLease();
+            const auto callback = actions_.decidePermission;
+            connect(button, &QPushButton::clicked, this, [this, current, callback, decision] {
+                if (current() && presentation_.permission->state == ApprovalState::Available && callback)
+                    callback(decision);
+            });
+            actions->addWidget(button);
+        }
+        column->addLayout(actions);
+    }
+}
+
+void ConversationMessageView::updateActions(Actions actions) {
+    ++actionsEpoch_;
+    actions_ = std::move(actions);
+    if (text_) {
+        text_->setInteractionGuard(actionLease());
+        auto* body = static_cast<ConversationMarkdownText*>(text_);
+        body->setReplyHandler(actions_.reply ? std::function<void()>([this] { beginReplyTo(presentation_.message); })
+                                             : std::function<void()>{});
+        body->setForwardHandler(actions_.forward
+                                    ? std::function<void()>([this] { openForwardDialog(presentation_.message); })
+                                    : std::function<void()>{});
+    }
+    rebuildPermissionControls();
+}
+std::function<bool()> ConversationMessageView::actionLease() const {
+    const QPointer<ConversationMessageView> owner(const_cast<ConversationMessageView*>(this));
+    const quint64 epoch = actionsEpoch_;
+    const auto current = actions_.isCurrent;
+    return [owner, epoch, current] { return owner && owner->actionsEpoch_ == epoch && current && current(); };
+}
+void ConversationMessageView::setTimestamp(const QString& timestamp) {
+    if (presentation_.timestamp == timestamp) return;
+    presentation_.timestamp = timestamp;
+    if (inlineTimestamp_ && text_) {
+        static_cast<ConversationMarkdownText*>(text_)->setTimestamp(timestamp);
+    } else if (timestamp.isEmpty()) {
+        if (time_) {
+            time_->hide();
+            time_->setObjectName(QStringLiteral("expiredMessageTimeLabel"));
+            time_->deleteLater();
+            time_ = nullptr;
+        }
+    } else {
+        if (!time_) {
+            time_ = new QLabel(bubble_);
+            time_->setObjectName(QStringLiteral("messageTimeLabel"));
+            static_cast<QVBoxLayout*>(bubble_->layout())->addWidget(time_, 0, Qt::AlignRight);
+        }
+        time_->setText(QStringLiteral("· ") + timestamp);
+        time_->setProperty("messageTimestamp", timestamp);
+    }
+    updateGeometry();
+}
+void ConversationMessageView::setPermissionState(ApprovalState state) {
+    if (!presentation_.permission || presentation_.permission->state == state) return;
+    presentation_.permission->state = state;
+    rebuildPermissionControls();
 }
