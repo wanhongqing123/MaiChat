@@ -32,3 +32,9 @@ Windows owner 随后报告：同一个真实 Core session 经 Panel、普通 Hos
 来源 owner 负责狭窄修调用方：A→B→A 恢复仍生成 fresh binding；普通 warm metadata/content 使用窄值更新，不无条件再绑。真实 owner/目标组成变化仍失效旧凭据，不自动 play，不用可变 epoch 复活旧操作。本组件不猜测 std::function 是否相同来跳过暂停。
 
 本机另补 `warmMetadataDoesNotPauseManuallyResumedVoice`：真实静音播放 → 新 binding 暂停 → 用户按钮显式恢复 → 同来源正文、附件时长、timestamp 更新；保持同一 backend/按钮/action lease，Playing 且位置继续前进。共用 Row 最终 45/0，证据 `warm-audio-contract{,-stdio,-build}.log`。本次只增加该控制及此记录，未改共享产品状态逻辑或来源六源；不以本机控制声称 Windows caller 的最后原断言已修复。
+
+## 来源调用方修正后的 Windows 回执
+
+Windows owner 消费 `5bb9bd79b` 后报告：普通 warm 内容不再无条件重绑，原真实 manual-resume 运行 3/0，真实 getSession 受控延迟 warm 完成运行 3/0，Creator 完整运行 28/0。恢复 A→B→A 仍 fresh binding，原 Playing 与位置前进断言未放松；未改共用暂停合同，也未加入自动 resume。
+
+以上是来源 owner 的受控候选实跑回执，修正的正式提交号尚未交付给 Mac，本机尚未消费该来源修正或执行对应原生场景。其它 Remote 错误 fallback 的 fixture 信封仍在修正后复跑，不能把 Creator 28/0 扩大为整组 rich 全绿或正式 App 已更新。用户 App、a985 和 Mac GUI 待授权边界继续保留。
