@@ -228,6 +228,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
     var bottomCorrectionRequest = 0
     var userScrollAwayThreshold: CGFloat = 0
     var minimumOlderDragDistance: CGFloat = 0
+    var olderPrefetchDistance: CGFloat = 0
     var onViewportResizeNeedsBottom: (() -> Void)? = nil
     var onUserScroll: (() -> Void)? = nil
     var onUserReachedTop: (() -> Void)? = nil
@@ -240,6 +241,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         coordinator.allowsBottomFollowing = allowsBottomFollowing
         coordinator.userScrollAwayThreshold = userScrollAwayThreshold
         coordinator.minimumOlderDragDistance = minimumOlderDragDistance
+        coordinator.olderPrefetchDistance = olderPrefetchDistance
         coordinator.onViewportResizeNeedsBottom = onViewportResizeNeedsBottom
         coordinator.onUserScroll = onUserScroll
         coordinator.onUserReachedTop = onUserReachedTop
@@ -260,6 +262,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         context.coordinator.onViewportMeasured = onViewportMeasured
         context.coordinator.userScrollAwayThreshold = userScrollAwayThreshold
         context.coordinator.minimumOlderDragDistance = minimumOlderDragDistance
+        context.coordinator.olderPrefetchDistance = olderPrefetchDistance
         context.coordinator.setAllowsBottomFollowing(allowsBottomFollowing)
         context.coordinator.setRestoreInitialScrollableHistory(restoreInitialScrollableHistory)
         install(view, context.coordinator)
@@ -292,6 +295,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         var onViewportMeasured: ((CGFloat, CGFloat, CGFloat, CGFloat, Bool) -> Void)?
         var userScrollAwayThreshold: CGFloat = 0
         var minimumOlderDragDistance: CGFloat = 0
+        var olderPrefetchDistance: CGFloat = 0
         private weak var scroll: UIScrollView?
         private weak var contentMarker: UIView?
         private var observations: [NSKeyValueObservation] = []
@@ -428,7 +432,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             }
             if gesture.state == .changed, !requestedTopForGesture,
                let scroll, gesture.translation(in: scroll).y > 0,
-               scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1 {
+               scroll.contentOffset.y <= -scroll.adjustedContentInset.top + max(1, olderPrefetchDistance) {
                 requestedTopForGesture = true
                 onUserReachedTop?()
             }
@@ -552,7 +556,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             // page for this gesture without letting the new rows trigger more.
             if !requestedTopForGesture && draggedTowardOlderEnough &&
                !scroll.isTracking && !scroll.isDragging &&
-               scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1 {
+               scroll.contentOffset.y <= -scroll.adjustedContentInset.top + max(1, olderPrefetchDistance) {
                 requestedTopForGesture = true
                 onUserReachedTop?()
             }

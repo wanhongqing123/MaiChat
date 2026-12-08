@@ -2643,10 +2643,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func loadEarlierMessages(with userID: String) async {
         let cleanUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUserID.isEmpty else { return }
-        if toolHistoryMore.contains(cleanUserID) {
-            await loadRemoteToolHistory(with: cleanUserID, initial: false)
-        }
-        let cachedCount = chatState.messages(with: cleanUserID).count
+        var cachedCount = chatState.messages(with: cleanUserID).count
         let visibleLimit = visibleMessageLimitByUserID[cleanUserID] ?? messagePageSize
         if cachedCount > visibleLimit {
             // 先开放已在内存中的上一页；无需再次请求数据库或预留空白高度。
@@ -2654,6 +2651,19 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 visibleLimit + messagePageSize)
             objectWillChange.send()
             return
+        }
+        // 已在本机的历史先显示；不能为了扫描远端工具记录，把每次本地翻页
+        // 阻塞在串行 SDK 请求前面。只有本机游标耗尽后才续取远端一页。
+        if conversationHistoryStateByUserID[cleanUserID]?.hasEarlierMessages != true,
+           toolHistoryMore.contains(cleanUserID) {
+            await loadRemoteToolHistory(with: cleanUserID, initial: false)
+            guard !Task.isCancelled else { return }
+            cachedCount = chatState.messages(with: cleanUserID).count
+            if cachedCount > visibleLimit {
+                visibleMessageLimitByUserID[cleanUserID] = min(cachedCount, visibleLimit + messagePageSize)
+                objectWillChange.send()
+                return
+            }
         }
         let account = LocalChatHistoryAccount(
             sdkAppID: chatHistorySDKAppID,
@@ -4571,7 +4581,9 @@ extension RemoteIMAppState {
             if toolHistoryLoading[peer] == load { toolHistoryLoading[peer] = nil }
         }
         do {
-            for _ in 0..<5 {
+            // 首次同步可扫描多页以找到工具记录；一次向上翻页只续取一页，
+            // 不让一个按钮跨五次网络往返持续转圈。
+            for _ in 0..<(initial ? 5 : 1) {
                 try Task.checkCancellation()
                 let before = toolHistoryCursors[peer]
                 let page = try await client.toolHistory(peerUserID: peer, count: 20, beforeRemoteID: before)

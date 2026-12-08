@@ -984,13 +984,6 @@ private struct AIAssistantMessageList: View {
                             browserEntry
                         }
                         if !displayedMessages.isEmpty {
-                            if model.hasOlderVisibleMessages {
-                                Button("查看更早消息", action: requestOlderMessages)
-                                    .font(AppTypography.detail.weight(.medium))
-                                    .foregroundStyle(AppAppearance.secondary)
-                                    .frame(maxWidth: .infinity)
-                                    .buttonStyle(.plain)
-                            }
                             // 只把已开放的一页交给视图，由真实行高决定可滚动范围。
                             VStack(alignment: .leading, spacing: 24) {
                                 ForEach(displayedMessages, id: \.displayIdentity) { message in
@@ -1054,6 +1047,7 @@ private struct AIAssistantMessageList: View {
                             bottomCorrectionRequest: bottomCorrectionRequest,
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
+                            olderPrefetchDistance: 240,
                             onUserScroll: {
                                 logAIHistoryEvent("user-scroll session=\(model.selected)")
                                 followsLatest = false
@@ -1072,6 +1066,24 @@ private struct AIAssistantMessageList: View {
                             }
                         }
                         .frame(height: 1)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if isActive, let retry = model.modelRetry {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(retry.waitingForConnection
+                                 ? "等待网络恢复，已保留当前任务"
+                                 : "正在重新连接模型（第 \(retry.attempt)/\(retry.limit) 次）")
+                                .font(AppTypography.detail)
+                        }
+                        .foregroundStyle(AppAppearance.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(AppAppearance.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(12)
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("conversation-model-retry-status")
                     }
                 }
                 .scrollDisabled(blocksVerticalScrolling)
