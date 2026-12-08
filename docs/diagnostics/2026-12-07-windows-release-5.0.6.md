@@ -85,8 +85,9 @@ The twelve-part DMG assembled to **234772005B**, SHA-256
 then uploaded unchanged as asset **846160168**, `uploaded`, size/digest exact.
 The expected ZIP is **235267167B**, SHA-256
 `33b5c7e52964badc758e580273b726986fd8d306be49a5f38f3ecb96af7e6d40`.
-At this record's creation ZIP parts05–12 remain pending, so the release remains a
-draft. Root does not replace the publisher's two already-uploaded Mac metadata files.
+At this record's creation ZIP parts05–12 remained pending and the release was a
+draft. The publication addendum below supersedes that progress state. Root did not
+replace the publisher's two already-uploaded Mac metadata files.
 
 ## Evidence and retained automation boundaries
 
@@ -105,5 +106,41 @@ actual packaging children returned0, wrote a complete receipt and independent
 payload verification passed. These boundaries are included in the manifest; no
 product assertion was weakened, no artifact was repacked to conceal them, and no
 fresh functional-suite failure occurred. User desktop Apps/account data and old
-5.0.5 assets were not replaced. Publication and public anonymous verification are
-pending the final Mac ZIP and the publisher's final eight-asset check.
+5.0.5 assets were not replaced. At that checkpoint publication and public anonymous
+verification were pending the final Mac ZIP and the publisher's eight-asset check.
+
+## 2026-12-08 publication readback and owned cleanup
+
+Mac completed its original ZIP upload directly, then published the sole release
+at **2026-12-07 16:14:02 UTC / 2026-12-08 00:14:02 CST**. The final ZIP is asset
+**846329749**, **235267167B**, SHA-256
+`33b5c7e52964badc758e580273b726986fd8d306be49a5f38f3ecb96af7e6d40`.
+Root stopped the relay permanently: no further parts were assembled, no second
+Mac ZIP was uploaded, and no published asset was replaced.
+
+Root independently read the public API and actual tag/latest on resume. Release
+**472448919**, tag **v5.0.6**, target/tag commit
+**bc6519ad2ed4e68f578c055dd402f745b3019c82** and all eight uploaded assets matched.
+The four Windows asset IDs, sizes and server digests matched the retained upload
+receipts. Anonymous HEAD returned200 and the expected Content-Length for each of
+the four binary packages. Anonymous GET returned200 for all four metadata files,
+whose bytes and SHA-256 matched their originals. The prior **36 release objects /
+41 tag objects** remained unchanged. Public verification evidence is
+`.cache/resume-20261208/public506-proof.json`; its script and downloaded public
+metadata/headers are retained beside it. The published download is
+<https://github.com/wanhongqing123/MaiChat/releases/tag/v5.0.6>.
+
+After that readback, Root removed only the three owned Windows staging/extraction
+trees and sixteen saved relay-part copies: **283 files / 1,620,104,671B**. Exact
+absolute containment, ancestor/descendant reparse rejection, copied-part manifest
+size/SHA, absence of executing binaries under the targets, and five retained
+official-original size/SHA checks ran before deletion. All five originals and the
+paused Skill draft were rechecked afterward. The dry-run and applied inventories
+are `cleanup506-dryrun.json` / `cleanup506-applied.json` under the resume cache.
+The first dry-run stopped before mutation on a PowerShell dictionary-property
+aggregation error; the helper was corrected and rerun before applying cleanup.
+
+The four official Windows files, assembled original Mac DMG, small evidence,
+active build/runtime and unrelated WIP remain. Original IM input files outside
+this task cache were not touched. This completes the Windows release delivery;
+post-5.0.6 feature work does not change the frozen release source or its assets.
