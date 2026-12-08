@@ -62,6 +62,8 @@ add_library(maichat_audio_playback STATIC src/ui/DesktopAudioPlayback.h src/ui/D
 target_include_directories(maichat_audio_playback PUBLIC src PRIVATE ../Media/FfplayCompat)
 target_link_libraries(maichat_audio_playback PUBLIC Qt6::Core PRIVATE maichat_media_probe maichat_ffplay_hosted)
 target_link_libraries(maichat_agent PRIVATE maichat_audio_playback)
+# The same media owner backs common IM/Creator rows. It stays below either host.
+target_link_libraries(maichat_conversation_presentation PRIVATE maichat_audio_playback)
 
 add_executable(MaiMediaProbeTests ../Media/tests/MaiMediaProbeTests.cpp)
 target_link_libraries(MaiMediaProbeTests PRIVATE maichat_media_probe maiagent)

@@ -1551,7 +1551,10 @@ bool MaiFfplayVideoDialog::replay() {
 void MaiFfplayVideoDialog::setPlaylist(const QStringList& paths) {
     playlist_.clear();
     for (const QString& path : paths) {
-        if (QFileInfo(path).isFile() && !playlist_.contains(path)) playlist_.append(path);
+        // Source preparation owns file access for the complete list. Merely
+        // assigning it must not stat every page on GUI; navigation checks the
+        // single selected next path again at use time.
+        if (!path.trimmed().isEmpty() && !path.contains(QChar(0)) && !playlist_.contains(path)) playlist_.append(path);
     }
     if (!playlist_.contains(path_)) playlist_.prepend(path_);
     playlistIndex_ = playlist_.indexOf(path_);

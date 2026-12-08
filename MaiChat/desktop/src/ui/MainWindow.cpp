@@ -7485,8 +7485,8 @@ void MainWindow::syncVideoDock() {
                                     videoDockSlot_->size()));
 }
 
-void MainWindow::openVideoPreview(const RemoteIMVideoAttachment &attachment) {
-  const QString path = attachment.localPath.trimmed();
+void MainWindow::openVideoPreview(const ConversationMessageView::VideoPlayback& playback) {
+  const QString path = playback.attachment.localPath.trimmed();
   if (path.isEmpty() || !QFile::exists(path)) {
     AppMessageDialog::show(
         this, AppMessageDialog::Kind::Warning, QStringLiteral("无法播放"),
@@ -7494,7 +7494,7 @@ void MainWindow::openVideoPreview(const RemoteIMVideoAttachment &attachment) {
     return;
   }
 #if defined(MAICHAT_HAS_FFPLAY)
-  if (!openVideoWindow(path))
+  if (!openVideoWindow(path, playback.playlist, playback.startPositionUs))
     AppMessageDialog::show(this, AppMessageDialog::Kind::Warning,
                            QStringLiteral("无法播放"),
                            QStringLiteral("FFplay 渲染后端或视频文件不可用。"));
@@ -7956,9 +7956,9 @@ void MainWindow::bindConversationHostActions(
         const auto current = currentLease();
         if (current && current()) host->openImagePreview(path, origin);
     };
-    sourceActions.previewVideo = [host, currentLease](const RemoteIMVideoAttachment& attachment) {
+    sourceActions.previewVideo = [host, currentLease](const ConversationMessageView::VideoPlayback& playback) {
         const auto current = currentLease();
-        if (current && current()) host->openVideoPreview(attachment);
+        if (current && current()) host->openVideoPreview(playback);
     };
     sourceActions.previewFile = [host, currentLease](const RemoteIMFileAttachment& attachment) {
         const auto current = currentLease();

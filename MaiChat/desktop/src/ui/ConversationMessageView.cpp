@@ -17,6 +17,8 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QHideEvent>
+#include <QSlider>
 #include <QTimer>
 #include <QUrl>
 
@@ -25,6 +27,7 @@
 #include "ui/AppMessageDialog.h"
 #include "ui/ConversationMessageActions.h"
 #include "ui/DesktopRasterImage.h"
+#include "ui/DesktopAudioPlayback.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/MessageImageLoader.h"
 #include "ui/UiPalette.h"
@@ -487,9 +490,14 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             contentRow->addWidget(imageLabel);
         }
     } else if (message.hasVoice) {
-        // 语音气泡：时长 + 点击用系统播放器打开。腾讯 IM 的语音多是 AMR/SILK，
-        // Qt Multimedia 在 Windows 上不一定解得了，交给系统关联程序更可靠。
-        auto* voiceButton = new QPushButton(bubble);
+        // One inline backend for IM and Creator, including metadata, progress
+        // and retained-session pause. No OS association or second player path.
+        auto* voiceCard = new QWidget(bubble);
+        auto* voiceLayout = new QVBoxLayout(voiceCard);
+        voiceLayout->setContentsMargins(0, 0, 0, 0);
+        voiceLayout->setSpacing(UiZoom::s(6));
+        auto* voiceLine = new QHBoxLayout;
+        auto* voiceButton = new QPushButton(voiceCard);
         voice_ = voiceButton;
         voiceButton->setObjectName(QStringLiteral("messageVoiceButton"));
         voiceButton->setCursor(Qt::PointingHandCursor);
@@ -512,21 +520,57 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
                 background: #f5f5f5;
             }
         )"));
-        connect(voiceButton, &QPushButton::clicked, this, [this]() {
+        voiceDuration_ = new QLabel(voiceCard);
+        voiceDuration_->setObjectName(QStringLiteral("messageVoiceDuration"));
+        UiZoom::setStyle(voiceDuration_, QStringLiteral("color:#737373;font-size: @metadata;"));
+        voiceLine->addWidget(voiceButton, 1);
+        voiceLine->addWidget(voiceDuration_);
+        voiceLayout->addLayout(voiceLine);
+        voiceProgress_ = new QSlider(Qt::Horizontal, voiceCard);
+        voiceProgress_->setObjectName(QStringLiteral("messageVoiceProgress"));
+        voiceProgress_->setRange(0, 1000);
+        voiceLayout->addWidget(voiceProgress_);
+        voicePlayback_ = new DesktopAudioPlayback(voiceCard);
+        voicePlayback_->setObjectName(QStringLiteral("messageAudioPlayback"));
+        voiceOwnerTimer_ = new QTimer(voiceCard);
+        voiceOwnerTimer_->setInterval(50);
+        connect(voiceOwnerTimer_, &QTimer::timeout, this, [this] {
+            if (!isCurrent()) pauseMedia();
+        });
+        connect(voicePlayback_, &DesktopAudioPlayback::stateChanged, this, [this] { refreshVoicePlayback(); });
+        connect(voicePlayback_, &DesktopAudioPlayback::positionChanged, this, [this] { refreshVoicePlayback(); });
+        connect(voicePlayback_, &DesktopAudioPlayback::durationChanged, this, [this] { refreshVoicePlayback(); });
+        connect(voicePlayback_, &DesktopAudioPlayback::errorOccurred, this, [this](const QString& error) {
+            voice_->setToolTip(error);
+            refreshVoicePlayback();
+        });
+        connect(voiceButton, &QPushButton::clicked, this, [this] {
             if (!activateAttachment()) return;
-            const QString path = presentation_.message.voice.localPath;
-            if (path.trimmed().isEmpty() || !QFile::exists(path)) {
-                AppMessageDialog::show(window(), AppMessageDialog::Kind::Warning, QStringLiteral("无法播放"),
-                                       QStringLiteral("语音尚未下载完成或本地缓存已被清理。"));
-                return;
-            }
-            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+            if (voicePlayback_->state() == DesktopAudioPlayback::State::Playing ||
+                voicePlayback_->state() == DesktopAudioPlayback::State::Starting)
+                voicePlayback_->pause();
+            else
+                voicePlayback_->play();
+        });
+        connect(voiceProgress_, &QSlider::sliderPressed, this, [this] { voiceSeekLease_ = attachmentLease(); });
+        connect(voiceProgress_, &QSlider::sliderReleased, this, [this] {
+            if (voiceSeekLease_ && voiceSeekLease_() && voicePlayback_->durationUs() > 0)
+                voicePlayback_->seek(voicePlayback_->durationUs() * voiceProgress_->value() / 1000);
+            voiceSeekLease_ = {};
+            refreshVoicePlayback();
+        });
+        connect(voiceProgress_, &QSlider::actionTriggered, this, [this](int) {
+            // Keyboard, wheel and page-step actions have no sliderReleased.
+            // A held thumb uses the captured press lease above instead.
+            if (!voiceProgress_->isSliderDown() && voiceProgress_->isEnabled() && isCurrent() &&
+                attachmentState_ == AttachmentState::Ready && voicePlayback_->durationUs() > 0)
+                voicePlayback_->seek(voicePlayback_->durationUs() * voiceProgress_->sliderPosition() / 1000);
         });
         voiceButton->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(voiceButton, &QWidget::customContextMenuRequested, this, [this, voiceButton](const QPoint& position) {
             showMediaMenu(voiceButton, position, MediaKind::Voice);
         });
-        contentRow->addWidget(voiceButton);
+        contentRow->addWidget(voiceCard);
     } else if (message.hasVideo) {
         // 视频气泡：封面 + 中心播放角标，点击开播。封面拿不到（老消息、或生成失败）
         // 时退化成深色底 + 角标，仍然可点——不能因为没有封面就让视频打不开。
@@ -826,7 +870,33 @@ void ConversationMessageView::openImagePreview(const QString& path, QWidget* sou
     if (isCurrent() && actions_.previewImage) actions_.previewImage(path, source);
 }
 void ConversationMessageView::openVideoPreview(const RemoteIMVideoAttachment& file) {
-    if (isCurrent() && actions_.previewVideo) actions_.previewVideo(file);
+    if (!isCurrent() || !actions_.previewVideo || videoPreparationPending_) return;
+    const auto current = attachmentLease();
+    const auto preview = actions_.previewVideo;
+    const auto prepare = actions_.prepareVideoPlayback;
+    if (!prepare) {
+        // Ordinary IM has always previewed only the clicked attachment. Creator
+        // supplies its real source playlist through the preparation callback.
+        preview(VideoPlayback{file, {}, 0});
+        return;
+    }
+    videoPreparationPending_ = true;
+    const QPointer<ConversationMessageView> owner(this);
+    const quint64 epoch = actionsEpoch_;
+    const quint64 attachment = attachmentEpoch_;
+    auto finished = std::make_shared<bool>(false);
+    prepare([owner, current, preview, epoch, attachment, finished](VideoPlayback value, const QString& error) {
+        if (*finished) return;
+        *finished = true;
+        if (!owner || owner->actionsEpoch_ != epoch || owner->attachmentEpoch_ != attachment) return;
+        owner->videoPreparationPending_ = false;
+        if (!current()) return;
+        if (!error.isEmpty()) {
+            if (owner->video_) owner->video_->setToolTip(error);
+            return;
+        }
+        preview(value);
+    });
 }
 void ConversationMessageView::openFilePreview(const RemoteIMFileAttachment& file) {
     if (isCurrent() && actions_.previewFile) actions_.previewFile(file);
@@ -958,9 +1028,63 @@ void ConversationMessageView::rebuildPermissionControls() {
     }
 }
 
+void ConversationMessageView::pauseMedia() {
+    voiceSeekLease_ = {};
+    if (voiceOwnerTimer_) voiceOwnerTimer_->stop();
+    if (voicePlayback_ && (voicePlayback_->state() == DesktopAudioPlayback::State::Playing ||
+                           voicePlayback_->state() == DesktopAudioPlayback::State::Starting))
+        voicePlayback_->pause();
+}
+
+void ConversationMessageView::hideEvent(QHideEvent* event) {
+    pauseMedia();
+    QWidget::hideEvent(event);
+}
+
+void ConversationMessageView::refreshVoicePlayback() {
+    if (!voicePlayback_ || !voice_) return;
+    const auto state = voicePlayback_->state();
+    const bool playing = state == DesktopAudioPlayback::State::Playing || state == DesktopAudioPlayback::State::Starting;
+    if (playing) {
+        if (!voiceOwnerTimer_->isActive()) voiceOwnerTimer_->start();
+    } else voiceOwnerTimer_->stop();
+    const bool ready = attachmentState_ == AttachmentState::Ready;
+    if (ready) {
+        voice_->setText(playing ? QStringLiteral("Ⅱ 暂停语音") : QStringLiteral("▶ 播放语音"));
+        voice_->setAccessibleName(playing ? QStringLiteral("暂停音频") : QStringLiteral("播放音频"));
+        if (state != DesktopAudioPlayback::State::Error) voice_->setToolTip({});
+    }
+    const qint64 duration = voicePlayback_->durationUs() > 0
+                                ? voicePlayback_->durationUs() / 1000000
+                                : qMax(0, presentation_.message.voice.durationSeconds);
+    const qint64 position = qMax<qint64>(0, voicePlayback_->positionUs() / 1000000);
+    const auto timeText = [](qint64 seconds) {
+        return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    };
+    voiceDuration_->setText(position > 0 ? timeText(position) + QStringLiteral(" / ") + timeText(duration)
+                                       : timeText(duration));
+    const bool seekable = state == DesktopAudioPlayback::State::Playing || state == DesktopAudioPlayback::State::Paused;
+    voiceProgress_->setEnabled(ready && seekable && isCurrent() && voicePlayback_->durationUs() > 0);
+    if (!voiceProgress_->isSliderDown()) {
+        const auto total = voicePlayback_->durationUs();
+        voiceProgress_->setValue(total > 0
+                                     ? int(qBound<qint64>(qint64(0), voicePlayback_->positionUs() * 1000 / total,
+                                                         qint64(1000)))
+                                     : 0);
+    }
+}
+
 void ConversationMessageView::updateActions(Actions actions) {
+    pauseMedia();
+    bindActions(std::move(actions));
+}
+
+void ConversationMessageView::bindActions(Actions actions) {
+    voiceSeekLease_ = {};
+    videoPreparationPending_ = false;
     ++actionsEpoch_;
     actions_ = std::move(actions);
+    refreshVoicePlayback();
     if (text_) {
         text_->setInteractionGuard(actionLease());
         auto* body = static_cast<ConversationMarkdownText*>(text_);
@@ -1052,6 +1176,7 @@ bool ConversationMessageView::updateAttachment(const RemoteIMMessage& value, Att
     attachmentState_ = state;
     presentation_.attachmentState = state;
     ++attachmentEpoch_;
+    videoPreparationPending_ = false;
     refreshAttachment();
     updateGeometry();
     return true;
@@ -1104,6 +1229,13 @@ void ConversationMessageView::refreshAttachment() {
                         : failed ? QStringLiteral("语音加载失败")
                                  : QStringLiteral("正在加载语音…"));
         voice_->setMinimumWidth(UiZoom::s(120 + qMin(seconds, 30) * 4));
+        if (ready) {
+            if (voicePlayback_->source() != path) voicePlayback_->setSource(path);
+        } else {
+            pauseMedia();
+            voicePlayback_->setSource({});
+        }
+        refreshVoicePlayback();
     }
     if (file_) {
         file_->setCursor(cursor);
@@ -1194,7 +1326,9 @@ void ConversationMessageView::updatePermission(std::optional<Permission> permiss
             : 0;
     column->setContentsMargins(bubble_->property("fullWidthBody").toBool() ? 0 : UiZoom::s(14), vertical + optical,
                                UiZoom::s(14), vertical - optical);
-    updateActions(actions_);
+    // A late permission target expires old menu/decision leases, but does not
+    // represent leaving this media owner or pause its existing audio.
+    bindActions(actions_);
     setAvailableWidth(presentation_.availableWidth);
     updateGeometry();
 }

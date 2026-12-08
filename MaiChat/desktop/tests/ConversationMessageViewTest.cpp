@@ -22,6 +22,10 @@
 #include <QtMath>
 #include <QDesktopServices>
 #include <QUrl>
+#include <QDataStream>
+#include <QHideEvent>
+#include <QSlider>
+#include "ui/DesktopAudioPlayback.h"
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentToolDetailRow.h"
@@ -72,9 +76,156 @@ private slots:
     void lateAttachmentValuesKeepTheirRow();
     void livePermissionAttachesAndRetractsWithoutRebuildingContent();
     void latePermissionMovesInlineTimeWithoutReplacingBody();
+    void inlineVoiceOwnsTheExistingPlayback();
+    void preparedVideoKeepsItsSourcePlaylist_data();
+    void preparedVideoKeepsItsSourcePlaylist();
 };
 
 static ConversationMessageView::Presentation textPresentation();
+
+static bool writeSilentVoice(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    QDataStream stream(&file);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    constexpr quint32 rate = 8000, bytes = rate * 5 * 2;
+    stream.writeRawData("RIFF", 4);
+    stream << quint32(36 + bytes);
+    stream.writeRawData("WAVEfmt ", 8);
+    stream << quint32(16) << quint16(1) << quint16(1) << rate << rate * 2 << quint16(2) << quint16(16);
+    stream.writeRawData("data", 4);
+    stream << bytes;
+    return stream.status() == QDataStream::Ok && file.write(QByteArray(bytes, 0)) == bytes;
+}
+
+void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-silent.wav"));
+    QVERIFY(writeSilentVoice(path));
+    auto value = textPresentation();
+    value.message.hasVoice = true;
+    value.message.voice = {path, 0};
+    value.attachmentState = ConversationMessageView::AttachmentState::Ready;
+    bool current = true;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [&] { return current; };
+    ConversationMessageView row(value, actions);
+    auto* button = row.findChild<QPushButton*>(QStringLiteral("messageVoiceButton"));
+    QVERIFY(button);
+    auto* playback = row.findChild<DesktopAudioPlayback*>(QStringLiteral("messageAudioPlayback"));
+    QVERIFY(playback);
+    auto* duration = row.findChild<QLabel*>(QStringLiteral("messageVoiceDuration"));
+    auto* progress = row.findChild<QSlider*>(QStringLiteral("messageVoiceProgress"));
+    QVERIFY(duration && progress);
+    QTRY_COMPARE(duration->text(), QStringLiteral("0:05"));
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Stopped);
+    button->click();
+    QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > 150000);
+    QVERIFY(progress->value() > 0);
+    QVERIFY(progress->isEnabled());
+    ConversationMessageView::Permission permission;
+    permission.targetId = QStringLiteral("owned-late-permission");
+    permission.choices = {{ConversationMessageView::PermissionChoiceKind::Reject, "denied", "拒绝"}};
+    row.updatePermission(permission);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
+    row.updatePermission(std::nullopt);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
+    const auto beforeRebind = playback->positionUs();
+    progress->setSliderDown(true);
+    progress->setSliderPosition(900);
+    row.updateActions(actions);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+    progress->setSliderDown(false);  // the old owner's release cannot seek the new binding
+    const auto paused = playback->positionUs();
+    QVERIFY(qAbs(paused - beforeRebind) < 60000);
+    QTest::qWait(100);
+    QVERIFY(qAbs(playback->positionUs() - paused) < 60000);
+    QCOMPARE(row.findChild<DesktopAudioPlayback*>(), playback);
+    button->click();
+    QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > paused);
+    progress->setSliderDown(true);
+    progress->setSliderPosition(400);
+    progress->setSliderDown(false);
+    QTRY_VERIFY_WITH_TIMEOUT(playback->positionUs() > 1800000 && playback->positionUs() < 2800000, 1000);
+    QHideEvent hidden;
+    QApplication::sendEvent(&row, &hidden);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+    button->click();
+    QTRY_COMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
+    current = false;  // owner disappears while retained, without a widget destruction
+    QTRY_COMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+    current = true;
+    QTest::qWait(100);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+}
+
+void ConversationMessageViewTest::preparedVideoKeepsItsSourcePlaylist_data() {
+    QTest::addColumn<QString>("invalidation");
+    QTest::newRow("source-playlist") << QString();
+    QTest::newRow("owner-rebind") << QStringLiteral("owner");
+    QTest::newRow("attachment-rebind") << QStringLiteral("attachment");
+    QTest::newRow("destroy") << QStringLiteral("destroy");
+}
+
+void ConversationMessageViewTest::preparedVideoKeepsItsSourcePlaylist() {
+    QFETCH(QString, invalidation);
+    QTemporaryDir directory;
+    const QString first = directory.filePath(QStringLiteral("first.mp4"));
+    const QString second = directory.filePath(QStringLiteral("second.mp4"));
+    const QString fixture = QFINDTESTDATA("../../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4");
+    QVERIFY(QFile::copy(fixture, first));
+    QVERIFY(QFile::copy(fixture, second));
+    const QString cover = directory.filePath(QStringLiteral("cover.png"));
+    QImage image(8, 8, QImage::Format_ARGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(cover));
+    auto value = textPresentation();
+    value.message.hasVideo = true;
+    value.message.video = {first, QStringLiteral("first.mp4"), cover, 1, 1};
+    value.attachmentState = ConversationMessageView::AttachmentState::Ready;
+    QList<ConversationMessageView::VideoPlaybackCompletion> pending;
+    QList<ConversationMessageView::VideoPlayback> opened;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.previewVideo = [&](const auto& playback) { opened.append(playback); };
+    actions.prepareVideoPlayback = [&](auto finish) { pending.append(std::move(finish)); };
+    auto row = std::make_unique<ConversationMessageView>(value, actions);
+    auto* button = row->findChild<QPushButton*>(QStringLiteral("messageVideoButton"));
+    QVERIFY(button);
+    button->click();
+    button->click();
+    QCOMPARE(pending.size(), 1);
+    QVERIFY(opened.isEmpty());
+    ConversationMessageView::VideoPlayback prepared{value.message.video, {first, second}, 123456};
+    if (invalidation == QStringLiteral("destroy")) {
+        row.reset();
+        pending.first()(prepared, {});
+        QVERIFY(opened.isEmpty());
+        return;
+    }
+    if (!invalidation.isEmpty()) {
+        if (invalidation == QStringLiteral("owner")) row->updateActions(actions);
+        else {
+            auto late = value.message;
+            late.video.localPath = second;
+            QVERIFY(row->updateAttachment(late, ConversationMessageView::AttachmentState::Ready));
+            prepared.attachment = late.video;
+        }
+        button->click();
+        QCOMPARE(pending.size(), 2);
+        pending.first()(prepared, {});
+        QVERIFY(opened.isEmpty());
+        button->click();
+        QCOMPARE(pending.size(), 2);  // an old completion must not clear a new flight
+        pending.last()(prepared, {});
+    } else pending.first()(prepared, {});
+    QCOMPARE(opened.size(), 1);
+    QCOMPARE(opened.first().attachment.localPath, invalidation == QStringLiteral("attachment") ? second : first);
+    QCOMPARE(opened.first().playlist, QStringList({first, second}));
+    QCOMPARE(opened.first().startPositionUs, qint64(123456));
+    pending.last()(prepared, {});  // source completion is accepted once
+    QCOMPARE(opened.size(), 1);
+}
 
 namespace {
 template <class Actions, class = void>
@@ -199,7 +350,7 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
     }
     if (kind == 1) {
         expected = directory.filePath(QStringLiteral("owned.wav"));
-        QVERIFY(QFile::copy(QFINDTESTDATA("../../../MaiAgent/third_party/lame/testcase.wav"), expected));
+        QVERIFY(writeSilentVoice(expected));
         ready.voice = {expected, 17};
     }
     if (kind == 2) {
@@ -223,7 +374,7 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
         ++previews;
     };
     actions.previewVideo = [&](const auto& file) {
-        QCOMPARE(file.localPath, expected);
+        QCOMPARE(file.attachment.localPath, expected);
         ++previews;
     };
     actions.previewFile = [&](const auto& file) {
@@ -263,9 +414,13 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
         QTRY_VERIFY(!label->pixmap().isNull());
     }
     activate();
-    if (kind == 1)
-        QCOMPARE(receiver.value.toLocalFile(), expected);
-    else
+    if (kind == 1) {
+        QVERIFY(receiver.value.isEmpty());
+        auto* audio = row.findChild<DesktopAudioPlayback*>();
+        QVERIFY(audio);
+        QCOMPARE(audio->source(), expected);
+        QVERIFY(audio->state() == DesktopAudioPlayback::State::Starting || audio->state() == DesktopAudioPlayback::State::Playing);
+    } else
         QCOMPARE(previews, 1);
     auto foreign = ready;
     foreign.id = QStringLiteral("different-fragment");

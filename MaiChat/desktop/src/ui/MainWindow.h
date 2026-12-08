@@ -308,7 +308,7 @@ private:
     QLabel* pendingReplyLabel_ = nullptr;
     void openImagePreview(const QString& imagePath, QWidget* source = nullptr,
                           const QPixmap* decodedImage = nullptr);
-    void openVideoPreview(const RemoteIMVideoAttachment& attachment);
+    void openVideoPreview(const ConversationMessageView::VideoPlayback& playback);
     void syncVideoDock();
     void forwardLocalVideo(const QString& path);
     // 右键菜单入口：弹「另存为」对话框（默认下载目录 + 原文件名），把附件保存到用户选的位置。

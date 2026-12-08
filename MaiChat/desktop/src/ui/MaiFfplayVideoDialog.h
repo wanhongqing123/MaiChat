@@ -58,6 +58,8 @@ public:
     bool replay();
     // GUI 线程读取；仅真实定位/换片递增，供工具识别期间发生的用户导航。
     uint64_t navigationGeneration() const;
+    // Assign source-prepared authorized local paths without filesystem I/O.
+    // Missing/moved files are rechecked only when the user navigates to one.
     void setPlaylist(const QStringList& paths);
     bool navigateVideo(int direction);
     double speed() const {

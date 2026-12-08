@@ -54,6 +54,7 @@ function(maichat_verify_conversation_presentation)
   # archive extraction order can mask duplicate widgets and callbacks.
   set(_owned
     "maichat_performance_metrics|src/diagnostics/PerformanceLog.cpp"
+    "maichat_audio_playback|src/ui/DesktopAudioPlayback.cpp"
     "maichat_ui_foundation|src/ui/UiZoom.cpp"
     "maichat_ui_foundation|src/ui/AppMessageDialog.cpp"
     "maichat_conversation_presentation|src/ui/ConversationMessageView.cpp"

@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QWidget>
+#include <QStringList>
 #include <functional>
 #include <optional>
 
@@ -11,6 +12,10 @@
 class MarkdownLabel;
 class QLabel;
 class QPushButton;
+class QSlider;
+class QTimer;
+class QHideEvent;
+class DesktopAudioPlayback;
 
 // Canonical IM message row. Local/remote Creator adapters supply the same DTO
 // and callbacks; the renderer knows no SDK, Core, session controller or storage.
@@ -56,6 +61,14 @@ public:
         bool toolExpanded = false;
         int availableWidth = 0;
     };
+    // Source workers prepare authorized local paths in source order. This is
+    // an ordinary playback value, with no SDK IDs, tokens or download logic.
+    struct VideoPlayback {
+        RemoteIMVideoAttachment attachment;
+        QStringList playlist;
+        qint64 startPositionUs = 0;
+    };
+    using VideoPlaybackCompletion = std::function<void(VideoPlayback, const QString& error)>;
     struct Actions {
         // Retained pages may still exist after a source owner changes. Hosts
         // must revalidate their session/account generation when invoking actions.
@@ -63,7 +76,10 @@ public:
         std::function<void()> reply;
         std::function<void()> forward;
         std::function<void(const QString&, QWidget*)> previewImage;
-        std::function<void(const RemoteIMVideoAttachment&)> previewVideo;
+        std::function<void(const VideoPlayback&)> previewVideo;
+        // Completion returns on GUI. The row rechecks its captured source and
+        // attachment lease; leaving/rebinding cannot open a late old playlist.
+        std::function<void(VideoPlaybackCompletion)> prepareVideoPlayback;
         std::function<void(const RemoteIMFileAttachment&)> previewFile;
         std::function<void(const RemoteIMFileAttachment&)> saveFile;
         std::function<void(const QString&)> openQuote;
@@ -104,6 +120,11 @@ public:
     // download work enter this component. Children/time/actions stay in place.
     bool updateAttachment(const RemoteIMMessage& value, AttachmentState state);
     static void applyBubbleWidth(QWidget* bubble, int availableWidth, bool expanded);
+    // Retained pages keep position, never audible playback or implicit resume.
+    void pauseMedia();
+
+protected:
+    void hideEvent(QHideEvent* event) override;
 
 private:
     bool isCurrent() const;
@@ -112,6 +133,8 @@ private:
     QWidget* createQuoteBlock(QWidget* parent);
     void rebuildPermissionControls();
     void refreshAttachment();
+    void refreshVoicePlayback();
+    void bindActions(Actions actions);
     bool activateAttachment();
     std::function<bool()> attachmentLease() const;
     void beginReplyTo(const RemoteIMMessage&);
@@ -132,6 +155,12 @@ private:
     AttachmentState attachmentState_ = AttachmentState::Pending;
     QLabel* image_ = nullptr;
     QPushButton* voice_ = nullptr;
+    QLabel* voiceDuration_ = nullptr;
+    QSlider* voiceProgress_ = nullptr;
+    QTimer* voiceOwnerTimer_ = nullptr;
+    DesktopAudioPlayback* voicePlayback_ = nullptr;
+    std::function<bool()> voiceSeekLease_;
+    bool videoPreparationPending_ = false;
     QPushButton* video_ = nullptr;
     QPushButton* file_ = nullptr;
     QLabel* videoMetadata_ = nullptr;
