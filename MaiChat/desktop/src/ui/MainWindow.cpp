@@ -5374,29 +5374,6 @@ void MainWindow::rebuildAgentPage() {
       QDir(accountRoot).filePath(QStringLiteral("Workspace"));
   agentPanel_->setDefaultWorkspaceDirectory(defaultWorkspace);
   if (sessionSync_) sessionSync_->setDefaultWorkspaceDirectory(defaultWorkspace);
-#if defined(MAICHAT_HAS_FFPLAY)
-  agentPanel_->setOpenVideoCallback([this](const QString &path, const QStringList &paths) {
-    openVideoWindow(path, paths);
-  });
-#endif
-  agentPanel_->setForwardMediaCallback(
-      [this](const QString &path, const QString &type) {
-        const QList<RemoteIMContact> contacts = acceptedContacts();
-        if (contacts.isEmpty())
-          return;
-        BroadcastDialog dialog(contacts, {}, QString(),
-                               BroadcastDialog::Mode::Forward, this);
-        if (dialog.exec() != QDialog::Accepted ||
-            dialog.selectedPeerIds().size() != 1)
-          return;
-        app_.selectPeer(dialog.selectedPeerIds().first());
-        if (type == QStringLiteral("image"))
-          app_.sendImage(path);
-        else if (type == QStringLiteral("video"))
-          app_.sendVideo(path);
-        else
-          app_.sendFile(path);
-      });
   connect(agentPanel_, &AgentChatPanel::videoCircleRequested, this,
           [this] { openVideoCircle(); });
   connect(agentPanel_, &AgentChatPanel::videoCirclePublishRequested, this,
