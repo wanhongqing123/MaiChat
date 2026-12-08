@@ -11,6 +11,8 @@
 #include <functional>
 #include <memory>
 
+#include "ui/ConversationMessageView.h"
+
 class AgentController;
 class QImage;
 class QLabel;
@@ -59,6 +61,10 @@ public:
     // controller 必须活得比这个面板久。面板只借着用，不接管。
     explicit AgentChatPanel(AgentController& controller, QWidget* parent = nullptr);
     ~AgentChatPanel() override;
+
+    // The window supplies ordinary IM forward/preview/save actions. Source
+    // ownership, preparation and reply/tool/permission callbacks stay here.
+    void setConversationHostBinder(ConversationMessageView::HostBinder binder);
 
     // 新建会话使用当前账号在应用数据目录下的默认工作区。
     void openSession(const QString& sessionId = QString());

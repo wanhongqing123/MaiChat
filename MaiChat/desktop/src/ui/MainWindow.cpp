@@ -5354,6 +5354,16 @@ void MainWindow::rebuildAgentPage() {
   agentRemotePanel_ = new RemoteAgentPanel(agentPanelStack_,
       QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
           .filePath(QStringLiteral("remote-agent-outbox.json")));
+
+  const QPointer<MainWindow> messageHost(this);
+  const auto bindMessageHost = [messageHost](
+      ConversationMessageView* row, ConversationMessageView::Actions actions,
+      ConversationMessageView::ForwardPreparer prepare) {
+    if (messageHost)
+      messageHost->bindConversationHostActions(row, std::move(actions), std::move(prepare));
+  };
+  agentPanel_->setConversationHostBinder(bindMessageHost);
+  agentRemotePanel_->setConversationHostBinder(bindMessageHost);
   agentPanelStack_->addWidget(agentPanel_);
   agentPanelStack_->addWidget(agentRemotePanel_);
   agentSessions_->setRemoteSessions(remoteAgentSessions_);
@@ -7697,21 +7707,6 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     actions.reply = [owner, message] {
         if (owner) owner->beginReplyTo(message);
     };
-    actions.forward = [owner, message] {
-        if (owner) owner->openForwardDialog(message);
-    };
-    actions.previewImage = [owner](const QString& path, QWidget* source) {
-        if (owner) owner->openImagePreview(path, source);
-    };
-    actions.previewVideo = [owner](const RemoteIMVideoAttachment& file) {
-        if (owner) owner->openVideoPreview(file);
-    };
-    actions.previewFile = [owner](const RemoteIMFileAttachment& file) {
-        if (owner) owner->openFilePreview(file);
-    };
-    actions.saveFile = [owner](const RemoteIMFileAttachment& file) {
-        if (owner) owner->saveFileAttachmentToLocal(file);
-    };
     const QString peer = app_.chatState().selectedPeerId();
     actions.openQuote = [owner, peer](const QString& id) {
         if (owner && owner->app_.chatState().selectedPeerId() == peer) owner->jumpToQuotedMessage(id);
@@ -7744,7 +7739,95 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
             owner->refreshMessages();
         });
     };
-    return new ConversationMessageView(std::move(presentation), std::move(actions), messageContainer_);
+    auto* row = new ConversationMessageView(std::move(presentation), actions, messageContainer_);
+    // Forward uses the actual source ID at invocation, not this first render's
+    // captured body. ChatState traversal is memory-only and copies one match.
+    bindConversationHostActions(row, std::move(actions),
+        [owner, peer = actionPeer, id = message.id](std::function<void(RemoteIMMessage, const QString&)> done) {
+            if (!owner) return;
+            std::optional<RemoteIMMessage> latest;
+            owner->app_.chatState().forEachMessageWith(peer, [&](const RemoteIMMessage& candidate) {
+                if (candidate.id == id) latest = candidate;
+            });
+            if (!latest) {
+                RemoteIMMessage absent;
+                absent.id.clear();
+                done(std::move(absent), QStringLiteral("原消息已不存在，无法转发。"));
+                return;
+            }
+            done(std::move(*latest), {});
+        });
+    return row;
+}
+
+void MainWindow::bindConversationHostActions(
+    ConversationMessageView* row, ConversationMessageView::Actions sourceActions,
+    ConversationMessageView::ForwardPreparer prepare) {
+    if (!row) return;
+    const QPointer<MainWindow> host(this);
+    const QPointer<ConversationMessageView> source(row);
+    // A copied menu/deferred callback expires across updateActions and owner
+    // A->B->A. Fetch this lease when the action is invoked, after binding.
+    const auto binding = std::make_shared<std::function<bool()>>();
+    const auto currentLease = [host, source, binding] {
+        // Also expire the old host closure itself if it was copied separately
+        // from the common menu's captured guard, even across A->B->A.
+        if (!host || !source || !*binding || !(*binding)()) return std::function<bool()>{};
+        return source->actionLease();
+    };
+    auto forwardPending = std::make_shared<bool>(false);
+    sourceActions.forward = prepare ? std::function<void()>(
+        [host, source, currentLease, prepare = std::move(prepare), forwardPending] {
+            const auto current = currentLease();
+            if (!current || !current() || *forwardPending) return;
+            *forwardPending = true;
+            auto completed = std::make_shared<bool>(false);
+            prepare([host, source, current, forwardPending, completed](RemoteIMMessage message, const QString& error) {
+                // Source adapters finish their worker preparation on GUI, just
+                // like their existing Controller/history/media completions.
+                if (*completed) return;
+                *completed = true;
+                const auto settled = qScopeGuard([forwardPending] { *forwardPending = false; });
+                if (!host || !source || !current()) return;
+                Q_ASSERT(QThread::currentThread() == host->thread());
+                if (!error.isEmpty()) {
+                    AppMessageDialog::show(host, AppMessageDialog::Kind::Warning,
+                                          QStringLiteral("无法转发"), error);
+                    return;
+                }
+                const bool hasPayload = message.hasImage ? !message.image.localPath.trimmed().isEmpty()
+                                      : message.hasFile ? !message.file.localPath.trimmed().isEmpty()
+                                      : message.hasVideo ? !message.video.localPath.trimmed().isEmpty()
+                                      : message.hasVoice ? !message.voice.localPath.trimmed().isEmpty()
+                                                         : !message.text.trimmed().isEmpty();
+                if (!hasPayload) {
+                    AppMessageDialog::show(host, AppMessageDialog::Kind::Warning, QStringLiteral("无法转发"),
+                                          QStringLiteral("原消息没有可转发的内容。"));
+                    return;
+                }
+                host->openForwardDialog(message, current);
+            });
+        }) : std::function<void()>{};
+    sourceActions.previewImage = [host, currentLease](const QString& path, QWidget* origin) {
+        const auto current = currentLease();
+        if (current && current()) host->openImagePreview(path, origin);
+    };
+    sourceActions.previewVideo = [host, currentLease](const RemoteIMVideoAttachment& attachment) {
+        const auto current = currentLease();
+        if (current && current()) host->openVideoPreview(attachment);
+    };
+    sourceActions.previewFile = [host, currentLease](const RemoteIMFileAttachment& attachment) {
+        const auto current = currentLease();
+        if (current && current()) host->openFilePreview(attachment);
+    };
+    sourceActions.saveFile = [host, currentLease](const RemoteIMFileAttachment& attachment) {
+        const auto current = currentLease();
+        if (current && current()) host->saveFileAttachmentToLocal(attachment);
+    };
+    // Exactly one post-construction host binding. No source callback is reset
+    // or overwritten apart from these five host-owned fields.
+    row->updateActions(std::move(sourceActions));
+    *binding = row->actionLease();
 }
 
 int MainWindow::messageBubbleMaximumWidth() const {
@@ -8978,23 +9061,32 @@ void MainWindow::showContactGroupContextMenu(QListWidget *list,
   }
 }
 
-void MainWindow::openForwardDialog(const RemoteIMMessage &message) {
-  const QList<RemoteIMContact> contacts = acceptedContacts();
-  if (contacts.isEmpty()) {
-    AppMessageDialog::show(this, AppMessageDialog::Kind::Info,
-                           QStringLiteral("还没有联系人"),
-                           QStringLiteral("通讯录是空的，暂时无法转发。"));
-    return;
-  }
-
-  BroadcastDialog dialog(contacts, {}, QString(),
-                         BroadcastDialog::Mode::Forward, this);
-  if (dialog.exec() != QDialog::Accepted)
-    return;
-  const QStringList peerIds = dialog.selectedPeerIds();
-  if (peerIds.size() != 1)
-    return;
-  app_.forwardMessage(message, peerIds.first());
+void MainWindow::openForwardDialog(const RemoteIMMessage& message, const std::function<bool()>& current) {
+    if (!current || !current()) return;
+    const QList<RemoteIMContact> contacts = acceptedContacts();
+    if (contacts.isEmpty()) {
+        AppMessageDialog::show(this, AppMessageDialog::Kind::Info, QStringLiteral("还没有联系人"),
+                              QStringLiteral("通讯录是空的，暂时无法转发。"));
+        return;
+    }
+    const QPointer<MainWindow> host(this);
+    BroadcastDialog dialog(contacts, {}, QString(), BroadcastDialog::Mode::Forward, this);
+    if (dialog.exec() != QDialog::Accepted || !host || !current()) return;
+    const QStringList peerIds = dialog.selectedPeerIds();
+    if (peerIds.size() != 1) return;
+    const QString target = peerIds.first();
+    bool stillAccepted = false;
+    for (const auto& contact : acceptedContacts())
+        stillAccepted |= contact.userId == target;
+    if (!current()) return;
+    if (!stillAccepted) {
+        AppMessageDialog::show(this, AppMessageDialog::Kind::Warning, QStringLiteral("无法转发"),
+                              QStringLiteral("联系人关系已变更，请重新选择。"));
+        return;
+    }
+    // The existing IM sender makes a new outgoing message from source content.
+    // It never treats a Core message/part ID as a server SDK message ID.
+    app_.forwardMessage(message, target);
 }
 
 void MainWindow::renameContactGroup(const QString &groupName) {
