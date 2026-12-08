@@ -22,3 +22,13 @@ Mac 后台实际结果：common Row 44/0、原 DesktopAudioPlayback 7/0、Core t
 证据：`.cache/shared-message-layers-20261208/playback-{red,controls,final-row,final-seek-row,final-audio,final-tool}.log` 与对应 build/stdio 日志。旧 voice late-ready 用例改为自有静音 WAV、同一真实 backend 与 OS handler 零调用检查，不再把打开 OS 关联程序当作 inline 播放成功。
 
 没有运行 Mac Host GUI test、原生视频窗口、App smoke、安装或重启；用户 App、a985 包和公开 5.0.6 原件未动。Creator 六源由 Windows owner 接 `prepareVideoPlayback` 的实际 worker 映射，其原两项业务 RED 必须沿原 Core session → Panel → common button → 正式 Host/播放器复验；本机组件控制不替代该闭环。实际 Tencent AMR/SILK 来源及原生 Mac 界面不在本次静音 WAV 控制的验收范围。
+
+## 后续真实链路回执与 warm 更新边界
+
+Windows owner 随后报告：同一个真实 Core session 经 Panel、普通 Host 和原播放器的两条来源视频，Next/Previous 已 PASS；fixture 没有自行构造列表。真实 inline audio 的时长、进度、离开时暂停、保位置及返回不自动恢复均过，手动恢复后继续 Playing/位置前进的原断言仍失败。
+
+其受控 rich 候选的 trace 把余下失败定位到来源调用方：1023ms 返回 A，current/frozen lease 均为 1，位置 145564us、剩余约 4.85 秒；手动点击立即 Playing，1025ms 变 Paused，1026ms 同 owner 的 warm pageReady 第二次到达，current 仍为 1 而 frozen lease 变 0，位置不再前进。不是曲目结尾，也不是共用行 guard 误判失去 owner。来源端在 restore 首次绑定后，又为普通 warm 内容无条件重绑，触发了公开 updateActions 的正常 pause/lease 失效语义。
+
+来源 owner 负责狭窄修调用方：A→B→A 恢复仍生成 fresh binding；普通 warm metadata/content 使用窄值更新，不无条件再绑。真实 owner/目标组成变化仍失效旧凭据，不自动 play，不用可变 epoch 复活旧操作。本组件不猜测 std::function 是否相同来跳过暂停。
+
+本机另补 `warmMetadataDoesNotPauseManuallyResumedVoice`：真实静音播放 → 新 binding 暂停 → 用户按钮显式恢复 → 同来源正文、附件时长、timestamp 更新；保持同一 backend/按钮/action lease，Playing 且位置继续前进。共用 Row 最终 45/0，证据 `warm-audio-contract{,-stdio,-build}.log`。本次只增加该控制及此记录，未改共享产品状态逻辑或来源六源；不以本机控制声称 Windows caller 的最后原断言已修复。

@@ -77,6 +77,7 @@ private slots:
     void livePermissionAttachesAndRetractsWithoutRebuildingContent();
     void latePermissionMovesInlineTimeWithoutReplacingBody();
     void inlineVoiceOwnsTheExistingPlayback();
+    void warmMetadataDoesNotPauseManuallyResumedVoice();
     void preparedVideoKeepsItsSourcePlaylist_data();
     void preparedVideoKeepsItsSourcePlaylist();
 };
@@ -157,6 +158,42 @@ void ConversationMessageViewTest::inlineVoiceOwnsTheExistingPlayback() {
     current = true;
     QTest::qWait(100);
     QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+}
+
+void ConversationMessageViewTest::warmMetadataDoesNotPauseManuallyResumedVoice() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-warm-silent.wav"));
+    QVERIFY(writeSilentVoice(path));
+    auto value = textPresentation();
+    value.message.hasVoice = true;
+    value.message.voice = {path, 0};
+    value.attachmentState = ConversationMessageView::AttachmentState::Ready;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    auto* button = row.findChild<QPushButton*>(QStringLiteral("messageVoiceButton"));
+    auto* playback = row.findChild<DesktopAudioPlayback*>();
+    QVERIFY(button && playback);
+    button->click();
+    QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > 150000);
+    row.updateActions(actions);  // retained-page activation is a new binding
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Paused);
+    const auto paused = playback->positionUs();
+    button->click();  // the user's explicit resume precedes the warm receipt
+    QTRY_VERIFY(playback->state() == DesktopAudioPlayback::State::Playing && playback->positionUs() > paused);
+    const auto beforeWarm = playback->positionUs();
+    const auto source = row.actionLease();
+    auto metadata = value.message;
+    metadata.voice.durationSeconds = 5;
+    row.updateText(value.message.text + QStringLiteral(" same-source warm text"));
+    QVERIFY(row.updateAttachment(metadata, ConversationMessageView::AttachmentState::Ready));
+    row.setTimestamp(QStringLiteral("02:45"));
+    QVERIFY(source());  // ordinary data does not create a fresh action binding
+    QCOMPARE(row.findChild<DesktopAudioPlayback*>(), playback);
+    QCOMPARE(row.findChild<QPushButton*>(QStringLiteral("messageVoiceButton")), button);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
+    QTRY_VERIFY_WITH_TIMEOUT(playback->positionUs() > beforeWarm + 150000, 1000);
+    QCOMPARE(playback->state(), DesktopAudioPlayback::State::Playing);
 }
 
 void ConversationMessageViewTest::preparedVideoKeepsItsSourcePlaylist_data() {
