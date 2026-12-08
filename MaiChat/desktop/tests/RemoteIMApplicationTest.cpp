@@ -631,7 +631,7 @@ void RemoteIMApplicationTest::groupChatIsSeparateFromDirectMessagesAndSurvivesRe
         app.clearSelectedGroup();
         fake->emitIncomingGroupText(created.groupId, QStringLiteral("friend-a"),
                                     QStringLiteral("second reply"), QStringLiteral("remote-reply-2#0"));
-        QCOMPARE(app.groupUnreadCount(created.groupId), 1);
+        QTRY_COMPARE(app.groupUnreadCount(created.groupId), 1);
         app.selectGroup(created.groupId);
         QCOMPARE(app.groupUnreadCount(created.groupId), 0);
     }

@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QDeadlineTimer>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <atomic>
 #include <memory>
@@ -145,6 +146,11 @@ public:
     // subsequent query/JSON decoding uses only the independent reader.
     std::shared_ptr<LocalMessageSearchReader> createSearchReader(const QString& sessionIdentity = {}) const;
 
+    // Open an existing attached database on I/O without creation or migration.
+    // Each serialized persistence job owns its connection and transaction scope;
+    // it cannot borrow the UI writer's transaction or switch to a replaced file.
+    std::shared_ptr<LocalMessageDatabase> createWriteSession() const;
+
     // 联系人 + 全部消息（按 created_at 升序）恢复进 ChatState。
     void loadInto(ChatState& state) const;
     // 分页启动加载：联系人 + 每个会话最近 perPeerLimit 条。返回各会话是否还有
@@ -190,19 +196,28 @@ public:
     void adoptMessageId(const QString& oldId, const QString& newId);
 
     QList<RemoteIMGroup> groups() const;
-    void upsertGroup(const RemoteIMGroup& group);
-    void removeGroup(const QString& groupId);
+    bool upsertGroup(const RemoteIMGroup& group);
+    bool removeGroup(const QString& groupId);
     QList<RemoteIMGroupMessage> groupMessagesBefore(const QString& groupId,
                                                     qint64 beforeCreatedAt,
                                                     const QString& beforeId, int limit) const;
     int groupMessageCount(const QString& groupId) const;
     bool insertGroupMessageIfAbsent(const RemoteIMGroupMessage& message);
-    void adoptGroupMessageId(const QString& oldId, const QString& remoteId,
+    LocalMessagePersistenceResult persistGroupMessage(const RemoteIMGroupMessage& message);
+    // One durable receipt for one SDK batch. A partial failure rolls all rows
+    // back; redelivery can still distinguish a duplicate from a new unread row.
+    LocalMessagePersistenceResult persistGroupMessages(const QList<RemoteIMGroupMessage>& messages,
+                                                       const QHash<QString, QString>& previousIds,
+                                                       QSet<QString>* insertedIds);
+    bool adoptGroupMessageId(const QString& oldId, const QString& remoteId,
                              qint64 createdAtMillis, qint64 sequence);
-    void updateGroupMessageStatus(const QString& id, bool pending, bool failed);
+    bool updateGroupMessageStatus(const QString& id, bool pending, bool failed);
 
 private:
+    explicit LocalMessageDatabase(sqlite3* database);
     bool migrate();
+    bool adoptGroupMessageInTransaction(const QString& oldId, const QString& remoteId,
+                                        qint64 createdAtMillis, qint64 sequence);
 
     // 句柄由本对象独占；语句不跨方法逃逸。与原 Qt SQL 对象一样，调用方须串行使用。
     // 初始化/增量迁移失败时关闭句柄，isOpen() 不会把半迁移的库报告为可用。

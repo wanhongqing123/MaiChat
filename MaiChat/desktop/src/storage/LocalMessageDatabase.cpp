@@ -540,6 +540,27 @@ LocalMessageDatabase::LocalMessageDatabase(const QString& dbFilePath) {
     }
 }
 
+LocalMessageDatabase::LocalMessageDatabase(sqlite3* database) : db_(database) {
+    searchIdentity_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+std::shared_ptr<LocalMessageDatabase> LocalMessageDatabase::createWriteSession() const {
+    const QString path = historyDatabasePath();
+    if (path.isEmpty()) return {};
+    sqlite3* writer = nullptr;
+    // No CREATE and no migrate: an accepted job belongs to this existing owner
+    // file. Independent handles keep multi-statement transactions disjoint.
+    if (sqlite3_open_v2(path.toUtf8().constData(), &writer,
+                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_FULLMUTEX,
+                        nullptr) != SQLITE_OK ||
+        sqlite3_busy_timeout(writer, 5000) != SQLITE_OK ||
+        sqlite3_extended_result_codes(writer, 1) != SQLITE_OK || historyDatabasePath() != path) {
+        if (writer) sqlite3_close_v2(writer);
+        return {};
+    }
+    return std::shared_ptr<LocalMessageDatabase>(new LocalMessageDatabase(writer));
+}
+
 LocalMessageDatabase::~LocalMessageDatabase() {
     if (db_) sqlite3_close_v2(db_);
 }
@@ -1253,8 +1274,8 @@ QList<RemoteIMGroup> LocalMessageDatabase::groups() const {
     return result;
 }
 
-void LocalMessageDatabase::upsertGroup(const RemoteIMGroup& group) {
-    if (!isOpen() || group.groupId.isEmpty()) return;
+bool LocalMessageDatabase::upsertGroup(const RemoteIMGroup& group) {
+    if (!isOpen() || group.groupId.isEmpty()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral(
         "INSERT INTO im_groups(group_id, name, member_count, pending_activation) VALUES(?,?,?,?) "
@@ -1264,15 +1285,15 @@ void LocalMessageDatabase::upsertGroup(const RemoteIMGroup& group) {
     query.addBindValue(group.name);
     query.addBindValue(group.memberCount);
     query.addBindValue(group.pendingActivation ? 1 : 0);
-    query.exec();
+    return query.exec();
 }
 
-void LocalMessageDatabase::removeGroup(const QString& groupId) {
-    if (!isOpen() || groupId.isEmpty()) return;
+bool LocalMessageDatabase::removeGroup(const QString& groupId) {
+    if (!isOpen() || groupId.isEmpty()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral("DELETE FROM im_groups WHERE group_id = ?"));
     query.addBindValue(groupId);
-    query.exec();
+    return query.exec();
 }
 
 QList<RemoteIMGroupMessage> LocalMessageDatabase::groupMessagesBefore(
@@ -1289,7 +1310,12 @@ int LocalMessageDatabase::groupMessageCount(const QString& groupId) const {
 }
 
 bool LocalMessageDatabase::insertGroupMessageIfAbsent(const RemoteIMGroupMessage& message) {
-    if (!isOpen() || message.id.isEmpty() || message.groupId.isEmpty()) return false;
+    return persistGroupMessage(message).inserted;
+}
+
+LocalMessagePersistenceResult LocalMessageDatabase::persistGroupMessage(const RemoteIMGroupMessage& message) {
+    if (!isOpen() || message.id.isEmpty() || message.groupId.isEmpty())
+        return {false, false, QStringLiteral("Group message storage is unavailable")};
     Statement query(db_);
     query.prepare(QStringLiteral(
         "INSERT OR IGNORE INTO im_group_messages "
@@ -1304,14 +1330,41 @@ bool LocalMessageDatabase::insertGroupMessageIfAbsent(const RemoteIMGroupMessage
     query.addBindValue(message.fromSelf ? 1 : 0);
     query.addBindValue(message.pending ? 1 : 0);
     query.addBindValue(message.failed ? 1 : 0);
-    return query.exec() && query.numRowsAffected() > 0;
+    if (!query.exec()) return {false, false, QStringLiteral("Group message could not be saved")};
+    return {true, query.numRowsAffected() > 0, {}};
 }
 
-void LocalMessageDatabase::adoptGroupMessageId(const QString& oldId, const QString& remoteId,
-                                                qint64 createdAtMillis, qint64 sequence) {
-    if (!isOpen() || oldId.isEmpty()) return;
+LocalMessagePersistenceResult LocalMessageDatabase::persistGroupMessages(
+    const QList<RemoteIMGroupMessage>& messages, const QHash<QString, QString>& previousIds, QSet<QString>* insertedIds) {
+    if (insertedIds) insertedIds->clear();
     Transaction transaction(db_);
-    if (!transaction) return;
+    if (!transaction) return {false, false, QStringLiteral("Group message transaction could not start")};
+    QSet<QString> inserted;
+    for (const auto& message : messages) {
+        const auto receipt = persistGroupMessage(message);
+        if (!receipt.ok) return receipt;
+        if (receipt.inserted) inserted.insert(message.id);
+        const QString previous = previousIds.value(message.id);
+        if (!previous.isEmpty() &&
+            (!adoptGroupMessageInTransaction(previous, message.id, message.createdAtMillis, message.sequence) ||
+             !updateGroupMessageStatus(message.id, false, false)))
+            return {false, false, QStringLiteral("Group message adoption could not be saved")};
+    }
+    if (!transaction.commit()) return {false, false, QStringLiteral("Group message transaction could not commit")};
+    if (insertedIds) *insertedIds = inserted;
+    return {true, !inserted.isEmpty(), {}};
+}
+
+bool LocalMessageDatabase::adoptGroupMessageId(const QString& oldId, const QString& remoteId,
+                                                qint64 createdAtMillis, qint64 sequence) {
+    if (!isOpen() || oldId.isEmpty()) return false;
+    Transaction transaction(db_);
+    if (!transaction || !adoptGroupMessageInTransaction(oldId, remoteId, createdAtMillis, sequence)) return false;
+    return transaction.commit();
+}
+
+bool LocalMessageDatabase::adoptGroupMessageInTransaction(const QString& oldId, const QString& remoteId,
+                                                         qint64 createdAtMillis, qint64 sequence) {
     Statement query(db_);
     query.prepare(QStringLiteral(
         "UPDATE OR IGNORE im_group_messages SET id=?, created_at=?, seq=?, pending=0 "
@@ -1320,27 +1373,27 @@ void LocalMessageDatabase::adoptGroupMessageId(const QString& oldId, const QStri
     query.addBindValue(createdAtMillis);
     query.addBindValue(sequence);
     query.addBindValue(oldId);
-    if (!query.exec()) return;
+    if (!query.exec()) return false;
     if (!remoteId.isEmpty() && remoteId != oldId) {
         if (query.numRowsAffected() == 0) {
             Statement exists(db_);
             exists.prepare(QStringLiteral("SELECT 1 FROM im_group_messages WHERE id = ?"));
             exists.addBindValue(remoteId);
-            if (!exists.exec() || !exists.next()) return;
+            if (!exists.exec() || !exists.next()) return false;
         }
         query.prepare(QStringLiteral("DELETE FROM im_group_messages WHERE id=?"));
         query.addBindValue(oldId);
-        if (!query.exec()) return;
+        if (!query.exec()) return false;
     }
-    transaction.commit();
+    return true;
 }
 
-void LocalMessageDatabase::updateGroupMessageStatus(const QString& id, bool pending, bool failed) {
-    if (!isOpen() || id.isEmpty()) return;
+bool LocalMessageDatabase::updateGroupMessageStatus(const QString& id, bool pending, bool failed) {
+    if (!isOpen() || id.isEmpty()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral("UPDATE im_group_messages SET pending=?, failed=? WHERE id=?"));
     query.addBindValue(pending ? 1 : 0);
     query.addBindValue(failed ? 1 : 0);
     query.addBindValue(id);
-    query.exec();
+    return query.exec();
 }

@@ -117,6 +117,7 @@ private slots:
     void healsContactPointingAtMissingGroup();
     void upgradesPreGroupDatabaseWithoutLosingContacts();
     void groupHistoryPagesSeparatelyAndSurvivesMembershipRemoval();
+    void groupWorkerBatchRollsBackBeforePublishingInsertReceipts();
     void roundTripsUnicodeNullEmptyAndFullWidthIntegers();
     void rejectsInvalidDatabasePath();
     void cascadeFailureRollsBackBothDeletes();
@@ -133,6 +134,48 @@ private slots:
     void searchPlansAndRepresentativeHistoryPerformance_data();
     void searchPlansAndRepresentativeHistoryPerformance();
 };
+
+void LocalMessageDatabaseTest::groupWorkerBatchRollsBackBeforePublishingInsertReceipts() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-group-batch.sqlite"));
+    LocalMessageDatabase database(path);
+    SqlFixture fixture(path);
+    QVERIFY(fixture.exec(QStringLiteral(
+        "CREATE TRIGGER reject_second_group_row BEFORE INSERT ON im_group_messages "
+        "WHEN NEW.id='owned-second' BEGIN SELECT RAISE(ABORT, 'owned failure'); END")));
+    RemoteIMGroupMessage first;
+    first.id = QStringLiteral("owned-first");
+    first.groupId = QStringLiteral("owned-group");
+    first.senderId = QStringLiteral("owned-member");
+    first.text = QStringLiteral("Owned first body");
+    first.createdAtMillis = 1700000000000LL;
+    auto second = first;
+    second.id = QStringLiteral("owned-second");
+    const auto write = [&] {
+        return std::async(std::launch::async, [&] {
+            auto worker = database.createWriteSession();
+            QSet<QString> inserted{QStringLiteral("must-clear")};
+            const auto receipt = worker ? worker->persistGroupMessages({first, second}, {}, &inserted)
+                                        : LocalMessagePersistenceResult{};
+            return qMakePair(receipt, inserted);
+        }).get();
+    };
+    const auto rejected = write();
+    QVERIFY(!rejected.first.ok);
+    QVERIFY(rejected.second.isEmpty());
+    QCOMPARE(database.groupMessageCount(first.groupId), 0);
+    QVERIFY(fixture.exec(QStringLiteral("DROP TRIGGER reject_second_group_row")));
+    const auto saved = write();
+    QVERIFY(saved.first.ok);
+    QVERIFY(saved.first.inserted);
+    QCOMPARE(saved.second, QSet<QString>({first.id, second.id}));
+    QCOMPARE(database.groupMessageCount(first.groupId), 2);
+    const auto duplicate = write();
+    QVERIFY(duplicate.first.ok);
+    QVERIFY(!duplicate.first.inserted);
+    QVERIFY(duplicate.second.isEmpty());
+    QCOMPARE(database.groupMessageCount(first.groupId), 2);
+}
 
 void LocalMessageDatabaseTest::searchReadersDoNotBlockMessagePersistence() {
     QTemporaryDir directory;

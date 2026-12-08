@@ -1,6 +1,5 @@
-// Cache-only order/keyset candidate. Only an owned temporary SQLite database
-// and the existing disconnected FakeRemoteIMClient are used. No GUI, model or
-// SDK.
+// Owned SQLite order, cancellation and persistence controls. The existing
+// FakeRemoteIMClient supplies in-process callbacks; no GUI, model or SDK joins.
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QPointer>
@@ -9,6 +8,7 @@
 #include <QThreadPool>
 #include <QSemaphore>
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QDebug>
 #include <QSettings>
@@ -27,6 +27,56 @@
 
 namespace {
 const QString kGroup = QStringLiteral("owned-group-history-order");
+
+// Observe executed SQLite mutations on the owned file, including connections
+// opened later by I/O. No production delay hook or account database is involved.
+class GroupWriteProbe {
+public:
+    explicit GroupWriteProbe(QString path) : path_(QFileInfo(path).canonicalFilePath()), owner_(QThread::currentThread()) {
+        active_ = this;
+        sqlite3_auto_extension(reinterpret_cast<void (*)()>(&install));
+    }
+    ~GroupWriteProbe() {
+        sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&install));
+        active_ = nullptr;
+    }
+    std::atomic<int> ownerWrites{0}, workerWrites{0};
+    QSemaphore entered, release;
+    std::atomic_bool hold{true}, reject{false};
+private:
+    static int install(sqlite3* db, char**, const sqlite3_api_routines*) {
+        sqlite3_set_authorizer(db, [](void* context, int operation, const char* table, const char*, const char*, const char*) {
+            auto* probe = active_.load();
+            const auto path = QFileInfo(QString::fromUtf8(sqlite3_db_filename(static_cast<sqlite3*>(context), "main")))
+                                  .canonicalFilePath();
+            return probe && path == probe->path_ && probe->reject.load() && operation == SQLITE_INSERT && table &&
+                           QByteArray(table) == "im_group_messages" ? SQLITE_DENY : SQLITE_OK;
+        }, db);
+        sqlite3_trace_v2(db, SQLITE_TRACE_STMT, [](unsigned, void* context, void* statement, void*) {
+            auto* probe = active_.load();
+            if (!probe) return 0;
+            auto* db = static_cast<sqlite3*>(context);
+            const QString path = QFileInfo(QString::fromUtf8(sqlite3_db_filename(db, "main"))).canonicalFilePath();
+            const QByteArray sql = QByteArray(sqlite3_sql(static_cast<sqlite3_stmt*>(statement))).trimmed().toLower();
+            if (path != probe->path_ || !sql.contains("im_group_messages") ||
+                !(sql.startsWith("insert") || sql.startsWith("update") || sql.startsWith("delete"))) return 0;
+            if (QThread::currentThread() == probe->owner_) ++probe->ownerWrites;
+            else {
+                ++probe->workerWrites;
+                if (probe->hold.exchange(false)) {
+                    probe->entered.release();
+                    probe->release.acquire();
+                }
+            }
+            return 0;
+        }, db);
+        return SQLITE_OK;
+    }
+    QString path_;
+    QThread* owner_;
+    inline static std::atomic<GroupWriteProbe*> active_{nullptr};
+};
+
 
 QString messageId(int index) {
     return QStringLiteral("owned-group-row-%1").arg(index, 4, 10, QLatin1Char('0'));
@@ -120,7 +170,154 @@ private slots:
     void groupPreparationUsesWorkerAndRejectsPreparedOldOwner_data();
     void groupPreparationUsesWorkerAndRejectsPreparedOldOwner();
     void initialGroupPageUsesTheSameWorkerReader();
+    void sdkIngressPersistsOffOwnerAndKeepsAcceptedWritesInTheOriginalFile();
+    void sdkHistoryWaitsForDurability_data() {
+        QTest::addColumn<bool>("reject");
+        QTest::newRow("durable-receipt") << false;
+        QTest::newRow("storage-rejected") << true;
+    }
+    void sdkHistoryWaitsForDurability();
+    void repeatedLiveBatchCountsOnlyOneDurableUnread();
 };
+
+void GroupHistoryOrderTest::repeatedLiveBatchCountsOnlyOneDurableUnread() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-duplicate-batch.db"));
+    QVERIFY(seed(path, false));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
+    RemoteIMGroupMessage message;
+    message.id = QStringLiteral("owned-live-duplicate");
+    message.groupId = kGroup;
+    message.senderId = QStringLiteral("owned-member");
+    message.text = QStringLiteral("One source, repeated delivery");
+    message.createdAtMillis = 1800000000000LL;
+    // Both repeated parts in one delivery and a second delivery can be queued
+    // before the first receipt reaches the UI. Only the actual INSERT owns unread.
+    emit fake->groupMessagesReceived({message, message}, true);
+    emit fake->groupMessagesReceived({message}, true);
+    auto* pool = app.findChild<QThreadPool*>(QStringLiteral("messagePersistencePool"));
+    QVERIFY(pool);
+    pool->waitForDone();
+    QCoreApplication::processEvents();
+    QTRY_COMPARE(app.groupUnreadCount(kGroup), 1);
+    QCOMPARE(app.groupMessages(kGroup).size(), 21);
+    LocalMessageDatabase independent(path);
+    QCOMPARE(independent.groupMessageCount(kGroup), 62);
+}
+
+void GroupHistoryOrderTest::sdkHistoryWaitsForDurability() {
+    QFETCH(bool, reject);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-sdk-page.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    GroupWriteProbe probe(path);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owner"), std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    const auto finish = qScopeGuard([&] {
+        probe.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    app.connectToService(123456, QStringLiteral("owned-fake-signature"));
+    app.addContact(QStringLiteral("friend"), QStringLiteral("Owned friend"));
+    fake->deferNextGroupHistory();
+    RemoteIMGroup group;
+    app.createGroup(QStringLiteral("Owned group"), {QStringLiteral("friend")},
+                    [&](bool ok, const QString&, const auto& value) { QVERIFY(ok); group = value; });
+    QTRY_VERIFY(!group.groupId.isEmpty());
+    QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+    QSignalSpy finished(&app, &RemoteIMApplication::groupHistoryFinished);
+    QSignalSpy errors(&app, &RemoteIMApplication::errorMessage);
+    RemoteIMGroupMessage message;
+    message.id = QStringLiteral("owned-sdk-durable-row");
+    message.groupId = group.groupId;
+    message.senderId = QStringLiteral("friend");
+    message.text = QStringLiteral("Owned page bytes");
+    message.createdAtMillis = 1700000000000LL;
+    message.sequence = 19;
+    probe.reject.store(reject);
+    fake->finishDeferredGroupHistory({message});
+    if (!reject) {
+        QTRY_VERIFY(probe.entered.available() > 0);
+        QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+        QVERIFY(app.groupMessages(group.groupId).isEmpty());
+        QCOMPARE(finished.size(), 0);
+        app.ensureGroupHistory(group.groupId);
+        QCOMPARE(fake->groupHistoryRequestCount(), 1);
+        probe.release.release();
+    }
+    QTRY_COMPARE(finished.size(), 1);
+    QCOMPARE(finished.first().at(1).toBool(), !reject);
+    QCOMPARE(app.hasLoadedGroupHistory(group.groupId), !reject);
+    QCOMPARE(app.groupMessages(group.groupId).size(), reject ? 0 : 1);
+    QCOMPARE(probe.ownerWrites.load(), 0);
+    if (reject) QVERIFY(!errors.isEmpty());
+    else QVERIFY(probe.workerWrites.load() > 0);
+    LocalMessageDatabase independent(path);
+    QCOMPARE(independent.groupMessageCount(group.groupId), reject ? 0 : 1);
+}
+
+void GroupHistoryOrderTest::sdkIngressPersistsOffOwnerAndKeepsAcceptedWritesInTheOriginalFile() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-group-write.db"));
+    QVERIFY(seed(path, false));
+    GroupWriteProbe probe(path);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client),
+                            std::make_unique<LocalMessageDatabase>(path));
+    QString account = QStringLiteral("first");
+    app.setAccountProfileProvider([&] {
+        return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owned-account"), {}, {}, {}};
+    });
+    const auto finish = qScopeGuard([&] {
+        probe.release.release();
+        const auto pools = app.findChildren<QThreadPool*>();
+        for (auto* pool : pools) pool->waitForDone();
+        qInfo() << "group actual SQL owner=" << probe.ownerWrites.load() << "worker=" << probe.workerWrites.load();
+    });
+    QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
+    RemoteIMGroupMessage message;
+    message.id = QStringLiteral("owned-live-write");
+    message.groupId = kGroup;
+    message.senderId = QStringLiteral("owned-member");
+    message.text = QStringLiteral("Accepted source bytes");
+    message.createdAtMillis = 1800000000000LL;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    emit fake->groupMessagesReceived({message}, true);
+    QVERIFY(elapsed.elapsed() < 40);
+    QCOMPARE(probe.ownerWrites.load(), 0);
+    QTRY_VERIFY(probe.entered.available() > 0);
+    QVERIFY(probe.entered.tryAcquire());
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    heartbeat.start();
+    QTest::qWait(60);
+    QVERIFY(ticks >= 4);
+    // Persistence was accepted before the owner switch, so it must finish in
+    // its original leased file. Its completion must not publish into the new UI.
+    account = QStringLiteral("second");
+    app.setAccountProfileProvider([&] {
+        return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owned-account"), {}, {}, {}};
+    });
+    probe.release.release();
+    auto* persistence = app.findChild<QThreadPool*>(QStringLiteral("messagePersistencePool"));
+    QVERIFY(persistence);
+    persistence->waitForDone();
+    QCoreApplication::processEvents();
+    QCOMPARE(app.groupUnreadCount(kGroup), 0);
+    QVERIFY(!actualIds(app.groupMessages(kGroup)).contains(message.id));
+    LocalMessageDatabase independent(path);
+    QCOMPARE(independent.groupMessageCount(kGroup), 62);
+    QCOMPARE(probe.ownerWrites.load(), 0);
+    QVERIFY(probe.workerWrites.load() > 0);
+}
 
 void GroupHistoryOrderTest::initialGroupPageUsesTheSameWorkerReader() {
     QTemporaryDir directory;
@@ -227,7 +424,7 @@ void GroupHistoryOrderTest::isolatedRoamingRowDoesNotAdvanceTheDatabaseCursor() 
                             std::make_unique<LocalMessageDatabase>(path));
     QTRY_COMPARE(app.groupMessages(kGroup).size(), 20);
     emit fake->groupMessagesReceived({all.first()}, false);
-    QCOMPARE(app.groupMessages(kGroup).first().id, messageId(1));
+    QTRY_COMPARE(app.groupMessages(kGroup).first().id, messageId(1));
     QVERIFY(loadHistory(app, kGroup).isEmpty());
     QCOMPARE(app.groupMessages(kGroup).size(), 41);
     QCOMPARE(actualIds(app.groupMessages(kGroup).mid(1)), expectedIds(22, 61));

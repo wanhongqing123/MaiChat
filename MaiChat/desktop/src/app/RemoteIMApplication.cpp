@@ -244,6 +244,9 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
     });
     messageQueryPool_ = new QThreadPool(this);
     messageQueryPool_->setMaxThreadCount(2);
+    messagePersistencePool_ = new QThreadPool(this);
+    messagePersistencePool_->setObjectName(QStringLiteral("messagePersistencePool"));
+    messagePersistencePool_->setMaxThreadCount(1);
     typingHeartbeat_ = new QTimer(this);
     typingHeartbeat_->setInterval(3000);
     typingIdle_ = new QTimer(this);
@@ -553,14 +556,18 @@ void RemoteIMApplication::mergeGroup(const RemoteIMGroup& group) {
         if (group.unreadCount >= 0 && selectedGroupId_ != group.groupId &&
             !groupUnreadFromConversation_.contains(group.groupId))
             groupUnreadCounts_[group.groupId] = group.unreadCount;
-        if (database_) database_->upsertGroup(old);
+        queueGroupPersistence([value = old](LocalMessageDatabase& writer) {
+            return LocalMessagePersistenceResult{writer.upsertGroup(value), false, {}};
+        });
         return;
     }
     groups_.append(group);
     if (group.unreadCount >= 0 && selectedGroupId_ != group.groupId &&
         !groupUnreadFromConversation_.contains(group.groupId))
         groupUnreadCounts_[group.groupId] = group.unreadCount;
-    if (database_) database_->upsertGroup(group);
+    queueGroupPersistence([group](LocalMessageDatabase& writer) {
+        return LocalMessagePersistenceResult{writer.upsertGroup(group), false, {}};
+    });
     if (database_ && !groupMessages_.contains(group.groupId)) loadRecentGroupHistory(group.groupId);
     if (pendingGroupPreviews_.contains(group.groupId))
         ingestGroupMessages({pendingGroupPreviews_.take(group.groupId)}, false);
@@ -607,7 +614,9 @@ void RemoteIMApplication::refreshGroups() {
                 const RemoteIMGroup& group = self->groups_[index];
                 if (ids.contains(group.groupId) || group.pendingActivation) continue;
                 if (self->selectedGroupId_ == group.groupId) self->selectedGroupId_.clear();
-                if (self->database_) self->database_->removeGroup(group.groupId);
+                self->queueGroupPersistence([id = group.groupId](LocalMessageDatabase& writer) {
+                    return LocalMessagePersistenceResult{writer.removeGroup(id), false, {}};
+                });
                 ++self->groupHistoryEpochs_[group.groupId];
                 self->groupMessages_.remove(group.groupId);
                 self->groupHistoryCursors_.remove(group.groupId);
@@ -684,7 +693,7 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
     message.fromSelf = true;
     message.pending = true;
     groupMessages_[id].append(message);
-    if (database_) database_->insertGroupMessageIfAbsent(message);
+    queueGroupPersistence([message](LocalMessageDatabase& writer) { return writer.persistGroupMessage(message); });
     emit groupsChanged();
     const QPointer<RemoteIMApplication> self(this);
     client_->sendGroupText(id, content, [self, id, localId = message.id](
@@ -699,11 +708,12 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
                 existing.failed = !ok;
                 if (ok && !receipt.remoteMessageId.isEmpty()) existing.id = receipt.remoteMessageId;
                 if (ok && receipt.createdAtMillis > 0) existing.createdAtMillis = receipt.createdAtMillis;
-                if (self->database_) {
-                    self->database_->adoptGroupMessageId(localId,
-                        ok ? receipt.remoteMessageId : QString(), existing.createdAtMillis, existing.sequence);
-                    self->database_->updateGroupMessageStatus(existing.id, false, !ok);
-                }
+                self->queueGroupPersistence([localId, value = existing, ok, receipt](LocalMessageDatabase& writer) {
+                    const bool saved = writer.adoptGroupMessageId(localId,
+                        ok ? receipt.remoteMessageId : QString(), value.createdAtMillis, value.sequence) &&
+                        writer.updateGroupMessageStatus(value.id, false, !ok);
+                    return LocalMessagePersistenceResult{saved, false, {}};
+                });
                 break;
             }
             if (ok && !receipt.remoteMessageId.isEmpty()) {
@@ -731,7 +741,9 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
                 for (RemoteIMGroup& group : self->groups_) {
                     if (group.groupId != id || !group.pendingActivation) continue;
                     group.pendingActivation = false;
-                    if (self->database_) self->database_->upsertGroup(group);
+                    self->queueGroupPersistence([group](LocalMessageDatabase& writer) {
+                        return LocalMessagePersistenceResult{writer.upsertGroup(group), false, {}};
+                    });
                     break;
                 }
             } else {
@@ -743,9 +755,44 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
     return true;
 }
 
-void RemoteIMApplication::ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live) {
-    bool changed = false;
-    for (const RemoteIMGroupMessage& message : messages) {
+void RemoteIMApplication::queueGroupPersistence(
+    std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
+    std::function<void(const LocalMessagePersistenceResult&)> completion) {
+    if (!database_) {
+        if (completion) completion({true, true, {}});
+        return;
+    }
+    auto source = database_;
+    const auto generation = connectionGeneration_;
+    const auto query = messageQueryGeneration_->load();
+    auto* watcher = new QFutureWatcher<LocalMessagePersistenceResult>(this);
+    connect(watcher, &QFutureWatcher<LocalMessagePersistenceResult>::finished, this,
+            [this, watcher, generation, query, completion = std::move(completion)] {
+                const auto result = watcher->result();
+                watcher->deleteLater();
+                // Accepted writes finish in their original leased file even if
+                // the view/account leaves. Only current failures enter its UI.
+                const QPointer<RemoteIMApplication> lifetime(this);
+                if (!result.ok && generation == connectionGeneration_ && query == messageQueryGeneration_->load())
+                    emit errorMessage(QStringLiteral("群消息未能保存到本地，请稍后重试。"));
+                if (lifetime && completion) completion(result);
+            });
+    watcher->setFuture(QtConcurrent::run(messagePersistencePool_,
+        [source = std::move(source), write = std::move(write)] {
+            auto writer = source->createWriteSession();
+            if (!writer) return LocalMessagePersistenceResult{false, false, QStringLiteral("group_storage_unavailable")};
+            return write(*writer);
+        }));
+}
+
+void RemoteIMApplication::ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live,
+                                              std::function<void(bool)> completion,
+                                              std::shared_ptr<std::atomic_bool> canceled) {
+    QList<RemoteIMGroupMessage> accepted;
+    QHash<QString, QString> previousIds;
+    QHash<QString, quint64> epochs;
+    QSet<QString> seen;
+    for (const auto& message : messages) {
         if (message.id.isEmpty() || message.groupId.isEmpty() || message.text.trimmed().isEmpty()) continue;
         if (std::none_of(groups_.cbegin(), groups_.cend(), [&message](const RemoteIMGroup& group) {
                 return group.groupId == message.groupId;
@@ -755,39 +802,94 @@ void RemoteIMApplication::ingestGroupMessages(const QList<RemoteIMGroupMessage>&
             refreshGroups();
             continue;
         }
-        auto& items = groupMessages_[message.groupId];
-        if (std::any_of(items.cbegin(), items.cend(), [&message](const RemoteIMGroupMessage& old) {
-                return old.id == message.id;
-            })) continue;
+        if (seen.contains(message.id)) continue;
+        seen.insert(message.id);
+        const auto& items = groupMessages_[message.groupId];
+        if (std::any_of(items.cbegin(), items.cend(), [&message](const auto& old) { return old.id == message.id; }))
+            continue;
         if (message.fromSelf) {
-            auto pending = std::find_if(items.begin(), items.end(), [&message](const RemoteIMGroupMessage& old) {
+            const auto pending = std::find_if(items.cbegin(), items.cend(), [&message](const auto& old) {
                 return old.pending && old.fromSelf && old.text == message.text &&
-                    qAbs(old.createdAtMillis - message.createdAtMillis) < 5000;
+                       qAbs(old.createdAtMillis - message.createdAtMillis) < 5000;
             });
-            if (pending != items.end()) {
-                const QString localId = pending->id;
-                *pending = message;
-                if (database_) {
-                    database_->adoptGroupMessageId(localId, message.id,
-                        message.createdAtMillis, message.sequence);
-                    database_->updateGroupMessageStatus(message.id, false, false);
-                }
-                changed = true;
-                continue;
+            if (pending != items.cend()) previousIds[message.id] = pending->id;
+        }
+        epochs[message.groupId] = groupHistoryEpochs_.value(message.groupId);
+        accepted.append(message);
+    }
+    if (accepted.isEmpty()) {
+        // Even a duplicate-only SDK page must wait behind already accepted
+        // ACK/metadata jobs before its caller advances the durable cursor.
+        if (completion) queueGroupPersistence(
+            [](LocalMessageDatabase&) { return LocalMessagePersistenceResult{true, false, {}}; },
+            [completion = std::move(completion)](const auto& receipt) { completion(receipt.ok); });
+        return;
+    }
+    const auto generation = connectionGeneration_;
+    const auto query = messageQueryGeneration_->load();
+    const auto profile = currentAccountProfile();
+    auto fresh = std::make_shared<QSet<QString>>();
+    const bool hasDatabase = bool(database_);
+    queueGroupPersistence(
+        [accepted, previousIds, fresh](LocalMessageDatabase& writer) {
+            return writer.persistGroupMessages(accepted, previousIds, fresh.get());
+        },
+        [this, accepted, previousIds, fresh, hasDatabase, live, epochs, generation, query, profile,
+         canceled, completion = std::move(completion)](const LocalMessagePersistenceResult& receipt) {
+            const auto current = currentAccountProfile();
+            if (!receipt.ok || (canceled && canceled->load()) || generation != connectionGeneration_ ||
+                query != messageQueryGeneration_->load() ||
+                current.loggedIn != profile.loggedIn || current.accountId != profile.accountId ||
+                current.imUserId != profile.imUserId) {
+                if (completion) completion(false);
+                return;
             }
-        }
-        const bool fresh = database_ ? database_->insertGroupMessageIfAbsent(message) : true;
-        items.append(message);
-        changed = true;
-        if (live && fresh && !message.fromSelf) {
-            if (selectedGroupId_ == message.groupId) client_->markGroupRead(message.groupId, {});
-            else groupUnreadCounts_[message.groupId] += 1;
-        }
-    }
-    if (changed) {
-        for (auto& items : groupMessages_) std::stable_sort(items.begin(), items.end(), groupMessageLess);
-        emit groupsChanged();
-    }
+            bool changed = false;
+            QSet<QString> markRead;
+            for (const auto& message : accepted) {
+                if (groupHistoryEpochs_.value(message.groupId) != epochs.value(message.groupId) ||
+                    std::none_of(groups_.cbegin(), groups_.cend(), [&message](const auto& group) {
+                        return group.groupId == message.groupId;
+                    })) continue;
+                // A concurrent first-page read may already contain this newly
+                // committed row. Unread ownership comes from the durable insert
+                // receipt, not from whether that read happened to publish first.
+                if (live && (!hasDatabase || fresh->contains(message.id)) && !message.fromSelf) {
+                    if (selectedGroupId_ == message.groupId) markRead.insert(message.groupId);
+                    else groupUnreadCounts_[message.groupId] += 1;
+                    changed = true;
+                }
+                auto& items = groupMessages_[message.groupId];
+                auto delivered = std::find_if(items.begin(), items.end(), [&message](const auto& old) {
+                    return old.id == message.id;
+                });
+                if (delivered != items.end()) {
+                    // An ACK can publish the stable ID while this durable echo
+                    // is in flight; retain the SDK sequence instead of dropping it.
+                    if (message.sequence > delivered->sequence) {
+                        *delivered = message;
+                        std::stable_sort(items.begin(), items.end(), groupMessageLess);
+                        changed = true;
+                    }
+                    continue;
+                }
+                const QString previous = previousIds.value(message.id);
+                auto pending = std::find_if(items.begin(), items.end(), [&previous](const auto& old) {
+                    return !previous.isEmpty() && old.id == previous;
+                });
+                if (pending != items.end()) *pending = message;
+                else items.append(message);
+                changed = true;
+                std::stable_sort(items.begin(), items.end(), groupMessageLess);
+            }
+            const QPointer<RemoteIMApplication> lifetime(this);
+            for (const QString& group : markRead) {
+                client_->markGroupRead(group, {});
+                if (!lifetime) return;
+            }
+            if (changed) emit groupsChanged();
+            if (lifetime && completion) completion(true);
+        });
 }
 
 void RemoteIMApplication::fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence,
@@ -838,15 +940,40 @@ void RemoteIMApplication::fetchGroupHistoryPage(const QString& groupId, qint64 b
                         if (self && completion) completion(0, QStringLiteral("group_history_remote_failed"));
                         return;
                     }
-                    self->groupInitialHistoryLoaded_.insert(groupId);
-                    self->groupHasEarlierRemote_[groupId] = page.hasMore;
-                    self->groupOlderSequence_[groupId] = page.nextSequence;
-                    self->ingestGroupMessages(page.messages, false);
-                    if (!self) return;
-                    emit self->groupsChanged();
-                    if (!self) return;
-                    emit self->groupHistoryFinished(groupId, true);
-                    if (self && completion) completion(page.messages.size(), {});
+                    // Keep single flight through the durable receipt, not merely
+                    // until SDK delivery. A local reader must not outrun this page.
+                    self->groupHistoryInFlight_.insert(groupId);
+                    self->groupHistoryRequests_[groupId] = request;
+                    self->ingestGroupMessages(page.messages, false,
+                        [self, groupId, request, generation, query, epoch, profile, canceled, completion, page](bool saved) {
+                            if (!self) return;
+                            if (self->groupHistoryRequests_.value(groupId) != request) {
+                                if (completion) completion(0, QStringLiteral("identity_changed"));
+                                return;
+                            }
+                            self->groupHistoryRequests_.remove(groupId);
+                            self->groupHistoryInFlight_.remove(groupId);
+                            const auto current = self->currentAccountProfile();
+                            const bool valid = !canceled->load() && generation == self->connectionGeneration_ &&
+                                query == self->messageQueryGeneration_->load() &&
+                                epoch == self->groupHistoryEpochs_.value(groupId) &&
+                                current.loggedIn == profile.loggedIn && current.accountId == profile.accountId &&
+                                current.imUserId == profile.imUserId;
+                            if (!valid || !saved) {
+                                if (valid) emit self->groupHistoryFinished(groupId, false);
+                                if (!self) return;
+                                if (completion) completion(0, valid ? QStringLiteral("group_persistence_failed")
+                                                                                : QStringLiteral("identity_changed"));
+                                return;
+                            }
+                            self->groupInitialHistoryLoaded_.insert(groupId);
+                            self->groupHasEarlierRemote_[groupId] = page.hasMore;
+                            self->groupOlderSequence_[groupId] = page.nextSequence;
+                            emit self->groupsChanged();
+                            if (!self) return;
+                            emit self->groupHistoryFinished(groupId, true);
+                            if (self && completion) completion(page.messages.size(), {});
+                        }, canceled);
                 },
                 Qt::AutoConnection);
         });

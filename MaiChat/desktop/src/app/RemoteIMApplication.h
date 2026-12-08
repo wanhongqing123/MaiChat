@@ -338,7 +338,13 @@ private:
     bool applyToolCard(const QString& scope, const QString& peer, const RemoteIMMessage& source,
                        const QString& cardKey, const QString& cardJson, bool isNewCard, bool live);
     void mergeGroup(const RemoteIMGroup& group);
-    void ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live);
+    void ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live,
+                             std::function<void(bool)> completion = {},
+                             std::shared_ptr<std::atomic_bool> canceled = {});
+    // Accepted writes retain the original database and execute in arrival order.
+    // GUI publication still belongs to the captured account/group generation.
+    void queueGroupPersistence(std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
+                               std::function<void(const LocalMessagePersistenceResult&)> completion = {});
     void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence, HistoryPageCompletion completion = {},
                                std::shared_ptr<std::atomic_bool> canceled = {});
     void persistMessage(const RemoteIMMessage& message);
@@ -389,6 +395,7 @@ private:
     QString displayedToolScope_;
     // Dedicated bounded pool: unrelated avatar/media jobs cannot starve queries.
     QThreadPool* messageQueryPool_ = nullptr;
+    QThreadPool* messagePersistencePool_ = nullptr;
     int pendingMessageQueries_ = 0;
     bool connected_ = false;
     bool disconnecting_ = false;
