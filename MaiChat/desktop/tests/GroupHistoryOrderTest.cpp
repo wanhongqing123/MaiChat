@@ -294,12 +294,33 @@ void GroupHistoryOrderTest::sdkIngressPersistsOffOwnerAndKeepsAcceptedWritesInTh
     QTRY_VERIFY(probe.entered.available() > 0);
     QVERIFY(probe.entered.tryAcquire());
     int ticks = 0;
+    QList<qint64> pulseTimes;
+    QElapsedTimer heartbeatSample;
     QTimer heartbeat;
     heartbeat.setInterval(5);
-    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    connect(&heartbeat, &QTimer::timeout, [&] {
+        ++ticks;
+        pulseTimes.append(heartbeatSample.elapsed());
+    });
+    // Exercise normal timer delivery while the actual SQLite write is held.
+    // qWait manually pumps events and sleeps between polls; a 60ms boundary
+    // can then observe only 15/30/45ms instead of four timer deliveries.
+    // Keep the original 5ms heartbeat, 60ms window and >=4 assertion intact.
+    QEventLoop sampleLoop;
+    QTimer sampleWindow;
+    sampleWindow.setSingleShot(true);
+    sampleWindow.setTimerType(Qt::PreciseTimer);
+    sampleWindow.setInterval(60);
+    connect(&sampleWindow, &QTimer::timeout, &sampleLoop, &QEventLoop::quit);
+    heartbeatSample.start();
     heartbeat.start();
-    QTest::qWait(60);
-    QVERIFY(ticks >= 4);
+    sampleWindow.start();
+    sampleLoop.exec();
+    heartbeat.stop();
+    qInfo() << "owned group heartbeat ticks=" << ticks << "sampleMs=" << heartbeatSample.elapsed()
+            << "pulseMs=" << pulseTimes;
+    QVERIFY2(ticks >= 4, qPrintable(QStringLiteral("ticks=%1 sampleMs=%2")
+                                      .arg(ticks).arg(heartbeatSample.elapsed())));
     // Persistence was accepted before the owner switch, so it must finish in
     // its original leased file. Its completion must not publish into the new UI.
     account = QStringLiteral("second");
