@@ -577,6 +577,10 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
+  src/ui/ConversationMessageView.h
+  src/ui/ConversationMessageView.cpp
+  src/ui/ConversationMessageActions.h
+  src/ui/ConversationMessageActions.cpp
   src/agent/DesktopSessionImBridge.h
   src/agent/DesktopSessionImBridge.cpp
   src/MaiChatTools/DesktopSessionImBindingTools.h
@@ -1987,6 +1991,13 @@ target_include_directories(local_message_database_test PRIVATE ../../MaiAgent/th
 target_link_libraries(local_message_database_test PRIVATE remote_im_core mai_sqlite Qt6::Test)
 
 # Logic-only tests never expose a window; they may run with the offscreen plugin.
+# Shared IM row contracts run without showing widgets or invoking a real App.
+add_executable(conversation_message_view_test tests/ConversationMessageViewTest.cpp)
+target_include_directories(conversation_message_view_test PRIVATE src)
+target_link_libraries(conversation_message_view_test PRIVATE remote_im_desktop_ui Qt6::Widgets Qt6::Test)
+add_test(NAME conversation_message_view_test COMMAND conversation_message_view_test)
+set_tests_properties(conversation_message_view_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(conversation_history_trigger_test tests/ConversationHistoryTriggerTest.cpp)
 target_include_directories(conversation_history_trigger_test PRIVATE src)
 target_link_libraries(conversation_history_trigger_test PRIVATE Qt6::Widgets Qt6::Test)

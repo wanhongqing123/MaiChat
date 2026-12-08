@@ -5,6 +5,8 @@
 #include "ui/MainWindow.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
+#include "ui/ConversationMessageView.h"
+#include "ui/ConversationMessageActions.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "ui/DesktopRasterImage.h"
 #include "app/DesktopPasswordChangeRequests.h"
@@ -216,7 +218,6 @@ constexpr int MaxGlobalSearchResults = 60;
 constexpr int kNavIconPixels = 20;
 // 桌面端、iOS 和 Android 共用 Tabler 的 24px 视觉网格。
 constexpr int kNavRailIconPixels = 24;
-constexpr int MessageRowGap = 10;
 constexpr int RemoteDesktopStopSendTimeoutMs = 800;
 
 // 分隔线保留在现有行内，避免改变分页边界和消息索引。
@@ -357,87 +358,7 @@ private:
   int phase_ = 0;
 };
 
-// IM 的消息正文。**和 AI 助手页是同一套渲染**：都走 MarkdownDocument →
-// MarkdownLayout → 自己画，共用一份 MarkdownTheme。
-//
-// 原来这里是 QTextBrowser：MarkdownRenderer 出一段 HTML，交给 QTextDocument
-// 排。 那条路有两个绕不过去的问题——
-//
-//   外观受限   QTextDocument 只认 CSS 的一个子集：行内 padding、块级圆角、
-//              border-left、复选框全都没有。代码块和引用块只能拿表格去模拟。
-//   两套皮肤   AI 页换成自绘之后，同一段 markdown 在两边长得不一样，
-//              而且改一边另一边不会跟着变。
-//
-// 这个类现在只负责「IM 特有的那几件事」：右键菜单、回复/转发、复制原始数据、
-// 把时间戳接在正文末尾、以及按宽度定高。画字的活全在 MarkdownLabel 里。
-class MarkdownMessageView final : public MarkdownLabel {
-public:
-  explicit MarkdownMessageView(QWidget *parent = nullptr)
-      : MarkdownLabel(parent) {
-    setObjectName(QStringLiteral("messageMarkdownView"));
-    setTheme(MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first()));
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    // 链接点开走系统浏览器，和原来 setOpenExternalLinks(true) 一样。
-    connect(this, &MarkdownLabel::linkActivated, this,
-            [](const QString &href) { QDesktopServices::openUrl(QUrl(href)); });
-
-    copyOriginalDataAction_ = new QAction(QStringLiteral("复制原始数据"), this);
-    copyOriginalDataAction_->setObjectName(
-        QStringLiteral("copyOriginalDataAction"));
-    connect(copyOriginalDataAction_, &QAction::triggered, this,
-            [this]() { QApplication::clipboard()->setText(markdown()); });
-  }
-
-  void setMessageMarkdown(const QString &markdown,
-                          const QString &timestamp = {}) {
-    setProperty("messageTimestamp", timestamp);
-    // 时间戳接在正文最后一行的末尾，不另起一行——另起一行的话，
-    // 一条「好」这样的单行消息会凭空多出一整行高。
-    setTrailingNote(timestamp.isEmpty()
-                        ? QString()
-                        : QStringLiteral("  \u00b7 ") + timestamp,
-                    UiPalette::resolveColor(QColor(QStringLiteral("#171717"))), UiZoom::textPixels(UiZoom::TextRole::Metadata));
-    setMarkdown(markdown);
-    updateContentHeight();
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override {
-    MarkdownLabel::resizeEvent(event);
-    updateContentHeight();
-  }
-
-  // 替换原生英文右键菜单（Copy/Copy Link Location/Select All），
-  // 换成与图片/文件气泡一致的飞书式中文菜单。定义在辅助函数之后（见文件下方）。
-  void contextMenuEvent(QContextMenuEvent *event) override;
-
-public:
-  // 「回复」由 MainWindow 注入：这个视图本身不知道自己渲染的是哪条消息，
-  // 把消息塞进来会让它依赖整个消息模型，不如只收一个回调。
-  void setReplyHandler(std::function<void()> handler) {
-    replyHandler_ = std::move(handler);
-  }
-  void setForwardHandler(std::function<void()> handler) {
-    forwardHandler_ = std::move(handler);
-  }
-
-private:
-  QAction *copyOriginalDataAction_ = nullptr;
-  std::function<void()> replyHandler_;
-  std::function<void()> forwardHandler_;
-
-  void updateContentHeight() {
-    // 按**自己的宽度**量。原来这里有个 120 的下限（从 QTextBrowser
-    // 那版抄来的）， 后果是部件还没拿到真实宽度时先按 120
-    // 量一次，拿到之后再排一次—— 每条消息白排一次版。MarkdownLabel
-    // 自己有下限，这里不用再兜。
-    const int wanted = qMax(UiZoom::s(20), heightForWidth(width()));
-    if (height() == wanted && minimumHeight() == wanted)
-      return;
-    setFixedHeight(wanted);
-    updateGeometry();
-  }
-};
+// 消息行、正文与菜单由 ConversationMessageView 共用；本窗口只适配 IM 数据和动作。
 
 // 连接状态点自己画，不靠 QSS 的 border-radius：缩放倍率不是整数时，
 // 尺寸和圆角各自四舍五入，半径会小于半边长，圆就塌成圆角方块——
@@ -1036,31 +957,6 @@ private:
   }
 };
 
-class ClickableImageLabel final : public QLabel {
-public:
-  explicit ClickableImageLabel(QString imagePath,
-                               std::function<void(const QString &, QWidget *)> onClick,
-                               QWidget *parent = nullptr)
-      : QLabel(parent), imagePath_(std::move(imagePath)),
-        onClick_(std::move(onClick)) {
-    setCursor(Qt::PointingHandCursor);
-  }
-
-protected:
-  void mouseReleaseEvent(QMouseEvent *event) override {
-    if (event->button() == Qt::LeftButton && onClick_) {
-      onClick_(imagePath_, this);
-      event->accept();
-      return;
-    }
-    QLabel::mouseReleaseEvent(event);
-  }
-
-private:
-  QString imagePath_;
-  std::function<void(const QString &, QWidget *)> onClick_;
-};
-
 enum class LineIconKind {
   Messages = 1,
   Cloud,
@@ -1204,34 +1100,10 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     break;
   case LineIconKind::Copy:
     return MessageContextMenu::icon(MessageContextMenu::Icon::Copy, color);
-  case LineIconKind::Preview: {
-    // 眼睛：上下两条弧线 + 瞳孔。
-    QPainterPath eye;
-    eye.moveTo(8, 24);
-    eye.quadTo(24, 8, 40, 24);
-    eye.moveTo(8, 24);
-    eye.quadTo(24, 40, 40, 24);
-    painter.drawPath(eye);
-    painter.drawEllipse(QRectF(19, 19, 10, 10));
-    break;
-  }
+  case LineIconKind::Preview: return ConversationMessageActions::icon(ConversationMessageActions::Icon::Preview, color);
   case LineIconKind::Download:
-    // 下载：箭头落进托盘。
-    painter.drawLine(QPointF(24, 9), QPointF(24, 27));
-    painter.drawLine(QPointF(16, 20), QPointF(24, 28));
-    painter.drawLine(QPointF(32, 20), QPointF(24, 28));
-    painter.drawPolyline(QPolygonF(
-        {QPointF(9, 30), QPointF(9, 37), QPointF(39, 37), QPointF(39, 30)}));
-    break;
-  case LineIconKind::Link:
-    // 链接：斜向两节链环。
-    painter.save();
-    painter.translate(24, 24);
-    painter.rotate(-45);
-    painter.drawRoundedRect(QRectF(-17, -6, 19, 12), 6, 6);
-    painter.drawRoundedRect(QRectF(-2, -6, 19, 12), 6, 6);
-    painter.restore();
-    break;
+      return ConversationMessageActions::icon(ConversationMessageActions::Icon::Download, color);
+  case LineIconKind::Link: return ConversationMessageActions::icon(ConversationMessageActions::Icon::Link, color);
   case LineIconKind::SelectAll:
     return MessageContextMenu::icon(MessageContextMenu::Icon::SelectAll, color);
   case LineIconKind::Trash:
@@ -1243,20 +1115,7 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
     painter.drawLine(QPointF(21, 20), QPointF(21, 33));
     painter.drawLine(QPointF(27, 20), QPointF(27, 33));
     break;
-  case LineIconKind::Forward:
-    painter.drawPolyline(QPolygonF({
-        QPointF(27, 10),
-        QPointF(40, 22),
-        QPointF(27, 34),
-    }));
-    painter.drawLine(QPointF(39, 22), QPointF(20, 22));
-    {
-      QPainterPath bend;
-      bend.moveTo(QPointF(20, 22));
-      bend.cubicTo(QPointF(12, 22), QPointF(9, 28), QPointF(8, 38));
-      painter.drawPath(bend);
-    }
-    break;
+  case LineIconKind::Forward: return ConversationMessageActions::icon(ConversationMessageActions::Icon::Forward, color);
   case LineIconKind::Assistant: {
     // 图标资源缺失时仍绘制同一场记板轮廓，避免退回旧的星光符号。
     painter.drawRoundedRect(QRectF(8, 17, 32, 24), 4, 4);
@@ -1403,55 +1262,6 @@ void applyMessageContextMenuStyle(QMenu &menu) {
 // 文本气泡右键菜单：复制（有选区复制选区，否则复制渲染后的整条消息）/
 // 复制原始数据（保留 Markdown 源语法）/ 复制链接（点在链接上时出现）/ 全选。
 // 样式与图片/文件气泡的菜单一致。
-void MarkdownMessageView::contextMenuEvent(QContextMenuEvent *event) {
-  ActionPopup menu(this);
-  const QString anchor = linkAt(event->pos());
-  QAction *replyAction =
-      replyHandler_ ? menu.addAction(MessageContextMenu::icon(MessageContextMenu::Icon::Reply),
-                                     QStringLiteral("回复")) : nullptr;
-  QAction *forwardAction =
-      forwardHandler_
-          ? menu.addAction(makeLineIcon(LineIconKind::Forward, kMenuIconColor),
-                           QStringLiteral("转发"))
-          : nullptr;
-  if (replyAction != nullptr || forwardAction != nullptr)
-    menu.addSeparator();
-  QAction *copyAction = menu.addAction(
-      makeLineIcon(LineIconKind::Copy, kMenuIconColor), QStringLiteral("复制"));
-  copyOriginalDataAction_->setIcon(
-      makeLineIcon(LineIconKind::Copy, kMenuIconColor));
-  menu.addAction(copyOriginalDataAction_);
-  QAction *copyLinkAction =
-      anchor.isEmpty()
-          ? nullptr
-          : menu.addAction(makeLineIcon(LineIconKind::Link, kMenuIconColor),
-                           QStringLiteral("复制链接"));
-  menu.addSeparator();
-  QAction *selectAllAction =
-      menu.addAction(makeLineIcon(LineIconKind::SelectAll, kMenuIconColor),
-                     QStringLiteral("全选"));
-  MessageContextMenu::applyStyle(menu);
-  const QPointer<MarkdownMessageView> guard(this);
-  QAction *chosen = menu.exec(event->globalPos());
-  if (!guard) return;
-  if (replyAction != nullptr && chosen == replyAction) {
-    replyHandler_();
-  } else if (forwardAction != nullptr && chosen == forwardAction) {
-    forwardHandler_();
-  } else if (chosen == copyAction) {
-    // 没选中就整条复制，和原来 QTextBrowser 版本一致。
-    if (hasSelection()) {
-      copySelection();
-    } else {
-      QApplication::clipboard()->setText(plainText());
-    }
-  } else if (copyLinkAction != nullptr && chosen == copyLinkAction) {
-    QApplication::clipboard()->setText(anchor);
-  } else if (chosen == selectAllAction) {
-    selectAll();
-  }
-}
-
 struct SlashCommandDefinition {
   QString command;
   QString label;
@@ -1485,18 +1295,6 @@ QList<SlashCommandDefinition> slashCommandDefinitions() {
       {QStringLiteral("/help"), QStringLiteral("命令帮助"),
        QStringLiteral("slashCommandButton_help")},
   };
-}
-
-QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
-  switch (status) {
-  case RemoteIMMessageStatus::Pending:
-  case RemoteIMMessageStatus::Sent:
-  case RemoteIMMessageStatus::Received:
-    return QString();
-  case RemoteIMMessageStatus::Failed:
-    return QStringLiteral("!");
-  }
-  return QString();
 }
 
 QString conversationMarkdownPreview(const QString &source) {
@@ -1569,27 +1367,13 @@ QString messageTimeText(const RemoteIMMessage &message) {
   return relativeMessageTimeText(message.createdAtMillis);
 }
 
+using namespace ConversationMessageFile;
+
 // 输入框里内联附件的资源名前缀：QTextEdit
 // 只认得住一个「资源名」，把类型编码进去 是这里区分图片 / 文件 /
 // 视频的唯一手段（图片没有前缀，资源名就是原路径）。
 const QString kComposerFilePrefix = QStringLiteral("pending-file://");
 const QString kComposerVideoPrefix = QStringLiteral("pending-video://");
-
-bool isHtmlFile(const RemoteIMFileAttachment &attachment) {
-  const QString mimeType = attachment.mimeType.toLower();
-  const QString fileName = attachment.fileName.toLower();
-  return mimeType.contains(QStringLiteral("html")) ||
-         fileName.endsWith(QStringLiteral(".html")) ||
-         fileName.endsWith(QStringLiteral(".htm"));
-}
-
-bool isGitDiffFile(const RemoteIMFileAttachment &attachment) {
-  const QString fileName = attachment.fileName.toLower();
-  const QRegularExpression pattern(QStringLiteral("-([0-9a-f]{64})\\.html$"));
-  return isHtmlFile(attachment) &&
-         fileName.startsWith(QStringLiteral("remote-im-diff-")) &&
-         pattern.match(fileName).hasMatch();
-}
 
 bool hasValidGitDiffIntegrity(const RemoteIMFileAttachment &attachment) {
   const QRegularExpression pattern(QStringLiteral("-([0-9a-f]{64})\\.html$"));
@@ -1606,51 +1390,7 @@ bool hasValidGitDiffIntegrity(const RemoteIMFileAttachment &attachment) {
   return actual == match.captured(1).toLatin1();
 }
 
-bool isMarkdownFile(const RemoteIMFileAttachment &attachment) {
-  const QString mimeType = attachment.mimeType.toLower();
-  const QString fileName = attachment.fileName.toLower();
-  return mimeType.contains(QStringLiteral("markdown")) ||
-         fileName.endsWith(QStringLiteral(".md")) ||
-         fileName.endsWith(QStringLiteral(".markdown"));
-}
 
-bool isPdfFile(const RemoteIMFileAttachment &attachment) {
-  return attachment.mimeType.compare(QStringLiteral("application/pdf"),
-                                     Qt::CaseInsensitive) == 0 ||
-         attachment.fileName.endsWith(QStringLiteral(".pdf"),
-                                      Qt::CaseInsensitive);
-}
-
-// 视频走 IM 的视频消息发出去，但本地回显仍存成文件附件（本地库还没有视频列）。
-// 气泡靠 MIME/扩展名认出来，显示成视频卡片而不是一张「文档」卡。
-bool isVideoFile(const RemoteIMFileAttachment &attachment) {
-  const QString mimeType = attachment.mimeType.toLower();
-  const QString fileName = attachment.fileName.toLower();
-  return mimeType.startsWith(QStringLiteral("video/")) ||
-         fileName.endsWith(QStringLiteral(".mp4")) ||
-         fileName.endsWith(QStringLiteral(".mov"));
-}
-
-// 仅 md/html 文档支持内嵌预览；其余是普通文件，点击/菜单走「另存为」。
-bool isPreviewableDocument(const RemoteIMFileAttachment &attachment) {
-  return isHtmlFile(attachment) || isMarkdownFile(attachment) ||
-         isPdfFile(attachment);
-}
-
-QString fileSizeText(qint64 bytes) {
-  if (bytes <= 0)
-    return QString();
-  if (bytes < 1024)
-    return QStringLiteral("%1 B").arg(bytes);
-  if (bytes < 1024 * 1024)
-    return QStringLiteral("%1 KB").arg(QString::number(bytes / 1024.0, 'f', 1));
-  if (bytes < qint64(1024) * 1024 * 1024) {
-    return QStringLiteral("%1 MB").arg(
-        QString::number(bytes / (1024.0 * 1024.0), 'f', 1));
-  }
-  return QStringLiteral("%1 GB").arg(
-      QString::number(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2));
-}
 
 QString readTextFile(const QString &path) {
   QFile file(path);
@@ -7915,769 +7655,65 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
   (*step)(0);
 }
 
-namespace {
-
-// 会随宽度变化重新计算省略号的单行标签。
-//
-// QLabel 不会自动省略：setWordWrap(false) 只是把超出的部分**硬裁掉**，
-// 裁在半个字上，看起来像渲染坏了。摘要虽然已经限到 120 字，
-// 但气泡宽度装不下 120 个汉字，所以一定会触发。
-class ElidedLabel : public QLabel {
-public:
-  using QLabel::QLabel;
-
-  void setFullText(const QString &text) {
-    fullText_ = text;
-    applyElide();
-  }
-
-  QSize minimumSizeHint() const override {
-    // 不让完整文本决定最小宽度，否则气泡会被一条长引用撑爆。
-    return QSize(0, QLabel::minimumSizeHint().height());
-  }
-
-protected:
-  void resizeEvent(QResizeEvent *event) override {
-    QLabel::resizeEvent(event);
-    applyElide();
-  }
-
-private:
-  QString fullText_;
-
-  void applyElide() {
-    if (fullText_.isEmpty())
-      return;
-    const int available = qMax(0, width());
-    QLabel::setText(available <= 0 ? fullText_
-                                   : fontMetrics().elidedText(
-                                         fullText_, Qt::ElideRight, available));
-  }
-};
-
-} // namespace
-
-namespace {
-
-// 引用块要整块可点。QWidget 自己不发点击信号，套一个只管 mouseReleaseEvent 的
-// 小子类，比在 MainWindow::eventFilter 里按 objectName 分发要干净——那种分发
-// 以后每多一个可点部件都得回去改同一个函数。
-class ClickableWidget final : public QWidget {
-public:
-  ClickableWidget(QWidget *parent, std::function<void()> onClick)
-      : QWidget(parent), onClick_(std::move(onClick)) {}
-
-protected:
-  void mouseReleaseEvent(QMouseEvent *event) override {
-    // 只认「按下和松开都在块内」的左键，和按钮的判定一致：
-    // 从块里按下拖出去再松手不该触发跳转。
-    if (event->button() == Qt::LeftButton && rect().contains(event->pos()) &&
-        onClick_) {
-      onClick_();
-    }
-    QWidget::mouseReleaseEvent(event);
-  }
-
-private:
-  std::function<void()> onClick_;
-};
-
-} // namespace
-
-QWidget *MainWindow::createQuoteBlock(const RemoteIMMessage &message,
-                                      QWidget *parent) {
-  if (!message.hasQuote || message.quote.digest.isEmpty())
-    return nullptr;
-
-  const QString quoteMsgId = message.quote.msgId;
-  // 只有拿得到原始 SDK 消息 ID 时才做成可点的。没有 ID 的引用块照常显示，
-  // 但既不给手型光标也不装点击处理——点了没反应比不可点更让人困惑。
-  QWidget *block =
-      quoteMsgId.isEmpty()
-          ? new QWidget(parent)
-          : new ClickableWidget(parent, [this, quoteMsgId] {
-              // 定位可能触发「加载更早」，那会整屏刷新、重建气泡——在被点部件
-              // 自己的事件处理里同步做这件事，等于在自己脚下拆房子。
-              const QString peerId = app_.chatState().selectedPeerId();
-              QTimer::singleShot(0, this, [this, peerId, quoteMsgId] {
-                if (app_.chatState().selectedPeerId() == peerId)
-                  jumpToQuotedMessage(quoteMsgId);
-              });
-            });
-  block->setObjectName(QStringLiteral("messageQuoteBlock"));
-  auto *layout = new QHBoxLayout(block);
-  layout->setContentsMargins(UiZoom::s(9), UiZoom::s(6), UiZoom::s(9),
-                             UiZoom::s(6));
-  layout->setSpacing(UiZoom::s(8));
-
-  auto *bar = new QLabel(block);
-  bar->setObjectName(QStringLiteral("messageQuoteBar"));
-  bar->setFixedWidth(UiZoom::s(3));
-  layout->addWidget(bar);
-
-  const QString sender = message.quote.senderId.trimmed();
-  auto *text = new ElidedLabel(block);
-  text->setObjectName(QStringLiteral("messageQuoteText"));
-  text->setFullText(sender.isEmpty()
-                        ? message.quote.digest
-                        : sender + QStringLiteral("：") + message.quote.digest);
-  // 引用块是单行摘要，超出用省略号，绝不让它把气泡撑高。
-  text->setWordWrap(false);
-  text->setTextInteractionFlags(Qt::NoTextInteraction);
-  text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-  layout->addWidget(text, 1);
-
-  if (!quoteMsgId.isEmpty()) {
-    block->setCursor(Qt::PointingHandCursor);
-    block->setProperty("quoteMsgId", quoteMsgId);
-  }
-
-  UiZoom::setStyle(block, QStringLiteral(R"(
-        #messageQuoteBlock {
-            background: rgba(23, 23, 23, 0.04);
-            border-radius: 8px;
-        }
-        #messageQuoteBar {
-            background: #a3a3a3;
-            border-radius: 2px;
-        }
-        #messageQuoteText {
-            color: #525252;
-            font-size: @metadata;
-            background: transparent;
-        }
-    )"));
-  return block;
-}
-
-// 作用：按消息类型组装文本、媒体和操作气泡，并为每个组件建立稳定的父子关系。
-// 气泡几何尺寸由真实内容和当前宽度确定；附件加载只更新该行，不重建整个消息页。
-QWidget *MainWindow::createMessageBubble(const RemoteIMMessage &message) {
-  const bool outgoing = message.direction == RemoteIMMessageDirection::Outgoing;
-  const bool expandedTextBubble = message.hasToolCard || message.hasApprovalRequest ||
-                                  (!message.hasImage && !message.hasFile &&
-                                   !message.hasVideo && !message.hasVoice &&
-                                   (!outgoing || message.text.size() >= 50 ||
-                                    message.text.contains(QLatin1Char('\n'))));
-  const bool fullWidthBody = !outgoing || message.hasToolCard;
-  auto *row = new QWidget(messageContainer_);
-  row->setObjectName(outgoing ? QStringLiteral("messageRowOutgoing")
-                              : QStringLiteral("messageRowIncoming"));
-  row->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  auto *rowLayout = new QBoxLayout(
-      fullWidthBody ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, row);
-  rowLayout->setContentsMargins(0, 0, 0, 0);
-  rowLayout->setSpacing(UiZoom::s(fullWidthBody ? 4 : MessageRowGap));
-
-  auto *bubble = new QWidget(row);
-  bubble->setObjectName(outgoing && !message.hasToolCard ? QStringLiteral("messageBubbleOutgoing")
-                                                       : QStringLiteral("messageBubbleIncoming"));
-  bubble->setProperty("fullWidthBody", fullWidthBody);
-  bubble->setProperty("expandedTextBubble", expandedTextBubble);
-  // 普通发送正文按真实排版收窄；字数和换行并不代表它一定需要占满整行。
-  // 带引用或交互卡片的气泡继续由其完整子布局决定尺寸。
-  bubble->setProperty("compactTextBubble", outgoing && !message.hasToolCard && !message.hasQuote &&
-      !message.hasApprovalRequest && !message.hasImage && !message.hasFile &&
-      !message.hasVideo && !message.hasVoice);
-  applyMessageBubbleWidth(bubble, expandedTextBubble);
-  bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
-  UiZoom::setStyle(bubble,
-      outgoing && !message.hasToolCard
-          ? QStringLiteral("#messageBubbleOutgoing{background:#f0f0f0;border:0;"
-                           "border-radius:12px;}")
-          : QStringLiteral(
-                "#messageBubbleIncoming{background:transparent;border:0;}"));
-
-  auto *bubbleLayout = new QVBoxLayout(bubble);
-  const int verticalPadding = UiZoom::s(8);
-  // The Markdown line box includes leading below the visible text. Share
-  // that space between both sides of an ordinary outgoing text bubble.
-  const int opticalInset = bubble->property("compactTextBubble").toBool()
-      ? qMin(verticalPadding, qRound(UiZoom::textPixels(UiZoom::TextRole::Body)
-                                     * TypographyTokens::kLineGapRatio / 2)) : 0;
-  bubbleLayout->setContentsMargins(fullWidthBody ? 0 : UiZoom::s(14),
-                                   verticalPadding + opticalInset, UiZoom::s(14),
-                                   verticalPadding - opticalInset);
-  bubbleLayout->setSpacing(7);
-
-  // 引用块在正文之上，和聊天软件的惯例一致：先看到「在回复什么」，再看到回复内容。
-  if (QWidget *quoteBlock = createQuoteBlock(message, bubble)) {
-    bubbleLayout->addWidget(quoteBlock);
-  }
-
-  const bool inlineDate = !message.hasImage && !message.hasFile &&
-                          !message.hasVideo && !message.hasVoice &&
-                          !message.hasApprovalRequest && !message.hasToolCard;
-
-  // 工具卡及媒体/文本分支只负责气泡主体；时间、投递状态和审批控件在主体之后统一组装。
-  // 附件路径可能暂时没有实体文件，视图要保留可恢复的占位与打开反馈。
-  auto *contentRow = new QHBoxLayout();
-  contentRow->setContentsMargins(0, 0, 0, 0);
-  contentRow->setSpacing(10);
-  QLabel *deliveryStatusLabel = nullptr;
-
-  if (message.hasToolCard) {
-    auto *card = new RemoteIMToolCardWidget(message.id, bubble);
-    card->setCard(cachedImToolCardData(message));
-    card->setExpanded(expandedToolCards_.value(message.id, false));
-    card->expansionChanged = [this, id = message.id](bool expanded) {
-      expandedToolCards_.insert(id, expanded);
-      // 仅保存界面偏好；完整工具记录由普通消息库持有，不复制到窗口缓存。
-      if (expandedToolCards_.size() > 4096) expandedToolCards_.erase(expandedToolCards_.begin());
+// IM 源适配：准备展示值与宿主动作；消息行、附件、时间和菜单统一由共用类组装。
+QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
+    ConversationMessageView::Presentation presentation;
+    presentation.message = message;
+    presentation.logicalMessageId = message.id;
+    presentation.timestamp = messageTimeText(message);
+    presentation.toolCard = message.hasToolCard ? cachedImToolCardData(message) : QJsonObject{};
+    presentation.toolExpanded = expandedToolCards_.value(message.id, false);
+    presentation.approval = approvalDisplayState(message);
+    presentation.availableWidth = messageBubbleMaximumWidth();
+    ConversationMessageView::Actions actions;
+    const QPointer<MainWindow> owner(this);
+    actions.reply = [owner, message] {
+        if (owner) owner->beginReplyTo(message);
     };
-    contentRow->addWidget(card, 1);
-  } else if (message.hasImage) {
-    {
-      auto *imageLabel = new ClickableImageLabel(
-          message.image.localPath,
-          [this](const QString &path, QWidget *source) { openImagePreview(path, source); }, bubble);
-      imageLabel->setObjectName(QStringLiteral("messageImageLabel"));
-      // 高分屏（DPR>1）按物理分辨率解码并声明
-      // DPR，否则缩略图被绘制层二次放大而发虚； 控件尺寸用逻辑值（物理尺寸 /
-      // DPR）。
-      const qreal thumbDpr = imageLabel->devicePixelRatioF();
-      const QSize targetPixels =
-          (QSizeF(UiZoom::s(280), UiZoom::s(200)) * thumbDpr).toSize();
-      // 接收缩略图的可见像素贴齐正文左沿；占位尺寸与发送消息原排布保持稳定。
-      imageLabel->setAlignment((outgoing ? Qt::AlignHCenter : Qt::AlignLeft) | Qt::AlignVCenter);
-      // 先按目标尺寸占位，避免解码回来时气泡高度突变把列表顶得乱跳。
-      imageLabel->setMinimumSize((QSizeF(targetPixels) / thumbDpr).toSize());
-      // 共享图片加载器后台解码，GUI线程仅将结果贴回同一个QLabel。
-      MessageImageLoader::instance().loadInto(
-          message.image.localPath, targetPixels, imageLabel,
-          [imageLabel, thumbDpr] {
-            imageLabel->setText(QStringLiteral("图片暂不可预览"));
-            imageLabel->setMinimumSize(QSize());
-            Q_UNUSED(thumbDpr);
-          });
-      // 右键菜单（飞书式）：复制图片 / 预览 / 保存到本地。
-      imageLabel->setContextMenuPolicy(Qt::CustomContextMenu);
-      connect(imageLabel, &QLabel::customContextMenuRequested, this,
-              [this, imageLabel, image = message.image,
-               quoted = message](const QPoint &pos) {
-                QMenu menu(imageLabel);
-                applyMessageContextMenuStyle(menu);
-                QAction *replyAction = menu.addAction(QStringLiteral("回复"));
-                QAction *forwardAction = menu.addAction(
-                    makeLineIcon(LineIconKind::Forward, kMenuIconColor),
-                    QStringLiteral("转发"));
-                menu.addSeparator();
-                QAction *copyAction = menu.addAction(
-                    makeLineIcon(LineIconKind::Copy, kMenuIconColor),
-                    QStringLiteral("复制"));
-                QAction *previewAction = menu.addAction(
-                    makeLineIcon(LineIconKind::Preview, kMenuIconColor),
-                    QStringLiteral("预览"));
-                menu.addSeparator();
-                QAction *saveAction = menu.addAction(
-                    makeLineIcon(LineIconKind::Download, kMenuIconColor),
-                    QStringLiteral("保存到本地…"));
-                QAction *chosen = menu.exec(imageLabel->mapToGlobal(pos));
-                if (chosen == replyAction) {
-                  beginReplyTo(quoted);
-                } else if (chosen == forwardAction) {
-                  openForwardDialog(quoted);
-                } else if (chosen == copyAction) {
-                  // 位图 + 文件 URL
-                  // 一起放剪贴板：贴到聊天/文档得到图片，贴到资源管理器得到文件。
-                  const QImage imageData = desktopReadRasterFile(image.localPath).image;
-                  if (imageData.isNull()) {
-                    AppMessageDialog::show(
-                        this, AppMessageDialog::Kind::Warning,
-                        QStringLiteral("复制失败"),
-                        QStringLiteral("图片缓存已不存在，无法复制。"));
-                    return;
-                  }
-                  auto *mimeData = new QMimeData();
-                  mimeData->setImageData(imageData);
-                  mimeData->setUrls({QUrl::fromLocalFile(image.localPath)});
-                  QApplication::clipboard()->setMimeData(mimeData);
-                } else if (chosen == previewAction) {
-                  openImagePreview(image.localPath, imageLabel);
-                } else if (chosen == saveAction) {
-                  saveFileAttachmentToLocal(RemoteIMFileAttachment{
-                      image.localPath, QFileInfo(image.localPath).fileName(),
-                      QString(), image.sizeBytes});
-                }
-              });
-      contentRow->addWidget(imageLabel);
-    }
-  } else if (message.hasVoice) {
-    // 语音气泡：时长 + 点击用系统播放器打开。腾讯 IM 的语音多是 AMR/SILK，
-    // Qt Multimedia 在 Windows 上不一定解得了，交给系统关联程序更可靠。
-    auto *voiceButton = new QPushButton(bubble);
-    voiceButton->setObjectName(QStringLiteral("messageVoiceButton"));
-    voiceButton->setCursor(Qt::PointingHandCursor);
-    const int seconds = qMax(1, message.voice.durationSeconds);
-    voiceButton->setText(QStringLiteral("🔊 语音 %1\"").arg(seconds));
-    voiceButton->setMinimumWidth(UiZoom::s(120 + qMin(seconds, 30) * 4));
-    voiceButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    UiZoom::setStyle(voiceButton, QStringLiteral(R"(
-            QPushButton#messageVoiceButton {
-                background: #fafafa;
-                border: 1px solid #dedede;
-                border-radius: 8px;
-                color: #171717;
-                font-size: @detail;
-                padding: 10px 14px;
-                text-align: left;
-            }
-            QPushButton#messageVoiceButton:hover {
-                border-color: #171717;
-                background: #f5f5f5;
-            }
-        )"));
-    connect(voiceButton, &QPushButton::clicked, this,
-            [this, path = message.voice.localPath]() {
-              if (path.trimmed().isEmpty() || !QFile::exists(path)) {
-                AppMessageDialog::show(
-                    this, AppMessageDialog::Kind::Warning,
-                    QStringLiteral("无法播放"),
-                    QStringLiteral("语音尚未下载完成或本地缓存已被清理。"));
-                return;
-              }
-              QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-            });
-    voiceButton->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(voiceButton, &QPushButton::customContextMenuRequested, this,
-            [this, voiceButton, quoted = message](const QPoint &pos) {
-              QMenu menu(voiceButton);
-              applyMessageContextMenuStyle(menu);
-              QAction *replyAction = menu.addAction(QStringLiteral("回复"));
-              QAction *forwardAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Forward, kMenuIconColor),
-                  QStringLiteral("转发"));
-              QAction *chosen = menu.exec(voiceButton->mapToGlobal(pos));
-              if (chosen == replyAction)
-                beginReplyTo(quoted);
-              else if (chosen == forwardAction)
-                openForwardDialog(quoted);
-            });
-    contentRow->addWidget(voiceButton);
-  } else if (message.hasVideo) {
-    // 视频气泡：封面 + 中心播放角标，点击开播。封面拿不到（老消息、或生成失败）
-    // 时退化成深色底 + 角标，仍然可点——不能因为没有封面就让视频打不开。
-    auto *videoButton = new QPushButton(bubble);
-    videoButton->setObjectName(QStringLiteral("messageVideoButton"));
-    videoButton->setCursor(Qt::PointingHandCursor);
-    videoButton->setFlat(true);
-
-    constexpr int kCoverMaxWidth = 240;
-    // 封面同样不在这里同步解码：先摆一张纯色占位，解码回来再把带角标的封面换上。
-    const int coverWidth = UiZoom::s(kCoverMaxWidth);
-    const int coverHeight = UiZoom::s(135);
-    const qreal coverDpr = videoButton->devicePixelRatioF();
-    QPixmap cover((QSizeF(coverWidth, coverHeight) * coverDpr).toSize());
-    cover.setDevicePixelRatio(coverDpr);
-    cover.fill(QColor(0x17, 0x17, 0x17));
-    // 播放角标画进封面本身：QPushButton 的 icon 只有一层，叠控件在这里
-    // 会被气泡的布局挤走。
-    // 抽成 lambda：占位封面和随后解码回来的真封面都要画同一个角标。
-    auto paintPlayBadge = [](QPixmap &target) {
-      QPainter painter(&target);
-      painter.setRenderHint(QPainter::Antialiasing, true);
-      const QSizeF logicalSize =
-          QSizeF(target.size()) / target.devicePixelRatioF();
-      const QPointF center(logicalSize.width() / 2.0,
-                           logicalSize.height() / 2.0);
-      const double radius =
-          qMin(logicalSize.width(), logicalSize.height()) * 0.16;
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(QColor(0, 0, 0, 110));
-      painter.drawEllipse(center, radius, radius);
-      QPainterPath triangle;
-      const double half = radius * 0.62;
-      const double shift = half * 0.18;
-      triangle.moveTo(center.x() - half * 0.55 + shift, center.y() - half);
-      triangle.lineTo(center.x() - half * 0.55 + shift, center.y() + half);
-      triangle.lineTo(center.x() + half * 0.85 + shift, center.y());
-      triangle.closeSubpath();
-      painter.setBrush(QColor(255, 255, 255, 230));
-      painter.drawPath(triangle);
+    actions.forward = [owner, message] {
+        if (owner) owner->openForwardDialog(message);
     };
-    paintPlayBadge(cover);
-    videoButton->setIcon(QIcon(cover));
-    videoButton->setIconSize(QSize(coverWidth, coverHeight));
-    // 老版 Mac 上传的封面可能就是占位图。本地视频存在时从原文件后台解码
-    // 首帧，失败才沿用 SDK 封面；不改消息原文或下载状态，不在 UI 线程解码。
-    const QSize targetPixels = (QSizeF(coverWidth, coverHeight) * coverDpr).toSize();
-    const auto showFrame = [videoButton, targetPixels, coverDpr, paintPlayBadge](const QPixmap& loaded) {
-      QPixmap composed = loaded.scaled(targetPixels, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-      composed.setDevicePixelRatio(coverDpr);
-      paintPlayBadge(composed);
-      videoButton->setIcon(QIcon(composed));
+    actions.previewImage = [owner](const QString& path, QWidget* source) {
+        if (owner) owner->openImagePreview(path, source);
     };
-    const auto loadCover = [path = message.video.coverPath, targetPixels, videoButton, showFrame] {
-      if (!path.trimmed().isEmpty())
-        MessageImageLoader::instance().load(path, targetPixels, videoButton, showFrame, {}, true);
+    actions.previewVideo = [owner](const RemoteIMVideoAttachment& file) {
+        if (owner) owner->openVideoPreview(file);
     };
-    if (QFileInfo(message.video.localPath).isFile())
-      MessageImageLoader::instance().load(message.video.localPath, targetPixels, videoButton, showFrame, loadCover, true);
-    else
-      loadCover();
-    videoButton->setFixedSize(coverWidth, coverHeight);
-    UiPalette::setStyleSheet(videoButton,
-        QStringLiteral("QPushButton#messageVideoButton { border: none; "
-                       "padding: 0; background: transparent; }"));
-    const QString durationText =
-        message.video.durationSeconds > 0
-            ? QStringLiteral("%1:%2")
-                  .arg(message.video.durationSeconds / 60, 2, 10,
-                       QLatin1Char('0'))
-                  .arg(message.video.durationSeconds % 60, 2, 10,
-                       QLatin1Char('0'))
-            : QString();
-    const QString sizeText = fileSizeText(message.video.sizeBytes);
-    QStringList parts;
-    if (!durationText.isEmpty())
-      parts << durationText;
-    if (!sizeText.isEmpty())
-      parts << sizeText;
-    videoButton->setToolTip(parts.isEmpty()
-                                ? QStringLiteral("点击播放")
-                                : QStringLiteral("点击播放 · %1")
-                                      .arg(parts.join(QStringLiteral(" · "))));
-    connect(
-        videoButton, &QPushButton::clicked, this,
-        [this, attachment = message.video]() { openVideoPreview(attachment); });
-    videoButton->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(videoButton, &QPushButton::customContextMenuRequested, this,
-            [this, videoButton, quoted = message](const QPoint &pos) {
-              QMenu menu(videoButton);
-              applyMessageContextMenuStyle(menu);
-              QAction *replyAction = menu.addAction(QStringLiteral("回复"));
-              QAction *forwardAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Forward, kMenuIconColor),
-                  QStringLiteral("转发"));
-              QAction *previewAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Preview, kMenuIconColor),
-                  QStringLiteral("预览"));
-              QAction *chosen = menu.exec(videoButton->mapToGlobal(pos));
-              if (chosen == replyAction)
-                beginReplyTo(quoted);
-              else if (chosen == forwardAction)
-                openForwardDialog(quoted);
-              else if (chosen == previewAction)
-                openVideoPreview(quoted.video);
-            });
-    contentRow->addWidget(videoButton);
-    if (!parts.isEmpty()) {
-      auto *metaLabel = new QLabel(parts.join(QStringLiteral(" · ")), bubble);
-      UiZoom::setStyle(metaLabel,
-          QStringLiteral("color: #737373; font-size: @metadata;"));
-      contentRow->addWidget(metaLabel);
-    }
-  } else if (message.hasFile) {
-    // 文件气泡优先使用用户可读名称，并按文档、差异、视频或普通文件选择打开行为。
-    // 预览不可用时保留另存为入口，不把尚未下载的缓存路径当成可复制文件。
-    auto *fileButton = new QPushButton(bubble);
-    fileButton->setObjectName(QStringLiteral("messageFileButton"));
-    fileButton->setCursor(Qt::PointingHandCursor);
-    const QString displayName =
-        message.file.fileName.isEmpty()
-            ? QFileInfo(message.file.localPath).fileName()
-            : message.file.fileName;
-    QString subtitle;
-    QString icon = QStringLiteral("📄");
-    if (isGitDiffFile(message.file)) {
-      icon = QStringLiteral("Δ");
-      subtitle = QStringLiteral("代码 Diff · 点击查看");
-    } else if (isHtmlFile(message.file)) {
-      subtitle = QStringLiteral("HTML 文件，点击预览");
-    } else if (isMarkdownFile(message.file)) {
-      subtitle = QStringLiteral("Markdown 文件，点击预览");
-    } else if (isVideoFile(message.file)) {
-      icon = QStringLiteral("🎬");
-      const QString size = fileSizeText(message.file.sizeBytes);
-      subtitle = size.isEmpty()
-                     ? QStringLiteral("视频，点击另存为")
-                     : QStringLiteral("视频 · %1，点击另存为").arg(size);
-    } else {
-      // 普通文件：无内嵌预览，点击直接另存为；有大小时一并展示。
-      const QString size = fileSizeText(message.file.sizeBytes);
-      subtitle = size.isEmpty()
-                     ? QStringLiteral("文件，点击另存为")
-                     : QStringLiteral("文件 · %1，点击另存为").arg(size);
-    }
-    fileButton->setText(
-        QStringLiteral("%1 %2\n%3")
-            .arg(icon)
-            .arg(displayName.isEmpty() ? QStringLiteral("file") : displayName)
-            .arg(subtitle));
-    fileButton->setMinimumWidth(UiZoom::s(220));
-    fileButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    UiZoom::setStyle(fileButton, QStringLiteral(R"(
-            QPushButton#messageFileButton {
-                background: #fafafa;
-                border: 1px solid #dedede;
-                border-radius: 8px;
-                color: #171717;
-                font-size: @detail;
-                font-weight: 700;
-                padding: 10px 12px;
-                text-align: left;
-            }
-            QPushButton#messageFileButton:hover {
-                border-color: #171717;
-                background: #f5f5f5;
-            }
-        )"));
-    connect(fileButton, &QPushButton::clicked, this,
-            [this, attachment = message.file]() {
-              if (isPreviewableDocument(attachment)) {
-                openFilePreview(attachment);
-              } else {
-                saveFileAttachmentToLocal(attachment);
-              }
-            });
-    // 右键菜单（飞书式）：复制文件 / 预览（仅文档） / 保存到本地。
-    fileButton->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(fileButton, &QPushButton::customContextMenuRequested, this,
-            [this, fileButton, attachment = message.file,
-             quoted = message](const QPoint &pos) {
-              QMenu menu(fileButton);
-              applyMessageContextMenuStyle(menu);
-              QAction *replyAction = menu.addAction(QStringLiteral("回复"));
-              QAction *forwardAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Forward, kMenuIconColor),
-                  QStringLiteral("转发"));
-              menu.addSeparator();
-              QAction *copyAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Copy, kMenuIconColor),
-                  QStringLiteral("复制"));
-              QAction *previewAction =
-                  isPreviewableDocument(attachment)
-                      ? menu.addAction(
-                            makeLineIcon(LineIconKind::Preview, kMenuIconColor),
-                            QStringLiteral("预览"))
-                      : nullptr;
-              menu.addSeparator();
-              QAction *saveAction = menu.addAction(
-                  makeLineIcon(LineIconKind::Download, kMenuIconColor),
-                  QStringLiteral("保存到本地…"));
-              QAction *chosen = menu.exec(fileButton->mapToGlobal(pos));
-              if (chosen == replyAction) {
-                beginReplyTo(quoted);
-              } else if (chosen == forwardAction) {
-                openForwardDialog(quoted);
-              } else if (chosen == copyAction) {
-                // 以文件形式放剪贴板：可直接粘贴到资源管理器/聊天窗口。
-                if (attachment.localPath.trimmed().isEmpty() ||
-                    !QFile::exists(attachment.localPath)) {
-                  AppMessageDialog::show(
-                      this, AppMessageDialog::Kind::Warning,
-                      QStringLiteral("复制失败"),
-                      QStringLiteral("文件尚未下载完成或本地缓存已被清理。"));
-                  return;
-                }
-                auto *mimeData = new QMimeData();
-                mimeData->setUrls({QUrl::fromLocalFile(attachment.localPath)});
-                QApplication::clipboard()->setMimeData(mimeData);
-              } else if (previewAction && chosen == previewAction) {
-                openFilePreview(attachment);
-              } else if (chosen == saveAction) {
-                saveFileAttachmentToLocal(attachment);
-              }
-            });
-    contentRow->addWidget(fileButton);
-  } else {
-    // 纯文本由 Markdown 视图统一排版；回复和转发仍引用这条消息的稳定标识。
-    auto *markdownView = new MarkdownMessageView(bubble);
-    markdownView->setReplyHandler(
-        [this, quoted = message] { beginReplyTo(quoted); });
-    markdownView->setForwardHandler(
-        [this, forwarded = message] { openForwardDialog(forwarded); });
-    markdownView->setMessageMarkdown(
-        message.text, inlineDate ? messageTimeText(message) : QString());
-    contentRow->addWidget(markdownView, 1);
-  }
-
-  const QString status =
-      outgoing ? deliveryStatusIndicator(message.status) : QString();
-  // 仅发出失败时创建提示；成功消息不生成回执控件，也不预留其尾部宽度。
-  // 收到的消息不凭本地状态补一个假回执。
-  if (!status.isEmpty()) {
-    deliveryStatusLabel = new QLabel(status, row);
-    deliveryStatusLabel->setObjectName(QStringLiteral("messageStatusLabel"));
-    deliveryStatusLabel->setAlignment(Qt::AlignCenter);
-    deliveryStatusLabel->setFixedSize(UiZoom::s(16), UiZoom::s(16));
-    const QString receiptColor = QStringLiteral("#737373");
-    UiZoom::setStyle(deliveryStatusLabel, QStringLiteral(R"(
-            QLabel#messageStatusLabel {
-                border: 1px solid %1;
-                border-radius: 8px;
-                background: transparent;
-                color: %1;
-                font-size: @metadata;
-                font-weight: 700;
-                padding: 0;
-            }
-        )").arg(receiptColor));
-  }
-  bubbleLayout->addLayout(contentRow);
-
-  if (!outgoing && message.hasApprovalRequest &&
-      message.approvalRequest.isValid()) {
-    // 审批按钮读取消息模型的最新决定状态；网络回调后重新按模型刷新本行。
-    // 已处理、正在发送和可点击必须互斥，避免重复提交审批。
-    const QString token = message.approvalRequest.token;
-    const ApprovalDisplayState approvalState = approvalDisplayState(message);
-    if (approvalState != ApprovalDisplayState::Available) {
-      const bool sent = approvalState == ApprovalDisplayState::Sent;
-      const bool autoDeclined =
-          approvalState == ApprovalDisplayState::AutoDeclined;
-      const bool resolved = approvalState == ApprovalDisplayState::Resolved;
-      auto *sentLabel =
-          new QLabel(autoDeclined ? QStringLiteral("✕ 审批已因新消息自动拒绝")
-                     : resolved   ? QStringLiteral("✓ 审批已处理")
-                     : sent       ? QStringLiteral("✓ 审批选择已发送")
-                                  : QStringLiteral("审批选择正在发送…"),
-                     bubble);
-      sentLabel->setObjectName(QStringLiteral("approvalSentLabel"));
-      UiZoom::setStyle(sentLabel,
-          QStringLiteral("QLabel#approvalSentLabel{color:%1;font-size: @detail;"
-                         "font-weight:700;"
-                         "padding:7px 2px;background:transparent;}")
-              .arg(autoDeclined ? QStringLiteral("#737373")
-                   : resolved   ? QStringLiteral("#737373")
-                                : QStringLiteral("#737373")));
-      bubbleLayout->addWidget(sentLabel);
-    } else {
-      auto *divider = new QFrame(bubble);
-      divider->setFrameShape(QFrame::HLine);
-      UiPalette::setStyleSheet(divider,
-          QStringLiteral("color:#d4d4d4;background:#d4d4d4;max-height:1px;"));
-      bubbleLayout->addWidget(divider);
-
-      auto *actions = new QHBoxLayout();
-      actions->setContentsMargins(0, 0, 0, 0);
-      actions->setSpacing(UiZoom::s(8));
-      for (RemoteIMApprovalAction action : message.approvalRequest.actions) {
-        auto *button =
-            new QPushButton(remoteIMApprovalActionTitle(action), bubble);
-        const bool reject = action == RemoteIMApprovalAction::Reject;
-        const bool persistent = action == RemoteIMApprovalAction::ApprovePrefix;
-        button->setObjectName(
-            action == RemoteIMApprovalAction::ApproveOnce
-                ? QStringLiteral("approvalApproveOnceButton")
-            : persistent ? QStringLiteral("approvalApprovePrefixButton")
-                         : QStringLiteral("approvalRejectButton"));
-        button->setCursor(Qt::PointingHandCursor);
-        button->setMinimumHeight(UiZoom::s(38));
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        UiZoom::setStyle(button,
-            reject ? QStringLiteral("QPushButton{background:transparent;border:"
-                                    "1px solid #c62828;"
-                                    "border-radius:9px;color:#c62828;font-size:"
-                                    "13px;font-weight:700;padding:7px 10px;}"
-                                    "QPushButton:hover{background:#f5f5f5;}")
-                   : QStringLiteral(
-                         "QPushButton{background:%1;border:1px solid "
-                         "%1;border-radius:9px;"
-                         "color:white;font-size: @detail;font-weight:700;padding:"
-                         "7px 10px;}"
-                         "QPushButton:hover{background:%2;border-color:%2;}")
-                         .arg(persistent ? QStringLiteral("#737373")
-                                         : QStringLiteral("#171717"),
-                              persistent ? QStringLiteral("#525252")
-                                         : QStringLiteral("#171717")));
-        connect(
-            button, &QPushButton::clicked, this,
-            [this, token, action, messageId = message.id] {
-              if (submittingApprovalTokens_.contains(token) ||
-                  sentApprovalTokens_.contains(token) ||
-                  resolvedApprovalTokens_.contains(token) ||
-                  autoDeclinedApprovalTokens_.contains(token))
-                return;
-              qInfo().noquote()
-                  << QStringLiteral(
-                         "[approval-ui] button-clicked id=%1 peer=%2 action=%3")
-                         .arg(messageId, app_.chatState().selectedPeerId(),
-                              remoteIMApprovalActionWireName(action));
-              submittingApprovalTokens_.insert(token);
-              app_.sendApprovalDecision(
-                  token, action, [this, token, messageId, action](bool ok) {
-                    qInfo().noquote()
-                        << QStringLiteral("[approval-ui] decision-finished "
-                                          "id=%1 peer=%2 action=%3 ok=%4")
-                               .arg(messageId,
-                                    app_.chatState().selectedPeerId(),
-                                    remoteIMApprovalActionWireName(action),
-                                    ok ? QStringLiteral("true")
-                                       : QStringLiteral("false"));
-                    submittingApprovalTokens_.remove(token);
-                    // 不能只改点击时的旧控件：网络回调前切换会话/重建列表后，
-                    // 旧控件已销毁。按消息模型重新计算，失败恢复按钮，成功显示已发送。
-                    refreshMessages();
-                  });
-            });
-        actions->addWidget(button);
-      }
-      bubbleLayout->addLayout(actions);
-    }
-  }
-
-  // 图片/文件带配文时：配文与附件同属一条气泡，上下位置按发送时的排版走。
-  // 占位文字（[图片消息]/[文件消息] …）不是真正配文，不再重复展示。
-  if ((message.hasImage || message.hasFile) &&
-      !message.text.trimmed().isEmpty() &&
-      !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
-      !message.text.startsWith(QStringLiteral("[文件消息] "))) {
-    auto *captionView = new MarkdownMessageView(bubble);
-    captionView->setReplyHandler(
-        [this, quoted = message] { beginReplyTo(quoted); });
-    captionView->setForwardHandler(
-        [this, forwarded = message] { openForwardDialog(forwarded); });
-    captionView->setMessageMarkdown(message.text);
-    if (message.captionAbove) {
-      // 附件是这条气泡里先加进来的部件，插到 0 就排到它上面。
-      bubbleLayout->insertWidget(0, captionView);
-    } else {
-      bubbleLayout->addWidget(captionView);
-    }
-  }
-  UiZoom::setStyle(row, QStringLiteral(R"(
-        #messageRowIncoming[showMessageDivider="true"], #messageRowOutgoing[showMessageDivider="true"] {
-            border-top: 1px solid #ededed;
-        }
-        #messageTimeLabel {
-            color: #171717;
-            font-size: @metadata;
-            font-weight: 500;
-            background: transparent;
-        }
-        #messageRowOutgoing[searchHit="true"], #messageRowIncoming[searchHit="true"] {
-            background: #f5f5f5;
-            border-radius: 10px;
-        }
-    )"));
-
-  auto *bubbleRow = new QHBoxLayout();
-  bubbleRow->setContentsMargins(0, 0, 0, 0);
-  bubbleRow->setSpacing(UiZoom::s(8));
-  bubbleRow->setAlignment(outgoing ? Qt::AlignRight : Qt::AlignLeft);
-  bubbleRow->addWidget(bubble);
-  int trailingWidth = deliveryStatusLabel ? UiZoom::s(24) : 0;
-  if (!inlineDate) {
-    // 附件/语音/审批的时间也属于气泡内部，在内容下方右对齐。
-    // 不挤占气泡外的横向空间，图片配文和视频卡片使用同一条路径。
-    auto *date =
-        new QLabel(QStringLiteral("· ") + messageTimeText(message), row);
-    date->setObjectName(QStringLiteral("messageTimeLabel"));
-    date->setProperty("messageTimestamp", messageTimeText(message));
-    bubbleLayout->addWidget(date, 0, Qt::AlignRight);
-  }
-  if (deliveryStatusLabel)
-    bubbleRow->addWidget(deliveryStatusLabel, 0, Qt::AlignVCenter);
-  // 尾部时间和投递标识完成实测后再确定气泡宽度；
-  // 宽度不能提前凭文件类型估算，否则长文本和附件容易挤占可视区。
-  bubble->setProperty("trailingMetadataWidth", trailingWidth);
-  applyMessageBubbleWidth(bubble, expandedTextBubble);
-  if (outgoing)
-    rowLayout->addStretch(1);
-  rowLayout->addLayout(bubbleRow);
-  return row;
+    actions.previewFile = [owner](const RemoteIMFileAttachment& file) {
+        if (owner) owner->openFilePreview(file);
+    };
+    actions.saveFile = [owner](const RemoteIMFileAttachment& file) {
+        if (owner) owner->saveFileAttachmentToLocal(file);
+    };
+    const QString peer = app_.chatState().selectedPeerId();
+    actions.openQuote = [owner, peer](const QString& id) {
+        if (owner && owner->app_.chatState().selectedPeerId() == peer) owner->jumpToQuotedMessage(id);
+    };
+    actions.toolExpansionChanged = [owner, id = message.id](bool expanded) {
+        if (!owner) return;
+        owner->expandedToolCards_.insert(id, expanded);
+        if (owner->expandedToolCards_.size() > 4096) owner->expandedToolCards_.erase(owner->expandedToolCards_.begin());
+    };
+    actions.approve = [owner, token = message.approvalRequest.token,
+                       messageId = message.id](RemoteIMApprovalAction action) {
+        if (!owner || owner->submittingApprovalTokens_.contains(token) || owner->sentApprovalTokens_.contains(token) ||
+            owner->resolvedApprovalTokens_.contains(token) || owner->autoDeclinedApprovalTokens_.contains(token))
+            return;
+        qInfo().noquote() << QStringLiteral("[approval-ui] button-clicked id=%1 peer=%2 action=%3")
+                                 .arg(messageId, owner->app_.chatState().selectedPeerId(),
+                                      remoteIMApprovalActionWireName(action));
+        owner->submittingApprovalTokens_.insert(token);
+        owner->app_.sendApprovalDecision(token, action, [owner, token, messageId, action](bool ok) {
+            if (!owner) return;
+            qInfo().noquote() << QStringLiteral("[approval-ui] decision-finished id=%1 peer=%2 action=%3 ok=%4")
+                                     .arg(messageId, owner->app_.chatState().selectedPeerId(),
+                                          remoteIMApprovalActionWireName(action),
+                                          ok ? QStringLiteral("true") : QStringLiteral("false"));
+            owner->submittingApprovalTokens_.remove(token);
+            owner->refreshMessages();
+        });
+    };
+    return new ConversationMessageView(std::move(presentation), std::move(actions), messageContainer_);
 }
 
 int MainWindow::messageBubbleMaximumWidth() const {
@@ -8695,27 +7731,8 @@ int MainWindow::messageBubbleMaximumWidth() const {
   return qMax(0, rowWidth);
 }
 
-void MainWindow::applyMessageBubbleWidth(QWidget *bubble, bool expanded) const {
-  if (!bubble)
-    return;
-  int maximumWidth = messageBubbleMaximumWidth();
-  maximumWidth =
-      qMax(0, maximumWidth - bubble->property("trailingMetadataWidth").toInt());
-  if (!bubble->property("fullWidthBody").toBool())
-    maximumWidth = qMin(maximumWidth, 1280);
-  if (bubble->property("compactTextBubble").toBool()) {
-    if (auto* body = bubble->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"))) {
-      const QMargins padding = bubble->layout()->contentsMargins();
-      const int horizontalPadding = padding.left() + padding.right();
-      const int available = qMax(1, maximumWidth - horizontalPadding);
-      const int actual = qMin(maximumWidth, body->naturalWidthForWidth(available) + horizontalPadding);
-      bubble->setMinimumWidth(actual);
-      bubble->setMaximumWidth(actual);
-      return;
-    }
-  }
-  bubble->setMaximumWidth(maximumWidth);
-  bubble->setMinimumWidth(expanded ? maximumWidth : 0);
+void MainWindow::applyMessageBubbleWidth(QWidget* bubble, bool expanded) const {
+    ConversationMessageView::applyBubbleWidth(bubble, messageBubbleMaximumWidth(), expanded);
 }
 
 // Markdown children resolve fixed heights after their real width arrives. Commit

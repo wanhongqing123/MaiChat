@@ -5,6 +5,8 @@
 // remote/RemoteDesktopController.h；实现与这些接口协作。
 #pragma once
 
+#include "ui/ConversationMessageView.h"
+
 #include <QByteArray>
 #include <QHash>
 #include <QJsonArray>
@@ -296,8 +298,6 @@ private:
     // 右键菜单入口：弹「另存为」对话框（默认下载目录 + 原文件名），把附件保存到用户选的位置。
     void saveFileAttachmentToLocal(const RemoteIMFileAttachment& attachment);
     QWidget* createMessageBubble(const RemoteIMMessage& message);
-    // 气泡顶部的引用块。返回 nullptr 表示这条消息没有引用。
-    QWidget* createQuoteBlock(const RemoteIMMessage& message, QWidget* parent);
     // 右键「回复」：把目标消息压成快照存进 pendingQuote_，并在输入框上方显示提示条。
 
     void cancelPendingReply();
@@ -305,7 +305,7 @@ private:
     // 点引用块跳到原文。跨端只承诺定位到同一条逻辑 SDK 消息：
     // desktop 把一条 SDK 消息按 elem 拆成多行，命中多行时锚定下标最小的那条。
     void jumpToQuotedMessage(const QString& sdkMsgId);
-    enum class ApprovalDisplayState { Available, Sending, Sent, Resolved, AutoDeclined };
+    using ApprovalDisplayState = ConversationMessageView::ApprovalState;
     ApprovalDisplayState approvalDisplayState(const RemoteIMMessage& message) const;
     int messageBubbleMaximumWidth() const;
     void applyMessageBubbleWidth(QWidget* bubble, bool expanded) const;
