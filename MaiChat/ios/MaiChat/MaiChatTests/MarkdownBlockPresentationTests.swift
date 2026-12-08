@@ -219,8 +219,21 @@ final class MarkdownBlockPresentationTests: XCTestCase {
         else { XCTFail("A list item paragraph is never a transport chip") }
     }
 
+    func testEmptyInlinePrefixesCannotBecomeTransportNotes() throws {
+        for source in ["[]()此消息来自 imcli", "![](x)此消息来自 imcli",
+                       "正文\n\n[]()此消息来自 imcli", "正文\n\n![](x)此消息来自 imcli",
+                       "  []()此消息来自 imcli", "  ![](x)此消息来自 imcli"] {
+            let document = MarkdownDocumentPresentation.parse(source)
+            XCTAssertEqual(document.source, source)
+            if case .paragraph(let text) = try XCTUnwrap(document.blocks.last).kind {
+                XCTAssertEqual(text.text, "此消息来自 imcli")
+            } else { XCTFail("Invisible inline prefixes are body syntax, not a literal transport line: " + source) }
+        }
+    }
+
     func testFinalTopLevelTransportMarkerRemainsNote() throws {
-        for source in ["此消息来自 imcli", "正文\n\n此消息来自 imcli", "正文\n\n此消息来自 imcli\n\n"] {
+        for source in ["此消息来自 imcli", "正文\n\n此消息来自 imcli", "正文\n\n此消息来自 imcli\n\n",
+                       "  此消息来自 imcli", "正文\r\n\r\n   此消息来自 imcli\r\n"] {
             let document = MarkdownDocumentPresentation.parse(source)
             XCTAssertEqual(document.source, source)
             guard case .sourceNote(let text) = try XCTUnwrap(document.blocks.last).kind else { return XCTFail("Expected final top-level transport chip") }

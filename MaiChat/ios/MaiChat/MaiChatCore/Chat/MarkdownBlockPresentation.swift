@@ -179,6 +179,12 @@ private final class MarkdownBlockBuilder {
                       inline.attributed.runs.allSatisfy({ $0.link == nil &&
                           ($0.inlinePresentationIntent == nil || $0.inlinePresentationIntent!.isEmpty) }),
                       let offset = node.firstTextOffset, offset <= source.count else { return values }
+                // The first visible text may follow an empty link/image. It
+                // is not necessarily the start of the source line. Only plain
+                // leading space/tab is allowed before this transport marker.
+                let lineStart = source[..<offset].lastIndex(where: { $0 == 10 || $0 == 13 })
+                    .map { $0 + 1 } ?? 0
+                guard source[lineStart..<offset].allSatisfy({ $0 == 9 || $0 == 32 }) else { return values }
                 let marker = Array("此消息来自 imcli".utf8)
                 guard source[offset...].starts(with: marker) else { return values }
                 // Only trailing transport whitespace may follow the literal

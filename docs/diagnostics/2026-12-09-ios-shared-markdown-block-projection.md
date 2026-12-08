@@ -45,3 +45,11 @@ iOS 的 Creator/IM 消息壳、菜单和每条消息旧 footer 仍未全部迁�
 窄修使所有通用 Paragraph 默认保持普通语义，仅在 document 的最后一个直接子 Paragraph 上投影 transport note；要求未加样式/链接、原字面 marker 和其后仅运输空白。引用/列表递归不再有该分类，也不从 entity 或空 markup 反推运输提示。保留原文与文档 ordinal，不改 C、共享解析器或原始消息。修后同17项实际0失败。
 
 表格字体宽度测量仍是 SwiftUI body 的布局工作。本次删除测量中的二次语法解析，不代表所有字体或布局计算均已后台化。原生 UI、选择/横滚、完整消息壳/menu/footer 的待验边界继续有效。
+
+## c5 literal gate 的前缀补全
+
+后续只读复核发现 `c5f248daf` 仅核第一个可见 text 之后的 marker/suffix，仍允许 `[]()此消息来自 imcli`、`![](x)此消息来自 imcli`。空 link/image 不产生可见文本，text offset 分别移到前缀之后；该 offset 不是原源行起点。Windows owner 的原共享 C CLI probe 只证明事件边界，不代替 Swift 测试。
+
+本机新增普通/带前段/带前导空格三种上下文各两种前缀的真实 Foundation 负控制，并扩展前导空格、CRLF 正控制。生产代码未改时18项实跑6条失败，保留 `native/source-note-prefix-red.log`。窄修从 parser 给出的 offset 向前定位同一源行边界，要求 marker 前只有普通 space/tab，仍保留此前顶层末尾、plain runs、原 marker 与后缀空白门禁。没有二次 Markdown 解析、改原文或修改共享 C。
+
+同18项修后0失败；既有 A/B/C 和真末尾提示仍过。该结果是本机 Foundation 运行，原生 UI/布局与 iOS 其它消息壳任务的验收范围不扩张。
