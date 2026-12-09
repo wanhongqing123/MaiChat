@@ -957,7 +957,9 @@ private struct AIAssistantMessageList: View {
     // 横向侧滑只移动外层页面，消息列表不能同时消费手指的纵向分量或产生惯性滚动。
     let blocksVerticalScrolling: Bool
     @State private var followsLatest = true
-    @State private var prependAnchorID: String?
+    @State private var loadingEarlier = false
+    @State private var historyRequestID: UUID?
+    @StateObject private var historyAnchors = MessageHistoryAnchors()
     @State private var viewportLog = AIMessageViewportLog()
     @State private var keyboardFollowIntent: Bool?
     @State private var keyboardTransitionOpening: Bool?
@@ -1016,6 +1018,7 @@ private struct AIAssistantMessageList: View {
                                         }
                                     }
                                     .id(message.displayIdentity)
+                                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.displayIdentity]))
                                 }
                             }
                         }
@@ -1049,6 +1052,11 @@ private struct AIAssistantMessageList: View {
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
                             olderPrefetchDistance: 240,
+                            historyAnchors: historyAnchors,
+                            historyScope: model.messagePresentationBindingID,
+                            historyHead: displayedMessages.first?.displayIdentity ?? "",
+                            historyIsLoading: loadingEarlier,
+                            canLoadEarlier: isActive && model.hasOlderVisibleMessages && !loadingEarlier,
                             onUserScroll: {
                                 logAIHistoryEvent("user-scroll session=\(model.selected)")
                                 followsLatest = false
@@ -1087,6 +1095,7 @@ private struct AIAssistantMessageList: View {
                         .accessibilityIdentifier("conversation-model-retry-status")
                     }
                 }
+                .accessibilityIdentifier("ai-message-timeline")
                 .scrollDisabled(blocksVerticalScrolling)
                 .modifier(MessageInitialScrollAnchor(
                     startsAtLatest: !displayedMessages.isEmpty))
@@ -1114,14 +1123,8 @@ private struct AIAssistantMessageList: View {
                     // 只在跟随最新时校正底部；阅读历史中的入口不改变原来的滚动意图。
                     bottomCorrectionRequest += 1
                 }
-                .onChange(of: model.visibleMessages.first?.displayIdentity) { _ in
-                    if let anchor = prependAnchorID {
-                        prependAnchorID = nil
-                        position(at: anchor, proxy: proxy, anchor: .top)
-                    }
-                }
                 .onChange(of: model.visibleMessages.last?.displayIdentity) { latestID in
-                    guard isActive, followsLatest, prependAnchorID == nil,
+                    guard isActive, followsLatest, !loadingEarlier,
                           let latestID else { return }
                     // 新的用户或助手消息在当前页完成布局后再定位；
                     // 不能沿用发消息前的像素偏移，否则小视口可能停在空白区域。
@@ -1133,6 +1136,7 @@ private struct AIAssistantMessageList: View {
                     }
                 }
                 .onChange(of: model.scrollRequest) { _ in
+                    historyAnchors.cancelPendingPrepend()
                     followsLatest = true
                     // 会话切换先拿最新一条、再补前面的历史；这里显式定位最新消息，
                     // 之后的布局修正继续跟随底部，不能继承上一个会话的阅读位置。
@@ -1143,7 +1147,8 @@ private struct AIAssistantMessageList: View {
                     logAIHistoryEvent("follow-latest session=\(model.selected)")
                 }
                 .onChange(of: model.selected) { _ in
-                    prependAnchorID = nil
+                    historyRequestID = nil
+                    loadingEarlier = false
                     followsLatest = true
                     keyboardFollowIntent = nil
                     keyboardTransitionOpening = nil
@@ -1235,14 +1240,19 @@ private struct AIAssistantMessageList: View {
         withTransaction(transaction) { proxy.scrollTo(id, anchor: anchor) }
     }
 
-    private func requestOlderMessages() {
-        guard prependAnchorID == nil, model.hasOlderVisibleMessages,
-              let anchor = model.visibleMessages.first?.displayIdentity else { return }
-        prependAnchorID = anchor
+    private func requestOlderMessages() -> Bool {
+        guard !loadingEarlier, model.hasOlderVisibleMessages else { return false }
+        let requestID = UUID()
+        historyRequestID = requestID
+        loadingEarlier = true
         Task {
+            defer {
+                // A delayed old-room completion cannot end a fresh room's load.
+                if historyRequestID == requestID { historyRequestID = nil; loadingEarlier = false }
+            }
             await model.loadOlderMessages()
-            if model.visibleMessages.first?.displayIdentity == anchor { prependAnchorID = nil }
         }
+        return true
     }
 
     private func captureKeyboardFollowIntent(opening: Bool) {

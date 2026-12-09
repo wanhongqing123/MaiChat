@@ -539,4 +539,76 @@ struct OwnedLocalHistoryNavigationUITestRoot: View {
             .task { appState.configureOwnedLocalHistoryNavigationForUITest() }
     }
 }
+// Real local SQLite pages; only the owned read delay is controlled. The exact
+// production reader/row markers handle the pan, layout and pixel restoration.
+struct OwnedHistoryPrependUITestRoot: View {
+    @StateObject private var anchors = MessageHistoryAnchors()
+    @State private var rows: [RemoteIMMessage] = []
+    @State private var loading = false
+    @State private var more = false
+    @State private var persistence: LocalChatHistoryPersistence?
+    @State private var directory: URL?
+    var body: some View {
+        ScrollViewReader { proxy in
+            VStack {
+                HStack {
+                    Button("Place at A") { if let id = rows.first?.id { proxy.scrollTo(id, anchor: .top) } }
+                        .accessibilityIdentifier("owned-prepend-place-A")
+                    Text("Loaded").accessibilityIdentifier("owned-prepend-loaded").accessibilityValue(String(rows.count))
+                }
+                ScrollView {
+                    VStack(spacing: 14) {
+                        ForEach(rows) { row in
+                            Text(row.text).frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
+                                .background(MessageHistoryRowMarker(anchors: anchors, keys: [row.id.uuidString]))
+                                .id(row.id)
+                        }
+                        Color.clear.frame(height: 1).background(MessageScrollPositionReader(
+                            allowsBottomFollowing: false, minimumOlderDragDistance: 24, olderPrefetchDistance: 240,
+                            historyAnchors: anchors, historyScope: "owned-sqlite-prepend",
+                            historyHead: rows.first?.id.uuidString ?? "", historyIsLoading: loading,
+                            canLoadEarlier: more && !loading, onUserReachedTop: requestOlder,
+                            onNearBottomChanged: { _ in }))
+                    }.padding(16)
+                }.accessibilityIdentifier("owned-prepend-timeline")
+            }
+        }.task {
+            do {
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("OwnedPrepend-" + UUID().uuidString)
+                directory = root
+                let store = LocalChatHistoryStore(baseDirectoryURL: root).makePersistence()
+                persistence = store
+                let messages = (0..<60).map { index in RemoteIMMessage(fromUserID: "owned-peer", toUserID: "owned-owner",
+                    text: String(format: "ANCHOR MESSAGE %03d", index), direction: .incoming, status: .received,
+                    createdAt: Date(timeIntervalSince1970: Double(index + 1))) }
+                _ = try await store.persist(mutations: [.upsert(messages, sdkAppID: 1, ownerUserID: "owned-owner")])
+                let page = try await store.loadConversationPage(sdkAppID: 1, ownerUserID: "owned-owner",
+                    peerUserID: "owned-peer", before: nil, limit: 20)
+                rows = page.messages; more = page.hasEarlierMessages
+            } catch { rows = [] }
+        }.onDisappear { if let directory { try? FileManager.default.removeItem(at: directory) } }
+    }
+    private func requestOlder() -> Bool {
+        guard !loading, more, let persistence, let first = rows.first else { return false }
+        loading = true
+        Task {
+            defer { loading = false }
+            let ms = Int(ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREPEND_DELAY_MS"] ?? "450") ?? 450
+            try? await Task.sleep(for: .milliseconds(ms))
+            if let page = try? await persistence.loadConversationPage(sdkAppID: 1, ownerUserID: "owned-owner",
+                peerUserID: "owned-peer", before: .init(createdAt: first.createdAt, messageID: first.id), limit: 20) {
+                rows.insert(contentsOf: page.messages, at: 0); more = page.hasEarlierMessages
+            }
+        }
+        return true
+    }
+}
+struct OwnedGroupCacheReentryUITestRoot: View {
+    @StateObject private var appState = RemoteIMAppState(client: SessionBindingTestIMClient(), loadedSettings: .empty)
+    @State private var result = "pending"
+    var body: some View {
+        Text("Owned group reentry").accessibilityIdentifier("owned-group-reentry-result").accessibilityValue(result)
+            .task { result = await appState.checkOwnedGroupCacheReentryForUITest() }
+    }
+}
 #endif

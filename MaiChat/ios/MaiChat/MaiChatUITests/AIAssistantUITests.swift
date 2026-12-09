@@ -295,6 +295,65 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(retry.exists)
     }
 
+    @MainActor func testFirstHistoryPanPreloadsWithoutMovingAThenNextPanBrowses() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
+        app.launch(); defer { app.terminate() }
+        let place = app.buttons["owned-prepend-place-A"], count = app.staticTexts["owned-prepend-loaded"]
+        XCTAssertTrue(place.waitForExistence(timeout: 8))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        place.tap()
+        let a = app.staticTexts["ANCHOR MESSAGE 040"]
+        let timeline = app.scrollViews["owned-prepend-timeline"]
+        let y = a.frame.minY
+        var heldY: CGFloat = .nan, heldCount = ""
+        let sampled = expectation(description: "Data loaded while first finger remains held")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            heldY = a.frame.minY; heldCount = count.value as? String ?? ""
+            sampled.fulfill()
+        }
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2))
+        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.55))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2)
+        XCTAssertEqual(XCTWaiter.wait(for: [sampled], timeout: 3), .completed)
+        XCTAssertEqual(heldCount, "40")
+        XCTAssertEqual(heldY, y, accuracy: 1)
+        XCTAssertEqual(a.frame.minY, y, accuracy: 1)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertGreaterThan(a.frame.minY, y + 30, "A distinct second gesture must browse prepared rows")
+        XCTAssertEqual(count.value as? String, "40", "The browse gesture cannot chain another preload")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "second-history-pan-browses"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testHistoryDataArrivingAfterReleaseKeepsOriginalA() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
+        app.launchEnvironment["MAICHAT_OWNED_PREPEND_DELAY_MS"] = "2000"
+        app.launch(); defer { app.terminate() }
+        let count = app.staticTexts["owned-prepend-loaded"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)], timeout: 8), .completed)
+        app.buttons["owned-prepend-place-A"].tap()
+        let a = app.staticTexts["ANCHOR MESSAGE 040"], y = a.frame.minY
+        let timeline = app.scrollViews["owned-prepend-timeline"]
+        timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2)).press(forDuration: 0.05,
+            thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.55)), withVelocity: .fast,
+            thenHoldForDuration: 0)
+        XCTAssertEqual(a.frame.minY, y, accuracy: 1)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
+        XCTAssertEqual(a.frame.minY, y, accuracy: 1)
+    }
+
+    @MainActor func testLocalGroupCachedFortyCanExpandAgainAfterReentry() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-group-cache-reentry-ui-test"]
+        app.launch(); defer { app.terminate() }
+        let result = app.staticTexts["owned-group-reentry-result"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "true"), object: result)], timeout: 8), .completed,
+                       "40 actual local rows must re-open as20 and expand to40 without SDK fallback: \(result.value ?? "nil")")
+    }
+
     @MainActor private func assertRemoteImagePixels(_ bubble: XCUIElement,
                                                    file: StaticString = #filePath, line: UInt = #line) {
         // The fixture is an opaque, uniform #2d638d PNG. Read displayed pixels,
@@ -4632,7 +4691,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchArguments = ["--ai-ui-test", "--ai-history-ui-test"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
-        let timeline = app.scrollViews.element(boundBy: 0)
+        let timeline = app.scrollViews["ai-message-timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 15))
         let first = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "历史消息 0")).firstMatch

@@ -469,6 +469,41 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     var selectedGroupID: String? { chatState.selectedGroupID }
 
 #if DEBUG && targetEnvironment(simulator)
+    func checkOwnedGroupCacheReentryForUITest() async -> String {
+        guard ProcessInfo.processInfo.arguments.contains("--owned-group-cache-reentry-ui-test") else { return "missing-explicit-fixture" }
+        let suffix = UUID().uuidString
+        let owner = "owned-cache-owner-" + suffix, group = "owned-cache-group-" + suffix
+        masterUserID = owner; chatHistorySDKAppID = 1
+        groups = [.init(groupID: group, name: "Owned cached group", memberCount: 2)]
+        chatState = MasterChatState(ownerUserID: owner, contacts: [], messages: [])
+        let items = (0..<40).compactMap { index in
+            chatState.receiveGroupText("OWNED GROUP " + String(index), groupID: group,
+                fromUserID: "owned-peer", remoteID: "owned-group-" + String(index),
+                now: Date(timeIntervalSince1970: Double(index + 1)))
+        }
+        do {
+            // Normal startup restores group metadata asynchronously. Seed that
+            // same metadata store before yielding, rather than letting an empty
+            // fixture metadata page erase the owned group during the check.
+            try await persistGroupMetadata()
+            _ = try await historyPersistence.persist(mutations: [.upsert(items, sdkAppID: 1, ownerUserID: owner)])
+            let page = try await historyPersistence.loadGroupConversationPage(sdkAppID: 1, ownerUserID: owner,
+                groupID: group, before: nil, limit: 40)
+            guard page.messages.count == 40, !page.hasEarlierMessages else { return "database-count=\(page.messages.count),more=\(page.hasEarlierMessages)" }
+            chatState.mergeMessages(page.messages)
+            groupHistoryStateByID[group] = ConversationHistoryState(hasLoadedInitialPage: true, isLoading: false,
+                hasEarlierMessages: false, oldestLoadedCursor: page.messages.first.map {
+                    LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id)
+                })
+            visibleGroupMessageLimitByID[group] = 40
+            guard groupMessages(groupID: group).count == 40 else { return "cache-count=\(groupMessages(groupID: group).count)" }
+            // The ordinary reentry path resets visibility, not the local cache.
+            selectGroup(groupID: group)
+            guard groupMessages(groupID: group).count == 20, hasEarlierGroupMessages(groupID: group) else { return "reentry-count=\(groupMessages(groupID: group).count),earlier=\(hasEarlierGroupMessages(groupID: group))" }
+            await loadEarlierGroupMessages(groupID: group)
+            return groupMessages(groupID: group).count == 40 && groupMessages(groupID: group).first?.text == "OWNED GROUP 0" ? "true" : "expanded-count=\(groupMessages(groupID: group).count)"
+        } catch { return "fixture-persistence-error" }
+    }
     func configureOwnedLocalHistoryNavigationForUITest() {
         guard ProcessInfo.processInfo.arguments.contains("--owned-local-history-navigation-ui-test") else { return }
         let owner = GroupChatUITestData.ownerID, peer = "sim-friend-a"
@@ -2002,7 +2037,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func hasEarlierGroupMessages(groupID: String) -> Bool {
         guard groups.contains(where: { $0.groupID == groupID }) else { return false }
-        return groupHistoryStateByID[groupID]?.hasEarlierMessages == true
+        return chatState.messages(inGroup: groupID).count > (visibleGroupMessageLimitByID[groupID] ?? messagePageSize) ||
+            groupHistoryStateByID[groupID]?.hasEarlierMessages == true
     }
 
     @discardableResult
@@ -2124,6 +2160,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func loadEarlierGroupMessages(groupID: String) async {
         guard groupHistoryStateByID[groupID]?.isLoading != true else { return }
+        let cached = chatState.messages(inGroup: groupID).count
+        let visible = visibleGroupMessageLimitByID[groupID] ?? messagePageSize
+        if cached > visible {
+            visibleGroupMessageLimitByID[groupID] = min(cached, visible + messagePageSize)
+            objectWillChange.send()
+            return
+        }
         let identity = remoteDiagnosticsIdentity
         var state = groupHistoryStateByID[groupID] ?? ConversationHistoryState()
         state.isLoading = true

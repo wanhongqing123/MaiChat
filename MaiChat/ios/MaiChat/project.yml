@@ -7,9 +7,9 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
-    # Match the checked-in Xcode settings; build254 loads earlier messages automatically during native scrolling.
+    # Match the checked-in Xcode settings; build255 loads earlier messages automatically during native scrolling.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "254"
+    CURRENT_PROJECT_VERSION: "255"
 targets:
   MaiChat:
     type: application
