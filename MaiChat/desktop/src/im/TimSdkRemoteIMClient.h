@@ -37,8 +37,6 @@ public:
                      RemoteIMGroupCompletion completion) override;
     void sendGroupText(const QString& groupId, const QString& text,
                        RemoteIMSendCompletion completion) override;
-    void groupHistory(const QString& groupId, int count, qint64 beforeSequence,
-                      RemoteIMGroupHistoryCompletion completion) override;
     void markGroupRead(const QString& groupId, RemoteIMCompletion completion) override;
     void friendRequests(RemoteIMFriendRequestsCompletion completion) override;
     void decideFriendRequest(const QString& userId, bool accept,
@@ -106,12 +104,8 @@ private:
     void handleSelfProfilePayload(const QString& payload, quint64 requestRevision);
     void fetchFriendList();
     void fetchConversationList();
-    void fetchRecentMessages(const QString& conversationId, int conversationType);
-    struct RecentHistoryPull;
-    void fetchRecentMessagePage(const std::shared_ptr<RecentHistoryPull>& pull);
     void handleFriendListPayload(const QString& jsonPayload);
     void handleConversationListPayload(const QString& jsonPayload, bool includeDirectChats = true);
-    void handleHistoryMessagesPayload(const QString& jsonPayload);
     qint64 orderedMessageTime(const QString& peerId, qint64 sdkTimeMillis);
     QString sdkConfigJson() const;
     bool handleIncomingMessages(const QString& jsonMessages);
@@ -122,7 +116,7 @@ private:
     // message 需预填 id/方向/时间等字段（附件 localPath 由下载完成后补上），
     // 下载完经 messagesReceived 通道送出，保持稳定 id 供本地库去重。
     // live=true 表示来自实时推送（RecvNewMsg），送 liveMessagesReceived（计未读红点）；
-    // false 表示漫游/历史解析，送 messagesReceived。下载助手被两条链路共用，须透传。
+    // false 表示不计未读的投递，送 messagesReceived；下载完成必须透传原投递语义。
     void handleIncomingImageUrl(RemoteIMMessage message, const QString& url, bool live, quint64 ingressId = 0);
     void handleIncomingFileUrl(RemoteIMMessage message, const QString& url, bool live, quint64 ingressId = 0);
     // 视频要下两个文件（视频本体 + 封面）。封面失败不阻塞：气泡会退化成深色底 +

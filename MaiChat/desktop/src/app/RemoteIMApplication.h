@@ -69,7 +69,7 @@ public:
         std::function<void(const QString&, bool, RemoteIMCompletion)> decide;
         std::function<void(const QString&, RemoteIMCompletion)> remove;
     };
-    // database 可空：不带本地库时行为与从前一致（仅内存 + SDK 漫游）。
+    // database 可空：不带本地库的宿主仅保留内存中已投递的消息，不补拉 SDK 历史。
     // 普通消息查询与 Agent 查询始终要求本地库，不带库时显式返回不可用。
     // An already prepared database is handed in; startup previews load on the
     // existing I/O pool. Incoming publication follows durable write receipts.
@@ -160,7 +160,7 @@ public:
     void loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion = {},
                                   std::shared_ptr<std::atomic_bool> canceled = {});
     bool isGroupHistoryLoading(const QString& groupId) const {
-        return pendingGroupHistory_.contains(groupId) || groupHistoryInFlight_.contains(groupId);
+        return pendingGroupHistory_.contains(groupId.trimmed());
     }
 
     void connectToService(int sdkAppId, const QString& userSig);
@@ -286,8 +286,8 @@ signals:
     void friendRequestSent();
     void groupsChanged();
     void groupHistoryFinished(const QString& groupId, bool ok);
-    // Local completion is distinct from initial SDK history readiness used by
-    // ordinary group tools. It also releases a busy upward UI intent on cancel.
+    // Initial local readiness serves ordinary group tools; every local page
+    // completion also releases a busy upward UI intent, including cancellation.
     void groupLocalHistoryFinished(const QString& groupId, bool ok);
     // 远程桌面信令：借道 IM 文本通道，但不入库、不进消息列表、不计未读。
     // 由 UI 层转交给 RemoteDesktopController 处理。
@@ -354,7 +354,7 @@ private:
     void persistContact(const RemoteIMContact& contact);
     void requestLocalMetadata();
     void bindClientSignals();
-    // 漫游/历史（live=false，不计红点）与实时推送（live=true，新入站消息计红点）
+    // 不计红点的投递（live=false）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
     void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
                         std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {});
@@ -387,8 +387,6 @@ private:
     void queuePrivateMutation(std::function<bool(LocalMessageDatabase&)> write,
                               std::function<void(const LocalMessagePersistenceResult&)> completion = {},
                               std::shared_ptr<std::atomic_bool> failureState = {});
-    void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence, HistoryPageCompletion completion = {},
-                               std::shared_ptr<std::atomic_bool> canceled = {});
     void persistMessage(const RemoteIMMessage& message);
     // 发送成功后用 SDK 稳定 id 替换本地临时 UUID（内存+库），返回生效的 id。
     QString adoptRemoteMessageId(const QString& localId, const QString& remoteMessageId);
@@ -427,15 +425,9 @@ private:
     QSet<QString> recentGroupHistoryLoaded_;
     QHash<QString, quint64> groupHistoryEpochs_;
     void loadRecentGroupHistory(const QString& groupId);
-    QHash<QString, bool> groupHasEarlierRemote_;
-    QHash<QString, qint64> groupOlderSequence_;
-    QSet<QString> groupHistoryInFlight_;
-    QHash<QString, quint64> groupHistoryRequests_;
-    quint64 nextGroupHistoryRequest_ = 0;
     bool groupRefreshInFlight_ = false;
     bool joinedGroupIdsReady_ = false;
     QSet<QString> joinedGroupIds_;
-    QSet<QString> groupInitialHistoryLoaded_;
     QString selectedGroupId_;
     std::unique_ptr<RemoteIMClient> client_;
     // Workers retain the original FULLMUTEX connection only to open an independent

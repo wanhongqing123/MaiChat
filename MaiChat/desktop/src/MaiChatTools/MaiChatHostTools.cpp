@@ -271,6 +271,7 @@ public:
     if (mKind == HostToolKind::SearchMessages || mKind == HostToolKind::GetMessages)
       return queryMessages(arguments, context, mKind == HostToolKind::SearchMessages);
     if (mKind == HostToolKind::ReadDiagnostics) return readDiagnostics(arguments, context);
+    const quint64 generation = mQueryGeneration->load();
     return onApplicationThread(mApp, [&](RemoteIMApplication &app) {
       switch (mKind) {
       case HostToolKind::ListContacts:
@@ -301,7 +302,7 @@ public:
       case HostToolKind::CreateGroup:
         return createGroup(app, arguments);
       case HostToolKind::GetGroupMessages:
-        return getGroupMessages(app, arguments);
+        return getGroupMessages(app, arguments, context, mQueryGeneration, generation);
       case HostToolKind::SendGroupText:
         return sendGroupText(app, arguments);
       }
@@ -591,20 +592,43 @@ private:
   }
 
   static MaiToolResult getGroupMessages(RemoteIMApplication &app,
-                                        const QJsonObject &arguments) {
+                                        const QJsonObject &arguments, const MaiToolContext &context,
+                                        const std::shared_ptr<const std::atomic<quint64>> &generation,
+                                        quint64 expectedGeneration) {
     const QString id = arguments.value(QStringLiteral("group_id")).toString().trimmed();
     if (id.isEmpty()) return invalidInput(QStringLiteral("group_id is required"));
+    if (context.isCanceled() || generation->load() != expectedGeneration)
+      return MaiToolResult::failure(MaiErrorCode::Canceled, "group history read was canceled or its source changed");
     const auto groups = app.groups();
     if (std::none_of(groups.cbegin(), groups.cend(), [&id](const auto& group) {
           return group.groupId == id;
         })) return invalidInput(QStringLiteral("group_id is not a joined MaiChat group"));
     if (!app.hasLoadedGroupHistory(id)) {
-      if (!app.isConnected())
-        return MaiToolResult::failure(MaiErrorCode::NotConfigured,
-                                      "MaiChat IM is disconnected and group history is not loaded");
       QEventLoop loop;
+      const QPointer<RemoteIMApplication> owner(&app);
       bool finished = false;
       bool succeeded = false;
+      bool sourceLost = false;
+      const auto retry = [&] {
+        if (sourceLost || finished) return;
+        if (!owner || context.isCanceled() || generation->load() != expectedGeneration) {
+          sourceLost = true;
+          loop.quit();
+          return;
+        }
+        const auto currentGroups = owner->groups();
+        if (std::none_of(currentGroups.cbegin(), currentGroups.cend(), [&](const auto& group) {
+              return group.groupId == id;
+            })) {
+          sourceLost = true;
+          loop.quit();
+          return;
+        }
+        // A full shared local-read budget is transient. This waiter retains the
+        // request without changing the selected UI owner or bypassing admission.
+        if (!finished && !owner->hasLoadedGroupHistory(id) && !owner->isGroupHistoryLoading(id))
+          owner->ensureGroupHistory(id);
+      };
       QObject::connect(&app, &RemoteIMApplication::groupHistoryFinished, &loop,
                        [&](const QString& groupId, bool ok) {
         if (groupId != id) return;
@@ -612,18 +636,30 @@ private:
         succeeded = ok;
         loop.quit();
       });
-      app.ensureGroupHistory(id);
-      if (!app.hasLoadedGroupHistory(id) && !finished) {
+      QObject::connect(&app, &RemoteIMApplication::groupsChanged, &loop, retry);
+      retry();
+      if (!sourceLost && !app.hasLoadedGroupHistory(id) && !finished) {
         QTimer timeout;
         timeout.setSingleShot(true);
         QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
         timeout.start(30000);
+        // Also observe cancellation, failed peer reads and source changes that
+        // do not publish groupsChanged. Timers only retry admission; SQL stays
+        // on the existing reader pool and keeps its original owner/epoch guards.
+        QTimer admission;
+        admission.setInterval(25);
+        QObject::connect(&admission, &QTimer::timeout, &loop, retry);
+        admission.start();
         loop.exec();
       }
+      if (sourceLost || !owner || context.isCanceled() || generation->load() != expectedGeneration)
+        return MaiToolResult::failure(MaiErrorCode::Canceled, "group history read was canceled or its source changed");
       if (!app.hasLoadedGroupHistory(id) || (finished && !succeeded))
         return MaiToolResult::failure(MaiErrorCode::Internal,
                                       "group history is still loading or failed; retry this read later");
     }
+    if (context.isCanceled() || generation->load() != expectedGeneration)
+      return MaiToolResult::failure(MaiErrorCode::Canceled, "group history read was canceled or its source changed");
     const int limit = std::clamp(arguments.value(QStringLiteral("limit")).toInt(20), 1, 20);
     const auto all = app.groupMessages(id);
     QJsonArray values;

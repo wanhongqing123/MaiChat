@@ -329,8 +329,8 @@ private slots:
     void toolIngressUsesWorkerSqlAndRetainsClearAndOwnerEpochs();
     void toolContactFailureKeepsAReplayableVisibleCard();
     void toolBatchContinuationKeepsEachPeersOriginalClearEpoch();
-    void lateGroupSdkHistoryCannotReviveChangedOwner_data();
-    void lateGroupSdkHistoryCannotReviveChangedOwner();
+    void preparedLocalGroupHistoryCannotReviveChangedOwner_data();
+    void preparedLocalGroupHistoryCannotReviveChangedOwner();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
     void contactDeletionHydratesAutomaticallySelectedConversation();
     void sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder();
@@ -615,50 +615,71 @@ void RemoteIMApplicationTest::avatarUpdateRejectsCanceledOrInvalidAccountBeforeS
     QVERIFY(fake->lastAvatarUrl().isEmpty());
 }
 
-void RemoteIMApplicationTest::lateGroupSdkHistoryCannotReviveChangedOwner_data() {
+void RemoteIMApplicationTest::preparedLocalGroupHistoryCannotReviveChangedOwner_data() {
     QTest::addColumn<bool>("membership");
     QTest::newRow("account-changed") << false;
     QTest::newRow("membership-removed") << true;
 }
-void RemoteIMApplicationTest::lateGroupSdkHistoryCannotReviveChangedOwner() {
+void RemoteIMApplicationTest::preparedLocalGroupHistoryCannotReviveChangedOwner() {
     QFETCH(bool, membership);
     QTemporaryDir directory;
-    const QString path = directory.filePath(QStringLiteral("owned-late-sdk.db"));
+    const QString path = directory.filePath(QStringLiteral("owned-prepared-group.db"));
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* fake = client.get();
+    RemoteIMGroup group;
+    fake->createGroup(QStringLiteral("Owned group"), {QStringLiteral("friend")},
+                      [&](bool ok, const QString&, const auto& value) { QVERIFY(ok); group = value; });
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.upsertGroup(group));
+        for (int index = 1; index <= 25; ++index) {
+            RemoteIMGroupMessage row;
+            row.id = QStringLiteral("owned-row-%1").arg(index, 4, 10, QLatin1Char('0'));
+            row.groupId = group.groupId;
+            row.senderId = QStringLiteral("friend");
+            row.text = QStringLiteral("Owned persisted row");
+            row.createdAtMillis = index;
+            row.sequence = index;
+            QVERIFY(database.insertGroupMessageIfAbsent(row));
+        }
+    }
     RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
     app.connectToService(123456, QStringLiteral("owned-fake-signature"));
-    app.addContact(QStringLiteral("friend"), QStringLiteral("Owned friend"));
-    fake->deferNextGroupHistory();
-    RemoteIMGroup group;
-    app.createGroup(QStringLiteral("Owned group"), {QStringLiteral("friend")},
-                    [&](bool ok, const QString&, const auto& value) {
-                        QVERIFY(ok);
-                        group = value;
-                    });
-    QTRY_VERIFY(!group.groupId.isEmpty());
-    QCOMPARE(fake->groupHistoryRequestCount(), 1);
-    QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+    QTRY_COMPARE(app.groupMessages(group.groupId).size(), 20);
+    auto* pool = app.findChild<QThreadPool*>();
+    QVERIFY(pool);
+    pool->setMaxThreadCount(1);
+    QSemaphore entered, release;
+    pool->start([&] { entered.release(); release.acquire(); });
+    const auto finish = qScopeGuard([&] {
+        release.release();
+        for (auto* ownedPool : app.findChildren<QThreadPool*>()) ownedPool->waitForDone();
+    });
+    QVERIFY(entered.tryAcquire(1, 2000));
+    bool done = false;
+    int count = -1;
+    QString error;
+    app.loadEarlierGroupMessages(group.groupId, [&](int rows, const QString& value) {
+        count = rows; error = value; done = true;
+    });
+    release.release();
+    QVERIFY(pool->waitForDone(2000));
+    QVERIFY(!done); // the actual local DTO is prepared; owner completion is queued
     if (membership) {
         fake->removeGroupForTest(group.groupId);
         app.refreshGroups();
         QTRY_VERIFY(app.groups().isEmpty());
-    } else
+    } else {
         app.setAccountProfileProvider(
             [] { return RemoteIMApplication::AccountProfile{true, "new-account", "owner", {}, {}, {}}; });
-    RemoteIMGroupMessage late;
-    late.id = "owned-late-row";
-    late.groupId = group.groupId;
-    late.senderId = "friend";
-    late.text = "must not enter old owner";
-    late.createdAtMillis = 1;
-    late.sequence = 1;
-    fake->finishDeferredGroupHistory({late});
-    QCoreApplication::processEvents();
-    QVERIFY(app.groupMessages(group.groupId).isEmpty());
-    QVERIFY(!app.hasLoadedGroupHistory(group.groupId));
+    }
+    QTRY_VERIFY(done);
+    QCOMPARE(count, 0);
+    QCOMPARE(error, QStringLiteral("identity_changed"));
+    QCOMPARE(app.groupMessages(group.groupId).size(), membership ? 0 : 20);
+    QCOMPARE(fake->groupHistoryRequestCount(), 0);
     LocalMessageDatabase database(path);
-    QCOMPARE(database.groupMessageCount(group.groupId), 0);
+    QCOMPARE(database.groupMessageCount(group.groupId), 25);
 }
 
 void RemoteIMApplicationTest::groupChatIsSeparateFromDirectMessagesAndSurvivesRestart() {
@@ -815,7 +836,7 @@ void RemoteIMApplicationTest::groupUnreadAndPreviewArriveBeforeLazyHistoryAndCle
     QCOMPARE(fake->groupHistoryRequestCount(), 0);
     QVERIFY(!app.hasLoadedGroupHistory(id));
     app.selectGroup(id);
-    QCOMPARE(fake->groupHistoryRequestCount(), 1);
+    QCOMPARE(fake->groupHistoryRequestCount(), 0);
     QCOMPARE(fake->lastMarkedGroupId(), id);
     QCOMPARE(app.groupUnreadCount(id), 0);
 }

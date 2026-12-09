@@ -459,8 +459,7 @@ QString jsonValueAsString(const QJsonValue& value) {
     return QString();
 }
 
-// SDK 消息 id：漫游与实时是同一条消息的两次投递，取相同的 SDK id 才能让
-// 本地库按主键去重（此前两条路径都落到随机 UUID，重复消息无从识别）。
+// SDK 自动离线投递、实时重投和发送回执共用稳定 id，让本地库按主键去重。
 QString sdkMessageId(const QJsonObject& message) {
     QString id = jsonValueAsString(message.value(QStringLiteral("message_msg_id")));
     if (id.isEmpty()) id = jsonValueAsString(message.value(QStringLiteral("message_unique_id")));
@@ -468,7 +467,7 @@ QString sdkMessageId(const QJsonObject& message) {
 }
 
 // 一条 SDK 消息可含多个 elem（拆成多条 RemoteIMMessage），按 elem 下标编号，
-// 两条路径的编号规则一致。SDK id 缺失时返回空串，调用方保留默认 UUID。
+// 发送回执与接收投递的编号规则一致。SDK id 缺失时返回空串，调用方保留默认 UUID。
 QString sdkElemMessageId(const QString& sdkId, int elemIndex) {
     if (sdkId.isEmpty()) return QString();
     return sdkId + QLatin1Char('#') + QString::number(elemIndex);
@@ -493,63 +492,6 @@ struct TimSdkRemoteIMClient::MetadataIngress {
     quint64 generation = 0;
     std::mutex posting;
     std::atomic<quint64> received{0};
-};
-
-// A request owns only bounded paging metadata. Payload decoding/assembly stays
-// in MaiRemoteToolEvents; the SDK layer merely discovers missing envelope parts.
-struct TimSdkRemoteIMClient::RecentHistoryPull {
-    struct Transfer {
-        int partCount = 0;
-        QSet<int> parts;
-    };
-    RemoteDiagnostics::AccountTag account;
-    quint64 profileSession = 0;
-    QString conversationId;
-    int conversationType = 0;
-    int pages = 0;
-    qint64 rawBytes = 0;
-    QJsonObject anchor;
-    QSet<QByteArray> anchors;
-    QHash<QString, Transfer> transfers;
-    bool transferLimitReached = false;
-
-    void observe(const QJsonArray& messages) {
-        for (const auto& raw : messages) {
-            const auto message = raw.toObject();
-            for (const auto& value : message.value(QStringLiteral("message_elem_array")).toArray()) {
-                const auto element = value.toObject();
-                if (element.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;
-                const auto data = toolFrameData(element);
-                if (data.isEmpty() || data.toUtf8().size() > 8192) continue;
-                const auto frame = QJsonDocument::fromJson(data.toUtf8()).object();
-                const int count = frame.value(QStringLiteral("partCount")).toInt(-1);
-                const int index = frame.value(QStringLiteral("partIndex")).toInt(-1);
-                const auto source = frame.value(QStringLiteral("sourceSessionId")).toString();
-                const auto transfer = frame.value(QStringLiteral("transferId")).toString();
-                if (frame.value(QStringLiteral("version")).toInt(-1) != 1 || count < 1 || count > 128 ||
-                    index < 0 || index >= count || source.isEmpty() || transfer.isEmpty() ||
-                    source.toUtf8().size() > 512 || transfer.toUtf8().size() > 512) continue;
-                const bool fromSelf = message.value(QStringLiteral("message_is_from_self")).toBool();
-                const auto sender = fromSelf ? account.ownerUserId : firstNonEmpty(message,
-                    {QStringLiteral("message_sender"), QStringLiteral("message_conv_id")});
-                const auto key = QString::fromUtf8(QJsonDocument(QJsonArray{
-                    sender, fromSelf, source, transfer
-                }).toJson(QJsonDocument::Compact));
-                auto found = transfers.find(key);
-                if (found == transfers.end()) {
-                    if (transfers.size() >= 64) { transferLimitReached = true; continue; }
-                    found = transfers.insert(key, Transfer{count, {}});
-                }
-                if (found->partCount == count) found->parts.insert(index);
-            }
-        }
-    }
-
-    bool hasMissingParts() const {
-        for (const auto& transfer : transfers)
-            if (transfer.parts.size() < transfer.partCount) return true;
-        return false;
-    }
 };
 
 quint64 TimSdkRemoteIMClient::liveMetadataSequence() const {
@@ -1094,52 +1036,6 @@ void TimSdkRemoteIMClient::sendGroupText(const QString& groupId, const QString& 
                                              const QString& payload) mutable {
         if (completion) completion(code == 0, code == 0 ? QString() : description,
                                    code == 0 ? sentMessageReceipt(payload) : RemoteIMSendReceipt{});
-    });
-}
-
-void TimSdkRemoteIMClient::groupHistory(const QString& groupId, int count, qint64 beforeSequence,
-                                         RemoteIMGroupHistoryCompletion completion) {
-    const QString group = groupId.trimmed();
-    if (group.isEmpty() || count <= 0) {
-        if (completion) completion(false, QStringLiteral("群 ID 或分页数无效"), {});
-        return;
-    }
-    const int pageSize = qMin(count, 20);
-    QJsonObject request;
-    request[QStringLiteral("msg_getmsglist_param_count")] = pageSize;
-    request[QStringLiteral("msg_getmsglist_param_is_ramble")] = true;
-    request[QStringLiteral("msg_getmsglist_param_is_forward")] = false;
-    if (beforeSequence > 0) request[QStringLiteral("msg_getmsglist_param_last_msg_seq")] = beforeSequence;
-    const QPointer<TimSdkRemoteIMClient> self(this);
-    const auto account = currentAccount();
-    api_->getMessageList(group, kConversationTypeGroup, compactJson(request),
-        [self, account, group, pageSize, completion = std::move(completion)](
-            int code, const QString& description, const QString& payload) mutable {
-        if (!self) return;
-        QMetaObject::invokeMethod(self, [self, account, group, pageSize, code, description, payload,
-                                         completion = std::move(completion)]() mutable {
-            if (!self || self->currentAccount() != account) return;
-            RemoteIMGroupHistoryPage page;
-            const QJsonDocument document = QJsonDocument::fromJson(payload.toUtf8());
-            if (code == 0 && !document.isArray()) {
-                if (completion) completion(false, QStringLiteral("群历史响应格式错误"), {});
-                return;
-            }
-            if (code == 0) {
-                const QJsonArray raw = document.array();
-                qint64 oldest = 0;
-                for (const QJsonValue& value : raw) {
-                    const QJsonObject object = value.toObject();
-                    const qint64 sequence = static_cast<qint64>(object.value(QStringLiteral("message_seq")).toDouble());
-                    if (sequence > 0 && (oldest == 0 || sequence < oldest)) oldest = sequence;
-                    const auto text = groupTextMessage(object, group, self->currentUserId_);
-                    if (!text.id.isEmpty()) page.messages.prepend(text);
-                }
-                page.hasMore = raw.size() >= pageSize && oldest > 1;
-                page.nextSequence = page.hasMore ? oldest - 1 : 0;
-            }
-            if (completion) completion(code == 0, code == 0 ? QString() : description, page);
-        }, Qt::AutoConnection);
     });
 }
 
@@ -1724,87 +1620,6 @@ void TimSdkRemoteIMClient::fetchConversationList() {
     });
 }
 
-void TimSdkRemoteIMClient::fetchRecentMessages(const QString& conversationId, int conversationType) {
-    if (conversationId.trimmed().isEmpty() || !connected_) return;
-    auto pull = std::make_shared<RecentHistoryPull>();
-    pull->account = currentAccount();
-    pull->profileSession = profileSession_;
-    pull->conversationId = conversationId;
-    pull->conversationType = conversationType;
-    fetchRecentMessagePage(pull);
-}
-
-void TimSdkRemoteIMClient::fetchRecentMessagePage(const std::shared_ptr<RecentHistoryPull>& pull) {
-    constexpr int kMaximumPages = 8;
-    constexpr qint64 kMaximumRawBytes = 4 * 1024 * 1024;
-    if (!connected_ || currentAccount() != pull->account || profileSession_ != pull->profileSession ||
-        pull->pages >= kMaximumPages || pull->rawBytes >= kMaximumRawBytes) return;
-    QJsonObject request;
-    request[QStringLiteral("msg_getmsglist_param_count")] = 20;
-    request[QStringLiteral("msg_getmsglist_param_is_ramble")] = true;
-    request[QStringLiteral("msg_getmsglist_param_is_forward")] = false;
-    // C2C continuation uses the untouched SDK Message object, unlike group
-    // sequence paging. See vendored TIMMessageManager.h kTIMMsgGetMsgListParamLastMsg.
-    if (!pull->anchor.isEmpty()) request[QStringLiteral("msg_getmsglist_param_last_msg")] = pull->anchor;
-    ++pull->pages;
-    const QPointer<TimSdkRemoteIMClient> self(this);
-    api_->getMessageList(pull->conversationId, pull->conversationType, compactJson(request),
-                         [self, pull](int code, const QString& description,
-                                                         const QString& jsonPayload) {
-        if (!self) return;
-        QMetaObject::invokeMethod(self, [self, pull, code, description, jsonPayload] {
-            if (!self || !self->connected_ || self->currentAccount() != pull->account ||
-                self->profileSession_ != pull->profileSession) return;
-            if (code != 0) {
-                qWarning().noquote()
-                    << QStringLiteral("[im] fetch history failed: conv=%1 code=%2 %3")
-                           .arg(pull->conversationId).arg(code).arg(description);
-                return;
-            }
-            // UTF-8 is at least as long as a valid QString's UTF-16 unit count;
-            // reject obviously oversized replies before allocating a conversion.
-            if (jsonPayload.size() > kMaximumRawBytes - pull->rawBytes) {
-                qWarning() << "[im] tool history remains partial: raw byte budget reached";
-                return;
-            }
-            const qint64 bytes = jsonPayload.toUtf8().size();
-            if (bytes > kMaximumRawBytes - pull->rawBytes) {
-                qWarning() << "[im] tool history remains partial: raw byte budget reached";
-                return;
-            }
-            pull->rawBytes += bytes;
-            const auto raw = arrayPayload(jsonPayload);
-            pull->observe(raw);
-            if (!jsonPayload.trimmed().isEmpty()) self->handleHistoryMessagesPayload(jsonPayload);
-            // Observers may log out/reconnect while a page is delivered. Never
-            // start another request or accept an old callback in the new profile.
-            if (!self || !self->connected_ || self->currentAccount() != pull->account ||
-                self->profileSession_ != pull->profileSession || !pull->hasMissingParts()) return;
-            if (pull->transferLimitReached || pull->pages >= kMaximumPages || pull->rawBytes >= kMaximumRawBytes) {
-                qWarning() << "[im] tool history remains partial: paging budget reached";
-                return;
-            }
-            if (raw.isEmpty() || !raw.last().isObject()) return;
-            const auto oldest = raw.last().toObject();
-            const auto id = sdkMessageId(oldest);
-            const QByteArray identity = id.isEmpty()
-                ? QCryptographicHash::hash(QJsonDocument(oldest).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256)
-                : QByteArray("id:") + id.toUtf8();
-            if (pull->anchors.contains(identity)) {
-                qWarning() << "[im] tool history remains partial: repeated SDK anchor";
-                return;
-            }
-            pull->anchors.insert(identity);
-            pull->anchor = oldest;
-            // No recursive/self-owning std::function; each bounded request owns
-            // a state value, and queued continuation lets account changes revoke it.
-            QTimer::singleShot(0, self, [self, pull] {
-                if (self) self->fetchRecentMessagePage(pull);
-            });
-        }, Qt::AutoConnection);
-    });
-}
-
 void TimSdkRemoteIMClient::handleFriendListPayload(const QString& jsonPayload) {
     QList<RemoteIMContact> contacts;
     const QJsonArray friends = arrayPayload(jsonPayload);
@@ -1861,7 +1676,6 @@ void TimSdkRemoteIMClient::handleConversationListPayload(const QString& jsonPayl
                 displayName.isEmpty() ? conversationId : displayName,
                 avatarUrl
             });
-            fetchRecentMessages(conversationId, conversationType);
         } else if (conversationType == kConversationTypeGroup) {
             emit groupUnreadReceived(conversationId,
                 qMax(0, conversation.value(QStringLiteral("conv_unread_num")).toInt()));
@@ -1904,220 +1718,6 @@ RemoteIMGroupMessage TimSdkRemoteIMClient::groupTextMessage(const QJsonObject& m
         return result;
     }
     return result;
-}
-
-// 作用：解析 SDK 历史消息载荷并合并到对应会话。
-// 先校验外部输入，再更新本地状态；失败路径不能覆盖已有有效结果。
-void TimSdkRemoteIMClient::handleHistoryMessagesPayload(const QString& jsonPayload) {
-    QList<RemoteIMMessage> messages;
-    const QJsonArray sdkMessages = arrayPayload(jsonPayload);
-    // is_forward=false 的历史结果按“新到旧”返回；反向遍历后为同一秒消息分配
-    // 递增毫秒，保留 SDK 已确定的会话顺序。
-    for (int messageIndex = sdkMessages.size() - 1; messageIndex >= 0; --messageIndex) {
-        const QJsonObject sdkMessage = sdkMessages.at(messageIndex).toObject();
-        const bool isFromSelf = sdkMessage.value(QStringLiteral("message_is_from_self")).toBool(false);
-        const QString peerId =
-            isFromSelf
-                ? sdkMessage.value(QStringLiteral("message_conv_id")).toString().trimmed()
-                : firstNonEmpty(sdkMessage, {QStringLiteral("message_sender"), QStringLiteral("message_conv_id")});
-        if (peerId.isEmpty()) continue;
-
-        const qint64 sdkTimeMillis = messageTimeMillis(sdkMessage);
-        const QString sdkId = sdkMessageId(sdkMessage);
-        const ParsedCloudMetadata metadata = messageMetadata(sdkMessage);
-        const RemoteIMMessageOrigin origin = metadata.origin;
-        const QJsonArray elems = sdkMessage.value(QStringLiteral("message_elem_array")).toArray();
-
-        // 与实时接收（handleIncomingMessage）保持一致：图片/文件 + 配文合并成一条，
-        // 稳定 id 锚定在附件元素上，重登漫游拉取回来的 id 与实时投递一致，本地库去重不产生重复配文行。
-        int captionElemIndex = -1;
-        int firstAttachmentIndex = -1;
-        QString caption;
-        bool hasAttachment = false;
-        for (int i = 0; i < elems.size(); ++i) {
-            const QJsonObject elem = elems.at(i).toObject();
-            const int elemType = elem.value(QStringLiteral("elem_type")).toInt(-1);
-            if (elemType == kElemImage) {
-                if (!elem.value(QStringLiteral("image_elem_orig_path")).toString().trimmed().isEmpty()) {
-                    hasAttachment = true;
-                    if (firstAttachmentIndex < 0) firstAttachmentIndex = i;
-                }
-            } else if (elemType == kElemFile || elemType == kElemVideo || elemType == kElemSound) {
-                hasAttachment = true;
-                if (firstAttachmentIndex < 0) firstAttachmentIndex = i;
-            } else if (elemType == kElemText && captionElemIndex < 0) {
-                const QString content = elem.value(QStringLiteral("text_elem_content")).toString();
-                if (!content.trimmed().isEmpty()) {
-                    caption = content;
-                    captionElemIndex = i;
-                }
-            }
-        }
-        const QString attachmentCaption = hasAttachment ? caption : QString();
-        // 排版来自元数据，理由同实时路径。
-        const bool attachmentCaptionAbove = hasAttachment && metadata.captionAbove;
-
-        const auto makeBase = [&](int elemIndex) {
-            RemoteIMMessage message;
-            const QString stableId = sdkElemMessageId(sdkId, elemIndex);
-            if (!stableId.isEmpty()) message.id = stableId;
-            message.fromUserId = isFromSelf ? currentUserId_ : peerId;
-            message.toUserId = isFromSelf ? peerId : currentUserId_;
-            message.direction = isFromSelf ? RemoteIMMessageDirection::Outgoing : RemoteIMMessageDirection::Incoming;
-            message.status = isFromSelf ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
-            message.origin = origin;
-            message.quote = metadata.quote;
-            message.hasQuote = metadata.hasQuote;
-            message.createdAtMillis = orderedMessageTime(peerId, sdkTimeMillis);
-            return message;
-        };
-
-        bool hasToolFrames = false;
-        for (int index = 0; index < elems.size(); ++index) {
-            const auto elem = elems.at(index).toObject();
-            if (elem.value(QStringLiteral("elem_type")).toInt(-1) != kElemCustom) continue;
-            const QString frame = toolFrameData(elem);
-            if (frame.isEmpty()) continue;
-            auto message = makeBase(index);
-            message.hasToolFrame = true;
-            message.toolFrameJson = frame;
-            message.toolFrameGeneration = profileSession_;
-            messages.append(message);
-            hasToolFrames = true;
-        }
-        if (hasToolFrames) continue;
-
-        bool captionConsumed = false;
-        for (int elemIndex = 0; elemIndex < elems.size(); ++elemIndex) {
-            const QJsonObject elem = elems.at(elemIndex).toObject();
-            const int elemType = elem.value(QStringLiteral("elem_type")).toInt(-1);
-            if (elemType == kElemText) {
-                if (hasAttachment && elemIndex == captionElemIndex) continue;
-                RemoteIMMessage message = makeBase(elemIndex);
-                message.text = elem.value(QStringLiteral("text_elem_content")).toString();
-                if (!isFromSelf && metadata.hasApprovalRequest) {
-                    message.approvalRequest = metadata.approvalRequest;
-                    message.hasApprovalRequest = true;
-                }
-                if (metadata.hasApprovalDecision) {
-                    message.approvalDecision = metadata.approvalDecision;
-                    message.hasApprovalDecision = true;
-                }
-                if (!message.text.trimmed().isEmpty()) messages.append(message);
-                continue;
-            }
-            if (elemType == kElemImage) {
-                const QString localPath = elem.value(QStringLiteral("image_elem_orig_path")).toString().trimmed();
-                if (localPath.isEmpty()) continue;
-                RemoteIMMessage message = makeBase(elemIndex);
-                message.hasImage = true;
-                message.image = RemoteIMImageAttachment{
-                    localPath,
-                    elem.value(QStringLiteral("image_elem_orig_pic_width")).toInt(0),
-                    elem.value(QStringLiteral("image_elem_orig_pic_height")).toInt(0),
-                    static_cast<qint64>(elem.value(QStringLiteral("image_elem_orig_pic_size")).toDouble(0))
-                };
-                if (!attachmentCaption.isEmpty() && !captionConsumed) {
-                    message.text = attachmentCaption;
-                message.captionAbove = attachmentCaptionAbove;
-                    captionConsumed = true;
-                } else {
-                    message.text = QStringLiteral("[图片消息] ") + QFileInfo(localPath).fileName();
-                }
-                messages.append(message);
-                continue;
-            }
-            if (elemType == kElemSound) {
-                const QString localPath = elem.value(QStringLiteral("sound_elem_file_path")).toString().trimmed();
-                const QString url = elem.value(QStringLiteral("sound_elem_url")).toString().trimmed();
-                const int duration = elem.value(QStringLiteral("sound_elem_file_time")).toInt(0);
-                RemoteIMMessage message = makeBase(elemIndex);
-                message.hasVoice = true;
-                message.text = (!attachmentCaption.isEmpty() && !captionConsumed)
-                                   ? attachmentCaption
-                                   : QStringLiteral("[语音消息]");
-                if (!attachmentCaption.isEmpty() && !captionConsumed) captionConsumed = true;
-                message.voice = RemoteIMVoiceAttachment{localPath, duration > 0 ? duration : 1};
-                if (!localPath.isEmpty()) {
-                    messages.append(message);
-                } else if (!url.isEmpty()) {
-                    handleIncomingVoiceUrl(message, url, /*live=*/false);
-                }
-                continue;
-            }
-            if (elemType == kElemVideo) {
-                const QString videoUrl = elem.value(QStringLiteral("video_elem_video_url")).toString().trimmed();
-                const QString coverUrl = elem.value(QStringLiteral("video_elem_image_url")).toString().trimmed();
-                const QString localPath = elem.value(QStringLiteral("video_elem_video_path")).toString().trimmed();
-                const int duration = elem.value(QStringLiteral("video_elem_video_duration")).toInt(0);
-                const qint64 sizeBytes =
-                    static_cast<qint64>(elem.value(QStringLiteral("video_elem_video_size")).toDouble(0));
-                const QString displayName = videoDisplayName(elem);
-                RemoteIMMessage message = makeBase(elemIndex);
-                message.hasVideo = true;
-                message.text = (!attachmentCaption.isEmpty() && !captionConsumed)
-                                   ? attachmentCaption
-                                   : QStringLiteral("[视频消息] ") + displayName;
-                if (!attachmentCaption.isEmpty() && !captionConsumed) captionConsumed = true;
-                message.video = RemoteIMVideoAttachment{localPath, displayName, QString(), duration, sizeBytes};
-                if (!localPath.isEmpty()) {
-                    messages.append(message);
-                } else if (!videoUrl.isEmpty()) {
-                    handleIncomingVideoUrls(message, videoUrl, coverUrl, /*live=*/false);
-                }
-                continue;
-            }
-            if (elemType == kElemFile) {
-                const QString fileName = firstNonEmpty(elem, {
-                    QStringLiteral("file_elem_file_name"),
-                    QStringLiteral("file_elem_file_path")
-                });
-                const QString localPath = elem.value(QStringLiteral("file_elem_file_path")).toString().trimmed();
-                const qint64 sizeBytes =
-                    static_cast<qint64>(elem.value(QStringLiteral("file_elem_file_size")).toDouble(0));
-                const QString url = elem.value(QStringLiteral("file_elem_url")).toString().trimmed();
-                const QString displayName = fileDisplayName(fileName);
-                const QString captionText = (!attachmentCaption.isEmpty() && !captionConsumed)
-                                                ? attachmentCaption
-                                                : QStringLiteral("[文件消息] ") + displayName;
-                if (localPath.isEmpty() && !url.isEmpty()) {
-                    const QString cachedPath = cacheFilePathForUrl(url, fileName);
-                    RemoteIMMessage message = makeBase(elemIndex);
-                    message.hasFile = true;
-                    message.text = captionText;
-                    if (!attachmentCaption.isEmpty() && !captionConsumed) captionConsumed = true;
-                    if (QFile::exists(cachedPath)) {
-                        message.file =
-                            RemoteIMFileAttachment{cachedPath, displayName, mimeTypeForFileName(fileName), sizeBytes};
-                        messages.append(message);
-                    } else {
-                        message.file =
-                            RemoteIMFileAttachment{QString(), displayName, mimeTypeForFileName(fileName), sizeBytes};
-                        handleIncomingFileUrl(message, url, /*live=*/false);
-                    }
-                    continue;
-                }
-                if (!localPath.isEmpty()) {
-                    RemoteIMMessage message = makeBase(elemIndex);
-                    message.hasFile = true;
-                    message.text = captionText;
-                    if (!attachmentCaption.isEmpty() && !captionConsumed) captionConsumed = true;
-                    message.file =
-                        RemoteIMFileAttachment{localPath, displayName, mimeTypeForFileName(fileName), sizeBytes};
-                    messages.append(message);
-                }
-            }
-        }
-    }
-    qInfo().noquote()
-        << QStringLiteral("[im] recv history: %1 raw -> %2 messages%3")
-               .arg(sdkMessages.size())
-               .arg(messages.size())
-               .arg(messages.isEmpty() && !sdkMessages.isEmpty()
-                        ? QStringLiteral("  <- raw messages produced nothing; "
-                                         "an elem_type branch may be missing")
-                        : QString());
-    emitReceivedMessages(messages, /*live=*/false);
 }
 
 QString TimSdkRemoteIMClient::sdkConfigJson() const {
@@ -2177,9 +1777,8 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
         return;
     }
 
-    // 实时消息与漫游是同一条消息的两次投递：构造与漫游路径完全一致的
-    // RemoteIMMessage（含稳定 SDK id 与服务器时间），经 messagesReceived 通道
-    // 送出，本地库据 id 去重，重登时不会与漫游重复。
+    // SDK 自动离线和实时投递使用相同稳定 id 与服务器时间，沿实时入库通道
+    // 持久化并去重；打开会话不再请求 SDK 历史正文。
     const QString sdkId = sdkMessageId(message);
     const qint64 sdkTimeMillis = messageTimeMillis(message);
     const ParsedCloudMetadata metadata = messageMetadata(message);
@@ -2228,7 +1827,7 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
 
     // 图片/文件 + 配文合并成「一条」消息：先取第一条非空文本作为附件配文，
     // 附件与配文共用同一条 RemoteIMMessage（稳定 id 锚定在附件元素上），
-    // 使实时与漫游两路投递出的 id 一致，本地库不会把配文当成独立文本重复入库。
+    // 使 SDK 重投保持相同 id，本地库不会把配文当成独立文本重复入库。
     int captionElemIndex = -1;
     int firstAttachmentIndex = -1;
     QString caption;
