@@ -39,3 +39,28 @@ disappear；`AIAssistantView.swift:439` 只更新 model page active，`:484` 动
 
 Mac 报告 252 已保数据安装并启动，但本端没有执行该安装或读取手机内容；安装回执
 归其本机记录。此次审查不扩大 Mac GUI/App 操作授权，远程发现仍按用户要求暂停。
+
+## 149b 修正的独立窄审
+
+随后读取正式 `149b81491` 及合并 main `63e6adfdf8`，两者 iOS 产品树 diff 为零。
+本次九文件只涉及 Swift、项目版本 253、测试与诊断；Windows 本端仍未编译或运行 iOS。
+
+4d 的主标签遗留问题在该源码中闭环：
+
+- 同一 active 状态变化递增单调、Published 的 page generation；动作绑定含此代次，
+  current 另核 active，true→false→true 不会重新激活旧动作。
+- 正常 onAppear/onChange 先更新纯展示生命周期；普通轮询与独立夹具共用该状态，
+  不以测试代码另造一套激活规则。相同状态重复设置不重复递增。
+- 父级传入的 sourceBindingID 属于 equatable row 的比较项，动作会重新绑定。
+  Voice 的 lease 变化仅 pause；稳定 media owner 不包含 page generation，源码没有
+  返回页面自动 play 的入口。
+- 正文/已授权附件缓存的 prepared scope 使用真实账号、会话、设备和 remote login，
+  不再因动作代次而清空 fragment、选择状态或工具展开。纯准备任务在回到 active 后
+  仍可重启；已有内容不会仅因 page generation 变成 ProgressView。
+- permission 的纯值准备按同 source scope 和完整 permission 比较允许缓存，包含
+  隐页首次完成；该缓存不授动作权，点击及完成仍核 active 和新的不可变 lease。
+
+未发现该窄差异新增的确定 P1/P2。Mac 的真实 RootView/底部 tab/60秒静音 WAV 控制、
+原音频与菜单三槽 3/0、47.8秒、0.08秒暂停位置和 ≤1pt 横偏，仍只记为其本端回执，
+不当作 Windows 执行或所有场景已验。253 的签名、安装及实际运行身份须另有回执，
+本次不提前宣称已安装；Swift 始终由原作者单写。
