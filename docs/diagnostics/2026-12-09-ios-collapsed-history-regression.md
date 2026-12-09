@@ -38,6 +38,21 @@ window且已排版的最新登记，旧页面/attachment取消边界保持，不
 
 ## 交付边界
 
-256尚未安装；不把255已装身份作为本修复交付。缓存统一在
+正常Release源1ac7e6c5fd1ffd2812c345c1e7cc03085b21fe1e构建退出0，
+105文件清单与deep/strict签名、同团队/原目标许可校验通过。
+EXE SHA256 `4021a83f714e5adcd4bc94e9e89975937f1e074058261c6278f038a4ada0e05b`。
+
+2026-12-09 18:40 +08:00，已连接iPhone14ProMax/iOS27.2真实保数据覆盖安装完成，
+读回com.kongshang.maichat、4.0.4/256；普通启动无测试参数。
+新bundle `8C39DD95-D332-45AF-B7EB-E997F6311DF0/MaiChat.app`，PID30406两次独立读取
+与安装路径精等。未卸载/清数据，未读账号聊天/剪贴板。安装与正常运行身份为256自身回执，
+不借255/PID30275。真实手势回归使用隔离模拟器实际私聊与自有SQLite；没有自动操作用户
+的真实会话来宣称该会话已恢复。
+
+独立只读窄审未确认新增P1/P2；审查未运行Swift/设备。新增152pt短页的原生测量与成功
+回执保留，测试尚未直接assert新增高度<240，作为夹具前置的后续加强项单列。
+project.yml旧build255说明随后只改注释，不改变冻结源/产物。
+原始install/launch/apps/processes-first/processes-second JSON与
+`device256-installed-receipt.json`、device256-1ac7e6c/manifest.json同缓存保存。缓存统一在
 .cache/ios-main-tab-performance-20261209/collapsed-*，保原失败、trace、截图与录像。
 不读取用户聊天、账号或剪贴板，不请求真实模型，不操作用户Mac桌面/运行App，不改公开506。
