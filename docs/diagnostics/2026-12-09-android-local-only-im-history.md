@@ -89,3 +89,34 @@ The normal installed 301 package SHA256 remained
 before/after these isolated runs. No normal accounts, chat bodies, clipboard,
 global IME settings or model requests were used. The separate default-IME keyboard
 diagnostic remains outside these history results and is not declared resolved.
+
+## Normal 302 delivery
+
+Formal product source: `b6ac5eac8ad8828a91d5d7d5990bf6dc0558835c`, merged with iOS
+255 source at `d5200fc1`. The Android product tree is unchanged by that merge.
+Normal Debug uses the existing signing lineage, normal package and local UI auth
+false. Generated BuildConfig was frozen before any other Gradle build.
+
+Normal APK: `.cache/local-only-history-20261209/MaiChat-android-302-b6ac5eac.apk`,
+1692104940 bytes, SHA256
+`ff51c422eadc74b796ce29384f678678657b719ee0821e81f95d266de235b2ea`.
+Static audit independently verified package 4.0.4/302, both ABIs, signature
+`87704a9ff5f7394186ca146b6303485abdc8fc594a4f8d2da9aaddc87ea00ea5`,
+no test dependencies defined in normal DEX, all 41 native libraries, all six model
+assets and all other assets byte-identical to the native-validated isolated APK.
+All member CRCs/lengths were verified. A first preflight rejected the committed LF
+versus recorded working CRLF Gradle hash; only exact LF→CRLF reconstruction of the
+old bytes was accepted before proving the single versionCode change. That rejection
+did not launch a build and is not recorded as a product build failure.
+
+ADB `install -r` succeeded on the same PKD130, with no uninstall or data clearing.
+Readback independently matched normal version302 and the exact new APK SHA;
+UID10043 and `/data/user/0/com.kongshang.maichat` remained unchanged. A plain
+MainActivity launch succeeded, and PID18879 matched on two subsequent reads.
+This is an actual installed/running receipt, separate from the earlier build
+receipt. Evidence: `normal-302-build.json`, `normal-302-static-audit.json`,
+`normal-302-installed.json`, signature/badging/install logs in the same cache.
+
+Installation verification inspected only package/process metadata, not normal
+messages, accounts, clipboard or screenshots. It does not claim a live customer
+workflow or the separately unresolved default-IME/system-keyboard scenario passed.
