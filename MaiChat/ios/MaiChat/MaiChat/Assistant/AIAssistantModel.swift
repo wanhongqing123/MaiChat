@@ -2952,6 +2952,11 @@ final class AIAssistantModel: ObservableObject {
     #endif
     func applyUITestMutation(_ mutation: AIAssistantUITestMutation) {
         switch mutation {
+        case .retryProgress(let progress):
+            modelRetry = progress.flatMap { value in
+                value.matches(sessionId: selected, turnId: sessions.first(where: { $0.id == selected })?.turnId ?? "",
+                              busy: sessions.first(where: { $0.id == selected })?.busy == true) ? value : nil
+            }
         case .workspace(let path): workspacePath = path
         case .remoteSessions(let values): remoteSessions = values
         case .clearRemoteSelection: selectedRemote = nil

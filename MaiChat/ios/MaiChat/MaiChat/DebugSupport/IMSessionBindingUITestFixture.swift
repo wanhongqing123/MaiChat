@@ -42,6 +42,11 @@ private final class OwnedMetadataSDKMessage: V2TIMMessage, @unchecked Sendable {
 
 @MainActor
 private final class SessionBindingTestIMClient: RemoteIMClient {
+    var toolHistoryLoader: ((String, Int, String?) async throws -> RemoteIMToolHistoryPage)?
+    func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage {
+        if let toolHistoryLoader { return try await toolHistoryLoader(peerUserID, count, beforeRemoteID) }
+        return RemoteIMToolHistoryPage(nextCursor: nil, hasMore: false, scannedCount: 0)
+    }
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)?
     let persistenceFence = IMIngressPersistenceFence()
     let metadataGeneration = UUID()
@@ -499,6 +504,39 @@ struct IMSessionBindingUITestRoot: View {
         } catch {
             status = "FAIL Session IM host: " + error.localizedDescription
         }
+    }
+}
+@MainActor
+private final class OwnedHistoryReadGate: ObservableObject {
+    @Published var calls = 0
+    private var pending: CheckedContinuation<RemoteIMToolHistoryPage, Never>?
+    func read() async -> RemoteIMToolHistoryPage {
+        calls += 1
+        return await withCheckedContinuation { pending = $0 }
+    }
+    func release() {
+        pending?.resume(returning: .init(nextCursor: nil, hasMore: false, scannedCount: 0)); pending = nil
+    }
+}
+
+struct OwnedLocalHistoryNavigationUITestRoot: View {
+    @StateObject private var appState: RemoteIMAppState
+    @StateObject private var gate: OwnedHistoryReadGate
+    init() {
+        let gate = OwnedHistoryReadGate(), client = SessionBindingTestIMClient()
+        client.toolHistoryLoader = { _, _, _ in await gate.read() }
+        _gate = StateObject(wrappedValue: gate)
+        _appState = StateObject(wrappedValue: RemoteIMAppState(client: client, loadedSettings: .empty))
+    }
+    var body: some View {
+        RootView().environmentObject(appState)
+            .safeAreaInset(edge: .top) {
+                HStack {
+                    Text("SDK reads").accessibilityIdentifier("owned-history-sdk-reads").accessibilityValue(String(gate.calls))
+                    Button("Release owned SDK") { gate.release() }.accessibilityIdentifier("owned-history-release")
+                }
+            }
+            .task { appState.configureOwnedLocalHistoryNavigationForUITest() }
     }
 }
 #endif

@@ -246,6 +246,55 @@ final class AIAssistantUITests: XCTestCase {
         shot.name = "retained-main-tab-manual-audio-resume"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    @MainActor func testLocalConversationOpensWithoutAnySDKHistoryRead() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch(); defer {
+            let release = app.buttons["owned-history-release"]
+            if release.exists { release.tap() }
+            app.terminate()
+        }
+        let peer = app.buttons["im-conversation-sim-friend-a"]
+        XCTAssertTrue(peer.waitForExistence(timeout: 8)); peer.tap()
+        let title = app.staticTexts["im-conversation-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 1), "Local first screen must not wait for a held SDK response")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED LOCAL HISTORY 19")).firstMatch.exists)
+        XCTAssertEqual(app.staticTexts["owned-history-sdk-reads"].value as? String, "0")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "local-only-first-screen"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testCreatorAcceptedDeliveryHasNoTransientLabelButFailuresRemain() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-creator-delivery-ui-test"]
+        app.launch(); defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["OWNED ACCEPTED BODY"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["OWNED UNKNOWN BODY"].exists); XCTAssertTrue(app.staticTexts["OWNED FAILED BODY"].exists)
+        XCTAssertFalse(app.staticTexts["已送达"].exists)
+        XCTAssertTrue(app.staticTexts["送达待确认"].exists)
+        XCTAssertTrue(app.staticTexts["发送失败，内容已保留"].exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outgoing-retry-")).count, 2)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "delivery-success-no-label-failure-kept"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testTypedReconnectAndThinkingAreMutuallyExclusive() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-creator-retry-ui-test"]
+        app.launch(); defer { app.terminate() }
+        let retry = app.descendants(matching: .any)["conversation-model-retry-status"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        let thinking = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "正在思考"))
+        XCTAssertFalse(thinking.allElementsBoundByIndex.contains(where: { $0.isHittable }))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "retry-only-no-thinking"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["owned-clear-retry"].tap()
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in thinking.allElementsBoundByIndex.contains(where: { $0.isHittable }) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        XCTAssertFalse(retry.exists)
+    }
+
     @MainActor private func assertRemoteImagePixels(_ bubble: XCUIElement,
                                                    file: StaticString = #filePath, line: UInt = #line) {
         // The fixture is an opaque, uniform #2d638d PNG. Read displayed pixels,

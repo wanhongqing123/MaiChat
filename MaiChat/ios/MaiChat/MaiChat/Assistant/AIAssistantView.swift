@@ -989,7 +989,7 @@ private struct AIAssistantMessageList: View {
                                         browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
                                     VStack(alignment: .leading, spacing: 16) {
                                         AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
-                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), message: message,
+                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), retryingTurnID: model.modelRetry?.turnId, message: message,
                                                      workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
                                                      remoteImageOwner: model.remoteImageOwner,
                                                      remoteToolStates: model.remoteToolDetailStates(for: message),
@@ -1080,7 +1080,7 @@ private struct AIAssistantMessageList: View {
                         }
                         .foregroundStyle(AppAppearance.secondary)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(AppAppearance.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: 10))
+                        .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 10))
                         .padding(12)
                         .allowsHitTesting(false)
                         .accessibilityElement(children: .combine)
@@ -1639,6 +1639,7 @@ struct AIMessageRow: View, Equatable {
     var sourceModel: AIAssistantModel = .shared
     var sourceBindingID = ""
     var detailSnapshots: [String: AIRemoteToolDetailsState] = [:]
+    var retryingTurnID: String? = nil
     @Environment(\.aiConversationActionsAllowed) private var actionsAllowed
     @Environment(\.presentConversationMenu) private var presentMenu
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -1674,7 +1675,7 @@ struct AIMessageRow: View, Equatable {
     @State private var downloadErrors: [String: String] = [:]
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.workspacePath == rhs.workspacePath &&
-            lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots &&
+            lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots && lhs.retryingTurnID == rhs.retryingTurnID &&
             lhs.remoteImageOwner == rhs.remoteImageOwner &&
             lhs.remoteToolStates == rhs.remoteToolStates &&
             lhs.questionAnswerEchoes == rhs.questionAnswerEchoes &&
@@ -1775,11 +1776,21 @@ struct AIMessageRow: View, Equatable {
     }
     private func fragmentView(_ fragment: AICreatorDisplayFragment, owner: String) -> some View {
         let actions = rowActions(fragment, owner: owner)
+        let hiddenThinking: Bool = {
+            // The model has already bound typed retry to the selected session/
+            // turn. Core marks only its latest in-progress message active; a
+            // later assistant segment need not have the initial turn's ID.
+            guard message.active, retryingTurnID != nil,
+                  case .activity(let activity) = fragment.value.content else { return false }
+            return activity.busy
+        }()
         return ConversationMessageView(value: fragment.value, actions: actions,
             toolState: Binding(get: { toolStates[fragment.id] ?? .init() }, set: { toolStates[fragment.id] = $0 }),
             document: documentRequest(fragment, owner: owner),
             mediaRevision: filePreviewRevisions[fragment.part?.id ?? fragment.id, default: 0],
             activeImagePreviewSourceID: imagePreviewSourceID, selectingText: selectingFragment == fragment.id, finishSelecting: { selectingFragment = nil })
+            .opacity(hiddenThinking ? 0 : 1).accessibilityHidden(hiddenThinking)
+            .allowsHitTesting(!hiddenThinking)
             .task(id: AttachmentLoadIdentity(owner: owner, part: fragment.part, content: fragment.value.content)) {
                 await loadAttachment(fragment, owner: owner)
             }
