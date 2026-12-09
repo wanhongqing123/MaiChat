@@ -143,6 +143,12 @@ struct ChatLandscapeUITestRoot: View {
                         searchFocus,
                       !installedLargeHistory else { return }
                 installedLargeHistory = true
+                if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
+                    // A profiler attaches only to this owned simulator process.
+                    try? String(ProcessInfo.processInfo.processIdentifier).write(
+                        to: FileManager.default.temporaryDirectory.appendingPathComponent("OwnedHistoryProfile.pid"),
+                        atomically: true, encoding: .utf8)
+                }
                 // Each UI test owns fresh synthetic history; a previous SQLite
                 // run must not merge duplicate text rows into this fixture.
                 let store = LocalChatHistoryStore()

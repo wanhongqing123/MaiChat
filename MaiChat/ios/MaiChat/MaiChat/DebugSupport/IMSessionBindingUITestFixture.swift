@@ -548,12 +548,17 @@ struct OwnedHistoryPrependUITestRoot: View {
     @State private var more = false
     @State private var persistence: LocalChatHistoryPersistence?
     @State private var directory: URL?
+    @State private var pageRelease: CheckedContinuation<Void, Never>?
     var body: some View {
         ScrollViewReader { proxy in
             VStack {
                 HStack {
                     Button("Place at A") { if let id = rows.first?.id { proxy.scrollTo(id, anchor: .top) } }
                         .accessibilityIdentifier("owned-prepend-place-A")
+                    Button("Place before edge") { if rows.count > 4 { proxy.scrollTo(rows[4].id, anchor: .top) } }
+                        .accessibilityIdentifier("owned-prepend-before-edge")
+                    Button("Release page") { pageRelease?.resume(); pageRelease = nil }
+                        .disabled(pageRelease == nil).accessibilityIdentifier("owned-prepend-release")
                     Text("Loaded").accessibilityIdentifier("owned-prepend-loaded").accessibilityValue(String(rows.count))
                 }
                 ScrollView {
@@ -564,7 +569,9 @@ struct OwnedHistoryPrependUITestRoot: View {
                                 .id(row.id)
                         }
                         Color.clear.frame(height: 1).background(MessageScrollPositionReader(
-                            allowsBottomFollowing: false, minimumOlderDragDistance: 24, olderPrefetchDistance: 240,
+                            allowsBottomFollowing: false, minimumOlderDragDistance: 24,
+                            olderPrefetchDistance: ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREFETCH"] == "1" ? 1 : 240,
+                            historyPrefetchScreens: ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREFETCH"] == "1" ? 1.5 : 0,
                             historyAnchors: anchors, historyScope: "owned-sqlite-prepend",
                             historyHead: rows.first?.id.uuidString ?? "", historyIsLoading: loading,
                             canLoadEarlier: more && !loading, onUserReachedTop: requestOlder,
@@ -593,8 +600,12 @@ struct OwnedHistoryPrependUITestRoot: View {
         loading = true
         Task {
             defer { loading = false }
-            let ms = Int(ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREPEND_DELAY_MS"] ?? "450") ?? 450
-            try? await Task.sleep(for: .milliseconds(ms))
+            if ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREPEND_HELD"] == "1" {
+                await withCheckedContinuation { pageRelease = $0 }
+            } else {
+                let ms = Int(ProcessInfo.processInfo.environment["MAICHAT_OWNED_PREPEND_DELAY_MS"] ?? "450") ?? 450
+                try? await Task.sleep(for: .milliseconds(ms))
+            }
             if let page = try? await persistence.loadConversationPage(sdkAppID: 1, ownerUserID: "owned-owner",
                 peerUserID: "owned-peer", before: .init(createdAt: first.createdAt, messageID: first.id), limit: 20) {
                 rows.insert(contentsOf: page.messages, at: 0); more = page.hasEarlierMessages

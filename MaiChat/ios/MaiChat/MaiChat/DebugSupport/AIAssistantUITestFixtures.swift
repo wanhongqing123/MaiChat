@@ -1082,6 +1082,16 @@ struct OwnedCreatorStatusUITestRoot: View {
                     let result = try await queue.transition(id: sent.id, expectedRevision: sent.revision, to: change)
                     rows.append(.init(entry: result, payload: payload, allowsRetry: result.allowsExplicitRetry(hostEpoch: "owned-epoch")))
                 }
+                for name in ["DISPATCHING", "QUEUED"] {
+                    let payload = AIOutgoingMessagePayload(text: "OWNED " + name + " BODY", quotedMessageID: "", files: [],
+                        localSession: "owned-session", emptyDraftToken: nil, remote: nil)
+                    var entry = try await queue.enqueue(owner: owner, payloadData: JSONEncoder().encode(payload))
+                    if name == "DISPATCHING" {
+                        entry = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
+                            to: .dispatch(.init(mode: .enqueue, hostEpoch: "owned-epoch")))
+                    }
+                    rows.append(.init(entry: entry, payload: payload, allowsRetry: false))
+                }
             } catch { rows = [] }
         }.onDisappear { if let directory { try? FileManager.default.removeItem(at: directory) } }
     }

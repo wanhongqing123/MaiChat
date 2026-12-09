@@ -2646,7 +2646,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 limit: messagePageSize
             )
             let historyReadDuration = elapsedMilliseconds(since: historyReadStart)
+#if DEBUG && targetEnvironment(simulator)
+            let ownedPrepareStart = ProcessInfo.processInfo.systemUptime
+#endif
             try await MarkdownPreparation.prepare(page.messages.map(\.text))
+#if DEBUG && targetEnvironment(simulator)
+            let ownedPrepareDuration = elapsedMilliseconds(since: ownedPrepareStart)
+#endif
             guard isCurrentHistoryLoad(
                 account: account,
                 accountGeneration: accountGeneration,
@@ -2659,6 +2665,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 "duration_ms": historyReadDuration,
                 "message_count": String(page.messages.count), "operation": "page-await"
             ])
+#if DEBUG && targetEnvironment(simulator)
+            let ownedMergeStart = ProcessInfo.processInfo.systemUptime
+#endif
             chatState.mergeMessages(page.messages)
             visibleMessageLimitByUserID[cleanUserID] = visibleLimit + page.messages.count
             state.isLoading = false
@@ -2671,6 +2680,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             }
             conversationHistoryStateByUserID[cleanUserID] = state
             objectWillChange.send()
+#if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
+                AppDiagnosticLog.shared.record(level: .info, category: "owned-history-performance", event: "page-stages",
+                    fields: ["read_ms": historyReadDuration, "prepare_ms": ownedPrepareDuration,
+                             "merge_publish_ms": elapsedMilliseconds(since: ownedMergeStart),
+                             "page_rows": String(page.messages.count), "visible_rows": String(visibleLimit + page.messages.count)])
+            }
+#endif
         } catch {
             guard isCurrentHistoryLoad(
                 account: account,
