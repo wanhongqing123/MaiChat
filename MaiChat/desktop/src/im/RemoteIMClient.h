@@ -109,11 +109,6 @@ public:
         Q_UNUSED(groupId); Q_UNUSED(text);
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持群聊"), {});
     }
-    virtual void groupHistory(const QString& groupId, int count, qint64 beforeSequence,
-                              RemoteIMGroupHistoryCompletion completion) {
-        Q_UNUSED(groupId); Q_UNUSED(count); Q_UNUSED(beforeSequence);
-        if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持群聊"), {});
-    }
     virtual void markGroupRead(const QString& groupId, RemoteIMCompletion completion) {
         Q_UNUSED(groupId);
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持群消息已读上报"));

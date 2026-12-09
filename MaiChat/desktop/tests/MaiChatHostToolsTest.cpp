@@ -33,6 +33,7 @@
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
 #include "logging/AppLog.h"
+#include "storage/LocalMessageDatabase.h"
 
 class MaiChatHostToolsTest : public QObject {
   Q_OBJECT
@@ -58,7 +59,10 @@ private slots:
   void sendsAgentFileAsPersistentMessage();
   void fileMediaRejectsUnavailableOrEscapedFilesBeforeQueueing();
   void groupToolsUseTheSameApplicationFlowAndApprovalRules();
-  void groupMessageToolWaitsForInitialHistoryInsteadOfReportingEmpty();
+  void groupMessageToolReturnsEmptyLocalHistoryWithoutSdkPull();
+  void groupMessageToolCompletesFromLocalStorageWhileSdkHistoryIsHeld();
+  void groupMessageToolRetriesLocalAdmissionAfterOtherGroupReadsFinish();
+  void groupMessageToolRetriesLocalAdmissionAfterOtherGroupReadsFinish_data();
   void createGroupToolReturnsExistingPendingGroupWithoutDuplicating();
   void diagnosticsReaderUsesOnlyOwnedActiveLogAndRedactsWholeRecords();
 };
@@ -315,7 +319,157 @@ void MaiChatHostToolsTest::groupToolsUseTheSameApplicationFlowAndApprovalRules()
            QStringLiteral("incoming"));
 }
 
-void MaiChatHostToolsTest::groupMessageToolWaitsForInitialHistoryInsteadOfReportingEmpty() {
+void MaiChatHostToolsTest::groupMessageToolCompletesFromLocalStorageWhileSdkHistoryIsHeld() {
+  QTemporaryDir directory;
+  const QString path = directory.filePath(QStringLiteral("owned-host-local-group.db"));
+  auto client = std::make_unique<FakeRemoteIMClient>();
+  auto* fake = client.get();
+  QString group;
+  fake->createGroup(QStringLiteral("Owned group"), {QStringLiteral("owned-peer")},
+                    [&](bool ok, const QString&, const RemoteIMGroup& value) { QVERIFY(ok); group = value.groupId; });
+  QVERIFY(!group.isEmpty());
+  {
+    LocalMessageDatabase database(path);
+    QVERIFY(database.isOpen());
+    QVERIFY(database.upsertGroup({group, QStringLiteral("Owned group"), 2, false, 0}));
+    for (int index = 1; index <= 61; ++index) {
+      RemoteIMGroupMessage row;
+      row.id = QStringLiteral("owned-host-row-%1").arg(index, 4, 10, QLatin1Char('0'));
+      row.groupId = group;
+      row.senderId = QStringLiteral("owned-peer");
+      row.text = QStringLiteral("Owned local row %1").arg(index);
+      row.createdAtMillis = 1700000000000LL;
+      row.sequence = index;
+      QVERIFY(database.insertGroupMessageIfAbsent(row));
+    }
+  }
+  fake->deferNextGroupHistory();
+  RemoteIMApplication app(QStringLiteral("owned-owner"), std::move(client),
+                          std::make_unique<LocalMessageDatabase>(path));
+  const auto finish = qScopeGuard([&] {
+    for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+  });
+  app.connectToService(123456, QStringLiteral("owned-signature"));
+  QTRY_COMPARE(app.groups().size(), 1);
+  MaiToolRegistry registry;
+  registerMaiChatHostTools(registry, app);
+  const QByteArray args = QJsonDocument(QJsonObject{
+      {QStringLiteral("group_id"), group}, {QStringLiteral("limit"), 20}
+  }).toJson(QJsonDocument::Compact);
+  MaiToolContext context;
+  const auto result = registry.find("maichat_get_group_messages")->execute(args.toStdString(), context);
+  QVERIFY2(!result.hasError(), result.output().c_str());
+  const auto rows = QJsonDocument::fromJson(QByteArray::fromStdString(result.output()))
+                        .object().value(QStringLiteral("messages")).toArray();
+  QCOMPARE(rows.size(), 20);
+  QCOMPARE(rows.first().toObject().value(QStringLiteral("remote_id")).toString(), QStringLiteral("owned-host-row-0042"));
+  QCOMPARE(rows.last().toObject().value(QStringLiteral("remote_id")).toString(), QStringLiteral("owned-host-row-0061"));
+  QCOMPARE(fake->groupHistoryRequestCount(), 0);
+  QVERIFY(app.hasLoadedGroupHistory(group));
+}
+
+void MaiChatHostToolsTest::groupMessageToolRetriesLocalAdmissionAfterOtherGroupReadsFinish_data() {
+  QTest::addColumn<QString>("scenario");
+  QTest::newRow("released-capacity") << QStringLiteral("read");
+  QTest::newRow("canceled-waiter") << QStringLiteral("cancel");
+  QTest::newRow("changed-account") << QStringLiteral("account");
+}
+
+void MaiChatHostToolsTest::groupMessageToolRetriesLocalAdmissionAfterOtherGroupReadsFinish() {
+  QFETCH(QString, scenario);
+  QTemporaryDir directory;
+  const QString path = directory.filePath(QStringLiteral("owned-host-group-admission.db"));
+  auto client = std::make_unique<FakeRemoteIMClient>();
+  auto* fake = client.get();
+  RemoteIMApplication app(QStringLiteral("owned-owner"), std::move(client),
+                          std::make_unique<LocalMessageDatabase>(path));
+  QSemaphore entered, release;
+  const auto finish = qScopeGuard([&] {
+    release.release();
+    for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+  });
+  // Finish the empty startup handoff before adding groups. Otherwise a later
+  // metadata refresh could incidentally retry the fifth group and mask the lost
+  // admission. Only the four explicitly held reads can release this capacity.
+  for (int pass = 0; pass < 4; ++pass) {
+    QCoreApplication::processEvents();
+    for (auto* ownedPool : app.findChildren<QThreadPool*>()) QVERIFY(ownedPool->waitForDone(5000));
+    QCoreApplication::processEvents();
+  }
+  QList<RemoteIMGroup> groups;
+  {
+    LocalMessageDatabase database(path);
+    QVERIFY(database.isOpen());
+    for (int index = 1; index <= 5; ++index) {
+      RemoteIMGroup group{QStringLiteral("owned-admission-group-%1").arg(index),
+                          QStringLiteral("Owned admission group %1").arg(index), 2, false, 0};
+      QVERIFY(database.upsertGroup(group));
+      RemoteIMGroupMessage row;
+      row.id = QStringLiteral("owned-admission-row-%1").arg(index);
+      row.groupId = group.groupId;
+      row.senderId = QStringLiteral("owned-peer");
+      row.text = QStringLiteral("Owned persisted group %1").arg(index);
+      row.createdAtMillis = 1700000000000LL;
+      row.sequence = index;
+      QVERIFY(database.insertGroupMessageIfAbsent(row));
+      groups.append(group);
+    }
+  }
+  auto* pool = app.findChild<QThreadPool*>();
+  QVERIFY(pool);
+  pool->setMaxThreadCount(1);
+  pool->start([&] { entered.release(); release.acquire(); });
+  QVERIFY(entered.tryAcquire(1, 2000));
+  emit fake->groupsReceived(groups);
+  QCOMPARE(app.groups().size(), 5);
+  for (int index = 0; index < 4; ++index) QVERIFY(app.isGroupHistoryLoading(groups.at(index).groupId));
+  const QString target = groups.last().groupId;
+  QVERIFY(!app.isGroupHistoryLoading(target));
+  QVERIFY(!app.hasLoadedGroupHistory(target));
+  QVERIFY(app.selectedGroupId().isEmpty());
+  MaiToolRegistry registry;
+  registerMaiChatHostTools(registry, app);
+  const QByteArray args = QJsonDocument(QJsonObject{
+      {QStringLiteral("group_id"), target}, {QStringLiteral("limit"), 20}
+  }).toJson(QJsonDocument::Compact);
+  bool released = false;
+  std::atomic_bool canceled{false};
+  QTimer::singleShot(50, &app, [&] {
+    if (scenario == QStringLiteral("cancel")) canceled.store(true);
+    if (scenario == QStringLiteral("account"))
+      app.setAccountProfileProvider([] {
+        return RemoteIMApplication::AccountProfile{true, "changed-owned-account", "owned-owner", {}, {}, {}};
+      });
+    released = true;
+    release.release();
+  });
+  QElapsedTimer elapsed;
+  elapsed.start();
+  MaiToolContext context;
+  context.cancel = &canceled;
+  const auto result = registry.find("maichat_get_group_messages")->execute(args.toStdString(), context);
+  QVERIFY(released);
+  QVERIFY2(elapsed.elapsed() < 2000, qPrintable(QStringLiteral("elapsed=%1ms").arg(elapsed.elapsed())));
+  if (scenario != QStringLiteral("read")) {
+    QVERIFY(result.hasError());
+    QCOMPARE(result.error().code(), MaiErrorCode::Canceled);
+    QVERIFY(!app.hasLoadedGroupHistory(target));
+    QVERIFY(app.selectedGroupId().isEmpty());
+    QCOMPARE(fake->groupHistoryRequestCount(), 0);
+    return;
+  }
+  QVERIFY2(!result.hasError(), result.output().c_str());
+  const auto rows = QJsonDocument::fromJson(QByteArray::fromStdString(result.output()))
+                        .object().value(QStringLiteral("messages")).toArray();
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first().toObject().value(QStringLiteral("remote_id")).toString(),
+           QStringLiteral("owned-admission-row-5"));
+  QVERIFY(app.hasLoadedGroupHistory(target));
+  QVERIFY(app.selectedGroupId().isEmpty());
+  QCOMPARE(fake->groupHistoryRequestCount(), 0);
+}
+
+void MaiChatHostToolsTest::groupMessageToolReturnsEmptyLocalHistoryWithoutSdkPull() {
   auto client = std::make_unique<FakeRemoteIMClient>();
   auto* fake = client.get();
   RemoteIMApplication app(QStringLiteral("owner"), std::move(client));
@@ -329,26 +483,20 @@ void MaiChatHostToolsTest::groupMessageToolWaitsForInitialHistoryInsteadOfReport
     created = group;
   });
   QTRY_VERIFY(!created.groupId.isEmpty());
-  QVERIFY(!app.hasLoadedGroupHistory(created.groupId));
+  QVERIFY(app.hasLoadedGroupHistory(created.groupId));
   MaiToolRegistry registry;
   registerMaiChatHostTools(registry, app);
   const QByteArray args = QJsonDocument(QJsonObject{
       {QStringLiteral("group_id"), created.groupId}, {QStringLiteral("limit"), 20}
   }).toJson(QJsonDocument::Compact);
-  QTimer::singleShot(50, [fake, groupId = created.groupId] {
-    fake->finishDeferredGroupHistory({RemoteIMGroupMessage{
-        QStringLiteral("remote-history#0"), groupId, QStringLiteral("alice"),
-        QStringLiteral("already there"), 1700000000000LL, 1}});
-  });
   MaiToolContext context;
   const auto result = registry.find("maichat_get_group_messages")
                           ->execute(args.toStdString(), context);
   QVERIFY(!result.hasError());
   const auto rows = QJsonDocument::fromJson(QByteArray::fromStdString(result.output()))
                         .object().value(QStringLiteral("messages")).toArray();
-  QCOMPARE(rows.size(), 1);
-  QCOMPARE(rows.first().toObject().value(QStringLiteral("text")).toString(),
-           QStringLiteral("already there"));
+  QCOMPARE(rows.size(), 0);
+  QCOMPARE(fake->groupHistoryRequestCount(), 0);
 }
 
 void MaiChatHostToolsTest::createGroupToolReturnsExistingPendingGroupWithoutDuplicating() {

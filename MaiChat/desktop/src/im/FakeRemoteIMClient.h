@@ -26,8 +26,10 @@ public:
                      RemoteIMGroupCompletion completion) override;
     void sendGroupText(const QString& groupId, const QString& text,
                        RemoteIMSendCompletion completion) override;
+    // Standalone legacy trap for owned tests. RemoteIMClient no longer exposes
+    // an SDK history route; this counter is not a count of vendor SDK traffic.
     void groupHistory(const QString& groupId, int count, qint64 beforeSequence,
-                      RemoteIMGroupHistoryCompletion completion) override;
+                      RemoteIMGroupHistoryCompletion completion);
     void markGroupRead(const QString& groupId, RemoteIMCompletion completion) override;
     QString lastMarkedGroupId() const { return lastMarkedGroupId_; }
     void deferNextGroupHistory();

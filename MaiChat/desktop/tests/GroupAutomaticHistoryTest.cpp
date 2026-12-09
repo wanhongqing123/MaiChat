@@ -14,6 +14,9 @@
 #include <QPushButton>
 #include <QPointer>
 #include <QResizeEvent>
+#include <QScopeGuard>
+#include <QThreadPool>
+#include <QSet>
 
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
@@ -25,7 +28,78 @@ class GroupAutomaticHistoryTest final : public QObject {
 private slots:
     void upwardIntentLoadsAndKeepsTheCurrentRow_data();
     void upwardIntentLoadsAndKeepsTheCurrentRow();
+    void exhaustedLocalPagesRemainRenderedAfterReentry();
 };
+
+void GroupAutomaticHistoryTest::exhaustedLocalPagesRemainRenderedAfterReentry() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-reentry.db"));
+    const QString group = QStringLiteral("owned-cached-group");
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.upsertGroup({group, QStringLiteral("Owned cached group"), 2, false, 0}));
+        for (int index = 1; index <= 40; ++index) {
+            RemoteIMGroupMessage row;
+            row.id = QStringLiteral("owned-cached-row-%1").arg(index, 4, 10, QLatin1Char('0'));
+            row.groupId = group;
+            row.senderId = QStringLiteral("owned-peer");
+            row.text = QStringLiteral("Owned cached row %1").arg(index);
+            row.createdAtMillis = 1700000000000LL;
+            row.sequence = index;
+            QVERIFY(database.insertGroupMessageIfAbsent(row));
+        }
+    }
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    fake->deferNextGroupHistory();
+    RemoteIMApplication app(QStringLiteral("owned-account"), std::move(client),
+                            std::make_unique<LocalMessageDatabase>(path));
+    const auto finish = qScopeGuard([&] {
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    app.addContact(QStringLiteral("owned-peer"), QStringLiteral("Owned peer"));
+    MainWindow window(app);
+    window.resize(1200, 800);
+    QTRY_COMPARE(app.groupMessages(group).size(), 20);
+    auto* list = window.findChild<QListWidget*>(QStringLiteral("conversationList"));
+    QVERIFY(list);
+    const auto find = [&](const QString& id) -> QListWidgetItem* {
+        for (int index = 0; index < list->count(); ++index)
+            if (list->item(index)->data(Qt::UserRole).toString() == id) return list->item(index);
+        return nullptr;
+    };
+    QVERIFY(find(group));
+    QVERIFY(find(QStringLiteral("owned-peer")));
+    list->setCurrentItem(find(group));
+    bool done = false;
+    QString error;
+    app.loadEarlierGroupMessages(group, [&](int, const QString& value) { error = value; done = true; });
+    QTRY_VERIFY(done);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(app.groupMessages(group).size(), 40);
+    QVERIFY(!app.hasEarlierGroupMessages(group));
+    const auto renderedIds = [&] {
+        QSet<QString> ids;
+        auto* scroll = window.findChild<QScrollArea*>(QStringLiteral("groupMessageScroll"));
+        if (!scroll || !scroll->widget() || !scroll->widget()->layout()) return ids;
+        auto* layout = scroll->widget()->layout();
+        for (int index = 0; index < layout->count(); ++index) {
+            auto* row = layout->itemAt(index)->widget();
+            if (row && !row->property("groupMessageId").toString().isEmpty())
+                ids.insert(row->property("groupMessageId").toString());
+        }
+        return ids;
+    };
+    QTRY_COMPARE(renderedIds().size(), 40);
+    list->setCurrentItem(find(QStringLiteral("owned-peer")));
+    list->setCurrentItem(find(group));
+    QTRY_COMPARE(renderedIds().size(), 40);
+    QVERIFY(renderedIds().contains(QStringLiteral("owned-cached-row-0001")));
+    QVERIFY(renderedIds().contains(QStringLiteral("owned-cached-row-0040")));
+    QCOMPARE(app.groupMessages(group).size(), 40);
+    QVERIFY(!app.hasEarlierGroupMessages(group));
+    QCOMPARE(fake->groupHistoryRequestCount(), 0);
+}
 
 void GroupAutomaticHistoryTest::upwardIntentLoadsAndKeepsTheCurrentRow_data() {
     QTest::addColumn<QString>("scenario");
