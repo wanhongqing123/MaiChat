@@ -271,10 +271,15 @@ final class AIAssistantUITests: XCTestCase {
         app.launch(); defer { app.terminate() }
         XCTAssertTrue(app.staticTexts["OWNED ACCEPTED BODY"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["OWNED UNKNOWN BODY"].exists); XCTAssertTrue(app.staticTexts["OWNED FAILED BODY"].exists)
+        XCTAssertTrue(app.staticTexts["OWNED QUEUED BODY"].exists); XCTAssertTrue(app.staticTexts["OWNED DISPATCHING BODY"].exists)
         XCTAssertFalse(app.staticTexts["已送达"].exists)
+        XCTAssertFalse(app.staticTexts["正在发送"].exists)
+        XCTAssertFalse(app.staticTexts["排队中"].exists)
         XCTAssertTrue(app.staticTexts["送达待确认"].exists)
         XCTAssertTrue(app.staticTexts["发送失败，内容已保留"].exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outgoing-retry-")).count, 2)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outgoing-retry-")).count, 1)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "im-message-retry-")).count, 1,
+                       "Failed delivery must use the ordinary IM retry control")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "delivery-success-no-label-failure-kept"; shot.lifetime = .keepAlways; add(shot)
     }
@@ -343,6 +348,72 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(a.frame.minY, y, accuracy: 1)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
         XCTAssertEqual(a.frame.minY, y, accuracy: 1)
+    }
+
+    @MainActor func testSlowHistoryPrefetchDoesNotFreezeThePanAndCompensatesItsLatePage() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
+        app.launchEnvironment["MAICHAT_OWNED_PREFETCH"] = "1"
+        app.launchEnvironment["MAICHAT_OWNED_PREPEND_DELAY_MS"] = "2500"
+        app.launch(); defer { app.terminate() }
+        let count = app.staticTexts["owned-prepend-loaded"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)], timeout: 8), .completed)
+        app.buttons["owned-prepend-before-edge"].tap()
+        let a = app.staticTexts["ANCHOR MESSAGE 044"], y = a.frame.minY
+        let timeline = app.scrollViews["owned-prepend-timeline"]
+        timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.25)).press(forDuration: 0.05,
+            thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.40)), withVelocity: .slow,
+            thenHoldForDuration: 0.2)
+        XCTAssertGreaterThan(a.frame.minY, y + 40, "An in-flight prefetch before the edge must not pin the active pan")
+        XCTAssertEqual(count.value as? String, "20")
+        let beforePage = a.frame.minY
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
+        XCTAssertEqual(a.frame.minY, beforePage, accuracy: 1, "The late prepend compensates layout only, retaining the user's final pixel")
+    }
+
+    @MainActor func testPrivateHistoryPrefetchLoadsBeforeTheVisibleBoundaryAndKeepsThePanMoving() {
+        continueAfterFailure = false
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launch(); defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20));app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2543\n")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 10));let y = newest.frame.minY
+        let firstOld = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2524\n")).firstMatch
+        let distance = timeline.frame.minY - firstOld.frame.minY
+        let drag = min(timeline.frame.height * 0.65, max(80, distance - timeline.frame.height * 0.7))
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.1))
+        start.press(forDuration: 0.05,
+            thenDragTo: start.withOffset(.init(dx: 0, dy: drag)), withVelocity: .slow,
+            thenHoldForDuration: 1)
+        XCTAssertEqual(count.label, "IM 已加载 40 条", "A page must be prepared before the actual old boundary")
+        XCTAssertGreaterThan(newest.frame.minY, y + 60, "The first pan must continue rather than waiting for a second gesture")
+        XCTAssertLessThan(firstOld.frame.maxY, timeline.frame.minY, "The trigger happens while the old first row is still above the viewport")
+        let shot = XCTAttachment(screenshot: app.screenshot());shot.name = "private-history-prefetch-before-edge"
+        shot.lifetime = .keepAlways;add(shot)
+    }
+
+    @MainActor func testUnreadyPrefetchAtTheTrueEdgeHoldsAWithoutKeepingItsBounce() {
+        continueAfterFailure = false
+        let app = XCUIApplication();app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
+        app.launchEnvironment["MAICHAT_OWNED_PREFETCH"] = "1"
+        app.launchEnvironment["MAICHAT_OWNED_PREPEND_HELD"] = "1"
+        app.launch();defer { app.terminate() }
+        let count = app.staticTexts["owned-prepend-loaded"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)], timeout: 8), .completed)
+        app.buttons["owned-prepend-before-edge"].tap()
+        let timeline = app.scrollViews["owned-prepend-timeline"], a = app.staticTexts["ANCHOR MESSAGE 040"]
+        timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.15)).press(forDuration: 0.05,
+            thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.85)), withVelocity: .slow,
+            thenHoldForDuration: 0.6)
+        XCTAssertEqual(count.value as? String, "20")
+        XCTAssertEqual(a.frame.minY, timeline.frame.minY + 16, accuracy: 1, "The real boundary holds A at its normal top, not at an overscrolled bounce")
+        app.buttons["owned-prepend-release"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
+        XCTAssertEqual(a.frame.minY, timeline.frame.minY + 16, accuracy: 1)
     }
 
     @MainActor func testLocalGroupCachedFortyCanExpandAgainAfterReentry() {
@@ -5163,6 +5234,26 @@ final class AIAssistantUITests: XCTestCase {
 
     @MainActor func testCollapsedPrivateToolRunDoesNotTrapFurtherHistoryGestures() {
         assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: false)
+    }
+
+    @MainActor func testProfileOwnedPrivateHistoryScrolling() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] = "1"
+        app.launchEnvironment["MAICHAT_IM_HISTORY_PROFILE"] = "1"
+        app.launch(); defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["im-history-page-count"].waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 8) // Let the targeted CLI profiler attach to this process.
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        for _ in 0..<12 { timeline.swipeDown(velocity: .fast) }
+        for _ in 0..<4 { timeline.swipeUp(velocity: .fast); timeline.swipeDown(velocity: .fast) }
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "owned-private-history-profile"
+        shot.lifetime = .keepAlways; add(shot)
     }
 
     @MainActor func testShortPreparedPrivatePageDoesNotRelockTheBrowseGesture() {
