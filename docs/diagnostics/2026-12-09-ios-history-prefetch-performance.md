@@ -110,3 +110,9 @@ messages.count的默认回底也不能把刚发起的历史预读当作普通lat
 正式Mac10asset已由本端独立GET读回：新增3件均uploaded且size/digest精等，原7件id/name/state/
 size/digest全等。DMG匿名下载与metadata匿名GET由Root另验200；此后停止全部中继/POST。
 Mac原App及GUI/安装限制保持；旧37release/42tag保护验证归发布统筹，不冒称本端重跑全量。
+
+## 258实际设备交付
+
+3481c956e冻结正常Release4.0.4/258（EXE SHA786d98003c8e2729525a507df0bf53eff4969569983963eba944d9918e384c26）通过localNetwork保数据覆盖。首次180s超时/exit2保留；重试600s安装success/exit0。普通无参数launch success/exit0，PID30903；安装元信息读回258，新bundle078ECA12-35F9-42D3-B681-882E9C0C329A，两次间隔3s进程读回均30903且同bundle。不借257身份，不卸载/清数据，不读真实账号、消息、剪贴板。软件验收为前述自有模拟器12/0和视觉2/0；实际手机只验安装/普通启动身份，不冒称重跑用户真实会话。原始JSON和device258-installed-receipt.json存taskcache。
+
+Mac当前用户自行安装/启动5.0.7、PID48301、EXE c8db9f78eaacecb1dccd753a94831289cc47b7c62d89d9c7271540482f103e40，与发布原件一致。此前14910仅历史；本任务未操作用户窗口或安装/重启Mac。新现场进入IM页底部空白/短句时间换行/图片配文时间远离另立窄布局复现，不以旧iOS结果代报通过。
