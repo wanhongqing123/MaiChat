@@ -18,7 +18,7 @@
 
 - 修复群历史共享读取名额暂满时工具等待可能超时、凭据暂态刷新清空配置及消息媒体生命周期问题。
 
-本次已发布 Windows x64，Android4.0.4/302的Release APK随同交付；macOS候选单独验收，用户运行中的Mac App未替换。正式附件与边界见 [5.0.7](../../docs/releases/5.0.7.md)。
+本次已发布Windows x64及macOS Apple Silicon DMG，Android4.0.4/302的Release APK随同交付；Mac已完成后台/静态验证，原生GUI/smoke/安装未执行，用户运行中的App未替换。正式附件与边界见 [5.0.7](../../docs/releases/5.0.7.md)。
 
 ## [5.0.6] - 2026-12-07
 

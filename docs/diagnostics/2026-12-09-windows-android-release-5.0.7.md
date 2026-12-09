@@ -100,3 +100,12 @@ signed/unsigned Android build and audit records, actual Release installation,
 immutable uploads, published-receipt and public-verification.json. Original WIP
 Skill SHA9979a537… was restored exactly; unrelated Qt edits and user files remain.
 Mac current App/PID14910 and old public5.0.6 assets are not touched by this release.
+
+## Later Mac download append
+
+After the user requested the missing Mac package, its already-built normal DMG
+and two metadata files were appended to the same release. This does not depend
+on permission to occupy the user's desktop or restart the running App. Original
+seven assets and the tag remain unchanged; current count is10. Exact original-byte
+relay, public hashes and unperformed GUI/smoke/install limits are recorded in
+`2026-12-09-macos-release-5.0.7-append.md`.

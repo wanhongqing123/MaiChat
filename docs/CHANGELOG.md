@@ -45,7 +45,7 @@
 
 - 修复共享历史读取名额暂满时的等待、凭据暂态刷新清空配置，以及媒体/流式消息生命周期中的已定位问题。
 
-本次正式发布Windows Setup/ZIP与Android APK，7件附件已完成公开校验。macOS原生验收和外接键盘专项边界另记；详见[发布说明](releases/5.0.7.md)及[交付记录](diagnostics/2026-12-09-windows-android-release-5.0.7.md)。
+本次正式发布Windows Setup/ZIP与Android APK，随后同版补充macOS Apple Silicon DMG，10件附件已完成公开校验。macOS原生GUI/smoke/安装未执行，外接键盘专项边界另记；详见[发布说明](releases/5.0.7.md)、[首次交付记录](diagnostics/2026-12-09-windows-android-release-5.0.7.md)及[Mac补发记录](diagnostics/2026-12-09-macos-release-5.0.7-append.md)。
 
 ## [4.0.4] - 2026-11-29
 
