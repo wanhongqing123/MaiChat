@@ -31,6 +31,12 @@ DeepSeek 会话正常，有的失败。现场 EXE 的版本、SHA256、对应源
 
 ## 已证实的调用链
 
+- 精确报错归属补充：`1d8a8d4d` 之后，该英文有两个生产出口：Core 的
+  `MaiRoutedModelClient.cpp:59`，以及宿主 `DesktopAccountModelClient.cpp:139`
+  的发送前获取失败分支。两者都早于供应商 HTTP；后者可能是获取未成功或登录代次
+  已失效，不能仅据同一句文字判定具体分支。截图运行版本尚未对齐，不把它唯一定位
+  到当前任意一行，更不称为 DeepSeek/TLS 返回的“证书过期”。这里的 API Key、
+  MaiChat 登录 session 和 TLS 证书是三个不同对象。
 - `MaiAgent/Agent/MaiRoutedModelClient.cpp` 每次采样读取所选路由的凭据回调。
   凭据为空、过长或包含非法控制字符时，清除该路由的客户端缓存，并在供应商
   HTTP 前返回上述 `NotConfigured` 错误。该文字不能证明真实 API Key 已到期，
