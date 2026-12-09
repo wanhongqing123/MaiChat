@@ -58,3 +58,55 @@ ScrollViewCommitMutation包含784ms，layoutSubviews包含872ms，scroll coordin
 不是当时冻结安装包回执。正式源提交、签名与设备身份另记。
 
 Mac正常App/桌面限制保持；5.0.7由Windows协作者统一选final tag/发布，旧506资产不变。
+
+## 257中间安装与258连续手势收口
+
+257源e9b2已正常Release构建/105文件/strict签名校验，2026-12-09实际保数据安装成功；
+EXE87314066b1cbe0665e5d49e1090e67b8129f2fddfb1c9a9f7cc5f1612f7c0bff。
+后续被动读到新D1602FEB…bundle进程PID30534；本任务未在该安装后主动launch。
+安装发生在独立连续手势复核返回前，记录为中间态acceptance=false，不能倒改为未装或已验收。
+
+独立审指出pending预读在松手后才抵顶部、同一次手势反向到最新的两条分支；先取原生控制：
+- CADisplayLink只读实际scroll偏移，确定finger已在正offset释放且真实decelerating；实际draw最小
+  -2.333pt低于-1，业务RED。原探针错误同时要求!isDragging排除了惯性，原计数证明本runtime
+  dragging115/decelerating108有重叠；改用isDecelerating&&!isTracking，不改系统状态、不放松1pt。
+- XCTest坐标公开drag不支持多段；只在UITest target沿本机已核Apple runtime eventPath/daemon
+  合成同一条60Hz实际touch路径，不在产品加私有API。稀疏端点、Any/AnyObject编译和带时间戳label
+  等前置问题保留，不当产品RED。初次same-pan控制被初始回底bottom-clear遮蔽；等待真实
+  navigationArrival ready后，同一次反向+普通receive真实incoming使readingMode=history≠latest，真RED。
+  查可用区域用composer上沿，未以包含safe-area的宽AX scroll frame掩盖被遮挡文字。
+
+修正只在同一reader：pending真实边界保护移入统一offset观察，覆盖手指离开后惯性；非固定预读
+允许向最新反向恢复near-bottom/ordinary follow。near-bottom必须保住正在向旧方向移动的意图，
+否则消息count变化会错误执行自动回底。另记录初始导航回底不能覆盖当前账号已发生的用户pan，
+用同一MessageScrollIntent的非发布交互标记，不重建body或冒充SDK ID。
+
+定点continuous-pan-green两项2/0；完整continuous-final-native及build258-native各11/1的短页失败
+均保留，日志bottom-clear明确了计数变化/初始回底干扰，未改原>30pt/count60硬控。
+最终build258-intent-final同一轮12/0（132.337s），涵盖全部前10与两条真实连续手势。
+正在做258签名/安装，实际设备身份另记；不借257/256。
+
+## Mac 5.0.7下载追加
+
+Mac e9实际构建与发布8a的六个产品树及全部非iOS/nonDocs输入差异为0，仍保真实e9来源，
+不称整个repo相同。348文件/26MachO/min14.4/strict/10后台目标及DMG镜像校验见独立记录。
+发布下载与操作用户电脑分别处理；旧Mac进程/程序始终未停、未改。
+
+Mac三件新名追加475170734/v5.0.7：首次gh大件unexpectedEOF，metadata两件已成功；随后观察
+自建失败starter855598515。不并发新POST，按协作者授权只中继原件：整件IM未送达后，改13片
+20,000,000B上限、2在途，全部ACK+逐片SHA后Root合并整件791346fe…精等，清唯一失败starter再传。
+最终DMG855701563 uploaded/241071687B/SHA791346fe…；metadata855596537/78139/SHA22f13293…，
+SUMS855596539/199/SHA39ea98fc…。本端独立API读回3件state/size/digest与原7件不变；Root匿名
+HEAD/GET200精等。原件无重包/重签，Mac GUI/smoke/install未验收、adhoc未公证写入manifest。
+13片共241071687B自有副本已在完整ACK和合并后清理，原DMG/小证据保留；无后续重传/覆盖/tag动作。
+
+
+最终短页收口还明确区分了两条迟到回底：navigationArrival默认定位需让位于当前账号已发生的pan；
+messages.count的默认回底也不能把刚发起的历史预读当作普通latest更新。因此发起历史预读仍记录
+真实阅读意图，在toward-older的跟踪/惯性期间保留它，仅反向/停止后恢复latest。单纯因仍在60pt
+容差内就过早恢复latest的候选再次造成短页11/1，原失败完整保留。最终12/0保>30pt/count60和1pt。
+新交互标记只作UI初始定位失效，不是权限/SDK身份；既有actions account/turn/page generation不变。
+
+正式Mac10asset已由本端独立GET读回：新增3件均uploaded且size/digest精等，原7件id/name/state/
+size/digest全等。DMG匿名下载与metadata匿名GET由Root另验200；此后停止全部中继/POST。
+Mac原App及GUI/安装限制保持；旧37release/42tag保护验证归发布统筹，不冒称本端重跑全量。

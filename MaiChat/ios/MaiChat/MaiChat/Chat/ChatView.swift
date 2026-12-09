@@ -3101,6 +3101,7 @@ private struct MessageListView: View {
                             historyHead: messages.first?.id.uuidString ?? "",
                             historyIsLoading: isLoadingEarlierMessages,
                             canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
+                            onUserInteractionBegan: { scrollIntent.userInteractionBegan(account: appState.remoteDiagnosticsAccountTag) },
                             onUserScroll: { scrollIntent.userDidScroll() },
                             onUserReachedTop: { loadEarlierMessagesIfNeeded() },
                             onViewportMeasured: { _, visible, _, _, nearBottom in
@@ -3126,6 +3127,18 @@ private struct MessageListView: View {
             }
             .modifier(MessageInitialScrollAnchor())
             .accessibilityIdentifier("im-message-timeline")
+            .overlay(alignment: .topTrailing) {
+#if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
+                    VStack {
+                        Text(scrollIntent.userBrowsedHistory ? "history" : "latest")
+                            .accessibilityIdentifier("owned-private-reading-mode")
+                        Text(navigationArrival.hasArrived ? "ready" : "arriving")
+                            .accessibilityIdentifier("owned-private-arrival")
+                    }.font(.caption2).allowsHitTesting(false).padding(.top, 60)
+                }
+#endif
+            }
             .scrollDismissesKeyboard(.interactively)
             // Only the message canvas is pure white in light mode; retain its
             // existing dark surface and leave bars/composer/global page unchanged.
@@ -3234,6 +3247,9 @@ private struct MessageListView: View {
             .onChange(of: navigationArrival.hasArrived) { arrived in
                 guard arrived else { return }
                 if !scrollToSearchTarget(proxy: proxy, targetID: searchTargetMessageID) {
+                    // Initial navigation may finish after the user's first
+                    // pan. Do not turn that newer intent back into "latest".
+                    guard !scrollIntent.hasUserInteraction(account: appState.remoteDiagnosticsAccountTag) else { return }
                     scrollIntent.followLatest()
                     bottomCorrectionRequest += 1
                     if let latestID = timeline.last?.id {

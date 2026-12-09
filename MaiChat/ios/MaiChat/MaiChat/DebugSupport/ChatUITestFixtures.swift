@@ -137,6 +137,12 @@ struct ChatLandscapeUITestRoot: View {
                         .accessibilityIdentifier("im-history-page-count")
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
+                    Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
+                        .accessibilityIdentifier("owned-history-incoming").padding(.top, 4)
+                }
+            }
             .onAppear {
                 let searchFocus = ProcessInfo.processInfo.arguments.contains("--im-search-focus-ui-test")
                 guard ProcessInfo.processInfo.arguments.contains("--im-large-history-ui-test") ||

@@ -469,6 +469,15 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     var selectedGroupID: String? { chatState.selectedGroupID }
 
 #if DEBUG && targetEnvironment(simulator)
+    func receiveOwnedHistoryIncomingForUITest() async {
+        guard ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1",
+              chatState.ownerUserID == "im-layout-test" else { return }
+        await receive(IncomingRemoteIMText(fromUserID: "im-test-peer",
+            text: "OWNED AFTER REVERSE INCOMING\nOWNED LINE 2\nOWNED LINE 3\nOWNED LINE 4\nOWNED LINE 5\nOWNED INCOMING END",
+            remoteID: "owned-reverse-" + UUID().uuidString, origin: .human,
+            approvalRequest: nil, approvalDecision: nil, createdAt: Date()))
+    }
+
     func checkOwnedGroupCacheReentryForUITest() async -> String {
         guard ProcessInfo.processInfo.arguments.contains("--owned-group-cache-reentry-ui-test") else { return "missing-explicit-fixture" }
         let suffix = UUID().uuidString

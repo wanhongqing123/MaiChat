@@ -4,6 +4,7 @@
 import Foundation
 import MaiChatCore
 import SwiftUI
+import UIKit
 #if canImport(ImSDK_Plus)
 import ImSDK_Plus
 
@@ -541,6 +542,66 @@ struct OwnedLocalHistoryNavigationUITestRoot: View {
 }
 // Real local SQLite pages; only the owned read delay is controlled. The exact
 // production reader/row markers handle the pan, layout and pixel restoration.
+@MainActor
+final class OwnedHistoryScrollProbe: ObservableObject {
+    @MainActor private final class TickTarget: NSObject {
+        weak var owner: OwnedHistoryScrollProbe?
+        @objc func tick() { owner?.sample() }
+    }
+    weak var scroll: UIScrollView?
+    private var link: CADisplayLink?
+    private var first: CGFloat?
+    private var minimum: CGFloat = .infinity
+    private var frames = 0
+    private var ticks = 0
+    private var trackingTicks = 0
+    private var draggingTicks = 0
+    private var deceleratingTicks = 0
+    func start(_ scroll: UIScrollView) {
+        self.scroll = scroll
+        guard link == nil else { return }
+        let target = TickTarget(); target.owner = self
+        let link = CADisplayLink(target: target, selector: #selector(TickTarget.tick))
+        link.preferredFramesPerSecond = 60;link.add(to: .main, forMode: .common);self.link = link
+    }
+    func reset() { first = nil;minimum = .infinity;frames = 0 }
+    private func sample() {
+        ticks += 1
+        if scroll?.isTracking == true { trackingTicks += 1 }
+        if scroll?.isDragging == true { draggingTicks += 1 }
+        if scroll?.isDecelerating == true { deceleratingTicks += 1 }
+        // On this runtime isDragging remains true during deceleration. The
+        // actual release condition is not tracking plus native deceleration.
+        guard let scroll, scroll.isDecelerating, !scroll.isTracking else { return }
+        let value = scroll.contentOffset.y + scroll.adjustedContentInset.top
+        if first == nil { first = value };minimum = min(minimum, value);frames += 1
+    }
+    var result: String { "\(frames)|\(first ?? .nan)|\(minimum)|\(scroll != nil)|\(ticks)|\(trackingTicks)|\(draggingTicks)|\(deceleratingTicks)" }
+    func stop() { link?.invalidate();link = nil }
+}
+
+private struct OwnedHistoryScrollProbeMarker: UIViewRepresentable {
+    let probe: OwnedHistoryScrollProbe
+    final class Marker: UIView {
+        weak var probe: OwnedHistoryScrollProbe?
+        override func didMoveToWindow() {
+            super.didMoveToWindow();attach()
+        }
+        override func didMoveToSuperview() { super.didMoveToSuperview();attach() }
+        private func attach() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                var view = self.superview
+                while let current = view {
+                    if let scroll = current as? UIScrollView { self.probe?.start(scroll);return };view = current.superview
+                }
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Marker { let v = Marker();v.isUserInteractionEnabled = false;v.probe = probe;return v }
+    func updateUIView(_ view: Marker, context: Context) { view.probe = probe }
+}
+
 struct OwnedHistoryPrependUITestRoot: View {
     @StateObject private var anchors = MessageHistoryAnchors()
     @State private var rows: [RemoteIMMessage] = []
@@ -549,16 +610,21 @@ struct OwnedHistoryPrependUITestRoot: View {
     @State private var persistence: LocalChatHistoryPersistence?
     @State private var directory: URL?
     @State private var pageRelease: CheckedContinuation<Void, Never>?
+    @StateObject private var scrollProbe = OwnedHistoryScrollProbe()
+    @State private var probeResult = "pending"
     var body: some View {
         ScrollViewReader { proxy in
             VStack {
                 HStack {
                     Button("Place at A") { if let id = rows.first?.id { proxy.scrollTo(id, anchor: .top) } }
                         .accessibilityIdentifier("owned-prepend-place-A")
-                    Button("Place before edge") { if rows.count > 4 { proxy.scrollTo(rows[4].id, anchor: .top) } }
+                    Button("Place before edge") { scrollProbe.reset();if rows.count > 4 { proxy.scrollTo(rows[4].id, anchor: .top) } }
                         .accessibilityIdentifier("owned-prepend-before-edge")
+                    Button("Place for fling") { scrollProbe.reset();if rows.count > 8 { proxy.scrollTo(rows[8].id, anchor: .top) } }
+                        .accessibilityIdentifier("owned-prepend-fling")
                     Button("Release page") { pageRelease?.resume(); pageRelease = nil }
                         .disabled(pageRelease == nil).accessibilityIdentifier("owned-prepend-release")
+                    Button("Inspect") { probeResult = scrollProbe.result }.accessibilityIdentifier("owned-scroll-inspect")
                     Text("Loaded").accessibilityIdentifier("owned-prepend-loaded").accessibilityValue(String(rows.count))
                 }
                 ScrollView {
@@ -576,9 +642,10 @@ struct OwnedHistoryPrependUITestRoot: View {
                             historyHead: rows.first?.id.uuidString ?? "", historyIsLoading: loading,
                             canLoadEarlier: more && !loading, onUserReachedTop: requestOlder,
                             onNearBottomChanged: { _ in }))
-                    }.padding(16)
+                    }.padding(16).background(OwnedHistoryScrollProbeMarker(probe: scrollProbe))
                 }.accessibilityIdentifier("owned-prepend-timeline")
             }
+            .overlay(alignment: .bottom) { Text(probeResult).font(.caption2).accessibilityIdentifier("owned-scroll-probe") }
         }.task {
             do {
                 let root = FileManager.default.temporaryDirectory.appendingPathComponent("OwnedPrepend-" + UUID().uuidString)
@@ -593,7 +660,7 @@ struct OwnedHistoryPrependUITestRoot: View {
                     peerUserID: "owned-peer", before: nil, limit: 20)
                 rows = page.messages; more = page.hasEarlierMessages
             } catch { rows = [] }
-        }.onDisappear { if let directory { try? FileManager.default.removeItem(at: directory) } }
+        }.onDisappear { scrollProbe.stop();pageRelease?.resume();pageRelease = nil;if let directory { try? FileManager.default.removeItem(at: directory) } }
     }
     private func requestOlder() -> Bool {
         guard !loading, more, let persistence, let first = rows.first else { return false }

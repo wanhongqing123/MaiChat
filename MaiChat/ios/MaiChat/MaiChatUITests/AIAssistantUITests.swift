@@ -2,6 +2,7 @@
 // 驱动真实 iOS 页面检查会话切换、媒体预览、语音层和滚动边界。
 // 使用本机测试账号与无付费素材，并保留关键页面截图供人工验收。
 import XCTest
+import ObjectiveC
 import UIKit
 
 final class AIAssistantUITests: XCTestCase {
@@ -414,6 +415,122 @@ final class AIAssistantUITests: XCTestCase {
         app.buttons["owned-prepend-release"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
         XCTAssertEqual(a.frame.minY, timeline.frame.minY + 16, accuracy: 1)
+    }
+
+    @MainActor func testHistoryFlingHoldsTheUnreadyEdgeAfterFingerRelease() {
+        continueAfterFailure = false
+        let app = XCUIApplication();app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
+        app.launchEnvironment["MAICHAT_OWNED_PREFETCH"] = "1";app.launchEnvironment["MAICHAT_OWNED_PREPEND_HELD"] = "1"
+        app.launch();defer { app.terminate() }
+        let count = app.staticTexts["owned-prepend-loaded"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)], timeout: 8), .completed)
+        app.buttons["owned-prepend-fling"].tap()
+        let timeline = app.scrollViews["owned-prepend-timeline"]
+        timeline.swipeDown(velocity: .fast)
+        app.buttons["owned-scroll-inspect"].tap()
+        let values = app.staticTexts["owned-scroll-probe"].label.components(separatedBy: "|")
+        XCTAssertEqual(values.count, 8);XCTAssertEqual(values[3], "true", "Probe must attach to the actual UIScrollView")
+        let observed = XCTAttachment(string: values.joined(separator: "|"));observed.name = "fling-native-probe";observed.lifetime = .keepAlways;add(observed)
+        XCTAssertGreaterThan(Int(values[0]) ?? 0, 0, "Must exercise actual deceleration")
+        XCTAssertGreaterThan(Double(values[1]) ?? -1, 20, "Finger must leave before reaching the boundary")
+        XCTAssertGreaterThanOrEqual(Double(values[2]) ?? -999, -1, "Unready history must remain at A during post-release deceleration")
+        XCTAssertEqual(count.value as? String, "20")
+        let heldShot = XCTAttachment(screenshot: app.screenshot());heldShot.name = "native-fling-unready-edge-held"
+        heldShot.lifetime = .keepAlways;add(heldShot)
+        app.buttons["owned-prepend-release"].tap()
+    }
+
+    func testInspectOwnedTouchPathDriverAvailability() {
+        var result: [String: [String]] = [:]
+        for name in ["XCPointerEventPath", "XCSynthesizedEventRecord", "XCUIEventGenerator", "XCTRunnerDaemonSession", "XCTestDriver"] {
+            guard let type = NSClassFromString(name) else { result[name] = ["unavailable"];continue }
+            var names: [String] = []
+            for cls in [type, object_getClass(type)].compactMap({ $0 }) {
+                var count: UInt32 = 0
+                if let methods = class_copyMethodList(cls, &count) {
+                    for i in 0..<Int(count) { names.append(NSStringFromSelector(method_getName(methods[i]))) };free(methods)
+                }
+            }
+            result[name] = names
+        }
+        let data = try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        let a = XCTAttachment(data: data, uniformTypeIdentifier: "public.json");a.name = "owned-touch-driver-selectors";a.lifetime = .keepAlways;add(a)
+        XCTAssertNotNil(NSClassFromString("XCPointerEventPath"));XCTAssertNotNil(NSClassFromString("XCSynthesizedEventRecord"))
+    }
+
+    // XCTest's public coordinate drag has only one segment. These selectors
+    // were inspected on the current Apple test runtime; they drive one actual
+    // native touch through the simulator daemon, never product code/UI state.
+    @MainActor private func performOwnedContinuousTouch(_ points: [(CGPoint, Double)]) {
+        let recordClass = NSClassFromString("XCSynthesizedEventRecord")!
+        let pathClass = NSClassFromString("XCPointerEventPath")!
+        let sessionClass = NSClassFromString("XCTRunnerDaemonSession")!
+        typealias ObjCall = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>
+        typealias NameInit = @convention(c) (AnyObject, Selector, NSString, Int) -> Unmanaged<AnyObject>
+        typealias PathInit = @convention(c) (AnyObject, Selector, CGPoint, Double) -> Unmanaged<AnyObject>
+        typealias Move = @convention(c) (AnyObject, Selector, CGPoint, Double) -> Void
+        typealias Lift = @convention(c) (AnyObject, Selector, Double) -> Void
+        func imp(_ receiver: AnyObject, _ name: String) -> IMP {
+            class_getMethodImplementation(object_getClass(receiver), NSSelectorFromString(name))!
+        }
+        let rawRecord = class_createInstance(recordClass, 0)! as AnyObject
+        let record = unsafeBitCast(imp(rawRecord, "initWithName:interfaceOrientation:"), to: NameInit.self)(
+            rawRecord, NSSelectorFromString("initWithName:interfaceOrientation:"), "Owned single continuous reverse", 1).takeUnretainedValue()
+        let rawPath = class_createInstance(pathClass, 0)! as AnyObject
+        let path = unsafeBitCast(imp(rawPath, "initForTouchAtPoint:offset:"), to: PathInit.self)(
+            rawPath, NSSelectorFromString("initForTouchAtPoint:offset:"), points[0].0, points[0].1).takeUnretainedValue()
+        let move = unsafeBitCast(imp(path, "moveToPoint:atOffset:"), to: Move.self)
+        // Touch events have timestamps, not an interpolated duration. Supply
+        // the actual intermediate samples so the first leg is a pan rather
+        // than a stationary long press followed by a jump.
+        for (a, b) in zip(points, points.dropFirst()) {
+            let steps = max(1, Int(ceil((b.1 - a.1) * 60)))
+            for step in 1...steps {
+                let f = Double(step) / Double(steps)
+                let point = CGPoint(x: a.0.x + (b.0.x - a.0.x) * f, y: a.0.y + (b.0.y - a.0.y) * f)
+                move(path, NSSelectorFromString("moveToPoint:atOffset:"), point, a.1 + (b.1 - a.1) * f)
+            }
+        }
+        unsafeBitCast(imp(path, "liftUpAtOffset:"), to: Lift.self)(path, NSSelectorFromString("liftUpAtOffset:"), points.last!.1 + 0.15)
+        (record as! NSObject).perform(NSSelectorFromString("addPointerEventPath:"), with: path)
+        let session = unsafeBitCast(imp(sessionClass as AnyObject, "sharedSession"), to: ObjCall.self)(
+            sessionClass as AnyObject, NSSelectorFromString("sharedSession")).takeUnretainedValue() as! NSObject
+        let done = expectation(description: "Owned one-touch HID path delivered")
+        var success = false
+        let completion: @convention(block) (Bool, NSError?) -> Void = { ok, _ in success = ok;done.fulfill() }
+        session.perform(NSSelectorFromString("synthesizeEvent:completion:"), with: record, with: completion as AnyObject)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed);XCTAssertTrue(success)
+    }
+
+    @MainActor func testSamePanReverseToLatestStillFollowsRealIncoming() {
+        continueAfterFailure = false
+        let app = XCUIApplication();app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] = "1"
+        app.launchEnvironment["MAICHAT_IM_REVERSE_INCOMING"] = "1"
+        app.launchEnvironment["MAICHAT_HISTORY_TRACE"] = "1"
+        app.launch();defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["im-history-page-count"].waitForExistence(timeout: 20))
+        app.buttons["im-conversation-im-test-peer"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "ready"),
+            object: app.staticTexts["owned-private-arrival"])], timeout: 8), .completed,
+            "Initial navigation correction must finish before this steady-state gesture control")
+        let timeline = app.scrollViews["im-message-timeline"]
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.55)).screenPoint
+        let mid = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.85)).screenPoint
+        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.12)).screenPoint
+        performOwnedContinuousTouch([(start, 0), (mid, 0.45), (mid, 0.8), (end, 1.45), (end, 1.8)])
+        XCTAssertEqual(app.staticTexts["im-history-page-count"].label, "IM 已加载 40 条", "The same touch must really have initiated prefetch")
+        app.buttons["owned-history-incoming"].tap()
+        let incoming = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED AFTER REVERSE INCOMING")).firstMatch
+        XCTAssertTrue(incoming.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["owned-private-reading-mode"].label, "latest",
+                       "One continuous reversal must restore the ordinary private IM follow state")
+        XCTAssertLessThanOrEqual(incoming.frame.maxY, app.textViews["message-composer-text-view"].frame.minY - 10,
+            "Returning to latest in the same touch must restore auto-follow without an explicit send/cancel")
+        let shot = XCTAttachment(screenshot: app.screenshot());shot.name = "same-native-pan-reverse-real-incoming-latest"
+        shot.lifetime = .keepAlways;add(shot)
     }
 
     @MainActor func testLocalGroupCachedFortyCanExpandAgainAfterReentry() {
