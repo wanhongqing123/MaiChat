@@ -53,7 +53,7 @@ public:
         // Source adapters fill the ordinary values below with real source IDs.
         QString logicalMessageId;
         QString timestamp;
-        QJsonObject toolCard;
+        std::shared_ptr<const RemoteIMToolCardPresentation> toolCard;
         std::optional<ConversationToolPresentation> tool;
         std::optional<Quote> quote;
         std::optional<Permission> permission;
@@ -100,7 +100,7 @@ public:
     void updateText(const QString& source);
     // Update the existing disclosure/detail widgets, keeping their expansion
     // and widget identities. No tool is executed from this projection.
-    void updateToolCard(const QJsonObject& card);
+    void updateToolCard(std::shared_ptr<const RemoteIMToolCardPresentation> card);
     void updateToolPresentation(const ConversationToolPresentation& tool);
     void setAvailableWidth(int width);
     // Rebind retained A→B→A pages without rebuilding content. Leases previously

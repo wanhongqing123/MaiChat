@@ -7,6 +7,7 @@
 #include <QMetaType>
 #include <QString>
 #include <QUuid>
+#include "model/RemoteIMToolCardPresentation.h"
 
 enum class RemoteIMMessageDirection {
     Incoming,
@@ -210,6 +211,7 @@ struct RemoteIMMessage {
     quint64 toolFrameGeneration = 0;
     QString toolCardJson;
     bool hasToolCard = false;
+    std::shared_ptr<const RemoteIMToolCardPresentation> toolCardPresentation;
 };
 
 Q_DECLARE_METATYPE(RemoteIMMessage)

@@ -225,6 +225,93 @@ QByteArray RemoteIMApplication::prepareAvatarJpeg(const QString &path) {
     return bytes;
 }
 
+// The same reducer is accessed only by the existing single persistence lane.
+// Accepted jobs retain it independently of the QObject/UI lifetime.
+class RemoteIMToolPersistenceState {
+public:
+    MaiRemoteToolEvents reducer;
+    QString scope;
+    std::shared_ptr<std::atomic_bool> needsRestore = std::make_shared<std::atomic_bool>(true);
+};
+
+struct RemoteIMToolWorkResult {
+    struct Update { RemoteIMMessage message; QString peer; bool live = false; bool inserted = false; };
+    QList<Update> updates;
+};
+
+namespace {
+LocalMessagePersistenceResult persistRemoteToolCard(RemoteIMToolPersistenceState& state, LocalMessageDatabase* writer,
+    const QString& scope, const RemoteIMMessage& source, const MaiRemoteToolEvents::Result& merged,
+    bool live, RemoteIMToolWorkResult& result) {
+    if (!merged.cardJson || merged.cardKey.empty())
+        return {false, false, QStringLiteral("tool_card_missing")};
+    RemoteIMMessage card;
+    card.id = QString::fromStdString(merged.cardKey);
+    card.fromUserId = source.fromUserId;
+    card.toUserId = source.toUserId;
+    card.direction = source.direction;
+    card.status = RemoteIMMessageStatus::Received;
+    card.origin = RemoteIMMessageOrigin::Machine;
+    card.hasToolCard = true;
+    card.toolCardJson = QString::fromStdString(*merged.cardJson);
+    card.toolCardPresentation = prepareRemoteIMToolCardPresentation(card.toolCardJson);
+    if (!card.toolCardPresentation) return {false, false, QStringLiteral("tool_card_invalid_presentation")};
+    const auto& data = card.toolCardPresentation->card;
+    card.text = QStringLiteral("[工具] ") + data.value(QStringLiteral("title")).toString();
+    card.createdAtMillis = source.createdAtMillis > 0 ? source.createdAtMillis :
+        static_cast<qint64>(data.value(QStringLiteral("createdAtMs")).toDouble());
+    const QString peer = peerOf(source);
+    const auto frame = QJsonDocument::fromJson(source.toolFrameJson.toUtf8()).object();
+    // Confirm the contact before the canonical transaction can remove its raw
+    // transfer. A contact failure must retain those committed fragments so the
+    // next restore/replay can still produce a visible card.
+    if (writer && !writer->upsertContact({peer, peer})) {
+        state.needsRestore->store(true);
+        return {false, false, QStringLiteral("tool_contact_persistence_failed")};
+    }
+    const auto receipt = writer ? writer->upsertToolCard(scope, peer,
+        frame.value(QStringLiteral("transferId")).toString(), card) :
+        LocalMessagePersistenceResult{true, merged.isNewCard, {}};
+    if (!receipt.ok || !receipt.applied) {
+        state.needsRestore->store(true);
+        return receipt;
+    }
+    result.updates.append({card, peer, live, receipt.inserted});
+    return receipt;
+}
+
+LocalMessagePersistenceResult restoreRemoteToolState(RemoteIMToolPersistenceState& state, LocalMessageDatabase* writer,
+    const QString& scope, const QString& owner, RemoteIMToolWorkResult& result) {
+    if (state.scope == scope && !state.needsRestore->load()) return {true, false, {}};
+    state.reducer.clear();
+    state.scope.clear();
+    state.needsRestore->store(true);
+    if (writer) {
+        const auto rows = writer->loadToolRestore(scope);
+        if (!rows.ok) return {false, false, rows.error};
+        for (const auto& message : rows.cards) {
+            const auto restored = state.reducer.restoreCard(scope.toStdString(), peerOf(message).toStdString(),
+                                                            message.toolCardJson.toStdString());
+            if (restored.status == MaiRemoteToolEvents::Status::Invalid ||
+                restored.status == MaiRemoteToolEvents::Status::LimitExceeded)
+                return {false, false, QStringLiteral("tool_card_restore_invalid")};
+        }
+        for (const auto& message : rows.frames) {
+            if (message.toUserId != owner || message.fromUserId == owner) continue;
+            const auto merged = state.reducer.processFrame(scope.toStdString(), peerOf(message).toStdString(),
+                message.toolFrameJson.toStdString(), QDateTime::currentMSecsSinceEpoch());
+            if (merged.status == MaiRemoteToolEvents::Status::Updated && merged.cardJson) {
+                const auto saved = persistRemoteToolCard(state, writer, scope, message, merged, false, result);
+                if (!saved.ok || !saved.applied) return saved;
+            }
+        }
+    }
+    state.scope = scope;
+    state.needsRestore->store(false);
+    return {true, false, {}};
+}
+} // namespace
+
 RemoteIMContact RemoteIMApplication::selfProfile() const {
     if (selfProfile_.userId == state_.ownerUserId()) return selfProfile_;
     return RemoteIMContact{state_.ownerUserId(), state_.ownerUserId()};
@@ -235,7 +322,7 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
                                          std::unique_ptr<LocalMessageDatabase> database,
                                          QObject* parent)
     : QObject(parent), state_(std::move(ownerUserId)), client_(std::move(client)), database_(std::move(database)),
-      toolEvents_(std::make_unique<MaiRemoteToolEvents>()) {
+      toolPersistence_(std::make_shared<RemoteIMToolPersistenceState>()) {
     if (!client_) {
         throw std::invalid_argument("RemoteIMClient is required");
     }
@@ -1622,8 +1709,7 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
     const quint64 generation = ++connectionGeneration_;
     messageQueryGeneration_->fetch_add(1);
     connected_ = false;
-    toolEvents_->clear();
-    restoredToolScope_.clear();
+    resetToolState();
     const QString requestedToolScope = toolAccountScope(sdkAppId > 0 ? quint64(sdkAppId) : 0, state_.ownerUserId());
     if (displayedToolScope_ != requestedToolScope) {
         state_.removeToolCards();
@@ -1652,21 +1738,22 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
             self->connected_ = ok;
             if (ok) {
                 const auto scope = self->currentToolScope();
-                self->restoreToolEvents(scope);
-                // Tool persistence errors may synchronously disconnect, reconnect
-                // or destroy the application through an errorMessage slot.
-                if (!self || !self->isToolContextCurrent(generation, scope)) return;
-                self->requestLocalMetadata();
+                self->restoreToolEvents(scope, [self, generation, scope](bool restored) {
+                    // Error observers may delete, disconnect or reconnect even
+                    // the same account. Only this successful restore may ready it.
+                    if (!self || !restored || !self->isToolContextCurrent(generation, scope)) return;
+                    self->requestLocalMetadata();
+                    emit self->connectionChanged(true);
+                    if (!self || !self->isToolContextCurrent(generation, scope)) return;
+                    self->refreshGroups();
+                    if (!self || !self->isToolContextCurrent(generation, scope)) return;
+                    self->refreshFriendList();
+                });
+                return;
             }
-            emit self->connectionChanged(ok);
-            if (!self || self->connectionGeneration_ != generation || self->disconnecting_ ||
-                (ok && !self->connectionReady())) return;
-            if (ok) {
-                self->refreshGroups();
-                if (!self || self->connectionGeneration_ != generation || !self->connectionReady()) return;
-                self->refreshFriendList();
-            }
-            if (self && !ok) emit self->errorMessage(error.isEmpty() ? QStringLiteral("IM 连接失败") : error);
+            emit self->connectionChanged(false);
+            if (self && self->connectionGeneration_ == generation)
+                emit self->errorMessage(error.isEmpty() ? QStringLiteral("IM 连接失败") : error);
         }, Qt::AutoConnection);
     });
 }
@@ -1682,8 +1769,7 @@ void RemoteIMApplication::disconnectFromService(RemoteIMCompletion completion) {
     if (completion) disconnectCallbacks_.push_back(std::move(completion));
     if (disconnecting_) return;
     disconnecting_ = true;
-    toolEvents_->clear();
-    restoredToolScope_.clear();
+    resetToolState();
     ++connectionGeneration_;
     messageQueryGeneration_->fetch_add(1);
     const QPointer<RemoteIMApplication> self(this);
@@ -2127,8 +2213,17 @@ void RemoteIMApplication::clearMessagesWith(const QString& userId) {
     const QString peerId = userId.trimmed();
     if (peerId.isEmpty()) return;
     state_.removeMessagesWith(peerId);
-    toolEvents_->clearPeer(currentToolScope().toStdString(), peerId.toStdString());
-    queuePrivateMutation([peerId](LocalMessageDatabase& writer) { return writer.removeMessagesForPeer(peerId); });
+    auto reducer = toolPersistence_;
+    const QString scope = currentToolScope();
+    queuePrivateMutation([peerId, scope, reducer](LocalMessageDatabase& writer) {
+        const bool ok = writer.removeMessagesForPeer(peerId);
+        if (ok) reducer->reducer.clearPeer(scope.toStdString(), peerId.toStdString());
+        else reducer->needsRestore->store(true);
+        return ok;
+    });
+    if (!database_) messagePersistencePool_->start([peerId, scope, reducer] {
+        reducer->reducer.clearPeer(scope.toStdString(), peerId.toStdString());
+    });
     // Reject any queued read from before this clear; it must not reinsert rows.
     ++historyPeerEpochs_[peerId];
     recentHistoryLoadedPeers_.insert(peerId);
@@ -3038,8 +3133,7 @@ void RemoteIMApplication::bindClientSignals() {
         emit incomingMessageArrived(fromUserId.trimmed(), received);
     });
     connect(client_.get(), &RemoteIMClient::disconnected, this, [this] {
-        toolEvents_->clear();
-        restoredToolScope_.clear();
+        resetToolState();
         setHumanTypingActive(false);
         for (QTimer* timer : activityExpiryTimers_) timer->deleteLater();
         activityExpiryTimers_.clear();
@@ -3062,121 +3156,158 @@ bool RemoteIMApplication::isToolContextCurrent(quint64 generation, const QString
            !scope.isEmpty() && currentToolScope() == scope;
 }
 
-bool RemoteIMApplication::restoreToolEvents(const QString& scope) {
-    const QPointer<RemoteIMApplication> self(this);
-    const quint64 generation = connectionGeneration_;
-    if (!isToolContextCurrent(generation, scope)) return false;
-    if (restoredToolScope_ == scope) return true;
-    toolEvents_->clear();
-    restoredToolScope_ = scope;
-    if (!database_) return true;
-    database_->setToolScope(scope);
-    // This restores reducer state only; regular message pages remain lazy.
-    for (const auto& message : database_->loadToolCards()) {
-        const auto peer = peerOf(message);
-        toolEvents_->restoreCard(scope.toStdString(), peer.toStdString(), message.toolCardJson.toStdString());
-    }
-    for (const auto& message : database_->loadToolFrames(scope)) {
-        if (message.toUserId != state_.ownerUserId() || message.fromUserId == state_.ownerUserId()) continue;
-        const auto peer = peerOf(message);
-        const auto merged = toolEvents_->processFrame(scope.toStdString(), peer.toStdString(),
-            message.toolFrameJson.toStdString(), QDateTime::currentMSecsSinceEpoch());
-        if (merged.status == MaiRemoteToolEvents::Status::Updated && merged.cardJson) {
-            const bool applied = applyToolCard(scope, peer, message, QString::fromStdString(merged.cardKey),
-                QString::fromStdString(*merged.cardJson), merged.isNewCard, false);
-            // Do not advance the old restore iterator after a signal changed its
-            // application lifetime or even the generation of the same account.
-            if (!self || !self->isToolContextCurrent(generation, scope) || !applied) return false;
-        }
-    }
-    return true;
+void RemoteIMApplication::resetToolState() {
+    auto state = toolPersistence_;
+    messagePersistencePool_->start([state] {
+        state->reducer.clear();
+        state->scope.clear();
+        state->needsRestore->store(true);
+    });
 }
 
-bool RemoteIMApplication::applyToolCard(const QString& scope, const QString& peer,
-    const RemoteIMMessage& source, const QString& cardKey, const QString& cardJson,
-    bool isNewCard, bool live) {
-    if (cardKey.isEmpty() || cardJson.isEmpty()) return false;
-    // Build a display-only DTO; wire envelopes cannot smuggle approvals, quotes
-    // or attachments onto a tool card through unrelated cloud metadata.
-    RemoteIMMessage card;
-    card.fromUserId = source.fromUserId;
-    card.toUserId = source.toUserId;
-    card.direction = source.direction;
-    card.status = RemoteIMMessageStatus::Received;
-    card.id = cardKey;
-    card.hasToolFrame = false;
-    card.toolFrameJson.clear();
-    card.toolFrameGeneration = 0;
-    card.hasToolCard = true;
-    card.toolCardJson = cardJson;
-    card.origin = RemoteIMMessageOrigin::Machine;
-    const auto data = QJsonDocument::fromJson(card.toolCardJson.toUtf8()).object();
-    card.text = QStringLiteral("[工具] ") + data.value(QStringLiteral("title")).toString();
-    // Conversation order follows the SDK message time; reducer TTLs use the
-    // trusted local clock so a remote timestamp cannot retain fragments forever.
-    card.createdAtMillis = source.createdAtMillis > 0 ? source.createdAtMillis :
-        static_cast<qint64>(data.value(QStringLiteral("createdAtMs")).toDouble());
-    const auto frame = QJsonDocument::fromJson(source.toolFrameJson.toUtf8()).object();
-    const auto receipt = database_ ? database_->upsertToolCard(scope, peer,
-        frame.value(QStringLiteral("transferId")).toString(), card) :
-        LocalMessagePersistenceResult{true, isNewCard, {}};
+void RemoteIMApplication::queueToolWork(
+    std::function<LocalMessagePersistenceResult(LocalMessageDatabase*)> work,
+    std::function<void(const LocalMessagePersistenceResult&)> completion) {
+    auto state = toolPersistence_;
+    if (database_) {
+        queuePersistence([work = std::move(work)](LocalMessageDatabase& writer) { return work(&writer); },
+                         std::move(completion), {}, state->needsRestore);
+        return;
+    }
+    // Memory-only clients still use the same reducer lane; no fake database or
+    // second persistence executor is introduced for this ordinary API boundary.
+    auto* watcher = new QFutureWatcher<LocalMessagePersistenceResult>(this);
+    connect(watcher, &QFutureWatcher<LocalMessagePersistenceResult>::finished, this,
+        [watcher, completion = std::move(completion)] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            if (completion) completion(result);
+        });
+    watcher->setFuture(QtConcurrent::run(messagePersistencePool_, [state, work = std::move(work)] {
+        const auto result = work(nullptr);
+        if (!result.ok) state->needsRestore->store(true);
+        return result;
+    }));
+}
+
+bool RemoteIMApplication::publishToolResult(const RemoteIMToolWorkResult& result,
+    const LocalMessagePersistenceResult& receipt, quint64 generation, quint64 query,
+    const AccountProfile& profile, const QString& scope, const QHash<QString, quint64>& peerEpochs) {
+    const auto current = currentAccountProfile();
+    if (!isToolContextCurrent(generation, scope) || query != messageQueryGeneration_->load() ||
+        current.loggedIn != profile.loggedIn || current.accountId != profile.accountId ||
+        current.imUserId != profile.imUserId) return false;
+    const QPointer<RemoteIMApplication> self(this);
     if (!receipt.ok) {
-        // Persisted raw parts can be retried on the next message/connection.
-        toolEvents_->clear();
-        restoredToolScope_.clear();
-        emit errorMessage(QStringLiteral("工具消息未能保存到本地，请检查可用存储空间"));
+        emit errorMessage(QStringLiteral("工具消息未能保存或恢复，请检查可用存储空间"));
         return false;
     }
-    if (!receipt.applied) {
-        toolEvents_->clear();
-        restoredToolScope_.clear();
-        return true;
+    if (!receipt.applied) return true;
+    bool changed = false;
+    for (const auto& update : result.updates) {
+        if (historyPeerEpochs_.value(update.peer) != peerEpochs.value(update.peer)) continue;
+        state_.upsertContact({update.peer, update.peer});
+        state_.upsertToolCard(update.message, update.live, update.inserted);
+        changed = true;
     }
-    state_.upsertContact(RemoteIMContact{peer, peer});
-    persistContact(RemoteIMContact{peer, peer});
-    state_.upsertToolCard(card, live, receipt.inserted);
-    return true;
+    if (changed) emit stateChanged();
+    return self && isToolContextCurrent(generation, scope) && query == messageQueryGeneration_->load();
 }
 
-void RemoteIMApplication::ingestToolFrame(const RemoteIMMessage& message, bool live) {
+void RemoteIMApplication::restoreToolEvents(const QString& scope, std::function<void(bool)> completion) {
+    const auto generation = connectionGeneration_;
+    if (!isToolContextCurrent(generation, scope)) {
+        if (completion) completion(false);
+        return;
+    }
+    const auto query = messageQueryGeneration_->load();
+    const auto profile = currentAccountProfile();
+    const auto peerEpochs = historyPeerEpochs_;
+    const QString owner = state_.ownerUserId();
+    auto reducer = toolPersistence_;
+    auto result = std::make_shared<RemoteIMToolWorkResult>();
     const QPointer<RemoteIMApplication> self(this);
-    const quint64 generation = connectionGeneration_;
+    queueToolWork([reducer, result, scope, owner](LocalMessageDatabase* writer) {
+        return restoreRemoteToolState(*reducer, writer, scope, owner, *result);
+    }, [this, self, result, generation, query, profile, scope, peerEpochs,
+        completion = std::move(completion)](const LocalMessagePersistenceResult& receipt) {
+        const bool current = publishToolResult(*result, receipt, generation, query, profile, scope, peerEpochs);
+        if (self && completion) completion(current && receipt.ok);
+    });
+}
+
+void RemoteIMApplication::ingestToolFrame(const RemoteIMMessage& message, bool live, std::function<void()> completion) {
+    const auto generation = connectionGeneration_;
     const auto scope = currentToolScope();
     RemoteIMClient::LiveMetadataBoundary boundary;
     client_->withLiveMetadataBoundary([&](auto value) { boundary = value; });
     if (!connectionReady() || scope.isEmpty() || message.direction != RemoteIMMessageDirection::Incoming ||
         message.toUserId != state_.ownerUserId() || message.fromUserId == state_.ownerUserId() ||
         (message.toolFrameGeneration && message.toolFrameGeneration != boundary.generation) ||
-        (client_->hasExplicitLiveReadiness() && message.toolFrameGeneration != boundary.generation)) return;
-    const auto peer = peerOf(message);
-    if (peer.isEmpty()) return;
-    if (!restoreToolEvents(scope)) return;
-    if (!self || !self->isToolContextCurrent(generation, scope)) return;
-    const auto merged = toolEvents_->processFrame(scope.toStdString(), peer.toStdString(),
-        message.toolFrameJson.toStdString(), QDateTime::currentMSecsSinceEpoch());
-    if (merged.status != MaiRemoteToolEvents::Status::Partial &&
-        merged.status != MaiRemoteToolEvents::Status::Updated) return;
-    if (database_ && !database_->persistToolFrame(scope, peer, message)) {
-        toolEvents_->clear();
-        restoredToolScope_.clear();
-        emit errorMessage(QStringLiteral("工具消息片段未能保存到本地，请检查可用存储空间"));
+        (client_->hasExplicitLiveReadiness() && message.toolFrameGeneration != boundary.generation)) {
+        if (completion) QTimer::singleShot(0, this, std::move(completion));
         return;
     }
-    if (merged.status == MaiRemoteToolEvents::Status::Updated && merged.cardJson)
-        applyToolCard(scope, peer, message, QString::fromStdString(merged.cardKey),
-            QString::fromStdString(*merged.cardJson), merged.isNewCard, live);
+    const QString peer = peerOf(message);
+    if (peer.isEmpty()) {
+        if (completion) QTimer::singleShot(0, this, std::move(completion));
+        return;
+    }
+    const auto query = messageQueryGeneration_->load();
+    const auto profile = currentAccountProfile();
+    const auto peerEpochs = historyPeerEpochs_;
+    const QString owner = state_.ownerUserId();
+    auto reducer = toolPersistence_;
+    auto result = std::make_shared<RemoteIMToolWorkResult>();
+    const QPointer<RemoteIMApplication> self(this);
+    queueToolWork([reducer, result, scope, peer, owner, message, live](LocalMessageDatabase* writer) {
+        const auto restored = restoreRemoteToolState(*reducer, writer, scope, owner, *result);
+        if (!restored.ok || !restored.applied) return restored;
+        const auto merged = reducer->reducer.processFrame(scope.toStdString(), peer.toStdString(),
+            message.toolFrameJson.toStdString(), QDateTime::currentMSecsSinceEpoch());
+        if (merged.status != MaiRemoteToolEvents::Status::Partial && merged.status != MaiRemoteToolEvents::Status::Updated)
+            return LocalMessagePersistenceResult{true, false, {}};
+        if (writer && !writer->persistToolFrame(scope, peer, message))
+            return LocalMessagePersistenceResult{false, false, QStringLiteral("tool_frame_persistence_failed")};
+        if (merged.status == MaiRemoteToolEvents::Status::Updated && merged.cardJson)
+            return persistRemoteToolCard(*reducer, writer, scope, message, merged, live, *result);
+        return LocalMessagePersistenceResult{true, false, {}};
+    }, [this, self, result, generation, query, profile, scope, peerEpochs,
+        completion = std::move(completion)](const LocalMessagePersistenceResult& receipt) {
+        publishToolResult(*result, receipt, generation, query, profile, scope, peerEpochs);
+        // A tool error may synchronously destroy or rebind the application.
+        // The batch owner revalidates its captured authority before its tail.
+        if (self && completion) completion();
+    });
 }
 
-void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages, bool live) {
+void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
+    std::shared_ptr<const QHash<QString, quint64>> peerEpochs) {
     const QPointer<RemoteIMApplication> lifetime(this);
     const quint64 generation = connectionGeneration_;
-    for (const RemoteIMMessage& message : messages) {
+    const auto batchQuery = messageQueryGeneration_->load();
+    const auto batchProfile = currentAccountProfile();
+    const auto batchAccount = client_->currentAccount();
+    // A continuation retains admission from this original SDK batch. A clear
+    // cannot grant its old tail a new peer epoch; unrelated peers remain valid.
+    if (!peerEpochs) peerEpochs = std::make_shared<QHash<QString, quint64>>(historyPeerEpochs_);
+    for (qsizetype index = 0; index < messages.size(); ++index) {
+        const RemoteIMMessage& message = messages.at(index);
+        const QString admissionPeer = peerOf(message);
+        const bool peerCurrent = historyPeerEpochs_.value(admissionPeer) == peerEpochs->value(admissionPeer);
         if (message.hasToolFrame) {
-            ingestToolFrame(message, live);
-            // A failed tool write may close the app synchronously. Stop the old
-            // batch before the next row or the final stateChanged notification.
-            if (!lifetime || lifetime->connectionGeneration_ != generation || !lifetime->connectionReady()) return;
-            continue;
+            if (!peerCurrent) continue;
+            const auto tail = messages.mid(index + 1);
+            ingestToolFrame(message, live, [lifetime, generation, batchQuery, batchProfile, batchAccount, peerEpochs, tail, live] {
+                if (!lifetime || lifetime->connectionGeneration_ != generation ||
+                    lifetime->messageQueryGeneration_->load() != batchQuery || !lifetime->connectionReady() ||
+                    lifetime->client_->currentAccount() != batchAccount) return;
+                const auto current = lifetime->currentAccountProfile();
+                if (current.loggedIn != batchProfile.loggedIn || current.accountId != batchProfile.accountId ||
+                    current.imUserId != batchProfile.imUserId) return;
+                if (!tail.isEmpty()) lifetime->ingestMessages(tail, live, peerEpochs);
+            });
+            return;
         }
         // Only the shared reducer may create canonical cards. SDK/application
         // callers cannot smuggle a prebuilt row into history or Agent admission.
@@ -3187,6 +3318,7 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
             if (live) emit remoteDesktopSignalReceived(message.fromUserId, message.text);
             continue;
         }
+        if (!peerCurrent) continue;
         const QString peerId = peerOf(message);
         if (peerId.isEmpty()) continue;
         const auto announced = announcedMessageEpochs_.constFind(message.id);
@@ -3230,5 +3362,6 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
         }, QStringLiteral("消息未能保存到本地，请检查存储空间后重试。"));
         if (!lifetime) return;
     }
-    emit stateChanged();
+    // Ordinary rows and tool updates emit only after their actual publication.
+    // Queue admission alone must not refresh a batch whose tool error can close it.
 }

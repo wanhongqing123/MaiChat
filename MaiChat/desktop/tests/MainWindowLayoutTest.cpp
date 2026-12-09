@@ -7767,8 +7767,10 @@ void MainWindowLayoutTest::remoteImToolCardUpdatesInPlaceAndRetainsDisclosure() 
     QVERIFY(card->height() < UiZoom::s(80));
     if (recordVideo) QTest::qWait(5000);
     RemoteIMToolCardWidget tooltipProbe("owned-tooltip");
-    tooltipProbe.setCard({{"toolType", "commandExecution"}, {"phase", "running"},
-        {"item", QJsonObject{{"command", "echo a & <img src=file:///private/owned-fixture>"}}}});
+    tooltipProbe.setPreparedCard(prepareRemoteIMToolCardPresentation(QString::fromUtf8(QJsonDocument(
+        QJsonObject{{"toolType", "commandExecution"}, {"phase", "running"},
+            {"item", QJsonObject{{"command", "echo a & <img src=file:///private/owned-fixture>"}}}})
+        .toJson(QJsonDocument::Compact))));
     const QString tooltip = tooltipProbe.disclosureButton()->toolTip();
     QVERIFY(tooltip.contains(QStringLiteral("Shell")));
     QVERIFY(!tooltip.contains(QStringLiteral("&lt;img")));
@@ -8102,7 +8104,10 @@ void MainWindowLayoutTest::remoteImToolGroupsRespectTextTurnAndPeerBoundaries() 
     QCOMPARE(currentImToolGroupSummaries(window).size(), 3);
     int visibleLegacy = 0;
     for (auto* card : currentImToolCards(window))
-        if (card->id().startsWith(QStringLiteral("legacy-group-card-")) && card->isVisible()) ++visibleLegacy;
+        if (card->id().startsWith(QStringLiteral("legacy-group-card-")) && card->isVisible()) {
+            ++visibleLegacy;
+            QCOMPARE(card->card().value(QStringLiteral("output")).toString(), QStringLiteral("42"));
+        }
     QCOMPARE(visibleLegacy, 2);
 }
 
@@ -8192,6 +8197,11 @@ void MainWindowLayoutTest::clickingQuoteExpandsAndFindsAHiddenToolGroupMember() 
     quote.kind = QStringLiteral("text");
     app.sendText(QStringLiteral("Owned quote navigation fixture"), quote, true);
     QTRY_COMPARE(app.chatState().messageCountWith("peer"), 37);
+    // This case navigates stable history, not the pending-send timeline. Fake
+    // ACK time normalization is published only after the actual durable receipt.
+    QTRY_VERIFY(app.chatState().messagesWith("peer").last().hasQuote &&
+                app.chatState().messagesWith("peer").last().status == RemoteIMMessageStatus::Sent &&
+                app.chatState().messagesWith("peer").last().quote.msgId == target.id);
     MainWindow window(app);
     window.resize(1100, 760);
     window.show();
@@ -8208,7 +8218,7 @@ void MainWindowLayoutTest::clickingQuoteExpandsAndFindsAHiddenToolGroupMember() 
     auto* block = window.findChild<QWidget*>(QStringLiteral("messageQuoteBlock"));
     auto* scroll = window.findChild<QScrollArea*>(QStringLiteral("messageScroll"));
     QVERIFY(block && scroll);
-    QCOMPARE(block->property("quoteMsgId").toString(), target.id);
+    QCOMPARE(block->property("quoteTargetId").toString(), target.id);
     QTRY_VERIFY(block->isVisible() && block->height() > 0);
     scroll->ensureWidgetVisible(block);
     QTRY_VERIFY(QRect(block->mapTo(scroll->viewport(), QPoint()), block->size()).intersects(scroll->viewport()->rect()));

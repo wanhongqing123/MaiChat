@@ -56,5 +56,6 @@ inline RemoteIMMessage remoteToolCard(const QString& scope, const QString& key,
         {"peerId", "peer"}, {"cardKey", key}, {"sourceSessionId", "source-session"},
         {"sequence", sequence}, {"completed", completed}, {"output", "42"}
     }).toJson(QJsonDocument::Compact));
+    card.toolCardPresentation = prepareRemoteIMToolCardPresentation(card.toolCardJson);
     return card;
 }

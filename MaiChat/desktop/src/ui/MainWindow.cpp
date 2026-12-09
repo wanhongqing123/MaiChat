@@ -6446,12 +6446,12 @@ QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
     imToolCardPresentationPeer_ = peer;
   }
   auto found = imToolCardPresentationById_.find(message.id);
-  if (found != imToolCardPresentationById_.end() && found->json == message.toolCardJson)
+  if (found != imToolCardPresentationById_.end() && found->prepared == message.toolCardPresentation)
     return found->card;
 
   ImToolCardPresentation presentation;
-  presentation.json = message.toolCardJson;
-  presentation.card = QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object();
+  presentation.prepared = message.toolCardPresentation;
+  presentation.card = message.toolCardPresentation ? message.toolCardPresentation->card : QJsonObject{};
   const auto &card = presentation.card;
   const QStringList fields{QStringLiteral("scopeKey"), QStringLiteral("peerId"),
                            QStringLiteral("sourceSessionId"), QStringLiteral("threadId"),
@@ -6758,7 +6758,7 @@ void MainWindow::applyIncrementalMessageUpdate(
       // 工具增量只更新原卡片；保留展开状态、选择和滚动，不重建消息行。
       if (message.hasToolCard) {
         if (auto *card = existing->findChild<RemoteIMToolCardWidget *>()) {
-          card->setCard(cachedImToolCardData(message));
+          card->setPreparedCard(message.toolCardPresentation);
           continue;
         }
       }
@@ -7860,7 +7860,7 @@ QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
     presentation.message = message;
     presentation.logicalMessageId = message.id;
     presentation.timestamp = messageTimeText(message);
-    presentation.toolCard = message.hasToolCard ? cachedImToolCardData(message) : QJsonObject{};
+    presentation.toolCard = message.toolCardPresentation;
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
     if (message.hasQuote && !message.quote.digest.isEmpty())
         presentation.quote =

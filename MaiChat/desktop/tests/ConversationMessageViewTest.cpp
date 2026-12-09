@@ -633,7 +633,7 @@ void ConversationMessageViewTest::pendingImageHasAnExplicitStablePlaceholder() {
 void ConversationMessageViewTest::typedToolFieldsUseTheHostPagingBoundary() {
     auto value = textPresentation();
     QVERIFY(!value.message.hasToolCard);
-    QVERIFY(value.toolCard.isEmpty());
+    QVERIFY(!value.toolCard);
     ConversationToolPresentation tool;
     tool.messageId = "msg_real_source";
     tool.partId = "prt_real_source";
@@ -1127,10 +1127,12 @@ void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
     value.quote =
         ConversationMessageView::Quote{QStringLiteral("original-owned"), {}, QStringLiteral("original snapshot")};
     value.message.hasToolCard = true;
-    value.toolCard =
+    const QJsonObject cardData =
         QJsonObject{{QStringLiteral("toolType"), QStringLiteral("commandExecution")},
                     {QStringLiteral("item"), QJsonObject{{QStringLiteral("command"), QStringLiteral("owned command")},
                                                          {QStringLiteral("status"), QStringLiteral("completed")}}}};
+    value.toolCard = prepareRemoteIMToolCardPresentation(
+        QString::fromUtf8(QJsonDocument(cardData).toJson(QJsonDocument::Compact)));
     int expansions = 0;
     ConversationMessageView::Actions actions;
     actions.isCurrent = [] { return true; };
@@ -1141,15 +1143,16 @@ void ConversationMessageViewTest::quoteAndToolDisclosureAreOwnedByTheRow() {
     QCOMPARE(quote->property("quoteTargetId").toString(), value.quote->targetId);
     auto* card = row.findChild<RemoteIMToolCardWidget*>();
     QVERIFY(card);
-    QCOMPARE(card->card(), value.toolCard);
+    QCOMPARE(card->card(), cardData);
     card->disclosureButton()->click();
     QCOMPARE(expansions, 1);
     QVERIFY(card->isExpanded());
-    auto updated = value.toolCard;
+    auto updated = cardData;
     auto item = updated.value(QStringLiteral("item")).toObject();
     item.insert(QStringLiteral("aggregatedOutput"), QStringLiteral("streamed owned output"));
     updated.insert(QStringLiteral("item"), item);
-    row.updateToolCard(updated);
+    row.updateToolCard(prepareRemoteIMToolCardPresentation(
+        QString::fromUtf8(QJsonDocument(updated).toJson(QJsonDocument::Compact))));
     QCOMPARE(row.findChild<RemoteIMToolCardWidget*>(), card);
     QCOMPARE(card->card(), updated);
     QVERIFY(card->isExpanded());

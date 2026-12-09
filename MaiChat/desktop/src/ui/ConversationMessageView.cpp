@@ -471,7 +471,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         if (presentation_.tool)
             card->setPresentation(*presentation_.tool);
         else
-            card->setCard(presentation_.toolCard);
+            card->setPreparedCard(presentation_.toolCard);
         card->setInteractionGuard(actionLease());
         ConversationMessageActions::Callbacks menu;
         menu.isCurrent = actionLease();
@@ -847,10 +847,10 @@ void ConversationMessageView::applyBubbleWidth(QWidget* bubble, int availableWid
 const QString& ConversationMessageView::logicalMessageId() const {
     return presentation_.logicalMessageId;
 }
-void ConversationMessageView::updateToolCard(const QJsonObject& card) {
+void ConversationMessageView::updateToolCard(std::shared_ptr<const RemoteIMToolCardPresentation> card) {
     if (presentation_.tool) return;  // a typed host fragment never becomes an SDK-card source
     presentation_.toolCard = card;
-    if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setCard(card);
+    if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setPreparedCard(std::move(card));
 }
 void ConversationMessageView::updateText(const QString& source) {
     presentation_.message.text = source;

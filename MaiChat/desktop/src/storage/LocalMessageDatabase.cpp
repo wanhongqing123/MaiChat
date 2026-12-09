@@ -188,6 +188,7 @@ RemoteIMMessage messageFromQuery(const Statement& query) {
     message.text = query.value(QStringLiteral("text")).toString();
     message.toolCardJson = query.value(QStringLiteral("tool_card_json")).toString();
     message.hasToolCard = !message.toolCardJson.isEmpty();
+    if (message.hasToolCard) message.toolCardPresentation = prepareRemoteIMToolCardPresentation(message.toolCardJson);
     if (message.hasToolCard) message.origin = RemoteIMMessageOrigin::Machine;
     message.createdAtMillis = query.value(QStringLiteral("created_at")).toLongLong();
     message.hasImage = query.value(QStringLiteral("has_image")).toInt() != 0;
@@ -929,15 +930,24 @@ bool LocalMessageDatabase::persistToolFrame(const QString& scope, const QString&
     return verify.exec() && verify.next() && verify.value(0).toString() == message.toolFrameJson && transaction.commit();
 }
 
-QList<RemoteIMMessage> LocalMessageDatabase::loadToolFrames(const QString& scope) const {
+QList<RemoteIMMessage> LocalMessageDatabase::loadToolFrames(const QString& scope, QString* error) const {
     QList<RemoteIMMessage> result;
-    if (!isOpen() || scope.isEmpty()) return result;
+    if (error) error->clear();
+    const auto failed = [&] {
+        if (error) *error = QStringLiteral("tool_restore_frames_failed");
+        return QList<RemoteIMMessage>{};
+    };
+    if (!isOpen() || scope.isEmpty()) return failed();
     Statement query(db_);
     query.prepare(QStringLiteral("SELECT * FROM tool_event_frames WHERE scope=? AND received_at>=? "
                                   "ORDER BY received_at,session_id,transfer_id,part_index LIMIT 8192"));
     query.addBindValue(scope); query.addBindValue(QDateTime::currentMSecsSinceEpoch() - 120000);
-    if (!query.exec()) return result;
+    if (!query.exec()) return failed();
+    qint64 loadedBytes = 0;
     while (query.next()) {
+        const auto bytes = query.utf8TextBytes(QStringLiteral("frame_json"));
+        if (bytes < 0 || bytes > 8192 || bytes > 8 * 1024 * 1024 - loadedBytes) return failed();
+        loadedBytes += bytes;
         RemoteIMMessage message;
         message.id = query.value(QStringLiteral("message_id")).toString();
         message.fromUserId = query.value(QStringLiteral("from_user")).toString();
@@ -947,18 +957,25 @@ QList<RemoteIMMessage> LocalMessageDatabase::loadToolFrames(const QString& scope
         message.toolFrameJson = query.value(QStringLiteral("frame_json")).toString();
         result.append(message);
     }
+    if (!query.succeeded()) return failed();
     return result;
 }
 
-QList<RemoteIMMessage> LocalMessageDatabase::loadToolCards(qint64 maxJsonBytes) const {
+QList<RemoteIMMessage> LocalMessageDatabase::loadToolCards(qint64 maxJsonBytes, QString* error) const {
     QList<RemoteIMMessage> result;
+    if (error) error->clear();
+    const auto failed = [&] {
+        if (error) *error = QStringLiteral("tool_restore_cards_failed");
+        return QList<RemoteIMMessage>{};
+    };
     const qint64 budget = qBound(qint64(0), maxJsonBytes, qint64(32 * 1024 * 1024));
-    if (!isOpen() || budget == 0) return result;
+    if (!isOpen()) return failed();
+    if (budget == 0) return result;
     Statement query(db_);
     query.prepare(QStringLiteral("SELECT * FROM messages WHERE tool_card_json<>'' AND tool_card_scope=? "
                                   "ORDER BY created_at DESC,id DESC LIMIT 4096"));
     query.addBindValue(toolScope_);
-    if (!query.exec()) return result;
+    if (!query.exec()) return failed();
     qint64 loadedBytes = 0;
     while (query.next()) {
         const qint64 bytes = query.utf8TextBytes(QStringLiteral("tool_card_json"));
@@ -969,6 +986,17 @@ QList<RemoteIMMessage> LocalMessageDatabase::loadToolCards(qint64 maxJsonBytes) 
         result.prepend(messageFromQuery(query));
         loadedBytes += bytes;
     }
+    if (!query.succeeded()) return failed();
+    return result;
+}
+
+LocalToolRestoreRows LocalMessageDatabase::loadToolRestore(const QString& scope) {
+    setToolScope(scope);
+    LocalToolRestoreRows result;
+    result.cards = loadToolCards(32 * 1024 * 1024, &result.error);
+    if (!result.error.isEmpty()) return result;
+    result.frames = loadToolFrames(scope, &result.error);
+    result.ok = result.error.isEmpty();
     return result;
 }
 
@@ -977,6 +1005,7 @@ LocalMessagePersistenceResult LocalMessageDatabase::upsertToolCard(
     if (!isOpen() || scope.isEmpty() || peer.isEmpty() || !message.hasToolCard || message.hasToolFrame ||
         message.toolCardJson.isEmpty() || message.id.isEmpty() || message.fromUserId.isEmpty() || message.toUserId.isEmpty())
         return {false, false, QStringLiteral("Tool card identity is invalid")};
+    // Display projections never authorize or validate durable identities.
     const auto card = QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object();
     if (card.value(QStringLiteral("schema")).toString() != QStringLiteral("multi-ai-code-tool-card") ||
         card.value(QStringLiteral("scopeKey")).toString() != scope ||

@@ -1448,6 +1448,7 @@ void LocalMessageDatabaseTest::toolRestoreWindowUsesCumulativeUtf8BudgetWithoutD
             auto object = QJsonDocument::fromJson(card.toolCardJson.toUtf8()).object();
             object[QStringLiteral("output")] = QString::fromUtf8("中文😀").repeated(80) + QString::number(index);
             card.toolCardJson = QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+            card.toolCardPresentation = prepareRemoteIMToolCardPresentation(card.toolCardJson);
             bytes.append(card.toolCardJson.toUtf8().size());
             QVERIFY(bytes.last() > card.toolCardJson.size()); // UTF-8 bytes, not UTF-16/SQL character count.
             const auto receipt = database.upsertToolCard(scope, QStringLiteral("peer"), {}, card);

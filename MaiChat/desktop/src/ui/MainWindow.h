@@ -574,13 +574,13 @@ private:
     QHash<QString, RemoteIMMessageStatus> renderedStatusById_;
     QHash<QString, bool> expandedToolCards_;
     struct ImToolCardPresentation {
-        QString json;
+        std::shared_ptr<const RemoteIMToolCardPresentation> prepared;
         QJsonObject card;
         QString identity;
         QString taskId;
     };
-    // Output deltas can refresh every card in the conversation. Parse only a
-    // changed canonical card, and retain this cache for the current owner/peer.
+    // Output deltas supply worker-prepared snapshots. Retain only the current
+    // owner/peer's grouping cache; never decode a canonical card on this thread.
     QHash<QString, ImToolCardPresentation> imToolCardPresentationById_;
     QString imToolCardPresentationOwner_;
     QString imToolCardPresentationPeer_;

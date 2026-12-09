@@ -427,6 +427,7 @@ void ChatStateTest::toolCardsUpdateOneRowAndUnreadOnce() {
     QVERIFY(state.upsertToolCard(card, true));
     QCOMPARE(state.unreadCount("peer"), 1);
     card.toolCardJson = "updated output"; card.createdAtMillis = 9999;
+    card.toolCardPresentation = prepareRemoteIMToolCardPresentation(card.toolCardJson);
     QVERIFY(!state.upsertToolCard(card, true));
     QCOMPARE(state.messageCountWith("peer"), 1);
     QCOMPARE(state.unreadCount("peer"), 1);

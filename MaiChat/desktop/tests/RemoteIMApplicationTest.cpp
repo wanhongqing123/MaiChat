@@ -324,6 +324,11 @@ private slots:
     void announcementObserverClearCannotReviveTheDurableRow();
     void privateSendAccumulatesWorkerOpenFailures_data();
     void privateSendAccumulatesWorkerOpenFailures();
+    void toolRestoreUsesWorkerSqlBeforeAnnouncingReady();
+    void toolIngressUsesWorkerSqlAndRetainsClearAndOwnerEpochs_data();
+    void toolIngressUsesWorkerSqlAndRetainsClearAndOwnerEpochs();
+    void toolContactFailureKeepsAReplayableVisibleCard();
+    void toolBatchContinuationKeepsEachPeersOriginalClearEpoch();
     void lateGroupSdkHistoryCannotReviveChangedOwner_data();
     void lateGroupSdkHistoryCannotReviveChangedOwner();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
@@ -1840,6 +1845,232 @@ void RemoteIMApplicationTest::privateSendAccumulatesWorkerOpenFailures() {
     QVERIFY(opens.workerWriteOpenAttempts.load() >= (stableRemoteId ? 5 : 4));
 }
 
+void RemoteIMApplicationTest::toolRestoreUsesWorkerSqlBeforeAnnouncingReady() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-tool-restore.db"));
+    {
+        auto client = std::make_unique<FakeRemoteIMClient>();
+        auto* fake = client.get();
+        RemoteIMApplication seed("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+        seed.connectToService(123456, "owned-unused-signature");
+        emit fake->liveMessagesReceived(remoteToolFrames(remoteToolEvent("tool_started", 0), "restore-seed"));
+        QTRY_COMPARE(seed.chatState().messageCountWith("peer"), 1);
+    }
+    OwnedImSqlProbe sql(path);
+    RemoteIMApplication app("owner", std::make_unique<FakeRemoteIMClient>(), std::make_unique<LocalMessageDatabase>(path));
+    HistoryOpenProbe opens(path);
+    QVERIFY(opens.registered);
+    QSignalSpy connections(&app, &RemoteIMApplication::connectionChanged);
+    const auto readyCount = [&] {
+        int count = 0;
+        for (const auto& signal : connections) if (signal.first().toBool()) ++count;
+        return count;
+    };
+    const auto cleanup = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+        opens.report();
+    });
+    sql.heldSql = "tool_card_json<>''";
+    sql.hold.store(true);
+    sql.enabled.store(true);
+    app.connectToService(123456, "owned-unused-signature");
+    QCOMPARE(sql.ownerReads.load(), 0);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QCOMPARE(opens.ownerOpens.load(), 0);
+    QTRY_VERIFY(sql.entered.available() > 0);
+    QCOMPARE(readyCount(), 0);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    QEventLoop sample;
+    QTimer::singleShot(60, &sample, &QEventLoop::quit);
+    heartbeat.start();
+    sample.exec();
+    QVERIFY(ticks >= 4);
+    QCOMPARE(readyCount(), 0);
+    sql.release.release();
+    QTRY_COMPARE(readyCount(), 1);
+    QTRY_VERIFY(app.localMetadataReady());
+    QCOMPARE(sql.ownerReads.load(), 0);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QVERIFY(sql.workerReads.load() > 0);
+    QVERIFY(opens.workerOpens.load() > 0);
+}
+
+void RemoteIMApplicationTest::toolIngressUsesWorkerSqlAndRetainsClearAndOwnerEpochs_data() {
+    QTest::addColumn<QString>("scenario");
+    QTest::newRow("durable-and-duplicate") << QStringLiteral("durable");
+    QTest::newRow("clear-while-raw-write-held") << QStringLiteral("clear");
+    QTest::newRow("owner-change-keeps-original-file") << QStringLiteral("owner");
+}
+
+void RemoteIMApplicationTest::toolIngressUsesWorkerSqlAndRetainsClearAndOwnerEpochs() {
+    QFETCH(QString, scenario);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-tool-ingress.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    OwnedImSqlProbe sql(path);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    QString account = QStringLiteral("first");
+    const auto installProfile = [&] {
+        app.setAccountProfileProvider([&] {
+            return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owner"), {}, {}, {}};
+        });
+    };
+    installProfile();
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("selected", "Owned selection");
+    QVERIFY(settleOwnedApplicationIo(app));
+    QSignalSpy announced(&app, &RemoteIMApplication::sessionImMessageAnnounced);
+    QSignalSpy incoming(&app, &RemoteIMApplication::incomingMessageArrived);
+    const auto cleanup = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    sql.heldSql = "insert or ignore into tool_event_frames";
+    sql.hold.store(true);
+    sql.enabled.store(true);
+    const auto frames = remoteToolFrames(remoteToolEvent("tool_started", 0), "owned-live-start");
+    QElapsedTimer enqueue;
+    enqueue.start();
+    emit fake->liveMessagesReceived(frames);
+    QVERIFY(enqueue.elapsed() < 40);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QTRY_VERIFY(sql.entered.available() > 0);
+    QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    QCOMPARE(app.chatState().unreadCount("peer"), 0);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    QEventLoop sample;
+    QTimer::singleShot(60, &sample, &QEventLoop::quit);
+    heartbeat.start();
+    sample.exec();
+    QVERIFY(ticks >= 4);
+    if (scenario == "clear") app.clearMessagesWith("peer");
+    if (scenario == "owner") {
+        account = QStringLiteral("second");
+        installProfile();
+    }
+    sql.release.release();
+    if (scenario == "durable") {
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), 1);
+        QCOMPARE(app.chatState().unreadCount("peer"), 1);
+        emit fake->liveMessagesReceived(frames);
+    }
+    QVERIFY(settleOwnedApplicationIo(app));
+    QCOMPARE(app.chatState().messageCountWith("peer"), scenario == "durable" ? 1 : 0);
+    QCOMPARE(app.chatState().unreadCount("peer"), scenario == "durable" ? 1 : 0);
+    QCOMPARE(announced.size(), 0);
+    QCOMPARE(incoming.size(), 0);
+    QCOMPARE(sql.ownerReads.load(), 0);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QVERIFY(sql.workerWrites.load() > 0);
+    sql.enabled.store(false);
+    LocalMessageDatabase independent(path);
+    independent.setToolScope(QString::fromUtf8(QJsonDocument(QJsonArray{QStringLiteral("123456"), QStringLiteral("owner")})
+                                                 .toJson(QJsonDocument::Compact)));
+    QCOMPARE(independent.loadToolCards().size(), scenario == "clear" ? 0 : 1);
+}
+
+void RemoteIMApplicationTest::toolContactFailureKeepsAReplayableVisibleCard() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-tool-contact-failure.db"));
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("selected", "Owned selection");
+    QVERIFY(settleOwnedApplicationIo(app));
+    QVERIFY(toolTestSql(path,
+        "CREATE TRIGGER reject_tool_contact BEFORE INSERT ON contacts WHEN NEW.user_id='peer' "
+        "BEGIN SELECT RAISE(FAIL,'owned contact refusal'); END;"));
+    QSignalSpy errors(&app, &RemoteIMApplication::errorMessage);
+    const auto frames = remoteToolFrames(remoteToolEvent("tool_started", 0), "owned-contact-replay");
+    emit fake->liveMessagesReceived(frames);
+    QTRY_COMPARE(errors.size(), 1);
+    QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    QCOMPARE(app.chatState().unreadCount("peer"), 0);
+    QVERIFY(toolTestSql(path, "DROP TRIGGER reject_tool_contact;"));
+    emit fake->liveMessagesReceived(frames);
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 1);
+    const int unread = app.chatState().unreadCount("peer");
+    emit fake->liveMessagesReceived(frames);
+    QVERIFY(settleOwnedApplicationIo(app));
+    QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+    QCOMPARE(app.chatState().unreadCount("peer"), unread);
+    QCOMPARE(errors.size(), 1);
+}
+
+void RemoteIMApplicationTest::toolBatchContinuationKeepsEachPeersOriginalClearEpoch() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-tool-batch-clear.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    OwnedImSqlProbe sql(path);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("selected", "Owned selection");
+    QVERIFY(settleOwnedApplicationIo(app));
+    const auto framesFor = [](const QString& call, const QString& peer) {
+        auto event = remoteToolEvent("tool_started", 0);
+        event["itemId"] = call;
+        event["messageId"] = call + "-event";
+        auto item = event.value("item").toObject();
+        item["id"] = call;
+        event["item"] = item;
+        auto frames = remoteToolFrames(event, call + "-transfer");
+        for (auto& frame : frames) frame.fromUserId = peer;
+        return frames;
+    };
+    QSignalSpy announced(&app, &RemoteIMApplication::sessionImMessageAnnounced);
+    QSignalSpy incoming(&app, &RemoteIMApplication::incomingMessageArrived);
+    const auto cleanup = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    sql.heldSql = "insert or ignore into tool_event_frames";
+    sql.hold.store(true);
+    sql.enabled.store(true);
+    auto batch = framesFor("old-first", "peer");
+    batch.append(framesFor("old-tail", "peer"));
+    batch.append(framesFor("other-tail", "other-peer"));
+    emit fake->liveMessagesReceived(batch);
+    QTRY_VERIFY(sql.entered.available() > 0);
+    app.clearMessagesWith("peer");
+    sql.release.release();
+    QTRY_COMPARE(app.chatState().messageCountWith("other-peer"), 1);
+    QVERIFY(settleOwnedApplicationIo(app));
+    sql.enabled.store(false);
+    LocalMessageDatabase independent(path);
+    independent.setToolScope(QString::fromUtf8(QJsonDocument(QJsonArray{QStringLiteral("123456"), QStringLiteral("owner")})
+                                                 .toJson(QJsonDocument::Compact)));
+    const auto persisted = independent.loadToolCards();
+    int peerRows = 0;
+    int otherRows = 0;
+    for (const auto& row : persisted) {
+        if (row.fromUserId == "peer") ++peerRows;
+        if (row.fromUserId == "other-peer") ++otherRows;
+    }
+    qInfo() << "owned clear/batch durable samePeer=" << peerRows << "differentPeer=" << otherRows;
+    QCOMPARE(otherRows, 1);
+    QCOMPARE(peerRows, 0);
+    QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    QCOMPARE(app.chatState().unreadCount("peer"), 0);
+    emit fake->liveMessagesReceived(framesFor("fresh-after-clear", "peer"));
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 1);
+    QCOMPARE(app.chatState().unreadCount("peer"), 1);
+    QCOMPARE(app.chatState().messageCountWith("other-peer"), 1);
+    QCOMPARE(announced.size(), 0);
+    QCOMPARE(incoming.size(), 0);
+}
+
 void RemoteIMApplicationTest::historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview() {
     QTemporaryDir directory;
     const QString path = directory.filePath("history-budget.db");
@@ -2251,10 +2482,11 @@ void RemoteIMApplicationTest::toolFramesMergePersistAndNeverTriggerAgentAdmissio
         QSignalSpy announced(&app, &RemoteIMApplication::sessionImMessageAnnounced);
         const auto start = remoteToolFrames(remoteToolEvent("tool_started", 0), "start");
         emit fake->liveMessagesReceived(start);
-        QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), 1);
         QCOMPARE(app.chatState().unreadCount("peer"), 1);
         emit fake->liveMessagesReceived(start);
         emit fake->liveMessagesReceived({delta.first()});
+        QVERIFY(settleOwnedApplicationIo(app));
         QCOMPARE(app.chatState().messageCountWith("peer"), 1);
         QCOMPARE(app.chatState().unreadCount("peer"), 1);
         QCOMPARE(incoming.count(), 0); QCOMPARE(announced.count(), 0);
@@ -2267,12 +2499,15 @@ void RemoteIMApplicationTest::toolFramesMergePersistAndNeverTriggerAgentAdmissio
         for (int index = 1; index < delta.size(); ++index) emit fake->liveMessagesReceived({delta.at(index)});
         const auto done = remoteToolFrames(remoteToolEvent("tool_completed", 2, QString(2500, QChar('x'))), "done");
         emit fake->liveMessagesReceived(done);
-        QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), 1);
+        QTRY_VERIFY(app.chatState().messagesWith("peer").first().toolCardPresentation &&
+                    app.chatState().messagesWith("peer").first().toolCardPresentation->card.value("completed").toBool());
         const auto message = app.chatState().messagesWith("peer").first(); QVERIFY(message.hasToolCard);
         const auto card = QJsonDocument::fromJson(message.toolCardJson.toUtf8()).object();
         QVERIFY(card.value("completed").toBool()); QCOMPARE(card.value("output").toString(), QString(2500, QChar('x')));
         QCOMPARE(incoming.count(), 0);
         emit fake->messagesReceived(done); // roaming replay does not add another row
+        QVERIFY(settleOwnedApplicationIo(app));
         QCOMPARE(app.chatState().messageCountWith("peer"), 1);
         app.disconnectFromService();
         auto stale = done.first(); stale.toolFrameGeneration = 99;
@@ -2280,6 +2515,7 @@ void RemoteIMApplicationTest::toolFramesMergePersistAndNeverTriggerAgentAdmissio
         app.connectToService(654321, "test-signature"); QTRY_VERIFY(app.connectionReady());
         QCOMPARE(app.chatState().messageCountWith("peer"), 0);
         emit fake->liveMessagesReceived({stale});
+        QVERIFY(settleOwnedApplicationIo(app));
         QCOMPARE(app.chatState().messageCountWith("peer"), 0);
     }
 }
@@ -2362,8 +2598,34 @@ void RemoteIMApplicationTest::toolRestoreDuringIngressCanDeleteApplication() {
     auto* fake = client.get();
     auto* app = new RemoteIMApplication("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
     const QPointer<RemoteIMApplication> lifetime(app);
+    QSignalSpy startupReady(app, &RemoteIMApplication::connectionChanged);
+    QString measuredPhase = QStringLiteral("startup");
+    bool previousMetadataReady = app->localMetadataReady();
+    const auto cleanupProbeOwner = qScopeGuard([&] {
+        if (lifetime) delete app;
+    });
+    connect(app, &RemoteIMApplication::stateChanged, this, [&] {
+        if (!lifetime) return;
+        int readySignals = 0;
+        for (const auto& signal : startupReady) if (signal.first().toBool()) ++readySignals;
+        const bool metadataReady = app->localMetadataReady();
+        qInfo() << "owned destructive stateChanged phase=" << measuredPhase
+                << "metadataReadyBefore=" << previousMetadataReady << "metadataReadyAfter=" << metadataReady
+                << "publicReady=" << readySignals << "peerRows=" << app->chatState().messageCountWith("peer");
+        previousMetadataReady = metadataReady;
+    });
     app->connectToService(123456, "test-signature");
     QTRY_VERIFY(app->connectionReady());
+    QTRY_VERIFY([&] {
+        for (const auto& signal : startupReady) if (signal.first().toBool()) return true;
+        return false;
+    }());
+    QTRY_VERIFY(app->localMetadataReady());
+    // Finish the constructor snapshot and the connected refresh before fault
+    // injection. No event from the measured error phases is drained here.
+    QVERIFY(settleOwnedApplicationIo(*app));
+    QVERIFY(app->localMetadataReady());
+    measuredPhase = QStringLiteral("first-failure");
     QVERIFY(failToolCardWrites(path));
     int errors = 0;
     connect(app, &RemoteIMApplication::errorMessage, this, [&, app] {
@@ -2371,8 +2633,9 @@ void RemoteIMApplicationTest::toolRestoreDuringIngressCanDeleteApplication() {
     });
     // First failed live write leaves durable raw data and invalidates reducer restore.
     emit fake->liveMessagesReceived(remoteToolFrames(remoteToolEvent("tool_started", 0), "first-failure"));
-    QCOMPARE(errors, 1);
+    QTRY_COMPARE(errors, 1);
     QVERIFY(lifetime);
+    measuredPhase = QStringLiteral("destructive-tail");
     QSignalSpy incoming(app, &RemoteIMApplication::incomingMessageArrived);
     QSignalSpy changed(app, &RemoteIMApplication::stateChanged);
     auto batch = remoteToolFrames(remoteToolEvent("tool_output_delta", 1), "later-ingress");
@@ -2381,7 +2644,7 @@ void RemoteIMApplicationTest::toolRestoreDuringIngressCanDeleteApplication() {
     after.text = "ordinary row after destructive tool error";
     batch.append(after);
     emit fake->liveMessagesReceived(batch);
-    QCOMPARE(errors, 2);
+    QTRY_COMPARE(errors, 2);
     QVERIFY(lifetime.isNull());
     QCOMPARE(incoming.count(), 0);
     QCOMPARE(changed.count(), 0);

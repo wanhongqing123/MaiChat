@@ -18,6 +18,8 @@
 #include "storage/LocalMessageDatabase.h"
 
 class MaiRemoteToolEvents;
+class RemoteIMToolPersistenceState;
+struct RemoteIMToolWorkResult;
 class QTimer;
 class QThreadPool;
 
@@ -354,15 +356,20 @@ private:
     void bindClientSignals();
     // 漫游/历史（live=false，不计红点）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
-    void ingestMessages(const QList<RemoteIMMessage>& messages, bool live);
+    void ingestMessages(const QList<RemoteIMMessage>& messages, bool live,
+                        std::shared_ptr<const QHash<QString, quint64>> peerEpochs = {});
     QString currentToolScope() const;
     bool isToolContextCurrent(quint64 generation, const QString& scope) const;
-    // False means restoration failed or its connection context became stale;
-    // it does not convert a local tool-storage failure into an SDK login failure.
-    bool restoreToolEvents(const QString& scope);
-    void ingestToolFrame(const RemoteIMMessage& message, bool live);
-    bool applyToolCard(const QString& scope, const QString& peer, const RemoteIMMessage& source,
-                       const QString& cardKey, const QString& cardJson, bool isNewCard, bool live);
+    // Completion is false for failed restore or stale connection authority;
+    // local tool-storage failure never becomes an SDK login failure.
+    void restoreToolEvents(const QString& scope, std::function<void(bool)> completion = {});
+    void resetToolState();
+    void queueToolWork(std::function<LocalMessagePersistenceResult(LocalMessageDatabase*)> work,
+                       std::function<void(const LocalMessagePersistenceResult&)> completion);
+    bool publishToolResult(const RemoteIMToolWorkResult& result, const LocalMessagePersistenceResult& receipt,
+                           quint64 generation, quint64 query, const AccountProfile& profile, const QString& scope,
+                           const QHash<QString, quint64>& peerEpochs);
+    void ingestToolFrame(const RemoteIMMessage& message, bool live, std::function<void()> completion = {});
     void mergeGroup(const RemoteIMGroup& group);
     void ingestGroupMessages(const QList<RemoteIMGroupMessage>& messages, bool live,
                              std::function<void(bool)> completion = {},
@@ -435,8 +442,7 @@ private:
     // reader. Destruction cannot turn a queued request into a reopen of a new path.
     std::shared_ptr<LocalMessageDatabase> database_;
     // Keep the shared reducer private; UI consumers need only the Qt message DTO.
-    std::unique_ptr<MaiRemoteToolEvents> toolEvents_;
-    QString restoredToolScope_;
+    std::shared_ptr<RemoteIMToolPersistenceState> toolPersistence_;
     QString displayedToolScope_;
     // Dedicated bounded pool: unrelated avatar/media jobs cannot starve queries.
     QThreadPool* messageQueryPool_ = nullptr;

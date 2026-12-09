@@ -75,6 +75,12 @@ struct LocalMessageStartupRows {
     QList<RemoteIMGroup> groups;
     QString errorCode;
 };
+struct LocalToolRestoreRows {
+    QList<RemoteIMMessage> cards;
+    QList<RemoteIMMessage> frames;
+    QString error;
+    bool ok = false;
+};
 
 // Each request owns an independent read-only handle for its query. The source
 // database must remain alive through reader creation, which belongs on I/O too;
@@ -140,10 +146,11 @@ public:
     // Raw fragments are stored outside messages; a completed transfer is removed
     // atomically with its canonical card upsert. Restore does not hydrate UI pages.
     bool persistToolFrame(const QString& scope, const QString& peer, const RemoteIMMessage& message);
-    QList<RemoteIMMessage> loadToolFrames(const QString& scope) const;
+    QList<RemoteIMMessage> loadToolFrames(const QString& scope, QString* error = nullptr) const;
     // Recent reducer restore window, bounded by actual UTF-8 JSON bytes before
     // materializing Qt strings; full durable history remains available via pages.
-    QList<RemoteIMMessage> loadToolCards(qint64 maxJsonBytes = 32 * 1024 * 1024) const;
+    QList<RemoteIMMessage> loadToolCards(qint64 maxJsonBytes = 32 * 1024 * 1024, QString* error = nullptr) const;
+    LocalToolRestoreRows loadToolRestore(const QString& scope);
     // Owner files predate SDK scoping; only cards in the connected account's
     // stable SDK/owner scope participate in ordinary chat pagination.
     void setToolScope(const QString& scope) { toolScope_ = scope; }
