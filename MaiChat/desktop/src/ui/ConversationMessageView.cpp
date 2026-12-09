@@ -160,6 +160,16 @@ public:
         connect(this, &MarkdownLabel::linkActivated, this, [this](const QString& href) {
             if (isInteractionCurrent()) QDesktopServices::openUrl(QUrl(href));
         });
+        connect(this, &MarkdownLabel::fileReferenceActivated, this,
+                [this](const MarkdownFileReference& reference, const QPoint& position) {
+                    if (!isInteractionCurrent()) return;
+                    // A reference is data supplied by a message, not a local-file grant.
+                    // Keep explicit copy actions on the same owned popup as message actions.
+                    ActionPopup popup(this);
+                    appendFileReferenceActions(popup, reference);
+                    MessageContextMenu::applyStyle(popup);
+                    popup.exec(position);
+                });
 
         resetOriginalAction();
     }
@@ -215,6 +225,7 @@ protected:
         if (!anchor.isEmpty()) actions.copyLink = [anchor] { QApplication::clipboard()->setText(anchor); };
         actions.selectAll = [this] { selectAll(); };
         ConversationMessageActions::populate(popup, this, actions);
+        if (const auto reference = fileReferenceAt(event->pos())) appendFileReferenceActions(popup, *reference);
         popup.exec(event->globalPos());
     }
 
@@ -229,6 +240,20 @@ public:
     }
 
 private:
+    void appendFileReferenceActions(ActionPopup& popup, const MarkdownFileReference& reference) {
+        const auto current = interactionGuardSnapshot();
+        const QString source = markdown();
+        const auto add = [&](const QString& title, const char* name, const QString& value) {
+            auto* action = popup.addAction(MessageContextMenu::icon(MessageContextMenu::Icon::Copy), title);
+            action->setObjectName(QString::fromLatin1(name));
+            connect(action, &QAction::triggered, this, [this, current, source, value] {
+                if (current() && markdown() == source) QApplication::clipboard()->setText(value);
+            });
+        };
+        add(QStringLiteral("复制文件引用"), "messageCopyFileReferenceAction", reference.reference);
+        add(QStringLiteral("复制文件路径"), "messageCopyFilePathAction", reference.path);
+    }
+
     void resetOriginalAction() {
         if (copyOriginalDataAction_) {
             copyOriginalDataAction_->setEnabled(false);

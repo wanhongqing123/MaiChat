@@ -105,6 +105,8 @@ public:
 
     // 命中测试。point 相对于**内容左上角**。没命中链接时返回空串。
     QString linkAt(const QPointF& point) const;
+    // 本地引用与 href 永不混用，调用方只能由独立的复制/授权预览入口消费。
+    std::optional<MarkdownFileReference> fileReferenceAt(const QPointF& point) const;
 
     // ── 选区 ────────────────────────────────────────────────
     //

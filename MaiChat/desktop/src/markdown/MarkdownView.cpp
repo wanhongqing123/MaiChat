@@ -120,6 +120,7 @@ struct MarkdownView::Runtime {
     int cursor = 0;
     bool selecting = false;
     QPoint pressPosition;
+    quint64 pressEpoch = 0;
 
     // Global character offsets change when items move or earlier text grows.
     // Keep endpoints by stable item ID until the next real layout, including
@@ -253,6 +254,7 @@ void MarkdownView::setMaxContentWidth(int width) {
 void MarkdownView::addItem(const QString& id, Style style, const QString& markdown) {
     if (Item* existing = runtime_->find(id)) {
         if (existing->style == style && existing->source == markdown) return;
+        ++interactionEpoch_;
         runtime_->rememberSelectionForReorder();
         if (!markdown.startsWith(existing->source)) existing->codeScroll.clear();
         existing->style = style;
@@ -263,6 +265,7 @@ void MarkdownView::addItem(const QString& id, Style style, const QString& markdo
         return;
     }
     auto item = std::make_unique<Item>();
+    ++interactionEpoch_;
     item->id = id;
     item->style = style;
     item->source = markdown;
@@ -275,6 +278,7 @@ void MarkdownView::updateItem(const QString& id, const QString& markdown) {
     Item* item = runtime_->find(id);
     if (item == nullptr) return;
     if (item->source == markdown) return;
+    ++interactionEpoch_;
     runtime_->rememberSelectionForReorder();
     if (!markdown.startsWith(item->source)) item->codeScroll.clear();
     item->source = markdown;
@@ -290,6 +294,7 @@ bool MarkdownView::contains(const QString& id) const {
 void MarkdownView::removeItem(const QString& id) {
     for (auto it = runtime_->items.begin(); it != runtime_->items.end(); ++it) {
         if ((*it)->id != id) continue;
+        ++interactionEpoch_;
         if ((*it)->widget != nullptr) (*it)->widget->deleteLater();
         runtime_->items.erase(it);
         relayoutAll();
@@ -430,6 +435,7 @@ quint64 MarkdownView::estimatedRetainedBytes(const std::shared_ptr<PageState>& p
 }
 
 std::shared_ptr<MarkdownView::PageState> MarkdownView::takePage() {
+    ++interactionEpoch_;
     Q_ASSERT(thread() == QThread::currentThread());
     Q_ASSERT(runtime_->batchDepth == 0);
     const bool profile = qEnvironmentVariableIsSet("MAICHAT_MARKDOWN_PAGE_PROFILE");
@@ -527,6 +533,7 @@ void MarkdownView::restorePage(const std::shared_ptr<PageState>& page) {
 }
 
 void MarkdownView::clear() {
+    ++interactionEpoch_;
     runtime_->copyButtons.clear();
     for (const std::unique_ptr<Item>& item : runtime_->items) {
         if (item->widget == nullptr) continue;
@@ -798,6 +805,7 @@ void MarkdownView::mousePressEvent(QMouseEvent* event) {
         return;
     }
     runtime_->pressPosition = event->pos();
+    runtime_->pressEpoch = interactionEpoch_;
     QPointF local;
     const Item* hit = itemAt(event->pos(), &local);
     Item* codeItem = hit == nullptr ? nullptr : runtime_->find(hit->id);
@@ -835,7 +843,8 @@ void MarkdownView::mouseMoveEvent(QMouseEvent* event) {
     }
     QPointF local;
     const Item* item = itemAt(event->pos(), &local);
-    const bool onLink = item != nullptr && !item->layout.linkAt(local).isEmpty();
+    const bool onLink = item != nullptr &&
+                        (!item->layout.linkAt(local).isEmpty() || item->layout.fileReferenceAt(local));
     viewport()->setCursor(onLink ? Qt::PointingHandCursor : Qt::IBeamCursor);
 }
 
@@ -861,6 +870,11 @@ void MarkdownView::mouseReleaseEvent(QMouseEvent* event) {
     QPointF local;
     const Item* item = itemAt(event->pos(), &local);
     if (item == nullptr) return;
+    if (item->layout.fileReferenceAt(local)) {
+        if (runtime_->pressEpoch == interactionEpoch_)
+            showContextMenuAt(event->pos(), event->globalPosition().toPoint());
+        return;
+    }
     const QString href = item->layout.linkAt(local);
     if (!href.isEmpty()) emit linkActivated(href);
 }
@@ -893,9 +907,17 @@ void MarkdownView::keyPressEvent(QKeyEvent* event) {
 }
 
 void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
+    showContextMenuAt(event->pos(), event->globalPos());
+}
+
+void MarkdownView::showContextMenuAt(const QPoint& position, const QPoint& globalPosition) {
     ActionPopup menu(this);
     QPointF local;
-    const Item* item = itemAt(event->pos(), &local);
+    const Item* item = itemAt(position, &local);
+    const QString itemId = item != nullptr ? item->id : QString();
+    const quint64 epoch = interactionEpoch_;
+    const auto reference = item != nullptr ? item->layout.fileReferenceAt(local)
+                                            : std::optional<MarkdownFileReference>();
     // Streaming or switching a page can replace the clicked item while the
     // popup waits. Retain its source, never its borrowed item pointer, for copy.
     const QString source = item != nullptr ? item->source : QString();
@@ -914,6 +936,14 @@ void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
         // 所以「复制原始数据」复制的是 Markdown 原文。IM 那边一直有这一条。
         copySource = menu.addAction(QStringLiteral("复制原始数据"));
     }
+    QAction* copyReference = nullptr;
+    QAction* copyPath = nullptr;
+    if (reference) {
+        copyReference = menu.addAction(QStringLiteral("复制文件引用"));
+        copyReference->setObjectName(QStringLiteral("messageCopyFileReferenceAction"));
+        copyPath = menu.addAction(QStringLiteral("复制文件路径"));
+        copyPath->setObjectName(QStringLiteral("messageCopyFilePathAction"));
+    }
 
     // Match IM grouping while retaining this view's selection/copy semantics.
     menu.addSeparator();
@@ -923,9 +953,13 @@ void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
     }
 
     const QPointer<MarkdownView> guard(this);
-    QAction* chosen = menu.exec(event->globalPos());
+    QAction* chosen = menu.exec(globalPosition);
     if (!guard) return;
     if (chosen == nullptr) return;
+    // Dispatch only for the page/document the user actually clicked. Checking
+    // IDs alone would allow old A commands to revive when a retained A returns.
+    const auto* current = runtime_->find(itemId);
+    if (reference && (epoch != interactionEpoch_ || !current || current->source != source)) return;
     if (reply != nullptr && chosen == reply) {
         replyHandler();
     } else if (chosen == copy) {
@@ -934,6 +968,10 @@ void MarkdownView::contextMenuEvent(QContextMenuEvent* event) {
         selectAll();
     } else if (chosen == copySource) {
         QApplication::clipboard()->setText(source);
+    } else if (chosen == copyReference) {
+        QApplication::clipboard()->setText(reference->reference);
+    } else if (chosen == copyPath) {
+        QApplication::clipboard()->setText(reference->path);
     }
 }
 

@@ -6,6 +6,7 @@
 #include <QFlags>
 #include <QString>
 #include <QVector>
+#include <optional>
 
 // Markdown 解析出来的**块树**。纯数据，不碰任何界面类型。
 //
@@ -41,6 +42,19 @@ enum class MarkdownStyle {
 Q_DECLARE_FLAGS(MarkdownStyles, MarkdownStyle)
 Q_DECLARE_OPERATORS_FOR_FLAGS(MarkdownStyles)
 
+// 语法识别出的本地文件引用，不代表访问授权。它永远不能进入 URL 打开路径；
+// 当前界面只提供复制，未来的预览仍须由来源宿主校验工作区及文件权限。
+struct MarkdownFileReference {
+    QString reference;  // 完整可读目标，保留 :line[:column]。
+    QString path;
+    int line = 0;
+    int column = 0;
+    bool operator==(const MarkdownFileReference& other) const {
+        return reference == other.reference && path == other.path && line == other.line && column == other.column;
+    }
+    bool operator!=(const MarkdownFileReference& other) const { return !(*this == other); }
+};
+
 // 一段样式一致的文本。一个段落由若干个这种片段拼成。
 struct MarkdownSpan {
     QString text;
@@ -48,6 +62,7 @@ struct MarkdownSpan {
     // 只在带 Link 时有效。**解析阶段就把不安全的协议摘掉**（只留 http/https/mailto/锚点），
     // 别指望绘制层去防——那一层只管画，不该承担安全判断。
     QString href;
+    std::optional<MarkdownFileReference> fileReference;
 };
 
 // 列表里的一项。

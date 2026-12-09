@@ -37,6 +37,10 @@ private slots:
     void flattensNestedLists();
     void readsTaskListsAndOrderedNumbers();
     void dropsUnsafeLinkTargets();
+    void localFileReferencesKeepTheReadablePath();
+    void localFileReferenceTargets_data();
+    void localFileReferenceTargets();
+    void localReferenceSyntaxStaysInsideTheExistingParser();
     void preservesChatSoftBreaks();
     void rendersInlineHtmlBreaksWithoutChangingLiterals();
     void keepsSourceForCopying();
@@ -338,6 +342,87 @@ void MarkdownDocumentTest::readsTaskListsAndOrderedNumbers() {
     QCOMPARE(items[1].number, 4);
     QCOMPARE(items[2].number, 5);
     QVERIFY(!items[0].hasCheckbox);
+}
+
+void MarkdownDocumentTest::localFileReferencesKeepTheReadablePath() {
+    const QString path = QStringLiteral("D:/Apollo/u3player-trial/native/engine/inc/stats/ApolloStatBase.h:141");
+    const QString source = QStringLiteral("[SDK 计时代码](") + path + QLatin1Char(')');
+    const auto document = MarkdownDocument::parse(source);
+    QCOMPARE(document.source(), source);
+    const auto visible = textOf(document.blocks()[0].spans);
+    QVERIFY2(visible.contains(path), qPrintable(visible));
+    QVERIFY(visible.contains(QStringLiteral("[文件]")));
+    QVERIFY(visible.contains(QStringLiteral("SDK 计时代码")));
+    for (const auto& span : document.blocks()[0].spans) QVERIFY(span.href.isEmpty());
+}
+
+void MarkdownDocumentTest::localFileReferenceTargets_data() {
+    QTest::addColumn<QString>("target");
+    QTest::addColumn<QString>("path");
+    QTest::addColumn<int>("line");
+    QTest::addColumn<int>("column");
+    QTest::newRow("drive-line") << QStringLiteral("D:/Apollo/ApolloStatBase.h:141")
+                                << QStringLiteral("D:/Apollo/ApolloStatBase.h") << 141 << 0;
+    QTest::newRow("native-drive-column") << QStringLiteral("D:\\Apollo\\ApolloStatBase.h:141:2")
+                                         << QStringLiteral("D:\\Apollo\\ApolloStatBase.h") << 141 << 2;
+    QTest::newRow("spaced-angle") << QStringLiteral("D:/Apollo Trial/计时 header.h:141")
+                                  << QStringLiteral("D:/Apollo Trial/计时 header.h") << 141 << 0;
+    QTest::newRow("posix") << QStringLiteral("/workspace/stats/header.h:9:3")
+                           << QStringLiteral("/workspace/stats/header.h") << 9 << 3;
+    QTest::newRow("no-location") << QStringLiteral("D:/Apollo/header.h") << QStringLiteral("D:/Apollo/header.h") << 0 << 0;
+}
+
+void MarkdownDocumentTest::localFileReferenceTargets() {
+    QFETCH(QString, target);
+    QFETCH(QString, path);
+    QFETCH(int, line);
+    QFETCH(int, column);
+    const QString source = QStringLiteral("[**代码**](<") + target + QStringLiteral(">)");
+    const auto document = MarkdownDocument::parse(source);
+    QCOMPARE(document.source(), source);
+    const auto& spans = document.blocks()[0].spans;
+    QVERIFY(spans[0].styles.testFlag(MarkdownStyle::Bold));
+    QVERIFY(spans[0].fileReference.has_value());
+    const auto reference = *spans[0].fileReference;
+    QCOMPARE(reference.reference, target);
+    QCOMPARE(reference.path, path);
+    QCOMPARE(reference.line, line);
+    QCOMPARE(reference.column, column);
+    QVERIFY(spans[0].href.isEmpty());
+    QVERIFY(textOf(spans).contains(QStringLiteral("[文件] ") + target));
+    const auto preview = document.prefixForPreview(1, 5);
+    QVERIFY(preview.blocks()[0].spans[0].fileReference == spans[0].fileReference);
+}
+
+void MarkdownDocumentTest::localReferenceSyntaxStaysInsideTheExistingParser() {
+    for (const QString& source : {
+             QStringLiteral("`[代码](D:/Apollo/header.h:141)`"),
+             QStringLiteral("\\[转义](D:/Apollo/header.h:141)"),
+             QStringLiteral("[空格](D:/Apollo Trial/header.h:141)"),
+             QStringLiteral("[相对](D:header.h:141)"),
+             QStringLiteral("[UNC](//server/share/header.h:141)"),
+             QStringLiteral("[无效行号](D:/Apollo/header.h:0)"),
+             QStringLiteral("[溢出](D:/Apollo/header.h:999999999999999999999)"),
+             QStringLiteral("[ADS](D:/Apollo/header.h:stream)"),
+             QStringLiteral("[危险](javascript:alert(1))")}) {
+        const auto document = MarkdownDocument::parse(source);
+        QCOMPARE(document.source(), source);
+        for (const auto& block : document.blocks())
+            for (const auto& span : block.spans) {
+                QVERIFY2(!span.fileReference, qPrintable(source));
+                QVERIFY(span.href.isEmpty());
+            }
+        QVERIFY(!document.plainText().contains(QStringLiteral("[文件]")));
+    }
+    // Attribute escapes/entities are decoded by md4c's attribute contract, not a second source parser.
+    const auto escaped = MarkdownDocument::parse(QStringLiteral("[代码](D:/Apollo/Trial\\(old\\)/header.h:141)"));
+    QVERIFY(escaped.blocks()[0].spans[0].fileReference.has_value());
+    QCOMPARE(escaped.blocks()[0].spans[0].fileReference->path, QStringLiteral("D:/Apollo/Trial(old)/header.h"));
+    const auto entity = MarkdownDocument::parse(QStringLiteral("[代码](D:/Apollo/a&amp;b.h:141)"));
+    QVERIFY(entity.blocks()[0].spans[0].fileReference.has_value());
+    QCOMPARE(entity.blocks()[0].spans[0].fileReference->path, QStringLiteral("D:/Apollo/a&b.h"));
+    const auto fenced = MarkdownDocument::parse(QStringLiteral("```\n[代码](D:/Apollo/header.h:141)\n```"));
+    QCOMPARE(fenced.blocks()[0].code, QStringLiteral("[代码](D:/Apollo/header.h:141)\n"));
 }
 
 void MarkdownDocumentTest::dropsUnsafeLinkTargets() {

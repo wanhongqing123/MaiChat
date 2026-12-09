@@ -36,6 +36,7 @@ class MarkdownLayoutTest : public QObject {
 
 private slots:
     void linksPaintAsBlueTextWithoutAnUnderlineAndKeepTheirTarget();
+    void localFileReferenceHitTestsKeepTheFullPathOutsideUrls();
     void typographyDoesNotInheritPlatformApplicationFonts();
     void codeCopyControlsStayInsideBlocksAndOutsideSourceViewport();
     void emptyDocumentTakesNoSpace();
@@ -60,6 +61,47 @@ private slots:
     void decorativeMarkersIgnoreTextSelection();
     void deepIndentStopsGrowing();
 };
+
+void MarkdownLayoutTest::localFileReferenceHitTestsKeepTheFullPathOutsideUrls() {
+    const QString path = QStringLiteral("D:/Apollo/u3player-trial/native/engine/inc/stats/ApolloStatBase.h:141:2");
+    const auto document = MarkdownDocument::parse(QStringLiteral("[SDK 计时代码](") + path + QLatin1Char(')'));
+    auto theme = MarkdownTheme::standard(1.0);
+    MarkdownLayout layout;
+    layout.layout(document, theme, 190);
+    QVERIFY(layout.selectableText().contains(QStringLiteral("[文件] ") + path));
+    QVERIFY(layout.height() > theme.bodyPixelSize * 2);
+    int hitRows = 0;
+    for (int y = 0; y < qCeil(layout.height()); ++y) {
+        bool rowHit = false;
+        for (int x = 0; x < 190; ++x) {
+            const QPointF point(x, y);
+            QVERIFY(layout.linkAt(point).isEmpty());
+            if (const auto reference = layout.fileReferenceAt(point)) {
+                QCOMPARE(reference->reference, path);
+                QCOMPARE(reference->line, 141);
+                QCOMPARE(reference->column, 2);
+                rowHit = true;
+            }
+        }
+        if (rowHit) ++hitRows;
+    }
+    QVERIFY(hitRows > theme.bodyPixelSize * 2);
+    QVERIFY(!layout.fileReferenceAt(QPointF(500, 5)));
+    layout.setSelection(0, layout.textLength());
+    QCOMPARE(layout.selectedText(), layout.selectableText());
+    layout.clearSelection();
+    // The file target uses the same visible link ink and actual glyph rendering.
+    QImage actual(210, qCeil(layout.height()) + 20, QImage::Format_ARGB32_Premultiplied);
+    QImage expected(actual.size(), actual.format());
+    actual.fill(Qt::white);
+    expected.fill(Qt::white);
+    { QPainter painter(&actual); layout.paint(&painter, QPointF(10, 10)); }
+    theme.text = theme.link;
+    MarkdownLayout plain;
+    plain.layout(MarkdownDocument::parse(layout.selectableText().trimmed()), theme, 190);
+    { QPainter painter(&expected); plain.paint(&painter, QPointF(10, 10)); }
+    QCOMPARE(actual, expected);
+}
 
 void MarkdownLayoutTest::linksPaintAsBlueTextWithoutAnUnderlineAndKeepTheirTarget() {
     auto theme = MarkdownTheme::standard(1.0);

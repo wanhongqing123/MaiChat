@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "markdown/MarkdownTheme.h"
+#include "markdown/MarkdownDocument.h"
 
 // 一段 Markdown，**不滚动，高度跟着内容走**。
 //
@@ -75,6 +76,7 @@ public:
 
     // 命中测试，部件坐标。没命中返回空串。
     QString linkAt(const QPoint& point) const;
+    std::optional<MarkdownFileReference> fileReferenceAt(const QPoint& point) const;
 
     QString selectedText() const;
     bool hasSelection() const;
@@ -86,6 +88,7 @@ public slots:
 
 signals:
     void linkActivated(const QString& href);
+    void fileReferenceActivated(const MarkdownFileReference& reference, const QPoint& globalPosition);
 
 protected:
     void paintEvent(QPaintEvent* event) override;

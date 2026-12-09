@@ -19,6 +19,8 @@
 
 struct MarkdownLabel::Runtime {
     std::function<bool()> interactionCurrent;
+    std::function<bool()> pressCurrent;
+    QString pressSource;
     MarkdownTheme theme = MarkdownTheme::standard(1.0);
     MarkdownDocument document;
     MarkdownCodeScrollState codeScroll;
@@ -144,6 +146,8 @@ const QString& MarkdownLabel::markdown() const {
 }
 
 void MarkdownLabel::setInteractionGuard(std::function<bool()> current) {
+    runtime_->selecting = false;
+    runtime_->pressCurrent = {};
     runtime_->interactionCurrent = std::move(current);
 }
 
@@ -290,6 +294,11 @@ QString MarkdownLabel::linkAt(const QPoint& point) const {
     return runtime_->layout.linkAt(QPointF(point));
 }
 
+std::optional<MarkdownFileReference> MarkdownLabel::fileReferenceAt(const QPoint& point) const {
+    ensureCurrentLayout();
+    return runtime_->layout.fileReferenceAt(QPointF(point));
+}
+
 QString MarkdownLabel::selectedText() const {
     ensureCurrentLayout();
     return runtime_->layout.selectedText();
@@ -400,6 +409,8 @@ void MarkdownLabel::mousePressEvent(QMouseEvent* event) {
         return;
     }
     runtime_->pressPosition = event->pos();
+    runtime_->pressCurrent = interactionGuardSnapshot();
+    runtime_->pressSource = markdown();
     ensureCurrentLayout();
     if (runtime_->codeScroll.press(runtime_->layout, event->pos())) {
         runtime_->selecting = false;
@@ -430,7 +441,8 @@ void MarkdownLabel::mouseMoveEvent(QMouseEvent* event) {
         update();
         return;
     }
-    setCursor(linkAt(event->pos()).isEmpty() ? Qt::IBeamCursor : Qt::PointingHandCursor);
+    setCursor(linkAt(event->pos()).isEmpty() && !fileReferenceAt(event->pos())
+                  ? Qt::IBeamCursor : Qt::PointingHandCursor);
 }
 
 void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
@@ -446,13 +458,20 @@ void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
+    const bool livePress = runtime_->selecting && runtime_->pressCurrent && runtime_->pressCurrent() &&
+                           runtime_->pressSource == markdown();
     runtime_->selecting = false;
+    runtime_->pressCurrent = {};
     // 拖过一段距离的是在选字，不是在点链接。
     if ((event->pos() - runtime_->pressPosition).manhattanLength()
         > QApplication::startDragDistance()) {
         return;
     }
     const QString href = linkAt(event->pos());
+    if (const auto reference = fileReferenceAt(event->pos())) {
+        if (livePress) emit fileReferenceActivated(*reference, event->globalPosition().toPoint());
+        return;
+    }
     if (!href.isEmpty()) emit linkActivated(href);
 }
 

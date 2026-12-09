@@ -25,6 +25,10 @@
 #include <QDataStream>
 #include <QHideEvent>
 #include <QSlider>
+#include <QTimer>
+#include <QDir>
+#include <QFileInfo>
+#include <QVBoxLayout>
 #include "ui/DesktopAudioPlayback.h"
 
 #include "agent/RemoteIMToolCardWidget.h"
@@ -49,6 +53,8 @@ class ConversationMessageViewTest : public QObject {
     Q_OBJECT
 private slots:
     void textKeepsItsIdentityRawSourceAndInlineTime();
+    void localFileReferenceCopiesAreExplicitAndExpireOnRebind();
+    void localFileReferenceNativeRenderEvidence();
     void attachmentsKeepTimeInsideTheSameBubble_data();
     void attachmentsKeepTimeInsideTheSameBubble();
     void quoteAndToolDisclosureAreOwnedByTheRow();
@@ -83,6 +89,143 @@ private slots:
 };
 
 static ConversationMessageView::Presentation textPresentation();
+
+void ConversationMessageViewTest::localFileReferenceCopiesAreExplicitAndExpireOnRebind() {
+    // Clipboard assertions are confined to Qt's owned offscreen implementation.
+    if (QGuiApplication::platformName() != QStringLiteral("offscreen")) QSKIP("Requires the offscreen clipboard");
+    const QString previous = QApplication::clipboard()->text();
+    const auto restoreClipboard = qScopeGuard([&] { QApplication::clipboard()->setText(previous); });
+    auto value = textPresentation();
+    value.timestamp.clear();
+    const QString path = QStringLiteral("D:/Apollo Trial/ApolloStatBase.h");
+    const QString reference = path + QStringLiteral(":141:2");
+    value.message.text = QStringLiteral("[SDK 计时代码](<") + reference + QStringLiteral(">)");
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    auto* body = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    QVERIFY(body);
+    body->setFixedSize(400, 180);
+    QCOMPARE(body->markdown(), value.message.text);
+    QVERIFY(body->plainText().contains(QStringLiteral("[文件] ") + reference));
+    QPoint hit(-1, -1);
+    // QtTest uses QPoint(0, 0) as its omitted-position sentinel and silently
+    // substitutes the widget centre. Choose a real interior hit for injection.
+    for (int y = 1; y < body->height() && hit.x() < 0; ++y)
+        for (int x = 1; x < body->width() && hit.x() < 0; ++x)
+            if (body->fileReferenceAt(QPoint(x, y))) hit = QPoint(x, y);
+    QVERIFY(hit.x() >= 0);
+    QVERIFY(!hit.isNull());
+    QVERIFY(body->fileReferenceAt(hit).has_value());
+    QVERIFY(body->linkAt(hit).isEmpty());
+    int urlActivations = 0;
+    connect(body, &MarkdownLabel::linkActivated, &row, [&](const QString&) { ++urlActivations; });
+    const auto copyViaClick = [&](const QString& actionName, bool expire) {
+        QApplication::clipboard()->setText(QStringLiteral("owned-clipboard-sentinel"));
+        bool sawMenu = false, sawAction = false;
+        QTimer::singleShot(0, &row, [&] {
+            for (auto* window : QApplication::topLevelWidgets()) {
+                auto* popup = dynamic_cast<ActionPopup*>(window);
+                if (!popup || !popup->isVisible()) continue;
+                const auto closePopup = qScopeGuard([popup] { popup->close(); });
+                sawMenu = true;
+                const auto menuActions = popup->findChildren<QAction*>();
+                for (auto* action : menuActions) {
+                    QVERIFY(!action->text().contains(QStringLiteral("打开")));
+                    QVERIFY(!action->text().contains(QStringLiteral("预览")));
+                    if (action->objectName() != actionName) continue;
+                    sawAction = true;
+                    if (expire) row.updateActions(actions);  // A→B→A expires the captured menu lease.
+                    action->trigger();
+                }
+            }
+        });
+        QTest::mousePress(body, Qt::LeftButton, Qt::NoModifier, hit);
+        QTest::mouseRelease(body, Qt::LeftButton, Qt::NoModifier, hit);
+        QCoreApplication::processEvents();
+        QVERIFY(sawMenu && sawAction);
+        QCOMPARE(urlActivations, 0);
+    };
+    copyViaClick(QStringLiteral("messageCopyFileReferenceAction"), false);
+    QCOMPARE(QApplication::clipboard()->text(), reference);
+    copyViaClick(QStringLiteral("messageCopyFilePathAction"), false);
+    QCOMPARE(QApplication::clipboard()->text(), path);
+    copyViaClick(QStringLiteral("messageCopyFileReferenceAction"), true);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("owned-clipboard-sentinel"));
+    // A release from an old source may not open a popup in a new binding.
+    int referenceActivations = 0;
+    connect(body, &MarkdownLabel::fileReferenceActivated, &row,
+            [&](const MarkdownFileReference&, const QPoint&) { ++referenceActivations; });
+    QTest::mousePress(body, Qt::LeftButton, Qt::NoModifier, hit);
+    row.updateActions(actions);
+    QTest::mouseRelease(body, Qt::LeftButton, Qt::NoModifier, hit);
+    QCOMPARE(referenceActivations, 0);
+    QCOMPARE(body->markdown(), value.message.text);
+}
+
+void ConversationMessageViewTest::localFileReferenceNativeRenderEvidence() {
+    const QString prefix = qEnvironmentVariable("MAICHAT_FILE_REFERENCE_RENDER_PREFIX");
+    if (prefix.isEmpty()) QSKIP("Set MAICHAT_FILE_REFERENCE_RENDER_PREFIX for owned native rendering evidence");
+#ifndef Q_OS_WIN
+    QSKIP("Native Windows rendering evidence only");
+#endif
+    QVERIFY(QGuiApplication::platformName() != QStringLiteral("offscreen"));
+    QVERIFY(QDir().mkpath(QFileInfo(prefix).absolutePath()));
+    const QString path = QStringLiteral("D:/Apollo/u3player-trial/native/engine/inc/stats/ApolloStatBase.h:141");
+    const QString source = QStringLiteral("[SDK 计时代码](") + path + QLatin1Char(')');
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    value.message.text = source;
+    value.timestamp = QStringLiteral("12:34");
+    value.availableWidth = 780;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    QWidget window;
+    window.setWindowTitle(QStringLiteral("MaiChat shared row — owned file reference evidence"));
+    window.setStyleSheet(QStringLiteral("background:#ffffff;"));
+    auto* column = new QVBoxLayout(&window);
+    column->setContentsMargins(24, 24, 24, 24);
+    auto* row = new ConversationMessageView(value, actions, &window);
+    column->addWidget(row);
+    column->addStretch();
+    window.resize(860, 260);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCoreApplication::processEvents();
+    auto* body = row->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    QVERIFY(body);
+    QCOMPARE(body->markdown(), source);
+    QVERIFY(body->plainText().contains(QStringLiteral("SDK 计时代码 [文件] ") + path));
+    QVERIFY(window.grab().save(prefix + QStringLiteral("-row.png")));
+    QPoint hit(-1, -1);
+    for (int y = 1; y < body->height() && hit.x() < 0; ++y)
+        for (int x = 1; x < body->width() && hit.x() < 0; ++x)
+            if (body->fileReferenceAt(QPoint(x, y))) hit = QPoint(x, y);
+    QVERIFY(hit.x() >= 0 && !hit.isNull());
+    QVERIFY(body->linkAt(hit).isEmpty());
+    bool menuSaved = false, sawReference = false, sawPath = false, sawOpen = false;
+    QTimer::singleShot(50, &window, [&] {
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            auto* popup = dynamic_cast<ActionPopup*>(widget);
+            if (!popup || !popup->isVisible()) continue;
+            const auto closePopup = qScopeGuard([popup] { popup->close(); });
+            for (auto* action : popup->findChildren<QAction*>()) {
+                sawReference |= action->objectName() == QStringLiteral("messageCopyFileReferenceAction");
+                sawPath |= action->objectName() == QStringLiteral("messageCopyFilePathAction");
+                sawOpen |= action->text().contains(QStringLiteral("打开")) ||
+                           action->text().contains(QStringLiteral("预览"));
+            }
+            menuSaved = popup->grab().save(prefix + QStringLiteral("-menu.png"));
+            // Rendering only: close without triggering an action. This slot
+            // never reads/writes the native clipboard or opens a local file.
+        }
+    });
+    QTest::mouseClick(body, Qt::LeftButton, Qt::NoModifier, hit);
+    QCoreApplication::processEvents();
+    QVERIFY(menuSaved && sawReference && sawPath);
+    QVERIFY(!sawOpen);
+    QCOMPARE(body->markdown(), source);
+}
 
 static bool writeSilentVoice(const QString& path) {
     QFile file(path);

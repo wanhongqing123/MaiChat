@@ -160,6 +160,7 @@ private:
     void positionWidgets();
     void applySelectionToItems();
     void applyScrollBarStyle();
+    void showContextMenuAt(const QPoint& position, const QPoint& globalPosition);
 
     // viewportPoint 是视口坐标。local 回填成相对那条内容左上角的坐标。
     const MarkdownViewItem* itemAt(const QPoint& viewportPoint, QPointF* local = nullptr) const;
@@ -167,4 +168,6 @@ private:
 
     struct Runtime;
     std::unique_ptr<Runtime> runtime_;
+    // Owner-level epoch never travels with retained pages: A→B→A cannot revive a menu/press.
+    quint64 interactionEpoch_ = 1;
 };

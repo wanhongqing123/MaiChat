@@ -33,6 +33,7 @@ struct TextRun {
         int start = 0;
         int length = 0;
         QString href;
+        std::optional<MarkdownFileReference> fileReference;
     };
     QVector<Link> links;
 };
@@ -254,7 +255,7 @@ private:
             if (span.styles.testFlag(MarkdownStyle::Italic)) font.setItalic(true);
             if (span.styles.testFlag(MarkdownStyle::Strike)) font.setStrikeOut(true);
             const bool isLink =
-                span.styles.testFlag(MarkdownStyle::Link) && !span.href.isEmpty();
+                span.styles.testFlag(MarkdownStyle::Link) && (!span.href.isEmpty() || span.fileReference.has_value());
             // 链接以共用蓝色区分，选择与点击区域保持原文字符范围。
             if (isLink) font.setUnderline(false);
             format.setFont(font);
@@ -282,7 +283,7 @@ private:
             range.format = format;
             formats.push_back(range);
 
-            if (isLink) links.push_back({start, range.length, span.href});
+            if (isLink) links.push_back({start, range.length, span.href, span.fileReference});
         }
 
         // 附注接在最后一段的最后面，和正文同一个 QTextLayout——
@@ -949,8 +950,9 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
     painter->restore();
 }
 
-QString MarkdownLayout::linkAt(const QPointF& point) const {
-    for (const TextRun& run : impl_->runs) {
+namespace {
+const TextRun::Link* hitLink(const std::vector<TextRun>& runs, const QPointF& point) {
+    for (const TextRun& run : runs) {
         if (run.links.isEmpty()) continue;
         const QRectF bounds(run.position, QSizeF(run.width, run.height));
         if (!bounds.contains(point)) continue;
@@ -961,14 +963,25 @@ QString MarkdownLayout::linkAt(const QPointF& point) const {
             if (local.y() < line.y() || local.y() > line.y() + line.height()) continue;
             // 超出行尾的位置也会被 xToCursor 映射到最后一个字符上，
             // 那会让行尾右边一整片空白都变成可点的链接。先把行宽挡住。
-            if (local.x() > line.naturalTextWidth()) return QString();
+            if (local.x() < 0 || local.x() > line.naturalTextWidth()) return nullptr;
             const int cursor = line.xToCursor(local.x());
             for (const TextRun::Link& link : run.links) {
-                if (cursor >= link.start && cursor < link.start + link.length) return link.href;
+                if (cursor >= link.start && cursor < link.start + link.length) return &link;
             }
         }
     }
-    return QString();
+    return nullptr;
+}
+}  // namespace
+
+QString MarkdownLayout::linkAt(const QPointF& point) const {
+    const auto* hit = hitLink(impl_->runs, point);
+    return hit == nullptr ? QString() : hit->href;
+}
+
+std::optional<MarkdownFileReference> MarkdownLayout::fileReferenceAt(const QPointF& point) const {
+    const auto* hit = hitLink(impl_->runs, point);
+    return hit == nullptr ? std::nullopt : hit->fileReference;
 }
 
 int MarkdownLayout::positionAt(const QPointF& point) const {

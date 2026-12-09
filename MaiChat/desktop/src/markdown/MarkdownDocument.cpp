@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 
 #include "md4c.h"
+#include "md4c-html.h"
 
 // 用 md4c 的**回调 API**（md_parse），不是 md_html。
 //
@@ -53,7 +54,11 @@ struct Builder {
     int code = 0;
     int strike = 0;
     int listCodeBlockDepth = 0;
-    QVector<QString> linkStack;
+    struct LinkTarget {
+        QString href;
+        std::optional<MarkdownFileReference> fileReference;
+    };
+    QVector<LinkTarget> linkStack;
 
     // 列表状态。md4c 的列表是嵌套块，深度靠 enter/leave 配对数出来。
     int listDepth = -1;
@@ -169,14 +174,17 @@ struct Builder {
         if (target == nullptr || text.isEmpty()) return;
 
         const MarkdownStyles styles = currentStyles();
-        const QString href = linkStack.isEmpty() ? QString() : linkStack.last();
+        const QString href = linkStack.isEmpty() ? QString() : linkStack.last().href;
+        const auto reference = linkStack.isEmpty() ? std::optional<MarkdownFileReference>()
+                                                  : linkStack.last().fileReference;
         // 和前一个片段样式相同就直接接上去，不要每个字符一个片段——
         // 绘制层按片段建 QTextLayout 的格式区间，片段越碎排版越慢。
-        if (!target->isEmpty() && target->last().styles == styles && target->last().href == href) {
+        if (!target->isEmpty() && target->last().styles == styles && target->last().href == href &&
+            target->last().fileReference == reference) {
             target->last().text += text;
             return;
         }
-        target->push_back(MarkdownSpan{text, styles, href});
+        target->push_back(MarkdownSpan{text, styles, href, reference});
     }
 };
 
@@ -365,6 +373,48 @@ QString sanitizeHref(const QString& href) {
     static const QRegularExpression safe(QStringLiteral("^(https?:|mailto:|#)"),
                                          QRegularExpression::CaseInsensitiveOption);
     return safe.match(href).hasMatch() ? href : QString();
+}
+
+// 只分类 md4c 已确认的链接目标，不重新解释 Markdown，也不访问文件系统。
+// 驱动器绝对路径和本地 POSIX 绝对路径与网络协议分开；UNC/设备路径不在此入口内。
+std::optional<MarkdownFileReference> localFileReference(const MD_ATTRIBUTE& attribute) {
+    QByteArray bytes;
+    for (int index = 0; attribute.size && attribute.substr_offsets[index] < attribute.size; ++index) {
+        const auto offset = attribute.substr_offsets[index];
+        const auto size = attribute.substr_offsets[index + 1] - offset;
+        if (attribute.substr_types[index] == MD_TEXT_ENTITY) {
+            md_entity_utf8(attribute.text + offset, size,
+                           [](const MD_CHAR* text, MD_SIZE count, void* output) {
+                               static_cast<QByteArray*>(output)->append(text, count);
+                           }, &bytes);
+        } else if (attribute.substr_types[index] == MD_TEXT_NULLCHAR) {
+            return std::nullopt;
+        } else {
+            bytes.append(attribute.text + offset, size);
+        }
+    }
+    const QString target = QString::fromUtf8(bytes);
+    for (const QChar character : target)
+        if (character.isNull() || character.category() == QChar::Other_Control) return std::nullopt;
+    const bool drive = target.size() > 3 && target[0].isLetter() && target[0].unicode() < 128 &&
+                       target[1] == QLatin1Char(':') &&
+                       (target[2] == QLatin1Char('/') || target[2] == QLatin1Char('\\'));
+    const bool posix = target.startsWith(QLatin1Char('/')) && !target.startsWith(QLatin1String("//"));
+    if (!drive && !posix) return std::nullopt;
+    MarkdownFileReference result{target, target, 0, 0};
+    static const QRegularExpression location(QStringLiteral(":([0-9]+)(?::([0-9]+))?$"));
+    const auto suffix = location.match(target);
+    if (suffix.hasMatch()) {
+        bool lineValid = false, columnValid = true;
+        result.line = suffix.captured(1).toInt(&lineValid);
+        if (!suffix.captured(2).isEmpty()) result.column = suffix.captured(2).toInt(&columnValid);
+        if (!lineValid || !columnValid || result.line <= 0 ||
+            (!suffix.captured(2).isEmpty() && result.column <= 0)) return std::nullopt;
+        result.path = target.left(suffix.capturedStart());
+    }
+    // Windows only permits its drive colon here: reject ADS and ambiguous location suffixes.
+    if (drive && (result.path.size() <= 3 || result.path.mid(2).contains(QLatin1Char(':')))) return std::nullopt;
+    return result;
 }
 
 // 作用：在 Markdown 解析器进入块节点时创建对应文档结构。
@@ -587,10 +637,11 @@ int enterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
         case MD_SPAN_EM: ++builder->italic; break;
         case MD_SPAN_CODE: ++builder->code; break;
         case MD_SPAN_DEL: ++builder->strike; break;
-        case MD_SPAN_A:
-            builder->linkStack.push_back(
-                sanitizeHref(attributeText(static_cast<MD_SPAN_A_DETAIL*>(detail)->href)));
+        case MD_SPAN_A: {
+            const auto& attribute = static_cast<MD_SPAN_A_DETAIL*>(detail)->href;
+            builder->linkStack.push_back({sanitizeHref(attributeText(attribute)), localFileReference(attribute)});
             break;
+        }
         default:
             // 图片、LaTeX、wikilink 现在不支持：**不静默吞掉**，
             // 里面的文字照常落下去，用户至少能看见内容。
@@ -607,7 +658,11 @@ int leaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
         case MD_SPAN_CODE: --builder->code; break;
         case MD_SPAN_DEL: --builder->strike; break;
         case MD_SPAN_A:
-            if (!builder->linkStack.isEmpty()) builder->linkStack.pop_back();
+            if (!builder->linkStack.isEmpty()) {
+                if (builder->linkStack.last().fileReference)
+                    builder->addText(QStringLiteral(" [文件] ") + builder->linkStack.last().fileReference->reference);
+                builder->linkStack.pop_back();
+            }
             break;
         default:
             break;

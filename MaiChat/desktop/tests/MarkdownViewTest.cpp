@@ -11,6 +11,7 @@
 #include <QSignalSpy>
 #include <QWindow>
 #include <QToolButton>
+#include <QScopeGuard>
 #include <QtTest>
 #include <QtMath>
 #include <functional>
@@ -72,6 +73,7 @@ private slots:
     void embeddedWidgetMovesWithTheContent();
     void updatingOneItemMovesTheOnesAfterIt();
     void emitsLinkActivatedOnClick();
+    void localFileReferenceMenuRejectsRestoredPageCommands();
     void clearDropsEverything();
     void readingColumnStaysCenteredAndCapped();
     void embeddedWidgetGrowingPushesTheRestDown();
@@ -835,6 +837,54 @@ void MarkdownViewTest::updatingOneItemMovesTheOnesAfterIt() {
 
     QVERIFY(view.contains(QStringLiteral("b")));
     QCOMPARE(view.itemCount(), 3);
+}
+
+void MarkdownViewTest::localFileReferenceMenuRejectsRestoredPageCommands() {
+    if (QGuiApplication::platformName() != QStringLiteral("offscreen")) QSKIP("Requires the offscreen clipboard");
+    const QString previous = QApplication::clipboard()->text();
+    const auto restoreClipboard = qScopeGuard([&] { QApplication::clipboard()->setText(previous); });
+    MarkdownView view;
+    prepare(view);
+    const QString path = QStringLiteral("D:/Apollo Trial/ApolloStatBase.h");
+    const QString reference = path + QStringLiteral(":141:2");
+    const QString source = QStringLiteral("[SDK 计时代码](<") + reference + QStringLiteral(">)");
+    view.addItem(QStringLiteral("owned-file-reference"), MarkdownView::Style::Document, source);
+    QSignalSpy urls(&view, &MarkdownView::linkActivated);
+    const auto rect = view.itemRect(QStringLiteral("owned-file-reference"));
+    const QPoint hit = rect.topLeft().toPoint() + QPoint(3, 6);
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        QApplication::clipboard()->setText(QStringLiteral("owned-sentinel"));
+        bool sawMenu = false, sawAction = false;
+        QTimer::singleShot(0, &view, [&] {
+            for (auto* window : QApplication::topLevelWidgets()) {
+                auto* popup = dynamic_cast<ActionPopup*>(window);
+                if (!popup || !popup->isVisible()) continue;
+                const auto closePopup = qScopeGuard([popup] { popup->close(); });
+                sawMenu = true;
+                const QString actionName = iteration == 0 ? QStringLiteral("messageCopyFilePathAction")
+                                                          : QStringLiteral("messageCopyFileReferenceAction");
+                for (auto* button : popup->findChildren<QToolButton*>()) {
+                    if (!button->defaultAction() || button->defaultAction()->objectName() != actionName) continue;
+                    sawAction = true;
+                    if (iteration == 2) {
+                        auto page = view.takePage();
+                        view.addItem(QStringLiteral("other-page"), MarkdownView::Style::Document, QStringLiteral("B"));
+                        view.restorePage(page);
+                    }
+                    button->click();
+                    break;
+                }
+            }
+        });
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, hit);
+        QCoreApplication::processEvents();
+        QVERIFY(sawMenu && sawAction);
+        QCOMPARE(urls.count(), 0);
+        QCOMPARE(QApplication::clipboard()->text(), iteration == 0 ? path
+                      : iteration == 1 ? reference : QStringLiteral("owned-sentinel"));
+    }
+    view.selectAll();
+    QVERIFY(view.selectedText().contains(QStringLiteral("[文件] ") + reference));
 }
 
 void MarkdownViewTest::emitsLinkActivatedOnClick() {
