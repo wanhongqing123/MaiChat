@@ -2603,9 +2603,15 @@ void RemoteIMApplicationTest::toolRestoreErrorRejectsOldSuccessAfterSameAccountR
     QTRY_COMPARE(errors, 1);
     QVERIFY(removedFailure);
     QTRY_VERIFY(app.connectionReady());
-    int announcedReady = 0;
-    for (const auto& arguments : ready) if (arguments.first().toBool()) ++announcedReady;
-    QCOMPARE(announcedReady, 1); // only the nested new generation, never the old callback
+    const auto announcedReady = [&] {
+        int count = 0;
+        for (const auto& arguments : ready) if (arguments.first().toBool()) ++count;
+        return count;
+    };
+    // Transport readiness precedes the asynchronous local restore. Wait for
+    // its actual public completion signal, keeping the exact one-generation
+    // assertion rather than racing the intervening worker callback.
+    QTRY_COMPARE(announcedReady(), 1); // only the nested new generation, never the old callback
     QCOMPARE(app.chatState().messageCountWith("peer"), 1);
     QVERIFY(QJsonDocument::fromJson(app.chatState().messagesWith("peer").first().toolCardJson.toUtf8())
         .object().value("completed").toBool());
