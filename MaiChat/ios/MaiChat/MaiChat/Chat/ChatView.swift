@@ -258,6 +258,7 @@ enum MaiPreviewImageLoader {
 private final class RemoteIMAsyncImageState: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var hasFinished = false
+    @Published private(set) var loadedKey: RemoteIMImageLoadKey?
     private var activeRequest: RemoteIMImageRequest?
     private var generation: UInt64 = 0
 
@@ -269,7 +270,7 @@ private final class RemoteIMAsyncImageState: ObservableObject {
                 RemoteIMImageRequest(filePath: key.filePath, maximumPixelSize: CGFloat(key.pixels))
             }
             guard !Task.isCancelled, self.generation == generation else { return }
-            if activeRequest == request, image != nil || hasFinished { return }
+            if activeRequest == request, image != nil || hasFinished { loadedKey = key; return }
             activeRequest = request
             image = nil
             hasFinished = false
@@ -277,6 +278,7 @@ private final class RemoteIMAsyncImageState: ObservableObject {
             let result = await RemoteIMImagePipeline.shared.image(for: request)
             guard !Task.isCancelled, self.generation == generation else { return }
             image = result?.image
+            loadedKey = key
             hasFinished = true
         } catch { }
     }
@@ -306,7 +308,7 @@ struct RemoteIMAsyncImage<Content: View, Placeholder: View>: View {
             pixels: max(1, Int((max(maximumPointSize.width, maximumPointSize.height) * displayScale).rounded(.up))),
             revision: revision)
         return Group {
-            if let image = state.image { content(image) }
+            if let image = state.image, state.loadedKey?.filePath == key.filePath, state.loadedKey?.revision == key.revision { content(image) }
             else { placeholder(state.hasFinished) }
         }
         .task(id: key) { await state.load(key) }
@@ -1733,15 +1735,15 @@ private struct AudioPlayerReference: @unchecked Sendable { let value: AVAudioPla
 
 private final class NativeVoicePlayer: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
     private var player: AVAudioPlayer?
-    private var currentID: UUID?
-    private var completed: (@MainActor @Sendable (UUID) -> Void)?
+    private var currentID: String?
+    private var completed: (@MainActor @Sendable (String) -> Void)?
     deinit {
         guard let player else { return }
         let reference = AudioPlayerReference(value: player)
         RemoteIMBackgroundWork.audioQueue.async { reference.value.delegate = nil; reference.value.stop() }
     }
-    func play(url: URL, id: UUID, cancellation: RemoteIMBackgroundWork.Cancellation,
-              completed: @escaping @MainActor @Sendable (UUID) -> Void) {
+    func play(url: URL, id: String, cancellation: RemoteIMBackgroundWork.Cancellation,
+              completed: @escaping @MainActor @Sendable (String) -> Void) {
         RemoteIMBackgroundWork.audioQueue.async { [self] in
             stopNative()
             do {
@@ -1762,6 +1764,18 @@ private final class NativeVoicePlayer: NSObject, AVAudioPlayerDelegate, @uncheck
             }
         }
     }
+    func pause(id: String) {
+        RemoteIMBackgroundWork.audioQueue.async { [self] in if currentID == id { player?.pause() } }
+    }
+    func resume(id: String) {
+        RemoteIMBackgroundWork.audioQueue.async { [self] in if currentID == id { player?.play() } }
+    }
+    func snapshot(_ receive: @escaping @MainActor @Sendable (String?, Double, Double) -> Void) {
+        RemoteIMBackgroundWork.audioQueue.async { [self] in
+            let id = currentID, position = player?.currentTime ?? 0, duration = player?.duration ?? 0
+            Task { @MainActor in receive(id, position, duration) }
+        }
+    }
     func stop() { RemoteIMBackgroundWork.audioQueue.async { [self] in stopNative() } }
     private func stopNative() {
         player?.delegate = nil; player?.stop(); player = nil; currentID = nil; completed = nil
@@ -1779,32 +1793,68 @@ private final class NativeVoicePlayer: NSObject, AVAudioPlayerDelegate, @uncheck
 }
 
 @MainActor
-private final class VoiceMessagePlayer: ObservableObject {
-    @Published private(set) var playingMessageID: UUID?
+final class ConversationVoicePlayback: ObservableObject {
+    static let shared = ConversationVoicePlayback()
+    @Published private(set) var sourceID: String?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var position: Double = 0
+    @Published private(set) var duration: Double = 0
     private let native = NativeVoicePlayer()
     private var cancellation: RemoteIMBackgroundWork.Cancellation?
-    func toggle(message: RemoteIMMessage) {
-        guard let attachment = message.voiceAttachment else { return }
-        if playingMessageID == message.id { stop(); return }
+    private var timer: Timer?
+    private var generation: UInt64 = 0
+    private var sessionToken = UUID()
+    private var sourcePath = ""
+
+    func toggle(source: String, path: String) {
+        generation &+= 1
+        if sourceID == source && sourcePath == path {
+            if isPlaying { pause(source: source) }
+            else { native.resume(id: source); isPlaying = true; startTimer() }
+            return
+        }
         stop()
+        sourceID = source; sourcePath = path; isPlaying = true; position = 0; duration = 0
+        let token = UUID(); sessionToken = token
         let cancellation = RemoteIMBackgroundWork.Cancellation()
         self.cancellation = cancellation
-        playingMessageID = message.id
-        native.play(url: URL(fileURLWithPath: attachment.localFilePath), id: message.id,
-                    cancellation: cancellation) { [weak self] id in
-            guard self?.playingMessageID == id else { return }
-            self?.playingMessageID = nil
-            self?.cancellation = nil
+        native.play(url: URL(fileURLWithPath: path), id: source, cancellation: cancellation) { [weak self] id in
+            guard let self, self.sourceID == id, self.sessionToken == token else { return }
+            self.sourceID = nil; self.isPlaying = false; self.timer?.invalidate(); self.timer = nil
+            self.cancellation = nil
+        }
+        startTimer()
+    }
+    func pause(source: String) {
+        guard sourceID == source else { return }
+        generation &+= 1; native.pause(id: source); isPlaying = false
+        timer?.invalidate(); timer = nil
+        let stamp = generation
+        native.snapshot { [weak self] id, position, duration in
+            guard let self, self.generation == stamp, self.sourceID == id else { return }
+            self.position = position; self.duration = duration
+        }
+    }
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+    private func poll() {
+        let stamp = generation
+        native.snapshot { [weak self] id, position, duration in
+            guard let self, self.generation == stamp, self.sourceID == id else { return }
+            self.position = position; self.duration = duration
         }
     }
     func stop() {
-        cancellation?.cancel(); cancellation = nil
-        playingMessageID = nil
-        native.stop()
+        generation &+= 1; cancellation?.cancel(); cancellation = nil; native.stop()
+        timer?.invalidate(); timer = nil; sourceID = nil; isPlaying = false
     }
 }
 
-private enum RemoteIMImagePreviewLayout {
+enum RemoteIMImagePreviewLayout {
     static let coordinateSpaceName = "remote-im-image-preview-space"
 }
 
@@ -2958,11 +3008,11 @@ private struct MessageListView: View {
     let loadEarlierMessages: () async -> Void
     let returnToLatestMessages: () -> Void
     @EnvironmentObject private var appState: RemoteIMAppState
-    @StateObject private var voicePlayer = VoiceMessagePlayer()
     @State private var filePreviewItem: RemoteIMFilePreviewItem?
     @State private var isLoadingEarlierMessages = false
     @State private var earlierPageAnchorID: UUID?
     @State private var isVisible = false
+    @State private var messageActionEpoch: UInt64 = 0
     @State private var keyboardIsVisible = false
     @State private var viewportState = MessageScrollViewportState()
     @State private var keyboardFollowIntent: Bool?
@@ -3083,13 +3133,14 @@ private struct MessageListView: View {
                 }
             }
             .onAppear {
+                messageActionEpoch &+= 1
                 isVisible = true
                 navigationArrival.scrollIntent = scrollIntent
                 recordHistoryLayout()
             }
             .onDisappear {
+                messageActionEpoch &+= 1
                 isVisible = false
-                voicePlayer.stop()
                 scrollIntent.cancelPendingPositioning()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -3283,8 +3334,11 @@ private struct MessageListView: View {
     @ViewBuilder
     private func messageRow(_ message: RemoteIMMessage,
                             decisionStates: [String: ApprovalDecisionDisplayState]) -> some View {
+        let epoch = messageActionEpoch
         MessageBubbleView(
             message: message,
+            sourceBindingID: peerUserID + "|" + String(epoch),
+            sourceIsCurrent: { isVisible && messageActionEpoch == epoch },
             toolPresentation: toolCardBinding(for: message.id),
             approvalDecisionState: message.approvalRequest.map {
                 decisionStates[$0.token] ?? .available
@@ -3293,10 +3347,6 @@ private struct MessageListView: View {
                 remoteID: message.remoteID,
                 localPath: message.videoAttachment?.localPath ?? ""
             ),
-            isVoicePlaying: voicePlayer.playingMessageID == message.id,
-            playVoice: {
-                voicePlayer.toggle(message: message)
-            },
             previewImage: { imageSize, sourceSnapshot, thumbnailImage in
                 guard let nextItem = RemoteIMImagePreviewPolicy.previewItem(
                     for: message
@@ -3431,10 +3481,7 @@ private struct MessageListView: View {
 
 }
 
-private struct RemoteIMToolCardPresentation {
-    var showsDetails = false
-    var outputPage = 0
-}
+private typealias RemoteIMToolCardPresentation = ConversationToolCardState
 
 private struct RemoteIMToolGroupHeader: View {
     let group: RemoteIMToolMessageGroup
@@ -3442,168 +3489,11 @@ private struct RemoteIMToolGroupHeader: View {
     let toggle: () -> Void
 
     var body: some View {
-        Button(action: toggle) {
-            VStack(alignment: .leading, spacing: 4) {
-                ToolDisclosureLabel(title: group.summary, expanded: expanded,
-                    indicatorIdentifier: "im-tool-group-chevron-" + group.id.uuidString)
-                if group.messages.contains(where: { $0.toolCard?.incomplete == true }) {
-                    Text("部分记录不完整")
-                        .font(AppTypography.metadata)
-                        .foregroundStyle(AppAppearance.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(group.summary)
-        .accessibilityValue(expanded ? "expanded" : "collapsed")
-        .accessibilityHint(expanded ? "收起工具记录" : "展开原始工具记录")
-        .accessibilityIdentifier("im-tool-group-" + group.id.uuidString)
-
-    }
-}
-
-private struct RemoteIMToolCardView: View {
-    let card: RemoteIMToolCard
-    let messageID: UUID
-    @Binding var presentation: RemoteIMToolCardPresentation
-
-    private var status: String {
-        if card.failed { return "失败" }
-        if card.running { return "运行中" }
-        switch card.phase.lowercased() {
-        case "pending": return "等待授权"
-        case "cancelled", "canceled", "interrupted": return "已中止"
-        case "completed": return "已完成"
-        default: return card.completed ? "已完成" : "状态未知"
-        }
+        ConversationToolGroupHeader(id: "im-tool-group-" + group.id.uuidString,
+            title: group.summary, incomplete: group.messages.contains { $0.toolCard?.incomplete == true },
+            expanded: expanded, toggle: toggle)
     }
 
-    private var statusColor: Color {
-        if card.failed || card.phase.lowercased() == "pending" { return AppAppearance.danger }
-        if card.running { return AppAppearance.link }
-        if card.phase.lowercased() == "completed" { return AppAppearance.success }
-        return AppAppearance.secondary
-    }
-
-    // 以字符和行数同时限制每页，保留原输出（包括换行）且不截断 Unicode 字符。
-    // 分页只影响当前呈现，不重写 Core 保留的输出或截断标记。
-    private var outputPages: [String] {
-        let output = card.output
-        guard !output.isEmpty else { return [] }
-        var result: [String] = []
-        var start = output.startIndex
-        var cursor = start
-        var characters = 0
-        var lines = 0
-        while cursor < output.endIndex {
-            let character = output[cursor]
-            cursor = output.index(after: cursor)
-            characters += 1
-            if character == "\n" || character == "\r\n" { lines += 1 }
-            if characters >= 1200 || lines >= 12 {
-                result.append(String(output[start..<cursor]))
-                start = cursor
-                characters = 0
-                lines = 0
-            }
-        }
-        if start < output.endIndex { result.append(String(output[start...])) }
-        return result
-    }
-
-    var body: some View {
-        let pages = presentation.showsDetails ? outputPages : []
-        let page = min(max(presentation.outputPage, 0), max(pages.count - 1, 0))
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                presentation.showsDetails.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    ToolRecordHeading(title: card.toolName, status: status, statusColor: statusColor)
-                    ToolDisclosureIndicator(expanded: presentation.showsDetails,
-                        identifier: "im-tool-card-chevron-" + messageID.uuidString)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(card.toolName + "，" + status)
-            .accessibilityValue(presentation.showsDetails ? "expanded" : "collapsed")
-            .accessibilityHint(presentation.showsDetails ? "收起工具详情" : "展开命令与输出")
-            .accessibilityIdentifier("im-tool-card-" + messageID.uuidString)
-
-
-            if card.incomplete {
-                Text("记录不完整，部分事件可能尚未送达")
-                    .font(AppTypography.metadata)
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
-                    .accessibilityIdentifier("im-tool-incomplete-" + messageID.uuidString)
-            }
-            if card.outputTruncated {
-                Text("输出已截断，仅显示已保留内容")
-                    .font(AppTypography.metadata)
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
-                    .accessibilityIdentifier("im-tool-truncated-" + messageID.uuidString)
-            }
-            if presentation.showsDetails {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !card.displayFields.metadata.isEmpty {
-                        Text(card.displayFields.metadata).font(AppTypography.metadata)
-                            .foregroundStyle(AppAppearance.secondary)
-                    }
-                    Text("参数").font(AppTypography.metadata.weight(.semibold))
-                    Text(verbatim: card.displayFields.parameters.isEmpty ? "（空）" : card.displayFields.parameters)
-                        .font(AppTypography.detailMonospaced)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier((card.command != nil ? "im-tool-command-" : "im-tool-input-") + messageID.uuidString)
-                    Text("工作目录").font(AppTypography.metadata.weight(.semibold))
-                    Text(verbatim: card.displayFields.workingDirectory ?? "未提供")
-                        .font(AppTypography.detailMonospaced).textSelection(.enabled)
-                        .accessibilityIdentifier("im-tool-cwd-" + messageID.uuidString)
-                    Text("输出").font(AppTypography.metadata.weight(.semibold))
-                    Text(verbatim: pages.isEmpty ? (card.running ? "等待工具输出…" : "暂无输出") : pages[page])
-                        .font(AppTypography.detailMonospaced)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("im-tool-output-" + messageID.uuidString)
-                    if pages.count > 1 {
-                        HStack(spacing: 8) {
-                            Button("上一页") { presentation.outputPage = max(0, page - 1) }
-                                .frame(minWidth: 44, minHeight: 44)
-                                .disabled(page == 0)
-                                .accessibilityIdentifier("im-tool-previous-page-" + messageID.uuidString)
-                            Spacer(minLength: 0)
-                            Text("第 \(page + 1) / \(pages.count) 页")
-                                .foregroundStyle(RemoteIMStyle.textSecondary)
-                                .accessibilityIdentifier("im-tool-page-" + messageID.uuidString)
-                            Spacer(minLength: 0)
-                            Button("下一页") { presentation.outputPage = min(pages.count - 1, page + 1) }
-                                .frame(minWidth: 44, minHeight: 44)
-                                .disabled(page == pages.count - 1)
-                                .accessibilityIdentifier("im-tool-next-page-" + messageID.uuidString)
-                        }
-                        .font(AppTypography.metadata)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppAppearance.accent)
-                    }
-                    if !card.displayFields.error.isEmpty {
-                        Text("错误").font(AppTypography.metadata.weight(.semibold))
-                        Text(verbatim: card.displayFields.error).font(AppTypography.detailMonospaced)
-                            .foregroundStyle(AppAppearance.danger).textSelection(.enabled)
-                            .accessibilityIdentifier("im-tool-error-" + messageID.uuidString)
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-            }
-        }
-        .modifier(ToolRecordSurface())
-    }
 }
 
 private struct RemoteIMActivityBubble: View {
@@ -3812,11 +3702,11 @@ private func dismissKeyboard() {
 private struct MessageBubbleView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     let message: RemoteIMMessage
+    let sourceBindingID: String
+    let sourceIsCurrent: @MainActor () -> Bool
     @Binding var toolPresentation: RemoteIMToolCardPresentation
     let approvalDecisionState: ApprovalDecisionDisplayState
     let isVideoDownloading: Bool
-    let isVoicePlaying: Bool
-    let playVoice: () -> Void
     let previewImage: (CGSize, WindowFrameSnapshot?, UIImage?) -> Void
     let previewVideo: () -> Void
     let previewFile: () -> Void
@@ -3825,322 +3715,112 @@ private struct MessageBubbleView: View {
     let showActions: (CGRect) -> Void
     let reply: () -> Void
     let openQuote: (RemoteIMQuote) -> Void
-    @State private var actionSourceFrame: CGRect = .zero
-    @State private var actionSourceFrameReader: (() -> CGRect)?
-    @State private var isActionPressing = false
-    @State private var requestsAccessibilityActions = false
-    @State private var textSelectionController = MessageTextSelectionController()
-    @State private var filePreviewRevision: UInt64 = 0
+    @State private var preparedPages: [String] = []
+    @State private var preparedToolRevision = ""
+    @State private var previewRevision: UInt64 = 0
+
+    private var toolRevision: String {
+        guard let card = message.toolCard else { return "" }
+        return card.cardKey + ":" + String(card.lastSequence)
+    }
+
+    private var presentation: ConversationMessagePresentation {
+        var value = ConversationMessagePresentation(id: message.id.uuidString, messageID: message.remoteID ?? message.id.uuidString,
+            outgoing: message.direction == .outgoing, text: message.text,
+            originalText: RemoteIMMessageCopyPolicy.selectionText(for: message),
+            timestamp: RemoteIMTimestampTextPolicy.displayText(for: message.createdAt), deliveryFailed: message.status == .failed)
+        if let quote = message.quote {
+            value.quote = .init(targetID: quote.messageID, sender: quote.senderID, digest: quote.digest)
+        }
+        if let media = message.videoAttachment {
+            value.content = .media(.init(kind: .video, state: .ready, path: media.localPath,
+                bytes: media.sizeBytes, width: media.width, height: media.height,
+                durationSeconds: media.durationSeconds, coverPath: media.coverPath, captionAbove: message.captionAbove))
+        } else if let media = message.imageAttachment {
+            value.content = .media(.init(kind: .image, state: .ready, path: media.localFilePath,
+                bytes: media.sizeBytes.map(Int64.init), width: media.width, height: media.height, captionAbove: message.captionAbove))
+        } else if let media = message.fileAttachment {
+            value.content = .media(.init(kind: .file, state: .ready, path: media.localFilePath, name: media.fileName,
+                mimeType: media.mimeType, bytes: media.sizeBytes.map(Int64.init), captionAbove: message.captionAbove))
+        } else if let media = message.voiceAttachment {
+            value.content = .media(.init(kind: .audio, state: .ready, path: media.localFilePath,
+                durationSeconds: media.durationSeconds, captionAbove: message.captionAbove))
+        } else if let request = message.approvalRequest {
+            let state: ConversationMessagePresentation.Permission.State
+            switch approvalDecisionState {
+            case .available: state = .available
+            case .sending: state = .sending
+            case .sent: state = .sent
+            case .resolved: state = .resolved
+            case .autoDeclined: state = .declined
+            }
+            let choices = request.actions.map { action in
+                ConversationMessagePresentation.Permission.Choice(id: action.rawValue, title: action.title,
+                    kind: action == .reject ? .reject : action == .approvePrefix ? .remember : .approve)
+            }
+            value.content = .permission(.init(targetID: request.token, choices: choices, state: state))
+        } else if let card = message.toolCard, message.approvalDecision == nil {
+            let phase = card.phase.lowercased()
+            let status = card.failed ? "失败" : card.running ? "运行中" : phase == "pending" ? "等待授权"
+                : ["cancelled", "canceled", "interrupted"].contains(phase) ? "已中止" : card.completed ? "已完成" : "状态未知"
+            let ready = preparedToolRevision == toolRevision
+            value.content = .tool(.init(partID: card.cardKey, name: card.toolName, status: status,
+                running: card.running, failed: card.failed, pending: phase == "pending", completed: card.completed,
+                incomplete: card.incomplete, truncated: card.outputTruncated, metadata: card.displayFields.metadata,
+                fields: [.input: .init(text: card.displayFields.parameters),
+                         .workingDirectory: .init(text: card.displayFields.workingDirectory ?? "未提供"),
+                         .output: .init(loading: !ready, loaded: ready), .error: .init(text: card.displayFields.error)],
+                capturedOutputPages: ready ? preparedPages : [], sourceRevision: toolRevision))
+        }
+        if message.imageAttachment != nil || message.videoAttachment != nil || message.voiceAttachment != nil || message.fileAttachment != nil {
+            let caption = message.fileAttachment == nil ? message.text : (message.mediaCaption ?? message.text)
+            let clean = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            value.text = clean.hasPrefix("[图片消息]") || clean.hasPrefix("[视频消息") || clean.hasPrefix("[语音消息") ||
+                clean.hasPrefix("[文件消息]") || (message.fileAttachment.map { clean == "[文件] " + $0.fileName } ?? false) ? "" : caption
+        }
+        return value
+    }
 
     var body: some View {
-        MessageBubbleLayout(isOutgoing: message.direction == .outgoing,
-                            showsHeader: false) {
-            EmptyView()
-        } metadata: {
-            EmptyView()
-        } content: {
-            if message.toolCard != nil {
-                // 工具卡与创作中心一样使用整行宽度；时间另起行，不能挤窄命令与输出面板。
-                VStack(alignment: .leading, spacing: 4) {
-                    messageContent
-                    Text(messageDate).font(AppTypography.metadata)
-                        .foregroundStyle(RemoteIMStyle.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            } else if usesInlineDate {
-                messageContent
-            } else {
-                MarkdownTrailingDate(timestamp: messageDate) { messageContent }
-            }
+        let identity = appState.remoteDiagnosticsIdentity
+        let current = { @MainActor in appState.remoteDiagnosticsIdentity == identity && sourceIsCurrent() }
+        var actions = ConversationMessageActions(bindingID: identity + "|" + sourceBindingID + "|" + message.id.uuidString, isCurrent: current)
+        actions.mediaOwnerID = appState.chatState.ownerUserID + "|" + message.fromUserID + "|" + message.toUserID
+        actions.showMenu = showActions
+        actions.reply = reply
+        actions.previewImage = { size, frame, image, _ in previewImage(size, frame, image) }
+        actions.previewVideo = previewVideo
+        actions.previewFile = {
+            previewRevision &+= 1
+            previewFile()
         }
-        #if targetEnvironment(simulator)
-        .background {
-            if ProcessInfo.processInfo.environment["MAICHAT_LAYOUT_PROBES"] == "1" {
-                MessageGeometryProbe(identifier: "message-row-\(message.id.uuidString)")
-            }
+        actions.isVideoDownloading = isVideoDownloading
+        actions.openQuote = { target in
+            if let quote = message.quote, quote.messageID == target { openQuote(quote) }
         }
-        #endif
-        // 不使用系统 contextMenu：它会把被长按的消息单独提亮/放大，且视觉风格
-        // 与 MaiChat 完全不同。长按只打开根层自绘卡片，消息本身保持原样。
-        .onLongPressGesture(
-            minimumDuration: 0.42,
-            perform: {
-                guard !isSelectingText else { return }
-                // 滚动、导航安全区或图片解码后的布局可能晚于 onAppear；
-                // pressing 的状态观察也不保证先于 perform，必须在实际触发时读取现值。
-                let frame = actionSourceFrameReader?() ?? actionSourceFrame
-                showActions(frame)
-            },
-            onPressingChanged: { isPressing in
-                guard !isSelectingText, isActionPressing != isPressing else { return }
-                isActionPressing = isPressing
-            }
-        )
-        .accessibilityAction(named: "消息操作") {
-            guard !isSelectingText else { return }
-            if !requestsAccessibilityActions {
-                requestsAccessibilityActions = true
-            }
+        if appState.canRetryMessage(message) {
+            actions.retry = { Task { await appState.retryMessage(message.id) } }
         }
-        .accessibilityAction(named: "引用回复") {
-            reply()
+        actions.decidePermission = { target, key in
+            guard current(), let request = message.approvalRequest, request.token == target,
+                  let action = request.actions.first(where: { $0.rawValue == key }) else { return false }
+            return await appState.sendApprovalDecision(action, for: request)
         }
-    }
-
-    private var messageDate: String {
-        RemoteIMTimestampTextPolicy.displayText(for: message.createdAt)
-    }
-
-    private var usesInlineDate: Bool {
-        message.imageAttachment == nil && message.fileAttachment == nil &&
-        message.videoAttachment == nil && message.voiceAttachment == nil &&
-        message.approvalRequest == nil && message.toolCard == nil
-    }
-
-    private var attachmentCaption: String? {
-        guard message.imageAttachment != nil || message.fileAttachment != nil
-            || message.videoAttachment != nil || message.voiceAttachment != nil else { return nil }
-        // SDK的“[文件] 文件名”是占位文本，文件卡已经显示名称；真实配文独立保留。
-        let text = message.fileAttachment == nil ? message.text : (message.mediaCaption ?? message.text)
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let file = message.fileAttachment, clean == "[文件] " + file.fileName { return nil }
-        guard !clean.isEmpty,
-              !clean.hasPrefix("[图片消息]"),
-              !clean.hasPrefix("[文件消息]"),
-              !clean.hasPrefix("[视频消息"),
-              !clean.hasPrefix("[语音消息") else { return nil }
-        return clean
-    }
-
-    @ViewBuilder private var attachmentCaptionView: some View {
-        if let attachmentCaption {
-            MarkdownLikeText(attachmentCaption, bodyFont: ChatTypography.body,
-                             assistantTypography: true)
-                .foregroundStyle(RemoteIMStyle.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+        let request = message.fileAttachment.map {
+            DocumentFileCardRequest(attachment: $0, owner: appState.chatState.ownerUserID, messageID: message.id)
         }
-    }
-
-    private var messageContent: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let quote = message.quote {
-                    Button {
-                        guard !quote.messageID.isEmpty else { return }
-                        openQuote(quote)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Capsule()
-                                .fill(AppAppearance.accent)
-                                .frame(width: 3, height: 28)
-                            Text(quote.senderID.isEmpty
-                                ? quote.digest
-                                : "\(quote.senderID)：\(quote.digest)")
-                                .font(ChatTypography.metadata)
-                                .foregroundStyle(RemoteIMStyle.textSecondary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(quote.messageID.isEmpty)
-                    .accessibilityIdentifier("im-message-quote-" + message.id.uuidString)
-                }
-
-                Group {
-                    if let videoAttachment = message.videoAttachment {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if message.captionAbove { attachmentCaptionView }
-                        RemoteIMVideoButton(attachment: videoAttachment,
-                            isIncoming: message.direction == .incoming,
-                            isDownloadingHint: isVideoDownloading, action: previewVideo)
-                        if !message.captionAbove { attachmentCaptionView }
-                    }
-                } else if let imageAttachment = message.imageAttachment {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if message.captionAbove { attachmentCaptionView }
-                        ImageBubbleContent(
-                            attachment: imageAttachment,
-                            previewImage: previewImage
-                        )
-                        if !message.captionAbove { attachmentCaptionView }
-                    }
-                } else if let fileAttachment = message.fileAttachment {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if message.captionAbove { attachmentCaptionView }
-                        Button {
-                            filePreviewRevision &+= 1
-                            previewFile()
-                        } label: {
-                            DocumentFileCardContent(request: DocumentFileCardRequest(attachment: fileAttachment,
-                                owner: appState.chatState.ownerUserID, messageID: message.id),
-                                thumbnailIdentifier: "im-document-thumbnail-" +
-                                    (fileAttachment.fileName as NSString).pathExtension.lowercased() + "-" + message.id.uuidString,
-                                revision: appState.mediaFileRevision &+ filePreviewRevision, decorated: false)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("im-file-artifact-" + message.id.uuidString)
-                        if !message.captionAbove { attachmentCaptionView }
-                    }
-                } else if let voiceAttachment = message.voiceAttachment {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if message.captionAbove { attachmentCaptionView }
-                        Button(action: playVoice) {
-                            VoiceBubbleContent(
-                                attachment: voiceAttachment,
-                                isPlaying: isVoicePlaying
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        if !message.captionAbove { attachmentCaptionView }
-                    }
-                } else if let approvalRequest = message.approvalRequest {
-                    VStack(alignment: .leading, spacing: 12) {
-                        MarkdownLikeText(message.text, bodyFont: ChatTypography.body,
-                                         assistantTypography: true)
-                            .foregroundStyle(RemoteIMStyle.textPrimary)
-                            .lineLimit(nil)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .layoutPriority(1)
-
-                        Divider()
-
-                        RemoteIMApprovalActionsView(
-                            request: approvalRequest,
-                            messageID: message.id,
-                            decisionState: approvalDecisionState
-                        )
-                    }
-                } else if let toolCard = message.toolCard, message.approvalDecision == nil {
-                    RemoteIMToolCardView(card: toolCard, messageID: message.id,
-                                         presentation: $toolPresentation)
-                } else {
-                    MarkdownLikeText(message.text, trailingTimestamp: messageDate,
-                                     bodyFont: ChatTypography.body, assistantTypography: true)
-                        .foregroundStyle(RemoteIMStyle.textPrimary)
-                        .lineLimit(nil)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
-                    }
-                }
+        return ConversationMessageView(value: presentation, actions: actions, toolState: $toolPresentation,
+            document: request, mediaRevision: appState.mediaFileRevision &+ previewRevision,
+            selectingText: isSelectingText, finishSelecting: finishSelectingText)
+        .task(id: toolRevision) {
+            guard let card = message.toolCard else { return }
+            let revision = toolRevision
+            let pages = try? await RemoteIMBackgroundWork.parse {
+                ConversationCapturedOutput.pages(card.output)
             }
-            .opacity(isSelectingText ? 0 : 1)
-            .allowsHitTesting(!isSelectingText)
-            .overlay(alignment: .topLeading) {
-                if isSelectingText {
-                    SelectableMessageTextView(
-                        text: RemoteIMMessageCopyPolicy.selectionText(for: message),
-                        selectionController: textSelectionController
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .clipped()
-                }
-            }
-            // 接收媒体与正文共用左沿；发送媒体仍保留外置日期的原排布。
-            .padding(.horizontal, message.toolCard != nil || (isVisualMedia && message.direction == .outgoing)
-                     ? 0 : MessageBubbleMetrics.textHorizontalInset)
-            .padding(.vertical, isVisualMedia || message.toolCard != nil ? 0 : 11)
-            .background(isVisualMedia ? Color.clear : bubbleBackground,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            // 只有实际发送失败才创建异常提示；发送中和成功均不占气泡旁的位置。
-            if message.direction == .outgoing, message.status == .failed {
-                if appState.canRetryMessage(message) {
-                    Button { Task { await appState.retryMessage(message.id) } } label: {
-                        StatusIcon(status: .failed)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("重新发送本条消息")
-                    .accessibilityIdentifier("im-message-retry-" + message.id.uuidString)
-                } else {
-                    StatusIcon(status: .failed).padding(.bottom, 4)
-                }
-            }
+            guard !Task.isCancelled, current(), let pages else { return }
+            preparedPages = pages; preparedToolRevision = revision
         }
-        .background {
-            GeometryReader { geometry in
-                Color.clear
-                    .onAppear {
-                        actionSourceFrameReader = {
-                            geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName))
-                        }
-                        actionSourceFrame = geometry.frame(
-                            in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)
-                        )
-                    }
-                    .onDisappear {
-                        // 消息行离开树后不保留旧几何读取器；重新出现时由新背景重新绑定。
-                        actionSourceFrameReader = nil
-                    }
-                    .onChange(of: isActionPressing) { shouldRefresh in
-                        guard shouldRefresh else { return }
-                        let nextFrame = geometry.frame(
-                            in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)
-                        )
-                        if actionSourceFrame != nextFrame {
-                            actionSourceFrame = nextFrame
-                        }
-                    }
-                    .onChange(of: requestsAccessibilityActions) { shouldShow in
-                        guard shouldShow else { return }
-                        let nextFrame = geometry.frame(
-                            in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)
-                        )
-                        actionSourceFrame = nextFrame
-                        requestsAccessibilityActions = false
-                        showActions(nextFrame)
-                    }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if isSelectingText {
-                HStack(spacing: 2) {
-                    Button {
-                        RemoteIMClipboard.writeText(
-                            textSelectionController.selectedText(
-                                fallback: RemoteIMMessageCopyPolicy.selectionText(for: message)
-                            )
-                        )
-                        finishSelectingText()
-                    } label: {
-                        Label("复制", systemImage: "doc.on.doc")
-                            .font(AppTypography.metadata.weight(.semibold))
-                            .padding(.horizontal, 9)
-                            .frame(height: 30)
-                    }
-                    Button(action: finishSelectingText) {
-                        Image(systemName: "checkmark")
-                            .font(AppTypography.symbol(size: 12, weight: .bold))
-                            .frame(width: 30, height: 30)
-                    }
-                    .accessibilityLabel("完成选择")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .background(
-                    Color(white: 0.25),
-                    in: Capsule()
-                )
-                .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
-                .padding(5)
-            }
-        }
-    }
-
-    private var bubbleBackground: Color {
-        message.direction == .outgoing ? RemoteIMStyle.outgoingBubbleBackground : .clear
-    }
-
-    private var isVisualMedia: Bool {
-        message.imageAttachment != nil || message.videoAttachment != nil
     }
 }
 
@@ -4152,151 +3832,16 @@ private enum ApprovalDecisionDisplayState {
     case autoDeclined
 }
 
-private struct RemoteIMApprovalActionsView: View {
-    let request: RemoteIMApprovalRequest
-    let messageID: UUID
-    let decisionState: ApprovalDecisionDisplayState
-    @EnvironmentObject private var appState: RemoteIMAppState
-    @State private var submittingAction: RemoteIMApprovalAction?
-    @State private var submittedAction: RemoteIMApprovalAction?
-    @State private var didLogRendered = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if decisionState == .autoDeclined {
-                Label("审批已因新消息自动拒绝", systemImage: "xmark.circle.fill")
-                    .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(AppAppearance.danger)
-                    .accessibilityIdentifier("remote-im-approval-auto-declined")
-            } else if decisionState == .resolved {
-                Label("审批已处理", systemImage: "checkmark.circle.fill")
-                    .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
-                    .accessibilityIdentifier("remote-im-approval-resolved")
-            } else if decisionState == .sent ||
-                        (decisionState == .available && submittedAction != nil) {
-                Label("审批选择已发送", systemImage: "checkmark.circle.fill")
-                    .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(AppAppearance.success)
-                    .accessibilityIdentifier("remote-im-approval-sent")
-            } else if decisionState == .sending ||
-                        (decisionState == .available && submittingAction != nil) {
-                Label("审批选择正在发送…", systemImage: "clock.arrow.circlepath")
-                    .font(AppTypography.detail.weight(.semibold))
-                    .foregroundStyle(AppAppearance.accent)
-                    .accessibilityIdentifier("remote-im-approval-sending")
-            } else {
-                ForEach(request.actions, id: \.self) { action in
-                    Button {
-                        submit(action)
-                    } label: {
-                        HStack(spacing: 8) {
-                            if submittingAction == action {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(action == .reject ? AppAppearance.danger : AppAppearance.onAccent)
-                            }
-                            Text(action.title)
-                                .font(AppTypography.detail.weight(.semibold))
-                            Spacer(minLength: 0)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 12)
-                        .frame(height: 40)
-                        .foregroundStyle(action == .reject ? AppAppearance.danger : AppAppearance.onAccent)
-                        .background(
-                            action == .reject ? Color.clear : approvalButtonColor(action),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(
-                                    action == .reject ? AppAppearance.danger.opacity(0.72) : Color.clear,
-                                    lineWidth: 1
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(submittingAction != nil)
-                    .accessibilityIdentifier("remote-im-approval-\(action.rawValue)")
-                }
-            }
-        }
-        .onAppear {
-            guard !didLogRendered else { return }
-            didLogRendered = true
-            AppDiagnosticLog.shared.record(
-                level: .info,
-                category: "approval",
-                event: "card-rendered",
-                fields: [
-                    "message": DiagnosticLogPrivacy.stableTag(messageID.uuidString, prefix: "m"),
-                    "action_count": String(request.actions.count),
-                    "state": decisionState.diagnosticName,
-                ]
-            )
-        }
-    }
-
-    private func approvalButtonColor(_ action: RemoteIMApprovalAction) -> Color {
-        action == .approvePrefix ? AppAppearance.success : AppAppearance.accent
-    }
-
-    private func submit(_ action: RemoteIMApprovalAction) {
-        guard decisionState == .available,
-              submittingAction == nil,
-              submittedAction == nil
-        else { return }
-        submittingAction = action
-        AppDiagnosticLog.shared.record(
-            level: .info,
-            category: "approval",
-            event: "button-tapped",
-            fields: [
-                "action": action.rawValue,
-                "message_id": messageID.uuidString,
-            ]
-        )
-        Task {
-            let sent = await appState.sendApprovalDecision(action, for: request)
-            if sent {
-                submittedAction = action
-            }
-            submittingAction = nil
-            AppDiagnosticLog.shared.record(
-                level: sent ? .info : .error,
-                category: "approval",
-                event: sent ? "button-sent" : "button-send-failed",
-                fields: [
-                    "action": action.rawValue,
-                    "message_id": messageID.uuidString,
-                ]
-            )
-        }
-    }
-}
-
-private extension ApprovalDecisionDisplayState {
-    var diagnosticName: String {
-        switch self {
-        case .available: return "available"
-        case .sending: return "sending"
-        case .sent: return "sent"
-        case .resolved: return "resolved"
-        case .autoDeclined: return "auto-declined"
-        }
-    }
-}
-
-private struct MessageActionDialog: View {
+struct MessageActionDialog: View {
     let sourceFrame: CGRect
     let dismiss: () -> Void
-    let reply: () -> Void
-    let selectCopy: () -> Void
-    let forward: () -> Void
-    let copyAll: () -> Void
+    let reply: (() -> Void)?
+    let selectCopy: (() -> Void)?
+    let forward: (() -> Void)?
+    let copyAll: (() -> Void)?
     let canReport: Bool
-    let report: () -> Void
+    let report: (() -> Void)?
+    var copyRaw: (() -> Void)? = nil
 
     var body: some View {
         GeometryReader { geometry in
@@ -4324,27 +3869,12 @@ private struct MessageActionDialog: View {
                     }
 
                     HStack(spacing: 0) {
-                        actionButton(
-                            title: "引用",
-                            systemImage: "quote.opening",
-                            action: reply
-                        )
-                        actionButton(
-                            title: "选择",
-                            systemImage: "text.cursor",
-                            action: selectCopy
-                        )
-                        actionButton(
-                            title: "转发",
-                            systemImage: "arrowshape.turn.up.right",
-                            action: forward
-                        )
-                        actionButton(
-                            title: "复制",
-                            systemImage: "doc.on.doc",
-                            action: copyAll
-                        )
-                        if canReport {
+                        if let reply { actionButton(title: "引用", systemImage: "quote.opening", action: reply) }
+                        if let selectCopy { actionButton(title: "选择", systemImage: "text.cursor", action: selectCopy) }
+                        if let forward { actionButton(title: "转发", systemImage: "arrowshape.turn.up.right", action: forward) }
+                        if let copyAll { actionButton(title: "复制", systemImage: "doc.on.doc", action: copyAll) }
+                        if let copyRaw { actionButton(title: "原文", systemImage: "doc.text", action: copyRaw) }
+                        if canReport, let report {
                             actionButton(
                                 title: "举报",
                                 systemImage: "exclamationmark.bubble",
@@ -4408,13 +3938,24 @@ private struct MessageActionPointer: Shape {
     }
 }
 
-private struct ForwardMessageDialog: View {
-    let message: RemoteIMMessage
+struct ForwardMessageDialog: View {
+    let previewText: String
     let contacts: [RemoteIMContact]
     let accountIDForIM: (String) -> String
     let cancel: () -> Void
     let forward: (RemoteIMContact) -> Void
     @State private var searchText = ""
+
+    init(message: RemoteIMMessage, contacts: [RemoteIMContact], accountIDForIM: @escaping (String) -> String,
+         cancel: @escaping () -> Void, forward: @escaping (RemoteIMContact) -> Void) {
+        self.init(previewText: RemoteIMMessageCopyPolicy.selectionText(for: message), contacts: contacts,
+                  accountIDForIM: accountIDForIM, cancel: cancel, forward: forward)
+    }
+    init(previewText: String, contacts: [RemoteIMContact], accountIDForIM: @escaping (String) -> String,
+         cancel: @escaping () -> Void, forward: @escaping (RemoteIMContact) -> Void) {
+        self.previewText = previewText; self.contacts = contacts; self.accountIDForIM = accountIDForIM
+        self.cancel = cancel; self.forward = forward
+    }
 
     private var filteredContacts: [RemoteIMContact] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -4438,7 +3979,7 @@ private struct ForwardMessageDialog: View {
                         Text("转发给")
                             .font(AppTypography.title.weight(.bold))
                             .foregroundStyle(RemoteIMStyle.textPrimary)
-                        Text(RemoteIMMessageCopyPolicy.selectionText(for: message))
+                        Text(previewText)
                             .font(AppTypography.metadata)
                             .foregroundStyle(RemoteIMStyle.textSecondary)
                             .lineLimit(1)
@@ -4559,7 +4100,7 @@ private final class MenuSuppressingTextView: UITextView {
 }
 
 @MainActor
-private final class MessageTextSelectionController {
+final class MessageTextSelectionController {
     weak var textView: UITextView?
 
     func selectedText(fallback: String) -> String {
@@ -4574,7 +4115,7 @@ private final class MessageTextSelectionController {
     }
 }
 
-private struct SelectableMessageTextView: UIViewRepresentable {
+struct SelectableMessageTextView: UIViewRepresentable {
     @Environment(\.appFontFamily) private var fontFamily
     @Environment(\.appTextScale) private var textScale
     let text: String
@@ -5068,7 +4609,7 @@ enum VideoBubbleSize {
     }
 }
 
-private struct RemoteIMVideoButton: View {
+struct RemoteIMVideoButton: View {
     let attachment: RemoteIMVideoAttachment
     let isIncoming: Bool
     let isDownloadingHint: Bool
@@ -5202,6 +4743,7 @@ struct ImageBubbleContent: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @State private var decodedSize: CGSize?
     @State private var thumbnailImage: UIImage?
+    @State private var thumbnailImagePath: String?
 
     private var imageSize: CGSize {
         decodedSize ?? CGSize(width: max(1, attachment.width ?? 220),
@@ -5217,11 +4759,12 @@ struct ImageBubbleContent: View {
                                maximumPointSize: thumbnailSize,
                                revision: appState.mediaFileRevision) { image in
                 Image(uiImage: image).resizable().scaledToFit()
-                    .task(id: image.size) {
+                    .task(id: ObjectIdentifier(image)) {
                         if let pixels = image.cgImage {
                             decodedSize = CGSize(width: pixels.width, height: pixels.height)
                         }
                         thumbnailImage = image
+                        thumbnailImagePath = attachment.localFilePath
                     }
             } placeholder: { failed in
                 if failed {
@@ -5237,9 +4780,12 @@ struct ImageBubbleContent: View {
             .overlay {
                 // 整张缩略图都是点击区域，保留窗口坐标采集，不再叠加放大角标。
                 WindowFrameActionButton { sourceSnapshot in
+                    guard thumbnailImagePath == attachment.localFilePath else { return }
                     previewImage(imageSize, sourceSnapshot, thumbnailImage)
                 }
                 .frame(width: thumbnailSize.width, height: thumbnailSize.height)
+                .accessibilityLabel("查看原图")
+                .accessibilityIdentifier("remote-im-message-image")
             }
     }
 }
@@ -5293,7 +4839,7 @@ struct FileBubbleContent: View {
     }
 }
 
-private struct VoiceBubbleContent: View {
+struct VoiceBubbleContent: View {
     let attachment: RemoteIMVoiceAttachment
     let isPlaying: Bool
 
@@ -5318,7 +4864,7 @@ private struct VoiceBubbleContent: View {
     }
 }
 
-private struct StatusIcon: View {
+struct StatusIcon: View {
     let status: RemoteIMMessageStatus
 
     var body: some View {
@@ -5563,7 +5109,7 @@ private extension MarkdownTablePresentation {
     }
 }
 
-private struct MarkdownTrailingDate<Content: View>: View {
+struct MarkdownTrailingDate<Content: View>: View {
     let timestamp: String?
     @ViewBuilder let content: () -> Content
     var body: some View {
@@ -5751,7 +5297,7 @@ private struct MarkdownCodeBlock: View {
                     .foregroundStyle(RemoteIMStyle.textPrimary)
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(12)
-            }
+            }.accessibilityIdentifier("markdown-code-scroll")
         }
         .background(AppAppearance.codeBackground)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

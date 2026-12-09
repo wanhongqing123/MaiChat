@@ -74,6 +74,12 @@ public struct AIAssistantFileArtifact: Equatable, Sendable {
     public let mimeType: String
     public let bytes: Int64
     public let caption: String
+
+    // Ordinary prepared value only. Opening still revalidates path identity,
+    // workspace, name and bytes through existingURL; construction grants no I/O.
+    public init(url: URL, name: String, mimeType: String, bytes: Int64, caption: String) {
+        self.url = url; self.name = name; self.mimeType = mimeType; self.bytes = bytes; self.caption = caption
+    }
 }
 
 /// 文件卡片只消费 Core 已完成的交付元数据；不把文件内容传给模型或自动打开文件。

@@ -77,7 +77,9 @@ final class AIAssistantUITests: XCTestCase {
         if boundaries { app.launchArguments.append("--ai-empty-completion-boundaries") }
         app.launchEnvironment["MAICHAT_EMPTY_COMPLETION_SHAPE"] = shape
         app.launch()
-        XCTAssertTrue(app.staticTexts["OWNED INPUT " + shape].waitForExistence(timeout: 5))
+        let input = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED INPUT " + shape)).firstMatch
+        if !input.waitForExistence(timeout: 5) { print(app.debugDescription) }
+        XCTAssertTrue(input.exists)
         return app
     }
 
@@ -85,15 +87,18 @@ final class AIAssistantUITests: XCTestCase {
     func testCompletedEmptyReplyRemainsExplainedAfterTransientErrorExpires() throws {
         for shape in ["empty", "reasoning", "whitespace", "expired-error"] {
             let app = launchEmptyCompletionShape(shape)
-            let footer = shape == "empty" ? "用时 0 秒" : "用时 18 秒"
-            XCTAssertTrue(app.staticTexts[footer].waitForExistence(timeout: 3), shape)
+            XCTAssertTrue(app.staticTexts["本次未生成可显示的回复"].waitForExistence(timeout: 3), shape)
+            XCTAssertFalse(app.staticTexts["用时 0 秒"].exists)
+            XCTAssertFalse(app.staticTexts["用时 18 秒"].exists)
+            XCTAssertFalse(app.buttons["复制回复"].exists)
+            XCTAssertFalse(app.buttons["引用这条消息"].exists)
             XCTAssertFalse(app.staticTexts["OWNED HIDDEN REASONING"].exists)
             if shape == "expired-error" {
                 let banner = app.staticTexts["OWNED TRANSIENT ERROR"]
                 XCTAssertTrue(banner.waitForExistence(timeout: 2))
                 let expired = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: banner)
                 XCTAssertEqual(XCTWaiter.wait(for: [expired], timeout: 10), .completed)
-                XCTAssertTrue(app.staticTexts[footer].exists)
+                XCTAssertTrue(app.staticTexts["本次未生成可显示的回复"].exists)
             }
             let notice = app.staticTexts["本次未生成可显示的回复"]
             XCTAssertTrue(notice.waitForExistence(timeout: 2), shape)
@@ -112,10 +117,91 @@ final class AIAssistantUITests: XCTestCase {
                       "projection", "intermediate", "source-text", "interrupted"] {
             let app = launchEmptyCompletionShape(shape, boundaries: true)
             XCTAssertFalse(app.staticTexts["本次未生成可显示的回复"].exists, shape)
-            if shape == "text" { XCTAssertTrue(app.staticTexts["OWNED VISIBLE ANSWER"].waitForExistence(timeout: 3)) }
+            if shape == "text" {
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED VISIBLE ANSWER"))
+                    .firstMatch.waitForExistence(timeout: 3))
+            }
             if shape == "interrupted" { XCTAssertTrue(app.staticTexts["已中断"].exists) }
             app.terminate()
         }
+    }
+
+    @MainActor func testCreatorUsesIMMenuAndSelectableBodyWithoutLegacyFooter() {
+        continueAfterFailure = false
+        let app = launchEmptyCompletionShape("text")
+        defer { app.terminate() }
+        let body = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED VISIBLE ANSWER")).firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["复制回复"].exists)
+        XCTAssertFalse(app.buttons["引用这条消息"].exists)
+        body.press(forDuration: 0.65)
+        for title in ["引用", "选择", "转发", "复制", "原文"] {
+            XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 3), title)
+        }
+        let popup = XCTAttachment(screenshot: app.screenshot())
+        popup.name = "creator-shared-im-menu"; popup.lifetime = .keepAlways; add(popup)
+        app.buttons["选择"].tap()
+        let selected = app.textViews["selectable-message-copy-text"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 3))
+        XCTAssertEqual(selected.value as? String, "OWNED VISIBLE ANSWER")
+        XCTAssertTrue(app.buttons["完成选择"].exists)
+        app.buttons["完成选择"].tap()
+        XCTAssertFalse(selected.exists)
+        XCTAssertTrue(body.exists)
+    }
+
+    @MainActor func testSharedAudioPausesAcrossOwnerAndResumesWithoutWarmReset() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--common-message-audio-ui-test"]
+        app.launch()
+        defer { app.terminate() }
+        let state = app.staticTexts["owned-audio-state"]
+        func values() -> [String] { (state.value as? String ?? "").components(separatedBy: "|") }
+        func position() -> Double { let parts = values(); return parts.count > 1 ? Double(parts[1]) ?? -1 : -1 }
+        func wait(_ predicate: @escaping () -> Bool) {
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)], timeout: 5), .completed)
+        }
+        let play = app.buttons["播放音频"], pause = app.buttons["暂停音频"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5)); play.tap()
+        wait { values().first == "true" && position() > 0.2 }
+        pause.tap(); wait { values().first == "false" }
+        let paused = position(); Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(position(), paused, accuracy: 0.08)
+        play.tap(); wait { values().first == "true" && position() > paused + 0.2 }
+        let beforeWarm = position(); app.buttons["owned-audio-warm"].tap()
+        wait { values().first == "true" && position() > beforeWarm + 0.2 }
+        app.buttons["owned-audio-B"].tap(); wait { values().first == "false" }
+        let hidden = position(); app.buttons["owned-audio-A"].tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 3)); Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(position(), hidden, accuracy: 0.08)
+        XCTAssertEqual(values().first, "false", "Returning must not resume automatically")
+        play.tap(); wait { values().first == "true" && position() > hidden + 0.2 }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "shared-audio-real-native-resume"; shot.lifetime = .keepAlways; add(shot)
+    }
+
+    @MainActor func testSharedCodeHorizontalScrollKeepsCopyHeaderInPlace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--common-message-audio-ui-test"]
+        app.launch(); defer { app.terminate() }
+        let scroll = app.scrollViews["markdown-code-scroll"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        let code = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED START ")).firstMatch
+        let copy = app.buttons["markdown-code-copy"]
+        XCTAssertTrue(code.exists); XCTAssertTrue(copy.isHittable)
+        let original = code.frame, header = copy.frame
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "common-code-before-horizontal"; before.lifetime = .keepAlways; add(before)
+        scroll.swipeLeft(velocity: .slow)
+        XCTAssertLessThan(code.frame.minX, original.minX - 20)
+        XCTAssertEqual(code.frame.minY, original.minY, accuracy: 0.5)
+        XCTAssertEqual(copy.frame.minX, header.minX, accuracy: 0.5)
+        XCTAssertEqual(copy.frame.minY, header.minY, accuracy: 0.5)
+        XCTAssertTrue(copy.isHittable)
+        let after = XCTAttachment(screenshot: app.screenshot())
+        after.name = "common-code-after-horizontal"; after.lifetime = .keepAlways; add(after)
     }
 
     @MainActor private func assertRemoteImagePixels(_ bubble: XCUIElement,
@@ -157,10 +243,12 @@ final class AIAssistantUITests: XCTestCase {
         defer { app.terminate() }
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
         app.buttons["创作中心"].tap()
-        let bubble = app.buttons["agent-image-bubble"]
-        XCTAssertTrue(bubble.waitForExistence(timeout: 10))
+        let bubble = app.buttons["remote-im-message-image"]
+        if !bubble.waitForExistence(timeout: 10) { print(app.debugDescription) }
+        XCTAssertTrue(bubble.exists)
         assertRemoteImagePixels(bubble)
-        let before = app.staticTexts["截图前的说明"], after = app.staticTexts["截图后的说明"]
+        let before = app.staticTexts["截图前的说明"]
+        let after = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "截图后的说明")).firstMatch
         XCTAssertLessThan(before.frame.maxY, bubble.frame.minY)
         XCTAssertLessThan(bubble.frame.maxY, after.frame.minY)
         XCTAssertEqual(app.staticTexts["remote-image-download-count"].value as? String, "1")
@@ -194,7 +282,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["图片已过期"].exists)
         XCTAssertEqual(app.staticTexts["remote-image-download-count"].value as? String, "1")
         app.buttons["重新加载图片"].tap()
-        XCTAssertTrue(app.buttons["agent-image-bubble"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["remote-im-message-image"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.staticTexts["remote-image-download-count"].value as? String, "2")
         let ids = (app.staticTexts["remote-image-request-identities"].value as? String ?? "").split(separator: ",")
         XCTAssertEqual(ids.count, 2)
@@ -232,7 +320,7 @@ final class AIAssistantUITests: XCTestCase {
         let before = app.staticTexts["截图前的说明"]
         let after = app.staticTexts["截图后的说明"]
         XCTAssertTrue(before.waitForExistence(timeout: 10))
-        let bubble = app.buttons["agent-image-bubble"]
+        let bubble = app.buttons["remote-im-message-image"]
         let rendered = bubble.waitForExistence(timeout: 8)
         let evidence = XCTAttachment(screenshot: app.screenshot())
         evidence.name = "remote-assistant-image-between-text-parts"
@@ -393,6 +481,10 @@ final class AIAssistantUITests: XCTestCase {
         let disclosure = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "owned_recorded_tool")).firstMatch
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
         disclosure.tap()
+        let detail = app.buttons["conversation-tool-prt_owned_detail_A"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
+        detail.tap()
         let input = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "owned recorded command; never execute")).firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5), "实际展开必须按需读取原参数，不能只显示完成状态")
         XCTAssertTrue(app.staticTexts["tool-detail-text-output-prt_owned_detail_A"].label.contains("OWNED OUTPUT FIRST"))
@@ -418,6 +510,8 @@ final class AIAssistantUITests: XCTestCase {
         defer { recovering.terminate() }
         let running = recovering.buttons.matching(NSPredicate(format: "label CONTAINS %@", "owned_recorded_tool")).firstMatch
         XCTAssertTrue(running.waitForExistence(timeout: 10)); running.tap()
+        let recoveryDetail = recovering.buttons["conversation-tool-prt_owned_detail_B"]
+        XCTAssertTrue(recoveryDetail.waitForExistence(timeout: 3)); recoveryDetail.tap()
         let recoveredOutput = recovering.staticTexts["tool-detail-text-output-prt_owned_detail_B"]
         XCTAssertTrue(recoveredOutput.waitForExistence(timeout: 5))
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "已完成"), object: running)
@@ -5039,7 +5133,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_IMAGE_ZOOM_ANCHOR_TEST"] = "1"
         app.launch()
         defer { app.terminate() }
-        let bubble = app.buttons["agent-image-bubble"].firstMatch
+        let bubble = app.buttons["remote-im-message-image"].firstMatch
         let preview = app.images["agent-image-preview"]
         XCTAssertTrue(bubble.waitForExistence(timeout: 20))
         func waitForImageToBeReady() {
@@ -5099,7 +5193,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_IMAGE_ZOOM_ANCHOR_TEST"] = "1"
         app.launch()
         defer { app.terminate() }
-        let bubble = app.buttons["agent-image-bubble"].firstMatch
+        let bubble = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 20))
         let tabs = ["消息", "云盘", "创作中心", "好友列表", "我的"].map { app.buttons[$0] }
         for tab in tabs { XCTAssertTrue(tab.isHittable) }
@@ -5151,7 +5245,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_IMAGE_PREVIEW_DELAY_TEST"] = "1"
         app.launch()
         defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
-        let bubble = app.buttons["agent-image-bubble"].firstMatch
+        let bubble = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 20))
 
         func attach(_ screenshot: XCUIScreenshot, _ name: String) {

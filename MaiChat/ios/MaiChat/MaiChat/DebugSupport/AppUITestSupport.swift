@@ -925,7 +925,9 @@ enum MaiChatUITestSupport {
 private struct MaiChatSimulatorUITestEntry: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") {
-            if ProcessInfo.processInfo.arguments.contains("--im-message-retry-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--common-message-audio-ui-test") {
+                ConversationAudioUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--im-message-retry-ui-test") {
                 IMMessageRetryUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--friend-refresh-ui-test") {
                 FriendRefreshUITestRoot()

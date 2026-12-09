@@ -25,7 +25,7 @@ final class ScreenFrameArchiveUITests: XCTestCase {
         defer { app.terminate() }
 
         func currentCard() -> XCUIElement {
-            let cards = app.buttons.matching(identifier: "agent-image-bubble")
+            let cards = app.buttons.matching(identifier: "remote-im-message-image")
             return cards.element(boundBy: max(0, cards.count - 1))
         }
         func openAssistant() {
@@ -75,7 +75,7 @@ final class ScreenFrameArchiveUITests: XCTestCase {
         }, "使用当前可交互的消息视口，不能选中保留在视图树中的隐藏会话抽屉")
         for _ in 0..<8 where !app.staticTexts[capturePrompt].isHittable { scroll.swipeDown() }
         XCTAssertTrue(app.staticTexts[capturePrompt].isHittable)
-        XCTAssertTrue(app.buttons.matching(identifier: "agent-image-bubble").firstMatch.isHittable,
+        XCTAssertTrue(app.buttons.matching(identifier: "remote-im-message-image").firstMatch.isHittable,
                       "当前再次展示不能移除旧拍照消息中的图片卡片")
         XCTAssertFalse(app.images["agent-image-preview"].exists)
         let older = XCTAttachment(screenshot: app.screenshot())
@@ -107,18 +107,18 @@ final class ScreenFrameArchiveUITests: XCTestCase {
         #if DEBUG && targetEnvironment(simulator)
         let app = launchManualCameraToolFixture()
         defer { app.terminate() }
-        XCTAssertFalse(app.buttons["agent-image-bubble"].exists)
+        XCTAssertFalse(app.buttons["remote-im-message-image"].exists)
         app.buttons["ai-manual-camera-tool-open"].tap()
         let shutter = app.buttons["ai-manual-camera-shutter"]
         XCTAssertTrue(shutter.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["agent-image-bubble"].exists)
+        XCTAssertFalse(app.buttons["remote-im-message-image"].exists)
         shutter.tap()
         assertManualToolState(app, result: "succeeded", files: 1, pending: false, verified: true)
         assertManualToolDidNotAttachToComposer(app)
 
-        let bubble = app.buttons["agent-image-bubble"].firstMatch
+        let bubble = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 8), "拍照回执必须直接显示缩略图，不依赖模型再调用工具")
-        XCTAssertEqual(app.buttons.matching(identifier: "agent-image-bubble").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "remote-im-message-image").count, 1)
         XCTAssertFalse(app.images["agent-image-preview"].exists, "完成拍照不能自动打开全屏")
         let inline = XCTAttachment(screenshot: app.screenshot())
         inline.name = "manual-photo-completed-receipt-inline-card"

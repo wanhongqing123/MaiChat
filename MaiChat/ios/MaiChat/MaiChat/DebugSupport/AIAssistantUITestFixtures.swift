@@ -990,10 +990,62 @@ struct AIRemoteToolDetailsUITestRoot: View {
     }
 }
 
+// An owned silent WAV exercises the ordinary shared row and AVAudioPlayer.
+// This fixture does not construct SDK/Core envelopes or touch account history.
+struct ConversationAudioUITestRoot: View {
+    @State private var owner = "A"
+    @State private var epoch = 0
+    @State private var warm = 0
+    @State private var file: URL?
+    @State private var tool = ConversationToolCardState()
+    @ObservedObject private var voice = ConversationVoicePlayback.shared
+    var body: some View {
+        let scope = owner, generation = epoch
+        var actions = ConversationMessageActions(bindingID: scope + "|" + String(generation),
+            isCurrent: { owner == scope && epoch == generation })
+        actions.mediaOwnerID = "owned-audio-" + scope
+        return VStack(spacing: 20) {
+            HStack {
+                Button("A") { epoch += 1; owner = "A" }.accessibilityIdentifier("owned-audio-A")
+                Button("B") { epoch += 1; owner = "B" }.accessibilityIdentifier("owned-audio-B")
+                Button("刷新说明") { warm += 1 }.accessibilityIdentifier("owned-audio-warm")
+            }
+            if scope == "A", let file {
+                ConversationMessageView(value: .init(id: "owned-audio-part", messageID: "owned-audio-message",
+                    outgoing: false, timestamp: "revision " + String(warm),
+                    content: .media(.init(kind: .audio, state: .ready, path: file.path, durationSeconds: 10))),
+                    actions: actions, toolState: $tool)
+            } else { Text("另一个会话") }
+            ConversationMessageView(value: .init(id: "owned-code-part", messageID: "owned-code-message", outgoing: false,
+                text: "```text\nOWNED START " + String(repeating: "0123456789 ", count: 80) + " OWNED END\n```"),
+                actions: actions, toolState: $tool)
+            Text("Native playback").accessibilityIdentifier("owned-audio-state")
+                .accessibilityValue("\(voice.isPlaying)|\(voice.position)|\(voice.duration)|\(owner)")
+        }.padding(24).task {
+            guard file == nil else { return }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("maichat-common-audio-owned.wav")
+            var wav = Data("RIFF".utf8)
+            func append<T: FixedWidthInteger>(_ value: T) {
+                var little = value.littleEndian
+                withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
+            }
+            append(UInt32(160036)); wav.append(Data("WAVEfmt ".utf8)); append(UInt32(16))
+            append(UInt16(1)); append(UInt16(1)); append(UInt32(8000)); append(UInt32(16000))
+            append(UInt16(2)); append(UInt16(16)); wav.append(Data("data".utf8)); append(UInt32(160000))
+            wav.append(Data(repeating: 0, count: 160000))
+            try? wav.write(to: url, options: .atomic); file = url
+        }.onDisappear {
+            voice.stop()
+            if let file { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+}
+
 enum AIAssistantUITestRouting {
     static var usesStandaloneFixture: Bool {
         let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains("--ai-remote-tool-details-ui-test") ||
+        return arguments.contains("--common-message-audio-ui-test") ||
+            arguments.contains("--ai-remote-tool-details-ui-test") ||
             arguments.contains("--ai-file-artifact-ui-test") ||
             arguments.contains("--app-bars-layout-ui-test") ||
             arguments.contains("--markdown-breaks-ui-test") ||

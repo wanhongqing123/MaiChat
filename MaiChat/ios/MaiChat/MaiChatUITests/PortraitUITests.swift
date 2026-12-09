@@ -12,7 +12,7 @@ final class PortraitUITests: XCTestCase {
         expectation(for: NSPredicate(format: "label BEGINSWITH 'PASS' OR label BEGINSWITH 'FAIL'"), evaluatedWith: status)
         waitForExpectations(timeout: 120)
         XCTAssertEqual(status.label, "PASS：净肤 + 身体范围美白")
-        let thumbnail = app.buttons["agent-image-bubble"].firstMatch
+        let thumbnail = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 10))
         let preview = app.images["agent-image-preview"]
         XCTAssertFalse(preview.exists)
@@ -73,7 +73,7 @@ final class PortraitUITests: XCTestCase {
         XCTAssertEqual(nextTool.label, "agent_send_media")
         let preview = app.images["agent-image-preview"]
         XCTAssertFalse(preview.exists, "修图完成后应停留在聊天中")
-        let thumbnail = app.buttons["agent-image-bubble"].firstMatch
+        let thumbnail = app.buttons["remote-im-message-image"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 5))
         XCTAssertTrue(thumbnail.isHittable)
         let before = XCTAttachment(screenshot: app.screenshot())
@@ -114,7 +114,7 @@ final class PortraitUITests: XCTestCase {
         expectation(for: processed, evaluatedWith: status)
         waitForExpectations(timeout: 40)
         XCTAssertTrue(status.label.contains("PASS：本地美白"), status.label)
-        let thumbnail = app.descendants(matching: .any)["agent-image-bubble"].firstMatch
+        let thumbnail = app.descendants(matching: .any)["remote-im-message-image"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 5))
         thumbnail.tap()
         let preview = XCTAttachment(screenshot: app.screenshot())
@@ -172,7 +172,7 @@ final class PortraitUITests: XCTestCase {
             let attachment = XCTAttachment(screenshot: app.screenshot())
             attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
         }
-        let thumbnail = app.descendants(matching: .any)["agent-image-bubble"].firstMatch
+        let thumbnail = app.descendants(matching: .any)["remote-im-message-image"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 10))
         attach("portrait-24mp-original-size-status-and-thumbnail")
         thumbnail.tap()

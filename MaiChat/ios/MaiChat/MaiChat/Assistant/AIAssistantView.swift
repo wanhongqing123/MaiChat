@@ -14,12 +14,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-struct AIImageSourceFramesKey: PreferenceKey {
-    static let defaultValue: [UUID: CGRect] = [:]
-    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
+typealias AIImageSourceFramesKey = ConversationImageSourceFramesKey
 
 @MainActor
 final class AIImageSourceFrameStore: ObservableObject {
@@ -120,6 +115,7 @@ struct AIAssistantView: View {
         GeometryReader { viewport in
             content(viewportSize: viewport.size, safeAreaInsets: viewport.safeAreaInsets)
         }
+        .modifier(ConversationMessageMenuHost())
     }
 
     /// 根据横竖屏尺寸装配标题、消息列表、输入栏和弹层。
@@ -990,7 +986,8 @@ private struct AIAssistantMessageList: View {
                                     let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
                                         browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
                                     VStack(alignment: .leading, spacing: 16) {
-                                        AIMessageRow(message: message,
+                                        AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
+                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), message: message,
                                                      workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
                                                      remoteImageOwner: model.remoteImageOwner,
                                                      remoteToolStates: model.remoteToolDetailStates(for: message),
@@ -1021,7 +1018,9 @@ private struct AIAssistantMessageList: View {
                             }
                         }
                         ForEach(model.visibleOutgoingRows) { row in
-                            AIOutgoingMessageRowView(row: row) { model.retryOutgoingMessage(row.id) }
+                            let owner = model.messagePresentationBindingID
+                            AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
+                                isCurrent: { model.messagePresentationBindingID == owner })
                                 .id("outgoing-" + row.entry.requestID)
                         }
                         ForEach(model.permissions) { permission in
@@ -1635,6 +1634,11 @@ private enum AIAssistantDisplayBlock: Identifiable {
 }
 
 struct AIMessageRow: View, Equatable {
+    var sourceModel: AIAssistantModel = .shared
+    var sourceBindingID = ""
+    var detailSnapshots: [String: AIRemoteToolDetailsState] = [:]
+    @Environment(\.aiConversationActionsAllowed) private var actionsAllowed
+    @Environment(\.presentConversationMenu) private var presentMenu
     @EnvironmentObject private var appState: RemoteIMAppState
     @ObservedObject private var cloudDrive = MaiCloudDriveModel.shared
     let message: AIMessage
@@ -1659,11 +1663,16 @@ struct AIMessageRow: View, Equatable {
     @State private var videoPreview: AIVideoPreviewItem?
     @State private var mediaSaveError: String?
     @State private var cloudUploadNotice: String?
+    @State private var cloudNoticeFragment: String?
     @State private var remoteDownloaded: [String: URL] = [:]
     @State private var remoteDownloading: Set<String> = []
-    @State private var remoteDownloadError: String?
+    @State private var downloadedOwner = ""
+    @State private var downloadedParts: [String: AIPart] = [:]
+    @State private var retryableDownloads: Set<String> = []
+    @State private var downloadErrors: [String: String] = [:]
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.workspacePath == rhs.workspacePath &&
+            lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots &&
             lhs.remoteImageOwner == rhs.remoteImageOwner &&
             lhs.remoteToolStates == rhs.remoteToolStates &&
             lhs.questionAnswerEchoes == rhs.questionAnswerEchoes &&
@@ -1672,601 +1681,307 @@ struct AIMessageRow: View, Equatable {
             lhs.browserSessionID == rhs.browserSessionID && lhs.browserPartID == rhs.browserPartID &&
             lhs.browserNeedsConfirmation == rhs.browserNeedsConfirmation
     }
-    // 仅解释已经结束、没有可显示内容的整条助手消息；不伪造答复或改动复制/模型上下文。
-    // 最后一个 steering 片段也要检查完整源消息，不能把前段已有正文误报为空回复。
-    private var showsEmptyCompletionNotice: Bool {
-        guard message.role == "assistant", !message.active, message.completed > 0,
-              message.isLastDisplayFragment, message.questionProjection != true else { return false }
-        return (message.sourceParts ?? message.parts).allSatisfy { part in
-            guard part.attachmentID == nil, part.remoteImage == nil, part.path == nil else { return false }
-            switch part.kind {
-            case "reasoning": return true
-            case "text": return (part.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            // 工具、问答、媒体及未来片段的能力未知，保守保留原来的显示路径。
-            default: return false
-            }
+    @State private var fragments: [AICreatorDisplayFragment] = []
+    @State private var preparedOwner = ""
+    @State private var toolStates: [String: ConversationToolCardState] = [:]
+    @State private var expandedToolGroups: Set<String> = []
+    @State private var selectingFragment: String?
+    private struct Preparation: Equatable {
+        let message: AIMessage
+        let workspace: String
+        let owner: String
+        let downloaded: [String: URL]
+        let answers: [String: String]
+        let details: [String: AIRemoteToolDetailsState]
+        let errors: [String: String]
+        let states: [String: String]
+    }
+    private var preparation: Preparation {
+        let currentOwner = sourceBindingID.isEmpty ? sourceModel.messagePresentationBindingID : sourceBindingID
+        var files = downloadedOwner == currentOwner ? remoteDownloaded.filter { id, _ in
+            message.parts.first(where: { $0.id == id }) == downloadedParts[id]
+        } : [:]
+        if let owner = remoteImageOwner {
+            files.merge(sourceModel.remoteImageURLsForPresentation(owner: owner, message: message)) { current, _ in current }
         }
+        return Preparation(message: message, workspace: workspacePath,
+                           owner: currentOwner, downloaded: files, answers: questionAnswerEchoes, details: detailSnapshots,
+                           errors: downloadedOwner == currentOwner ? downloadErrors : [:], states: remoteToolStates)
     }
     var body: some View {
-        #if DEBUG
-        let _ = AISessionDrawerDiagnostics.rowBody()
-        #endif
-        let inlineMedia = textMediaMentions
+        let request = preparation
         return VStack(alignment: .leading, spacing: 14) {
-            if message.role == "user" {
-                HStack {
-                    Spacer(minLength: 30)
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(message.parts.filter { $0.kind == "quote" }) { part in
-                            Label(part.preview ?? "已引用消息", systemImage: "arrowshape.turn.up.left")
-                                .font(AppTypography.metadata)
-                                .foregroundStyle(AppAppearance.secondary)
-                                .lineLimit(2)
-                        }
-                        if message.parts.contains(where: { $0.remoteImage != nil }) {
-                            // Remote text/image parts keep their original order;
-                            // combining all text first would move a screenshot.
-                            ForEach(message.parts) { part in
-                                if part.kind == "text", let text = part.text, !text.isEmpty {
-                                    userTextBubble(text)
-                                } else if part.kind == "image", part.remoteImage != nil {
-                                    remoteImageCard(part)
-                                }
-                            }
-                        } else {
-                            if !userDisplayText.isEmpty { userTextBubble(userDisplayText) }
-                            ForEach(Array(imagePaths.enumerated()), id: \.offset) { _, path in
-                                AIWorkspaceImage(filePath: path) { image, sourceFrame, sourceID in
-                                    openImage(path, thumbnail: image, sourceFrame: sourceFrame, sourceID: sourceID)
-                                }
-                            }
-                            ForEach(videoPaths, id: \.self) { path in
-                                AIWorkspaceVideoCard(filePath: path) {
-                                    openVideo(path)
-                                }
-                            }
-                        }
-                        ForEach(inlineMedia) { mention in
-                            fileMentionCard(mention)
-                        }
-                        ForEach(message.parts.filter { $0.attachmentID != nil }) { part in
-                            remoteAttachmentCard(part)
-                        }
-                        if let remoteDownloadError {
-                            Text(remoteDownloadError).font(AppTypography.detail).foregroundStyle(AppAppearance.danger)
-                        }
-                        Button(action: quote) {
-                            Label("引用", systemImage: "arrowshape.turn.up.left")
-                        }
-                        .buttonStyle(.plain)
-                        .font(AssistantMessageFont.metadata)
-                        .foregroundStyle(AppAppearance.secondary)
+            if preparedOwner != request.owner { ProgressView() }
+            else {
+                ForEach(fragments) { fragment in
+                    if let group = fragment.group, group.firstID == fragment.id {
+                        ConversationToolGroupHeader(id: group.id, title: group.summary,
+                            expanded: expandedToolGroups.contains(group.id)) {
+                            if expandedToolGroups.contains(group.id) { expandedToolGroups.remove(group.id) }
+                            else { expandedToolGroups.insert(group.id) }
+                        }.padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
+                    }
+                    if fragment.group == nil || expandedToolGroups.contains(fragment.group!.id) {
+                        fragmentView(fragment, owner: request.owner)
                     }
                 }
-            } else {
-                // Each stable segment stays at its original position as streaming parts grow.
-                let artifacts = mediaArtifacts
-                ForEach(orderedPartGroups) { group in
-                    if group.isToolGroup { toolGroup(group.parts) }
-                    ForEach(group.parts) { part in
-                        if let questionText = part.questionText {
-                            // 问题是正常对话正文，选项只展示文字；回答使用页面原有输入栏。
-                            MarkdownLikeText(questionText, retainsPreviousWhilePreparing: true,
-                                             bodyFont: ChatTypography.body, assistantTypography: true)
-                                .foregroundStyle(RemoteIMStyle.textPrimary)
-                            if let answer = part.questionAnswer ?? questionAnswerEchoes[part.id] {
-                                HStack {
-                                    Spacer(minLength: 30)
-                                    Text(answer)
-                                        .font(ChatTypography.body)
-                                        .lineSpacing(ChatTypography.lineSpacing)
-                                        .foregroundStyle(RemoteIMStyle.textPrimary)
-                                        .textSelection(.enabled)
-                                        .modifier(AICreationSenderBubble())
-                                }
-                            }
-                        } else if part.kind == "tool", part.id == browserPartID, let sessionID = browserSessionID {
-                            AIBrowserTaskEntry(sessionID: sessionID, isLocal: true,
-                                               needsConfirmation: browserNeedsConfirmation, open: openBrowser)
-                        } else if part.kind == "image", part.remoteImage != nil {
-                            remoteImageCard(part)
-                        } else if part.kind == "image", part.attachmentID != nil {
-                            remoteAttachmentCard(part)
-                        } else if part.kind == "text", let text = part.text, !text.isEmpty {
-                            if let failure = specialistFailureText(text) {
-                                Label(failure, systemImage: "exclamationmark.triangle.fill")
-                                    .font(ChatTypography.body)
-                                    .foregroundStyle(AppAppearance.danger)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .background(AppAppearance.danger.opacity(0.08),
-                                                in: RoundedRectangle(cornerRadius: 12))
-                                    .textSelection(.enabled)
-                            } else {
-                                MarkdownLikeText(text, retainsPreviousWhilePreparing: true,
-                                                 bodyFont: ChatTypography.body, assistantTypography: true)
-                                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                            }
-                        }
-                    }
-                    ForEach(mediaArtifacts(in: group.parts, from: artifacts)) { artifact in
-                        mediaArtifactView(artifact)
-                    }
-                }
-                ForEach(inlineMedia) { mention in
-                    fileMentionCard(mention)
-                }
-                if showsEmptyCompletionNotice {
-                    Text("本次未生成可显示的回复")
-                        .font(ChatTypography.body)
-                        .foregroundStyle(AppAppearance.secondary)
-                }
-                if message.active && toolParts.isEmpty && artifacts.isEmpty &&
-                    !hasVisibleAnswerText {
-                    AIThinkingIndicator()
-                }
-                if !message.active && message.isLastDisplayFragment {
-                    HStack {
-                        Text(
-                            message.completed == 0
-                                ? "已中断" : "用时 \(max(0, (message.completed - message.created) / 1000)) 秒"
-                        ).font(AssistantMessageFont.metadata)
-                        Button { RemoteIMClipboard.writeText(message.copyText) } label: {
-                            Image(systemName: "doc.on.doc")
-                        }
-                            .accessibilityLabel("复制回复")
-                        if message.questionProjection != true {
-                            Button(action: quote) {
-                                Label("引用", systemImage: "arrowshape.turn.up.left")
-                            }
-                            .accessibilityLabel("引用这条消息")
-                        }
-                    }.foregroundStyle(AppAppearance.secondary).font(AssistantMessageFont.metadata)
-                }
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-            .sheet(item: $pdfPreview) {item in
-                AppSheetSurface {
-                    AIPDFPreviewScreen(item: item) { pdfPreview = nil }
-                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: request) {
+            let values = try? await RemoteIMBackgroundWork.metadata {
+                AICreatorMessageProjection.prepare(request.message, workspace: request.workspace,
+                    downloaded: request.downloaded, answers: request.answers, details: request.details,
+                    downloadErrors: request.errors, states: request.states)
             }
-            .fullScreenCover(item: $videoPreview) { item in
-                MaiFfplayVideoScreen(path: item.path) { videoPreview = nil }
-                    .ignoresSafeArea()
-                    .statusBarHidden()
-            }
-            .alert("无法预览文件", isPresented: $pdfPreviewError) {
-                Button("知道了", role: .cancel) {}
-            } message: {
-                Text("文件可能已移动、变化，或不是可预览的格式。")
-            }
-            .alert("无法保存媒体", isPresented: Binding(
-                get: { mediaSaveError != nil },
-                set: { if !$0 { mediaSaveError = nil } }
-            )) {
-                Button("知道了", role: .cancel) { mediaSaveError = nil }
-            } message: {
-                Text(mediaSaveError ?? "请检查相册权限与媒体文件。")
+            guard !Task.isCancelled, sourceModel.messagePresentationBindingID == request.owner,
+                  let values else { return }
+            fragments = values; preparedOwner = request.owner
+        }
+        .onChange(of: request.owner) { _ in
+            selectingFragment = nil
+            cloudUploadNotice = nil; cloudNoticeFragment = nil
+            remoteDownloaded = [:]; downloadedParts = [:]; downloadErrors = [:]; retryableDownloads = []; downloadedOwner = request.owner
+        }
+        .sheet(item: $pdfPreview) { item in AppSheetSurface { AIPDFPreviewScreen(item: item) { pdfPreview = nil } } }
+        .fullScreenCover(item: $videoPreview) { item in
+            MaiFfplayVideoScreen(path: item.path) { videoPreview = nil }.ignoresSafeArea().statusBarHidden()
+        }
+        .alert("无法预览文件", isPresented: $pdfPreviewError) { Button("知道了", role: .cancel) {} }
+        message: { Text("文件可能已移动、变化，或不是可预览的格式。") }
+        .alert("无法保存媒体", isPresented: Binding(get: { mediaSaveError != nil }, set: { if !$0 { mediaSaveError = nil } })) {
+            Button("知道了", role: .cancel) { mediaSaveError = nil }
+        } message: { Text(mediaSaveError ?? "") }
+    }
+
+    private func documentRequest(_ fragment: AICreatorDisplayFragment, owner: String) -> DocumentFileCardRequest? {
+        if let file = fragment.file {
+            return DocumentFileCardRequest(file: file, workspace: workspacePath, partID: fragment.part?.id ?? fragment.id)
+        }
+        return fragment.downloadedFile.map {
+            DocumentFileCardRequest(preparedAttachment: $0, owner: owner, fragmentID: fragment.id)
+        }
+    }
+    private struct AttachmentLoadIdentity: Equatable {
+        let owner: String
+        let part: AIPart?
+        let content: ConversationMessagePresentation.Content
+    }
+    private func fragmentView(_ fragment: AICreatorDisplayFragment, owner: String) -> some View {
+        let actions = rowActions(fragment, owner: owner)
+        return ConversationMessageView(value: fragment.value, actions: actions,
+            toolState: Binding(get: { toolStates[fragment.id] ?? .init() }, set: { toolStates[fragment.id] = $0 }),
+            document: documentRequest(fragment, owner: owner),
+            mediaRevision: filePreviewRevisions[fragment.part?.id ?? fragment.id, default: 0],
+            activeImagePreviewSourceID: imagePreviewSourceID, selectingText: selectingFragment == fragment.id, finishSelecting: { selectingFragment = nil })
+            .task(id: AttachmentLoadIdentity(owner: owner, part: fragment.part, content: fragment.value.content)) {
+                await loadAttachment(fragment, owner: owner)
             }
     }
 
-    @ViewBuilder private func toolGroup(_ toolParts: [AIPart]) -> some View {
-        let displayTools = toolParts.map { original in
-            var copy = original
-            if let state = remoteToolStates[original.id] { copy.state = state }
-            return copy
-        }
-        if let stage = seedanceStage(in: displayTools) {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(stage.title).font(AppTypography.detail.weight(.semibold))
-                    if !stage.detail.isEmpty {
-                        Text(stage.detail).font(AppTypography.metadata)
-                    }
-                }
-            } icon: {
-                Image(systemName: stage.failed
-                      ? "exclamationmark.triangle.fill" : "person.crop.rectangle")
-            }
-            .foregroundStyle(stage.failed ? AppAppearance.danger : AppAppearance.accent)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background((stage.failed ? AppAppearance.danger : AppAppearance.accent).opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 12))
-        }
-        AIExpandableBlock(title: toolDisclosureTitle(for: displayTools),
-                          identifier: "agent-tool-group-" + (toolParts.first?.id ?? ""),
-                          toolStyle: true) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(toolParts) { tool in
-                    let state = remoteToolStates[tool.id] ?? tool.state
-                    VStack(alignment: .leading, spacing: 10) {
-                        // 状态仍使用原文；只分开呈现工具名和色标，不改变执行或审批状态。
-                        ToolRecordHeading(title: tool.tool ?? "工具", status: toolStatus(state),
-                                          statusColor: toolBadgeColor(state))
-                            .accessibilityElement(children: .combine)
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let owner = remoteImageOwner, tool.usesRemoteToolDetails {
-                                if toolParts.count == 1 {
-                                    AIRemoteToolDetailPane(owner: owner, messageID: message.id, part: tool)
-                                } else {
-                                    // Opening a large group does not read every tool. Only the
-                                    // selected item's disclosure mounts its three first pages.
-                                    AIExpandableBlock(title: "参数、输出和错误",
-                                                      identifier: "agent-tool-detail-" + tool.id,
-                                                      toolStyle: true) {
-                                        AIRemoteToolDetailPane(owner: owner, messageID: message.id, part: tool)
-                                    }
-                                }
-                            } else {
-                                let fields = ToolCallDisplayFields(toolName: tool.tool ?? "", input: tool.input, output: tool.output)
-                                Text("参数").font(AssistantMessageFont.detail.weight(.semibold))
-                                Text(fields.parameters.isEmpty ? "（空）" : fields.parameters)
-                                    .font(AssistantMessageFont.detailMonospaced)
-                                Text("工作目录").font(AssistantMessageFont.detail.weight(.semibold))
-                                Text(fields.workingDirectory ?? "未提供").font(AssistantMessageFont.detailMonospaced)
-                                if fields.directoryIsRequested {
-                                    Text("参数指定的目录，实际执行目录未回传。")
-                                        .font(AssistantMessageFont.metadata).foregroundStyle(AppAppearance.secondary)
-                                }
-                                Text("输出").font(AssistantMessageFont.detail.weight(.semibold))
-                                if let output = tool.output, !output.isEmpty {
-                                    Text(output).font(AssistantMessageFont.detailMonospaced)
-                                }
-                                if let error = tool.error, !error.isEmpty {
-                                    Text(error).font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.danger)
-                                }
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppAppearance.accentSoft,
-                                    in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .modifier(ToolRecordSurface())
-                }
-            }
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        ForEach(toolParts) { tool in
-            if let file = AIAssistantFileArtifactPolicy.artifact(tool: tool.tool, state: tool.state,
-                output: tool.output, workspacePath: workspacePath) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        // 打开时重新核文档版本，文件已变化/丢失时不继续保留旧缩略图。
-                        filePreviewRevisions[tool.id, default: 0] &+= 1
-                        Task { @MainActor in
-                            let root = workspacePath
-                            let url = try? await RemoteIMBackgroundWork.file {
-                                AIAssistantFileArtifactPolicy.existingURL(file, workspacePath: root)
-                            }
-                            if let url { pdfPreview = AIPDFPreviewItem(url: url) }
-                            else { pdfPreviewError = true }
-                        }
-                    } label: {
-                        DocumentFileCardContent(request: DocumentFileCardRequest(file: file, workspace: workspacePath, partID: tool.id),
-                            thumbnailIdentifier: "agent-document-thumbnail-" + tool.id,
-                            revision: filePreviewRevisions[tool.id, default: 0])
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("agent-file-artifact-" + tool.id)
-                    if !file.caption.isEmpty {
-                        Text(file.caption).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    }
-                }
-            }
-            if let path = pdfArtifactPath(for: tool) {
-                AIPDFArtifactButton(path: path) {
-                    if let url = validatedPDFURL(path: path) {
-                        pdfPreview = AIPDFPreviewItem(url: url)
-                    } else {
-                        pdfPreviewError = true
-                    }
-                }
-            }
-            if let url = diagnosticArtifactURL(for: tool) {
-                ShareLink(item: url) {
-                    Label("分享排障日志 · \(url.lastPathComponent)",
-                          systemImage: "doc.text")
-                        .font(AppTypography.detail.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(AppAppearance.accent.opacity(0.07),
-                                    in: RoundedRectangle(cornerRadius: 10))
-                }
-                .accessibilityIdentifier("agentDiagnosticShareButton")
+    private func loadAttachment(_ fragment: AICreatorDisplayFragment, owner: String) async {
+        guard sourceModel.messagePresentationBindingID == owner, let part = fragment.part,
+              sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: part, media: true),
+              case .media(let media) = fragment.value.content, media.state == .pending,
+              !remoteDownloading.contains(owner + "|" + part.id) else { return }
+        let operation = owner + "|" + part.id
+        remoteDownloading.insert(operation)
+        defer { remoteDownloading.remove(operation) }
+        do {
+            let url: URL
+            if part.remoteImage != nil, let remoteImageOwner {
+                url = try await sourceModel.loadRemoteImage(owner: remoteImageOwner, messageID: message.id, part: part)
+            } else { url = try await sourceModel.downloadRemoteAttachment(part).fileURL }
+            guard !Task.isCancelled,
+                  sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: part, media: true) else { return }
+            downloadedOwner = owner
+            downloadedParts[part.id] = part
+            retryableDownloads.remove(part.id)
+            downloadErrors.removeValue(forKey: part.id)
+            remoteDownloaded[part.id] = url
+        } catch {
+            guard sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: part, media: true),
+                  !Task.isCancelled else { return }
+            downloadedOwner = owner
+            if let failure = error as? AIRemoteImageError {
+                // Temporary metadata states are not transport failures. Pending
+                // waits for the same real part's ready event, never a new upload.
+                if case .pending = failure { return }
+                downloadErrors[part.id] = failure.localizedDescription
+                retryableDownloads.remove(part.id)
+            } else {
+                downloadErrors[part.id] = part.remoteImage == nil ? error.localizedDescription : "图片加载失败"
+                retryableDownloads.insert(part.id)
             }
         }
     }
 
-    @ViewBuilder private func mediaArtifactView(_ artifact: AIAgentMediaArtifact) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if artifact.type == "image" {
-                AIWorkspaceImage(filePath: artifact.filePath) { image, sourceFrame, sourceID in
-                    openImage(artifact.filePath, thumbnail: image,
-                              sourceFrame: sourceFrame, sourceID: sourceID)
-                }
-            } else if artifact.type == "video" {
-                AIWorkspaceVideoCard(filePath: artifact.filePath) {
-                    openVideo(artifact.filePath)
-                }
-            } else {
-                AIWorkspaceAudioCard(filePath: artifact.filePath)
+    private func rowActions(_ fragment: AICreatorDisplayFragment, owner: String) -> ConversationMessageActions {
+        let current = { @MainActor in
+            sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: fragment.part,
+                media: { if case .media = fragment.value.content { return true }; return false }()) && actionsAllowed()
+        }
+        var actions = ConversationMessageActions(bindingID: owner + "|" + fragment.id, isCurrent: current)
+        actions.mediaOwnerID = sourceModel.messagePresentationMediaOwnerID
+        actions.notice = cloudNoticeFragment == fragment.id ? cloudUploadNotice : nil
+        if message.questionProjection != true {
+            actions.reply = { if current() { quote() } }
+        }
+        actions.select = { if current() { selectingFragment = fragment.id } }
+        if !message.copyText.isEmpty {
+            actions.copyAll = { if current() { RemoteIMClipboard.writeText(message.copyText) } }
+            actions.copyRaw = { if current() { RemoteIMClipboard.writeText(fragment.value.originalText) } }
+        }
+        actions.showMenu = { frame in
+            guard current() else { return }
+            var menu = rowActions(fragment, owner: owner)
+            menu.showMenu = nil
+            presentMenu?(ConversationMenuRequest(value: fragment.value, actions: menu, frame: frame))
+        }
+        actions.previewImage = { size, snapshot, image, sourceID in
+            guard current(), case .media(let media) = fragment.value.content, let image else { return }
+            let rect = snapshot?.frame
+            openImage(media.path, thumbnail: image, sourceFrame: rect ?? .zero, sourceID: sourceID)
+        }
+        actions.previewVideo = {
+            guard current(), case .media(let media) = fragment.value.content else { return }
+            openVideo(media.path)
+        }
+        actions.previewFile = {
+            guard current(), let request = documentRequest(fragment, owner: owner) else { return }
+            filePreviewRevisions[fragment.part?.id ?? fragment.id, default: 0] &+= 1
+            Task { @MainActor in
+                let url = try? await RemoteIMBackgroundWork.file { request.validatedURL() }
+                guard current() else { return }
+                if let url { pdfPreview = AIPDFPreviewItem(url: url) } else { pdfPreviewError = true }
             }
-            if !artifact.caption.isEmpty {
-                Text(artifact.caption)
-                    .font(ChatTypography.body)
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
+        }
+        if let part = fragment.part, retryableDownloads.contains(part.id) {
+            actions.retry = {
+                guard current() else { return }
+                downloadedOwner = owner
+                downloadErrors.removeValue(forKey: part.id)
+                remoteDownloaded.removeValue(forKey: part.id)
+            }
+        }
+        if let owner = remoteImageOwner, let part = fragment.part, part.usesRemoteToolDetails {
+            actions.loadTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: message.id, part: part) } }
+            actions.loadToolField = { field in
+                guard current(), let actual = AIRemoteToolDetailField(rawValue: field.rawValue) else { return }
+                Task { await sourceModel.loadMoreRemoteToolDetail(owner: owner, messageID: message.id, part: part, field: actual) }
+            }
+            actions.restartTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: message.id, part: part, refresh: true) } }
+            actions.cancelTool = { sourceModel.cancelRemoteToolDetails(owner: owner, messageID: message.id, partID: part.id) }
+        }
+        if fragment.part?.id == browserPartID, let session = browserSessionID {
+            actions.additional.append(.init(id: "browser-" + session, title: "打开浏览器任务", symbol: "globe", action: openBrowser))
+        }
+        if let artifact = fragment.artifact {
+            if artifact.type != "audio" {
+                actions.additional.append(.init(id: "save", title: "保存到相册", symbol: "square.and.arrow.down") {
+                    Task { if current() { await saveMediaArtifact(artifact) } }
+                })
             }
             if canPublishVideo, let source = publishSource(for: artifact) {
-                Button {
-                    MaiVideoCircleModel.shared.presentation = .publish(source)
-                } label: {
-                    Label("发布到视频圈", systemImage: "square.and.arrow.up")
-                        .font(AppTypography.detail.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppAppearance.accent)
-                .accessibilityIdentifier("ai-video-circle-publish-\(artifact.id)")
+                actions.additional.append(.init(id: "ai-video-circle-publish-" + artifact.id, title: "发布到视频圈", symbol: "video") {
+                    if current() { MaiVideoCircleModel.shared.presentation = .publish(source) }
+                })
             }
-            if cloudDrive.availability == .available,
-               artifact.type == "video",
-               FileManager.default.fileExists(atPath: artifact.filePath) {
-                Button {
+            if artifact.type == "video", cloudDrive.availability == .available {
+                actions.additional.append(.init(id: "ai-cloud-drive-save-" + artifact.id,
+                    title: "保存到云盘", symbol: "icloud.and.arrow.up") {
+                    guard current() else { return }
                     let account = appState.maiChatAccountID
-                    guard !account.isEmpty else {
-                        cloudUploadNotice = "请先登录 MaiChat"
-                        return
-                    }
-                    let drive = MaiCloudDriveModel.shared
-                    drive.activate(accountID: account)
+                    cloudNoticeFragment = fragment.id
+                    guard !account.isEmpty else { cloudUploadNotice = "请先登录 MaiChat"; return }
+                    cloudDrive.activate(accountID: account)
                     Task {
-                        await drive.addAgentVideo(
-                            URL(fileURLWithPath: artifact.filePath),
-                            expectedAccountID: account)
-                        cloudUploadNotice = drive.localTasks.contains {
-                            $0.sourcePath == artifact.filePath
-                        } ? "已加入云盘上传" : drive.notice
+                        guard current() else { return }
+                        let task = await cloudDrive.addAgentVideo(URL(fileURLWithPath: artifact.filePath), expectedAccountID: account)
+                        guard current(), appState.maiChatAccountID == account else { return }
+                        cloudUploadNotice = task == nil ? cloudDrive.notice : "已加入云盘上传"
                     }
-                } label: {
-                    Label("保存到云盘", systemImage: "icloud.and.arrow.up")
-                        .font(AppTypography.detail.weight(.semibold))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppAppearance.accent)
-                .accessibilityIdentifier("ai-cloud-drive-save-\(artifact.id)")
-            }
-            if let cloudUploadNotice {
-                Text(cloudUploadNotice).font(AppTypography.metadata)
-                    .foregroundStyle(RemoteIMStyle.textSecondary)
+                })
             }
         }
-        .contextMenu {
-            Button(action: quote) {
-                Label("引用这条消息", systemImage: "arrowshape.turn.up.left")
+        actions.prepareForward = { completion in
+            Task { @MainActor in
+                guard current() else { return }
+                do {
+                    let payload = try await prepareForwardPayload(fragment)
+                    guard current(), !Task.isCancelled else { return }
+                    completion(payload, nil)
+                } catch { if current() { completion(nil, error.localizedDescription) } }
             }
-            if artifact.type != "audio" {
-                Button {
-                    Task { await saveMediaArtifact(artifact) }
-                } label: {
-                    Label("保存到相册", systemImage: "square.and.arrow.down")
-                }
-            }
-            ShareLink(item: URL(fileURLWithPath: artifact.filePath)) {
-                Label("转发或分享", systemImage: "square.and.arrow.up")
-            }
+        }
+        return actions
+    }
+
+    private func prepareForwardPayload(_ fragment: AICreatorDisplayFragment) async throws -> ConversationForwardPayload {
+        guard case .media(let media) = fragment.value.content else {
+            return .text(fragment.value.text.isEmpty ? fragment.part?.output ?? message.copyText : fragment.value.text)
+        }
+        guard media.state == .ready else { throw AIBackendError(message: "附件尚未准备好") }
+        let path = media.path, root = workspacePath
+        let url = try await RemoteIMBackgroundWork.file {
+            let value = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+            guard value.path.hasPrefix(NSHomeDirectory() + "/"),
+                  (try? value.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { throw CocoaError(.fileNoSuchFile) }
+            if let file = fragment.file, AIAssistantFileArtifactPolicy.existingURL(file, workspacePath: root) == nil { throw CocoaError(.fileReadNoPermission) }
+            return value
+        }
+        switch media.kind {
+        case .image:
+            return .image(try await AIMobileHostToolProvider.prepareAgentImage(url), fragment.value.text, media.captionAbove)
+        case .video:
+            return .video(try await AIMobileHostToolProvider.prepareAgentVideo(url), fragment.value.text, media.captionAbove)
+        case .file:
+            let copied = try await AIMobileHostToolProvider.copyAgentMedia(url, category: .outgoingFiles)
+            return .file(RemoteIMFile(fileURL: copied, fileName: media.name, mimeType: media.mimeType,
+                                     sizeBytes: media.bytes.flatMap { Int(exactly: $0) }), fragment.value.text, media.captionAbove)
+        case .audio:
+            let copied = try await AIMobileHostToolProvider.copyAgentMedia(url, category: .outgoingVoices)
+            let duration = try await AVURLAsset(url: copied).load(.duration)
+            guard duration.seconds.isFinite && duration.seconds > 0 else { throw AIBackendError(message: "音频时长不可用") }
+            return .voice(RemoteIMVoiceRecording(fileURL: copied, durationSeconds: Int(ceil(duration.seconds))))
         }
     }
 
-    private func userTextBubble(_ text: String) -> some View {
-        Text(text)
-            .font(ChatTypography.body)
-            .lineSpacing(ChatTypography.lineSpacing)
-            .foregroundStyle(RemoteIMStyle.textPrimary)
-            .textSelection(.enabled)
-            .modifier(AICreationSenderBubble())
-    }
-
-    private func remoteImageCard(_ part: AIPart) -> some View {
-        AIRemoteSessionImage(owner: remoteImageOwner, messageID: message.id, part: part) { path, image, frame, source in
-            guard AIAssistantModel.shared.remoteImageOwner == remoteImageOwner else { return }
-            openImage(path, thumbnail: image, sourceFrame: frame, sourceID: source)
-        }
-    }
-
-    @ViewBuilder private func remoteAttachmentCard(_ part: AIPart) -> some View {
-        let title = part.name ?? part.text ?? "附件"
-        let kindLabel = part.kind == "image" ? "图片" :
-            part.kind == "video" ? "视频" :
-            part.kind == "audio" ? "音频" : "文件"
-        if let file = remoteDownloaded[part.id] {
-            if part.kind == "image" {
-                AIWorkspaceImage(filePath: file.path) { image, frame, sourceID in
-                    openImage(file.path, thumbnail: image, sourceFrame: frame, sourceID: sourceID)
-                }
-            } else if part.kind == "video" {
-                AIWorkspaceVideoCard(filePath: file.path) { openVideo(file.path) }
-            } else if part.kind == "audio" {
-                AIWorkspaceAudioCard(filePath: file.path)
-            } else {
-                ShareLink(item: file) {
-                    Label("打开或保存 · \(title)", systemImage: "doc")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        } else {
-            Button {
-                guard !remoteDownloading.contains(part.id) else { return }
-                remoteDownloading.insert(part.id)
-                remoteDownloadError = nil
-                Task {
-                    do {
-                        let result = try await AIAssistantModel.shared
-                            .downloadRemoteAttachment(part)
-                        remoteDownloaded[part.id] = result.fileURL
-                    } catch { remoteDownloadError = error.localizedDescription }
-                    remoteDownloading.remove(part.id)
-                }
-            } label: {
-                Label(remoteDownloading.contains(part.id)
-                      ? "正在下载 · \(title)" : "下载\(kindLabel) · \(title)",
-                      systemImage: "arrow.down.circle")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .disabled(remoteDownloading.contains(part.id))
-        }
-    }
-    private func specialistFailureText(_ text: String) -> String? {
-        if text.hasPrefix("Video task failed. ") {
-            return "视频任务失败：" + String(text.dropFirst("Video task failed. ".count))
-        }
-        if text.hasPrefix("Image task failed. ") {
-            return "图片任务失败：" + String(text.dropFirst("Image task failed. ".count))
-        }
-        if text.hasPrefix("Video task status unavailable. ") {
-            return "视频状态查询失败，云端结果未确认：" +
-                String(text.dropFirst("Video task status unavailable. ".count))
-        }
-        if text.hasPrefix("Image task status unavailable. ") {
-            return "图片状态查询失败，云端结果未确认：" +
-                String(text.dropFirst("Image task status unavailable. ".count))
-        }
-        if text.hasPrefix("Video output unavailable. ") {
-            return "视频产物获取失败：" + String(text.dropFirst("Video output unavailable. ".count))
-        }
-        if text.hasPrefix("Image output unavailable. ") {
-            return "图片产物获取失败：" + String(text.dropFirst("Image output unavailable. ".count))
-        }
-        return nil
-    }
-    private struct PartGroup: Identifiable {
-        let id: String
-        let isToolGroup: Bool
-        let canJoinNextTool: Bool
-        var parts: [AIPart]
-    }
-    // Adjacent tools share a disclosure; text and media end the run. The first
-    // part's identity keeps a disclosure expanded while later stream parts arrive.
-    private var orderedPartGroups: [PartGroup] {
-        var groups: [PartGroup] = []
-        for part in message.parts {
-            if part.kind == "reasoning" { continue }
-            let hasArtifact = mediaArtifact(for: part) != nil
-            let isTool = part.kind == "tool" && part.questionText == nil &&
-                !(part.tool == "agent_send_media" && hasArtifact)
-            // A capture keeps its receipt, but its visible card ends the run.
-            let canJoinNextTool = isTool && !hasArtifact
-            if canJoinNextTool, let last = groups.indices.last, groups[last].canJoinNextTool {
-                groups[last].parts.append(part)
-            } else {
-                groups.append(PartGroup(id: part.id, isToolGroup: isTool,
-                                        canJoinNextTool: canJoinNextTool, parts: [part]))
-            }
-        }
-        return groups
-    }
-    // Keep the existing canonical media deduplication, while displaying each card
-    // next to its owning tool instead of moving all cards below the final text.
-    private func mediaArtifacts(in parts: [AIPart], from artifacts: [AIAgentMediaArtifact]) -> [AIAgentMediaArtifact] {
-        let ids = Set(parts.map(\.id))
-        return artifacts.filter { ids.contains($0.id) }
-    }
-    private var hasVisibleAnswerText: Bool {
-        message.parts.contains { part in
-            (part.kind == "text" && !(part.text ?? "").isEmpty) || part.questionText != nil
-        }
-    }
-    private func isDisclosureTool(_ part: AIPart) -> Bool {
-        part.kind == "tool" && part.questionText == nil
-            && !(part.tool == "agent_send_media" && mediaArtifact(for: part) != nil)
-    }
-    private var toolParts: [AIPart] {
-        // Captures keep their execution receipt in the disclosure even when an
-        // image card is present. agent_send_media retains its existing card-only UI.
-        message.parts.filter(isDisclosureTool)
-    }
-    private var mediaArtifacts: [AIAgentMediaArtifact] {
-        var result: [AIAgentMediaArtifact] = []
-        var imageIndexes: [String: Int] = [:]
-        for part in message.sourceParts ?? message.parts {
-            guard let artifact = mediaArtifact(for: part) else { continue }
-            if artifact.type == "image" {
-                // A model may explicitly deliver the photo after capture. Keep
-                // one canonical image card and prefer that delivery's caption.
-                if let index = imageIndexes[artifact.filePath] {
-                    if part.tool == "agent_send_media" { result[index] = artifact }
-                    continue
-                }
-                imageIndexes[artifact.filePath] = result.count
-            }
-            result.append(artifact)
-        }
-        // A later delivery owns the canonical card. Keep the row and its media
-        // playlist in that owner's original part order after capture deduplication.
-        let partOrder = Dictionary(uniqueKeysWithValues: (message.sourceParts ?? message.parts).enumerated().map {
-            ($0.element.id, $0.offset)
-        })
-        return result.sorted {
-            (partOrder[$0.id] ?? Int.max) < (partOrder[$1.id] ?? Int.max)
-        }
-    }
-    private var textMediaMentions: [AIAssistantMediaMention] {
-        // 普通消息的文字附件原本只在整条正文之后展示一次；分片不能重复生成相同的媒体卡。
-        guard message.isLastDisplayFragment else { return [] }
-        guard message.role != "assistant" || (!message.active && message.completed > 0) else {
-            return []
-        }
-        let alreadyShown = Set(mediaArtifacts.map(\.filePath) + videoPaths)
-        return AIAssistantMediaMentionPolicy.cards(in: message.sourceParts == nil ? message.text : message.copyText,
-                                                   workspacePath: workspacePath)
-            .filter { !alreadyShown.contains($0.url.path) }
-    }
     private var displayedMediaItems: [MaiMediaItem] {
-        if let owner = remoteImageOwner {
-            return message.parts.compactMap { part in
-                guard let path = AIAssistantModel.shared.cachedRemoteImagePath(
-                    owner: owner, messageID: message.id, part: part) else { return nil }
-                return MaiMediaItem(kind: .image, path: path)
-            }
+        fragments.compactMap { fragment in
+            guard case .media(let media) = fragment.value.content, media.state == .ready else { return nil }
+            if media.kind == .image { return MaiMediaItem(kind: .image, path: media.path) }
+            if media.kind == .video { return MaiMediaItem(kind: .video, path: media.path) }
+            return nil
         }
-        let mentions = textMediaMentions.filter { $0.kind == .video }.map {
-            MaiMediaItem(kind: .video, path: $0.url.path)
-        }
-        if message.role == "user" {
-            return imagePaths.map { MaiMediaItem(kind: .image, path: $0) }
-                + videoPaths.map { MaiMediaItem(kind: .video, path: $0) }
-                + mentions
-        }
-        let artifacts: [MaiMediaItem] = mediaArtifacts.compactMap { artifact in
-            let kind: MaiMediaKind
-            if artifact.type == "image" { kind = .image }
-            else if artifact.type == "video" { kind = .video }
-            else { return nil }
-            return MaiMediaItem(kind: kind, path: artifact.filePath)
-        }
-        return artifacts + mentions
     }
-    private func fullMediaItems(model: AIAssistantModel,
-                                session: String) async -> [MaiMediaItem] {
+    private func fullMediaItems(model: AIAssistantModel, session: String) async -> [MaiMediaItem] {
+        let owner = model.messagePresentationBindingID
         let history = await model.messagesForMediaPlaylist(in: session)
-        var items: [MaiMediaItem] = []
-        for (index, entry) in history.enumerated() {
-            items += Self(message: entry, workspacePath: workspacePath,
-                          remoteImageOwner: remoteImageOwner,
-                          quote: {}).displayedMediaItems
-            if index.isMultiple(of: 40) { await Task.yield() }
-        }
-        return items
+        guard model.messagePresentationBindingID == owner else { return [] }
+        let roots = workspacePath
+        let remote = remoteImageOwner
+        var cached: [String: [String: URL]] = [:]
+        if let remote { for message in history { cached[message.id] = model.remoteImageURLsForPresentation(owner: remote, message: message) } }
+        let preparedCache = cached
+        return (try? await RemoteIMBackgroundWork.metadata {
+            history.flatMap { message -> [MaiMediaItem] in
+                AICreatorMessageProjection.prepare(message, workspace: roots, downloaded: preparedCache[message.id] ?? [:])
+                    .compactMap { fragment in
+                        guard case .media(let media) = fragment.value.content, media.state == .ready else { return nil }
+                        if media.kind == .image { return MaiMediaItem(kind: .image, path: media.path) }
+                        if media.kind == .video { return MaiMediaItem(kind: .video, path: media.path) }
+                        return nil
+                    }
+            }
+        }) ?? []
     }
 
     private func openImage(_ path: String, thumbnail: UIImage, sourceFrame: CGRect, sourceID: UUID) {
-        let model = AIAssistantModel.shared
+        let model = sourceModel
         let session = model.selected
-        let items = model.messages.flatMap {
-            Self(message: $0, workspacePath: workspacePath,
-                 remoteImageOwner: remoteImageOwner, quote: {}).displayedMediaItems
-        }
+        let owner = model.messagePresentationBindingID
+        let items = displayedMediaItems
         let sequence = MaiMediaSequence(
             selected: MaiMediaItem(kind: .image, path: path), items: items)
         let initial = AIImagePreview(filePath: path, imageSize: thumbnail.size,
@@ -2275,7 +1990,7 @@ struct AIMessageRow: View, Equatable {
         model.previewImage = initial
         Task {
             let allItems = await fullMediaItems(model: model, session: session)
-            guard !allItems.isEmpty, model.selected == session,
+            guard !allItems.isEmpty, model.selected == session, model.messagePresentationBindingID == owner,
                   let current = model.previewImage,
                   current.sequence?.groupID == sequence.groupID else { return }
             model.previewImage = AIImagePreview(
@@ -2290,19 +2005,17 @@ struct AIMessageRow: View, Equatable {
     private func openVideo(_ path: String) {
         // 与 IM 和工具播放使用同一个全屏模态；关闭后回到原创作会话和输入草稿。
         if let appState = AIMobileHostToolProvider.shared.appState {
-            let model = AIAssistantModel.shared
+            let model = sourceModel
             let session = model.selected
-            let items = model.messages.flatMap {
-                Self(message: $0, workspacePath: workspacePath,
-                     remoteImageOwner: remoteImageOwner, quote: {}).displayedMediaItems
-            }
+            let owner = model.messagePresentationBindingID
+            let items = displayedMediaItems
             let sequence = MaiMediaSequence(
                 selected: MaiMediaItem(kind: .video, path: path), items: items)
             let initial = MaiFfplayPresentation(sequence: sequence)
             appState.agentVideoPresentation = initial
             Task {
                 let allItems = await fullMediaItems(model: model, session: session)
-                guard !allItems.isEmpty, model.selected == session,
+                guard !allItems.isEmpty, model.selected == session, model.messagePresentationBindingID == owner,
                       appState.agentVideoPresentation?.groupID == initial.groupID else { return }
                 guard model.selected == session,
                       let current = appState.agentVideoPresentation,
@@ -2314,56 +2027,11 @@ struct AIMessageRow: View, Equatable {
         }
     }
 
-    @ViewBuilder private func fileMentionCard(_ mention: AIAssistantMediaMention) -> some View {
-        switch mention.kind {
-        case .video:
-            // 正文提到的本地视频和附件使用同一张缩略图卡片，避免只显示文件名。
-            AIWorkspaceVideoCard(filePath: mention.url.path,
-                                 identifier: "agent-text-video-bubble") {
-                openVideo(mention.url.path)
-            }
-        case .audio:
-            AIWorkspaceAudioCard(filePath: mention.url.path)
-        }
-    }
-    private func mediaArtifact(for part: AIPart) -> AIAgentMediaArtifact? {
-        if part.kind == "tool",
-           let fileURL = AIAssistantPhotoArtifactPolicy.photoURL(
-            tool: part.tool, state: part.state, output: part.output, workspacePath: workspacePath) {
-            // The camera result already exists on disk. Rendering this card does
-            // not attach image bytes to the model or automatically open fullscreen.
-            return AIAgentMediaArtifact(id: part.id, filePath: fileURL.path, type: "image",
-                caption: "", sourceTaskID: nil, sourceTool: nil, outputJSON: part.output ?? "")
-        }
-        guard part.kind == "tool", part.tool == "agent_send_media",
-              part.state == "completed",
-              let output = part.output?.data(using: .utf8),
-              let object = (try? JSONSerialization.jsonObject(with: output)) as? [String: Any],
-              object["delivery"] as? String == "current_ai_session",
-              let relative = object["path"] as? String,
-              let type = object["type"] as? String,
-              ["image", "video", "audio"].contains(type),
-              let mime = object["mime_type"] as? String,
-              mime.hasPrefix(type + "/"),
-              let fileURL = AIAssistantPathPolicy.resolve(relative,
-                                                           workspacePath: workspacePath)
-        else { return nil }
-        let provenance = type == "video"
-            ? MaiVideoCircleClient.inspectCompletedCard(outputJSON: part.output ?? "") : nil
-        return AIAgentMediaArtifact(
-            id: part.id, filePath: fileURL.path, type: type,
-            caption: object["caption"] as? String ?? "",
-            sourceTaskID: provenance?.sourceTaskId,
-            sourceTool: provenance?.sourceTool,
-            outputJSON: part.output ?? "")
-    }
-
     private func publishSource(for artifact: AIAgentMediaArtifact)
         -> MaiVideoCirclePublishSource? {
         guard artifact.type == "video",
               let taskID = artifact.sourceTaskID, !taskID.isEmpty,
-              let tool = artifact.sourceTool,
-              FileManager.default.fileExists(atPath: artifact.filePath)
+              let tool = artifact.sourceTool
         else { return nil }
         return MaiVideoCirclePublishSource(
             id: artifact.id, fileURL: URL(fileURLWithPath: artifact.filePath),
@@ -2387,202 +2055,9 @@ struct AIMessageRow: View, Equatable {
             mediaSaveError = error.localizedDescription
         }
     }
-    private func toolSummary(for tools: [AIPart]) -> String {
-        var counts: [(name: String, count: Int)] = []
-        for part in tools {
-            let name = part.tool ?? "工具"
-            if let index = counts.firstIndex(where: { $0.name == name }) {
-                counts[index].count += 1
-            } else {
-                counts.append((name, 1))
-            }
-        }
-        return counts.map { "\($0.name) ×\($0.count)" }.joined(separator: " · ")
-    }
-    private func toolDisclosureTitle(for tools: [AIPart]) -> String {
-        let summary = "工具调用 \(tools.count) 次，\(toolGroupStatus(for: tools))"
-        let names = toolSummary(for: tools)
-        return names.isEmpty ? summary : "\(summary) · \(names)"
-    }
-    private func toolGroupStatus(for tools: [AIPart]) -> String {
-        let states = tools.map(\.state)
-        if states.contains("running") { return "运行中" }
-        if states.contains("pending") { return "等待授权" }
-        if states.contains("error") { return "有失败" }
-        if states.allSatisfy({ $0 == "canceled" }) { return "已取消" }
-        if states.contains("canceled") { return "部分取消" }
-        return "已完成"
-    }
-    private func seedanceStage(in toolParts: [AIPart]) -> (title: String, detail: String, failed: Bool)? {
-        guard let part = toolParts.last(where: { $0.tool == "seedance_video" }),
-              let inputText = part.input, let inputData = inputText.data(using: .utf8),
-              let input = try? JSONSerialization.jsonObject(with: inputData) as? [String: Any]
-        else { return nil }
-        let action = input["action"] as? String ?? ""
-        if part.state == "error" {
-            return ("人物替换 · 当前阶段失败", part.error ?? "请查看工具详情后重试当前阶段", true)
-        }
-        var output: [String: Any] = [:]
-        if let outputText = part.output, let data = outputText.data(using: .utf8) {
-            output = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        }
-        if action == "prepare" {
-            if part.state == "running" {
-                return ("人物替换 · 正在准备素材", "上传 OSS、登记 Ark 并等待 Active", false)
-            }
-            if output["status"] as? String == "processing" {
-                let count = (output["pending_asset_ids"] as? [String])?.count ?? 0
-                return ("人物替换 · 素材处理中", count > 0 ? "还有 \(count) 个素材等待 Active" :
-                        "等待 Ark 完成素材预处理", false)
-            }
-            if output["status"] as? String == "ready" {
-                return ("人物替换 · 素材已 Active", "下一步仅提交资产 ID，并等待付费确认", false)
-            }
-        }
-        if action == "delegate" || action == "revise" {
-            if part.state == "pending" {
-                return ("人物替换 · 等待付费确认", "确认后才会提交 Seedance 生成任务", false)
-            }
-            let status = output["status"] as? String ?? ""
-            if status == "queued" { return ("人物替换 · 云端排队中", "已保存任务 ID，不会重复提交", false) }
-            if status == "running" { return ("人物替换 · 云端生成中", "生成完成后会自动下载", false) }
-            if status == "succeeded" { return ("人物替换 · 已完成", "成片已下载到工作区", false) }
-            return ("人物替换 · 正在提交", "使用已 Active 的资产 ID", false)
-        }
-        if action == "continue" {
-            let status = output["status"] as? String ?? ""
-            if status == "queued" { return ("人物替换 · 云端排队中", "正在等待供应商调度", false) }
-            if status == "running" { return ("人物替换 · 云端生成中", "正在生成视频", false) }
-            if status == "succeeded" { return ("人物替换 · 已完成", "成片已下载到工作区", false) }
-        }
-        return nil
-    }
-    private func pdfArtifactPath(for part: AIPart) -> String? {
-        guard part.tool == "generate_pdf", part.state == "completed",
-              let output = part.output else { return nil }
-        if let data = output.data(using: .utf8),
-           let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           object["mime_type"] as? String == "application/pdf",
-           let path = object["path"] as? String,
-           path.lowercased().hasSuffix(".pdf") { return path }
-        if output.hasPrefix("Created "), output.hasSuffix(" bytes)."),
-           let end = output.range(of: " (", options: .backwards)?.lowerBound {
-            let start = output.index(output.startIndex, offsetBy: 8)
-            if end > start {
-                let path = String(output[start..<end])
-                if path.lowercased().hasSuffix(".pdf") { return path }
-            }
-        }
-        return nil
-    }
-    private func diagnosticArtifactURL(for part: AIPart) -> URL? {
-        guard part.tool == "mobile_export_diagnostics", part.state == "completed",
-              let output = part.output, let data = output.data(using: .utf8),
-              let artifact = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              artifact["mime_type"] as? String == "text/plain",
-              let name = artifact["path"] as? String,
-              name == (name as NSString).lastPathComponent,
-              name.hasPrefix("maichat-diagnostics-"),
-              name.lowercased().hasSuffix(".txt"),
-              let path = AIAssistantPathPolicy.resolve(name, workspacePath: workspacePath),
-              let size = (try? path.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-              size > 0, size <= 20 * 1024 * 1024 else { return nil }
-        return path
-    }
-    private func validatedPDFURL(path: String) -> URL? {
-        guard let candidate = AIAssistantPathPolicy.resolve(path, workspacePath: workspacePath),
-              candidate.pathExtension.lowercased() == "pdf",
-              let attributes = try? FileManager.default.attributesOfItem(atPath: candidate.path),
-              let size = attributes[.size] as? NSNumber, size.int64Value >= 8,
-              size.int64Value <= 100 * 1024 * 1024,
-              let handle = try? FileHandle(forReadingFrom: candidate) else { return nil }
-        defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 5) else { return nil }
-        return header == Data("%PDF-".utf8) ? candidate : nil
-    }
-    private var imagePaths: [String] {
-        guard !workspacePath.isEmpty else { return [] }
-        let root = URL(fileURLWithPath: workspacePath, isDirectory: true).standardizedFileURL
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        let stored = message.parts.compactMap { part -> String? in
-            guard part.kind == "image", part.mimeType?.hasPrefix("image/") == true else {
-                return nil
-            }
-            return part.path
-        }
-        let prefixes = ["图片附件（工作区相对路径）：", "请查看文件："]
-        let legacy = message.text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-            let value = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let prefix = prefixes.first(where: value.hasPrefix) else { return nil }
-            return String(value.dropFirst(prefix.count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        var seen = Set<String>()
-        return (stored + legacy).compactMap { path in
-            guard !(path as NSString).isAbsolutePath else { return nil }
-            let candidate = root.appendingPathComponent(path).standardizedFileURL
-            guard candidate.path.hasPrefix(rootPrefix), Self.isImage(candidate),
-                  seen.insert(candidate.path).inserted
-            else { return nil }
-            return candidate.path
-        }
-    }
-    private var userDisplayText: String {
-        guard !imagePaths.isEmpty || !videoPaths.isEmpty ||
-              message.parts.contains(where: { $0.kind == "image" || $0.kind == "video" }) else {
-            return message.text
-        }
-        let automatic: Set<String> = ["请查看这张图片。", "请查看这些图片。",
-                                      "请查看这个视频。", "请查看这些视频。", "请查看这些媒体。"]
-        var lines = message.text.components(separatedBy: "\n")
-        while let last = lines.last,
-              automatic.contains(last.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            lines.removeLast()
-        }
-        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    private var videoPaths: [String] {
-        guard !workspacePath.isEmpty else { return [] }
-        let root = URL(fileURLWithPath: workspacePath, isDirectory: true)
-            .standardizedFileURL.resolvingSymlinksInPath()
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var seen = Set<String>()
-        return message.parts.compactMap { part in
-            guard part.kind == "video", part.mimeType?.hasPrefix("video/") == true,
-                  let relative = part.path, !(relative as NSString).isAbsolutePath else {
-                return nil
-            }
-            let file = root.appendingPathComponent(relative)
-                .standardizedFileURL.resolvingSymlinksInPath()
-            guard file.path.hasPrefix(prefix), seen.insert(file.path).inserted else { return nil }
-            return file.path
-        }
-    }
-    private static func isImage(_ url: URL) -> Bool {
-        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
-        return type.conforms(to: .image)
-    }
-    // 色标只辅助区分原状态；未知状态保留中性色，不把它渲染成成功。
-    private func toolBadgeColor(_ state: String?) -> Color {
-        switch state {
-        case "completed": return AppAppearance.success
-        case "error": return AppAppearance.danger
-        case "pending": return AppAppearance.danger
-        case "running": return AppAppearance.link
-        default: return AppAppearance.secondary
-        }
-    }
-    private func toolStatus(_ state: String?) -> String {
-        switch state {
-        case "completed": return "已完成";
-        case "error": return "失败";
-        case "pending": return "等待授权";
-        default: return "正在运行"
-        }
-    }
 }
 
-private struct AIAgentMediaArtifact: Identifiable {
+struct AIAgentMediaArtifact: Identifiable, Sendable {
     let id: String
     let filePath: String
     let type: String
@@ -2632,342 +2107,6 @@ private struct AIPDFPreviewScreen: View {
     }
 }
 
-private struct AIPDFArtifactButton: View {
-    let path: String
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            Label("预览 PDF · \((path as NSString).lastPathComponent)",
-                  systemImage: "doc.richtext")
-                .font(AppTypography.detail.weight(.medium))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(AppAppearance.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("agentPdfPreviewButton")
-    }
-}
-
-/// A stable image part owns one normal bubble. Pending, failure and expiry use
-/// the same position; retry reads the same OSS object and never asks its owner
-/// to upload again. SwiftUI cancellation reaches the shared native downloader.
-private struct AIRemoteSessionImage: View {
-    let owner: AIRemoteImageOwner?
-    let messageID: String
-    let part: AIPart
-    let open: (String, UIImage, CGRect, UUID) -> Void
-
-    private struct LoadIdentity: Equatable {
-        let owner: AIRemoteImageOwner?
-        let messageID: String
-        let part: AIPart
-        let retry: Int
-    }
-    @State private var loadedIdentity: LoadIdentity?
-    @State private var checkedIdentity: LoadIdentity?
-    @State private var file: URL?
-    @State private var failure: String?
-    @State private var expired = false
-    @State private var retryable = false
-    @State private var retry = 0
-
-    var body: some View {
-        let identity = LoadIdentity(owner: owner, messageID: messageID, part: part, retry: retry)
-        Group {
-            if loadedIdentity == identity, let file {
-                AIWorkspaceImage(filePath: file.path) { image, frame, source in
-                    open(file.path, image, frame, source)
-                }
-            } else {
-                TimelineView(.periodic(from: .now, by: 30)) { _ in
-                    VStack(spacing: 8) {
-                        if expired || (checkedIdentity == identity && part.remoteImage?.isExpired == true) {
-                            Label("图片已过期", systemImage: "photo")
-                        } else if part.remoteImage?.state == "failed" {
-                            Label("图片同步失败", systemImage: "exclamationmark.triangle")
-                        } else if let failure {
-                            Label(failure, systemImage: "photo")
-                            if retryable {
-                                Button("重新加载图片") { retry &+= 1 }
-                            }
-                        } else {
-                            ProgressView()
-                            Text(part.remoteImage?.state == "pending" ? "图片正在同步" : "图片正在加载")
-                        }
-                    }
-                    .font(AppTypography.detail)
-                    .foregroundStyle(AppAppearance.secondary)
-                    .frame(width: 220, height: 146)
-                    .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityIdentifier("agent-remote-image-state-" + part.id)
-                }
-            }
-        }
-        .task(id: identity) {
-            file = nil; failure = nil; expired = false; retryable = false
-            checkedIdentity = nil
-            defer { if !Task.isCancelled { checkedIdentity = identity } }
-            guard let owner else { failure = "图片暂不可用"; return }
-            do {
-                let downloaded = try await AIAssistantModel.shared.loadRemoteImage(
-                    owner: owner, messageID: messageID, part: part)
-                try Task.checkCancellation()
-                file = downloaded
-                loadedIdentity = identity
-            } catch is CancellationError {
-                // A disappearing/replaced part must not publish an old result.
-            } catch let error as AIRemoteImageError {
-                guard !Task.isCancelled else { return }
-                if case .expired = error { expired = true }
-                else if case .pending = error { /* Await the same part's ready projection. */ }
-                else { failure = error.localizedDescription }
-            } catch {
-                guard !Task.isCancelled else { return }
-                failure = "图片加载失败"; retryable = true
-            }
-        }
-    }
-}
-
-private struct AIWorkspaceImage: View {
-    let filePath: String
-    let openPreview: (UIImage, CGRect, UUID) -> Void
-    @State private var decodedSize: CGSize?
-    @State private var decodedImage: UIImage?
-    @State private var decodedImagePath: String?
-    @State private var sourceID = UUID()
-    @Environment(\.aiImagePreviewSourceID) private var previewSourceID
-    @Environment(\.aiConversationActionsAllowed) private var conversationActionsAllowed
-
-    private var previewSize: CGSize {
-        ImageBubbleSize.fitted(decodedSize ?? CGSize(width: 220, height: 180),
-                               maximum: ImageBubbleSize.assistantMaximum)
-    }
-
-    var body: some View {
-        GeometryReader { geometry in
-            Button {
-                // 侧滑从图片内开始时，已按下的 Button 仍可能在 touch-up 回调；再次读实时互锁。
-                guard conversationActionsAllowed(), decodedImagePath == filePath,
-                      let decodedImage else { return }
-                let sourceFrame = geometry.frame(in: .global)
-                guard sourceFrame.width > 0, sourceFrame.height > 0 else { return }
-                openPreview(decodedImage, sourceFrame, sourceID)
-            } label: {
-                RemoteIMAsyncImage(filePath: filePath,
-                                   maximumPointSize: previewSize) { image in
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .task(id: ObjectIdentifier(image)) {
-                            // 与当前可见像素绑定，不只按尺寸更新：相同尺寸的新图片也要替换来源。
-                            decodedImage = image
-                            decodedImagePath = filePath
-                            if let pixels = image.cgImage {
-                                decodedSize = CGSize(width: pixels.width, height: pixels.height)
-                            }
-                        }
-                        .accessibilityLabel("创作中心图片附件")
-                } placeholder: { failed in
-                    if failed {
-                        Label("图片无法显示", systemImage: "photo")
-                            .foregroundStyle(AppAppearance.secondary)
-                            .frame(width: previewSize.width, height: previewSize.height)
-                    } else {
-                        Color.clear.frame(width: previewSize.width, height: previewSize.height)
-                    }
-                }
-                .frame(width: previewSize.width, height: previewSize.height)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("放大图片")
-            .accessibilityIdentifier("agent-image-bubble")
-            // 保留原布局和位置测量，只隐藏源缩略图，避免动画中重影。
-            .opacity(previewSourceID == sourceID ? 0 : 1)
-            .preference(key: AIImageSourceFramesKey.self,
-                         value: [sourceID: geometry.frame(in: .global)])
-        }
-        .frame(width: previewSize.width, height: previewSize.height)
-    }
-}
-
-private struct AIWorkspaceVideoCard: View {
-    let filePath: String
-    let identifier: String
-    let open: () -> Void
-    @Environment(\.aiConversationActionsAllowed) private var conversationActionsAllowed
-    @Environment(\.displayScale) private var displayScale
-    @State private var cover: UIImage?
-    @State private var videoSize: CGSize?
-    @State private var durationSeconds = 0
-
-    private var exists: Bool { FileManager.default.fileExists(atPath: filePath) }
-    private var fileName: String { URL(fileURLWithPath: filePath).lastPathComponent }
-
-    init(filePath: String, identifier: String = "agent-video-bubble",
-         open: @escaping () -> Void) {
-        self.filePath = filePath
-        self.identifier = identifier
-        self.open = open
-    }
-
-    var body: some View {
-        Button {
-            guard conversationActionsAllowed() else { return }
-            open()
-        } label: {
-            ZStack {
-                if let cover {
-                    Image(uiImage: cover).resizable().scaledToFit()
-                } else {
-                    LinearGradient(
-                        colors: [
-                            Color(white: 0.16),
-                            Color(white: 0.30),
-                        ],
-                        startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
-                Image(systemName: exists ? "play.fill" : "exclamationmark.triangle.fill")
-                    .font(AppTypography.symbol(size: 20, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 52, height: 52)
-                    .background(.black.opacity(0.5), in: Circle())
-                // 文件名压在缩略图角落，保留画面主体，也能辨认当前是哪一段视频。
-                Text(fileName)
-                    .font(AppTypography.metadata.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 6))
-                    .frame(maxWidth: previewSize.width - 16, alignment: .leading)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(8)
-                Text(
-                    String(
-                        format: "%d:%02d", durationSeconds / 60,
-                        durationSeconds % 60)
-                )
-                .font(AppTypography.detailMonospaced.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(.black.opacity(0.56), in: Capsule())
-                .frame(
-                    maxWidth: .infinity, maxHeight: .infinity,
-                    alignment: .bottomTrailing
-                )
-                .padding(8)
-            }
-            .frame(width: previewSize.width, height: previewSize.height)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!exists)
-        .accessibilityLabel(exists ? "播放视频 \(fileName)" :
-                            "视频文件已丢失")
-        .accessibilityIdentifier(identifier)
-        .task(id: filePath) {
-            guard exists else { return }
-            let asset = AVURLAsset(url: URL(fileURLWithPath: filePath))
-            if let track = try? await asset.loadTracks(withMediaType: .video).first,
-                let naturalSize = try? await track.load(.naturalSize),
-                let transform = try? await track.load(.preferredTransform)
-            {
-                let displayed = CGRect(origin: .zero, size: naturalSize).applying(transform)
-                videoSize = CGSize(width: abs(displayed.width), height: abs(displayed.height))
-            }
-            if let duration = try? await asset.load(.duration),
-                duration.seconds.isFinite
-            {
-                durationSeconds = max(0, Int(duration.seconds))
-            }
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(
-                width: VideoBubbleSize.assistantMaximum.width * min(displayScale, 3),
-                height: VideoBubbleSize.assistantMaximum.height * min(displayScale, 3))
-            let time = CMTime(
-                seconds: durationSeconds > 1 ? 0.5 : 0,
-                preferredTimescale: 600)
-            if let image = try? await generator.image(at: time), !Task.isCancelled {
-                videoSize = CGSize(width: image.image.width, height: image.image.height)
-                cover = UIImage(cgImage: image.image)
-            }
-        }
-    }
-
-    private var previewSize: CGSize {
-        VideoBubbleSize.fitted(videoSize ?? .zero,
-                               maximum: VideoBubbleSize.assistantMaximum)
-    }
-}
-
-private struct AIWorkspaceAudioCard: View {
-    let filePath: String
-    @State private var player: AVPlayer?
-    @State private var isPlaying = false
-    @State private var durationSeconds = 0
-
-    var body: some View {
-        Button {
-            if isPlaying {
-                player?.pause()
-                isPlaying = false
-            } else {
-                if player == nil {
-                    player = AVPlayer(url: URL(fileURLWithPath: filePath))
-                }
-                player?.play()
-                isPlaying = true
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .frame(width: 38, height: 38)
-                    .background(AppAppearance.accentSoft, in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(URL(fileURLWithPath: filePath).lastPathComponent)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(String(format: "%d:%02d", durationSeconds / 60,
-                                durationSeconds % 60))
-                        .font(AssistantMessageFont.metadata)
-                        .foregroundStyle(RemoteIMStyle.textSecondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .font(ChatTypography.body)
-            .foregroundStyle(RemoteIMStyle.textPrimary)
-            .padding(10)
-            .frame(width: 240)
-            .background(AppAppearance.panel,
-                        in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isPlaying ? "暂停音频" : "播放音频")
-        .task(id: filePath) {
-            let asset = AVURLAsset(url: URL(fileURLWithPath: filePath))
-            if let duration = try? await asset.load(.duration), duration.seconds.isFinite {
-                durationSeconds = max(0, Int(duration.seconds))
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) {
-            notification in
-            if notification.object as? AVPlayerItem === player?.currentItem {
-                isPlaying = false
-                player?.seek(to: .zero)
-            }
-        }
-        .onDisappear { player?.pause(); isPlaying = false }
-    }
-}
-
-
-// 图片打开后在同一个原生容器中浏览所有相邻图片和视频；切换不再重建 Root 的播放器。
 struct AIAssistantImagePreviewLayer: View {
     @ObservedObject private var model = AIAssistantModel.shared
     @ObservedObject var sources: AIImageSourceFrameStore
@@ -2997,112 +2136,6 @@ struct AIAssistantImagePreviewLayer: View {
     }
 }
 
-private struct AIThinkingIndicator: View {
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("正在思考…").font(AssistantMessageFont.detail)
-        }
-        .foregroundStyle(AppAppearance.secondary)
-        .frame(height: 24)
-        .accessibilityLabel("正在思考")
-    }
-}
-
-/// Details remain separate from AIPart: owner paths in recorded output must never
-/// become local media actions. The same disclosure works online and with warm cache.
-private struct AIRemoteToolDetailPane: View {
-    @ObservedObject private var model = AIAssistantModel.shared
-    let owner: AIRemoteImageOwner
-    let messageID: String
-    let part: AIPart
-
-    private var state: AIRemoteToolDetailsState? {
-        model.remoteToolDetailState(owner: owner, messageID: messageID, partID: part.id)
-    }
-    private var identity: String {
-        [owner.accountID, owner.slot, owner.loginSessionID, owner.sessionID,
-         String(owner.selectionGeneration), messageID, part.id, part.toolDetailIdentity].joined(separator: "|")
-    }
-
-    private var completeInput: String? {
-        guard let value = state?.fields[.input], value.loaded, !value.hasMore,
-              value.retainedFromOffset == 0, !value.containsInvalidUtf8 else { return nil }
-        return value.text
-    }
-    private var displayFields: ToolCallDisplayFields {
-        let output = state?.fields[.output]
-        let completeOutput = output?.loaded == true && output?.hasMore == false &&
-            output?.retainedFromOffset == 0 && output?.containsInvalidUtf8 == false ? output?.text : nil
-        return ToolCallDisplayFields(toolName: part.tool ?? "", input: completeInput, output: completeOutput)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            fieldView(.input, state?.fields[.input] ?? AIRemoteToolDetailFieldState())
-            VStack(alignment: .leading, spacing: 6) {
-                Text("工作目录").font(AssistantMessageFont.detail.weight(.semibold))
-                Text(displayFields.workingDirectory ?? (completeInput == nil ? "尚未读取完整参数" : "未提供"))
-                    .font(AssistantMessageFont.detailMonospaced).textSelection(.enabled)
-                if displayFields.directoryIsRequested {
-                    Text("参数指定的目录，实际执行目录未回传。")
-                        .font(AssistantMessageFont.metadata).foregroundStyle(AppAppearance.secondary)
-                }
-            }
-            fieldView(.output, state?.fields[.output] ?? AIRemoteToolDetailFieldState())
-            fieldView(.error, state?.fields[.error] ?? AIRemoteToolDetailFieldState())
-            Button("从头读取") {
-                Task { await model.loadRemoteToolDetails(owner: owner, messageID: messageID, part: part, refresh: true) }
-            }
-            .accessibilityIdentifier("tool-detail-restart-" + part.id)
-            .disabled(state?.fields.values.contains(where: \.loading) == true)
-        }
-        .task(id: identity) { await model.loadRemoteToolDetails(owner: owner, messageID: messageID, part: part) }
-        .onDisappear { model.cancelRemoteToolDetails(owner: owner, messageID: messageID, partID: part.id) }
-    }
-
-    private func fieldView(_ field: AIRemoteToolDetailField, _ value: AIRemoteToolDetailFieldState) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(field.title).font(AssistantMessageFont.detail.weight(.semibold))
-            if value.retainedFromOffset > 0 {
-                Text("较早的内容已收起，可从头读取。")
-                    .font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.secondary)
-            }
-            if value.loaded {
-                Text((field == .input && completeInput != nil ? displayFields.parameters : value.text).isEmpty
-                     ? "（空）" : (field == .input && completeInput != nil ? displayFields.parameters : value.text))
-                    .font(AssistantMessageFont.detailMonospaced)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("tool-detail-text-" + field.rawValue + "-" + part.id)
-            }
-            if value.containsInvalidUtf8 {
-                Text("原记录含无效 UTF-8，预览使用替换字符；原页字节可在下方查看。")
-                    .font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.secondary)
-                if !value.rawBase64Pages.isEmpty {
-                    AIExpandableBlock(title: "原页 Base64") {
-                        Text(value.rawBase64Pages.joined(separator: "\n"))
-                            .font(AssistantMessageFont.detailMonospaced).textSelection(.enabled)
-                    }
-                }
-            }
-            if value.loading { ProgressView("读取中…").font(AssistantMessageFont.detail) }
-            if let error = value.error {
-                Text(error).font(AssistantMessageFont.detail).foregroundStyle(AppAppearance.danger)
-                    .accessibilityIdentifier("tool-detail-error-" + field.rawValue + "-" + part.id)
-            }
-            if value.hasMore {
-                Button("继续加载 \(field.title)（\(value.sourceBytesRead)/\(value.totalBytes) 字节）") {
-                    Task { await model.loadMoreRemoteToolDetail(owner: owner, messageID: messageID, part: part, field: field) }
-                }
-                .accessibilityIdentifier("tool-detail-more-" + field.rawValue + "-" + part.id)
-                .disabled(value.loading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// 创作中心和普通 IM 共用工具披露视觉；展开状态仍由各自的消息生命周期持有。
 struct ToolDisclosureIndicator: View {
     let expanded: Bool
     var identifier = ""
@@ -3165,60 +2198,6 @@ struct ToolRecordHeading: View {
                 .fixedSize(horizontal: true, vertical: true)
         }
     }
-}
-
-struct ToolRecordSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(AppAppearance.border, lineWidth: 1))
-    }
-}
-
-private struct AIExpandableBlock<Content: View>: View {
-    let title: String
-    let identifier: String
-    let toolStyle: Bool
-    let content: Content
-    @State private var expanded = false
-
-    init(title: String, identifier: String = "", toolStyle: Bool = false,
-         @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.identifier = identifier
-        self.toolStyle = toolStyle
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() } } label: {
-                if toolStyle {
-                    disclosureLabel.contentShape(Rectangle())
-                } else {
-                    disclosureLabel
-                }
-            }.buttonStyle(.plain).accessibilityIdentifier(identifier)
-            if expanded { content }
-        }
-    }
-
-    @ViewBuilder private var disclosureLabel: some View {
-        if toolStyle {
-            ToolDisclosureLabel(title: title, expanded: expanded)
-        } else {
-            HStack(spacing: 8) {
-                Text(title).font(AssistantMessageFont.detail).lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-            .foregroundStyle(AppAppearance.secondary)
-            .frame(minHeight: 32)
-        }
-    }
-
 }
 
 @MainActor
@@ -4981,17 +3960,12 @@ private struct AITranscriptionButton: View {
     }
 }
 
-struct AIPermissionCard: View {
-    // 付费生成、普通工具授权和真人 H5 验证使用同一闸门，但展示不同的后果。
-    // 付费生成每次都确认；H5 链接也只允许本次生成，不提供整会话放行。
+private struct AICreatorPermissionProjection {
     let permission: AIPermission
-    @ObservedObject var model: AIAssistantModel
-    @State private var showsRawInput = false
-    private var fields: [String: Any] {
-        guard let data = permission.input.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let fields = object as? [String: Any] else { return [:] }
-        return fields
+    let fields: [String: Any]
+    init(_ permission: AIPermission) {
+        self.permission = permission
+        fields = permission.input.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
     }
     private var isSendText: Bool { permission.tool == "maichat_send_text" }
     private var isRealValidationLink: Bool {
@@ -5140,127 +4114,75 @@ struct AIPermissionCard: View {
         guard permission.rememberOnApproval == true else { return "允许一次" }
         return (permission.fileCount ?? 0) > 1 ? "允许并记住这些文件" : "允许并记住此文件"
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(isPaidGeneration ? paidTitle
-                  : isVideoTaskManagement ? (isVideoTaskDelete ? "删除视频任务记录" : "取消视频任务")
-                  : isRealValidationLink ? "创建真人验证链接"
-                  : (isSendText ? "确认发送消息" : "确认工具操作"),
-                  systemImage: isPaidGeneration ? "sparkles"
-                    : isRealValidationLink ? "person.crop.circle" : "hand.raised")
-                .font(AppTypography.heading)
-                .foregroundStyle(AppAppearance.text)
-            if isPaidGeneration {
-                let usesRegisteredAsset =
-                    (fields["reference_asset_ids"] as? [String])?.isEmpty == false ||
-                    ["first_frame_asset_id", "last_frame_asset_id", "video_asset_id"].contains {
-                        (fields[$0] as? String)?.isEmpty == false
-                    }
-                Text(usesRegisteredAsset
-                     ? "将使用已登记的参考素材；平台仍会审核。确认后提交给\(paidProvider)，可能消耗模型额度。"
-                     : (fields["virtual_avatar_asset_id"] as? String)?.isEmpty == false
-                     ? "将使用平台虚拟人像，不保留真实人物长相。确认后提交给\(paidProvider)，可能消耗模型额度。"
-                     : (fields["authorized_portrait_asset_id"] as? String)?.isEmpty == false
-                         ? "将使用已授权真人形象。确认后提交给\(paidProvider)，可能消耗模型额度。"
-                         : "确认后将提交给\(paidProvider)，可能消耗模型额度。")
-                    .font(AppTypography.detail)
-                    .foregroundStyle(AppAppearance.secondary)
-                if !paidRequest.isEmpty {
-                    ScrollView {
-                        Text(paidRequest)
-                            .font(AppTypography.body)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 150)
-                    .padding(12)
-                    .background(AppAppearance.page,
-                                in: RoundedRectangle(cornerRadius: 10))
-                }
-                if !paidDetails.isEmpty {
-                    Text(paidDetails)
-                        .font(AppTypography.detail)
-                        .foregroundStyle(AppAppearance.secondary)
-                }
-            } else if isVideoTaskManagement {
-                Text(isVideoTaskDelete
-                     ? (permission.tool == "seedance_video"
-                        ? "将删除方舟中已结束的任务记录和本地任务索引；已保存的视频文件仍保留。"
-                        : "只删除本地已交付的任务记录；云端任务和已保存的视频仍保留。")
-                     : "仅排队中的任务可取消。若已开始生成，平台会拒绝，任务仍继续运行。")
-                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
-                Text("任务：\((fields["conversation_id"] as? String) ?? "未指定")")
-                    .font(AppTypography.metadata).textSelection(.enabled)
-            } else if isRealValidationLink {
-                Text("将创建一次性 H5 链接，请由照片中的本人打开并完成验证。认证凭证有效期为 30 分钟；完成后才能登记真人素材。")
-                    .font(AppTypography.detail)
-                    .foregroundStyle(AppAppearance.secondary)
-            } else if isSendText, let peer = fields["peer_id"] as? String,
-               let text = fields["text"] as? String {
-                Label(peer, systemImage: "person.crop.circle")
-                    .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
-                ScrollView {
-                    Text(text)
-                        .font(AppTypography.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 220)
-                .padding(12)
-                .background(AppAppearance.page,
-                            in: RoundedRectangle(cornerRadius: 10))
-            } else {
-                Text(permission.tool).font(AppTypography.detail.bold()).foregroundStyle(AppAppearance.secondary)
-                ScrollView {
-                    Text(formattedInput)
-                        .font(AppTypography.detailMonospaced)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 220)
-                .padding(12)
-                .background(AppAppearance.page,
-                            in: RoundedRectangle(cornerRadius: 10))
-            }
-            if isSendText || isPaidGeneration || isVideoTaskManagement {
-                DisclosureGroup(isPaidGeneration ? "查看完整请求" : "查看完整参数",
-                                isExpanded: $showsRawInput) {
-                    ScrollView {
-                        Text(formattedInput)
-                            .font(AppTypography.detailMonospaced)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 180)
-                    .padding(.top, 6)
-                }
-                .font(AppTypography.metadata)
-            }
-            HStack {
-                action(isVideoTaskManagement ? "返回"
-                       : isPaidGeneration || isRealValidationLink ? "取消" : "拒绝", "denied")
-                action(isPaidGeneration ? paidActionTitle
-                       : isVideoTaskManagement ? (isVideoTaskDelete ? "确认删除" : "确认取消任务")
-                       : isRealValidationLink ? "生成验证链接" : approveTitle, "approved")
-            }
-            if !isRealValidationLink && !isVideoTaskManagement &&
-                permission.allowForSession != false &&
-                permission.rememberOnApproval != true {
-                action("本会话允许", "approved_for_session")
-            }
+
+    var value: ConversationMessagePresentation.Permission {
+        let title = isPaidGeneration ? paidTitle
+            : isVideoTaskManagement ? (isVideoTaskDelete ? "删除视频任务记录" : "取消视频任务")
+            : isRealValidationLink ? "创建真人验证链接" : isSendText ? "确认发送消息" : "确认工具操作"
+        var summary = "", request = "", details = ""
+        if isPaidGeneration {
+            let registered = (fields["reference_asset_ids"] as? [String])?.isEmpty == false ||
+                ["first_frame_asset_id", "last_frame_asset_id", "video_asset_id"].contains { (fields[$0] as? String)?.isEmpty == false }
+            summary = registered ? "将使用已登记的参考素材；平台仍会审核。确认后提交给\(paidProvider)，可能消耗模型额度。"
+                : (fields["virtual_avatar_asset_id"] as? String)?.isEmpty == false
+                ? "将使用平台虚拟人像，不保留真实人物长相。确认后提交给\(paidProvider)，可能消耗模型额度。"
+                : (fields["authorized_portrait_asset_id"] as? String)?.isEmpty == false
+                ? "将使用已授权真人形象。确认后提交给\(paidProvider)，可能消耗模型额度。"
+                : "确认后将提交给\(paidProvider)，可能消耗模型额度。"
+            request = paidRequest; details = paidDetails
+        } else if isVideoTaskManagement {
+            summary = isVideoTaskDelete
+                ? (permission.tool == "seedance_video"
+                   ? "将删除方舟中已结束的任务记录和本地任务索引；已保存的视频文件仍保留。"
+                   : "只删除本地已交付的任务记录；云端任务和已保存的视频仍保留。")
+                : "仅排队中的任务可取消。若已开始生成，平台会拒绝，任务仍继续运行。"
+            details = "任务：\((fields["conversation_id"] as? String) ?? "未指定")"
+        } else if isRealValidationLink {
+            summary = "将创建一次性 H5 链接，请由照片中的本人打开并完成验证。认证凭证有效期为 30 分钟；完成后才能登记真人素材。"
+        } else if isSendText, let peer = fields["peer_id"] as? String, let text = fields["text"] as? String {
+            summary = peer; request = text
+        } else { summary = permission.tool; request = formattedInput }
+        var choices: [ConversationMessagePresentation.Permission.Choice] = [
+            .init(id: "denied", title: isVideoTaskManagement ? "返回" : isPaidGeneration || isRealValidationLink ? "取消" : "拒绝", kind: .reject),
+            .init(id: "approved", title: isPaidGeneration ? paidActionTitle
+                  : isVideoTaskManagement ? (isVideoTaskDelete ? "确认删除" : "确认取消任务")
+                  : isRealValidationLink ? "生成验证链接" : approveTitle, kind: .approve)]
+        if !isRealValidationLink && !isVideoTaskManagement && permission.allowForSession != false && permission.rememberOnApproval != true {
+            choices.append(.init(id: "approved_for_session", title: "本会话允许", kind: .remember))
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppAppearance.danger.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppAppearance.danger.opacity(0.16)))
+        return .init(targetID: permission.id, choices: choices, title: title, summary: summary,
+            request: request, details: details,
+            rawInput: isSendText || isPaidGeneration || isVideoTaskManagement ? formattedInput : "",
+            rawTitle: isPaidGeneration ? "查看完整请求" : "查看完整参数")
     }
-    private func action(_ title: String, _ decision: String) -> some View {
-        Button(title) { Task { await model.action("permission", values: ["id": permission.id, "decision": decision]) } }
-            .buttonStyle(.plain).font(AppTypography.metadata.weight(.semibold))
-            .foregroundStyle(decision == "denied" ? AppAppearance.secondary : AppAppearance.danger)
-            .padding(.horizontal, 10).frame(height: 32)
-            .background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
+}
+
+struct AIPermissionCard: View {
+    let permission: AIPermission
+    @ObservedObject var model: AIAssistantModel
+    @State private var prepared: ConversationMessagePresentation.Permission?
+    @State private var preparedFor: AIPermission?
+    @State private var toolState = ConversationToolCardState()
+    var body: some View {
+        let owner = model.messagePresentationBindingID
+        let current = { @MainActor in model.messagePresentationBindingID == owner && model.permissions.contains(permission) }
+        var actions = ConversationMessageActions(bindingID: owner + "|" + permission.id, isCurrent: current)
+        actions.decidePermission = { target, choice in
+            guard current(), target == permission.id, preparedFor == permission, prepared?.choices.contains(where: { $0.id == choice }) == true else { return false }
+            await model.action("permission", values: ["id": permission.id, "decision": choice])
+            return !model.permissions.contains(where: { $0.id == permission.id })
+        }
+        return Group {
+            if let prepared, preparedFor == permission, prepared.targetID == permission.id {
+                ConversationMessageView(value: .init(id: permission.id, messageID: permission.id, outgoing: false,
+                    originalText: permission.input, content: .permission(prepared)), actions: actions, toolState: $toolState)
+            } else { ProgressView() }
+        }.task(id: permission) {
+            let value = try? await RemoteIMBackgroundWork.parse { AICreatorPermissionProjection(permission).value }
+            guard !Task.isCancelled, current() else { return }
+            prepared = value
+            preparedFor = permission
+        }
     }
 }
 

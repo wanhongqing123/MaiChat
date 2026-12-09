@@ -1453,8 +1453,8 @@ struct AIRemoteToolDetailPage: Decodable, Sendable {
     }
 }
 
-struct AIRemoteToolDetailFieldState {
-    struct Chunk {
+struct AIRemoteToolDetailFieldState: Equatable, Sendable {
+    struct Chunk: Equatable, Sendable {
         let offset: UInt64
         let sourceBytes: UInt64
         let text: String
@@ -1476,7 +1476,7 @@ struct AIRemoteToolDetailFieldState {
     var error: String?
 }
 
-struct AIRemoteToolDetailsState {
+struct AIRemoteToolDetailsState: Equatable, Sendable {
     let epoch: UUID
     let createdOrder: UInt64
     let metadataRevision: String?
@@ -2207,13 +2207,34 @@ actor AIAssistantBackend {
         let source = URL(fileURLWithPath: sourcePath, isDirectory: true)
         let manifest = try Data(contentsOf: source.appendingPathComponent("fixture.json"))
         guard let metadata = try JSONSerialization.jsonObject(with: manifest) as? [String: Any],
-              metadata["marker"] as? String == "owned-tool-detail-fixture-v1" else { throw CancellationError() }
-        let database = try Data(contentsOf: source.appendingPathComponent("sessions.sqlite"))
-        let digest = SHA256.hash(data: database).map { String(format: "%02x", $0) }.joined()
-        guard digest == metadata["databaseSHA256"] as? String else { throw CancellationError() }
+              metadata["marker"] as? String == "owned-tool-detail-fixture-v2",
+              let files = metadata["files"] as? [String: String], !files.isEmpty, files.count <= 128,
+              files["sessions.sqlite.v16"] != nil else { throw CancellationError() }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AIAssistantUITest-" + testID)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try database.write(to: directory.appendingPathComponent("sessions.sqlite"), options: .atomic)
+        // Normal Core deliberately does not import a legacy SQLite fixture.
+        // Copy the bounded owned current-format index AND authoritative journal;
+        // verify every byte before publishing the backend root. Never loosen the
+        // ordinary store policy or read any host account/history directory.
+        var total = 0
+        for (relative, expected) in files {
+            guard !relative.isEmpty, !(relative as NSString).isAbsolutePath,
+                  !relative.split(separator: "/", omittingEmptySubsequences: false).contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
+            else { throw CancellationError() }
+            let input = source.appendingPathComponent(relative).standardizedFileURL
+            let output = directory.appendingPathComponent(relative).standardizedFileURL
+            guard input.path.hasPrefix(source.standardizedFileURL.path + "/"),
+                  input.resolvingSymlinksInPath() == input,
+                  let info = try? input.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  info.isRegularFile == true, let size = info.fileSize, size >= 0, size <= 4 * 1024 * 1024,
+                  total + size <= 16 * 1024 * 1024 else { throw CancellationError() }
+            let data = try Data(contentsOf: input)
+            guard data.count == size,
+                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected else { throw CancellationError() }
+            total += size
+            try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: output, options: .atomic)
+        }
         root = directory
         _ = try requestAgentOperation("configure", values: ["model": "test", "apiKey": "unused-owned-fixture",
             "baseUrl": "http://127.0.0.1:9", "database": directory.appendingPathComponent("sessions.sqlite").path,
@@ -4052,6 +4073,42 @@ final class AIAssistantModel: ObservableObject {
         if sessionTaskFixtureEnabled, let handler = taskTestSend { try await handler(remote, id, payload); return }
         #endif
         try await remoteTransport.sendCommand(to: remote, encodedPayload: payload, messageID: id)
+    }
+
+    // Display actions use the actual owner generations even in an offline/local
+    // transcript. This is not an SDK identity and grants no send capability.
+    var messagePresentationBindingID: String {
+        [screenFrameCurrentAccountID, selected, selectedRemote?.deviceSlot ?? "",
+         selectedRemote?.loginSessionID ?? "", String(selectionGeneration), String(submissionGeneration)]
+            .joined(separator: "|")
+    }
+
+    // Playback identity survives a retained A→B→A page activation. Action leases
+    // above still change each time; keeping position never resumes automatically.
+    var messagePresentationMediaOwnerID: String {
+        [screenFrameCurrentAccountID, selected, selectedRemote?.deviceSlot ?? "",
+         selectedRemote?.loginSessionID ?? ""].joined(separator: "|")
+    }
+
+    func toolDetailSnapshotsForPresentation(_ message: AIMessage) -> [String: AIRemoteToolDetailsState] {
+        guard let owner = remoteImageOwner else { return [:] }
+        var result: [String: AIRemoteToolDetailsState] = [:]
+        for part in message.parts where part.kind == "tool" {
+            if let value = remoteToolDetailState(owner: owner, messageID: message.id, partID: part.id) { result[part.id] = value }
+        }
+        return result
+    }
+
+    func isCurrentMessagePresentation(owner: String, messageID: String, part: AIPart?, media: Bool) -> Bool {
+        guard messagePresentationBindingID == owner,
+              let message = (updatedRootMessages + messages).first(where: { $0.id == messageID }) else { return false }
+        guard let part else { return true }
+        guard let current = (message.sourceParts ?? message.parts).first(where: { $0.id == part.id }) else { return false }
+        if media {
+            return current.path == part.path && current.attachmentID == part.attachmentID &&
+                current.remoteImage == part.remoteImage && current.output == part.output
+        }
+        return true
     }
 
     // 页面只持有一次点击时的不可变归属；远端房间绝不回退到本机任务数据库。
@@ -6440,6 +6497,19 @@ final class AIAssistantModel: ObservableObject {
         return AIRemoteImageOwner(accountID: screenFrameCurrentAccountID, slot: remote.deviceSlot,
             loginSessionID: remote.loginSessionID, sessionID: remote.sessionID,
             selectionGeneration: selectionGeneration)
+    }
+
+    // Immutable cache references only; the source preparation worker validates
+    // regular-file metadata before these become shared-row Ready values.
+    func remoteImageURLsForPresentation(owner: AIRemoteImageOwner, message: AIMessage) -> [String: URL] {
+        guard remoteImageOwner == owner else { return [:] }
+        var result: [String: URL] = [:]
+        for part in message.parts {
+            guard let request = AIRemoteImageRequest(owner: owner, messageID: message.id, part: part),
+                  let file = remoteImageFiles[request.signature] else { continue }
+            result[part.id] = file
+        }
+        return result
     }
 
     func cachedRemoteImagePath(owner: AIRemoteImageOwner, messageID: String, part: AIPart) -> String? {

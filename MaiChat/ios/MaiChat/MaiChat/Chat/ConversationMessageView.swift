@@ -1,0 +1,454 @@
+// The sole IM/Creator message renderer. Source adapters prepare values and own
+// downloads, permissions, field cursors and delivery; no SDK/Core IDs are forged.
+import AVFoundation
+import MaiChatCore
+import SwiftUI
+import UIKit
+
+struct ConversationToolCardState {
+    var showsDetails = false
+    var outputPage = 0
+}
+
+struct ConversationMessageActions {
+    var bindingID: String
+    var isCurrent: @MainActor () -> Bool
+    var mediaOwnerID = ""
+    var showMenu: ((CGRect) -> Void)?
+    var reply: (() -> Void)?
+    var select: (() -> Void)?
+    var copyAll: (() -> Void)?
+    var copyRaw: (() -> Void)?
+    var prepareForward: ((@escaping (ConversationForwardPayload?, String?) -> Void) -> Void)?
+    var previewImage: ((CGSize, WindowFrameSnapshot?, UIImage?, UUID) -> Void)?
+    var previewVideo: (() -> Void)?
+    var previewFile: (() -> Void)?
+    var isVideoDownloading = false
+    var retry: (() -> Void)?
+    var openQuote: ((String) -> Void)?
+    var decidePermission: ((String, String) async -> Bool)?
+    var loadTool: (() -> Void)?
+    var loadToolField: ((ConversationMessagePresentation.Tool.FieldKind) -> Void)?
+    var restartTool: (() -> Void)?
+    var cancelTool: (() -> Void)?
+    var additional: [Additional] = []
+    var notice: String? = nil
+    struct Additional: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let action: () -> Void
+    }
+}
+
+struct ConversationMessageView: View {
+    let value: ConversationMessagePresentation
+    let actions: ConversationMessageActions
+    @Binding var toolState: ConversationToolCardState
+    var document: DocumentFileCardRequest? = nil
+    var mediaRevision: UInt64 = 0
+    var activeImagePreviewSourceID: UUID? = nil
+    var selectingText = false
+    var finishSelecting: () -> Void = {}
+    @State private var imageSourceID = UUID() // animation only, never a message/part identity
+    @State private var frame: CGRect = .zero
+    @State private var frameReader: (() -> CGRect)?
+    @State private var pressing = false
+    @State private var selection = MessageTextSelectionController()
+    @State private var permissionPending: String?
+    @State private var permissionSent = false
+    @State private var bindingGeneration: UInt64 = 0
+    @State private var showsRawPermissionInput = false
+
+    private var tool: ConversationMessagePresentation.Tool? {
+        if case .tool(let tool) = value.content { return tool }; return nil
+    }
+    private var media: ConversationMessagePresentation.Media? {
+        if case .media(let media) = value.content { return media }; return nil
+    }
+    private var permissionIdentity: ConversationMessagePresentation.Permission? {
+        if case .permission(let permission) = value.content { return permission }
+        return value.permission
+    }
+    private var inlineTime: Bool {
+        if case .text = value.content { return value.permission == nil }; return false
+    }
+
+    var body: some View {
+        MessageBubbleLayout(isOutgoing: value.outgoing, showsHeader: false) { EmptyView() }
+        metadata: { EmptyView() } content: {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let quote = value.quote {
+                        Button {
+                            if actions.isCurrent() { actions.openQuote?(quote.targetID) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Capsule().fill(AppAppearance.accent).frame(width: 3, height: 28)
+                                Text(quote.sender.isEmpty ? quote.digest : quote.sender + "：" + quote.digest)
+                                    .font(ChatTypography.metadata).foregroundStyle(RemoteIMStyle.textSecondary)
+                                    .lineLimit(2).multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }.padding(.horizontal, 9).padding(.vertical, 7)
+                                .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 7))
+                        }.buttonStyle(.plain).disabled(quote.targetID.isEmpty || actions.openQuote == nil)
+                    }
+                    if tool != nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            content
+                            if let time = value.timestamp {
+                                Text(time).font(AppTypography.metadata).foregroundStyle(RemoteIMStyle.textSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        }
+                    } else if inlineTime { content }
+                    else { MarkdownTrailingDate(timestamp: value.timestamp) { content } }
+                    if let permission = value.permission { permissionView(permission) }
+                    ForEach(actions.additional) { action in
+                        Button { if actions.isCurrent() { action.action() } } label: {
+                            Label(action.title, systemImage: action.symbol).font(AppTypography.detail)
+                        }.buttonStyle(.plain).accessibilityIdentifier(action.id)
+                    }
+                    if let notice = actions.notice {
+                        Text(notice).font(AppTypography.metadata).foregroundStyle(RemoteIMStyle.textSecondary)
+                    }
+                }
+                .opacity(selectingText ? 0 : 1).allowsHitTesting(!selectingText)
+                .overlay(alignment: .topLeading) {
+                    if selectingText {
+                        SelectableMessageTextView(text: value.selectionText ?? value.originalText, selectionController: selection)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
+                    }
+                }
+                .padding(.horizontal, tool != nil || ((media?.kind == .image || media?.kind == .video) && value.outgoing) ? 0 : MessageBubbleMetrics.textHorizontalInset)
+                .padding(.vertical, media?.kind == .image || media?.kind == .video || tool != nil ? 0 : 11)
+                .background(value.outgoing && media?.kind != .image && media?.kind != .video
+                            ? RemoteIMStyle.outgoingBubbleBackground : .clear,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if value.deliveryFailed {
+                    Button { if actions.isCurrent() { actions.retry?() } } label: { StatusIcon(status: .failed) }
+                        .buttonStyle(.plain).disabled(actions.retry == nil)
+                        .accessibilityIdentifier("im-message-retry-" + value.id)
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if selectingText {
+                HStack(spacing: 2) {
+                    Button {
+                        guard actions.isCurrent() else { return }
+                        RemoteIMClipboard.writeText(selection.selectedText(fallback: value.selectionText ?? value.originalText))
+                        finishSelecting()
+                    } label: { Label("复制", systemImage: "doc.on.doc").font(AppTypography.metadata.weight(.semibold)).padding(.horizontal, 9).frame(height: 30) }
+                    Button(action: finishSelecting) {
+                        Image(systemName: "checkmark").font(AppTypography.symbol(size: 12, weight: .bold)).frame(width: 30, height: 30)
+                    }.accessibilityLabel("完成选择")
+                }.buttonStyle(.plain).foregroundStyle(.white).background(Color(white: 0.25), in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3).padding(5)
+            }
+        }
+        // Preserve the native image/audio buttons and individually selectable
+        // text as accessibility children; row actions must not flatten them.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("conversation-message-" + value.id)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.onAppear {
+                    frameReader = { geometry.frame(in: .named(RemoteIMImagePreviewLayout.coordinateSpaceName)) }
+                    frame = frameReader?() ?? .zero
+                }.onDisappear { frameReader = nil }
+                .onChange(of: pressing) { _ in frame = frameReader?() ?? frame }
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.42) {
+            guard !selectingText, actions.isCurrent() else { return }
+            actions.showMenu?(frameReader?() ?? frame)
+        } onPressingChanged: { pressing = $0 }
+        .accessibilityAction(named: "消息操作") {
+            if actions.isCurrent() { actions.showMenu?(frameReader?() ?? frame) }
+        }
+        .accessibilityAction(named: "引用回复") { if actions.isCurrent() { actions.reply?() } }
+        .onChange(of: actions.bindingID) { _ in
+            bindingGeneration &+= 1
+            permissionPending = nil; permissionSent = false
+        }
+        .onChange(of: permissionIdentity) { _ in
+            bindingGeneration &+= 1
+            permissionPending = nil; permissionSent = false
+        }
+        .task(id: actions.bindingID + "|" + (tool?.sourceRevision ?? "") + "|" + String(toolState.showsDetails)) {
+            if toolState.showsDetails && actions.isCurrent() { actions.loadTool?() }
+        }
+        .onDisappear { actions.cancelTool?() }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch value.content {
+        case .text:
+            MarkdownLikeText(value.text, trailingTimestamp: inlineTime ? value.timestamp : nil,
+                             retainsPreviousWhilePreparing: true, bodyFont: ChatTypography.body, assistantTypography: true)
+                .foregroundStyle(RemoteIMStyle.textPrimary)
+        case .media(let media): mediaView(media)
+        case .tool(let tool): toolView(tool)
+        case .permission(let permission):
+            if !value.text.isEmpty { MarkdownLikeText(value.text, bodyFont: ChatTypography.body, assistantTypography: true) }
+            permissionView(permission)
+        case .activity(let activity):
+            HStack(spacing: 8) {
+                if activity.busy { ProgressView() }
+                Text(activity.text).font(AppTypography.detail)
+                    .foregroundStyle(activity.failed ? AppAppearance.danger : AppAppearance.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func mediaView(_ media: ConversationMessagePresentation.Media) -> some View {
+        if media.captionAbove, !value.text.isEmpty { MarkdownLikeText(value.text, bodyFont: ChatTypography.body, assistantTypography: true) }
+        if media.state != .ready {
+            Text(media.state == .pending ? (media.error ?? "正在加载附件…") : (media.error ?? "附件加载失败"))
+                .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary).padding(12)
+            if media.state == .failed, let retry = actions.retry {
+                Button(media.kind == .image ? "重新加载图片" : "重新加载附件") { if actions.isCurrent() { retry() } }.font(AppTypography.detail)
+            }
+        } else {
+            switch media.kind {
+            case .image:
+                ImageBubbleContent(attachment: RemoteIMImageAttachment(localFilePath: media.path,
+                    width: media.width, height: media.height, sizeBytes: media.bytes.flatMap { Int(exactly: $0) }),
+                    previewImage: { size, frame, image in if actions.isCurrent() { actions.previewImage?(size, frame, image, imageSourceID) } })
+                .opacity(activeImagePreviewSourceID == imageSourceID ? 0 : 1)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: ConversationImageSourceFramesKey.self,
+                                               value: [imageSourceID: geometry.frame(in: .global)])
+                    }
+                }
+            case .video:
+                RemoteIMVideoButton(attachment: RemoteIMVideoAttachment(localPath: media.path, coverPath: media.coverPath,
+                    durationSeconds: media.durationSeconds ?? 0, width: media.width ?? 0, height: media.height ?? 0,
+                    sizeBytes: media.bytes ?? 0), isIncoming: !value.outgoing, isDownloadingHint: actions.isVideoDownloading) {
+                    if actions.isCurrent() {
+                        ConversationVoicePlayback.shared.stop()
+                        actions.previewVideo?()
+                    }
+                }
+            case .audio:
+                ConversationVoiceContent(media: media,
+                    sourceKey: (actions.mediaOwnerID.isEmpty ? actions.bindingID : actions.mediaOwnerID) + "|" + value.id,
+                    leaseID: actions.bindingID, isCurrent: actions.isCurrent)
+            case .file:
+                if let document {
+                    Button { if actions.isCurrent() { actions.previewFile?() } } label: {
+                        DocumentFileCardContent(request: document, thumbnailIdentifier: "conversation-file-" + value.id,
+                                                revision: mediaRevision, decorated: false)
+                    }.buttonStyle(.plain)
+                } else {
+                    Button { if actions.isCurrent() { actions.previewFile?() } } label: {
+                        Label(media.name.isEmpty ? "文件" : media.name, systemImage: "doc")
+                            .font(AppTypography.body).frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.plain).disabled(actions.previewFile == nil)
+                }
+            }
+        }
+        if !media.captionAbove, !value.text.isEmpty { MarkdownLikeText(value.text, bodyFont: ChatTypography.body, assistantTypography: true) }
+    }
+
+    private func toolView(_ tool: ConversationMessagePresentation.Tool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                if actions.isCurrent() { toolState.showsDetails.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    ToolRecordHeading(title: tool.name, status: tool.status,
+                        statusColor: tool.failed || tool.pending ? AppAppearance.danger : tool.running ? AppAppearance.link : tool.completed ? AppAppearance.success : AppAppearance.secondary)
+                    ToolDisclosureIndicator(expanded: toolState.showsDetails, identifier: "conversation-tool-chevron-" + value.id)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("conversation-tool-" + value.id)
+            if tool.incomplete { Text("记录不完整，部分事件可能尚未送达").font(AppTypography.metadata) }
+            if tool.truncated { Text("输出已截断，仅显示已保留内容").font(AppTypography.metadata) }
+            if toolState.showsDetails {
+                if !tool.metadata.isEmpty { Text(tool.metadata).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary) }
+                ForEach(ConversationMessagePresentation.Tool.FieldKind.allCases, id: \.self) { kind in
+                    toolField(kind, tool: tool)
+                }
+                if let restart = actions.restartTool {
+                    Button("从头读取") { if actions.isCurrent() { restart() } }.font(AppTypography.detail)
+                        .accessibilityIdentifier("tool-detail-restart-" + tool.partID)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func toolField(_ kind: ConversationMessagePresentation.Tool.FieldKind,
+                                        tool: ConversationMessagePresentation.Tool) -> some View {
+        let field = tool.fields[kind] ?? .init()
+        VStack(alignment: .leading, spacing: 6) {
+            Text(kind.title).font(AppTypography.metadata.weight(.semibold))
+            if field.retainedFromOffset > 0 { Text("较早内容已收起，可从头读取。").font(AppTypography.metadata) }
+            let pages = kind == .output ? tool.capturedOutputPages : []
+            let page = min(max(toolState.outputPage, 0), max(0, pages.count - 1))
+            Text(verbatim: !pages.isEmpty ? pages[page] : field.loaded ? (field.text.isEmpty ? "（空）" : field.text) : "尚未读取")
+                .font(AppTypography.detailMonospaced).textSelection(.enabled)
+                .accessibilityIdentifier("tool-detail-text-" + kind.rawValue + "-" + tool.partID)
+                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if kind == .workingDirectory && tool.directoryIsRequested {
+                Text("参数指定的目录，实际执行目录未回传。").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+            }
+            if field.loading { ProgressView("读取中…") }
+            if let error = field.error { Text(error).font(AppTypography.detail).foregroundStyle(AppAppearance.danger) }
+            if field.invalidUTF8 {
+                Text("原记录含无效 UTF-8，预览使用替换字符。").font(AppTypography.metadata)
+                Text(field.rawBase64Pages.joined(separator: "\n")).font(AppTypography.detailMonospaced).textSelection(.enabled)
+            }
+            if field.hasMore {
+                Button("继续加载 \(kind.title)（\(field.sourceBytesRead)/\(field.totalBytes) 字节）") {
+                    if actions.isCurrent() { actions.loadToolField?(kind) }
+                }.disabled(field.loading)
+                    .accessibilityIdentifier("tool-detail-more-" + kind.rawValue + "-" + tool.partID)
+            }
+            if pages.count > 1 {
+                HStack {
+                    Button("上一页") { if actions.isCurrent() { toolState.outputPage = max(0, page - 1) } }.disabled(page == 0)
+                    Spacer()
+                    Text("第 \(page + 1) / \(pages.count) 页")
+                    Spacer()
+                    Button("下一页") { if actions.isCurrent() { toolState.outputPage = min(pages.count - 1, page + 1) } }.disabled(page == pages.count - 1)
+                }.font(AppTypography.metadata)
+            }
+        }
+    }
+
+    @ViewBuilder private func permissionView(_ permission: ConversationMessagePresentation.Permission) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if !permission.title.isEmpty { Text(permission.title).font(AppTypography.heading) }
+            if !permission.summary.isEmpty { Text(permission.summary).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary) }
+            if !permission.request.isEmpty {
+                ScrollView { Text(verbatim: permission.request).font(AppTypography.body).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 220).padding(12).background(AppAppearance.page, in: RoundedRectangle(cornerRadius: 10))
+            }
+            if !permission.details.isEmpty { Text(permission.details).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary) }
+            if !permission.rawInput.isEmpty {
+                DisclosureGroup(permission.rawTitle, isExpanded: $showsRawPermissionInput) {
+                    ScrollView { Text(verbatim: permission.rawInput).font(AppTypography.detailMonospaced).textSelection(.enabled) }
+                        .frame(maxHeight: 180)
+                }
+            }
+            switch permission.state {
+            case .sending: Label("审批选择正在发送…", systemImage: "clock.arrow.circlepath")
+            case .sent: Label("审批选择已发送", systemImage: "checkmark.circle.fill")
+            case .resolved: Label("审批已处理", systemImage: "checkmark.circle.fill")
+            case .declined: Label("审批已自动拒绝", systemImage: "xmark.circle.fill")
+            case .available:
+                if permissionSent { Label("审批选择已发送", systemImage: "checkmark.circle.fill") }
+                else {
+                    ForEach(permission.choices) { choice in
+                        Button {
+                            guard actions.isCurrent(), permissionPending == nil, let decide = actions.decidePermission else { return }
+                            permissionPending = choice.id
+                            let generation = bindingGeneration
+                            Task { @MainActor in
+                                let sent = await decide(permission.targetID, choice.id)
+                                guard generation == bindingGeneration, actions.isCurrent() else { return }
+                                permissionPending = nil; permissionSent = sent
+                            }
+                        } label: {
+                            HStack {
+                                if permissionPending == choice.id { ProgressView() }
+                                Text(choice.title).font(AppTypography.detail.weight(.semibold)); Spacer()
+                            }.padding(.horizontal, 12).frame(height: 40)
+                                .foregroundStyle(choice.kind == .reject ? AppAppearance.danger : AppAppearance.onAccent)
+                                .background(choice.kind == .reject ? Color.clear : choice.kind == .remember ? AppAppearance.success : AppAppearance.accent,
+                                            in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(choice.kind == .reject ? AppAppearance.danger : .clear, lineWidth: 1))
+                        }.buttonStyle(.plain).disabled(permissionPending != nil || actions.decidePermission == nil)
+                    }
+                }
+            }
+        }.font(AppTypography.metadata)
+    }
+}
+
+
+// Voice and Creator audio share both this IM waveform presentation and the same
+// native AVAudioPlayer owner. Metadata loading does not start playback.
+private struct ConversationVoiceContent: View {
+    let media: ConversationMessagePresentation.Media
+    let sourceKey: String
+    let leaseID: String
+    let isCurrent: @MainActor () -> Bool
+    @ObservedObject private var voice = ConversationVoicePlayback.shared
+    @State private var measuredDuration: Int?
+    @State private var lastSourceKey = ""
+    private var playing: Bool { voice.sourceID == sourceKey && voice.isPlaying }
+    private var seconds: Int? {
+        if voice.sourceID == sourceKey && voice.duration > 0 { return Int(voice.duration) }
+        return measuredDuration ?? media.durationSeconds
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                if isCurrent() { voice.toggle(source: sourceKey, path: media.path) }
+            } label: {
+                if let seconds {
+                    VoiceBubbleContent(attachment: RemoteIMVoiceAttachment(localFilePath: media.path,
+                        durationSeconds: seconds), isPlaying: playing)
+                } else {
+                    Label("音频", systemImage: playing ? "pause.fill" : "play.fill").font(ChatTypography.body)
+                }
+            }.buttonStyle(.plain).accessibilityLabel(playing ? "暂停音频" : "播放音频")
+            if voice.sourceID == sourceKey && voice.duration > 0 {
+                ProgressView(value: voice.position, total: voice.duration).accessibilityLabel("播放进度")
+            }
+        }
+        .task(id: media.path) {
+            let asset = AVURLAsset(url: URL(fileURLWithPath: media.path))
+            if let value = try? await asset.load(.duration), value.seconds.isFinite, value.seconds > 0,
+               !Task.isCancelled, isCurrent() { measuredDuration = Int(value.seconds) }
+        }
+        .task(id: leaseID) {
+            while !Task.isCancelled {
+                if !isCurrent() { voice.pause(source: sourceKey); return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        .onChange(of: media.path) { _ in
+            if voice.sourceID == sourceKey { voice.stop() }
+            measuredDuration = nil
+        }
+        .onChange(of: leaseID) { _ in voice.pause(source: sourceKey) }
+        .onAppear { lastSourceKey = sourceKey }
+        .onChange(of: sourceKey) { next in voice.pause(source: lastSourceKey); lastSourceKey = next }
+        .onDisappear { voice.pause(source: sourceKey) }
+    }
+}
+
+// Both sources provide their existing run summary; the disclosure itself is one
+// IM control. Expansion never loads every remote detail field in a group.
+struct ConversationToolGroupHeader: View {
+    let id: String
+    let title: String
+    var incomplete = false
+    let expanded: Bool
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) {
+            VStack(alignment: .leading, spacing: 4) {
+                ToolDisclosureLabel(title: title, expanded: expanded, indicatorIdentifier: id + "-chevron")
+                if incomplete {
+                    Text("部分记录不完整").font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title)
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .accessibilityHint(expanded ? "收起工具记录" : "展开原始工具记录")
+            .accessibilityIdentifier(id)
+    }
+}
+
+struct ConversationImageSourceFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}

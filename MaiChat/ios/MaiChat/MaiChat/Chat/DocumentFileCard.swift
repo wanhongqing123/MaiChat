@@ -29,6 +29,15 @@ struct DocumentFileCardRequest: Sendable {
         workspace = ""
     }
 
+    // The source has already completed an authenticated download. This is only
+    // a sandbox attachment value, never a synthesized IM message identity.
+    init(preparedAttachment: RemoteIMFileAttachment, owner: String, fragmentID: String) {
+        attachment = preparedAttachment
+        identity = "prepared|" + owner + "|" + fragmentID
+        artifact = nil
+        workspace = ""
+    }
+
     // 工作区产物保留原严格策略。IM 只读应用沙盒中的附件；SDK 文件名与磁盘 UUID
     // 可以不同，不能把显示名当磁盘名。所有路径及实际 fd 身份均在后台再次核实。
     func validatedURL() -> URL? {
