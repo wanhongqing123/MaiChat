@@ -209,26 +209,6 @@ public final class TencentIMClient {
         void onSuccess(Map<String, String> displayNames);
     }
 
-    public interface GroupHistoryCompletion {
-        void onSuccess(GroupHistoryPage page);
-        void onError(int code, String message);
-    }
-
-    public static final class GroupHistoryPage {
-        private final List<RemoteIMGroupMessage> messages;
-        private final String nextCursor;
-        private final boolean hasMore;
-
-        GroupHistoryPage(List<RemoteIMGroupMessage> messages, String nextCursor, boolean hasMore) {
-            this.messages = Collections.unmodifiableList(messages);
-            this.nextCursor = nextCursor;
-            this.hasMore = hasMore;
-        }
-        public List<RemoteIMGroupMessage> messages() { return messages; }
-        public String nextCursor() { return nextCursor; }
-        public boolean hasMore() { return hasMore; }
-    }
-
     // Exact iOS Work-group activation wire payload. It only wakes members' joined-group lists.
     static final byte[] GROUP_ACTIVATION =
         "{\"type\":\"maichat_group_activation\",\"v\":1}".getBytes(StandardCharsets.UTF_8);
@@ -1396,82 +1376,6 @@ public final class TencentIMClient {
                 @Override public void onError(int code, String message) {
                     if (owner.equals(currentUserId))
                         completion.onError(code, safeError(message, "发送群消息失败"));
-                }
-            });
-    }
-
-    public void groupHistory(String groupId, String beforeRemoteId,
-                             GroupHistoryCompletion completion) {
-        if (closed) return;
-        if (android.os.Looper.myLooper() != sdkThread.getLooper()) {
-            sdkHandler.post(() -> groupHistory(groupId, beforeRemoteId, completion)); return;
-        }
-        String id = clean(groupId);
-        if (id.isEmpty()) { completion.onError(-1, "群 ID 不能为空"); return; }
-        String owner = currentUserId;
-        if (clean(beforeRemoteId).isEmpty()) {
-            fetchGroupHistory(id, null, owner, completion, new ArrayList<>(), 0);
-            return;
-        }
-        V2TIMManager.getMessageManager().findMessages(
-            Collections.singletonList(beforeRemoteId),
-            new V2TIMValueCallback<List<V2TIMMessage>>() {
-                @Override public void onSuccess(List<V2TIMMessage> values) {
-                    if (!owner.equals(currentUserId)) return;
-                    V2TIMMessage cursor = values == null || values.isEmpty() ? null : values.get(0);
-                    if (cursor == null || !id.equals(clean(cursor.getGroupID()))) {
-                        completion.onError(-1, "群历史游标已失效"); return;
-                    }
-                    fetchGroupHistory(id, cursor, owner, completion, new ArrayList<>(), 0);
-                }
-                @Override public void onError(int code, String message) {
-                    if (owner.equals(currentUserId))
-                        completion.onError(code, safeError(message, "群历史游标读取失败"));
-                }
-            });
-    }
-
-    private void fetchGroupHistory(String groupId, V2TIMMessage cursor, String owner,
-                                   GroupHistoryCompletion completion,
-                                   List<RemoteIMGroupMessage> collected, int scanned) {
-        if (!owner.equals(currentUserId)) return;
-        if (scanned >= 10 || collected.size() >= 20) {
-            Collections.reverse(collected);
-            completion.onSuccess(new GroupHistoryPage(collected,
-                cursor == null ? null : clean(cursor.getMsgID()), true));
-            return;
-        }
-        int pageSize = Math.min(20, 20 - collected.size());
-        V2TIMManager.getMessageManager().getGroupHistoryMessageList(groupId, pageSize, cursor,
-            new V2TIMValueCallback<List<V2TIMMessage>>() {
-                @Override public void onSuccess(List<V2TIMMessage> raw) {
-                    if (!owner.equals(currentUserId)) return;
-                    if (raw == null || raw.isEmpty()) {
-                        Collections.reverse(collected);
-                        completion.onSuccess(new GroupHistoryPage(collected, null, false));
-                        return;
-                    }
-                    V2TIMMessage oldest = raw.get(raw.size() - 1);
-                    if (cursor != null && clean(oldest.getMsgID()).equals(clean(cursor.getMsgID()))) {
-                        completion.onError(-1, "群历史分页没有向前推进"); return;
-                    }
-                    for (V2TIMMessage rawMessage : raw) {
-                        RemoteIMGroupMessage message = groupText(rawMessage, groupId);
-                        if (message != null && collected.stream().noneMatch(existing ->
-                            existing.remoteId().equals(message.remoteId()))) collected.add(message);
-                    }
-                    if (raw.size() < pageSize) {
-                        Collections.reverse(collected);
-                        completion.onSuccess(new GroupHistoryPage(collected, null, false));
-                    } else if (collected.size() >= 20 || scanned >= 9) {
-                        Collections.reverse(collected);
-                        completion.onSuccess(new GroupHistoryPage(collected,
-                            clean(oldest.getMsgID()), true));
-                    } else fetchGroupHistory(groupId, oldest, owner, completion, collected, scanned + 1);
-                }
-                @Override public void onError(int code, String message) {
-                    if (owner.equals(currentUserId))
-                        completion.onError(code, safeError(message, "读取群历史失败"));
                 }
             });
     }

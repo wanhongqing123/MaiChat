@@ -92,14 +92,18 @@ public class GroupChatParityTest {
         String databaseName = "maichat-groups-v7-upgrade.db";
         context.deleteDatabase(databaseName);
         SQLiteDatabase old = context.openOrCreateDatabase(databaseName,Context.MODE_PRIVATE,null);
-        old.execSQL("CREATE TABLE group_messages (owner_id TEXT NOT NULL,id TEXT NOT NULL,"
-            + "remote_id TEXT NOT NULL DEFAULT '',group_id TEXT NOT NULL,sender_id TEXT NOT NULL,"
-            + "body TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,"
-            + "PRIMARY KEY(owner_id,id))");
+        createVersionSevenSchema(old);
+        old.execSQL("INSERT INTO contacts(owner_id,user_id,display_name,group_name) VALUES('owner','friend','Retained contact','Retained group')");
+        old.execSQL("INSERT INTO contact_groups VALUES('owner','Retained group',0)");
+        old.execSQL("INSERT INTO im_groups VALUES('owner','group','Retained IM group',2,0)");
+        old.execSQL("INSERT INTO messages(owner_id,id,peer_id,from_id,to_id,body,direction,status,created_at,caption_above,quote_msg_id) "
+            + "VALUES('owner','direct','friend','friend','owner','Retained direct message','INCOMING','RECEIVED',99,1,'quoted-source')");
         old.execSQL("INSERT INTO group_messages VALUES"
             + "('owner','old','sdk-1','group','friend','older','RECEIVED',100),"
             + "('owner','new','sdk-1','group','friend','newer','RECEIVED',100),"
-            + "('owner','pending','','group','owner','pending','PENDING',101)");
+            + "('owner','pending','','group','owner','pending','PENDING',101),"
+            + "('owner','other-group','sdk-1','another-group','friend','Other group retained','RECEIVED',100),"
+            + "('another-owner','other-owner','sdk-1','group','friend','Other owner retained','RECEIVED',100)");
         old.setVersion(7);
         old.close();
         AndroidChatHistoryStore upgraded = new AndroidChatHistoryStore(context,databaseName);
@@ -107,11 +111,56 @@ public class GroupChatParityTest {
         assertEquals(2,messages.size());
         assertEquals("newer",messages.get(0).text());
         assertEquals("pending",messages.get(1).text());
+        assertEquals("Other group retained",upgraded.loadGroupPage("owner","another-group",null,null,20).get(0).text());
+        assertEquals("Other owner retained",upgraded.loadGroupPage("another-owner","group",null,null,20).get(0).text());
+        assertEquals("Retained contact",upgraded.loadContacts("owner").get(0).displayName());
+        assertEquals(List.of("Retained group"),upgraded.loadContactGroups("owner"));
+        assertEquals("Retained IM group",upgraded.loadGroups("owner").get(0).name());
+        try (Cursor direct = upgraded.getReadableDatabase().rawQuery(
+            "SELECT body,caption_above,quote_msg_id,tool_card_json FROM messages WHERE owner_id='owner' AND id='direct'",null)) {
+            assertTrue(direct.moveToFirst());
+            assertEquals("Retained direct message",direct.getString(0));
+            assertEquals(1,direct.getInt(1)); assertEquals("quoted-source",direct.getString(2));
+            assertEquals("",direct.getString(3));
+        }
         upgraded.upsertGroupMessage("owner",new RemoteIMGroupMessage(
             "third","sdk-1","group","friend","latest",100,
             RemoteIMGroupMessage.Status.RECEIVED));
         assertEquals(2,upgraded.loadGroupPage("owner","group",null,null,20).size());
         upgraded.close();
         context.deleteDatabase(databaseName);
+    }
+
+    private static void createVersionSevenSchema(SQLiteDatabase old) {
+        // A real v7 store already contained direct chats and both contact/group
+        // directories. Spell out that historical schema; current onCreate would
+        // preinstall v8-v10 indexes/columns and stop testing the real migration.
+        old.execSQL("CREATE TABLE contacts (owner_id TEXT NOT NULL,user_id TEXT NOT NULL,"
+            + "display_name TEXT NOT NULL,avatar_url TEXT NOT NULL DEFAULT '',group_name TEXT NOT NULL DEFAULT '',"
+            + "PRIMARY KEY(owner_id,user_id))");
+        old.execSQL("CREATE TABLE contact_groups (owner_id TEXT NOT NULL,name TEXT NOT NULL,sort_order INTEGER NOT NULL,PRIMARY KEY(owner_id,name))");
+        old.execSQL("CREATE TABLE messages (owner_id TEXT NOT NULL,id TEXT NOT NULL,remote_id TEXT NOT NULL DEFAULT '',"
+            + "peer_id TEXT NOT NULL,from_id TEXT NOT NULL,to_id TEXT NOT NULL,body TEXT NOT NULL,"
+            + "direction TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,"
+            + "image_path TEXT NOT NULL DEFAULT '',image_width INTEGER NOT NULL DEFAULT 0,"
+            + "image_height INTEGER NOT NULL DEFAULT 0,image_size INTEGER NOT NULL DEFAULT 0,"
+            + "voice_path TEXT NOT NULL DEFAULT '',voice_duration INTEGER NOT NULL DEFAULT 0,"
+            + "file_path TEXT NOT NULL DEFAULT '',file_name TEXT NOT NULL DEFAULT '',file_mime TEXT NOT NULL DEFAULT '',file_size INTEGER NOT NULL DEFAULT 0,"
+            + "origin TEXT NOT NULL DEFAULT 'human',video_path TEXT NOT NULL DEFAULT '',video_cover_path TEXT NOT NULL DEFAULT '',"
+            + "video_duration INTEGER NOT NULL DEFAULT 0,video_width INTEGER NOT NULL DEFAULT 0,video_height INTEGER NOT NULL DEFAULT 0,video_size INTEGER NOT NULL DEFAULT 0,"
+            + "approval_request_token TEXT NOT NULL DEFAULT '',approval_request_actions TEXT NOT NULL DEFAULT '',"
+            + "approval_decision_token TEXT NOT NULL DEFAULT '',approval_decision_action TEXT NOT NULL DEFAULT '',caption_above INTEGER NOT NULL DEFAULT 0,"
+            + "quote_msg_id TEXT NOT NULL DEFAULT '',quote_sender TEXT NOT NULL DEFAULT '',quote_digest TEXT NOT NULL DEFAULT '',quote_kind TEXT NOT NULL DEFAULT '',"
+            + "PRIMARY KEY(owner_id,id))");
+        old.execSQL("CREATE INDEX messages_conversation_idx ON messages(owner_id,peer_id,created_at DESC,id DESC)");
+        old.execSQL("CREATE INDEX messages_remote_idx ON messages(owner_id,remote_id)");
+        old.execSQL("CREATE TABLE im_groups (owner_id TEXT NOT NULL,group_id TEXT NOT NULL,name TEXT NOT NULL,"
+            + "member_count INTEGER NOT NULL,pending_activation INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(owner_id,group_id))");
+        old.execSQL("CREATE TABLE group_messages (owner_id TEXT NOT NULL,id TEXT NOT NULL,"
+            + "remote_id TEXT NOT NULL DEFAULT '',group_id TEXT NOT NULL,sender_id TEXT NOT NULL,"
+            + "body TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,"
+            + "PRIMARY KEY(owner_id,id))");
+        old.execSQL("CREATE INDEX group_messages_order_idx ON group_messages(owner_id,group_id,created_at DESC,id DESC)");
+        old.execSQL("CREATE INDEX group_messages_remote_idx ON group_messages(owner_id,group_id,remote_id)");
     }
 }

@@ -179,14 +179,12 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     private final Map<String, List<RemoteIMGroupMessage>> groupMessagesById = new HashMap<>();
     private final Map<String, Integer> unreadByGroupId = new HashMap<>();
     private final Map<String, Boolean> hasEarlierByGroupId = new HashMap<>();
-    private final Map<String, String> groupHistoryCursorById = new HashMap<>();
     private final java.util.Set<String> loadingGroupIds = new java.util.HashSet<>();
     private final Map<String, Integer> groupPageRequests = new HashMap<>();
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> groupPageCancellations =
         new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> groupSenderNames = new HashMap<>();
     private final java.util.Set<String> requestedGroupSenderNames = new java.util.HashSet<>();
-    private final java.util.Set<String> synchronizedGroupIds = new java.util.HashSet<>();
     private final Map<String, List<GroupHistoryCompletion>> groupHistoryWaiters = new HashMap<>();
     private final Map<String, GroupSendCompletion> groupSendWaiters = new HashMap<>();
     private String visibleGroupId = "";
@@ -392,9 +390,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         visibleConversationUserId = "";
         visibleGroupId = "";
         groupsById.clear(); groupMessagesById.clear(); unreadByGroupId.clear();
-        hasEarlierByGroupId.clear(); groupHistoryCursorById.clear();
+        hasEarlierByGroupId.clear();
         loadingGroupIds.clear(); groupPageRequests.clear();
-        synchronizedGroupIds.clear();
         groupSenderNames.clear(); requestedGroupSenderNames.clear();
         for (List<GroupHistoryCompletion> waiters : groupHistoryWaiters.values())
             for (GroupHistoryCompletion completion : waiters) completion.onFinished("账号已切换");
@@ -1104,14 +1101,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                     List<RemoteIMGroup> snapshot = new ArrayList<>(groupsById.values());
                     enqueueIO(() -> historyStore.replaceGroups(owner, snapshot));
                     notifyStateChanged();
-                    int requested = 0;
-                    for (RemoteIMGroup group : groups) {
-                        if (requested >= 20) break;
-                        if (synchronizedGroupIds.add(group.groupId())) {
-                            loadGroupMessages(group.groupId(), true);
-                            requested++;
-                        }
-                    }
+                    // Membership refresh changes directory metadata only. Message
+                    // history belongs to the application database and is read on demand.
                 });
             }
             @Override public void onError(int code, String message) {
@@ -1240,79 +1231,16 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         groupPageCancellations.put(id, cancellation);
         loadingGroupIds.add(id);
         notifyStateChanged();
-        if (initial) {
-            enqueueIO(() -> {
-                if (cancellation.get()) return;
-                List<RemoteIMGroupMessage> cached;
-                try { cached = historyStore.loadGroupPage(owner,id,null,null,20); }
-                catch (RuntimeException failure) {
-                    failGroupPage(id, owner, generation, request, cancellation, failure); return;
-                }
-                runOnMain(() -> {
-                    if (cancellation.get() || generation != accountGeneration
-                        || !owner.equals(chatState.ownerUserId()) || !groupsById.containsKey(id)
-                        || groupPageRequests.getOrDefault(id,0) != request) return;
-                    for (RemoteIMGroupMessage message : cached) mergeGroupMessage(message);
-                    if (!groupTransportReady()) {
-                        loadingGroupIds.remove(id);
-                        groupPageCancellations.remove(id, cancellation);
-                        hasEarlierByGroupId.put(id,cached.size() == 20);
-                    }
-                    notifyStateChanged();
-                    if (!groupTransportReady())
-                        finishGroupHistoryWaiters(id,null);
-                });
-            });
-        }
-        if (!groupTransportReady()) {
-            if (!initial) loadEarlierCachedGroupMessages(id, owner, generation, request, cancellation);
-            return;
-        }
-        String cursor = initial ? null : groupHistoryCursorById.get(id);
-        if (!initial && (cursor == null || cursor.isEmpty())) {
-            loadingGroupIds.remove(id);
-            groupPageCancellations.remove(id, cancellation);
-            hasEarlierByGroupId.put(id, false);
-            notifyStateChanged();
-            finishGroupHistoryWaiters(id,null);
-            return;
-        }
-        client.groupHistory(id, cursor, new TencentIMClient.GroupHistoryCompletion() {
-            @Override public void onSuccess(TencentIMClient.GroupHistoryPage page) {
-                runOnMain(() -> {
-                    if (cancellation.get() || generation != accountGeneration
-                        || !owner.equals(chatState.ownerUserId()) || !groupsById.containsKey(id)
-                        || groupPageRequests.getOrDefault(id,0) != request) return;
-                    loadingGroupIds.remove(id);
-                    groupPageCancellations.remove(id, cancellation);
-                    for (RemoteIMGroupMessage message : page.messages()) {
-                        mergeGroupMessage(message); persistGroupMessage(message);
-                    }
-                    refreshGroupSenderNames(page.messages());
-                    groupHistoryCursorById.put(id, page.nextCursor() == null ? "" : page.nextCursor());
-                    hasEarlierByGroupId.put(id, page.hasMore());
-                    notifyStateChanged();
-                    finishGroupHistoryWaiters(id,null);
-                });
-            }
-            @Override public void onError(int code, String message) {
-                runOnMain(() -> {
-                    if (cancellation.get() || generation != accountGeneration
-                        || !owner.equals(chatState.ownerUserId()) || groupPageRequests.getOrDefault(id,0) != request) return;
-                    loadingGroupIds.remove(id);
-                    groupPageCancellations.remove(id, cancellation);
-                    reportError(message);
-                    notifyStateChanged();
-                    finishGroupHistoryWaiters(id,message);
-                });
-            }
-        });
+        // Online and offline UI/host reads share the existing local worker and
+        // keyset. SDK live/offline delivery and send receipts still write this
+        // database; reading history never starts a second transport history path.
+        loadCachedGroupMessages(id, initial, owner, generation, request, cancellation);
     }
 
-    private void loadEarlierCachedGroupMessages(String groupId, String owner,
+    private void loadCachedGroupMessages(String groupId, boolean initial, String owner,
             int generation, int request, java.util.concurrent.atomic.AtomicBoolean cancellation) {
         List<RemoteIMGroupMessage> loaded = groupMessagesById.getOrDefault(groupId,Collections.emptyList());
-        RemoteIMGroupMessage oldest = loaded.isEmpty() ? null : loaded.get(0);
+        RemoteIMGroupMessage oldest = initial || loaded.isEmpty() ? null : loaded.get(0);
         enqueueIO(() -> {
             if (cancellation.get()) return;
             List<RemoteIMGroupMessage> page;
@@ -1329,6 +1257,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                 loadingGroupIds.remove(groupId);
                 groupPageCancellations.remove(groupId, cancellation);
                 for (RemoteIMGroupMessage message : page) mergeGroupMessage(message);
+                // Sender profiles remain metadata refreshes, independent of the
+                // local page receipt and never a source of message history.
+                refreshGroupSenderNames(page);
                 hasEarlierByGroupId.put(groupId,page.size() == 20);
                 notifyStateChanged();
                 finishGroupHistoryWaiters(groupId,null);
@@ -3174,7 +3105,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             runOnMain(() -> {
                 if (state != TencentIMClient.ConnectionState.CONNECTED) {
                     resetActivities();
-                    synchronizedGroupIds.clear();
                     if (listener != null) listener.onActivityChanged(visibleConversationUserId);
                 }
                 connectionState = state;

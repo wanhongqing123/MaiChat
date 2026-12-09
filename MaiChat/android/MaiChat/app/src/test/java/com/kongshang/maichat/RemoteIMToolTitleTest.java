@@ -3,6 +3,7 @@ package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
 
+import android.app.Activity;
 import android.content.Context;
 import android.text.Selection;
 import android.text.Spannable;
@@ -18,8 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
@@ -36,6 +39,9 @@ public final class RemoteIMToolTitleTest {
     private static final String CWD = "/owned/project with spaces";
     private static final String OUTPUT = " first line\n<tag> & output 🙂\tlast line \n";
     private static final String ORIGINAL_TEXT = "远端原始消息\n" + COMMAND + "\n" + OUTPUT + "原文结束";
+    private Activity mountedSurface;
+
+    @After public void closeMountedSurface() { if (mountedSurface != null) mountedSurface.finish(); }
 
     @Test public void longPythonCommandAppearsOnceOnlyAfterDisclosure() throws Exception {
         RemoteIMMessage message = command("call", "completed", OUTPUT);
@@ -81,14 +87,26 @@ public final class RemoteIMToolTitleTest {
                 return shell;
             }
         });
+        // Shared rows reject clicks outside an attached window. Use an owned
+        // ordinary Activity, without MainActivity's account or SDK lifecycle.
+        mountedSurface = Robolectric.buildActivity(Activity.class).setup().visible().get();
+        mountedSurface.setContentView(list);
         update(list, command("call", "running", "initial output"));
-        TextView group = (TextView) ((ViewGroup) list.getChildAt(0)).getChildAt(0);
+        // The production group summary lives inside the shared MessageRowView's
+        // ToolRun container; the wrapper is no longer the summary TextView.
+        assertTrue(list.getChildAt(0) instanceof MessageRowView);
+        TextView group = groupSummary(list.getChildAt(0));
+        assertNotNull(group);
+        assertTrue("The real shared summary must have an attached lifetime", group.isAttachedToWindow());
         assertTrue(group.getText().toString().contains("工具调用 1 次"));
         assertTrue(group.performClick());
         layout(list);
-        View shell = list.getChildAt(1);
-        RemoteIMToolCardView mounted = shell.findViewWithTag(RemoteIMToolCardView.TAG);
-        assertNotNull(mounted);
+        assertEquals("Disclosure projects the summary and its original call", 2, list.getCount());
+        View shell = ownedToolShell(list, "call");
+        assertEquals("The owned renderer has exactly one nested card", 1, ((ViewGroup) shell).getChildCount());
+        assertTrue(((ViewGroup) shell).getChildAt(0) instanceof RemoteIMToolCardView);
+        RemoteIMToolCardView mounted = (RemoteIMToolCardView) ((ViewGroup) shell).getChildAt(0);
+        assertSame(shell, mounted.getParent());
         TextView title = (TextView) mounted.getChildAt(0);
         assertEquals("正在运行 Shell  ›", title.getText().toString());
         assertBadge(title, MaiChatTheme.LINK, MaiChatTheme.ACCENT_SOFT);
@@ -97,8 +115,8 @@ public final class RemoteIMToolTitleTest {
         assertNotNull(input);
         Selection.setSelection((Spannable) input.getText(), 2, 10);
         update(list, command("call", "completed", OUTPUT));
-        assertSame(shell, list.getChildAt(1));
-        assertSame(mounted, list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG));
+        assertSame(shell, ownedToolShell(list, "call"));
+        assertSame(mounted, ((ViewGroup) shell).getChildAt(0));
         assertSame(title, mounted.getChildAt(0));
         assertSame(input, exactText(mounted, COMMAND));
         assertEquals(2, input.getSelectionStart());
@@ -108,8 +126,8 @@ public final class RemoteIMToolTitleTest {
         assertBadge(title, MaiChatTheme.SUCCESS, MaiChatTheme.ACCENT_SOFT);
         assertNotNull(exactText(mounted, OUTPUT));
         update(list, command("call", "failed", "failure output\n"));
-        assertSame(shell, list.getChildAt(1));
-        assertSame(mounted, list.getChildAt(1).findViewWithTag(RemoteIMToolCardView.TAG));
+        assertSame(shell, ownedToolShell(list, "call"));
+        assertSame(mounted, ((ViewGroup) shell).getChildAt(0));
         assertEquals("运行失败 Shell  ⌄", title.getText().toString());
         assertBadge(title, MaiChatTheme.DANGER, MaiChatTheme.DANGER_SOFT);
         assertEquals(2, input.getSelectionStart());
@@ -191,6 +209,27 @@ public final class RemoteIMToolTitleTest {
     }
 
     private static Context context() { return ApplicationProvider.getApplicationContext(); }
+    private static View ownedToolShell(ChatMessageList list, String sourceId) {
+        for (int position = 0; position < list.getCount(); position++) {
+            Object source = list.getItemAtPosition(position);
+            if (!(source instanceof RemoteIMMessage) || !sourceId.equals(((RemoteIMMessage) source).id())) continue;
+            View shell = list.getChildAt(position - list.getFirstVisiblePosition());
+            assertNotNull("The exact original tool source must be mounted", shell);
+            assertTrue(shell instanceof LinearLayout);
+            assertSame("The retained shell belongs to this actual list", list, shell.getParent());
+            return shell;
+        }
+        throw new AssertionError("The original owned tool source is missing: " + sourceId);
+    }
+    private static TextView groupSummary(View root) {
+        if (root instanceof TextView && root.isClickable()
+            && ((TextView) root).getText().toString().contains("工具调用 1 次")) return (TextView) root;
+        if (root instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) root).getChildCount(); index++) {
+            TextView summary = groupSummary(((ViewGroup) root).getChildAt(index));
+            if (summary != null) return summary;
+        }
+        return null;
+    }
     private static RemoteIMMessage command(String id, String phase, String output) throws Exception {
         return fixture(id, "commandExecution", phase,
             new JSONObject().put("command", COMMAND).put("cwd", CWD), output);

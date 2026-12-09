@@ -80,6 +80,7 @@ public final class AutomaticHistoryInstrumentedTest {
     private long groupFingerDownTime;
     private float groupFingerX, groupFingerY;
     private JSONObject groupInputReceipt;
+    private final List<JSONObject> nativeFrameObservations = new ArrayList<>();
 
     private final class OwnedContext extends ContextWrapper {
         OwnedContext(Context base) { super(base); }
@@ -130,6 +131,8 @@ public final class AutomaticHistoryInstrumentedTest {
             report("group-scroll-trace", groupScrollTrace.report());
         }
         if (groupInputReceipt != null) report("group-positive-input", groupInputReceipt);
+        if (!nativeFrameObservations.isEmpty()) report("group-frame-observations", new JSONObject()
+            .put("observations", new JSONArray(nativeFrameObservations)));
         if (previousPolicy != null) onMain(() -> StrictMode.setThreadPolicy(previousPolicy));
         if (creatorPanel != null) onMain(() -> { creatorPanel.setForeground(false); creatorPanel.closeLocalMusic(); });
         if (creator != null) {
@@ -446,7 +449,93 @@ public final class AutomaticHistoryInstrumentedTest {
             .put("boundary", "Real Panel/Controller/native initialization and gestures; only read-only remote transport is owned; no prompt or paid model; local Creator native SQLite pagination is not covered because no safe ordinary history-seeding API exists"));
     }
 
-    private void prepareSession(boolean group) throws Exception {
+    /** Exhausted local history must still expose cached rows hidden by the re-entry window. */
+    @Test public void groupReentryRevealsHiddenCachedRowsBeforeReadingSqlAgain() throws Exception {
+        prepareSession(true, 80);
+        onMain(() -> { session.setGroupConversationVisible(GROUP, true); session.loadGroupMessages(GROUP, true); });
+        await("The first twenty of forty owned SQLite rows arrive", () -> session.groupMessages(GROUP).size() == 20
+            && !session.isLoadingGroupMessages(GROUP));
+        onMain(() -> session.loadGroupMessages(GROUP, false));
+        await("The second owned SQLite page is retained", () -> session.groupMessages(GROUP).size() == 40
+            && !session.isLoadingGroupMessages(GROUP));
+        onMain(() -> session.loadGroupMessages(GROUP, false));
+        await("The local reader has reached its real end", () -> !session.isLoadingGroupMessages(GROUP)
+            && !session.hasEarlierGroupMessages(GROUP));
+        onMain(() -> {
+            session.setGroupConversationVisible(GROUP, false);
+            session.setGroupConversationVisible(GROUP, true);
+            set(factory, "activeGroupId", GROUP); set(factory, "displayedOwner", OWNER);
+            set(factory, "groupWindowSize", 20); set(factory, "groupStickToLatest", true);
+            LinearLayout content = new LinearLayout(factory); content.setOrientation(LinearLayout.VERTICAL);
+            set(factory, "content", content); activity.setContentView(content);
+            set(session, "listener", new RemoteIMSessionController.Listener() {
+                @Override public void onStateChanged() { call(factory, "renderGroupRows"); }
+                @Override public void onError(String error) { errors.add(error); }
+            });
+            invoke(factory, "renderGroupDetail", new Class<?>[]{String.class}, GROUP);
+        });
+        ScrollView scroll = (ScrollView) field(factory, "groupScroll");
+        await("Re-entry mounts only its latest twenty cached rows", () -> ((ViewGroup) field(factory, "groupRows")).getChildCount() == 20
+            && field(factory, "groupAnchorLayout") == null && scroll.getScrollY() > 0);
+        await("The actual initial latest-end positioning reaches its visible terminal row", () -> {
+            ViewGroup rows = (ViewGroup) field(factory, "groupRows");
+            View latest = rows.findViewWithTag("group-message:owned-row-0119");
+            return field(factory, "groupAnchorLayout") == null && !scroll.isLayoutRequested() && !rows.isLayoutRequested()
+                && !scroll.canScrollVertically(1) && latest != null && latest.getGlobalVisibleRect(new Rect());
+        });
+        onMain(() -> nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-latest-ready", "group-message:owned-row-0119")));
+        // A real newer-direction input starts a current user intent, just as in
+        // the existing native cases. A programmatic scrollTo does not cancel the
+        // framework's initial fullScroll animation and cannot substitute for it.
+        warmNewerGesture("group-reentry", scroll, () -> new WarmSnapshot(groupAnchor(scroll),
+                ((ViewGroup) field(factory, "groupRows")).getChildCount(), pageRequestCount("groupPageRequests", GROUP),
+                ((android.widget.EditText) field(factory, "groupDraftInput")).getText().toString()),
+            before -> restoreGroupAnchor(scroll, before.anchor));
+        int requests = pageRequestCount("groupPageRequests", GROUP);
+        holdIo();
+        int[] sourceTop = new int[1];
+        onMain(() -> {
+            assertFalse("Database exhaustion remains true before expanding the hidden cache", session.hasEarlierGroupMessages(GROUP));
+            set(factory, "groupStickToLatest", false);
+            // This separate cache case controls demand directly; the original
+            // real gesture/finger tests continue to own input and physics coverage.
+            nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-before-position", "group-message:owned-row-0100"));
+            set(factory, "restoringGroupScroll", true);
+            scroll.scrollTo(0, 0);
+            nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-position-requested", "group-message:owned-row-0100"));
+        });
+        try { awaitOwnedDraw(scroll); }
+        finally { onMain(() -> set(factory, "restoringGroupScroll", false)); }
+        onMain(() -> nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-position-drawn", "group-message:owned-row-0100")));
+        await("The fixed original 0100 has actual window pixels after the positioning frame", () -> {
+            View original = ((ViewGroup) field(factory, "groupRows")).findViewWithTag("group-message:owned-row-0100");
+            return original != null && !scroll.isLayoutRequested() && !original.isLayoutRequested()
+                && original.getGlobalVisibleRect(new Rect());
+        });
+        onMain(() -> {
+            nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-before-demand", "group-message:owned-row-0100"));
+            View original = groupSourceRow(scroll, "group-message:owned-row-0100", null);
+            assertNotNull(original); sourceTop[0] = original.getTop() - scroll.getScrollY();
+            invoke(factory, "requestEarlierGroupMessages", new Class<?>[]{String.class, ScrollView.class}, GROUP, scroll);
+        });
+        await("Hidden cached rows must expand while the SQL worker stays held", () -> ((ViewGroup) field(factory, "groupRows")).getChildCount() == 40
+            && !((Boolean) field(factory, "groupHistoryPending")) && field(factory, "groupAnchorLayout") == null);
+        onMain(() -> {
+            nativeFrameObservations.add(groupFrameObservation(scroll, "reentry-cache-applied", "group-message:owned-row-0100"));
+            assertEquals("Cache expansion must precede any new SQL request", requests, pageRequestCount("groupPageRequests", GROUP));
+            assertFalse(session.isLoadingGroupMessages(GROUP));
+            View original = groupSourceRow(scroll, "group-message:owned-row-0100", null);
+            assertNotNull("The original 0100 source remains visible", original);
+            assertTrue("Cache expansion keeps the original viewport Y within one pixel",
+                Math.abs(sourceTop[0] - (original.getTop() - scroll.getScrollY())) <= 1);
+        });
+        assertTrue(errors.toString(), errors.isEmpty());
+        report("group-exhausted-reentry", new JSONObject().put("cachedRows", 40).put("visibleBefore", 20)
+            .put("visibleAfter", 40).put("databaseHasEarlier", false).put("additionalSqlRequests", 0));
+    }
+
+    private void prepareSession(boolean group) throws Exception { prepareSession(group, 0); }
+    private void prepareSession(boolean group, int firstRow) throws Exception {
         LocalSettingsStore settings = new LocalSettingsStore(new File(cache, "settings"));
         settings.save(new RemoteIMSettings(OWNER));
         session = new RemoteIMSessionController(settings, new LocalChatHistoryStore(new File(cache, "legacy")));
@@ -455,7 +544,7 @@ public final class AutomaticHistoryInstrumentedTest {
         history = new AndroidChatHistoryStore(new OwnedContext(target), databaseName);
         assertNotSame("Fixture SQLite seeding is never UI work", Looper.getMainLooper(), Looper.myLooper());
         history.upsertContact(OWNER, new RemoteIMContact(PEER, "Owned peer"));
-        for (int index = 0; index < 120; index++) {
+        for (int index = firstRow; index < 120; index++) {
             String id = String.format(java.util.Locale.ROOT, "owned-row-%04d", index);
             String text = "Owned history row " + index + (group ? "\n\n后台加载。" : "\n\n**标签：**后台加载。")
                 + "\n保持当前阅读位置和像素偏移。";
@@ -688,6 +777,81 @@ public final class AutomaticHistoryInstrumentedTest {
         }
         finally { groupFingerHeld = false; }
     }
+    private void awaitOwnedDraw(View surface) throws Exception {
+        CountDownLatch delivered = new CountDownLatch(1);
+        AtomicInteger draws = new AtomicInteger();
+        ViewTreeObserver.OnDrawListener[] observer = new ViewTreeObserver.OnDrawListener[1];
+        onMain(() -> {
+            observer[0] = () -> {
+                if (draws.getAndIncrement() != 0) return;
+                // OnDraw follows the tree's accepted preDraw. Posting from it
+                // delivers the receipt after that traversal finishes, rather than
+                // inspecting global visibility inside the scrollTo callback.
+                surface.post(() -> {
+                    if (surface.getViewTreeObserver().isAlive()) surface.getViewTreeObserver().removeOnDrawListener(observer[0]);
+                    delivered.countDown();
+                });
+            };
+            surface.getViewTreeObserver().addOnDrawListener(observer[0]);
+            surface.postInvalidateOnAnimation();
+        });
+        try { assertTrue("The owned positioning frame must actually draw", delivered.await(5, TimeUnit.SECONDS)); }
+        finally {
+            onMain(() -> {
+                if (surface.getViewTreeObserver().isAlive()) surface.getViewTreeObserver().removeOnDrawListener(observer[0]);
+            });
+        }
+    }
+    private JSONObject groupFrameObservation(ScrollView scroll, String phase, String sourceTag) throws Exception {
+        ViewGroup rows = (ViewGroup) field(factory, "groupRows");
+        String observedTag = sourceTag.isEmpty() ? "group-message:owned-row-0100" : sourceTag;
+        View original = rows.findViewWithTag(observedTag);
+        MarkdownContentView body = original == null ? null : groupMarkdown(original);
+        Rect viewport = new Rect(), source = new Rect(), window = new Rect();
+        boolean viewportVisible = scroll.getGlobalVisibleRect(viewport);
+        boolean sourceVisible = original != null && original.getGlobalVisibleRect(source);
+        scroll.getWindowVisibleDisplayFrame(window);
+        android.view.WindowInsets insets = scroll.getRootWindowInsets();
+        return new JSONObject().put("phase", phase).put("uptimeMs", SystemClock.uptimeMillis())
+            .put("windowFocus", activity.hasWindowFocus()).put("touchMode", scroll.isInTouchMode())
+            .put("softInputMode", activity.getWindow().getAttributes().softInputMode)
+            .put("imeVisible", insets == null ? JSONObject.NULL : insets.isVisible(android.view.WindowInsets.Type.ime()))
+            .put("windowVisibleFrame", window.toShortString()).put("scrollY", scroll.getScrollY())
+            .put("scrollLayoutRequested", scroll.isLayoutRequested()).put("rowsLayoutRequested", rows.isLayoutRequested())
+            .put("viewportVisible", viewportVisible).put("viewportGlobalRect", viewport.toShortString())
+            .put("observedSource", observedTag).put("sourceMounted", original != null)
+            .put("sourceVisible", sourceVisible).put("sourceGlobalRect", source.toShortString())
+            .put("sourceTop", original == null ? JSONObject.NULL : original.getTop())
+            .put("sourceHeight", original == null ? 0 : original.getHeight())
+            .put("sourceViewportY", original == null ? JSONObject.NULL : original.getTop() - scroll.getScrollY())
+            .put("windowFocusOwner", ownedFocusObservation(activity.getWindow().getDecorView().findFocus()))
+            .put("scrollFocusOwner", ownedFocusObservation(scroll.findFocus()))
+            .put("sourceBody", ownedFocusObservation(body))
+            .put("sourceBodyFocusOwner", ownedFocusObservation(body == null ? null : body.findFocus()));
+    }
+    private JSONObject ownedFocusObservation(View focused) throws Exception {
+        JSONObject observed = new JSONObject().put("present", focused != null);
+        if (focused == null) return observed;
+        String sourceTag = "";
+        for (View ancestor = focused; ancestor != null;) {
+            Object tag = ancestor.getTag();
+            if (tag instanceof String && ((String) tag).startsWith("group-message:owned-row-")) { sourceTag = (String) tag; break; }
+            android.view.ViewParent parent = ancestor.getParent();
+            ancestor = parent instanceof View ? (View) parent : null;
+        }
+        observed.put("class", focused.getClass().getSimpleName()).put("ownedSource", sourceTag)
+            .put("focused", focused.isFocused()).put("attached", focused.isAttachedToWindow())
+            .put("shown", focused.isShown()).put("focusable", focused.isFocusable())
+            .put("focusableInTouchMode", focused.isFocusableInTouchMode());
+        if (focused instanceof TextView) {
+            TextView text = (TextView) focused;
+            observed.put("selectable", text.isTextSelectable()).put("selectionStart", text.getSelectionStart())
+                .put("selectionEnd", text.getSelectionEnd());
+        }
+        // Only owned view classes, known source IDs and state are recorded;
+        // no account, message body, draft text or clipboard enters this receipt.
+        return observed;
+    }
     private final class GroupScrollTrace {
         private static final int MAX_ENTRIES = 1024;
         final ScrollView scroll;
@@ -695,6 +859,7 @@ public final class AutomaticHistoryInstrumentedTest {
         final List<JSONObject> entries = new ArrayList<>();
         final ViewTreeObserver.OnScrollChangedListener scrollObserver = () -> sample("scroll");
         final View.OnLayoutChangeListener layoutObserver = (view, l, t, r, b, ol, ot, or, ob) -> sample("rows-layout");
+        final ViewTreeObserver.OnGlobalFocusChangeListener focusObserver = (oldFocus, newFocus) -> sample("focus-changed");
         String phase = "browsing", originalTag = "", traceError = "";
         long lastDown = -1, lastUp = -1;
         int dropped;
@@ -702,6 +867,7 @@ public final class AutomaticHistoryInstrumentedTest {
         GroupScrollTrace(ScrollView scroll) { this.scroll = scroll; rows = (ViewGroup) field(factory, "groupRows"); }
         void start() {
             scroll.getViewTreeObserver().addOnScrollChangedListener(scrollObserver);
+            scroll.getViewTreeObserver().addOnGlobalFocusChangeListener(focusObserver);
             rows.addOnLayoutChangeListener(layoutObserver);
             sample("start");
         }
@@ -733,12 +899,16 @@ public final class AutomaticHistoryInstrumentedTest {
                     .put("contentHeight", rows.getHeight()).put("rowCount", rows.getChildCount())
                     .put("firstId", first == null ? "" : first.id).put("firstY", first == null ? 0 : first.top)
                     .put("originalId", originalTag).put("originalY", original == null ? JSONObject.NULL : original.getTop() - scroll.getScrollY())
-                    .put("originalHeight", original == null ? 0 : original.getHeight()));
+                    .put("originalHeight", original == null ? 0 : original.getHeight())
+                    .put("windowObservation", groupFrameObservation(scroll, event, originalTag)));
             } catch (Exception error) { if (traceError.isEmpty()) traceError = error.getClass().getSimpleName() + ": " + error.getMessage(); }
         }
         void stop() {
             sample("stop"); stopped = true;
-            if (scroll.getViewTreeObserver().isAlive()) scroll.getViewTreeObserver().removeOnScrollChangedListener(scrollObserver);
+            if (scroll.getViewTreeObserver().isAlive()) {
+                scroll.getViewTreeObserver().removeOnScrollChangedListener(scrollObserver);
+                scroll.getViewTreeObserver().removeOnGlobalFocusChangeListener(focusObserver);
+            }
             rows.removeOnLayoutChangeListener(layoutObserver);
         }
         JSONObject heldSourceCompensation() throws Exception {

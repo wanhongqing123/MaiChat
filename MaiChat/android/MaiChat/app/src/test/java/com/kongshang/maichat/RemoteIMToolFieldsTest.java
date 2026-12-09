@@ -198,7 +198,16 @@ public final class RemoteIMToolFieldsTest {
         return null;
     }
     private static TextView value(LinearLayout section) { return (TextView) section.getChildAt(1); }
-    private static TextView more(LinearLayout section) { return (TextView) section.getChildAt(2); }
+    private static TextView more(LinearLayout section) {
+        // The shared field renderer now inserts read status before page actions.
+        // Locate the actual canonical-card action, never a fixed child slot.
+        for (int index = 0; index < section.getChildCount(); index++) {
+            View child = section.getChildAt(index);
+            if (child instanceof TextView && "显示更多".contentEquals(((TextView) child).getText()))
+                return (TextView) child;
+        }
+        throw new AssertionError("Missing canonical field paging action");
+    }
     private static List<String> visibleHeadings(RemoteIMToolCardView view) {
         List<String> headings = new ArrayList<>();
         LinearLayout details = (LinearLayout) view.getChildAt(1);
