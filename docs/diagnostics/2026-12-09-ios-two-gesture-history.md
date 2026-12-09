@@ -41,5 +41,25 @@ geometry/cancel回调带attachment身份，旧Coordinator不能撤销新绑定�
 
 缓存 .cache/ios-main-tab-performance-20261209/prepend-*、two-pan-final、group-cache-*、
 creator-paging-focus 保全部原失败与回执；这些是分别运行，不冒称一次全量6/0。
-签名255构建/安装待源码提交后另核，不借已装254回执说255已更新。
+## 255 真机安装回执
+
+产品源19266a2cb847f003a5903ec54af2524187de0009，正常合并8f82a0e6b；
+随后bd281仅Android/诊断变化，iOS产品树保持精等。Release正常构建退出0，
+105文件清单、deep/strict签名、原团队及目标设备许可均通过。
+EXE SHA256 `f4350847987003f81b069c601e059ec77e72fdcbe3962c436d28588ae73933fa`。
+
+2026-12-09 18:11 +08:00，已连接iPhone14ProMax/iOS27.2保数据覆盖安装完成，
+实际读回com.kongshang.maichat、4.0.4/255；普通启动无测试参数。
+新bundle `CAD6659B-098B-440A-9CCE-6C8DB6F1D3FB/MaiChat.app`，
+PID30275两次独立读取均与该bundle executable精等。未卸载、清数据或读取账号、
+聊天及剪贴板。此为255自身安装与运行身份，不借254的PID30212。
+
+冻结输入/签名清单在缓存device255-19266/manifest.json；安装、正常启动、
+app元数据、两次进程原始JSON及device255-installed-receipt.json同目录保留。
+已实际查看two-pan-final与Creator原生fling截图。触摸/像素断言来自自有模拟器
+原生界面；真机本轮只核安装及正常进程，不冒称在用户聊天中自动执行过手势。
+独立只读审未见新增确认P1/P2，审查本身未代跑Swift或设备。
+
+255冻结输入用于安装追溯，254/253输入为本任务回退依据；保留原失败和回执。
+Mac旧构建缓存当前已不存在，本轮未重建完Mac同源产物，不以旧包替代该验证。
 没有真实模型/用户数据库操作，Mac实际App/public506/a985未改。
