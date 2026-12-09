@@ -992,6 +992,24 @@ struct AIRemoteToolDetailsUITestRoot: View {
 
 // An owned silent WAV exercises the ordinary shared row and AVAudioPlayer.
 // This fixture does not construct SDK/Core envelopes or touch account history.
+enum ConversationAudioUITestAsset {
+    static func makeFile(seconds: Int = 10) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            seconds == 10 ? "maichat-common-audio-owned.wav" : "maichat-common-audio-tabs-owned.wav")
+        let bytes = seconds * 16000
+        var wav = Data("RIFF".utf8)
+        func append<T: FixedWidthInteger>(_ value: T) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
+        }
+        append(UInt32(bytes + 36)); wav.append(Data("WAVEfmt ".utf8)); append(UInt32(16))
+        append(UInt16(1)); append(UInt16(1)); append(UInt32(8000)); append(UInt32(16000))
+        append(UInt16(2)); append(UInt16(16)); wav.append(Data("data".utf8)); append(UInt32(bytes))
+        wav.append(Data(repeating: 0, count: bytes)); try wav.write(to: url, options: .atomic)
+        return url
+    }
+}
+
 struct ConversationAudioUITestRoot: View {
     @State private var owner = "A"
     @State private var epoch = 0
@@ -1023,17 +1041,7 @@ struct ConversationAudioUITestRoot: View {
                 .accessibilityValue("\(voice.isPlaying)|\(voice.position)|\(voice.duration)|\(owner)")
         }.padding(24).task {
             guard file == nil else { return }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("maichat-common-audio-owned.wav")
-            var wav = Data("RIFF".utf8)
-            func append<T: FixedWidthInteger>(_ value: T) {
-                var little = value.littleEndian
-                withUnsafeBytes(of: &little) { wav.append(contentsOf: $0) }
-            }
-            append(UInt32(160036)); wav.append(Data("WAVEfmt ".utf8)); append(UInt32(16))
-            append(UInt16(1)); append(UInt16(1)); append(UInt32(8000)); append(UInt32(16000))
-            append(UInt16(2)); append(UInt16(16)); wav.append(Data("data".utf8)); append(UInt32(160000))
-            wav.append(Data(repeating: 0, count: 160000))
-            try? wav.write(to: url, options: .atomic); file = url
+            file = try? ConversationAudioUITestAsset.makeFile()
         }.onDisappear {
             voice.stop()
             if let file { try? FileManager.default.removeItem(at: file) }

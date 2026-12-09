@@ -2654,6 +2654,8 @@ final class AIAssistantModel: ObservableObject {
     }
     private var visible = false
     private var pageActive = true
+    @Published private(set) var messagePresentationPageGeneration: UInt64 = 0
+    var messagePresentationPageIsActive: Bool { pageActive }
     private var composerTyping = false
     var busy: Bool {
         if let selectedRemote {
@@ -3287,8 +3289,15 @@ final class AIAssistantModel: ObservableObject {
             self.remoteBackfillTask = nil
         }
     }
-    func setPageActive(_ active: Bool) {
+    // Pure presentation lifecycle: standalone fixtures and the normal page use
+    // the same activation state without forcing an isolated fixture to poll I/O.
+    func setMessagePresentationPageActive(_ active: Bool) {
+        guard pageActive != active else { return }
         pageActive = active
+        messagePresentationPageGeneration &+= 1
+    }
+    func setPageActive(_ active: Bool) {
+        setMessagePresentationPageActive(active)
         if active && poll == nil && ready { appear() }
     }
     private func startPolling() {
@@ -4079,8 +4088,8 @@ final class AIAssistantModel: ObservableObject {
     // transcript. This is not an SDK identity and grants no send capability.
     var messagePresentationBindingID: String {
         [screenFrameCurrentAccountID, selected, selectedRemote?.deviceSlot ?? "",
-         selectedRemote?.loginSessionID ?? "", String(selectionGeneration), String(submissionGeneration)]
-            .joined(separator: "|")
+         selectedRemote?.loginSessionID ?? "", String(selectionGeneration), String(submissionGeneration),
+         String(messagePresentationPageGeneration)].joined(separator: "|")
     }
 
     // Playback identity survives a retained A→B→A page activation. Action leases
@@ -4100,7 +4109,7 @@ final class AIAssistantModel: ObservableObject {
     }
 
     func isCurrentMessagePresentation(owner: String, messageID: String, part: AIPart?, media: Bool) -> Bool {
-        guard messagePresentationBindingID == owner,
+        guard pageActive, messagePresentationBindingID == owner,
               let message = (updatedRootMessages + messages).first(where: { $0.id == messageID }) else { return false }
         guard let part else { return true }
         guard let current = (message.sourceParts ?? message.parts).first(where: { $0.id == part.id }) else { return false }

@@ -475,6 +475,7 @@ private struct OwnedSceneOrientationFixture: UIViewRepresentable {
 /// Exercise the production RootView and its real tab bar with content that
 /// reaches both system edges, rather than a short list or a placeholder bar.
 private struct AppBarsLayoutUITestRoot: View {
+    @ObservedObject private var nativeAudio = ConversationVoicePlayback.shared
     @StateObject private var appState = RemoteIMAppState(loadedSettings: .empty)
     @State private var prepared = false
     @State private var toolOrderStage = 0
@@ -496,6 +497,10 @@ private struct AppBarsLayoutUITestRoot: View {
             .background(OwnedSceneOrientationFixture())
             #endif
             .safeAreaInset(edge: .top, spacing: 0) {
+                if ProcessInfo.processInfo.arguments.contains("--common-message-audio-tabs-ui-test") {
+                    Text("Native tab audio").font(.caption2).accessibilityIdentifier("owned-main-tab-audio-state")
+                        .accessibilityValue("\(nativeAudio.isPlaying)|\(nativeAudio.position)|\(AIAssistantModel.shared.messagePresentationPageIsActive)")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-test") {
                     Text(inspectedLink).font(AppTypography.metadata)
                         .accessibilityIdentifier("markdown-link-open-result")
@@ -704,6 +709,9 @@ private struct AppBarsLayoutUITestRoot: View {
                     }
                 }
                 AIAssistantModel.shared.installHistoryUITestFixture(markdown: markdown)
+                if ProcessInfo.processInfo.arguments.contains("--common-message-audio-tabs-ui-test") {
+                    AIAssistantModel.shared.installMainTabAudioUITestFixture()
+                }
                 if ProcessInfo.processInfo.arguments.contains("--tool-order-ui-test") {
                     AIAssistantModel.shared.installToolOrderUITestFixture(stage: 0)
                     if ProcessInfo.processInfo.environment["MAICHAT_SESSION_TASK_UI_FIXTURE"] == "1",

@@ -1075,6 +1075,18 @@ extension AIAssistantModel {
             loginSessionID: "drawer-font-login", online: false)]))
     }
 
+    func installMainTabAudioUITestFixture() {
+        guard let file = try? ConversationAudioUITestAsset.makeFile(seconds: 60) else { return }
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("OwnedAudioTabs/Workspace")
+        try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        applyUITestMutation(.workspace(workspace.path))
+        messages = [AIMessage(id: "owned-main-tab-message", role: "assistant", created: 1000,
+            completed: 2000, active: false, parts: [
+                AIPart(id: "owned-main-tab-audio", kind: "audio", path: file.path, mimeType: "audio/wav"),
+                AIPart(id: "owned-main-tab-code", kind: "text", text: "```text\nOWNED TAB CODE " +
+                    String(repeating: "0123456789 ", count: 80) + " END\n```")])]
+    }
+
     func installHistoryUITestFixture(markdown: String? = nil) {
         let session = "history-ui-test"
         sessions = [AISession(id: session, title: "历史会话", busy: false)]

@@ -320,7 +320,7 @@ struct AIAssistantView: View {
             }
             // 右页的消息、输入和底部入口共用互锁；返回目录的透明按钮在禁用范围之外。
             // 这里只锁横向拖动、回弹及目录展开态，不能因普通纵向阅读而禁用 ScrollView。
-            .environment(\.aiConversationActionsAllowed, { !conversationActionsBlocked })
+            .environment(\.aiConversationActionsAllowed, { isActive && !conversationActionsBlocked })
             .disabled(!wideLayout && conversationActionsBlocked)
             .allowsHitTesting(wideLayout || !conversationActionsBlocked)
             .accessibilityElement(children: .contain)
@@ -430,6 +430,7 @@ struct AIAssistantView: View {
             await cloudDrive.probe()
         }
         .onAppear {
+            model.setMessagePresentationPageActive(isActive)
             browser.setPageVisible(isActive)
             logAIHistoryEvent("page-appeared session=\(model.selected) active=\(isActive)")
             if isActive && !usesStandaloneUITestFixture {
@@ -437,6 +438,7 @@ struct AIAssistantView: View {
             }
         }
         .onChange(of: isActive) { active in
+            model.setMessagePresentationPageActive(active)
             browser.setPageVisible(active)
             if !active { browser.dismissPage() }
             if !active { AIMobileLocalMediaRequests.shared.invalidateManualPhoto() }
@@ -1682,7 +1684,7 @@ struct AIMessageRow: View, Equatable {
             lhs.browserNeedsConfirmation == rhs.browserNeedsConfirmation
     }
     @State private var fragments: [AICreatorDisplayFragment] = []
-    @State private var preparedOwner = ""
+    @State private var preparedScope = ""
     @State private var toolStates: [String: ConversationToolCardState] = [:]
     @State private var expandedToolGroups: Set<String> = []
     @State private var selectingFragment: String?
@@ -1690,6 +1692,7 @@ struct AIMessageRow: View, Equatable {
         let message: AIMessage
         let workspace: String
         let owner: String
+        let sourceScope: String
         let downloaded: [String: URL]
         let answers: [String: String]
         let details: [String: AIRemoteToolDetailsState]
@@ -1698,20 +1701,21 @@ struct AIMessageRow: View, Equatable {
     }
     private var preparation: Preparation {
         let currentOwner = sourceBindingID.isEmpty ? sourceModel.messagePresentationBindingID : sourceBindingID
-        var files = downloadedOwner == currentOwner ? remoteDownloaded.filter { id, _ in
+        let currentScope = sourceModel.messagePresentationMediaOwnerID
+        var files = downloadedOwner == currentScope ? remoteDownloaded.filter { id, _ in
             message.parts.first(where: { $0.id == id }) == downloadedParts[id]
         } : [:]
         if let owner = remoteImageOwner {
             files.merge(sourceModel.remoteImageURLsForPresentation(owner: owner, message: message)) { current, _ in current }
         }
         return Preparation(message: message, workspace: workspacePath,
-                           owner: currentOwner, downloaded: files, answers: questionAnswerEchoes, details: detailSnapshots,
-                           errors: downloadedOwner == currentOwner ? downloadErrors : [:], states: remoteToolStates)
+                           owner: currentOwner, sourceScope: currentScope, downloaded: files, answers: questionAnswerEchoes, details: detailSnapshots,
+                           errors: downloadedOwner == currentScope ? downloadErrors : [:], states: remoteToolStates)
     }
     var body: some View {
         let request = preparation
         return VStack(alignment: .leading, spacing: 14) {
-            if preparedOwner != request.owner { ProgressView() }
+            if preparedScope != request.sourceScope { ProgressView() }
             else {
                 ForEach(fragments) { fragment in
                     if let group = fragment.group, group.firstID == fragment.id {
@@ -1729,6 +1733,7 @@ struct AIMessageRow: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: request) {
+            guard sourceModel.messagePresentationPageIsActive else { return }
             let values = try? await RemoteIMBackgroundWork.metadata {
                 AICreatorMessageProjection.prepare(request.message, workspace: request.workspace,
                     downloaded: request.downloaded, answers: request.answers, details: request.details,
@@ -1736,12 +1741,13 @@ struct AIMessageRow: View, Equatable {
             }
             guard !Task.isCancelled, sourceModel.messagePresentationBindingID == request.owner,
                   let values else { return }
-            fragments = values; preparedOwner = request.owner
+            fragments = values; preparedScope = request.sourceScope
         }
-        .onChange(of: request.owner) { _ in
+        .onChange(of: request.sourceScope) { _ in
             selectingFragment = nil
+            toolStates = [:]; expandedToolGroups = []
             cloudUploadNotice = nil; cloudNoticeFragment = nil
-            remoteDownloaded = [:]; downloadedParts = [:]; downloadErrors = [:]; retryableDownloads = []; downloadedOwner = request.owner
+            remoteDownloaded = [:]; downloadedParts = [:]; downloadErrors = [:]; retryableDownloads = []; downloadedOwner = request.sourceScope
         }
         .sheet(item: $pdfPreview) { item in AppSheetSurface { AIPDFPreviewScreen(item: item) { pdfPreview = nil } } }
         .fullScreenCover(item: $videoPreview) { item in
@@ -1794,7 +1800,7 @@ struct AIMessageRow: View, Equatable {
             } else { url = try await sourceModel.downloadRemoteAttachment(part).fileURL }
             guard !Task.isCancelled,
                   sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: part, media: true) else { return }
-            downloadedOwner = owner
+            downloadedOwner = sourceModel.messagePresentationMediaOwnerID
             downloadedParts[part.id] = part
             retryableDownloads.remove(part.id)
             downloadErrors.removeValue(forKey: part.id)
@@ -1802,7 +1808,7 @@ struct AIMessageRow: View, Equatable {
         } catch {
             guard sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: part, media: true),
                   !Task.isCancelled else { return }
-            downloadedOwner = owner
+            downloadedOwner = sourceModel.messagePresentationMediaOwnerID
             if let failure = error as? AIRemoteImageError {
                 // Temporary metadata states are not transport failures. Pending
                 // waits for the same real part's ready event, never a new upload.
@@ -1859,7 +1865,7 @@ struct AIMessageRow: View, Equatable {
         if let part = fragment.part, retryableDownloads.contains(part.id) {
             actions.retry = {
                 guard current() else { return }
-                downloadedOwner = owner
+                downloadedOwner = sourceModel.messagePresentationMediaOwnerID
                 downloadErrors.removeValue(forKey: part.id)
                 remoteDownloaded.removeValue(forKey: part.id)
             }
@@ -4163,9 +4169,14 @@ struct AIPermissionCard: View {
     @State private var prepared: ConversationMessagePresentation.Permission?
     @State private var preparedFor: AIPermission?
     @State private var toolState = ConversationToolCardState()
+    private struct Preparation: Equatable {
+        let permission: AIPermission
+        let sourceScope: String
+    }
     var body: some View {
+        let request = Preparation(permission: permission, sourceScope: model.messagePresentationMediaOwnerID)
         let owner = model.messagePresentationBindingID
-        let current = { @MainActor in model.messagePresentationBindingID == owner && model.permissions.contains(permission) }
+        let current = { @MainActor in model.messagePresentationPageIsActive && model.messagePresentationBindingID == owner && model.permissions.contains(permission) }
         var actions = ConversationMessageActions(bindingID: owner + "|" + permission.id, isCurrent: current)
         actions.decidePermission = { target, choice in
             guard current(), target == permission.id, preparedFor == permission, prepared?.choices.contains(where: { $0.id == choice }) == true else { return false }
@@ -4177,11 +4188,15 @@ struct AIPermissionCard: View {
                 ConversationMessageView(value: .init(id: permission.id, messageID: permission.id, outgoing: false,
                     originalText: permission.input, content: .permission(prepared)), actions: actions, toolState: $toolState)
             } else { ProgressView() }
-        }.task(id: permission) {
-            let value = try? await RemoteIMBackgroundWork.parse { AICreatorPermissionProjection(permission).value }
-            guard !Task.isCancelled, current() else { return }
+        }.task(id: request) {
+            let value = try? await RemoteIMBackgroundWork.parse { AICreatorPermissionProjection(request.permission).value }
+            // Preparation carries no action authority. A retained inactive page
+            // may cache the same source value; its fresh action lease is checked
+            // separately on every click and completion.
+            guard !Task.isCancelled, model.messagePresentationMediaOwnerID == request.sourceScope,
+                  model.permissions.contains(request.permission) else { return }
             prepared = value
-            preparedFor = permission
+            preparedFor = request.permission
         }
     }
 }

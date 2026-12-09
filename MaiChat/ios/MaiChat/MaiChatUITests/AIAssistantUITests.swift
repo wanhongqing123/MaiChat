@@ -204,6 +204,48 @@ final class AIAssistantUITests: XCTestCase {
         after.name = "common-code-after-horizontal"; after.lifetime = .keepAlways; add(after)
     }
 
+    @MainActor func testRetainedCreatorMainTabPausesAudioAndKeepsCodePosition() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--my-settings-ui-test", "--common-message-audio-tabs-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch(); defer { app.terminate() }
+        let state = app.staticTexts["owned-main-tab-audio-state"]
+        func values() -> [String] { (state.value as? String ?? "").components(separatedBy: "|") }
+        func position() -> Double { let p = values(); return p.count > 1 ? Double(p[1]) ?? -1 : -1 }
+        func wait(_ stage: String, _ predicate: @escaping () -> Bool) {
+            let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)], timeout: 5)
+            XCTAssertEqual(result, .completed, stage + ": " + values().joined(separator: "|"))
+        }
+        func tapTab(_ title: String) {
+            let tabs = app.buttons.matching(NSPredicate(format: "label == %@", title)).allElementsBoundByIndex
+            guard let visible = tabs.first(where: { $0.isHittable }) else { XCTFail("No visible main tab " + title); return }
+            visible.tap()
+        }
+        tapTab("创作中心")
+        let play = app.buttons["播放音频"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8)); play.tap()
+        wait("initial native playback") { values().first == "true" && position() > 0.2 }
+        let code = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "OWNED TAB CODE ")).firstMatch
+        let original = code.frame
+        app.scrollViews["markdown-code-scroll"].swipeLeft(velocity: .slow)
+        XCTAssertLessThan(code.frame.minX, original.minX - 20)
+        let offset = code.frame.minX
+        tapTab("消息")
+        wait("main tab became inactive") { values().last == "false" }
+        wait("inactive page paused native playback") { values().first == "false" }
+        let paused = position(); Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(position(), paused, accuracy: 0.08)
+        tapTab("创作中心")
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(values().first, "false")
+        XCTAssertEqual(position(), paused, accuracy: 0.08)
+        XCTAssertEqual(code.frame.minX, offset, accuracy: 1, "Retained main-tab content must not be rebuilt")
+        play.tap(); wait("explicit resume") { values().first == "true" && position() > paused + 0.2 }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "retained-main-tab-manual-audio-resume"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     @MainActor private func assertRemoteImagePixels(_ bubble: XCUIElement,
                                                    file: StaticString = #filePath, line: UInt = #line) {
         // The fixture is an opaque, uniform #2d638d PNG. Read displayed pixels,
