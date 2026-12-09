@@ -1049,10 +1049,49 @@ struct ConversationAudioUITestRoot: View {
     }
 }
 
+struct OwnedCreatorStatusUITestRoot: View {
+    @StateObject private var appState = RemoteIMAppState(loadedSettings: .empty)
+    @State private var rows: [AIOutgoingMessageRow] = []
+    @State private var directory: URL?
+    private var retryMode: Bool { ProcessInfo.processInfo.arguments.contains("--owned-creator-retry-ui-test") }
+    var body: some View {
+        Group {
+            if retryMode {
+                AIAssistantView().safeAreaInset(edge: .top) {
+                    Button("Clear owned retry") { AIAssistantModel.shared.applyUITestMutation(.retryProgress(nil)) }
+                        .accessibilityIdentifier("owned-clear-retry")
+                }
+            } else {
+                ScrollView { VStack { ForEach(rows) { row in AIOutgoingMessageRowView(row: row, retry: {}) } }.padding(20) }
+            }
+        }.environmentObject(appState).task {
+            if retryMode { AIAssistantModel.shared.installOwnedRetryProgressUITestFixture(); return }
+            do {
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("OwnedDelivery-" + UUID().uuidString)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true); directory = root
+                let queue = try AIOutgoingMessageQueue(fileURL: root.appendingPathComponent("outbox.json"),
+                    accountID: "owned-account", workspaceID: "owned-workspace", hostEpoch: "owned-epoch")
+                let owner = AIOutgoingMessageQueueOwner(accountID: "owned-account", workspaceID: "owned-workspace", conversationID: "owned-session")
+                for (name, change) in [("ACCEPTED", AIOutgoingMessageQueueChange.accepted(messageID: "owned-message")),
+                                       ("UNKNOWN", .unknown), ("FAILED", .failed)] {
+                    let payload = AIOutgoingMessagePayload(text: "OWNED " + name + " BODY", quotedMessageID: "", files: [],
+                        localSession: "owned-session", emptyDraftToken: nil, remote: nil)
+                    let entry = try await queue.enqueue(owner: owner, payloadData: JSONEncoder().encode(payload))
+                    let sent = try await queue.transition(id: entry.id, expectedRevision: entry.revision,
+                        to: .dispatch(.init(mode: .enqueue, hostEpoch: "owned-epoch")))
+                    let result = try await queue.transition(id: sent.id, expectedRevision: sent.revision, to: change)
+                    rows.append(.init(entry: result, payload: payload, allowsRetry: result.allowsExplicitRetry(hostEpoch: "owned-epoch")))
+                }
+            } catch { rows = [] }
+        }.onDisappear { if let directory { try? FileManager.default.removeItem(at: directory) } }
+    }
+}
+
 enum AIAssistantUITestRouting {
     static var usesStandaloneFixture: Bool {
         let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains("--common-message-audio-ui-test") ||
+        return arguments.contains("--owned-creator-retry-ui-test") ||
+            arguments.contains("--owned-creator-delivery-ui-test") || arguments.contains("--common-message-audio-ui-test") ||
             arguments.contains("--ai-remote-tool-details-ui-test") ||
             arguments.contains("--ai-file-artifact-ui-test") ||
             arguments.contains("--app-bars-layout-ui-test") ||

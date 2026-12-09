@@ -933,7 +933,12 @@ enum MaiChatUITestSupport {
 private struct MaiChatSimulatorUITestEntry: View {
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("--ai-ui-test") {
-            if ProcessInfo.processInfo.arguments.contains("--common-message-audio-ui-test") {
+            if ProcessInfo.processInfo.arguments.contains("--owned-creator-retry-ui-test") ||
+                ProcessInfo.processInfo.arguments.contains("--owned-creator-delivery-ui-test") {
+                OwnedCreatorStatusUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--owned-local-history-navigation-ui-test") {
+                OwnedLocalHistoryNavigationUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--common-message-audio-ui-test") {
                 ConversationAudioUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--im-message-retry-ui-test") {
                 IMMessageRetryUITestRoot()

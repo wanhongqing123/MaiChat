@@ -55,6 +55,7 @@ enum AIAssistantUITestMutation {
     case clearRemoteSelection
     case attachments([String: [AIImportedFile]], firstMessageSessionID: String)
     case selectedHistory(String, [AIMessage])
+    case retryProgress(ConversationRetryStatus?)
     case remoteImagePage(Data, AIRemoteSession)
 }
 
@@ -1085,6 +1086,17 @@ extension AIAssistantModel {
                 AIPart(id: "owned-main-tab-audio", kind: "audio", path: file.path, mimeType: "audio/wav"),
                 AIPart(id: "owned-main-tab-code", kind: "text", text: "```text\nOWNED TAB CODE " +
                     String(repeating: "0123456789 ", count: 80) + " END\n```")])]
+    }
+
+    func installOwnedRetryProgressUITestFixture() {
+        let session = "owned-retry-session", turn = "owned-retry-turn"
+        uiTestSupport.screenFrameAccountID = "owned-retry-account"
+        sessions = [AISession(id: session, title: "Owned retry", busy: true, turnId: turn)]
+        selected = session
+        messages = [AIMessage(id: "owned-retry-latest-segment", role: "assistant", created: 1000, completed: 0, active: true, parts: [])]
+        ready = true; configured = true; historyLoaded = true
+        applyUITestMutation(.retryProgress(.init(sessionId: session, turnId: turn,
+            attempt: 2, limit: 5, delayMs: 400, waitingForConnection: false)))
     }
 
     func installHistoryUITestFixture(markdown: String? = nil) {

@@ -233,18 +233,11 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 #endif
     private var groupHistoryStateByID: [String: ConversationHistoryState] = [:]
     private var visibleGroupMessageLimitByID: [String: Int] = [:]
-    private var oldestRemoteGroupMessageIDByID: [String: String] = [:]
-    private var groupHasEarlierRemoteMessagesByID: [String: Bool] = [:]
     private var conversationHistoryStateByUserID: [String: ConversationHistoryState] = [:]
     // 内存中的完整历史供搜索和引用使用；界面只接收已开放的最近消息页。
     private var visibleMessageLimitByUserID: [String: Int] = [:]
     private var toolPeerEpochs: [String: UInt64] = [:]
     private var clearingToolPeers = Set<String>()
-    private var toolHistoryScope = ""
-    private var toolHistoryInitialized = Set<String>()
-    private var toolHistoryCursors: [String: String] = [:]
-    private var toolHistoryMore = Set<String>()
-    private var toolHistoryLoading: [String: UUID] = [:]
     private var focusedToolRuns: [String: (UUID, UUID)] = [:]
 
     // 搜索与引用可定位旧消息，但只给界面一个有界的目标窗口。
@@ -476,6 +469,18 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     var selectedGroupID: String? { chatState.selectedGroupID }
 
 #if DEBUG && targetEnvironment(simulator)
+    func configureOwnedLocalHistoryNavigationForUITest() {
+        guard ProcessInfo.processInfo.arguments.contains("--owned-local-history-navigation-ui-test") else { return }
+        let owner = GroupChatUITestData.ownerID, peer = "sim-friend-a"
+        masterUserID = owner; chatHistorySDKAppID = 1; connectionState = .connected
+        chatState = MasterChatState(ownerUserID: owner,
+            contacts: [.init(userID: peer, displayName: "Owned local conversation")],
+            messages: (0..<20).map { index in
+                RemoteIMMessage(fromUserID: peer, toUserID: owner, text: "OWNED LOCAL HISTORY \(index)",
+                    direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: Double(index + 1)))
+            })
+        hasCompletedInitialLogin = true
+    }
     // 正常好友页复用本地账号样本，覆盖列表、账号复制与资料字体；不依赖线上好友数据。
     func configureTypographyUITestFriends() {
         guard ProcessInfo.processInfo.arguments.contains("--typography-ui-test") else { return }
@@ -548,8 +553,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         unreadCountByGroupID[groupID] = nil
         groupHistoryStateByID[groupID] = nil
         visibleGroupMessageLimitByID[groupID] = nil
-        oldestRemoteGroupMessageIDByID[groupID] = nil
-        groupHasEarlierRemoteMessagesByID[groupID] = nil
     }
 
     func switchOwnerForUITest() {
@@ -572,14 +575,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         visibleConversationUserID = nil
         visibleGroupID = nil
         conversationHistoryStateByUserID = [:]
+        focusedToolRuns = [:]
         visibleMessageLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
         pendingIncomingRemoteIDs = []
         groupHistoryStateByID = [:]
         visibleGroupMessageLimitByID = [:]
-        oldestRemoteGroupMessageIDByID = [:]
-        groupHasEarlierRemoteMessagesByID = [:]
     }
 #endif
 
@@ -1190,6 +1192,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         profileFetchedForConnection.removeAll()
         chatHistorySDKAppID = nil
         conversationHistoryStateByUserID = [:]
+        focusedToolRuns = [:]
         visibleMessageLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
@@ -1202,8 +1205,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         visibleGroupID = nil
         groupHistoryStateByID = [:]
         visibleGroupMessageLimitByID = [:]
-        oldestRemoteGroupMessageIDByID = [:]
-        groupHasEarlierRemoteMessagesByID = [:]
         let contacts = saved.map(Self.contacts(from:)) ?? []
         chatState = MasterChatState(
             ownerUserID: userID, contacts: contacts,
@@ -1322,17 +1323,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             )
             await refreshPresenceForCurrentContacts()
             errorMessage = nil
-            if let peer = chatState.selectedPeerID {
-                // 同账号重连也从最新SDK记录扫描；旧请求不得发布游标到新连接。
-                toolHistoryInitialized.remove(peer)
-                toolHistoryCursors[peer] = nil
-                toolHistoryMore.remove(peer)
-                toolHistoryLoading[peer] = nil
-                Task { @MainActor [weak self] in
-                    guard let self, self.remoteDiagnosticsIdentity == identity else { return }
-                    await self.loadRemoteToolHistory(with: peer, initial: true)
-                }
-            }
+
         } catch {
             connectionState = .failed
             if case MaiChatAuthError.sessionExpired = error {
@@ -1746,10 +1737,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         defer {
             clearingToolPeers.remove(cleanUserID)
             toolPeerEpochs[cleanUserID, default: 0] &+= 1
-            toolHistoryInitialized.remove(cleanUserID)
-            toolHistoryCursors[cleanUserID] = nil
-            toolHistoryMore.remove(cleanUserID)
-            toolHistoryLoading[cleanUserID] = nil
             focusedToolRuns[cleanUserID] = nil
         }
         do {
@@ -1939,9 +1926,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             )
             guard remoteDiagnosticsIdentity == identity else { return }
             chatState.mergeMessages(summaries)
-            for group in joined.prefix(20) {
-                await synchronizeRecentGroupHistory(groupID: group.groupID, identity: identity)
-            }
         } catch {
             guard remoteDiagnosticsIdentity == identity else { return }
             showTransientError(error.localizedDescription)
@@ -1990,9 +1974,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         guard !group.isEmpty, !account.ownerUserID.isEmpty,
               groups.contains(where: { $0.groupID == group }) else { return [] }
 
-        if connectionState == .connected {
-            await synchronizeRecentGroupHistory(groupID: group, identity: identity)
-        }
         _ = await flushHistoryPersistence()
         guard remoteDiagnosticsIdentity == identity,
               historyAccountGeneration == accountGeneration,
@@ -2021,8 +2002,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func hasEarlierGroupMessages(groupID: String) -> Bool {
         guard groups.contains(where: { $0.groupID == groupID }) else { return false }
-        return groupHistoryStateByID[groupID]?.hasEarlierMessages == true ||
-            groupHasEarlierRemoteMessagesByID[groupID] == true
+        return groupHistoryStateByID[groupID]?.hasEarlierMessages == true
     }
 
     @discardableResult
@@ -2134,9 +2114,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             }
             groupHistoryStateByID[groupID] = state
             objectWillChange.send()
-            if connectionState == .connected {
-                await synchronizeRecentGroupHistory(groupID: groupID, identity: identity, reportError: true)
-            }
         } catch {
             guard remoteDiagnosticsIdentity == identity else { return }
             state.isLoading = false
@@ -2176,64 +2153,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 objectWillChange.send()
                 return
             }
-            guard groupHasEarlierRemoteMessagesByID[groupID] == true,
-                  let remoteCursor = oldestRemoteGroupMessageIDByID[groupID] else { return }
-            let page = try await client.groupHistory(
-                groupID: groupID, count: messagePageSize, beforeRemoteID: remoteCursor
-            )
-            guard remoteDiagnosticsIdentity == identity else { return }
-            ingestGroupHistory(page.messages)
-            let nextCursor = page.nextCursor
-            groupHasEarlierRemoteMessagesByID[groupID] = page.hasMore &&
-                nextCursor != nil && nextCursor != remoteCursor
-            if let nextCursor { oldestRemoteGroupMessageIDByID[groupID] = nextCursor }
-            visibleGroupMessageLimitByID[groupID, default: messagePageSize] += page.messages.count
-            objectWillChange.send()
         } catch {
             guard remoteDiagnosticsIdentity == identity else { return }
             showTransientError(error.localizedDescription)
-        }
-    }
-
-    private func synchronizeRecentGroupHistory(
-        groupID: String,
-        identity: String,
-        reportError: Bool = false
-    ) async {
-        do {
-            let page = try await client.groupHistory(
-                groupID: groupID, count: messagePageSize, beforeRemoteID: nil
-            )
-            guard remoteDiagnosticsIdentity == identity else { return }
-            ingestGroupHistory(page.messages)
-            if oldestRemoteGroupMessageIDByID[groupID] == nil {
-                oldestRemoteGroupMessageIDByID[groupID] = page.nextCursor
-                groupHasEarlierRemoteMessagesByID[groupID] = page.hasMore && page.nextCursor != nil
-            }
-            objectWillChange.send()
-        } catch {
-            guard remoteDiagnosticsIdentity == identity else { return }
-            if reportError { showTransientError(error.localizedDescription) }
-        }
-    }
-
-    private func ingestGroupHistory(_ page: [IncomingRemoteIMGroupText]) {
-        var senderIDs = Set<String>()
-        for event in page {
-            if event.fromUserID != chatState.ownerUserID { senderIDs.insert(event.fromUserID) }
-            if let remoteID = event.remoteID,
-               chatState.message(remoteID: remoteID) != nil { continue }
-            let previousCount = chatState.messages.count
-            guard let message = chatState.receiveGroupText(
-                event.text, groupID: event.groupID, fromUserID: event.fromUserID,
-                remoteID: event.remoteID, now: event.createdAt
-            ), chatState.messages.count > previousCount else { continue }
-            enqueueHistoryUpsert(message)
-        }
-        if !senderIDs.isEmpty {
-            Task { @MainActor [weak self] in
-                await self?.refreshProfiles(userIDs: Array(senderIDs))
-            }
         }
     }
 
@@ -2559,7 +2481,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         if focusedMessageIDByUserID[userID] != nil || focusedToolRuns[userID] != nil { return false }
         let cachedCount = chatState.messages(with: userID).count
         let visibleLimit = visibleMessageLimitByUserID[userID] ?? messagePageSize
-        return cachedCount > visibleLimit || toolHistoryMore.contains(userID) ||
+        return cachedCount > visibleLimit ||
             (conversationHistoryStateByUserID[userID]?.hasEarlierMessages ?? false)
     }
 
@@ -2577,8 +2499,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         guard chatState.contacts.contains(where: { $0.userID == cleanUserID }) else { return }
         let current = conversationHistoryStateByUserID[cleanUserID] ?? ConversationHistoryState()
         if current.hasLoadedInitialPage {
-            // 本地页可能先于SDK连通完成；再次进入时仍需补取只读工具历史。
-            await loadRemoteToolHistory(with: cleanUserID, initial: true)
+            // Reopening a locally prepared conversation does not query SDK history.
             return
         }
         guard !current.isLoading else { return }
@@ -2623,7 +2544,6 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 }
             )
             objectWillChange.send()
-            await loadRemoteToolHistory(with: cleanUserID, initial: true)
         } catch {
             guard isCurrentHistoryLoad(
                 account: account,
@@ -2643,7 +2563,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func loadEarlierMessages(with userID: String) async {
         let cleanUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUserID.isEmpty else { return }
-        var cachedCount = chatState.messages(with: cleanUserID).count
+        let cachedCount = chatState.messages(with: cleanUserID).count
         let visibleLimit = visibleMessageLimitByUserID[cleanUserID] ?? messagePageSize
         if cachedCount > visibleLimit {
             // 先开放已在内存中的上一页；无需再次请求数据库或预留空白高度。
@@ -2652,19 +2572,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             objectWillChange.send()
             return
         }
-        // 已在本机的历史先显示；不能为了扫描远端工具记录，把每次本地翻页
-        // 阻塞在串行 SDK 请求前面。只有本机游标耗尽后才续取远端一页。
-        if conversationHistoryStateByUserID[cleanUserID]?.hasEarlierMessages != true,
-           toolHistoryMore.contains(cleanUserID) {
-            await loadRemoteToolHistory(with: cleanUserID, initial: false)
-            guard !Task.isCancelled else { return }
-            cachedCount = chatState.messages(with: cleanUserID).count
-            if cachedCount > visibleLimit {
-                visibleMessageLimitByUserID[cleanUserID] = min(cachedCount, visibleLimit + messagePageSize)
-                objectWillChange.send()
-                return
-            }
-        }
+        // Both ordinary messages and committed tool cards page from the same
+        // local store. Realtime SDK receipt/persistence remains independent.
         let account = LocalChatHistoryAccount(
             sdkAppID: chatHistorySDKAppID,
             ownerUserID: chatState.ownerUserID
@@ -3926,11 +3835,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         visibleGroupID = nil
         groupHistoryStateByID = [:]
         visibleGroupMessageLimitByID = [:]
-        oldestRemoteGroupMessageIDByID = [:]
-        groupHasEarlierRemoteMessagesByID = [:]
         historyAccountGeneration &+= 1
         chatHistorySDKAppID = nextSDKAppID
         conversationHistoryStateByUserID = [:]
+        focusedToolRuns = [:]
         visibleMessageLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
@@ -4554,62 +4462,6 @@ extension RemoteIMAppState {
             }
             return RemoteIMToolFrameReceipt(recognized: true, persisted: false)
         }
-    }
-
-    private func refreshToolHistoryScope() {
-        let scope = "\(chatHistorySDKAppID ?? 0)|\(chatState.ownerUserID)|\(historyAccountGeneration)"
-        guard scope != toolHistoryScope else { return }
-        toolHistoryScope = scope
-        toolHistoryInitialized = []
-        toolHistoryCursors = [:]
-        toolHistoryMore = []
-        toolHistoryLoading = [:]
-        focusedToolRuns = [:]
-    }
-
-    // 每次最多读取100条SDK原始记录，游标按原SDK条目推进而不是按显示卡数推进。
-    // 相同控制帧只进入Core，历史不计未读、不重新调用Agent。
-    private func loadRemoteToolHistory(with peer: String, initial: Bool) async {
-        refreshToolHistoryScope()
-        guard connectionState == .connected, !clearingToolPeers.contains(peer),
-              toolHistoryLoading[peer] == nil, !initial || !toolHistoryInitialized.contains(peer) else { return }
-        let identity = remoteDiagnosticsIdentity, scope = toolHistoryScope
-        let epoch = toolPeerEpochs[peer, default: 0], load = UUID()
-        toolHistoryLoading[peer] = load
-        toolHistoryInitialized.insert(peer)
-        defer {
-            if toolHistoryLoading[peer] == load { toolHistoryLoading[peer] = nil }
-        }
-        do {
-            // 首次同步可扫描多页以找到工具记录；一次向上翻页只续取一页，
-            // 不让一个按钮跨五次网络往返持续转圈。
-            for _ in 0..<(initial ? 5 : 1) {
-                try Task.checkCancellation()
-                let before = toolHistoryCursors[peer]
-                let page = try await client.toolHistory(peerUserID: peer, count: 20, beforeRemoteID: before)
-                guard identity == remoteDiagnosticsIdentity, scope == toolHistoryScope,
-                      toolHistoryLoading[peer] == load,
-                      epoch == toolPeerEpochs[peer, default: 0], !clearingToolPeers.contains(peer) else { return }
-                if page.hasMore {
-                    guard let next = page.nextCursor, next != before else {
-                        throw LocalChatMessageQueryError.invalid("Tool history cursor did not advance.")
-                    }
-                    toolHistoryCursors[peer] = next
-                    toolHistoryMore.insert(peer)
-                } else {
-                    toolHistoryMore.remove(peer)
-                    break
-                }
-                if page.scannedCount == 0 { break }
-            }
-        } catch {
-            if identity == remoteDiagnosticsIdentity, toolHistoryLoading[peer] == load,
-               epoch == toolPeerEpochs[peer, default: 0] {
-                toolHistoryInitialized.remove(peer)
-                if !(error is CancellationError) { recordHistoryLoadFailure(error, operation: "tool-history") }
-            }
-        }
-        objectWillChange.send()
     }
 
     /// 展开当前已知连续工具run；仍使用原UUID，不把数据库/远端未知记录伪装为已加载。
