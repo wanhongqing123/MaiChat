@@ -64,3 +64,25 @@ group re-entry and original append/latest/page set (5/0), plus Creator's separat
 its diagnostic. Windows did not run UIKit or inspect the user's phone.
 At review time 255 was still building; 254/PID30212 remains the last received
 installed identity. No result or installation status is borrowed across versions.
+
+## Subsequent user failure: private-history browsing remains open
+
+The later Mac receipt confirmed normal 255 installed and running at PID30275 on
+two reads, with no data deletion. That installation fact remains valid. However,
+the user then reported that ordinary private IM still cannot browse old messages.
+This actual ChatView scenario is therefore **not fixed or accepted**. Previous
+standalone reader/page-count controls and this source review do not override the
+user's actual result. Original receipts are preserved rather than rewritten.
+
+The Swift owner is taking RED through actual ChatView + AppState + SQLite, requiring
+the second independent gesture to expose a known older row, not just a loaded
+count of forty. Windows has not edited Swift or run UIKit. Read-only follow-up
+identified two hypotheses for that owner's native controls: changed head with
+unchanged collapsed-tool-group marker contentY may never mark a hold ready; a
+released hold may encounter the near-top prelock again. Neither is represented
+as the proved cause of the user's scene. Required observation is head/held head,
+loading/readiness, stable anchor key and contentY delta across both gestures.
+
+Mac fd6 build is also not passed: configure/generate encountered a missing imported
+embedded-fftools include after old caches were found absent. No previous build or
+package receipt is substituted for this new build, and the user's Mac App is unchanged.
