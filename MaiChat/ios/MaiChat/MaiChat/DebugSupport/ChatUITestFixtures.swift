@@ -149,7 +149,7 @@ struct ChatLandscapeUITestRoot: View {
                 try? store.purgeAccount(ownerUserID: "im-layout-test")
                 let contact = RemoteIMContact(userID: "im-test-peer", displayName: "横屏测试联系人")
                 let messages = (0..<2544).map { index in
-                    RemoteIMMessage(
+                    var message = RemoteIMMessage(
                         fromUserID: contact.userID,
                         toUserID: "im-layout-test",
                         text: "IM 历史消息 \(index)\n第二行内容",
@@ -157,6 +157,26 @@ struct ChatLandscapeUITestRoot: View {
                         status: .sent,
                         createdAt: Date(timeIntervalSince1970: TimeInterval(index))
                     )
+                    if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] == "1",
+                       (2504...2530).contains(index) ||
+                        (ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_SHORT_PREPEND"] == "1" && (2484...2502).contains(index)) {
+                        // One actual collapsed run spans the first two SQL pages.
+                        // Its header stays at the same contentY after prepend.
+                        let card: [String: Any] = ["schema": "multi-ai-code-tool-card", "version": 1,
+                            "cardKey": "owned-tool-\(index)", "scopeKey": LocalChatHistoryStore.toolScopeKey(
+                                sdkAppID: nil, ownerUserID: "im-layout-test"),
+                            "peerId": contact.userID, "sourceSessionId": "owned-session",
+                            "threadId": "owned-thread", "turnId": index < 2504 ? "owned-older-turn" : "owned-turn",
+                            "toolType": "commandExecution", "title": "Owned tool \(index)",
+                            "phase": "completed", "output": "Owned output \(index)",
+                            "running": false, "failed": false, "completed": true,
+                            "incomplete": false, "sequence": index]
+                        if let data = try? JSONSerialization.data(withJSONObject: card),
+                           let json = String(data: data, encoding: .utf8) {
+                            message.toolCard = RemoteIMToolCard(canonicalJSON: json)
+                        }
+                    }
+                    return message
                 }
                 appState.chatState = MasterChatState(
                     ownerUserID: "im-layout-test", contacts: [contact],

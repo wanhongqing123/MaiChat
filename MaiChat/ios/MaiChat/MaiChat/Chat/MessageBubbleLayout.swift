@@ -206,13 +206,21 @@ final class MessageScrollViewportState {
 // partly clipped row; content-height deltas would also count unrelated appends.
 @MainActor
 final class MessageHistoryAnchors: ObservableObject {
-    private final class Entry { weak var view: UIView?; init(_ view: UIView) { self.view = view } }
+    private final class Entry {
+        weak var view: UIView?
+        let registration: UInt64
+        init(_ view: UIView, registration: UInt64) { self.view = view; self.registration = registration }
+    }
     struct Snapshot {
         let key: String
         let viewportY: CGFloat
         let contentY: CGFloat
     }
-    private var entries: [String: Entry] = [:]
+    // SwiftUI can update an outgoing group after registering its replacement.
+    // Keep registrations per view so dismantling that old group cannot erase
+    // the same message aliases already registered by the new collapsed group.
+    private var entries: [String: [ObjectIdentifier: Entry]] = [:]
+    private var registration: UInt64 = 0
     private(set) var layoutChanged: (() -> Void)?
     private var cancelHold: (() -> Void)?
     private var attachment: UUID?
@@ -225,32 +233,53 @@ final class MessageHistoryAnchors: ObservableObject {
     }
     func cancelPendingPrepend() { cancelHold?() }
     func register(_ view: UIView, keys: [String]) {
-        for key in keys { entries[key] = Entry(view) }
+        registration &+= 1
+        let id = ObjectIdentifier(view), entry = Entry(view, registration: registration)
+        for key in keys {
+            var values = entries[key] ?? [:]
+            values = values.filter { $0.value.view != nil }
+            values[id] = entry; entries[key] = values
+        }
     }
     func remove(_ view: UIView, keys: [String]) {
-        for key in keys where entries[key]?.view === view { entries.removeValue(forKey: key) }
+        let id = ObjectIdentifier(view)
+        for key in keys {
+            entries[key]?.removeValue(forKey: id)
+            if entries[key]?.isEmpty == true { entries.removeValue(forKey: key) }
+        }
     }
     func snapshot(in scroll: UIScrollView) -> Snapshot? {
         let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
         let bottom = scroll.contentOffset.y + scroll.bounds.height - scroll.adjustedContentInset.bottom
         var seen = Set<ObjectIdentifier>()
-        let candidates = entries.compactMap { key, entry -> (String, CGRect)? in
+        let candidates = entries.flatMap { key, values in values.values.compactMap { entry -> (String, CGRect)? in
             guard let view = entry.view, view.window != nil, view.isDescendant(of: scroll), view.bounds.height > 0,
                   seen.insert(ObjectIdentifier(view)).inserted else { return nil }
             let frame = view.convert(view.bounds, to: scroll)
             guard frame.maxY > top + 0.5, frame.minY < bottom else { return nil }
             return (key, frame)
-        }
+        } }
         // Prefer the innermost row intersecting the top over a taller container.
         let crossing = candidates.filter { $0.1.minY <= top + 0.5 }.max { $0.1.minY < $1.1.minY }
         guard let item = crossing ?? candidates.min(by: { $0.1.minY < $1.1.minY }) else { return nil }
         return Snapshot(key: item.0, viewportY: item.1.minY - scroll.contentOffset.y, contentY: item.1.minY)
     }
     func contentY(of snapshot: Snapshot, in scroll: UIScrollView) -> CGFloat? {
-        guard let view = entries[snapshot.key]?.view, view.window != nil,
-              view.isDescendant(of: scroll), view.bounds.height > 0 else { return nil }
+        guard let entry = entries[snapshot.key]?.values.filter({ entry in
+            guard let view = entry.view else { return false }
+            return view.window != nil && view.isDescendant(of: scroll) && view.bounds.height > 0
+        }).max(by: { $0.registration < $1.registration }), let view = entry.view else { return nil }
         return view.convert(.zero, to: scroll).y
     }
+#if DEBUG && targetEnvironment(simulator)
+    func traceEntry(_ key: String, in scroll: UIScrollView) -> String {
+        guard let values = entries[key] else { return "missing-key" }
+        return values.values.map { entry in
+            guard let view = entry.view else { return "released-view" }
+            return "window=\(view.window != nil),descendant=\(view.isDescendant(of: scroll)),height=\(view.bounds.height)"
+        }.joined(separator: ";")
+    }
+#endif
 }
 
 struct MessageHistoryRowMarker: UIViewRepresentable {
@@ -407,6 +436,20 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         private var heldHistoryHead = ""
         private var historyLayoutReady = false
 
+#if DEBUG && targetEnvironment(simulator)
+        private func traceHistory(_ event: String) {
+            guard ProcessInfo.processInfo.environment["MAICHAT_HISTORY_TRACE"] == "1" else { return }
+            let resolved = heldHistoryAnchor.flatMap { a in scroll.flatMap { historyAnchors?.contentY(of: a, in: $0) } }
+            let fields = ["held": String(heldHistoryAnchor != nil), "ready": String(historyLayoutReady),
+                "loading": String(historyLoading), "head_changed": String(historyHead != heldHistoryHead),
+                "can_load": String(canLoadHistory), "requested": String(requestedTopForGesture),
+                "resolved_y": resolved.map(String.init(describing:)) ?? "nil",
+                "offset": scroll.map { String(describing: $0.contentOffset.y) } ?? "nil",
+                "entry": heldHistoryAnchor.flatMap { a in scroll.map { historyAnchors?.traceEntry(a.key, in: $0) ?? "no-registry" } } ?? "no-held"]
+            AppDiagnosticLog.shared.record(level: .info, category: "owned-history-trace", event: event, fields: fields)
+        }
+#endif
+
         func configureHistory(anchors: MessageHistoryAnchors?, scope: String, head: String, loading: Bool, canLoad: Bool) {
             if historyAnchors !== anchors {
                 historyAnchors?.detach(historyAttachment)
@@ -432,7 +475,11 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             let maximum = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
             let desired = contentY - anchor.viewportY
             guard desired.isFinite, desired <= maximum + 1 else { return }
-            if heldHistoryAnchor != nil && historyHead != heldHistoryHead && abs(contentY - anchor.contentY) > 0.5 && !historyLoading {
+            // A prepend can extend the same collapsed tool run: the source head
+            // changes while its shared header remains at exactly the same Y.
+            // Resolving the retained key in the committed layout is sufficient;
+            // requiring a height change would keep every later pan held forever.
+            if heldHistoryAnchor != nil && historyHead != heldHistoryHead && !historyLoading {
                 historyLayoutReady = true
             }
             if abs(scroll.contentOffset.y - desired) > 0.1 {
@@ -451,6 +498,9 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             followsLatest = false; restoreGeneration &+= 1
             heldHistoryAnchor = anchor; heldHistoryHead = historyHead; historyLayoutReady = false
             preserveHistoryPosition()
+#if DEBUG && targetEnvironment(simulator)
+            traceHistory("requested")
+#endif
         }
         init(_ onChanged: @escaping (Bool) -> Void) { self.onChanged = onChanged }
 
@@ -563,6 +613,9 @@ struct MessageScrollPositionReader: UIViewRepresentable {
 
         @objc private func panChanged(_ gesture: UIPanGestureRecognizer) {
             if gesture.state == .began {
+#if DEBUG && targetEnvironment(simulator)
+                traceHistory("pan-began-before-release")
+#endif
                 notifiedUserScroll = false
                 requestedTopForGesture = false
                 draggedTowardOlderEnough = false
@@ -589,7 +642,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             if gesture.state == .began || gesture.state == .changed {
                 userDidBeginScrolling()
             }
-            if (gesture.state == .began || gesture.state == .changed), canLoadHistory,
+            if (gesture.state == .began || gesture.state == .changed), !requestedTopForGesture, canLoadHistory,
                heldHistoryAnchor == nil, let anchor = gestureAnchor, let scroll,
                gesture.translation(in: scroll).y > abs(gesture.translation(in: scroll).x) {
                 // Preparing at the loaded top consumes the first downward pan,

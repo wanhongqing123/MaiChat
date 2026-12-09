@@ -5161,6 +5161,83 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(timeline.exists)
     }
 
+    @MainActor func testCollapsedPrivateToolRunDoesNotTrapFurtherHistoryGestures() {
+        assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: false)
+    }
+
+    @MainActor func testShortPreparedPrivatePageDoesNotRelockTheBrowseGesture() {
+        assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: true)
+    }
+
+    @MainActor private func assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: Bool) {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] = "1"
+        app.launchEnvironment["MAICHAT_HISTORY_TRACE"] = "1"
+        if shortPage { app.launchEnvironment["MAICHAT_IM_HISTORY_SHORT_PREPEND"] = "1" }
+        app.launch(); defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        XCTAssertEqual(count.label, "IM 已加载 20 条", "The owned canonical cards must actually commit to the ordinary account store")
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        // Keep the first finger down through the actual SQL completion. Polling
+        // count between fast flicks can inadvertently consume the browse pan.
+        timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.08)).press(forDuration: 0.05,
+            thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.95)),
+            withVelocity: .slow, thenHoldForDuration: 1.5)
+        XCTAssertEqual(count.label, "IM 已加载 40 条")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 27 次")).firstMatch.exists)
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.25))
+        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.65))
+        // The prepared page joins the same collapsed header, so browsing it
+        // adds no height. The following distinct gesture must still load more.
+        for _ in 0..<2 { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0) }
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "collapsed-private-tool-history-browse"; capture.lifetime = .keepAlways; add(capture)
+        XCTAssertEqual(count.label, "IM 已加载 60 条", "A same-height collapsed run cannot permanently retain the history hold")
+        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 27 次")).firstMatch
+        let heldY = header.frame.minY
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertGreaterThan(header.frame.minY, heldY + 30, "A prepared short page inside the prefetch zone must also browse")
+        XCTAssertEqual(count.label, "IM 已加载 60 条", "The fourth gesture browses instead of chaining another read")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2503\n")).firstMatch.isHittable,
+                      "Actual older ordinary content must be reachable beyond the collapsed run")
+    }
+
+    @MainActor func testPrivateDatabaseHistoryCanActuallyBrowseThePreparedPage() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launch(); defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        for _ in 0..<16 where count.label == "IM 已加载 20 条" { timeline.swipeDown(velocity: .fast) }
+        XCTAssertEqual(count.label, "IM 已加载 40 条")
+        let original = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2524\n")).firstMatch
+        XCTAssertTrue(original.exists)
+        let y = original.frame.minY
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.25))
+        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.65))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "actual-private-second-pan"; screenshot.lifetime = .keepAlways; add(screenshot)
+        XCTAssertGreaterThan(original.frame.minY, y + 30,
+                             "The actual private IM row must move on the next pan, not only the standalone reader fixture")
+        XCTAssertEqual(count.label, "IM 已加载 40 条", "Browsing a prepared page cannot immediately fetch another")
+    }
+
     @MainActor func testDatabaseHistoryLoadsOnePageAtTop() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
