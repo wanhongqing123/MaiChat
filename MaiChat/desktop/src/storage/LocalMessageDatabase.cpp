@@ -374,7 +374,12 @@ auto controlledHistoryRead(sqlite3* db, const std::shared_ptr<std::atomic_bool>&
                            Read read) {
     using Result = decltype(read());
     SearchControl control{canceled, deadline, MessageSearch::PreparedQuery(QString{})};
-    if (control.stopped()) return Result{{}, control.error()};
+    const auto stopped = [&] {
+        Result result;
+        result.errorCode = control.error();
+        return result;
+    };
+    if (control.stopped()) return stopped();
     sqlite3_progress_handler(
         db, 256, [](void* data) { return static_cast<SearchControl*>(data)->stopped() ? 1 : 0; }, &control);
     sqlite3_busy_handler(
@@ -390,10 +395,53 @@ auto controlledHistoryRead(sqlite3* db, const std::shared_ptr<std::atomic_bool>&
         sqlite3_busy_handler(db, nullptr, nullptr);
     });
     auto result = read();
-    if (control.stopped()) return Result{{}, control.error()};
+    if (control.stopped()) return stopped();
     return result;
 }
 }  // namespace
+
+LocalMessageStartupRows LocalMessageSearchReader::startupRows(
+    const QString& scope, int perPeerLimit, const std::shared_ptr<std::atomic_bool>& canceled,
+    QDeadlineTimer deadline) const {
+    return controlledHistoryRead(db_, canceled, deadline, [&] {
+        LocalMessageStartupRows rows;
+        const auto failed = [] {
+            LocalMessageStartupRows result;
+            result.errorCode = QStringLiteral("startup_metadata_unavailable");
+            return result;
+        };
+        if (!db_ || perPeerLimit <= 0) return failed();
+        Statement groups(db_);
+        if (!groups.exec(QStringLiteral("SELECT name FROM contact_groups ORDER BY sort_order, name"))) return failed();
+        while (groups.next()) rows.contactGroups.append(groups.value(0).toString());
+        if (!groups.succeeded()) return failed();
+        Statement contacts(db_);
+        if (!contacts.exec(kSelectContactsSql)) return failed();
+        while (contacts.next())
+            rows.contacts.append({contacts.value(0).toString(), contacts.value(1).toString(),
+                                  contacts.value(2).toString(), contacts.value(3).toString()});
+        if (!contacts.succeeded()) return failed();
+        Statement peers(db_);
+        if (!peers.exec(QStringLiteral("SELECT DISTINCT peer FROM messages"))) return failed();
+        while (peers.next()) {
+            const QString peer = peers.value(0).toString();
+            auto page = readHistoryRows(db_, scope, peer, std::nullopt, perPeerLimit + 1);
+            if (!page.errorCode.isEmpty()) return failed();
+            const bool more = page.messages.size() > perPeerLimit;
+            if (more) page.messages.removeFirst();
+            rows.hasEarlier.insert(peer, more);
+            rows.previews.append(page.messages);
+        }
+        if (!peers.succeeded()) return failed();
+        Statement imGroups(db_);
+        if (!imGroups.exec(QStringLiteral("SELECT group_id, name, member_count, pending_activation FROM im_groups")))
+            return failed();
+        while (imGroups.next()) rows.groups.append({imGroups.value(0).toString(), imGroups.value(1).toString(),
+                                                   imGroups.value(2).toInt(), imGroups.value(3).toBool()});
+        if (!imGroups.succeeded()) return failed();
+        return rows;
+    });
+}
 
 LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, const QString& scope,
                                                        const std::optional<QPair<qint64, QString>>& before, int limit,
@@ -529,8 +577,8 @@ LocalMessageDatabase::LocalMessageDatabase(const QString& dbFilePath) {
     if (dbFilePath.contains(QChar(0))) return;
     if (!QDir().mkpath(QFileInfo(dbFilePath).absolutePath())) return;
     const QByteArray path = dbFilePath.toUtf8();
-    // Private connections retain the existing write busy timeout. WAL prevents
-    // independent history readers from blocking UI-thread incoming-message writes.
+    // Only startup preparation creates/migrates a file. Ordinary persistence
+    // jobs open independent existing-file sessions; WAL keeps readers disjoint.
     const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_FULLMUTEX;
     if (sqlite3_open_v2(path.constData(), &db_, flags, nullptr) != SQLITE_OK ||
         sqlite3_busy_timeout(db_, 5000) != SQLITE_OK ||
@@ -538,15 +586,23 @@ LocalMessageDatabase::LocalMessageDatabase(const QString& dbFilePath) {
         if (db_) sqlite3_close_v2(db_);
         db_ = nullptr;
     }
+    if (db_) attachedDatabasePath_ = QDir::fromNativeSeparators(QString::fromUtf8(sqlite3_db_filename(db_, "main")));
 }
 
 LocalMessageDatabase::LocalMessageDatabase(sqlite3* database) : db_(database) {
     searchIdentity_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    attachedDatabasePath_ = QDir::fromNativeSeparators(QString::fromUtf8(sqlite3_db_filename(db_, "main")));
 }
 
 std::shared_ptr<LocalMessageDatabase> LocalMessageDatabase::createWriteSession() const {
-    const QString path = historyDatabasePath();
+    const QString path = attachedDatabasePath_;
     if (path.isEmpty()) return {};
+    const auto unchanged = [this] {
+        int moved = 0;
+        const int status = sqlite3_file_control(db_, "main", SQLITE_FCNTL_HAS_MOVED, &moved);
+        return status == SQLITE_NOTFOUND || (status == SQLITE_OK && !moved);
+    };
+    if (!unchanged()) return {};
     sqlite3* writer = nullptr;
     // No CREATE and no migrate: an accepted job belongs to this existing owner
     // file. Independent handles keep multi-statement transactions disjoint.
@@ -554,7 +610,7 @@ std::shared_ptr<LocalMessageDatabase> LocalMessageDatabase::createWriteSession()
                         SQLITE_OPEN_READWRITE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_FULLMUTEX,
                         nullptr) != SQLITE_OK ||
         sqlite3_busy_timeout(writer, 5000) != SQLITE_OK ||
-        sqlite3_extended_result_codes(writer, 1) != SQLITE_OK || historyDatabasePath() != path) {
+        sqlite3_extended_result_codes(writer, 1) != SQLITE_OK || !unchanged()) {
         if (writer) sqlite3_close_v2(writer);
         return {};
     }
@@ -570,12 +626,7 @@ bool LocalMessageDatabase::isOpen() const {
 }
 
 QString LocalMessageDatabase::historyDatabasePath() const {
-    if (!db_) return {};
-    int moved = 0;
-    const int status = sqlite3_file_control(db_, "main", SQLITE_FCNTL_HAS_MOVED, &moved);
-    if ((status == SQLITE_OK && moved) || (status != SQLITE_OK && status != SQLITE_NOTFOUND)) return {};
-    const char* path = sqlite3_db_filename(db_, "main");
-    return path && *path ? QDir::fromNativeSeparators(QString::fromUtf8(path)) : QString();
+    return attachedDatabasePath_;
 }
 
 LocalMessagePersistenceResult LocalMessageDatabase::enrichMessageAttachments(
@@ -972,8 +1023,8 @@ LocalMessagePersistenceResult LocalMessageDatabase::upsertToolCard(
     return {true, inserted, {}, applied};
 }
 
-void LocalMessageDatabase::upsertContact(const RemoteIMContact& contact) {
-    if (!isOpen() || contact.userId.trimmed().isEmpty()) return;
+bool LocalMessageDatabase::upsertContact(const RemoteIMContact& contact) {
+    if (!isOpen() || contact.userId.trimmed().isEmpty()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral(
         "INSERT INTO contacts(user_id, display_name, avatar_url) VALUES(?, ?, ?) "
@@ -986,22 +1037,22 @@ void LocalMessageDatabase::upsertContact(const RemoteIMContact& contact) {
     query.addBindValue(contact.displayName.isEmpty() ? contact.userId : contact.displayName);
     const QString avatarUrl = contact.avatarUrl.trimmed();
     query.addBindValue(avatarUrl.isEmpty() ? QStringLiteral("") : avatarUrl);
-    query.exec();
+    return query.exec();
 }
 
-void LocalMessageDatabase::removeMessagesForPeer(const QString& userId) {
-    if (!isOpen()) return;
+bool LocalMessageDatabase::removeMessagesForPeer(const QString& userId) {
+    if (!isOpen()) return false;
     Transaction transaction(db_);
-    if (!transaction) return;
+    if (!transaction) return false;
     Statement deleteMessages(db_);
     deleteMessages.prepare(QStringLiteral("DELETE FROM messages WHERE peer = ?"));
     deleteMessages.addBindValue(userId);
-    if (!deleteMessages.exec()) return;
+    if (!deleteMessages.exec()) return false;
     Statement frames(db_);
     frames.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE peer=?"));
     frames.addBindValue(userId);
-    if (!frames.exec()) return;
-    transaction.commit();
+    if (!frames.exec()) return false;
+    return transaction.commit();
 }
 
 QStringList LocalMessageDatabase::contactGroups() const {
@@ -1055,33 +1106,33 @@ bool LocalMessageDatabase::renameContactGroup(const QString& from, const QString
     return transaction.commit();
 }
 
-void LocalMessageDatabase::deleteContactGroup(const QString& name) {
-    if (!isOpen()) return;
+bool LocalMessageDatabase::deleteContactGroup(const QString& name) {
+    if (!isOpen()) return false;
     const QString clean = ContactGroups::normalize(name);
-    if (clean.isEmpty()) return;
+    if (clean.isEmpty()) return false;
 
     // 先清成员再删组，且放在同一个事务里。顺序反过来的话，中途失败会留下一批
     // 指向已删分组的联系人；而删组顺手删人是那种一旦发生就无法挽回的事，
     // 所以这里只动 group_name，永远不碰 contacts 的行本身。
     Transaction transaction(db_);
-    if (!transaction) return;
+    if (!transaction) return false;
     Statement clear(db_);
     clear.prepare(QStringLiteral("UPDATE contacts SET group_name = '' WHERE group_name = ?"));
     clear.addBindValue(clean);
     if (!clear.exec()) {
-        return;
+        return false;
     }
     Statement drop(db_);
     drop.prepare(QStringLiteral("DELETE FROM contact_groups WHERE name = ?"));
     drop.addBindValue(clean);
     if (!drop.exec()) {
-        return;
+        return false;
     }
-    transaction.commit();
+    return transaction.commit();
 }
 
-void LocalMessageDatabase::setContactGroup(const QString& userId, const QString& groupName) {
-    if (!isOpen() || userId.trimmed().isEmpty()) return;
+bool LocalMessageDatabase::setContactGroup(const QString& userId, const QString& groupName) {
+    if (!isOpen() || userId.trimmed().isEmpty()) return false;
     const QString clean = ContactGroups::normalize(groupName);
     // 必须是「空但非 null」的 QString：默认构造的 QString 是 null，绑定进去写的是
     // SQL NULL，而 group_name 是 NOT NULL 列，整条 UPDATE 会被约束静默拒绝——
@@ -1093,35 +1144,37 @@ void LocalMessageDatabase::setContactGroup(const QString& userId, const QString&
         Statement exists(db_);
         exists.prepare(QStringLiteral("SELECT 1 FROM contact_groups WHERE name = ?"));
         exists.addBindValue(clean);
-        if (exists.exec() && exists.next()) target = clean;
+        if (!exists.exec()) return false;
+        if (exists.next()) target = clean;
+        if (!exists.succeeded()) return false;
     }
     Statement query(db_);
     query.prepare(QStringLiteral("UPDATE contacts SET group_name = ? WHERE user_id = ?"));
     query.addBindValue(target);
     query.addBindValue(userId);
-    query.exec();
+    return query.exec();
 }
 
-void LocalMessageDatabase::removeContactCascade(const QString& userId) {
-    if (!isOpen()) return;
+bool LocalMessageDatabase::removeContactCascade(const QString& userId) {
+    if (!isOpen()) return false;
     // 两次 DELETE 是同一用户操作。第二步失败必须留下联系人及其原有消息。
     Transaction transaction(db_);
-    if (!transaction) return;
+    if (!transaction) return false;
     Statement deleteMessages(db_);
     deleteMessages.prepare(QStringLiteral("DELETE FROM messages WHERE peer = ?"));
     deleteMessages.addBindValue(userId);
-    if (!deleteMessages.exec()) return;
+    if (!deleteMessages.exec()) return false;
 
     Statement frames(db_);
     frames.prepare(QStringLiteral("DELETE FROM tool_event_frames WHERE peer=?"));
     frames.addBindValue(userId);
-    if (!frames.exec()) return;
+    if (!frames.exec()) return false;
 
     Statement deleteContact(db_);
     deleteContact.prepare(QStringLiteral("DELETE FROM contacts WHERE user_id = ?"));
     deleteContact.addBindValue(userId);
-    if (!deleteContact.exec()) return;
-    transaction.commit();
+    if (!deleteContact.exec()) return false;
+    return transaction.commit();
 }
 
 // 作用：以稳定消息标识写入新记录并避免重复消息。
@@ -1220,48 +1273,49 @@ bool LocalMessageDatabase::insertMessageIfAbsent(const RemoteIMMessage& message,
     return receipt.ok && receipt.inserted;
 }
 
-void LocalMessageDatabase::adoptMessageId(const QString& oldId, const QString& newId) {
-    if (!isOpen() || oldId.isEmpty() || newId.isEmpty() || oldId == newId) return;
+bool LocalMessageDatabase::adoptMessageId(const QString& oldId, const QString& newId) {
+    if (!isOpen() || oldId.isEmpty() || newId.isEmpty()) return false;
+    if (oldId == newId) return true;
     Transaction transaction(db_);
-    if (!transaction) return;
+    if (!transaction) return false;
     Statement rename(db_);
     rename.prepare(QStringLiteral("UPDATE OR IGNORE messages SET id = ? WHERE id = ?"));
     rename.addBindValue(newId);
     rename.addBindValue(oldId);
-    if (!rename.exec()) return;
+    if (!rename.exec()) return false;
     if (rename.numRowsAffected() == 0) {
         Statement exists(db_);
         exists.prepare(QStringLiteral("SELECT 1 FROM messages WHERE id = ?"));
         exists.addBindValue(newId);
         // OR IGNORE 也可能由其它约束/trigger 触发；只有稳定 id 确实存在才允许清理旧行。
-        if (!exists.exec() || !exists.next()) return;
+        if (!exists.exec() || !exists.next()) return false;
     }
     // 稳定 id 已存在（漫游先落库）时上面被 IGNORE，旧临时行是重复项，清掉。
     Statement cleanup(db_);
     cleanup.prepare(QStringLiteral("DELETE FROM messages WHERE id = ?"));
     cleanup.addBindValue(oldId);
-    if (!cleanup.exec()) return;
-    transaction.commit();
+    if (!cleanup.exec()) return false;
+    return transaction.commit();
 }
 
-void LocalMessageDatabase::updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status) {
+bool LocalMessageDatabase::updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status) {
     RemoteDiagnostics::PerformanceSpan performance("history-write");
-    if (!isOpen()) return;
+    if (!isOpen()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral("UPDATE messages SET status = ? WHERE id = ?"));
     query.addBindValue(static_cast<int>(status));
     query.addBindValue(messageId);
-    query.exec();
+    return query.exec();
 }
 
-void LocalMessageDatabase::updateMessageTime(const QString& messageId, qint64 createdAtMillis) {
-    if (!isOpen() || messageId.isEmpty()) return;
+bool LocalMessageDatabase::updateMessageTime(const QString& messageId, qint64 createdAtMillis) {
+    if (!isOpen() || messageId.isEmpty()) return false;
     Statement query(db_);
     query.prepare(QStringLiteral("UPDATE messages SET created_at = ? WHERE id = ? AND ? > 0"));
     query.addBindValue(createdAtMillis);
     query.addBindValue(messageId);
     query.addBindValue(createdAtMillis);
-    query.exec();
+    return query.exec();
 }
 
 QList<RemoteIMGroup> LocalMessageDatabase::groups() const {

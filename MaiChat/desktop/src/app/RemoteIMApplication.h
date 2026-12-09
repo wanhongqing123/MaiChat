@@ -69,8 +69,8 @@ public:
     };
     // database 可空：不带本地库时行为与从前一致（仅内存 + SDK 漫游）。
     // 普通消息查询与 Agent 查询始终要求本地库，不带库时显式返回不可用。
-    // 带库时构造只加载会话预览；收发消息即时落库；SDK 漫游拉取降级为
-    // 补充源，按消息 id 去重合并。
+    // An already prepared database is handed in; startup previews load on the
+    // existing I/O pool. Incoming publication follows durable write receipts.
     RemoteIMApplication(QString ownerUserId,
                         std::unique_ptr<RemoteIMClient> client,
                         std::unique_ptr<LocalMessageDatabase> database = nullptr,
@@ -79,6 +79,9 @@ public:
 
     const ChatState& chatState() const;
     ChatState& chatState();
+    // Empty caches are provisional until the first independent-reader snapshot
+    // succeeds. Storage failures use the existing errorMessage channel.
+    bool localMetadataReady() const { return !database_ || localMetadataReady_; }
     RemoteIMClient& client();
     bool isConnected() const;
     // Automatic input/delivery must stop when logout begins, before the SDK's
@@ -90,6 +93,9 @@ public:
         RemoteDiagnostics::AccountTag account;
         quint64 connectionGeneration = 0;
         quint64 rawGeneration = 0;
+        // Captured account/profile authority, independent of the SDK account.
+        // Zero is uninitialized and is rejected like every other stale epoch.
+        quint64 queryGeneration = 0;
     };
     using IMHistoryFenceCompletion = std::function<void(bool, const QString&)>;
     // Call on the application thread. This only captures attached writer/owner
@@ -290,16 +296,23 @@ private:
     struct MetadataReceipt;
     struct IMHistoryFence;
     QHash<quint64, std::shared_ptr<MetadataReceipt>> metadataReceipts_;
-    QSet<QString> firstMetadataRows_;
     QList<std::shared_ptr<IMHistoryFence>> historyFences_;
     quint64 metadataCompletedSequence_ = 0;
     QSet<quint64> completedMetadataBatches_;
     QString metadataPersistenceError_;
+    QHash<quint64, int> pendingMetadataBatches_;
+    QHash<QString, std::shared_ptr<std::atomic_bool>> metadataInsertionClaims_;
+    // A later ready/visible callback retains the peer epoch of its original raw
+    // announcement, even after that ingress receipt has been retired.
+    QHash<QString, QPair<QString, quint64>> announcedMessageEpochs_;
+    QHash<QString, int> pendingPrivateDeliveries_;
     void announceIMMetadata(quint64 ingressId, const RemoteIMMessage& message,
                              quint64 rawSequence = 0, quint64 rawGeneration = 0);
     void readyIMMetadata(quint64 ingressId, const RemoteIMMessage& message);
     void failIMMetadata(quint64 ingressId, const QString& error);
     void drainIMHistoryFences();
+    void completeReadyIMMetadata(quint64 ingressId, const std::shared_ptr<MetadataReceipt>& receipt);
+    void finishIMMetadataBatch(quint64 sequence, bool parsed, quint64 generation);
     std::function<AccountProfile()> accountProfileProvider_;
     std::function<AvatarAccess()> avatarAccessProvider_;
     quint64 connectionGeneration_ = 0;
@@ -325,6 +338,19 @@ private:
                                RemoteIMSendCompletion completion, std::function<bool()> canSend,
                                const RemoteIMQuote& quote, bool hasQuote, std::function<void(bool)> onDispatched);
     void markMessage(const QString& messageId, RemoteIMMessageStatus status);
+    void updateMessageTime(const QString& messageId, qint64 createdAtMillis);
+    struct PrivateMessageOwner {
+        quint64 connection = 0;
+        quint64 query = 0;
+        quint64 peerEpoch = 0;
+        QString peer;
+        AccountProfile profile;
+        std::shared_ptr<std::atomic_bool> storageFailed;
+    };
+    QHash<QString, PrivateMessageOwner> privateMessageOwners_;
+    bool isPrivateMessageCurrent(const QString& messageId) const;
+    void persistContact(const RemoteIMContact& contact);
+    void requestLocalMetadata();
     void bindClientSignals();
     // 漫游/历史（live=false，不计红点）与实时推送（live=true，新入站消息计红点）
     // 的统一入库入口：upsert 联系人、按 id 去重落库、并入内存。
@@ -345,6 +371,15 @@ private:
     // GUI publication still belongs to the captured account/group generation.
     void queueGroupPersistence(std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
                                std::function<void(const LocalMessagePersistenceResult&)> completion = {});
+    // Both ordinary private and group jobs use this one ordered persistence
+    // executor. Each job opens its own existing-file session on I/O.
+    void queuePersistence(std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
+                          std::function<void(const LocalMessagePersistenceResult&)> completion,
+                          const QString& failureMessage,
+                          std::shared_ptr<std::atomic_bool> failureState = {});
+    void queuePrivateMutation(std::function<bool(LocalMessageDatabase&)> write,
+                              std::function<void(const LocalMessagePersistenceResult&)> completion = {},
+                              std::shared_ptr<std::atomic_bool> failureState = {});
     void fetchGroupHistoryPage(const QString& groupId, qint64 beforeSequence, HistoryPageCompletion completion = {},
                                std::shared_ptr<std::atomic_bool> canceled = {});
     void persistMessage(const RemoteIMMessage& message);
@@ -363,6 +398,14 @@ private:
     QHash<QString, QPair<qint64, QString>> historyPageCursors_;
     QSet<QString> pendingHistoryPeers_;
     QHash<QString, quint64> historyPeerEpochs_;
+    QSet<QString> contactGroupEdits_;
+    QSet<QString> contactGroupPeerEdits_;
+    QSet<QString> deletedContactIds_;
+    bool localMetadataInFlight_ = false;
+    bool localMetadataRefreshPending_ = false;
+    quint64 localMetadataRefreshQuery_ = 0;
+    quint64 localMetadataRefreshConnection_ = 0;
+    bool localMetadataReady_ = false;
     bool loadRecentPeerHistory(const QString& peerId);
     QList<RemoteIMGroup> groups_;
     QHash<QString, QList<RemoteIMGroupMessage>> groupMessages_;
@@ -383,6 +426,8 @@ private:
     QHash<QString, quint64> groupHistoryRequests_;
     quint64 nextGroupHistoryRequest_ = 0;
     bool groupRefreshInFlight_ = false;
+    bool joinedGroupIdsReady_ = false;
+    QSet<QString> joinedGroupIds_;
     QSet<QString> groupInitialHistoryLoaded_;
     QString selectedGroupId_;
     std::unique_ptr<RemoteIMClient> client_;

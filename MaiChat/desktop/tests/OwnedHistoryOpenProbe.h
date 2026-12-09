@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSemaphore>
 #include <QThread>
 #include <QUrl>
 #include <atomic>
@@ -38,8 +39,26 @@ public:
                 if (!matched) return probe->base_->xOpen(probe->base_, path, file, flags, outFlags);
                 if (owner)
                     ++probe->ownerOpens;
-                else
+                else {
                     ++probe->workerOpens;
+                    const bool write = flags & SQLITE_OPEN_READWRITE;
+                    if (write) {
+                        probe->rejectReadFallback_.store(false);
+                        const int ordinal = ++probe->workerWriteOpenAttempts;
+                        if (ordinal == probe->rejectWorkerWriteOrdinal.load()) {
+                            probe->rejectReadFallback_.store(true);
+                            ++probe->rejectedWorkerOpens;
+                            file->pMethods = nullptr;
+                            return SQLITE_CANTOPEN;
+                        }
+                    } else if (probe->rejectReadFallback_.exchange(false)) {
+                        // A read-only fallback must not turn the deliberately
+                        // rejected writer open into a successful session.
+                        ++probe->rejectedWorkerOpens;
+                        file->pMethods = nullptr;
+                        return SQLITE_CANTOPEN;
+                    }
+                }
             }
             return probe->base_->xOpen(probe->base_, path, file, flags, outFlags);
         };
@@ -53,6 +72,9 @@ public:
     }
     std::atomic<int> ownerOpens{0};
     std::atomic<int> workerOpens{0};
+    std::atomic<int> workerWriteOpenAttempts{0};
+    std::atomic<int> rejectWorkerWriteOrdinal{0};
+    std::atomic<int> rejectedWorkerOpens{0};
     bool registered = false;
 
     // String-only observer identity, not a production authorization/path check.
@@ -96,8 +118,64 @@ private:
     QMutex mutex_;
     QStringList observed_;
     bool reported_ = false;
+    std::atomic_bool rejectReadFallback_{false};
     QThread* owner_;
     sqlite3_vfs* base_;
     sqlite3_vfs forwarding_{};
     inline static std::atomic<HistoryOpenProbe*> active_{nullptr};
+};
+
+// Observe only statements against this fixture's existing IM file. The optional
+// hold sits at an executed worker statement, so timer delivery proves that the
+// owner stayed responsive while real SQLite work was pending.
+class OwnedImSqlProbe {
+public:
+    explicit OwnedImSqlProbe(const QString& path)
+        : path_(QFileInfo(path).canonicalFilePath()), owner_(QThread::currentThread()) {
+        active_.store(this);
+        sqlite3_auto_extension(reinterpret_cast<void (*)()>(&install));
+    }
+    ~OwnedImSqlProbe() {
+        sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(&install));
+        active_.store(nullptr);
+    }
+    std::atomic_bool enabled{false}, hold{false}, rejectMessages{false};
+    std::atomic<int> ownerReads{0}, workerReads{0}, ownerWrites{0}, workerWrites{0};
+    QSemaphore entered, release;
+    QByteArray heldSql;
+
+private:
+    bool owns(sqlite3* database) const {
+        return QFileInfo(QString::fromUtf8(sqlite3_db_filename(database, "main"))).canonicalFilePath() == path_;
+    }
+    static int install(sqlite3* database, char**, const sqlite3_api_routines*) {
+        sqlite3_set_authorizer(database,
+            [](void* context, int operation, const char* table, const char*, const char*, const char*) {
+                auto* probe = active_.load();
+                return probe && probe->enabled.load() && probe->rejectMessages.load() &&
+                       probe->owns(static_cast<sqlite3*>(context)) && operation == SQLITE_INSERT && table &&
+                       QByteArray(table) == "messages" ? SQLITE_DENY : SQLITE_OK;
+            }, database);
+        sqlite3_trace_v2(database, SQLITE_TRACE_STMT,
+            [](unsigned, void* context, void* statement, void*) {
+                auto* probe = active_.load();
+                if (!probe || !probe->enabled.load() || !probe->owns(static_cast<sqlite3*>(context))) return 0;
+                const QByteArray sql = QByteArray(sqlite3_sql(static_cast<sqlite3_stmt*>(statement))).trimmed().toLower();
+                const bool read = sql.startsWith("select");
+                const bool write = sql.startsWith("insert") || sql.startsWith("update") || sql.startsWith("delete");
+                if (!read && !write) return 0;
+                const bool owner = QThread::currentThread() == probe->owner_;
+                if (read) owner ? ++probe->ownerReads : ++probe->workerReads;
+                if (write) owner ? ++probe->ownerWrites : ++probe->workerWrites;
+                if (!owner && sql.contains(probe->heldSql) && probe->hold.exchange(false)) {
+                    probe->entered.release();
+                    probe->release.acquire();
+                }
+                return 0;
+            }, database);
+        return SQLITE_OK;
+    }
+    QString path_;
+    QThread* owner_;
+    inline static std::atomic<OwnedImSqlProbe*> active_{nullptr};
 };

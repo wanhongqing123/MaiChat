@@ -352,7 +352,7 @@ void GroupHistoryOrderTest::initialGroupPageUsesTheSameWorkerReader() {
     auto* pool = app.findChild<QThreadPool*>();
     QVERIFY(pool);
     const auto finish = qScopeGuard([&] {
-        pool->waitForDone();
+        for (auto* ownedPool : app.findChildren<QThreadPool*>()) ownedPool->waitForDone();
         probe.report();
     });
     QVERIFY(app.groupMessages(kGroup).isEmpty());
@@ -391,7 +391,7 @@ void GroupHistoryOrderTest::groupPreparationUsesWorkerAndRejectsPreparedOldOwner
     });
     const auto finish = qScopeGuard([&] {
         release.release();
-        pool->waitForDone();
+        for (auto* ownedPool : app.findChildren<QThreadPool*>()) ownedPool->waitForDone();
         probe.report();
     });
     QVERIFY(entered.tryAcquire(1, 2000));

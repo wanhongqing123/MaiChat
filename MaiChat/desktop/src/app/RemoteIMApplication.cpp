@@ -40,6 +40,7 @@
 #include "remote/RemoteDesktopSignal.h"
 #include "MaiAvatarClient.h"
 #include "MaiSystemProxy.h"
+#include "model/ContactGroups.h"
 
 namespace {
 
@@ -261,21 +262,124 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
                                                      true, 12000, ++typingSequence_}, {});
     });
     bindClientSignals();
-    // 本地库提供完整历史，但启动只取列表所需的一条预览，SDK 漫游按 id 去重合并。
-    // 首次打开会话再取最近一页，避免扫码登录同步解析所有会话正文。
-    if (database_ && database_->isOpen()) {
-        // 分组要在联系人之前恢复：联系人带着分组名进来，分组列表先就位，
-        // 内存里才不会出现「指向还不存在的分组」这种中间态。
-        state_.setContactGroups(database_->contactGroups());
-        hasEarlierMessages_ = database_->loadRecentInto(state_, kConversationPreviewSize);
-        groups_ = database_->groups();
-        for (const RemoteIMGroup& group : groups_) loadRecentGroupHistory(group.groupId);
+    // Defer capture until account providers and the window are installed. The
+    // original database was prepared before handoff; SELECT/open/decoding use
+    // only the independent reader on the existing bounded history pool.
+    if (database_) QTimer::singleShot(0, this, &RemoteIMApplication::requestLocalMetadata);
+}
+
+void RemoteIMApplication::requestLocalMetadata() {
+    if (!database_) return;
+    if (localMetadataInFlight_) {
+        localMetadataRefreshPending_ = true;
+        localMetadataRefreshQuery_ = messageQueryGeneration_->load();
+        localMetadataRefreshConnection_ = connectionGeneration_;
+        return;
     }
+    localMetadataInFlight_ = true;
+    const auto generation = connectionGeneration_;
+    const auto query = messageQueryGeneration_->load();
+    const auto profile = currentAccountProfile();
+    const auto peerEpochs = historyPeerEpochs_;
+    const auto groupEpochs = groupHistoryEpochs_;
+    const QString scope = database_->toolScope();
+    auto source = database_;
+    auto* watcher = new QFutureWatcher<LocalMessageStartupRows>(this);
+    connect(watcher, &QFutureWatcher<LocalMessageStartupRows>::finished, this,
+        [this, watcher, generation, query, profile, peerEpochs, groupEpochs] {
+            const auto rows = watcher->result();
+            watcher->deleteLater();
+            localMetadataInFlight_ = false;
+            const auto current = currentAccountProfile();
+            const bool valid = generation == connectionGeneration_ && query == messageQueryGeneration_->load() &&
+                current.loggedIn == profile.loggedIn && current.accountId == profile.accountId &&
+                current.imUserId == profile.imUserId;
+            const bool repeat = std::exchange(localMetadataRefreshPending_, false) &&
+                localMetadataRefreshQuery_ == messageQueryGeneration_->load() &&
+                localMetadataRefreshConnection_ == connectionGeneration_;
+            const auto repeatQuery = localMetadataRefreshQuery_;
+            const auto repeatConnection = localMetadataRefreshConnection_;
+            const QPointer<RemoteIMApplication> self(this);
+            if (valid && rows.errorCode.isEmpty()) {
+                QStringList contactGroups = state_.contactGroups();
+                for (const auto& name : rows.contactGroups)
+                    if (!contactGroupEdits_.contains(name) && !contactGroups.contains(name)) contactGroups.append(name);
+                state_.setContactGroups(contactGroups);
+                QSet<QString> knownContacts;
+                for (const auto& contact : state_.contacts()) knownContacts.insert(contact.userId);
+                for (const auto& contact : rows.contacts) {
+                    if (deletedContactIds_.contains(contact.userId)) continue;
+                    // SDK/account profile data arriving during preparation wins.
+                    if (!knownContacts.contains(contact.userId)) state_.upsertContact(contact);
+                    if (!contactGroupPeerEdits_.contains(contact.userId))
+                        state_.setContactGroup(contact.userId, contact.groupName);
+                }
+                QList<RemoteIMMessage> previews;
+                for (const auto& message : rows.previews) {
+                    const QString peer = peerOf(message);
+                    if (historyPeerEpochs_.value(peer) != peerEpochs.value(peer) ||
+                        recentHistoryLoadedPeers_.contains(peer) || pendingPrivateDeliveries_.contains(message.id)) continue;
+                    bool exists = false;
+                    state_.forEachMessageWith(peer, [&](const auto& old) { if (old.id == message.id) exists = true; });
+                    if (!exists) previews.append(message);
+                }
+                state_.appendDatabaseHistoryPage(previews);
+                for (auto it = rows.hasEarlier.cbegin(); it != rows.hasEarlier.cend(); ++it)
+                    if (historyPeerEpochs_.value(it.key()) == peerEpochs.value(it.key()) &&
+                        !recentHistoryLoadedPeers_.contains(it.key())) hasEarlierMessages_[it.key()] = it.value();
+                for (const auto& group : rows.groups) {
+                    if (groupHistoryEpochs_.value(group.groupId) != groupEpochs.value(group.groupId) ||
+                        (joinedGroupIdsReady_ && !joinedGroupIds_.contains(group.groupId) && !group.pendingActivation))
+                        continue;
+                    if (std::none_of(groups_.cbegin(), groups_.cend(), [&](const auto& old) {
+                            return old.groupId == group.groupId;
+                        })) groups_.append(group);
+                }
+                localMetadataReady_ = true;
+                emit stateChanged();
+                if (!self || generation != connectionGeneration_ || query != messageQueryGeneration_->load()) return;
+                emit groupsChanged();
+                if (!self || generation != connectionGeneration_ || query != messageQueryGeneration_->load()) return;
+                for (const auto& group : groups_) loadRecentGroupHistory(group.groupId);
+                if (!state_.selectedPeerId().isEmpty()) loadRecentPeerHistory(state_.selectedPeerId());
+            } else if (valid) {
+                emit errorMessage(QStringLiteral("本地聊天列表未能加载，请检查文件访问权限后重试。"));
+                if (!self) return;
+            }
+            if (repeat && !disconnecting_) QTimer::singleShot(0, this, [this, repeatQuery, repeatConnection] {
+                if (repeatQuery == messageQueryGeneration_->load() && repeatConnection == connectionGeneration_)
+                    requestLocalMetadata();
+            });
+        });
+    // A clear/contact change may have been accepted before the deferred startup
+    // request. Reading after this shared ordered barrier avoids restoring its
+    // pre-commit rows under a newly captured peer epoch.
+    queuePersistence([](LocalMessageDatabase&) { return LocalMessagePersistenceResult{true, false, {}}; },
+        [this, watcher, source = std::move(source), scope](const LocalMessagePersistenceResult&) {
+            watcher->setFuture(QtConcurrent::run(messageQueryPool_, [source, scope] {
+                auto reader = source->createSearchReader();
+                if (!reader) {
+                    LocalMessageStartupRows result;
+                    result.errorCode = QStringLiteral("startup_metadata_unavailable");
+                    return result;
+                }
+                return reader->startupRows(scope, kConversationPreviewSize, std::make_shared<std::atomic_bool>(false),
+                                           QDeadlineTimer(5000));
+            }));
+        }, {});
 }
 
 struct RemoteIMApplication::MetadataReceipt {
     RemoteDiagnostics::AccountTag account;
     quint64 generation = 0;
+    quint64 queryGeneration = 0;
+    quint64 peerEpoch = 0;
+    quint64 rawSequence = 0;
+    quint64 rawGeneration = 0;
+    bool persisted = false;
+    bool enrichmentQueued = false;
+    std::optional<RemoteIMMessage> ready;
+    std::shared_ptr<std::atomic_bool> insertionClaim;
     QString id, sender, recipient;
 };
 
@@ -304,7 +408,7 @@ std::optional<RemoteIMApplication::IMHistorySource> RemoteIMApplication::imHisto
     if (error) error->clear();
     RemoteIMClient::LiveMetadataBoundary boundary;
     client_->withLiveMetadataBoundary([&](auto value) { boundary = value; });
-    return IMHistorySource{path, account, connectionGeneration_, boundary.generation};
+    return IMHistorySource{path, account, connectionGeneration_, boundary.generation, messageQueryGeneration_->load()};
 }
 
 void RemoteIMApplication::awaitIMHistoryMetadataFence(const IMHistorySource& source,
@@ -336,7 +440,9 @@ void RemoteIMApplication::drainIMHistoryFences() {
         client_->withLiveMetadataBoundary([&](auto value) { boundary = value; });
         if (fence->canceled->load()) error = QStringLiteral("历史导入已取消。");
         else if (!connectionReady() || client_->currentAccount() != fence->source.account ||
-            connectionGeneration_ != fence->source.connectionGeneration || boundary.generation != fence->source.rawGeneration || !database_ ||
+            connectionGeneration_ != fence->source.connectionGeneration ||
+            messageQueryGeneration_->load() != fence->source.queryGeneration ||
+            boundary.generation != fence->source.rawGeneration || !database_ ||
             database_->historyDatabasePath() != fence->source.databasePath)
             error = QStringLiteral("账号或本地消息库已改变，历史导入已取消。");
         else if (!metadataPersistenceError_.isEmpty()) error = QStringLiteral("原始消息未能完整保存到本地，历史导入没有完成。");
@@ -361,22 +467,87 @@ void RemoteIMApplication::announceIMMetadata(quint64 ingress, const RemoteIMMess
         message.toUserId != account.ownerUserId || message.direction != RemoteIMMessageDirection::Incoming ||
         message.fromUserId == account.ownerUserId || (rawGeneration && rawGeneration != boundary.generation) ||
         RemoteDesktopSignals::isSignalText(message.text) || message.hasToolFrame || message.hasToolCard) return;
+    if (metadataReceipts_.contains(ingress)) return;
+    auto metadata = std::make_shared<MetadataReceipt>();
+    metadata->account = account;
+    metadata->generation = generation;
+    metadata->queryGeneration = messageQueryGeneration_->load();
+    metadata->peerEpoch = historyPeerEpochs_.value(message.fromUserId);
+    metadata->rawSequence = rawSequence;
+    metadata->rawGeneration = boundary.generation;
+    metadata->id = message.id;
+    metadata->sender = message.fromUserId;
+    metadata->recipient = message.toUserId;
+    auto& claim = metadataInsertionClaims_[message.id];
+    if (!claim) claim = std::make_shared<std::atomic_bool>(false);
+    metadata->insertionClaim = claim;
+    metadataReceipts_.insert(ingress, metadata);
+    announcedMessageEpochs_.insert(message.id, {message.fromUserId, metadata->peerEpoch});
+    if (rawSequence) ++pendingMetadataBatches_[rawSequence];
     const QPointer<RemoteIMApplication> lifetime(this);
     emit sessionImMessageAnnounced(ingress, message, rawSequence, rawGeneration);
     if (!lifetime || !connectionReady() || generation != connectionGeneration_ || client_->currentAccount() != account) return;
-    const auto receipt = database_ ? database_->persistMessageMetadata(message, message.fromUserId) :
-        LocalMessagePersistenceResult{false, false, QStringLiteral("Local message database is unavailable")};
-    if (receipt.ok) {
-        auto metadata = std::make_shared<MetadataReceipt>();
-        metadata->account = account;
-        metadata->generation = generation;
-        metadata->id = message.id;
-        metadata->sender = message.fromUserId;
-        metadata->recipient = message.toUserId;
-        metadataReceipts_.insert(ingress, metadata);
-        if (receipt.inserted) firstMetadataRows_.insert(message.id);
-    } else metadataPersistenceError_ = receipt.error;
-    emit sessionImMessagePersisted(ingress, receipt.ok, receipt.inserted, message.id, receipt.error);
+    const auto completed = [this, ingress, metadata](const LocalMessagePersistenceResult& receipt) {
+        const auto sameRawLane = [this, metadata] {
+            RemoteIMClient::LiveMetadataBoundary current;
+            client_->withLiveMetadataBoundary([&](auto value) { current = value; });
+            return metadata->generation == connectionGeneration_ && client_->currentAccount() == metadata->account &&
+                current.generation == metadata->rawGeneration;
+        };
+        // Durable counters belong to the accepted SDK/raw lane. A profile
+        // replacement removes UI authority, not the result of its leased write.
+        if (!sameRawLane()) return;
+        if (metadata->rawSequence) {
+            auto it = pendingMetadataBatches_.find(metadata->rawSequence);
+            if (it != pendingMetadataBatches_.end() && --it.value() == 0) pendingMetadataBatches_.erase(it);
+        }
+        if (!receipt.ok) metadataPersistenceError_ = receipt.error;
+        const QPointer<RemoteIMApplication> self(this);
+        if (metadata->queryGeneration == messageQueryGeneration_->load() &&
+            metadataReceipts_.value(ingress) == metadata &&
+            historyPeerEpochs_.value(metadata->sender) == metadata->peerEpoch) {
+            metadata->persisted = receipt.ok;
+            emit sessionImMessagePersisted(ingress, receipt.ok, receipt.inserted, metadata->id, receipt.error);
+            if (!self) return;
+            if (receipt.ok) completeReadyIMMetadata(ingress, metadata);
+            else {
+                if (metadataReceipts_.value(ingress) == metadata) metadataReceipts_.remove(ingress);
+                if (metadataInsertionClaims_.value(metadata->id) == metadata->insertionClaim)
+                    metadataInsertionClaims_.remove(metadata->id);
+            }
+            if (!self || !sameRawLane()) return;
+        }
+        if (metadata->queryGeneration != messageQueryGeneration_->load()) {
+            if (metadataReceipts_.value(ingress) == metadata) metadataReceipts_.remove(ingress);
+            if (metadataInsertionClaims_.value(metadata->id) == metadata->insertionClaim)
+                metadataInsertionClaims_.remove(metadata->id);
+        }
+        while (completedMetadataBatches_.contains(metadataCompletedSequence_ + 1) &&
+               !pendingMetadataBatches_.contains(metadataCompletedSequence_ + 1)) {
+            completedMetadataBatches_.remove(++metadataCompletedSequence_);
+        }
+        drainIMHistoryFences();
+    };
+    if (metadata->peerEpoch != historyPeerEpochs_.value(message.fromUserId)) {
+        // An announcement observer may synchronously clear this peer and queue
+        // its DELETE. Retire the old ingress without accepting a later INSERT;
+        // its raw batch counter still has to reach the ordered marker. No
+        // successful durable receipt is published for this canceled admission.
+        if (metadataReceipts_.value(ingress) == metadata) metadataReceipts_.remove(ingress);
+        if (metadataInsertionClaims_.value(message.id) == metadata->insertionClaim)
+            metadataInsertionClaims_.remove(message.id);
+        completed({true, false, {}, false});
+        return;
+    }
+    if (!database_) {
+        completed({false, false, QStringLiteral("Local message database is unavailable")});
+        return;
+    }
+    queuePersistence([message, claim = metadata->insertionClaim](LocalMessageDatabase& writer) {
+        const auto result = writer.persistMessageMetadata(message, message.fromUserId);
+        if (result.ok && result.inserted) claim->store(true);
+        return result;
+    }, completed, {});
 }
 
 void RemoteIMApplication::readyIMMetadata(quint64 ingress, const RemoteIMMessage& message) {
@@ -385,22 +556,70 @@ void RemoteIMApplication::readyIMMetadata(quint64 ingress, const RemoteIMMessage
     if (!receipt || !connectionReady() || receipt->generation != connectionGeneration_ ||
         client_->currentAccount() != receipt->account || receipt->id != message.id ||
         receipt->sender != message.fromUserId || receipt->recipient != message.toUserId) return;
-    metadataReceipts_.remove(ingress);
-    const auto enriched = database_ ? database_->enrichMessageAttachments(message, message.fromUserId) :
-        LocalMessagePersistenceResult{false, false, QStringLiteral("Local message database is unavailable")};
-    if (!enriched.ok) {
-        metadataPersistenceError_ = enriched.error;
-        firstMetadataRows_.remove(message.id);
-        emit sessionImMessageFailed(ingress, QStringLiteral("收到的附件未能保存到原始消息记录，没有提交给创作中心。"));
-        return;
-    }
-    emit sessionImMessageReady(ingress, message);
+    if (receipt->queryGeneration != messageQueryGeneration_->load() ||
+        receipt->peerEpoch != historyPeerEpochs_.value(message.fromUserId)) return;
+    receipt->ready = message;
+    completeReadyIMMetadata(ingress, receipt);
+}
+
+void RemoteIMApplication::completeReadyIMMetadata(quint64 ingress, const std::shared_ptr<MetadataReceipt>& receipt) {
+    if (!receipt->persisted || !receipt->ready || receipt->enrichmentQueued ||
+        metadataReceipts_.value(ingress) != receipt || receipt->generation != connectionGeneration_ ||
+        receipt->queryGeneration != messageQueryGeneration_->load() ||
+        receipt->peerEpoch != historyPeerEpochs_.value(receipt->sender) ||
+        client_->currentAccount() != receipt->account) return;
+    receipt->enrichmentQueued = true;
+    const RemoteIMMessage message = *receipt->ready;
+    queuePersistence([message](LocalMessageDatabase& writer) {
+        return writer.enrichMessageAttachments(message, message.fromUserId);
+    }, [this, ingress, receipt, message](const LocalMessagePersistenceResult& enriched) {
+        if (metadataReceipts_.value(ingress) != receipt || receipt->generation != connectionGeneration_ ||
+            receipt->queryGeneration != messageQueryGeneration_->load() ||
+            receipt->peerEpoch != historyPeerEpochs_.value(receipt->sender) ||
+            !connectionReady() || client_->currentAccount() != receipt->account) return;
+        metadataReceipts_.remove(ingress);
+        if (!enriched.ok) {
+            metadataPersistenceError_ = enriched.error;
+            receipt->insertionClaim->store(false);
+            emit sessionImMessageFailed(ingress, QStringLiteral("收到的附件未能保存到原始消息记录，没有提交给创作中心。"));
+            return;
+        }
+        emit sessionImMessageReady(ingress, message);
+    }, {});
 }
 
 void RemoteIMApplication::failIMMetadata(quint64 ingress, const QString& error) {
     const auto receipt = metadataReceipts_.take(ingress);
-    if (receipt) firstMetadataRows_.remove(receipt->id);
+    if (receipt) {
+        receipt->insertionClaim->store(false);
+        metadataInsertionClaims_.remove(receipt->id);
+    }
     if (connectionReady()) emit sessionImMessageFailed(ingress, error);
+}
+
+void RemoteIMApplication::finishIMMetadataBatch(quint64 sequence, bool parsed, quint64 generation) {
+    RemoteIMClient::LiveMetadataBoundary boundary;
+    client_->withLiveMetadataBoundary([&](auto value) { boundary = value; });
+    if (!connectionReady() || (generation && generation != boundary.generation)) return;
+    const auto connection = connectionGeneration_;
+    const auto account = client_->currentAccount();
+    const auto rawGeneration = boundary.generation;
+    // A parsed raw batch is not a durable prefix until all accepted rows ahead
+    // of this marker have committed. Nested event loops may publish out of order;
+    // per-sequence pending counts also guard the owner-side receipt boundary.
+    queuePersistence([](LocalMessageDatabase&) { return LocalMessagePersistenceResult{true, false, {}}; },
+        [this, sequence, parsed, connection, account, rawGeneration](const LocalMessagePersistenceResult& result) {
+            RemoteIMClient::LiveMetadataBoundary current;
+            client_->withLiveMetadataBoundary([&](auto value) { current = value; });
+            if (connection != connectionGeneration_ || client_->currentAccount() != account ||
+                current.generation != rawGeneration) return;
+            if (!parsed || !result.ok) metadataPersistenceError_ = QStringLiteral("Raw IM metadata could not be saved");
+            if (sequence > metadataCompletedSequence_) completedMetadataBatches_.insert(sequence);
+            while (completedMetadataBatches_.contains(metadataCompletedSequence_ + 1) &&
+                   !pendingMetadataBatches_.contains(metadataCompletedSequence_ + 1))
+                completedMetadataBatches_.remove(++metadataCompletedSequence_);
+            drainIMHistoryFences();
+        }, {});
 }
 
 void RemoteIMApplication::queryLocalMessages(const LocalMessageSearchRequest& query,
@@ -606,10 +825,12 @@ void RemoteIMApplication::refreshGroups() {
                 return;
             }
             QSet<QString> ids;
+            self->joinedGroupIdsReady_ = true;
             for (const RemoteIMGroup& group : joined) {
                 ids.insert(group.groupId);
                 self->mergeGroup(group);
             }
+            self->joinedGroupIds_ = ids;
             for (int index = self->groups_.size() - 1; index >= 0; --index) {
                 const RemoteIMGroup& group = self->groups_[index];
                 if (ids.contains(group.groupId) || group.pendingActivation) continue;
@@ -758,6 +979,32 @@ bool RemoteIMApplication::sendGroupText(const QString& groupId, const QString& t
 void RemoteIMApplication::queueGroupPersistence(
     std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
     std::function<void(const LocalMessagePersistenceResult&)> completion) {
+    queuePersistence(std::move(write), std::move(completion), QStringLiteral("群消息未能保存到本地，请稍后重试。"));
+}
+
+void RemoteIMApplication::queuePrivateMutation(std::function<bool(LocalMessageDatabase&)> write,
+    std::function<void(const LocalMessagePersistenceResult&)> completion,
+    std::shared_ptr<std::atomic_bool> failureState) {
+    if (!database_) {
+        if (completion) completion({true, false, {}});
+        return;
+    }
+    queuePersistence([write = std::move(write)](LocalMessageDatabase& writer) {
+        const bool ok = write(writer);
+        return LocalMessagePersistenceResult{ok, false, ok ? QString() : QStringLiteral("private_persistence_failed")};
+    }, std::move(completion), QStringLiteral("聊天记录或联系人更改未能保存到本地，请检查存储空间后重试。"),
+        std::move(failureState));
+}
+
+void RemoteIMApplication::persistContact(const RemoteIMContact& contact) {
+    deletedContactIds_.remove(contact.userId);
+    queuePrivateMutation([contact](LocalMessageDatabase& writer) { return writer.upsertContact(contact); });
+}
+
+void RemoteIMApplication::queuePersistence(
+    std::function<LocalMessagePersistenceResult(LocalMessageDatabase&)> write,
+    std::function<void(const LocalMessagePersistenceResult&)> completion, const QString& failureMessage,
+    std::shared_ptr<std::atomic_bool> failureState) {
     if (!database_) {
         if (completion) completion({true, true, {}});
         return;
@@ -765,23 +1012,32 @@ void RemoteIMApplication::queueGroupPersistence(
     auto source = database_;
     const auto generation = connectionGeneration_;
     const auto query = messageQueryGeneration_->load();
+    const auto profile = currentAccountProfile();
     auto* watcher = new QFutureWatcher<LocalMessagePersistenceResult>(this);
     connect(watcher, &QFutureWatcher<LocalMessagePersistenceResult>::finished, this,
-            [this, watcher, generation, query, completion = std::move(completion)] {
+            [this, watcher, generation, query, profile, failureMessage, failureState, completion = std::move(completion)] {
                 const auto result = watcher->result();
                 watcher->deleteLater();
+                if (!result.ok && failureState) failureState->store(true);
                 // Accepted writes finish in their original leased file even if
                 // the view/account leaves. Only current failures enter its UI.
                 const QPointer<RemoteIMApplication> lifetime(this);
-                if (!result.ok && generation == connectionGeneration_ && query == messageQueryGeneration_->load())
-                    emit errorMessage(QStringLiteral("群消息未能保存到本地，请稍后重试。"));
+                const auto current = currentAccountProfile();
+                if (!result.ok && !failureMessage.isEmpty() && generation == connectionGeneration_ &&
+                    query == messageQueryGeneration_->load() && current.loggedIn == profile.loggedIn &&
+                    current.accountId == profile.accountId && current.imUserId == profile.imUserId)
+                    emit errorMessage(failureMessage);
                 if (lifetime && completion) completion(result);
             });
     watcher->setFuture(QtConcurrent::run(messagePersistencePool_,
-        [source = std::move(source), write = std::move(write)] {
+        [source = std::move(source), write = std::move(write), failureState = std::move(failureState)] {
             auto writer = source->createWriteSession();
-            if (!writer) return LocalMessagePersistenceResult{false, false, QStringLiteral("group_storage_unavailable")};
-            return write(*writer);
+            const auto result = writer ? write(*writer) :
+                LocalMessagePersistenceResult{false, false, QStringLiteral("message_storage_unavailable")};
+            // Account for the whole job, including an open failure before the
+            // write callback. Later successful ACK jobs cannot erase this error.
+            if (!result.ok && failureState) failureState->store(true);
+            return result;
         }));
 }
 
@@ -1105,28 +1361,37 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
 }
 
 bool RemoteIMApplication::createContactGroup(const QString& name) {
-    // 先落库再改内存：库里主键冲突（重名）是权威判据，内存不必自己再查一遍。
-    if (database_ && !database_->createContactGroup(name)) return false;
+    // Return admission from the cached list; storage failure is reported by the
+    // ordinary error signal. Do not perform a uniqueness SELECT on the owner.
+    if (database_ && !localMetadataReady_) return false;
     if (!state_.addContactGroup(name)) return false;
+    const QString clean = ContactGroups::normalize(name);
+    contactGroupEdits_.insert(clean);
+    queuePrivateMutation([clean](LocalMessageDatabase& writer) { return writer.createContactGroup(clean); });
     emit stateChanged();
     return true;
 }
 
 bool RemoteIMApplication::renameContactGroup(const QString& from, const QString& to) {
-    if (database_ && !database_->renameContactGroup(from, to)) return false;
+    if (database_ && !localMetadataReady_) return false;
     if (!state_.renameContactGroup(from, to)) return false;
+    contactGroupEdits_.insert(ContactGroups::normalize(from));
+    contactGroupEdits_.insert(ContactGroups::normalize(to));
+    queuePrivateMutation([from, to](LocalMessageDatabase& writer) { return writer.renameContactGroup(from, to); });
     emit stateChanged();
     return true;
 }
 
 void RemoteIMApplication::deleteContactGroup(const QString& name) {
-    if (database_) database_->deleteContactGroup(name);
+    contactGroupEdits_.insert(ContactGroups::normalize(name));
+    queuePrivateMutation([name](LocalMessageDatabase& writer) { return writer.deleteContactGroup(name); });
     state_.removeContactGroup(name);
     emit stateChanged();
 }
 
 void RemoteIMApplication::setContactGroup(const QString& userId, const QString& groupName) {
-    if (database_) database_->setContactGroup(userId, groupName);
+    contactGroupPeerEdits_.insert(userId);
+    queuePrivateMutation([userId, groupName](LocalMessageDatabase& writer) { return writer.setContactGroup(userId, groupName); });
     state_.setContactGroup(userId, groupName);
     emit stateChanged();
 }
@@ -1369,7 +1634,9 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
     if (database_) database_->setToolScope(requestedToolScope);
     acceptedFriendsLoaded_ = false;
     metadataReceipts_.clear();
-    firstMetadataRows_.clear();
+    metadataInsertionClaims_.clear();
+    announcedMessageEpochs_.clear();
+    pendingMetadataBatches_.clear();
     metadataCompletedSequence_ = 0;
     completedMetadataBatches_.clear();
     metadataPersistenceError_.clear();
@@ -1389,11 +1656,7 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
                 // Tool persistence errors may synchronously disconnect, reconnect
                 // or destroy the application through an errorMessage slot.
                 if (!self || !self->isToolContextCurrent(generation, scope)) return;
-                if (self->database_) {
-                    self->hasEarlierMessages_ = self->database_->loadRecentInto(self->state_, kConversationPreviewSize);
-                    self->loadRecentPeerHistory(self->state_.selectedPeerId());
-                    if (!self || !self->isToolContextCurrent(generation, scope)) return;
-                }
+                self->requestLocalMetadata();
             }
             emit self->connectionChanged(ok);
             if (!self || self->connectionGeneration_ != generation || self->disconnecting_ ||
@@ -1426,7 +1689,9 @@ void RemoteIMApplication::disconnectFromService(RemoteIMCompletion completion) {
     const QPointer<RemoteIMApplication> self(this);
     acceptedFriendsLoaded_ = false;
     metadataReceipts_.clear();
-    firstMetadataRows_.clear();
+    metadataInsertionClaims_.clear();
+    announcedMessageEpochs_.clear();
+    pendingMetadataBatches_.clear();
     drainIMHistoryFences();
     if (!self) return;
     client_->disconnectFromService([self](bool ok, const QString& error) {
@@ -1447,7 +1712,7 @@ void RemoteIMApplication::addContact(const QString& userId, const QString& displ
     state_.upsertContact(RemoteIMContact{userId, displayName});
     loadRecentPeerHistory(userId);
     state_.selectPeer(userId);
-    if (database_) database_->upsertContact(RemoteIMContact{userId, displayName});
+    persistContact(RemoteIMContact{userId, displayName});
     emit stateChanged();
 }
 
@@ -1504,6 +1769,9 @@ void RemoteIMApplication::setNicknameUpdater(
 void RemoteIMApplication::setAccountProfileProvider(std::function<AccountProfile()> provider) {
     messageQueryGeneration_->fetch_add(1);
     accountProfileProvider_ = std::move(provider);
+    // A profile replacement can retain the same SDK owner and file. Cancel its
+    // captured fences now instead of waiting for an old callback we suppress.
+    drainIMHistoryFences();
 }
 
 RemoteIMApplication::AccountProfile RemoteIMApplication::currentAccountProfile() const {
@@ -1726,7 +1994,7 @@ void RemoteIMApplication::refreshFriendList() {
                     current.displayName = displayName;
                     self->state_.upsertContact(current);
                     self->state_.setContactDisplayName(current.userId, displayName);
-                    if (self->database_) self->database_->upsertContact(current);
+                self->persistContact(current);
                 }
                 emit self->stateChanged();
                 if (self) emit self->acceptedFriendsChanged();
@@ -1808,7 +2076,7 @@ void RemoteIMApplication::decideFriendRequest(const QString& userId, bool accept
             if (!self) return;
             if (ok && accept) {
                 self->state_.upsertContact(RemoteIMContact{userId, userId});
-                if (self->database_) self->database_->upsertContact(RemoteIMContact{userId, userId});
+            self->persistContact(RemoteIMContact{userId, userId});
                 emit self->stateChanged();
             }
             if (completion) completion(ok, error);
@@ -1844,8 +2112,9 @@ void RemoteIMApplication::deleteContact(const QString& userId) {
             return;
         }
         ++historyPeerEpochs_[cleanUserId];
+        deletedContactIds_.insert(cleanUserId);
         state_.removeContactAndMessages(cleanUserId);
-        if (database_) database_->removeContactCascade(cleanUserId);
+        queuePrivateMutation([cleanUserId](LocalMessageDatabase& writer) { return writer.removeContactCascade(cleanUserId); });
         recentHistoryLoadedPeers_.remove(cleanUserId);
         historyPageCursors_.remove(cleanUserId);
         hasEarlierMessages_.remove(cleanUserId);
@@ -1859,7 +2128,7 @@ void RemoteIMApplication::clearMessagesWith(const QString& userId) {
     if (peerId.isEmpty()) return;
     state_.removeMessagesWith(peerId);
     toolEvents_->clearPeer(currentToolScope().toStdString(), peerId.toStdString());
-    if (database_) database_->removeMessagesForPeer(peerId);
+    queuePrivateMutation([peerId](LocalMessageDatabase& writer) { return writer.removeMessagesForPeer(peerId); });
     // Reject any queued read from before this clear; it must not reinsert rows.
     ++historyPeerEpochs_[peerId];
     recentHistoryLoadedPeers_.insert(peerId);
@@ -1917,9 +2186,9 @@ bool RemoteIMApplication::sendTextTo(const QString& peerId, const QString& text,
             // 发送成功且 SDK 给了稳定 id：内存与库同步换 id，漫游重投同一条消息
             // 时按主键去重（否则临时 UUID 与漫游 id 对不上，重启后会重复显示）。
             const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
+            if (effectiveId.isEmpty()) return;
             if (ok) {
-                state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-                if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+                updateMessageTime(effectiveId, receipt.createdAtMillis);
             }
             markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
             if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("文本消息发送失败") : error);
@@ -2169,12 +2438,27 @@ bool RemoteIMApplication::sendMachineMessageTo(const QString& peerId, RemoteIMMe
                     return;
                 }
                 const QString effective = self->adoptRemoteMessageId(localId, ok ? receipt.remoteMessageId : QString());
+                if (effective.isEmpty()) {
+                    if (completion) completion(false, QStringLiteral("会话已改变"), {});
+                    return;
+                }
                 if (ok) {
-                    self->state_.updateMessageTime(effective, receipt.createdAtMillis);
-                    if (self->database_) self->database_->updateMessageTime(effective, receipt.createdAtMillis);
+                    self->updateMessageTime(effective, receipt.createdAtMillis);
                 }
                 self->markMessage(effective, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
-                if (completion) completion(ok, error, receipt);
+                const auto storage = self->privateMessageOwners_.value(effective).storageFailed;
+                self->queuePersistence([storage](LocalMessageDatabase&) {
+                    return LocalMessagePersistenceResult{!storage->load(), false,
+                        storage->load() ? QStringLiteral("private_persistence_failed") : QString()};
+                }, [self, account, generation, effective, ok, error, receipt, completion](const auto& saved) {
+                    if (!self) return;
+                    if (!self->connectionReady() || generation != self->connectionGeneration_ ||
+                        self->client_->currentAccount() != account || !self->isPrivateMessageCurrent(effective)) {
+                        if (completion) completion(false, QStringLiteral("账号或会话已改变"), {});
+                    } else if (!saved.ok) {
+                        if (completion) completion(false, QStringLiteral("消息未能完整保存到本地"), {});
+                    } else if (completion) completion(ok, error, receipt);
+                }, {}, storage);
             });
         });
     return true;
@@ -2221,8 +2505,7 @@ void RemoteIMApplication::sendDiagnosticTo(const QString& peerId, const QString&
             }
             const auto effectiveId = self->adoptRemoteMessageId(id, ok ? receipt.remoteMessageId : QString());
             if (ok) {
-                self->state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-                if (self->database_) self->database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+                self->updateMessageTime(effectiveId, receipt.createdAtMillis);
             }
             self->markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
             if (completion) completion(ok);
@@ -2271,8 +2554,7 @@ int RemoteIMApplication::broadcastText(const QStringList& peerIds, const QString
             const QString effectiveId =
                 adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
             if (ok) {
-                state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-                if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+                updateMessageTime(effectiveId, receipt.createdAtMillis);
             } else {
                 failed->append(peerId);
             }
@@ -2299,8 +2581,7 @@ bool RemoteIMApplication::forwardMessage(const RemoteIMMessage& source,
             const QString effectiveId =
                 adoptRemoteMessageId(localId, ok ? receipt.remoteMessageId : QString());
             if (ok) {
-                state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-                if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+                updateMessageTime(effectiveId, receipt.createdAtMillis);
             }
             markMessage(effectiveId,
                         ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
@@ -2401,9 +2682,9 @@ void RemoteIMApplication::sendApprovalDecision(const QString& token,
             bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
             const QString effectiveId = adoptRemoteMessageId(
                 messageId, ok ? receipt.remoteMessageId : QString());
+            if (effectiveId.isEmpty()) return;
             if (ok) {
-                state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-                if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+                updateMessageTime(effectiveId, receipt.createdAtMillis);
             }
             markMessage(
                 effectiveId,
@@ -2437,9 +2718,9 @@ bool RemoteIMApplication::sendImageTo(const QString& peerId, const QString& loca
     RemoteIMSendCompletion onDone =
         [this, messageId = message.id](bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
         const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
+        if (effectiveId.isEmpty()) return;
         if (ok) {
-            state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-            if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+            updateMessageTime(effectiveId, receipt.createdAtMillis);
         }
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("图片消息发送失败") : error);
@@ -2478,9 +2759,9 @@ bool RemoteIMApplication::sendFileTo(const QString& peerId, const QString& local
     RemoteIMSendCompletion onDone =
         [this, messageId = message.id](bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
         const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
+        if (effectiveId.isEmpty()) return;
         if (ok) {
-            state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-            if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+            updateMessageTime(effectiveId, receipt.createdAtMillis);
         }
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("文件消息发送失败") : error);
@@ -2553,9 +2834,9 @@ bool RemoteIMApplication::sendVideoTo(const QString& peerId, const QString& loca
     RemoteIMSendCompletion onDone =
         [this, messageId = message.id](bool ok, const QString& error, const RemoteIMSendReceipt& receipt) {
         const QString effectiveId = adoptRemoteMessageId(messageId, ok ? receipt.remoteMessageId : QString());
+        if (effectiveId.isEmpty()) return;
         if (ok) {
-            state_.updateMessageTime(effectiveId, receipt.createdAtMillis);
-            if (database_) database_->updateMessageTime(effectiveId, receipt.createdAtMillis);
+            updateMessageTime(effectiveId, receipt.createdAtMillis);
         }
         markMessage(effectiveId, ok ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Failed);
         if (!ok) emit errorMessage(error.isEmpty() ? QStringLiteral("视频消息发送失败") : error);
@@ -2573,22 +2854,75 @@ void RemoteIMApplication::sendVoicePlaceholder() {
 }
 
 void RemoteIMApplication::markMessage(const QString& messageId, RemoteIMMessageStatus status) {
-    state_.updateMessageStatus(messageId, status);
-    if (database_) database_->updateMessageStatus(messageId, status);
-    emit stateChanged();
+    if (!isPrivateMessageCurrent(messageId)) return;
+    const auto storage = privateMessageOwners_.value(messageId).storageFailed;
+    queuePrivateMutation([messageId, status, storage](LocalMessageDatabase& writer) {
+        const bool ok = writer.updateMessageStatus(messageId, status);
+        if (!ok) storage->store(true);
+        return ok;
+    }, [this, messageId, status, storage](const LocalMessagePersistenceResult& result) {
+        if (!isPrivateMessageCurrent(messageId)) return;
+        state_.updateMessageStatus(messageId, result.ok && !storage->load() ? status : RemoteIMMessageStatus::Failed);
+        emit stateChanged();
+    }, storage);
+}
+
+bool RemoteIMApplication::isPrivateMessageCurrent(const QString& messageId) const {
+    const auto it = privateMessageOwners_.constFind(messageId);
+    if (it == privateMessageOwners_.cend()) return false;
+    const auto current = currentAccountProfile();
+    return it->connection == connectionGeneration_ && it->query == messageQueryGeneration_->load() &&
+        it->peerEpoch == historyPeerEpochs_.value(it->peer) && current.loggedIn == it->profile.loggedIn &&
+        current.accountId == it->profile.accountId && current.imUserId == it->profile.imUserId;
+}
+
+void RemoteIMApplication::updateMessageTime(const QString& messageId, qint64 createdAtMillis) {
+    if (!isPrivateMessageCurrent(messageId)) return;
+    const auto storage = privateMessageOwners_.value(messageId).storageFailed;
+    queuePrivateMutation([messageId, createdAtMillis, storage](LocalMessageDatabase& writer) {
+        const bool ok = writer.updateMessageTime(messageId, createdAtMillis);
+        if (!ok) storage->store(true);
+        return ok;
+    }, [this, messageId, createdAtMillis](const LocalMessagePersistenceResult& result) {
+        if (result.ok && isPrivateMessageCurrent(messageId)) state_.updateMessageTime(messageId, createdAtMillis);
+    }, storage);
 }
 
 QString RemoteIMApplication::adoptRemoteMessageId(const QString& localId, const QString& remoteMessageId) {
+    if (!isPrivateMessageCurrent(localId)) return {};
     if (remoteMessageId.isEmpty() || remoteMessageId == localId) return localId;
-    state_.adoptMessageId(localId, remoteMessageId);
-    if (database_) database_->adoptMessageId(localId, remoteMessageId);
+    privateMessageOwners_.insert(remoteMessageId, privateMessageOwners_.value(localId));
+    const auto storage = privateMessageOwners_.value(localId).storageFailed;
+    queuePrivateMutation([localId, remoteMessageId, storage](LocalMessageDatabase& writer) {
+        const bool ok = writer.adoptMessageId(localId, remoteMessageId);
+        if (!ok) storage->store(true);
+        return ok;
+    }, [this, localId, remoteMessageId](const LocalMessagePersistenceResult& result) {
+        if (result.ok && isPrivateMessageCurrent(localId)) state_.adoptMessageId(localId, remoteMessageId);
+    }, storage);
     return remoteMessageId;
 }
 
 void RemoteIMApplication::persistMessage(const RemoteIMMessage& message) {
+    const QString peer = peerOf(message);
+    const auto storage = std::make_shared<std::atomic_bool>(false);
+    privateMessageOwners_[message.id] = {connectionGeneration_, messageQueryGeneration_->load(),
+                                       historyPeerEpochs_.value(peer), peer, currentAccountProfile(), storage};
     if (!database_) return;
-    database_->upsertContact(RemoteIMContact{peerOf(message), peerOf(message)});
-    database_->insertMessageIfAbsent(message, peerOf(message));
+    queuePersistence([message, peer, storage](LocalMessageDatabase& writer) {
+        if (!writer.upsertContact(RemoteIMContact{peer, peer})) {
+            storage->store(true);
+            return LocalMessagePersistenceResult{false, false, QStringLiteral("contact_persistence_failed")};
+        }
+        const auto result = writer.persistMessageMetadata(message, peer);
+        if (!result.ok) storage->store(true);
+        return result;
+    }, [this, id = message.id](const LocalMessagePersistenceResult& result) {
+        if (!result.ok && isPrivateMessageCurrent(id)) {
+            state_.updateMessageStatus(id, RemoteIMMessageStatus::Failed);
+            emit stateChanged();
+        }
+    }, QStringLiteral("消息未能保存到本地，请检查存储空间后重试。"), storage);
 }
 
 // 作用：连接 IM 客户端信号与应用状态更新入口。
@@ -2608,7 +2942,7 @@ void RemoteIMApplication::bindClientSignals() {
             state_.upsertContact(current);
             if (!accountName.isEmpty())
                 state_.setContactDisplayName(current.userId, accountName);
-            if (database_) database_->upsertContact(current);
+            persistContact(current);
         }
         if (shouldSelectFirstContact && !contacts.isEmpty()) {
             loadRecentPeerHistory(contacts.first().userId);
@@ -2659,17 +2993,7 @@ void RemoteIMApplication::bindClientSignals() {
     connect(client_.get(), &RemoteIMClient::liveMessageAnnounced, this, &RemoteIMApplication::announceIMMetadata);
     connect(client_.get(), &RemoteIMClient::liveMessageReady, this, &RemoteIMApplication::readyIMMetadata);
     connect(client_.get(), &RemoteIMClient::liveMessageFailed, this, &RemoteIMApplication::failIMMetadata);
-    connect(client_.get(), &RemoteIMClient::liveMetadataBatchFinished, this, [this](quint64 sequence, bool parsed, quint64 generation) {
-        RemoteIMClient::LiveMetadataBoundary boundary;
-        client_->withLiveMetadataBoundary([&](auto value) { boundary = value; });
-        if (!connectionReady() || (generation && generation != boundary.generation)) return;
-        if (!parsed) metadataPersistenceError_ = QStringLiteral("Raw IM metadata could not be parsed");
-        // Nested Qt event loops can finish a later parsed batch first. A fence
-        // advances only over a contiguous prefix, never over a missing raw row.
-        if (sequence > metadataCompletedSequence_) completedMetadataBatches_.insert(sequence);
-        while (completedMetadataBatches_.remove(metadataCompletedSequence_ + 1)) ++metadataCompletedSequence_;
-        drainIMHistoryFences();
-    });
+    connect(client_.get(), &RemoteIMClient::liveMetadataBatchFinished, this, &RemoteIMApplication::finishIMMetadataBatch);
     connect(client_.get(), &RemoteIMClient::activityReceived, this,
             [this](const QString& fromUserId, const RemoteIMActivitySignal& signal) {
         applyActivity(fromUserId, signal);
@@ -2809,7 +3133,7 @@ bool RemoteIMApplication::applyToolCard(const QString& scope, const QString& pee
         return true;
     }
     state_.upsertContact(RemoteIMContact{peer, peer});
-    if (database_) database_->upsertContact(RemoteIMContact{peer, peer});
+    persistContact(RemoteIMContact{peer, peer});
     state_.upsertToolCard(card, live, receipt.inserted);
     return true;
 }
@@ -2846,8 +3170,6 @@ void RemoteIMApplication::ingestToolFrame(const RemoteIMMessage& message, bool l
 void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages, bool live) {
     const QPointer<RemoteIMApplication> lifetime(this);
     const quint64 generation = connectionGeneration_;
-    const bool shouldSelectFirstPeer = state_.selectedPeerId().isEmpty();
-    QString firstPeerId;
     for (const RemoteIMMessage& message : messages) {
         if (message.hasToolFrame) {
             ingestToolFrame(message, live);
@@ -2867,30 +3189,46 @@ void RemoteIMApplication::ingestMessages(const QList<RemoteIMMessage>& messages,
         }
         const QString peerId = peerOf(message);
         if (peerId.isEmpty()) continue;
-        if (firstPeerId.isEmpty()) firstPeerId = peerId;
-        state_.upsertContact(RemoteIMContact{peerId, peerId});
-        // 首次入库才算「新消息」。漫游和实时两条路会投递同一条消息，
-        // 没有库时退化成「实时的都算新」——那种模式下本来也没有历史可重复。
-        bool firstTimeSeen = true;
-        const bool metadataInserted = live && firstMetadataRows_.remove(message.id);
-        if (database_) {
-            database_->upsertContact(RemoteIMContact{peerId, peerId});
-            firstTimeSeen = database_->insertMessageIfAbsent(message, peerId);
-            firstTimeSeen = firstTimeSeen || metadataInserted;
-        }
-        if (live) {
-            state_.appendLiveMessage(message);
-            // 自己发出去的消息不通知；漫游/历史恢复也不通知（live=false 走不到这里）。
-            if (firstTimeSeen && message.direction == RemoteIMMessageDirection::Incoming) {
-                emit incomingMessageArrived(peerId, message);
+        const auto announced = announcedMessageEpochs_.constFind(message.id);
+        if (announced != announcedMessageEpochs_.cend() && announced->first == peerId &&
+            announced->second != historyPeerEpochs_.value(peerId)) continue;
+        const auto query = messageQueryGeneration_->load();
+        const auto epoch = historyPeerEpochs_.value(peerId);
+        const auto profile = currentAccountProfile();
+        const auto claim = live ? metadataInsertionClaims_.value(message.id) : nullptr;
+        if (live) ++pendingPrivateDeliveries_[message.id];
+        queuePersistence([message, peerId](LocalMessageDatabase& writer) {
+            if (!writer.upsertContact(RemoteIMContact{peerId, peerId}))
+                return LocalMessagePersistenceResult{false, false, QStringLiteral("contact_persistence_failed")};
+            return writer.persistMessageMetadata(message, peerId);
+        }, [this, lifetime, generation, query, epoch, profile, peerId, message, live, claim](const auto& receipt) {
+            if (live) {
+                auto it = pendingPrivateDeliveries_.find(message.id);
+                if (it != pendingPrivateDeliveries_.end() && --it.value() == 0) pendingPrivateDeliveries_.erase(it);
             }
-        } else {
-            state_.appendMessageForRestore(message);
-        }
-    }
-    if (shouldSelectFirstPeer && !firstPeerId.isEmpty()) {
-        loadRecentPeerHistory(firstPeerId);
-        state_.selectPeer(firstPeerId);
+            const auto current = currentAccountProfile();
+            if (!receipt.ok || generation != connectionGeneration_ || query != messageQueryGeneration_->load() ||
+                epoch != historyPeerEpochs_.value(peerId) || current.loggedIn != profile.loggedIn ||
+                current.accountId != profile.accountId || current.imUserId != profile.imUserId) return;
+            bool fresh = receipt.inserted;
+            if (claim) {
+                fresh = claim->exchange(false) || fresh;
+                if (metadataInsertionClaims_.value(message.id) == claim) metadataInsertionClaims_.remove(message.id);
+            }
+            state_.upsertContact(RemoteIMContact{peerId, peerId});
+            if (live && fresh) state_.appendLiveMessage(message);
+            else state_.appendMessageForRestore(message);
+            if (state_.selectedPeerId().isEmpty()) {
+                loadRecentPeerHistory(peerId);
+                state_.selectPeer(peerId);
+            }
+            emit stateChanged();
+            if (!lifetime || generation != connectionGeneration_ || query != messageQueryGeneration_->load() ||
+                epoch != historyPeerEpochs_.value(peerId)) return;
+            if (live && fresh && message.direction == RemoteIMMessageDirection::Incoming)
+                emit incomingMessageArrived(peerId, message);
+        }, QStringLiteral("消息未能保存到本地，请检查存储空间后重试。"));
+        if (!lifetime) return;
     }
     emit stateChanged();
 }

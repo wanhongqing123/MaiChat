@@ -65,6 +65,17 @@ struct LocalGroupHistoryRows {
     QString errorCode;
 };
 
+// Immutable startup/list data only. Preparing it never mutates the owner's
+// ChatState, and a failed query is not an authoritative empty conversation list.
+struct LocalMessageStartupRows {
+    QStringList contactGroups;
+    QList<RemoteIMContact> contacts;
+    QList<RemoteIMMessage> previews;
+    QHash<QString, bool> hasEarlier;
+    QList<RemoteIMGroup> groups;
+    QString errorCode;
+};
+
 // Each request owns an independent read-only handle for its query. The source
 // database must remain alive through reader creation, which belongs on I/O too;
 // the opened reader then retains its own identity across source-owner changes.
@@ -73,6 +84,9 @@ public:
     ~LocalMessageSearchReader();
     LocalMessageSearchReader(const LocalMessageSearchReader&) = delete;
     LocalMessageSearchReader& operator=(const LocalMessageSearchReader&) = delete;
+    LocalMessageStartupRows startupRows(const QString& toolScope, int perPeerLimit,
+                                       const std::shared_ptr<std::atomic_bool>& canceled,
+                                       QDeadlineTimer deadline) const;
     // Full presentation DTOs use the same indexed query/decoder as ordinary
     // history loading. Invoke on preparation I/O, not on a QWidget thread.
     LocalHistoryRows historyPage(const QString& peer, const QString& toolScope,
@@ -116,7 +130,8 @@ public:
     LocalMessageDatabase& operator=(const LocalMessageDatabase&) = delete;
 
     bool isOpen() const;
-    // Attached writer identity only; does not open/read history on the UI thread.
+    // Immutable attached identity only; no stat/file-control/query on the owner.
+    // Worker session opens separately validate that this source has not moved.
     QString historyDatabasePath() const;
     LocalMessagePersistenceResult persistMessageMetadata(const RemoteIMMessage& message,
                                                          const QString& peer);
@@ -165,7 +180,7 @@ public:
                                               const QString& beforeId,
                                               int limit) const;
 
-    void upsertContact(const RemoteIMContact& contact);
+    bool upsertContact(const RemoteIMContact& contact);
 
     // ---- 联系人分组 ----
     // 分组是纯本地概念（联系人本身就不跨端同步）。空串表示未分组。
@@ -177,23 +192,23 @@ public:
     // 事务内改组名并把成员一起迁过去。目标名不合法或已存在则返回 false。
     bool renameContactGroup(const QString& from, const QString& to);
     // 事务内先把成员置为未分组再删组——绝不删联系人。
-    void deleteContactGroup(const QString& name);
+    bool deleteContactGroup(const QString& name);
     // 把联系人移入分组；groupName 为空串即移出到未分组。
     // 分组不存在则当作未分组处理，不会凭空造出一个组。
-    void setContactGroup(const QString& userId, const QString& groupName);
+    bool setContactGroup(const QString& userId, const QString& groupName);
     // 删除联系人并级联删除与该 peer 的全部消息。
-    void removeContactCascade(const QString& userId);
+    bool removeContactCascade(const QString& userId);
     // 仅删除与该 peer 的全部消息（联系人保留）。
-    void removeMessagesForPeer(const QString& userId);
+    bool removeMessagesForPeer(const QString& userId);
 
     // 以消息 id 为主键 INSERT OR IGNORE；返回是否真的插入（false=已存在，
     // 供 SDK 漫游合并去重）。peer 为会话对端（按方向由调用方计算）。
     bool insertMessageIfAbsent(const RemoteIMMessage& message, const QString& peer);
-    void updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status);
-    void updateMessageTime(const QString& messageId, qint64 createdAtMillis);
+    bool updateMessageStatus(const QString& messageId, RemoteIMMessageStatus status);
+    bool updateMessageTime(const QString& messageId, qint64 createdAtMillis);
     // 出站消息发送成功后把临时 UUID 主键换成 SDK 稳定 id；若稳定 id 已存在
     //（漫游先落库），删除旧临时行。
-    void adoptMessageId(const QString& oldId, const QString& newId);
+    bool adoptMessageId(const QString& oldId, const QString& newId);
 
     QList<RemoteIMGroup> groups() const;
     bool upsertGroup(const RemoteIMGroup& group);
@@ -222,6 +237,7 @@ private:
     // 句柄由本对象独占；语句不跨方法逃逸。与原 Qt SQL 对象一样，调用方须串行使用。
     // 初始化/增量迁移失败时关闭句柄，isOpen() 不会把半迁移的库报告为可用。
     sqlite3* db_ = nullptr;
+    QString attachedDatabasePath_;
     QString searchIdentity_;
     QString toolScope_;
 };

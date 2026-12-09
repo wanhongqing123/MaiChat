@@ -528,6 +528,9 @@ void MaiChatHostToolsTest::readsContactsMessagesSearchAndUnreadState() {
   fake->emitIncomingText(QStringLiteral("bob"),
                          QStringLiteral("please review release"));
 
+  // The deferred startup snapshot follows these accepted setup writes on the
+  // shared persistence queue; readiness observes their committed rows.
+  QTRY_VERIFY(app.localMetadataReady());
   MaiToolRegistry registry;
   registerMaiChatHostTools(registry, app);
   MaiToolContext context;
@@ -587,6 +590,7 @@ void MaiChatHostToolsTest::searchesPersistedHistoryOutsidePreviewAndOpenConversa
   }
   RemoteIMApplication app(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                           std::make_unique<LocalMessageDatabase>(path));
+  QTRY_VERIFY(app.localMetadataReady());
   QCOMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 1);
   MaiToolRegistry registry;
   registerMaiChatHostTools(registry, app);
@@ -839,6 +843,7 @@ void MaiChatHostToolsTest::databaseQueryDoesNotWaitForTheGlobalThreadPool() {
                           std::make_unique<LocalMessageDatabase>(directory.filePath(QStringLiteral("messages.sqlite"))));
   app.addContact(QStringLiteral("alice"), QStringLiteral("Alice"));
   fake->emitIncomingText(QStringLiteral("alice"), QStringLiteral("needle"));
+  QTRY_VERIFY(app.localMetadataReady());
   auto* global = QThreadPool::globalInstance();
   const int originalThreads = global->maxThreadCount();
   QSemaphore entered;
@@ -875,6 +880,9 @@ void MaiChatHostToolsTest::messageQueryChecksCancellationBeforePublishing() {
   QVERIFY(directory.isValid());
   RemoteIMApplication app(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                           std::make_unique<LocalMessageDatabase>(directory.filePath(QStringLiteral("messages.sqlite"))));
+  // Finish startup before installing the provider that measures only query
+  // capture/publication. Its exact two-read cancellation boundary stays intact.
+  QTRY_VERIFY(app.localMetadataReady());
   MaiToolRegistry registry;
   registerMaiChatHostTools(registry, app);
   std::atomic_bool canceled{false};
@@ -912,6 +920,9 @@ void MaiChatHostToolsTest::blockedApplicationQueueDoesNotHoldMessageQueries() {
   QVERIFY(directory.isValid());
   RemoteIMApplication app(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                           std::make_unique<LocalMessageDatabase>(directory.filePath(QStringLiteral("messages.sqlite"))));
+  // Setup may use the application queue; the measurement below deliberately
+  // stalls it and must still observe zero database-path identity reads.
+  QTRY_VERIFY(app.localMetadataReady());
   int profileReads = 0;
   auto profile = [&] {
     ++profileReads;

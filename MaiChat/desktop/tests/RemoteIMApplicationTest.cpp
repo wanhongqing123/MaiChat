@@ -36,6 +36,55 @@
 #include "storage/LocalMessageDatabase.h"
 
 namespace {
+// Owned transport exposes the raw boundary without a SDK, network, credentials
+// or downloads. Its DTOs exercise the application's real persistence/fence path.
+class OwnedMetadataTransport final : public RemoteIMClient {
+public:
+    RemoteDiagnostics::AccountTag currentAccount() const override { return account; }
+    bool hasExplicitLiveReadiness() const override { return true; }
+    void withLiveMetadataBoundary(const std::function<void(LiveMetadataBoundary)>& publish) override {
+        publish({7, sequence});
+    }
+    void connectToService(int sdk, const QString& user, const QString&, RemoteIMCompletion done) override {
+        account = {quint64(sdk), user};
+        if (done) done(true, {});
+    }
+    void disconnectFromService(RemoteIMCompletion done) override {
+        account = {};
+        if (done) done(true, {});
+    }
+    void deleteContact(const QString&, RemoteIMCompletion done) override { if (done) done(true, {}); }
+    void joinedGroups(RemoteIMGroupsCompletion done) override { if (done) done(true, {}, {}); }
+    void sendText(const QString&, const QString&, RemoteIMSendCompletion done) override {
+        if (done) done(false, QStringLiteral("unused_owned_transport_operation"), {});
+    }
+    void sendImage(const QString&, const QString&, RemoteIMSendCompletion done) override {
+        if (done) done(false, QStringLiteral("unused_owned_transport_operation"), {});
+    }
+    void sendVoice(const QString&, const QString&, int, RemoteIMCompletion done) override {
+        if (done) done(false, QStringLiteral("unused_owned_transport_operation"));
+    }
+    void sendMachineTextWithQuote(const QString&, const QString&, const RemoteIMQuote&, bool,
+                                  RemoteIMSendCompletion done) override {
+        if (done) done(true, {}, {remoteSendId, 1700000000123LL});
+    }
+    quint64 sequence = 0;
+    QString remoteSendId;
+    RemoteDiagnostics::AccountTag account;
+};
+
+bool settleOwnedApplicationIo(RemoteIMApplication& app) {
+    // Test driver only: settle the bounded startup handoff/refresh before a
+    // fixture targets an exact later write-session open ordinal.
+    for (int pass = 0; pass < 4; ++pass) {
+        QCoreApplication::processEvents();
+        for (auto* pool : app.findChildren<QThreadPool*>())
+            if (!pool->waitForDone(5000)) return false;
+        QCoreApplication::processEvents();
+    }
+    return true;
+}
+
 // The product is fully asynchronous. This wait belongs only to the test driver,
 // with owned callback state so a timeout cannot leave dangling stack references.
 int loadHistoryForTest(RemoteIMApplication& app, const QString& peer) {
@@ -266,6 +315,15 @@ private slots:
     void olderRoamingMessageDoesNotSkipUnloadedLocalHistory();
     void historyPreparationKeepsTheUiResponsiveAndRejectsAClearedPage();
     void historyOpenObserverNormalizesOwnedPathSpellings();
+    void startupMetadataUsesWorkerSqlAndKeepsTheOwnerResponsive();
+    void privateIngressWaitsForDurabilityAndClearKeepsTheStoreEmpty();
+    void privateMetadataFenceWaitsForCommitAndRejectsStaleReceipts_data();
+    void privateMetadataFenceWaitsForCommitAndRejectsStaleReceipts();
+    void privateSendAckWaitsForDurability_data();
+    void privateSendAckWaitsForDurability();
+    void announcementObserverClearCannotReviveTheDurableRow();
+    void privateSendAccumulatesWorkerOpenFailures_data();
+    void privateSendAccumulatesWorkerOpenFailures();
     void lateGroupSdkHistoryCannotReviveChangedOwner_data();
     void lateGroupSdkHistoryCannotReviveChangedOwner();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
@@ -637,6 +695,7 @@ void RemoteIMApplicationTest::groupChatIsSeparateFromDirectMessagesAndSurvivesRe
     }
     RemoteIMApplication reopened(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                                  std::make_unique<LocalMessageDatabase>(path));
+    QTRY_VERIFY(reopened.localMetadataReady());
     QCOMPARE(reopened.groups().size(), 1);
     QTRY_COMPARE(reopened.groupMessages(reopened.groups().first().groupId).size(), 3);
     QVERIFY(reopened.chatState().messages().isEmpty());
@@ -1182,7 +1241,7 @@ void RemoteIMApplicationTest::mergesRoamingMessagesWithoutDuplicates() {
         // 同一条 SDK 消息重复投递（实时 + 漫游），按 id 只展示一次。
         emit fakeClient->messagesReceived({roamed});
         emit fakeClient->messagesReceived({roamed});
-        QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+        QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
     }
 
     // 重启后 SDK 再次漫游同一条消息：本地库已有，不重复。
@@ -1191,7 +1250,7 @@ void RemoteIMApplicationTest::mergesRoamingMessagesWithoutDuplicates() {
     RemoteIMApplication restarted(QStringLiteral("desktop-user"), std::move(client),
                                   std::make_unique<LocalMessageDatabase>(dbPath));
     emit fakeClient->messagesReceived({roamed});
-    QCOMPARE(restarted.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+    QTRY_COMPARE(restarted.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
 }
 
 void RemoteIMApplicationTest::cascadesLocalHistoryOnContactDeletion() {
@@ -1208,6 +1267,7 @@ void RemoteIMApplicationTest::cascadesLocalHistoryOnContactDeletion() {
 
     RemoteIMApplication restarted(QStringLiteral("desktop-user"), std::make_unique<FakeRemoteIMClient>(),
                                   std::make_unique<LocalMessageDatabase>(dbPath));
+    QTRY_VERIFY(restarted.localMetadataReady());
     QVERIFY(restarted.chatState().messagesWith(QStringLiteral("phone-user")).isEmpty());
     QVERIFY(restarted.chatState().contacts().isEmpty());
 }
@@ -1222,6 +1282,7 @@ void RemoteIMApplicationTest::adoptsSentRemoteIdSoRoamingDoesNotDuplicate() {
                                 std::make_unique<LocalMessageDatabase>(dbPath));
         app.addContact(QStringLiteral("phone-user"), QStringLiteral("iPhone"));
         app.sendText(QStringLiteral("hello"));
+        QTRY_VERIFY(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id.startsWith(QStringLiteral("fake-remote-")));
         const QList<RemoteIMMessage> messages = app.chatState().messagesWith(QStringLiteral("phone-user"));
         QCOMPARE(messages.size(), 1);
         adoptedId = messages.first().id;
@@ -1244,7 +1305,7 @@ void RemoteIMApplicationTest::adoptsSentRemoteIdSoRoamingDoesNotDuplicate() {
     roamed.createdAtMillis = 1;
     roamed.text = QStringLiteral("hello");
     emit fakeClient->messagesReceived({roamed});
-    QCOMPARE(restarted.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+    QTRY_COMPARE(restarted.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
 }
 
 void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
@@ -1274,8 +1335,8 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(dbPath));
     // 登录时每个未打开会话只恢复最后一条预览，不解析所有会话的历史正文。
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
              QStringLiteral("phone-user-m450"));
     QVERIFY(app.hasEarlierMessages(QStringLiteral("phone-user")));
@@ -1284,7 +1345,7 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
              QStringLiteral("phone-user-m411"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
     // 漫游重复最后一条不增加消息；反复切换复用已加载页，不叠加或重置历史。
     const RemoteIMMessage last = app.chatState().messagesWith(QStringLiteral("phone-user")).last();
     emit fakeClient->messagesReceived({last});
@@ -1317,10 +1378,11 @@ void RemoteIMApplicationTest::initialRoamingSelectionLoadsRecentLocalPage() {
     auto* fake = client.get();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
+    QTRY_VERIFY(app.localMetadataReady());
     const auto preview = app.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(preview.size(), 1);
     emit fake->messagesReceived(preview);
-    QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
+    QTRY_COMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
     QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id, QStringLiteral("m46"));
 }
@@ -1344,7 +1406,9 @@ void RemoteIMApplicationTest::historyPreparationKeepsTheUiResponsiveAndRejectsAC
     });
     const auto releaseOnFailure = qScopeGuard([&] {
         gate->release();
-        pool->waitForDone();
+        // Startup and clear also own persistence sessions now. Their SQLite
+        // handles must close before this stack-owned forwarding VFS disappears.
+        for (auto* ownedPool : app.findChildren<QThreadPool*>()) ownedPool->waitForDone();
         opens.report();
     });
     QTRY_VERIFY(started->load());
@@ -1387,6 +1451,395 @@ void RemoteIMApplicationTest::historyOpenObserverNormalizesOwnedPathSpellings() 
             HistoryOpenProbe::key(QStringLiteral("/owned/async-history.db"), false));
 }
 
+void RemoteIMApplicationTest::startupMetadataUsesWorkerSqlAndKeepsTheOwnerResponsive() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-startup.db"));
+    QVERIFY(seedPagedHistory(path));
+    OwnedImSqlProbe sql(path);
+    auto database = std::make_unique<LocalMessageDatabase>(path);
+    HistoryOpenProbe opens(path);
+    QVERIFY(opens.registered);
+    sql.heldSql = "from contact_groups";
+    sql.hold.store(true);
+    sql.enabled.store(true);
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(), std::move(database));
+    const auto finish = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+        opens.report();
+    });
+    QCOMPARE(sql.ownerReads.load(), 0);
+    QCOMPARE(opens.ownerOpens.load(), 0);
+    QTRY_VERIFY(sql.entered.available() > 0);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    QEventLoop loop;
+    QTimer::singleShot(60, &loop, &QEventLoop::quit);
+    heartbeat.start();
+    loop.exec();
+    QVERIFY(ticks >= 4);
+    QVERIFY(app.chatState().contacts().isEmpty());
+    sql.release.release();
+    QTRY_COMPARE(app.chatState().messagesWith("phone-user").size(), 1);
+    QVERIFY(sql.workerReads.load() > 0);
+    QVERIFY(opens.workerOpens.load() > 0);
+}
+
+void RemoteIMApplicationTest::privateIngressWaitsForDurabilityAndClearKeepsTheStoreEmpty() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-private-write.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    OwnedImSqlProbe sql(path);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    const auto finish = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    app.connectToService(123456, "owned-unused-signature");
+    QTRY_VERIFY(app.connectionReady());
+    app.addContact("peer", "Owned peer");
+    app.addContact("selected", "Owned selection");
+    app.selectPeer("selected");
+    QSignalSpy persisted(&app, &RemoteIMApplication::sessionImMessagePersisted);
+    QSignalSpy ready(&app, &RemoteIMApplication::sessionImMessageReady);
+    QSignalSpy incoming(&app, &RemoteIMApplication::incomingMessageArrived);
+    sql.heldSql = "insert or ignore into messages";
+    sql.hold.store(true);
+    sql.enabled.store(true);
+    RemoteIMMessage row;
+    row.id = "owned-private-durable";
+    row.fromUserId = "peer";
+    row.toUserId = "owner";
+    row.text = "Owned source bytes";
+    row.direction = RemoteIMMessageDirection::Incoming;
+    row.createdAtMillis = 1700000000000LL;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    emit fake->liveMessagesReceived({row});
+    QVERIFY(elapsed.elapsed() < 40);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QTRY_VERIFY(sql.entered.available() > 0);
+    QCOMPARE(persisted.size(), 0);
+    QCOMPARE(ready.size(), 0);
+    QCOMPARE(incoming.size(), 0);
+    int ticks = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&] { ++ticks; });
+    QEventLoop loop;
+    QTimer::singleShot(60, &loop, &QEventLoop::quit);
+    heartbeat.start();
+    loop.exec();
+    QVERIFY(ticks >= 4);
+    app.clearMessagesWith("peer");
+    sql.release.release();
+    auto* writes = app.findChild<QThreadPool*>(QStringLiteral("messagePersistencePool"));
+    QVERIFY(writes);
+    QVERIFY(writes->waitForDone(5000));
+    QCoreApplication::processEvents();
+    QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    QCOMPARE(app.chatState().unreadCount("peer"), 0);
+    QCOMPARE(ready.size(), 0);
+    QCOMPARE(incoming.size(), 0);
+    LocalMessageDatabase independent(path);
+    QCOMPARE(independent.loadRecentMessages("peer", 10).size(), 0);
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    QVERIFY(sql.workerWrites.load() > 0);
+}
+
+void RemoteIMApplicationTest::privateMetadataFenceWaitsForCommitAndRejectsStaleReceipts_data() {
+    QTest::addColumn<QString>("scenario");
+    QTest::newRow("durable-early-ready-and-duplicate") << QStringLiteral("duplicate");
+    QTest::newRow("failed-storage-does-not-announce-ready") << QStringLiteral("reject");
+    QTest::newRow("accepted-original-file-rejects-new-owner-ui") << QStringLiteral("owner");
+}
+
+void RemoteIMApplicationTest::privateMetadataFenceWaitsForCommitAndRejectsStaleReceipts() {
+    QFETCH(QString, scenario);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-metadata-fence.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    OwnedImSqlProbe sql(path);
+    auto client = std::make_unique<OwnedMetadataTransport>();
+    auto* transport = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    QString account = QStringLiteral("first");
+    const auto installProfile = [&] {
+        app.setAccountProfileProvider([&] {
+            return RemoteIMApplication::AccountProfile{true, account, QStringLiteral("owner"), {}, {}, {}};
+        });
+    };
+    installProfile();
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("peer", "Owned peer");
+    app.addContact("selected", "Owned selection");
+    const auto cleanup = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    QSignalSpy persisted(&app, &RemoteIMApplication::sessionImMessagePersisted);
+    QSignalSpy ready(&app, &RemoteIMApplication::sessionImMessageReady);
+    QSignalSpy incoming(&app, &RemoteIMApplication::incomingMessageArrived);
+    sql.heldSql = "insert or ignore into messages";
+    sql.hold.store(scenario != "reject");
+    sql.rejectMessages.store(scenario == "reject");
+    sql.enabled.store(true);
+    RemoteIMMessage row;
+    row.id = "owned-metadata-row";
+    row.fromUserId = "peer";
+    row.toUserId = "owner";
+    row.text = "Owned raw source";
+    row.direction = RemoteIMMessageDirection::Incoming;
+    row.status = RemoteIMMessageStatus::Received;
+    row.createdAtMillis = 1700000000000LL;
+    transport->sequence = 1;
+    emit transport->liveMessageAnnounced(901, row, 1, 7);
+    emit transport->liveMessageReady(901, row); // readiness arrives before commit
+    emit transport->liveMessagesReceived({row, row});
+    emit transport->liveMetadataBatchFinished(1, true, 7);
+    const auto source = app.imHistorySource("peer");
+    QVERIFY(source.has_value());
+    bool fenced = false;
+    bool fenceOk = false;
+    app.awaitIMHistoryMetadataFence(*source, {}, [&](bool ok, const QString&) {
+        fenced = true;
+        fenceOk = ok;
+    });
+    bool heldFreshFinished = false;
+    bool heldFreshOk = false;
+    QString heldFreshError;
+    QVERIFY(!fenced);
+    if (scenario != "reject") {
+        QTRY_VERIFY(sql.entered.available() > 0);
+        QCOMPARE(persisted.size(), 0);
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(incoming.size(), 0);
+        QVERIFY(!fenced);
+        if (scenario == "owner") {
+            account = QStringLiteral("second");
+            installProfile();
+            const auto heldFreshSource = app.imHistorySource("peer");
+            QVERIFY(heldFreshSource.has_value());
+            app.awaitIMHistoryMetadataFence(*heldFreshSource, {}, [&](bool ok, const QString& error) {
+                heldFreshOk = ok;
+                heldFreshError = error;
+                heldFreshFinished = true;
+            });
+            // Process normal owner events while the actual first INSERT is
+            // still held. A fresh authority may not skip the accepted write.
+            QEventLoop window;
+            QTimer::singleShot(60, &window, &QEventLoop::quit);
+            window.exec();
+            QVERIFY(!heldFreshFinished);
+        }
+        sql.release.release();
+    }
+    QTRY_VERIFY(fenced);
+    QCOMPARE(fenceOk, scenario == "duplicate");
+    if (scenario == "duplicate") {
+        QTRY_COMPARE(ready.size(), 1);
+        QTRY_COMPARE(incoming.size(), 1);
+        QCOMPARE(persisted.size(), 1);
+        QVERIFY(persisted.first().at(1).toBool());
+        QVERIFY(persisted.first().at(2).toBool());
+        QCOMPARE(app.chatState().unreadCount("peer"), 1);
+        QCOMPARE(app.chatState().messageCountWith("peer"), 1);
+        emit transport->liveMessagesReceived({row});
+    } else if (scenario == "reject") {
+        QTRY_COMPARE(persisted.size(), 1);
+        QVERIFY(!persisted.first().at(1).toBool());
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(incoming.size(), 0);
+        QCOMPARE(app.chatState().unreadCount("peer"), 0);
+    }
+    auto* writes = app.findChild<QThreadPool*>(QStringLiteral("messagePersistencePool"));
+    QVERIFY(writes);
+    QVERIFY(writes->waitForDone(5000));
+    QCoreApplication::processEvents();
+    if (scenario == "owner") {
+        QTRY_VERIFY(heldFreshFinished);
+        QVERIFY2(heldFreshOk, qPrintable(heldFreshError));
+        QCOMPARE(persisted.size(), 0);
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(incoming.size(), 0);
+        QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    } else if (scenario == "duplicate") {
+        QCOMPARE(incoming.size(), 1);
+        QCOMPARE(app.chatState().unreadCount("peer"), 1);
+    }
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    sql.enabled.store(false); // independent inspection is the test driver
+    LocalMessageDatabase independent(path);
+    QCOMPARE(independent.loadRecentMessages("peer", 10).size(), scenario == "reject" ? 0 : 1);
+    if (scenario == "owner") {
+        const auto freshSource = app.imHistorySource("peer");
+        QVERIFY(freshSource.has_value());
+        bool freshFinished = false;
+        bool freshOk = false;
+        QString freshError;
+        app.awaitIMHistoryMetadataFence(*freshSource, {}, [&](bool ok, const QString& error) {
+            freshOk = ok;
+            freshError = error;
+            freshFinished = true;
+        });
+        QTRY_VERIFY(freshFinished);
+        QVERIFY2(freshOk, qPrintable(freshError));
+        QCOMPARE(persisted.size(), 0);
+        QCOMPARE(ready.size(), 0);
+        QCOMPARE(incoming.size(), 0);
+        QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+    }
+}
+
+void RemoteIMApplicationTest::privateSendAckWaitsForDurability_data() {
+    QTest::addColumn<bool>("reject");
+    QTest::newRow("durable-ack") << false;
+    QTest::newRow("storage-failure") << true;
+}
+
+void RemoteIMApplicationTest::privateSendAckWaitsForDurability() {
+    QFETCH(bool, reject);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-private-send.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    OwnedImSqlProbe sql(path);
+    RemoteIMApplication app("owner", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    const auto cleanup = qScopeGuard([&] {
+        sql.release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    app.addContact("peer", "Owned peer");
+    sql.heldSql = "insert or ignore into messages";
+    sql.hold.store(!reject);
+    sql.rejectMessages.store(reject);
+    sql.enabled.store(true);
+    app.sendText("Owned outgoing bytes");
+    QCOMPARE(app.chatState().messagesWith("peer").size(), 1);
+    if (!reject) {
+        QTRY_VERIFY(sql.entered.available() > 0);
+        QCOMPARE(app.chatState().messagesWith("peer").first().status, RemoteIMMessageStatus::Pending);
+        QVERIFY(!app.chatState().messagesWith("peer").first().id.startsWith("fake-remote-"));
+        sql.release.release();
+    }
+    QTRY_COMPARE(app.chatState().messagesWith("peer").first().status,
+                 reject ? RemoteIMMessageStatus::Failed : RemoteIMMessageStatus::Sent);
+    if (!reject) QVERIFY(app.chatState().messagesWith("peer").first().id.startsWith("fake-remote-"));
+    auto* writes = app.findChild<QThreadPool*>(QStringLiteral("messagePersistencePool"));
+    QVERIFY(writes);
+    QVERIFY(writes->waitForDone(5000));
+    QCOMPARE(sql.ownerWrites.load(), 0);
+    sql.enabled.store(false);
+    LocalMessageDatabase independent(path);
+    const auto rows = independent.loadRecentMessages("peer", 10);
+    QCOMPARE(rows.size(), reject ? 0 : 1);
+    if (!reject) {
+        QCOMPARE(rows.first().status, RemoteIMMessageStatus::Sent);
+        QCOMPARE(rows.first().id, app.chatState().messagesWith("peer").first().id);
+    }
+}
+
+void RemoteIMApplicationTest::announcementObserverClearCannotReviveTheDurableRow() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-reentrant-clear.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    auto client = std::make_unique<OwnedMetadataTransport>();
+    auto* transport = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("peer", "Owned peer");
+    QVERIFY(settleOwnedApplicationIo(app));
+    QSignalSpy persisted(&app, &RemoteIMApplication::sessionImMessagePersisted);
+    QSignalSpy ready(&app, &RemoteIMApplication::sessionImMessageReady);
+    QSignalSpy incoming(&app, &RemoteIMApplication::incomingMessageArrived);
+    int announcements = 0;
+    connect(&app, &RemoteIMApplication::sessionImMessageAnnounced, &app,
+        [&](quint64, const RemoteIMMessage& row, quint64, quint64) {
+            ++announcements;
+            app.clearMessagesWith(row.fromUserId);
+        });
+    RemoteIMMessage row;
+    row.id = "owned-announcement-clear-row";
+    row.fromUserId = "peer";
+    row.toUserId = "owner";
+    row.text = "Owned announcement bytes";
+    row.direction = RemoteIMMessageDirection::Incoming;
+    row.status = RemoteIMMessageStatus::Received;
+    transport->sequence = 1;
+    emit transport->liveMessageAnnounced(951, row, 1, 7);
+    // A delayed ready/visible callback still belongs to the pre-clear ingress.
+    emit transport->liveMessageReady(951, row);
+    emit transport->liveMessagesReceived({row});
+    emit transport->liveMetadataBatchFinished(1, true, 7);
+    QVERIFY(settleOwnedApplicationIo(app));
+    LocalMessageDatabase independent(path);
+    const auto durable = independent.loadRecentMessages("peer", 10);
+    qInfo() << "owned announcement/clear durable rows=" << durable.size();
+    QCOMPARE(durable.size(), 0);
+    QCOMPARE(announcements, 1);
+    QCOMPARE(ready.size(), 0);
+    QCOMPARE(incoming.size(), 0);
+    QCOMPARE(persisted.size(), 0);
+    QCOMPARE(app.chatState().messageCountWith("peer"), 0);
+}
+
+void RemoteIMApplicationTest::privateSendAccumulatesWorkerOpenFailures_data() {
+    QTest::addColumn<int>("rejectedOpen");
+    QTest::addColumn<bool>("stableRemoteId");
+    QTest::newRow("successful-open-control") << 0 << true;
+    QTest::newRow("first-message-session") << 1 << false;
+    QTest::newRow("adopt-id-session") << 2 << true;
+    QTest::newRow("time-session") << 3 << true;
+    QTest::newRow("status-session") << 4 << true;
+    QTest::newRow("barrier-session-control") << 5 << true;
+}
+
+void RemoteIMApplicationTest::privateSendAccumulatesWorkerOpenFailures() {
+    QFETCH(int, rejectedOpen);
+    QFETCH(bool, stableRemoteId);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("owned-send-open-failure.db"));
+    { LocalMessageDatabase database(path); QVERIFY(database.isOpen()); }
+    auto client = std::make_unique<OwnedMetadataTransport>();
+    auto* transport = client.get();
+    transport->remoteSendId = stableRemoteId ? QStringLiteral("owned-durable-remote-id") : QString();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    app.connectToService(123456, "owned-unused-signature");
+    app.addContact("peer", "Owned peer");
+    QVERIFY(settleOwnedApplicationIo(app));
+    HistoryOpenProbe opens(path);
+    QVERIFY(opens.registered);
+    opens.rejectWorkerWriteOrdinal.store(rejectedOpen);
+    const auto cleanup = qScopeGuard([&] {
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+        opens.report();
+    });
+    bool finished = false;
+    bool succeeded = false;
+    RemoteIMSendReceipt receipt;
+    QVERIFY(app.sendMachineTextTo("peer", "Owned machine bytes",
+        [&](bool ok, const QString&, const RemoteIMSendReceipt& value) {
+            succeeded = ok;
+            receipt = value;
+            finished = true;
+        }));
+    QTRY_VERIFY(finished);
+    QCOMPARE(succeeded, rejectedOpen == 0);
+    if (rejectedOpen) {
+        QVERIFY(opens.rejectedWorkerOpens.load() > 0);
+        QVERIFY(receipt.remoteMessageId.isEmpty());
+    } else {
+        QCOMPARE(opens.rejectedWorkerOpens.load(), 0);
+        QCOMPARE(receipt.remoteMessageId, transport->remoteSendId);
+    }
+    QCOMPARE(opens.ownerOpens.load(), 0);
+    QVERIFY(opens.workerWriteOpenAttempts.load() >= (stableRemoteId ? 5 : 4));
+}
+
 void RemoteIMApplicationTest::historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview() {
     QTemporaryDir directory;
     const QString path = directory.filePath("history-budget.db");
@@ -1409,6 +1862,7 @@ void RemoteIMApplicationTest::historyBudgetDoesNotLeaveTheNewestSelectionAtItsPr
     }
     RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
                             std::make_unique<LocalMessageDatabase>(path));
+    QTRY_VERIFY(app.localMetadataReady());
     auto* pool = app.findChild<QThreadPool*>();
     QVERIFY(pool);
     pool->setMaxThreadCount(1);
@@ -1437,7 +1891,7 @@ void RemoteIMApplicationTest::olderRoamingMessageDoesNotSkipUnloadedLocalHistory
     const auto oldest = database.loadMessagesBefore(QStringLiteral("phone-user"), 2, QStringLiteral("m2"), 1);
     QCOMPARE(oldest.size(), 1);
     emit fake->messagesReceived(oldest);
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 41);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 41);
     // A separately received old item is not the continuation cursor of the loaded DB page.
     QCOMPARE(loadHistoryForTest(app, QStringLiteral("phone-user")), 40);
     QVERIFY(app.hasEarlierMessages(QStringLiteral("phone-user")));
@@ -1455,7 +1909,7 @@ void RemoteIMApplicationTest::contactDeletionHydratesAutomaticallySelectedConver
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::make_unique<FakeRemoteIMClient>(),
                             std::make_unique<LocalMessageDatabase>(path));
     app.addContact(QStringLiteral("temporary-peer"), QStringLiteral("Temporary"));
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
     app.deleteContact(QStringLiteral("temporary-peer"));
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
     QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
@@ -1494,6 +1948,7 @@ void RemoteIMApplicationTest::sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrd
         message.id = id;
         emit fake->liveMessagesReceived({message});
     }
+    QTRY_COMPARE(app.chatState().messageCountWith(QStringLiteral("phone-user")), 62);
     all = app.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(all.at(60).id, QStringLiteral("z-live"));
     QCOMPARE(all.at(61).id, QStringLiteral("a-live"));
@@ -1521,6 +1976,8 @@ void RemoteIMApplicationTest::liveTiesKeepArrivalOrderDuringFirstHydration() {
     RemoteIMMessage next = message;
     next.id = QStringLiteral("a-live");
     emit fake->liveMessagesReceived({message, next});
+    QTRY_VERIFY(app.chatState().messageCountWith(QStringLiteral("phone-user")) >= 2 &&
+                app.chatState().messagesWith(QStringLiteral("phone-user")).last().id == QStringLiteral("a-live"));
     const auto all = app.chatState().messagesWith(QStringLiteral("phone-user"));
     QCOMPARE(all.at(all.size() - 2).id, QStringLiteral("z-live"));
     QCOMPARE(all.last().id, QStringLiteral("a-live"));
@@ -1589,6 +2046,7 @@ void RemoteIMApplicationTest::clearMessagesKeepsContactAndPersists() {
     // 重启后本地库里的消息同样已删，联系人保留。
     RemoteIMApplication restarted(QStringLiteral("desktop-user"), std::make_unique<FakeRemoteIMClient>(),
                                   std::make_unique<LocalMessageDatabase>(dbPath));
+    QTRY_VERIFY(restarted.localMetadataReady());
     QVERIFY(restarted.chatState().messagesWith(QStringLiteral("phone-user")).isEmpty());
     QCOMPARE(restarted.chatState().contacts().size(), 1);
     QCOMPARE(restarted.chatState().contacts().first().userId, QStringLiteral("phone-user"));
