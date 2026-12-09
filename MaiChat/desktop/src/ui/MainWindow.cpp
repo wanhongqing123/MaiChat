@@ -6197,6 +6197,9 @@ void MainWindow::rebuildMessageList(const QString &peerId,
   activityBubble_ = nullptr;
   const RemoteIMActivitySignal activity = app_.activityForPeer(peerId);
   renderedEmptyView_ = messages.isEmpty() && activity.activityId.isEmpty();
+  // A short conversation still ends at the composer. Keep spare viewport
+  // above its rows; the neutral empty-page illustration retains its own layout.
+  messageLayout_->setAlignment(renderedEmptyView_ ? Qt::Alignment{} : Qt::AlignBottom);
 
   if (renderedEmptyView_) {
     auto *emptyView = new QWidget(messageContainer_);
@@ -6263,7 +6266,9 @@ void MainWindow::rebuildMessageList(const QString &peerId,
       renderedApprovalIds.append(message.id);
     }
   }
-  messageLayout_->addStretch(1);
+  // Keep the zero-height tail slot used by incremental insertion/activity.
+  // A stretching tail would defeat bottom alignment for sparse conversations.
+  messageLayout_->addSpacing(0);
   reconcileImToolGroups(messages);
   updateActivityBubble();
 

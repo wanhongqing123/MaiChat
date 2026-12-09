@@ -305,6 +305,7 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void sparseConversationOpensAtTheLatestEdge();
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void foldedToolHistoryPrefetchesEarlierContext();
     void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
@@ -3261,6 +3262,51 @@ void MainWindowLayoutTest::sendsMultilineTextWithoutFlatteningReturns() {
 }
 
 // 发送消息的时间仍在正文末尾；成功态不再生成回执图标或在气泡右侧保留空位。
+// A short local conversation must end at the composer edge too. A tail
+// spacer cannot consume the viewport merely because the scroll range is zero.
+void MainWindowLayoutTest::sparseConversationOpensAtTheLatestEdge() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont fonts;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owned-layout-user", std::move(client));
+    app.addContact("a", "Owned A");
+    app.addContact("b", "Owned B");
+    app.addContact("empty", "Owned empty");
+    app.selectPeer("a");
+    fake->emitIncomingText("a", "Owned short local message");
+    MainWindow window(app);
+    window.resize(1280, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    QTest::qWait(100);
+    for (const QString& peer : {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("a")}) {
+        app.selectPeer(peer);
+        if (peer == "b") fake->emitIncomingText("b", "Owned other short message");
+        QTest::qWait(100);
+        const auto rows = scroll->widget()->findChildren<QWidget*>("messageRowIncoming");
+        QWidget* last = nullptr;
+        for (auto* row : rows) if (row->isVisible()) last = row;
+        QVERIFY(last);
+        const int bottom = last->mapTo(scroll->viewport(), QPoint(0, last->height())).y();
+        const int gap = scroll->viewport()->height() - bottom;
+        qInfo() << "sparse_latest_gap" << peer << gap << scroll->verticalScrollBar()->maximum();
+        QVERIFY2(gap <= UiZoom::s(24), qPrintable(QStringLiteral("Blank below latest: %1 px").arg(gap)));
+        const QString captures = qEnvironmentVariable("MAICHAT_LAYOUT_CAPTURE_DIR");
+        if (!captures.isEmpty()) {
+            QVERIFY(QDir().mkpath(captures));
+            QVERIFY(window.grab().save(captures + "/sparse-" + peer + ".png"));
+        }
+    }
+    app.selectPeer("empty");
+    QTest::qWait(100);
+    auto* emptyTitle = window.findChild<QLabel*>("emptyMessageTitle");
+    QVERIFY(emptyTitle);
+    QVERIFY(emptyTitle->mapTo(scroll->viewport(), QPoint()).y() < UiZoom::s(180));
+}
+
 void MainWindowLayoutTest::rendersSentMessageFromTopWithMetadata() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
@@ -8332,6 +8378,10 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
         deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
         deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_completed", id, 1), id + "-done");
     }
+    // The production tool reducer publishes asynchronously. Freeze the full
+    // local fixture before opening its render window, not midway through live
+    // inserts (which legitimately create more than the initial 30 rows).
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), 110);
     for (int i = 0; i < 5; ++i) {
         RemoteIMMessage message;
         message.id = QStringLiteral("tail-%1").arg(i);
@@ -8522,9 +8572,17 @@ void MainWindowLayoutTest::attachmentTimestampsStayInsideAndLocalVideoRepairsAnO
                 << "maximum" << bubble->maximumSize() << "media" << attachment->geometry();
         QTRY_VERIFY(bubble->rect().contains(QRect(attachment->mapTo(bubble, QPoint()), attachment->size())));
         auto* date = bubble->findChild<QLabel*>("messageTimeLabel");
-        QVERIFY(date);
-        QCOMPARE(date->parentWidget(), bubble);
-        QVERIFY(bubble->rect().contains(QRect(date->mapTo(bubble, QPoint()), date->size())));
+        if (attachment->objectName() == "messageVideoButton") {
+            QVERIFY(date);
+            QCOMPARE(date->parentWidget(), bubble);
+            QVERIFY(bubble->rect().contains(QRect(date->mapTo(bubble, QPoint()), date->size())));
+        } else {
+            QVERIFY(!date);
+            auto* caption = bubble->findChild<MarkdownLabel*>("messageMarkdownView");
+            QVERIFY(caption);
+            QVERIFY(caption->plainText().endsWith(caption->property("messageTimestamp").toString()));
+            QVERIFY(bubble->rect().contains(QRect(caption->mapTo(bubble, QPoint()), caption->size())));
+        }
     }
     auto* button = window.findChild<QPushButton*>("messageVideoButton");
     QVERIFY(button);

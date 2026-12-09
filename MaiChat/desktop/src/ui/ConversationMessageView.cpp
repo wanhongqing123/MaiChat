@@ -46,6 +46,20 @@ QString deliveryStatusIndicator(RemoteIMMessageStatus status) {
     return QString();
 }
 
+// Captions use the same typed text/tail-note layout as ordinary messages.
+// SDK placeholder labels are media state, never a second visible caption.
+bool hasAttachmentCaption(const RemoteIMMessage& message) {
+    return (message.hasImage || message.hasFile) && !message.text.trimmed().isEmpty() &&
+           !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
+           !message.text.startsWith(QStringLiteral("[文件消息] "));
+}
+
+bool usesInlineTimestamp(const RemoteIMMessage& message, bool hasTool, bool hasPermission) {
+    return !hasTool && !hasPermission &&
+           ((!message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice) ||
+            hasAttachmentCaption(message));
+}
+
 QString fileAttachmentText(const RemoteIMFileAttachment& attachment) {
     const QString displayName =
         attachment.fileName.isEmpty() ? QFileInfo(attachment.localPath).fileName() : attachment.fileName;
@@ -454,8 +468,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         bubbleLayout->addWidget(quoteBlock);
     }
 
-    const bool inlineDate =
-        !message.hasImage && !message.hasFile && !message.hasVideo && !message.hasVoice && !hasPermission && !hasTool;
+    const bool inlineDate = usesInlineTimestamp(message, hasTool, hasPermission);
 
     inlineTimestamp_ = inlineDate;
 
@@ -766,16 +779,14 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 
     // 图片/文件带配文时：配文与附件同属一条气泡，上下位置按发送时的排版走。
     // 占位文字（[图片消息]/[文件消息] …）不是真正配文，不再重复展示。
-    if ((message.hasImage || message.hasFile) && !message.text.trimmed().isEmpty() &&
-        !message.text.startsWith(QStringLiteral("[图片消息] ")) &&
-        !message.text.startsWith(QStringLiteral("[文件消息] "))) {
+    if (hasAttachmentCaption(message)) {
         auto* captionView = new ConversationMarkdownText(bubble);
         captionView->setInteractionGuard(actionLease());
         text_ = captionView;
         if (actions_.reply) captionView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
             captionView->setForwardHandler([this, forwarded = message] { openForwardDialog(forwarded); });
-        captionView->setMessageMarkdown(message.text);
+        captionView->setMessageMarkdown(message.text, inlineDate ? presentation_.timestamp : QString());
         if (message.captionAbove) {
             // 附件是这条气泡里先加进来的部件，插到 0 就排到它上面。
             bubbleLayout->insertWidget(0, captionView);
@@ -856,21 +867,31 @@ void ConversationMessageView::updateText(const QString& source) {
     presentation_.message.text = source;
     // A source may add a caption after its attachment is already visible.
     // Insert that text into the same bubble, leaving the media/quote/time alive.
-    if (!text_ && (presentation_.message.hasImage || presentation_.message.hasFile) && !source.trimmed().isEmpty() &&
-        !source.startsWith(QStringLiteral("[图片消息] ")) && !source.startsWith(QStringLiteral("[文件消息] "))) {
+    if (!text_ && hasAttachmentCaption(presentation_.message)) {
         auto* caption = new ConversationMarkdownText(bubble_);
         caption->setInteractionGuard(actionLease());
         if (actions_.reply) caption->setReplyHandler(actions_.reply);
         if (actions_.forward) caption->setForwardHandler(actions_.forward);
         caption->setMessageMarkdown(source);
         auto* column = qobject_cast<QVBoxLayout*>(bubble_->layout());
-        const int beforeDate = column->count() - (presentation_.timestamp.isEmpty() ? 0 : 1);
+        const int beforeDate = time_ ? column->indexOf(time_) : column->count();
         column->insertWidget(presentation_.message.captionAbove ? 0 : qMax(0, beforeDate), caption);
         text_ = caption;
     }
     if (text_) {
         text_->updateMarkdown(source);
         text_->setFixedHeight(qMax(UiZoom::s(20), text_->heightForWidth(text_->width())));
+    }
+    // A late caption moves the time into the existing text view, without
+    // replacing its attachment, source binding or action lease.
+    const bool inlineTime = usesInlineTimestamp(presentation_.message,
+        presentation_.tool.has_value() || presentation_.message.hasToolCard,
+        presentation_.permission && !presentation_.permission->targetId.isEmpty());
+    if (inlineTime != inlineTimestamp_) {
+        const QString timestamp = presentation_.timestamp;
+        setTimestamp({});
+        inlineTimestamp_ = inlineTime;
+        setTimestamp(timestamp);
     }
     setAvailableWidth(presentation_.availableWidth);
 }
@@ -1156,6 +1177,10 @@ void ConversationMessageView::setTimestamp(const QString& timestamp) {
         time_->setText(QStringLiteral("· ") + timestamp);
         time_->setProperty("messageTimestamp", timestamp);
     }
+    // Creator assigns/moves the logical-tail timestamp after row creation.
+    // Re-measure that same bubble: its previous compact width excluded this
+    // note and would otherwise force a short reply's time onto another line.
+    setAvailableWidth(presentation_.availableWidth);
     updateGeometry();
 }
 void ConversationMessageView::setPermissionState(ApprovalState state) {
@@ -1329,8 +1354,7 @@ void ConversationMessageView::updatePermission(std::optional<Permission> permiss
         permissionHost_->deleteLater();
         permissionHost_ = nullptr;
     }
-    const bool inlineTime =
-        !message.hasImage && !message.hasVoice && !message.hasVideo && !message.hasFile && !hasTool && !hasPermission;
+    const bool inlineTime = usesInlineTimestamp(message, hasTool, hasPermission);
     if (inlineTime != inlineTimestamp_) {
         const QString timestamp = presentation_.timestamp;
         setTimestamp({});

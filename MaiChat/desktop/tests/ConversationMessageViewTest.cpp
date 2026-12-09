@@ -30,6 +30,8 @@
 #include <QFileInfo>
 #include <QVBoxLayout>
 #include "ui/DesktopAudioPlayback.h"
+#include "ui/UiZoom.h"
+#include <QFontDatabase>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentToolDetailRow.h"
@@ -53,6 +55,9 @@ class ConversationMessageViewTest : public QObject {
     Q_OBJECT
 private slots:
     void textKeepsItsIdentityRawSourceAndInlineTime();
+    void shortChineseTimeKeepsItsMeasuredLine_data();
+    void shortChineseTimeKeepsItsMeasuredLine();
+    void attachmentCaptionOwnsInlineTime();
     void localFileReferenceCopiesAreExplicitAndExpireOnRebind();
     void localFileReferenceNativeRenderEvidence();
     void attachmentsKeepTimeInsideTheSameBubble_data();
@@ -567,8 +572,14 @@ void ConversationMessageViewTest::lateAttachmentValuesKeepTheirRow() {
     auto* control = row.findChild<QWidget*>(object);
     QVERIFY(control);
     auto* time = row.findChild<QLabel*>(QStringLiteral("messageTimeLabel"));
-    QVERIFY(time);
     auto* body = row.findChild<MarkdownLabel*>();
+    if (kind == 0 || kind == 3) {
+        QVERIFY(!time);
+        QVERIFY(body);
+        QVERIFY(body->plainText().endsWith(value.timestamp));
+    } else {
+        QVERIFY(time);
+    }
     const auto lease = row.actionLease();
     QVERIFY(row.updateAttachment(ready, ConversationMessageView::AttachmentState::Ready));
     QCOMPARE(row.findChild<QWidget*>(object), control);
@@ -1089,6 +1100,80 @@ void ConversationMessageViewTest::textKeepsItsIdentityRawSourceAndInlineTime() {
     QVERIFY(bubble->maximumWidth() <= 340);
 }
 
+// Exercise the final bubble width, not just the unwrapped plainText string:
+// a single source paragraph may still paint the timestamp on a second line.
+void ConversationMessageViewTest::shortChineseTimeKeepsItsMeasuredLine_data() {
+    QTest::addColumn<QString>("family");
+    QTest::addColumn<QString>("preset");
+    const QDir fonts(QFINDTESTDATA("../resources/fonts"));
+    for (const QString& file : fonts.entryList({"*.ttf", "*.otf"}, QDir::Files))
+        QFontDatabase::addApplicationFont(fonts.filePath(file));
+    for (const QString& family : {QStringLiteral("system"), QStringLiteral("notoSans"), QStringLiteral("notoSerif")})
+        for (const QString& preset : {QStringLiteral("small"), QStringLiteral("standard"), QStringLiteral("large"), QStringLiteral("extraLarge")})
+            QTest::newRow(qPrintable(family + "-" + preset)) << family << preset;
+}
+void ConversationMessageViewTest::shortChineseTimeKeepsItsMeasuredLine() {
+    QFETCH(QString, family);
+    QFETCH(QString, preset);
+    const auto previousFamily = UiZoom::fontFamilyId();
+    const auto previousPreset = UiZoom::textPreset();
+    const auto restore = qScopeGuard([&] { UiZoom::setFontFamilyId(previousFamily); UiZoom::setTextPreset(previousPreset); });
+    UiZoom::setFontFamilyId(family);
+    UiZoom::setTextPreset(preset);
+    auto value = textPresentation();
+    value.message.text = QStringLiteral("旧分支先留着吧");
+    value.timestamp.clear(); // Creator assigns the tail time after constructing the fragment.
+    ConversationMessageView row(value, {});
+    row.setTimestamp(QStringLiteral("22:58"));
+    row.resize(1000, 200);
+    row.show(); // owned offscreen widget only
+    QCoreApplication::processEvents();
+    auto* body = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    QVERIFY(body);
+    qInfo() << "short_time_geometry" << body->size() << body->heightForWidth(900)
+            << body->heightForWidth(body->width());
+    QCOMPARE(body->heightForWidth(body->width()), body->heightForWidth(900));
+    const QString captures = qEnvironmentVariable("MAICHAT_LAYOUT_CAPTURE_DIR");
+    if (!captures.isEmpty() && family == "system" && preset == "standard") {
+        QVERIFY(QDir().mkpath(captures));
+        QVERIFY(row.grab().save(captures + "/short-time.png"));
+    }
+    row.setTimestamp({});
+    QCoreApplication::processEvents();
+    QVERIFY(!body->plainText().contains("22:58"));
+    QCOMPARE(body->heightForWidth(body->width()), body->heightForWidth(900));
+}
+
+void ConversationMessageViewTest::attachmentCaptionOwnsInlineTime() {
+    auto value = textPresentation();
+    value.message.text = QStringLiteral("有问题 时间换行泪");
+    value.message.hasImage = true;
+    QTemporaryDir directory;
+    QImage ownedImage(280, 160, QImage::Format_RGB32);
+    ownedImage.fill(QColor("#b8d8eb"));
+    value.message.image.localPath = directory.filePath("owned.png");
+    QVERIFY(ownedImage.save(value.message.image.localPath));
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    row.resize(1000, 500);
+    row.show();
+    QCoreApplication::processEvents();
+    auto* image = row.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
+    QVERIFY(image);
+    QTRY_VERIFY(!image->pixmap().isNull());
+    auto* caption = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    QVERIFY(caption);
+    QVERIFY2(caption->plainText().endsWith(value.timestamp), "Caption time must share the last text line");
+    QVERIFY(!row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")));
+    QCOMPARE(caption->heightForWidth(caption->width()), caption->heightForWidth(900));
+    const QString captures = qEnvironmentVariable("MAICHAT_LAYOUT_CAPTURE_DIR");
+    if (!captures.isEmpty()) {
+        QVERIFY(QDir().mkpath(captures));
+        QVERIFY(row.grab().save(captures + "/caption-time.png"));
+    }
+}
+
 void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble_data() {
     QTest::addColumn<int>("kind");
     QTest::addColumn<bool>("outgoing");
@@ -1113,9 +1198,16 @@ void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble() {
                                                     : QStringLiteral("messageBubbleIncoming"));
     auto* date = row.findChild<QLabel*>(QStringLiteral("messageTimeLabel"));
     QVERIFY(bubble);
-    QVERIFY(date);
-    QCOMPARE(date->parentWidget(), bubble);
-    QCOMPARE(date->property("messageTimestamp").toString(), value.timestamp);
+    if (kind == 1) { // Video has no text caption in the shared row.
+        QVERIFY(date);
+        QCOMPARE(date->parentWidget(), bubble);
+        QCOMPARE(date->property("messageTimestamp").toString(), value.timestamp);
+    } else {
+        QVERIFY(!date);
+        auto* caption = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+        QVERIFY(caption);
+        QVERIFY(caption->plainText().endsWith(value.timestamp));
+    }
     row.setAvailableWidth(360);
     QVERIFY(bubble->maximumWidth() <= 360);
     QVERIFY(bubble->maximumWidth() >= 280);
@@ -1252,10 +1344,11 @@ void ConversationMessageViewTest::lateCaptionKeepsTheAttachmentAndTimestamp() {
     QVERIFY(time);
     row.updateText(QStringLiteral("late **owned caption**"));
     QCOMPARE(row.findChild<QPushButton*>(QStringLiteral("messageFileButton")), file);
-    QCOMPARE(row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")), time);
+    QVERIFY(!row.findChild<QLabel*>(QStringLiteral("messageTimeLabel")));
     auto* caption = row.findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
     QVERIFY(caption);
     QCOMPARE(caption->markdown(), QStringLiteral("late **owned caption**"));
+    QVERIFY(caption->plainText().endsWith(value.timestamp));
 }
 
 QTEST_MAIN(ConversationMessageViewTest)
