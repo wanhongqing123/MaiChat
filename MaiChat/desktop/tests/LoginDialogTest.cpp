@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QScopeGuard>
@@ -277,9 +278,16 @@ public:
                             }
                         } else if (headers.startsWith("get /v1/model/api-keys ")) {
                             ++mainModelRequestCount;
+                            if (deferMainModelKeys) {
+                                deferredMainModelSocket = reply;
+                                return;
+                            }
                             mainModelBearer = headers.contains("authorization: bearer " +
                                                                QByteArray(43, refreshCount > 0 ? 'b' : 'a'));
-                            if (modelAccessDenied) {
+                            if (mainModelStatus != 200) {
+                                status = mainModelStatus;
+                                response = {{QStringLiteral("error"), QStringLiteral("Owned temporary outage")}};
+                            } else if (modelAccessDenied) {
                                 status = 403;
                                 response = {{QStringLiteral("error"),
                                              QStringLiteral("Model access is not enabled for this account")}};
@@ -426,11 +434,14 @@ public:
     bool cancelHadProof = false;
     int arkCredentialRequestCount = 0;
     int mainModelRequestCount = 0;
+    int mainModelStatus = 200;
     bool mainModelBearer = false;
     bool invalidMainModelKey = false;
     bool missingGlmKey = false;
     bool invalidMainModelShape = false;
     QJsonObject mainModelKeysOverride;
+    bool deferMainModelKeys = false;
+    std::shared_ptr<DeferredHttpReply> deferredMainModelSocket;
     int bailianCredentialRequestCount = 0;
     bool modelAccessDenied = false;
     int modelCredentialExpiresIn = 300;
@@ -484,6 +495,13 @@ private slots:
     void refusesOversizedQrResponseAndAuthRedirect();
     void refreshesTemporaryModelCredentialsThroughLiveProviders();
     void fetchesAccountModelKeysThroughAccountSession();
+    void rejectsModelKeysAfterSameAccountLoginGenerationChanges();
+    void modelKeyResultsDistinguishTransientFailureAndRevocation();
+    void concurrentCredentialWaitersShareRefreshAndCancelIndependently();
+    void destroyedAuthUnblocksCredentialWaiters();
+    void oldCredentialAcquirerRejectsSameAccountReloginWithCachedKey();
+    void staleAccessRefreshFailureIsTransientForModelKeys();
+    void terminalModelKeyUnauthorizedCompletionCanDestroyAuth();
     void openAiAccountModelCredentialsStayOptionalAndValidated_data();
     void openAiAccountModelCredentialsStayOptionalAndValidated();
     void refusesMalformedTemporaryModelCredentials();
@@ -1326,6 +1344,216 @@ void LoginDialogTest::fetchesAccountModelKeysThroughAccountSession() {
             QVERIFY(keys.isEmpty());
         }
     }
+}
+
+void LoginDialogTest::rejectsModelKeysAfterSameAccountLoginGenerationChanges() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    const QString originalIdentity = auth.authenticatedSessionIdentity();
+    server.deferMainModelKeys = true;
+    bool completed = false;
+    QHash<QString, QString> keys;
+    QString error;
+    auth.fetchAccountModelKeys([&](const QHash<QString, QString>& received, const QString& failure) {
+        keys = received;
+        error = failure;
+        completed = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(server.deferredMainModelSocket != nullptr, 5000);
+    // Returning to the same account is a new login, even when its account ID
+    // matches. An earlier request cannot supply credentials to this generation.
+    adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    QVERIFY(auth.authenticatedSessionIdentity() != originalIdentity);
+    server.deferredMainModelSocket->finish(200, QJsonDocument(QJsonObject{
+        {QStringLiteral("api_keys"), QJsonObject{
+            {QStringLiteral("deepseek"), QStringLiteral("synthetic-stale-account-key")}}}}).toJson());
+    QTRY_VERIFY_WITH_TIMEOUT(completed, 5000);
+    QVERIFY2(keys.isEmpty(), "A late key response must not cross the login generation");
+    QVERIFY(!error.isEmpty());
+}
+
+void LoginDialogTest::modelKeyResultsDistinguishTransientFailureAndRevocation() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    using Status = DesktopAuthClient::AccountModelKeysStatus;
+    DesktopAuthClient::AccountModelKeysResult result;
+    auto fetch = [&] {
+        bool done = false;
+        auth.fetchAccountModelKeysResult([&](const auto& received) { result = received; done = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    };
+    fetch();
+    QCOMPARE(result.status, Status::Success);
+    QVERIFY(result.keys.contains(QStringLiteral("deepseek")));
+    QCOMPARE(result.sessionIdentity, auth.authenticatedSessionIdentity());
+    server.mainModelStatus = 503;
+    fetch();
+    QCOMPARE(result.status, Status::Transient);
+    QVERIFY(!result.error.isEmpty());
+    server.mainModelStatus = 200;
+    server.modelAccessDenied = true;
+    fetch();
+    QCOMPARE(result.status, Status::Denied);
+    QVERIFY(result.keys.isEmpty());
+    server.modelAccessDenied = false;
+    server.invalidMainModelShape = true;
+    fetch();
+    QCOMPARE(result.status, Status::Malformed);
+    server.invalidMainModelShape = false;
+    server.mainModelKeysOverride = {{QStringLiteral("openai"), QStringLiteral("synthetic-only-openai")}};
+    fetch();
+    QCOMPARE(result.status, Status::Success);
+    QVERIFY(!result.keys.contains(QStringLiteral("deepseek")));
+}
+
+void LoginDialogTest::concurrentCredentialWaitersShareRefreshAndCancelIndependently() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    std::mutex keyMutex;
+    QHash<QString, QString> keys;
+    auto provider = [&](const QString& name) { std::lock_guard<std::mutex> lock(keyMutex); return keys.value(name); };
+    auto acquire = auth.accountModelCredentialAcquirer(provider, [&](const auto& result) {
+        if (result.sessionIdentity == auth.authenticatedSessionIdentity() &&
+            result.status == DesktopAuthClient::AccountModelKeysStatus::Success) {
+            std::lock_guard<std::mutex> lock(keyMutex);
+            keys = result.keys;
+        }
+    });
+    server.deferMainModelKeys = true;
+    std::atomic<bool> cancelFirst{false}, cancelSecond{false}, firstDone{false}, secondDone{false};
+    bool firstResult = true, secondResult = false;
+    std::thread first([&] { firstResult = acquire(QStringLiteral("deepseek"), cancelFirst); firstDone.store(true); });
+    std::thread second([&] { secondResult = acquire(QStringLiteral("deepseek"), cancelSecond); secondDone.store(true); });
+    const auto join = qScopeGuard([&] {
+        cancelFirst.store(true); cancelSecond.store(true);
+        first.join(); second.join();
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(server.deferredMainModelSocket != nullptr, 5000);
+    // Both queued workers join one auth flight. Canceling one never cancels
+    // another caller's acquisition or starts a second endpoint request.
+    QTest::qWait(80);
+    QCOMPARE(server.mainModelRequestCount, 1);
+    cancelFirst.store(true);
+    QTRY_VERIFY_WITH_TIMEOUT(firstDone.load(), 500);
+    QVERIFY(!firstResult);
+    QVERIFY(!secondDone.load());
+    server.deferredMainModelSocket->finish(200, QJsonDocument(QJsonObject{
+        {QStringLiteral("api_keys"), QJsonObject{
+            {QStringLiteral("deepseek"), QStringLiteral("synthetic-shared-key")}}}}).toJson());
+    QTRY_VERIFY_WITH_TIMEOUT(secondDone.load(), 5000);
+    QVERIFY(secondResult);
+    QCOMPARE(server.mainModelRequestCount, 1);
+    QCOMPARE(provider(QStringLiteral("deepseek")), QStringLiteral("synthetic-shared-key"));
+}
+
+void LoginDialogTest::destroyedAuthUnblocksCredentialWaiters() {
+    FakeQrServer server;
+    auto auth = std::make_unique<DesktopAuthClient>(nullptr, server.url(), false);
+    bool adopted = false;
+    auth->adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    auto acquire = auth->accountModelCredentialAcquirer([](const QString&) { return QString(); }, {});
+    server.deferMainModelKeys = true;
+    std::atomic<bool> cancel{false}, done{false};
+    bool accepted = true;
+    std::thread worker([&] { accepted = acquire(QStringLiteral("deepseek"), cancel); done.store(true); });
+    const auto join = qScopeGuard([&] { cancel.store(true); worker.join(); });
+    QTRY_VERIFY_WITH_TIMEOUT(server.deferredMainModelSocket != nullptr, 5000);
+    auth.reset();
+    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 500);
+    QVERIFY(!accepted);
+}
+
+void LoginDialogTest::oldCredentialAcquirerRejectsSameAccountReloginWithCachedKey() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    auto acquire = auth.accountModelCredentialAcquirer(
+        [](const QString&) { return QStringLiteral("synthetic-previous-login-key"); }, {});
+    adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    const std::atomic<bool> cancel{false};
+    bool accepted = true;
+    std::thread worker([&] { accepted = acquire(QStringLiteral("deepseek"), cancel); });
+    worker.join();
+    QVERIFY(!accepted);
+    QCOMPARE(server.mainModelRequestCount, 0);
+}
+
+void LoginDialogTest::staleAccessRefreshFailureIsTransientForModelKeys() {
+    FakeQrServer server;
+    server.initialAccessExpiresIn = 65;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    using Status = DesktopAuthClient::AccountModelKeysStatus;
+    DesktopAuthClient::AccountModelKeysResult result;
+    bool done = false;
+    auth.fetchAccountModelKeysResult([&](const auto& received) { result = received; done = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    QCOMPARE(result.status, Status::Success);
+    const QString identity = auth.authenticatedSessionIdentity();
+    server.refreshStatus = 503;
+    // The existing expiry timer reaches the real stale-access path; a failed
+    // login-token renewal does not establish provider-key revocation.
+    QTRY_VERIFY_WITH_TIMEOUT(server.refreshCount > 0, 8000);
+    done = false;
+    auth.fetchAccountModelKeysResult([&](const auto& received) { result = received; done = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    QCOMPARE(result.status, Status::Transient);
+    QCOMPARE(auth.authenticatedSessionIdentity(), identity);
+    QCOMPARE(server.mainModelRequestCount, 1);
+}
+
+void LoginDialogTest::terminalModelKeyUnauthorizedCompletionCanDestroyAuth() {
+    FakeQrServer server;
+    auto auth = std::make_unique<DesktopAuthClient>(nullptr, server.url(), false);
+    bool adopted = false;
+    auth->adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    const QPointer<DesktopAuthClient> lifetime(auth.get());
+    const int originalRefreshes = server.refreshCount;
+    server.mainModelStatus = 401;
+    int completions = 0;
+    bool returnedFromDestruction = false;
+    DesktopAuthClient::AccountModelKeysStatus status = DesktopAuthClient::AccountModelKeysStatus::Success;
+    QHash<QString, QString> receivedKeys;
+    auth->fetchAccountModelKeysResult([&](const auto& result) {
+        ++completions;
+        status = result.status;
+        receivedKeys = result.keys;
+        // The public completion is synchronous and may destroy its owner.
+        // After it returns, the terminal-401 handler must not read that owner
+        // merely to invalidate the login it has already reported as invalid.
+        auth.reset();
+        returnedFromDestruction = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(returnedFromDestruction, 5000);
+    QVERIFY(lifetime.isNull());
+    QVERIFY(!auth);
+    QCOMPARE(completions, 1);
+    QCOMPARE(status, DesktopAuthClient::AccountModelKeysStatus::SessionInvalid);
+    QVERIFY(receivedKeys.isEmpty());
+    QCOMPARE(server.mainModelRequestCount, 2);
+    QCOMPARE(server.refreshCount, originalRefreshes + 1);
+    // Also let any queued reply cleanup run after the unique_ptr is gone.
+    QCoreApplication::processEvents();
+    QCOMPARE(completions, 1);
 }
 
 void LoginDialogTest::openAiAccountModelCredentialsStayOptionalAndValidated_data() {

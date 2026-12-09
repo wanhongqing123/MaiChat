@@ -828,6 +828,7 @@ private slots:
     void waitingIndicatorAppearsBeforeFirstModelChunk();
     void waitingIndicatorClearsWhenModelHasNoReasoning();
     void unconfiguredModelOpensConfigurationInsteadOfFailingTurn();
+    void recoverableCredentialSendOwnsOnePromptAndStopPreservesNextDraft();
     void desktopAgentSuppliesMarkdownSystemPrompt();
     void composerMatchesImLayoutAndUsesEmbeddedSendAction();
     void composerTextMimeUsesOnlyLiteralText_data();
@@ -5066,6 +5067,71 @@ void AgentPanelSessionTest::unconfiguredModelOpensConfigurationInsteadOfFailingT
 
     QCOMPARE(requested.count(), 1);
     QCOMPARE(editor->toPlainText(), QStringLiteral("你好"));
+}
+
+void AgentPanelSessionTest::recoverableCredentialSendOwnsOnePromptAndStopPreservesNextDraft() {
+    AgentController::ModelConfig config;
+    config.modelName = QStringLiteral("deepseek-flash");
+    // No provider can be contacted: the selected key remains empty and the
+    // worker acquisition below exits only after the ordinary Stop cancellation.
+    config.deepseekBaseUrl = QStringLiteral("http://127.0.0.1:1/owned-never-sent");
+    config.accountModelKeyProvider = [](const QString&) { return QString(); };
+    std::atomic<bool> entered{false};
+    std::atomic<int> acquisitions{0};
+    config.accountModelCredentialAcquirer = [&](const QString& provider, const std::atomic<bool>& cancel) {
+        if (provider != QStringLiteral("deepseek")) return false;
+        acquisitions.fetch_add(1);
+        entered.store(true);
+        while (!cancel.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return false;
+    };
+    AgentController controller(config, QString());
+    AgentChatPanel panel(controller);
+    panel.resize(700, 500);
+    const QString session = controller.createSession(QDir::currentPath());
+    QVERIFY(!session.isEmpty());
+    panel.openSession(session);
+    panel.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&panel));
+    auto* chip = panel.findChild<QPushButton*>(QStringLiteral("agentModelChip"));
+    QVERIFY(chip);
+    QTRY_COMPARE_WITH_TIMEOUT(chip->text(), QStringLiteral("deepseek-flash"), 5000);
+    AgentController::SessionModelConfiguration selected;
+    QVERIFY(controller.sessionModelConfiguration(session, selected));
+    QVERIFY(!selected.configured);
+    QVERIFY(selected.credentialAcquisitionAvailable);
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* stop = panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"));
+    QVERIFY(editor && send && stop);
+    QSignalSpy configurationRequests(&panel, &AgentChatPanel::modelConfigurationRequested);
+    QSignalSpy userMessages(&controller, &AgentController::userMessageAdded);
+    QSignalSpy failures(&controller, &AgentController::turnFailed);
+    const auto diagnose = qScopeGuard([&] {
+        if (!entered.load())
+            qWarning("owned_auth_panel_probe send_enabled=%d editor_enabled=%d configured=%d recoverable=%d "
+                     "config_requests=%d user_messages=%d failures=%d busy=%d error=%s",
+                     send->isEnabled(), editor->isEnabled(), selected.configured,
+                     selected.credentialAcquisitionAvailable, int(configurationRequests.count()), int(userMessages.count()),
+                     int(failures.count()), controller.agent().isBusy(session.toStdString()),
+                     qPrintable(failures.isEmpty() ? controller.lastError() : failures.last().value(1).toString()));
+    });
+    editor->setPlainText(QStringLiteral("owned original unsent prompt"));
+    send->click();
+    QTRY_VERIFY_WITH_TIMEOUT(entered.load(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(userMessages.count(), 1, 5000);
+    QCOMPARE(acquisitions.load(), 1);
+    QCOMPARE(configurationRequests.count(), 0);
+    QVERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText(QStringLiteral("owned next draft must survive Stop"));
+    stop->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("owned next draft must survive Stop"));
+    QCOMPARE(panel.sessionId(), session);
+    QCOMPARE(userMessages.count(), 1);
+    QVERIFY(controller.sessionModelConfiguration(session, selected));
+    QCOMPARE(selected.model, QStringLiteral("deepseek-flash"));
+    QVERIFY(!selected.configured);
 }
 
 void AgentPanelSessionTest::desktopAgentSuppliesMarkdownSystemPrompt() {

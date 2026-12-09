@@ -113,7 +113,30 @@ bool DesktopAccountModelClient::isConfiguredForModel(const std::string& model) c
     return !baseUrl.isEmpty() && !config_.keyProvider(provider).isEmpty();
 }
 
+bool DesktopAccountModelClient::canAcquireCredentialForModel(const std::string& model) const {
+    const auto info = maiCloudModelInfo(model);
+    return info && routed_->wireApiForModel(model).has_value() &&
+        !providerBaseUrl(config_, QString::fromStdString(info->provider)).isEmpty() &&
+        config_.acquireCredential &&
+        (!config_.credentialAcquisitionAvailable || config_.credentialAcquisitionAvailable());
+}
+
 MaiError DesktopAccountModelClient::stream(const MaiModelRequest& request, const MaiStreamSink& sink,
                                            const std::atomic<bool>& cancel) {
+    if (cancel.load()) return {MaiErrorCode::Canceled, "Model request canceled."};
+    if (canAcquireCredentialForModel(request.model)) {
+        const auto info = maiCloudModelInfo(request.model);
+        bool acquired = false;
+        try {
+            // The host checks login lifetime even when its key is cached. Only
+            // a missing selected key can start one control-plane acquisition.
+            // Nothing has reached a provider yet, and this request is not
+            // restarted after routed_->stream (including partial/error output).
+            acquired = config_.acquireCredential(QString::fromStdString(info->provider), cancel);
+        } catch (...) {}
+        if (cancel.load()) return {MaiErrorCode::Canceled, "Model request canceled."};
+        if (!acquired)
+            return {MaiErrorCode::NotConfigured, "The selected provider credential is unavailable."};
+    }
     return routed_->stream(request, sink, cancel);
 }

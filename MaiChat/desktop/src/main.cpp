@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QPointer>
 #include <QTimer>
 #include <memory>
 #include <utility>
@@ -332,15 +333,16 @@ int main(int argc, char* argv[]) {
             QTimer::singleShot(3000, &window, revokeAndClose);
         });
     });
-    bool modelKeysInFlight = false;
+    const QPointer<MainWindow> modelKeysWindow(&window);
+    const auto publishAccountModelKeys = [&, modelKeysWindow](const DesktopAuthClient::AccountModelKeysResult& result) {
+        if (!modelKeysWindow || invalidatingSession ||
+            result.sessionIdentity != auth.authenticatedSessionIdentity()) return;
+        modelKeysWindow->setAccountModelKeysResult(result);
+    };
+    window.setAccountModelCredentialAcquirer(
+        auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publishAccountModelKeys));
     const auto refreshAccountModelKeys = [&] {
-        if (invalidatingSession || modelKeysInFlight) return;
-        modelKeysInFlight = true;
-        auth.fetchAccountModelKeys([&](const QHash<QString, QString>& keys,
-                                   const QString& error) {
-            modelKeysInFlight = false;
-            if (!invalidatingSession) window.setAccountModelKeys(keys, error);
-        });
+        if (!invalidatingSession) auth.fetchAccountModelKeysResult(publishAccountModelKeys);
     };
     window.setModelKeyRefreshHandler(refreshAccountModelKeys);
     window.show();

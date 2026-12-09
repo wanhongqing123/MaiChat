@@ -1415,6 +1415,10 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
 
     bool running = false;
     bool modelConfigured = true;
+    // Keep only this pure model projection after the callback-scoped history
+    // read is released. It never authorizes a different activated session.
+    bool credentialAcquisitionAvailable = false;
+    QString credentialAcquisitionSession;
 };
 
 void AgentChatPanel::cancelHistoryRead() {
@@ -2712,6 +2716,8 @@ QString AgentChatPanel::sessionId() const {
 }
 
 void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
+    runtime_->credentialAcquisitionAvailable = false;
+    runtime_->credentialAcquisitionSession.clear();
     const QString displayLabel =
         label == QStringLiteral("gpt-6.1-sol") ? QStringLiteral("GPT-6.1 Sol") :
         label == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）") : label;
@@ -2827,6 +2833,8 @@ void AgentChatPanel::refreshModelConfiguration() {
     runtime_->chooseWorkspace->setToolTip(
         QStringLiteral("当前工作目录：%1\n点击切换当前会话工作目录").arg(directory));
     setModelLabel(configuration.model, configuration.configured);
+    runtime_->credentialAcquisitionAvailable = configuration.credentialAcquisitionAvailable;
+    runtime_->credentialAcquisitionSession = runtime_->sessionId;
     setReasoningEffortLabel(configuration.reasoningEffort);
 }
 
@@ -2924,6 +2932,10 @@ void AgentChatPanel::openSession(const QString& sessionId) {
 }
 
 void AgentChatPanel::openSessionInternal(const QString& sessionId, bool keepBlankDraft) {
+    // A newly activated page obtains its own authoritative model projection;
+    // never carry recovery permission across the asynchronous page read.
+    runtime_->credentialAcquisitionAvailable = false;
+    runtime_->credentialAcquisitionSession.clear();
     ConversationLoadProfile profile("open");
     if (sessionId.isEmpty()) {
         const QString directory = defaultWorkspaceDirectory(defaultWorkspaceDirectory_, defaultWorkspaceConfigured_);
@@ -5610,8 +5622,15 @@ void AgentChatPanel::onSend() {
         text += references;
     }
     if (!runtime_->modelConfigured) {
-        emit modelConfigurationRequested();
-        return;
+        const bool recoverable = runtime_->credentialAcquisitionAvailable &&
+            runtime_->credentialAcquisitionSession == runtime_->sessionId;
+        if (!recoverable) {
+            emit modelConfigurationRequested();
+            return;
+        }
+        // Submit this original intent once. Core acceptance owns the draft and
+        // cancellation token; the model worker acquires credentials before its
+        // first provider transport. No delayed UI callback replays a draft.
     }
     if (!imagePaths.isEmpty()) {
         AgentController::SessionModelConfiguration configuration;

@@ -616,6 +616,8 @@ AgentController::AgentController(const ModelConfig& model, const QString& databa
         config.openrouterBaseUrl = model.openrouterBaseUrl;
         config.openaiBaseUrl = model.openaiBaseUrl;
         config.keyProvider = model.accountModelKeyProvider;
+        config.acquireCredential = model.accountModelCredentialAcquirer;
+        config.credentialAcquisitionAvailable = model.accountModelCredentialAcquisitionAvailable;
 #if defined(MAICHAT_EMBEDDED_FFMPEG)
         MaiFfmpegEngine ffmpegEngine{mai_ffmpeg_execute,       mai_ffmpeg_set_cancel_check,
                                      mai_ffprobe_execute,      mai_ffprobe_set_cancel_check,
@@ -1127,6 +1129,8 @@ bool AgentController::sessionModelConfiguration(const MaiSession& session,
         resolved.configured = runtime_->accountClient
                                   ? runtime_->accountClient->isConfiguredForModel(toUtf8(resolved.model))
                                   : runtime_->ordinaryConfigured;
+        resolved.credentialAcquisitionAvailable = runtime_->accountClient &&
+            runtime_->accountClient->canAcquireCredentialForModel(toUtf8(resolved.model));
     } else {
         // 未配置客户端仍允许显示会话选项；云型号协议由共享目录给出。
         const auto info = maiCloudModelInfo(toUtf8(resolved.model));

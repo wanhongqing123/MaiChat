@@ -300,6 +300,7 @@ struct AccountRouteProbe {
     mutable std::mutex mutex;
     std::vector<Request> requests;
     int port = 0;
+    std::function<void(httplib::Response&)> responseOverride;
 
     static void respond(httplib::Response& response) {
         response.set_header("Connection", "close");
@@ -332,7 +333,8 @@ struct AccountRouteProbe {
                                     QString::fromStdString(request.get_header_value("Authorization")),
                                     QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object()});
             }
-            respond(response);
+            if (responseOverride) responseOverride(response);
+            else respond(response);
         });
         port = server.bind_to_any_port("127.0.0.1");
         if (port > 0) {
@@ -406,6 +408,9 @@ private slots:
     void accountModelClientUsesProviderProtocolAndProfile_data();
     void accountModelClientUsesProviderProtocolAndProfile();
     void accountModelClientRoutesBySelectedModelAndFreshKey();
+    void missingSelectedCredentialIsAcquiredBeforeFirstTransport();
+    void credentialAcquisitionNeverReplaysProviderFailure();
+    void canceledCredentialAcquisitionNeverSendsToAnyProvider();
     void openAiAccountRouteUsesFreshCredentialsAndFiveEfforts();
     void openAiSessionSelectionKeepsExistingDefault();
     void productGlmWebToolsStayIndependentOfPrimaryModel_data();
@@ -1525,6 +1530,95 @@ void AgentControllerTest::openAiAccountRouteUsesFreshCredentialsAndFiveEfforts()
     QCOMPARE(openai.recordedRequests().size(), std::size_t(5));
     QVERIFY(fallback.recordedRequests().empty());
     QCOMPARE(providers, QStringList(6, QStringLiteral("openai")));
+}
+
+void AgentControllerTest::missingSelectedCredentialIsAcquiredBeforeFirstTransport() {
+    AccountRouteProbe deepseek;
+    AccountRouteProbe other;
+    QVERIFY(deepseek.port > 0 && other.port > 0);
+    QString selectedKey;
+    int acquisitions = 0;
+    DesktopAccountModelClient::Config config;
+    config.deepseekBaseUrl = deepseek.baseUrl(QStringLiteral("owned-selected"));
+    config.glmBaseUrl = other.baseUrl(QStringLiteral("owned-other"));
+    config.keyProvider = [&](const QString& provider) {
+        return provider == QStringLiteral("deepseek") ? selectedKey : QStringLiteral("synthetic-other-key");
+    };
+    config.acquireCredential = [&](const QString& provider, const std::atomic<bool>& cancel) {
+        ++acquisitions;
+        if (provider != QStringLiteral("deepseek") || cancel.load()) return false;
+        selectedKey = QStringLiteral("synthetic-acquired-key");
+        return true;
+    };
+    DesktopAccountModelClient client(config);
+    QVERIFY(!client.isConfiguredForModel("deepseek-flash"));
+    QCOMPARE(acquisitions, 0); // Pure readiness never starts control-plane work.
+    MaiModelRequest request;
+    request.model = "deepseek-flash";
+    request.messages.push_back(MaiModelMessage{MaiModelRole::User, "owned not-yet-sent request"});
+    const std::atomic<bool> cancel{false};
+    const auto error = client.stream(request, {}, cancel);
+    QVERIFY2(!error, error.message().c_str());
+    QCOMPARE(acquisitions, 1);
+    QCOMPARE(deepseek.recordedRequests().size(), std::size_t(1));
+    QCOMPARE(deepseek.recordedRequests().front().authorization, QStringLiteral("Bearer synthetic-acquired-key"));
+    QCOMPARE(deepseek.recordedRequests().front().body.value(QStringLiteral("model")).toString(),
+             QStringLiteral("deepseek-flash"));
+    QVERIFY(other.recordedRequests().empty());
+}
+
+void AgentControllerTest::credentialAcquisitionNeverReplaysProviderFailure() {
+    AccountRouteProbe selected;
+    AccountRouteProbe other;
+    QVERIFY(selected.port > 0 && other.port > 0);
+    selected.responseOverride = [](httplib::Response& response) {
+        response.status = 401;
+        response.set_content("{\"error\":{\"message\":\"owned rejection\"}}", "application/json");
+    };
+    QString key;
+    int acquisitions = 0;
+    DesktopAccountModelClient::Config config;
+    config.deepseekBaseUrl = selected.baseUrl(QStringLiteral("owned-rejected"));
+    config.glmBaseUrl = other.baseUrl(QStringLiteral("owned-other"));
+    config.keyProvider = [&](const QString& provider) {
+        return provider == QStringLiteral("deepseek") ? key : QStringLiteral("synthetic-other-key");
+    };
+    config.acquireCredential = [&](const QString& provider, const std::atomic<bool>&) {
+        ++acquisitions;
+        if (provider != QStringLiteral("deepseek")) return false;
+        key = QStringLiteral("synthetic-owned-rejected-key");
+        return true;
+    };
+    DesktopAccountModelClient client(config);
+    MaiModelRequest request;
+    request.model = "deepseek-flash";
+    request.messages.push_back(MaiModelMessage{MaiModelRole::User, "owned single request"});
+    const std::atomic<bool> cancel{false};
+    QVERIFY(client.stream(request, {}, cancel));
+    QCOMPARE(acquisitions, 1);
+    QCOMPARE(selected.recordedRequests().size(), std::size_t(1));
+    QVERIFY(other.recordedRequests().empty());
+}
+
+void AgentControllerTest::canceledCredentialAcquisitionNeverSendsToAnyProvider() {
+    AccountRouteProbe selected;
+    AccountRouteProbe other;
+    QVERIFY(selected.port > 0 && other.port > 0);
+    std::atomic<bool> cancel{false};
+    DesktopAccountModelClient::Config config;
+    config.deepseekBaseUrl = selected.baseUrl(QStringLiteral("owned-canceled"));
+    config.glmBaseUrl = other.baseUrl(QStringLiteral("owned-other"));
+    config.keyProvider = [](const QString& provider) {
+        return provider == QStringLiteral("deepseek") ? QString() : QStringLiteral("synthetic-other-key");
+    };
+    config.acquireCredential = [&](const QString&, const std::atomic<bool>&) { cancel.store(true); return false; };
+    DesktopAccountModelClient client(config);
+    MaiModelRequest request;
+    request.model = "deepseek-flash";
+    request.messages.push_back(MaiModelMessage{MaiModelRole::User, "owned canceled request"});
+    QCOMPARE(client.stream(request, {}, cancel).code(), MaiErrorCode::Canceled);
+    QVERIFY(selected.recordedRequests().empty());
+    QVERIFY(other.recordedRequests().empty());
 }
 
 void AgentControllerTest::accountModelClientRoutesBySelectedModelAndFreshKey() {

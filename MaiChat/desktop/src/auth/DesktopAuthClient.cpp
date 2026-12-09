@@ -12,12 +12,17 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QMutexLocker>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QThread>
 #include <QtGlobal>
 #include <QtConcurrent>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace {
@@ -72,6 +77,7 @@ DesktopAuthClient::DesktopAuthClient(QObject* parent, QUrl baseUrl,
                                      bool useSecureStore)
     : QObject(parent), useSecureStore_(useSecureStore),
       baseUrl_(std::move(baseUrl)) {
+    modelKeyDispatch_->owner = this;
     refreshTimer_.setSingleShot(true);
     credentialTimer_.setSingleShot(true);
     connect(&refreshTimer_, &QTimer::timeout, this, [this] { refresh({}); });
@@ -94,6 +100,16 @@ DesktopAuthClient::DesktopAuthClient(QObject* parent, QUrl baseUrl,
 }
 
 DesktopAuthClient::~DesktopAuthClient() {
+    // Model workers may be joined by UI teardown. Retire their shared dispatch
+    // state FIRST, so no worker waits for a callback on this blocked UI thread.
+    {
+        QMutexLocker lock(&modelKeyDispatch_->mutex);
+        modelKeyDispatch_->alive = false;
+        modelKeyDispatch_->owner = nullptr;
+    }
+    if (accountModelKeysInFlight_)
+        finishAccountModelKeys(accountModelKeysFlight_, AccountModelKeysStatus::SessionInvalid, {},
+                               QStringLiteral("本次登录已结束"));
     // 窗口关闭后停止未完成请求；工作线程只持有数据副本，不再访问本对象。
     for (const auto& request : pendingRequests_) request->store(true);
     clearModelCredentials();
@@ -217,7 +233,7 @@ void DesktopAuthClient::invalidateSession(const QString& reason) {
 }
 
 void DesktopAuthClient::clearLocalSession() {
-    ++accountGeneration_;
+    advanceAccountGeneration();
     refreshTimer_.stop();
     credentialTimer_.stop();
     livenessTimer_.stop();
@@ -409,6 +425,15 @@ void DesktopAuthClient::fetchModelCredential(bool bailian,
 // 调用方在发起此请求前已经停止远程桌面并登出 IM，避免等待网络时继续收发消息。
 void DesktopAuthClient::logout(Completion completion) {
     loggingOut_ = true;
+    {
+        QMutexLocker lock(&modelKeyDispatch_->mutex);
+        modelKeyDispatch_->generation = accountGeneration_ + 1;
+    }
+    if (accountModelKeysInFlight_)
+        finishAccountModelKeys(accountModelKeysFlight_, AccountModelKeysStatus::SessionInvalid, {},
+                               QStringLiteral("本次登录已结束"));
+    // Retire model access immediately, but preserve the auth generation until
+    // logout's existing joined token refresh can obtain access for revocation.
     monitoringSession_ = false;
     monitoringModelCredentials_ = false;
     livenessTimer_.stop();
@@ -455,13 +480,16 @@ void DesktopAuthClient::refresh(Completion completion) {
         return;
     }
     refreshInFlight_ = true;
+    const quint64 generation = accountGeneration_;
     request(QStringLiteral("auth/refresh"), "POST",
             {{QStringLiteral("refresh_token"), token}}, {},
-            [this](const HttpResult& result) {
+            [this, generation](const HttpResult& result) {
         refreshInFlight_ = false;
         bool ok = false;
         QString error;
-        if (result.status == 200) {
+        if (generation != accountGeneration_) {
+            error = QStringLiteral("本次登录已变更");
+        } else if (result.status == 200) {
             const QString refreshedUserId = result.body.value(QStringLiteral("user"))
                                                 .toObject().value(QStringLiteral("im_user_id"))
                                                 .toString();
@@ -690,7 +718,7 @@ void DesktopAuthClient::adoptApprovedSession(const QJsonObject& session,
         completion(false, error);
         return;
     }
-    ++accountGeneration_;
+    advanceAccountGeneration();
     fetchImCredential([this, completion = std::move(completion)](
                           bool ok, const QString& error) {
         if (ok) startModelCredentialMonitoring();
@@ -928,7 +956,107 @@ void DesktopAuthClient::fetchImCredential(Completion completion) {
 }
 
 void DesktopAuthClient::fetchAccountModelKeys(AccountModelKeysCompletion completion) {
-    fetchAccountModelKeysImpl(std::move(completion), true);
+    fetchAccountModelKeysResult([completion = std::move(completion)](const AccountModelKeysResult& result) {
+        if (completion) completion(result.keys, result.error);
+    });
+}
+
+void DesktopAuthClient::advanceAccountGeneration() {
+    ++accountGeneration_;
+    {
+        QMutexLocker lock(&modelKeyDispatch_->mutex);
+        modelKeyDispatch_->generation = accountGeneration_;
+    }
+    // Complete waiting acquisitions before invalidateSession calls a host that
+    // may synchronously join the model worker. A late HTTP reply is ignored.
+    if (accountModelKeysInFlight_)
+        finishAccountModelKeys(accountModelKeysFlight_, AccountModelKeysStatus::SessionInvalid, {},
+                               QStringLiteral("本次登录已变更"));
+}
+
+void DesktopAuthClient::fetchAccountModelKeysResult(AccountModelKeysResultCompletion completion) {
+    if (loggingOut_ || userId_.isEmpty()) {
+        if (completion) completion({AccountModelKeysStatus::SessionInvalid, {},
+                                    QStringLiteral("请先登录 MaiChat"), authenticatedSessionIdentity()});
+        return;
+    }
+    if (completion) accountModelKeysCallbacks_.push_back(std::move(completion));
+    if (accountModelKeysInFlight_) return;
+    accountModelKeysInFlight_ = true;
+    accountModelKeysIdentity_ = authenticatedSessionIdentity();
+    fetchAccountModelKeysImpl(++accountModelKeysFlight_, accountGeneration_, true);
+}
+
+void DesktopAuthClient::finishAccountModelKeys(quint64 flight, AccountModelKeysStatus status,
+                                               QHash<QString, QString> keys, const QString& error) {
+    if (!accountModelKeysInFlight_ || flight != accountModelKeysFlight_) return;
+    const AccountModelKeysResult result{status, std::move(keys), error, accountModelKeysIdentity_};
+    accountModelKeysInFlight_ = false;
+    auto callbacks = std::move(accountModelKeysCallbacks_);
+    accountModelKeysCallbacks_.clear();
+    // Detach the flight before callbacks: a later request may start a new one.
+    for (auto& callback : callbacks) callback(result);
+}
+
+DesktopAuthClient::AccountModelCredentialAcquirer DesktopAuthClient::accountModelCredentialAcquirer(
+    AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish) {
+    const auto lifetime = modelKeyDispatch_;
+    const quint64 generation = accountGeneration_;
+    return [lifetime, generation, provider = std::move(provider), publish = std::move(publish)](
+               const QString& selectedProvider, const std::atomic<bool>& cancel) {
+        struct Waiter {
+            std::mutex mutex;
+            std::condition_variable changed;
+            bool done = false;
+            std::atomic<bool> abandoned{false};
+        };
+        auto waiter = std::make_shared<Waiter>();
+        {
+            QMutexLocker lock(&lifetime->mutex);
+            if (cancel.load() || !lifetime->alive || lifetime->generation != generation ||
+                !lifetime->owner || !provider) return false;
+            // Every stream validates the account lifetime, even the cached-key
+            // fast path. Readiness queries never invoke this worker-only path.
+            if (!provider(selectedProvider).isEmpty()) return true;
+            if (QThread::currentThread() == lifetime->owner->thread()) return false;
+            if (!QMetaObject::invokeMethod(lifetime->owner,
+                [owner = lifetime->owner, generation, selectedProvider, provider, publish, waiter] {
+                    auto done = [waiter] {
+                        { std::lock_guard<std::mutex> lock(waiter->mutex); waiter->done = true; }
+                        waiter->changed.notify_all();
+                    };
+                    if (waiter->abandoned.load() || owner->accountGeneration_ != generation || owner->loggingOut_) {
+                        done(); return;
+                    }
+                    // Another joined request may have published while this
+                    // dispatch was queued; do not issue a second refresh.
+                    if (!provider(selectedProvider).isEmpty()) { done(); return; }
+                    owner->fetchAccountModelKeysResult([publish, done, waiter](const AccountModelKeysResult& result) {
+                        if (!waiter->abandoned.load() && publish) publish(result);
+                        done();
+                    });
+                }, Qt::QueuedConnection)) return false;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        std::unique_lock<std::mutex> waitLock(waiter->mutex);
+        while (!waiter->done) {
+            if (cancel.load() || std::chrono::steady_clock::now() >= deadline) {
+                waiter->abandoned.store(true);
+                return false;
+            }
+            {
+                QMutexLocker lock(&lifetime->mutex);
+                if (!lifetime->alive || lifetime->generation != generation) {
+                    waiter->abandoned.store(true);
+                    return false;
+                }
+            }
+            waiter->changed.wait_for(waitLock, std::chrono::milliseconds(40));
+        }
+        QMutexLocker lock(&lifetime->mutex);
+        return !cancel.load() && lifetime->alive && lifetime->generation == generation &&
+               !provider(selectedProvider).isEmpty();
+    };
 }
 
 void DesktopAuthClient::fetchFriendQr(FriendQrCompletion completion) {
@@ -1034,38 +1162,52 @@ void DesktopAuthClient::fetchFriendQrImpl(FriendQrCompletion completion,
     });
 }
 
-void DesktopAuthClient::fetchAccountModelKeysImpl(AccountModelKeysCompletion completion,
-                                               bool retryAfterUnauthorized) {
-    if (loggingOut_ || userId_.isEmpty()) {
-        if (completion) completion({}, QStringLiteral("请先登录 MaiChat"));
+void DesktopAuthClient::fetchAccountModelKeysImpl(quint64 flight, quint64 generation,
+                                                 bool retryAfterUnauthorized) {
+    if (!accountModelKeysInFlight_ || flight != accountModelKeysFlight_) return;
+    if (loggingOut_ || userId_.isEmpty() || generation != accountGeneration_) {
+        finishAccountModelKeys(flight, AccountModelKeysStatus::SessionInvalid, {},
+                               QStringLiteral("本次登录已变更"));
         return;
     }
-    if (accessToken_.isEmpty() ||
+    if (refreshInFlight_ || accessToken_.isEmpty() ||
         accessExpiresAt_ <= QDateTime::currentDateTimeUtc().addSecs(60)) {
-        refresh([this, completion, retryAfterUnauthorized](bool ok, const QString& error) {
-            if (ok) fetchAccountModelKeysImpl(completion, retryAfterUnauthorized);
-            else if (completion) completion({}, error);
+        refresh([this, flight, generation, retryAfterUnauthorized](bool ok, const QString& error) {
+            if (ok) fetchAccountModelKeysImpl(flight, generation, retryAfterUnauthorized);
+            else finishAccountModelKeys(flight, generation == accountGeneration_ && !userId_.isEmpty()
+                    ? AccountModelKeysStatus::Transient : AccountModelKeysStatus::SessionInvalid, {}, error);
         });
         return;
     }
     request(QStringLiteral("model/api-keys"), "GET", {}, accessToken_,
-            [this, completion, retryAfterUnauthorized](const HttpResult& result) {
-        if (loggingOut_ || userId_.isEmpty()) {
-            if (completion) completion({}, QStringLiteral("本次登录已取消"));
+            [this, flight, generation, retryAfterUnauthorized](const HttpResult& result) {
+        if (!accountModelKeysInFlight_ || flight != accountModelKeysFlight_) return;
+        if (loggingOut_ || userId_.isEmpty() || generation != accountGeneration_) {
+            finishAccountModelKeys(flight, AccountModelKeysStatus::SessionInvalid, {},
+                                   QStringLiteral("本次登录已变更"));
             return;
         }
         if (result.status == 401 && retryAfterUnauthorized) {
-            refresh([this, completion](bool ok, const QString& error) {
-                if (ok) fetchAccountModelKeysImpl(completion, false);
-                else if (completion) completion({}, error);
+            refresh([this, flight, generation](bool ok, const QString& error) {
+                if (ok) fetchAccountModelKeysImpl(flight, generation, false);
+                else finishAccountModelKeys(flight, generation == accountGeneration_ && !userId_.isEmpty()
+                        ? AccountModelKeysStatus::Transient : AccountModelKeysStatus::SessionInvalid, {}, error);
             });
             return;
         }
         if (result.status != 200) {
             const QString error = result.status == 403 ?
                 QStringLiteral("此账号尚未开通主聊天模型") : responseError(result);
-            if (result.status == 401) invalidateSession(error);
-            if (completion) completion({}, error);
+            const auto status = result.status == 403 ? AccountModelKeysStatus::Denied :
+                result.status == 401 ? AccountModelKeysStatus::SessionInvalid :
+                (result.status == 0 || result.status >= 500 || result.status == 408 || result.status == 429)
+                    ? AccountModelKeysStatus::Transient : AccountModelKeysStatus::Malformed;
+            const QPointer<DesktopAuthClient> lifetime(this);
+            finishAccountModelKeys(flight, status, {}, error);
+            // Public completion may synchronously destroy this QObject. Never
+            // inspect the login generation or invalidate through a dead owner.
+            if (!lifetime) return;
+            if (result.status == 401 && accountGeneration_ == generation) invalidateSession(error);
             return;
         }
         const QJsonObject keys = result.body.value(QStringLiteral("api_keys")).toObject();
@@ -1076,8 +1218,8 @@ void DesktopAuthClient::fetchAccountModelKeysImpl(AccountModelKeysCompletion com
             (keys.contains(QStringLiteral("minimax")) && !keys.value(QStringLiteral("minimax")).isString()) ||
             (keys.contains(QStringLiteral("openai")) && !keys.value(QStringLiteral("openai")).isString()) ||
             (keys.contains(QStringLiteral("openrouter")) && !keys.value(QStringLiteral("openrouter")).isString())) {
-            if (completion)
-                completion({}, QStringLiteral("账号服务返回的模型凭据无效"));
+            finishAccountModelKeys(flight, AccountModelKeysStatus::Malformed, {},
+                                   QStringLiteral("账号服务返回的模型凭据无效"));
             return;
         }
         const QString glm = keys.value(QStringLiteral("glm")).toString();
@@ -1090,8 +1232,8 @@ void DesktopAuthClient::fetchAccountModelKeysImpl(AccountModelKeysCompletion com
             (!openrouter.isEmpty() && !validModelApiKey(openrouter)) ||
             (!openai.isEmpty() && !validModelApiKey(openai)) ||
             (glm.isEmpty() && deepseek.isEmpty() && minimax.isEmpty() && openrouter.isEmpty() && openai.isEmpty())) {
-            if (completion)
-                completion({}, QStringLiteral("账号服务返回的模型凭据无效"));
+            finishAccountModelKeys(flight, AccountModelKeysStatus::Malformed, {},
+                                   QStringLiteral("账号服务返回的模型凭据无效"));
             return;
         }
         QHash<QString, QString> available;
@@ -1100,7 +1242,7 @@ void DesktopAuthClient::fetchAccountModelKeysImpl(AccountModelKeysCompletion com
         if (!minimax.isEmpty()) available.insert(QStringLiteral("minimax"), minimax);
         if (!openrouter.isEmpty()) available.insert(QStringLiteral("openrouter"), openrouter);
         if (!openai.isEmpty()) available.insert(QStringLiteral("openai"), openai);
-        if (completion) completion(available, {});
+        finishAccountModelKeys(flight, AccountModelKeysStatus::Success, std::move(available));
     });
 }
 

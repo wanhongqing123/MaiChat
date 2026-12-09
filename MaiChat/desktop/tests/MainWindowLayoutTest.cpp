@@ -392,6 +392,7 @@ private slots:
     void agentReasoningEffortKeepsConversation();
     void agentReasoningEffortBeforeFirstSessionKeepsDeepSeek();
     void agentAccountKeysUpdateModelWithoutSavingSecrets();
+    void transientModelKeyFailurePreservesConfiguredSession();
     void agentDeepSeekKeyAloneConfiguresMainModel();
     void fableEffortMenuUpdatesTheRealSession_data();
     void fableEffortMenuUpdatesTheRealSession();
@@ -4700,11 +4701,56 @@ void MainWindowLayoutTest::agentAccountKeysUpdateModelWithoutSavingSecrets() {
     window.setAccountModelKeys({}, QStringLiteral("连接暂时失败"));
     chip = window.findChild<QPushButton*>(QStringLiteral("agentModelChip"));
     QVERIFY(chip != nullptr);
+    QCOMPARE(chip->text(), QStringLiteral("deepseek-flash"));
+    QVERIFY(chip->isEnabled());
+    // Revocation is authoritative and must still remove the usable route.
+    window.setAccountModelKeysResult({DesktopAuthClient::AccountModelKeysStatus::Denied, {},
+                                     QStringLiteral("连接暂时失败"), {}});
     QCOMPARE(chip->text(), QStringLiteral("模型连接失败"));
     QVERIFY(!chip->isEnabled());
     settings.clear();
     QCoreApplication::setOrganizationName(originalOrganization);
     QCoreApplication::setApplicationName(originalApplication);
+}
+
+void MainWindowLayoutTest::transientModelKeyFailurePreservesConfiguredSession() {
+    const QString previousOrganization = QCoreApplication::organizationName();
+    const QString previousApplication = QCoreApplication::applicationName();
+    const bool previousTestMode = QStandardPaths::isTestModeEnabled();
+    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatCredentialTests"));
+    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QStandardPaths::setTestModeEnabled(true);
+    const auto restore = qScopeGuard([=] {
+        QSettings ownSettings;
+        ownSettings.clear();
+        QCoreApplication::setOrganizationName(previousOrganization);
+        QCoreApplication::setApplicationName(previousApplication);
+        QStandardPaths::setTestModeEnabled(previousTestMode);
+    });
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    RemoteIMApplication app(QStringLiteral("credential-fixture-") +
+                               QUuid::createUuid().toString(QUuid::WithoutBraces), std::move(client));
+    MainWindow window(app);
+    window.setAccountModelKeys({{QStringLiteral("deepseek"), QStringLiteral("synthetic-owned-key")}});
+    auto* controller = window.findChild<AgentController*>();
+    auto* panel = window.findChild<AgentChatPanel*>();
+    QVERIFY(controller && panel);
+    const QString session = controller->createSession(workspace.path());
+    QVERIFY(!session.isEmpty());
+    QVERIFY(controller->setModel(session, QStringLiteral("deepseek-flash")));
+    panel->openSession(session);
+    AgentController::SessionModelConfiguration before;
+    QVERIFY(controller->sessionModelConfiguration(session, before));
+    QVERIFY(before.configured);
+    // A control-plane connection failure says nothing about revocation of an
+    // already usable long-term provider credential. No provider request is sent.
+    window.setAccountModelKeys({}, QStringLiteral("网络连接失败：owned temporary outage"));
+    AgentController::SessionModelConfiguration after;
+    QVERIFY(controller->sessionModelConfiguration(session, after));
+    QCOMPARE(after.model, before.model);
+    QVERIFY2(after.configured, "A temporary refresh failure must retain the working route");
 }
 
 void MainWindowLayoutTest::agentDeepSeekKeyAloneConfiguresMainModel() {

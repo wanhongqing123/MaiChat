@@ -105,6 +105,26 @@ public:
     using AccountModelKeysCompletion =
         std::function<void(const QHash<QString, QString>&, const QString&)>;
     void fetchAccountModelKeys(AccountModelKeysCompletion completion);
+    // An unsuccessful control-plane refresh is not proof that an already
+    // available provider key was revoked. Consumers apply this typed outcome
+    // only to the login identity that started it; keys never leave memory.
+    enum class AccountModelKeysStatus { Success, Denied, Transient, SessionInvalid, Malformed };
+    struct AccountModelKeysResult {
+        AccountModelKeysStatus status = AccountModelKeysStatus::Transient;
+        QHash<QString, QString> keys;
+        QString error;
+        QString sessionIdentity;
+    };
+    using AccountModelKeysResultCompletion = std::function<void(const AccountModelKeysResult&)>;
+    using AccountModelKeyProvider = std::function<QString(const QString&)>;
+    using AccountModelCredentialAcquirer = std::function<bool(const QString&, const std::atomic<bool>&)>;
+    void fetchAccountModelKeysResult(AccountModelKeysResultCompletion completion);
+    // Worker-only acquisition before this request's first provider transport.
+    // The provider remains a pure read of the host's ONE existing key cache.
+    // Publish runs on the auth thread before waking waiters; each waiter owns
+    // its own cancellation. Destruction/login change retires all waiting work.
+    AccountModelCredentialAcquirer accountModelCredentialAcquirer(
+        AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish);
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
     void fetchFriendQr(FriendQrCompletion completion);
     QUrl sessionSyncSocketUrl() const;
@@ -145,8 +165,10 @@ private:
                            quint64 expectedAccountGeneration = 0);
     void refresh(Completion completion);
     void fetchImCredentialImpl(Completion completion, bool retryAfterUnauthorized);
-    void fetchAccountModelKeysImpl(AccountModelKeysCompletion completion,
-                                bool retryAfterUnauthorized);
+    void fetchAccountModelKeysImpl(quint64 flight, quint64 generation, bool retryAfterUnauthorized);
+    void finishAccountModelKeys(quint64 flight, AccountModelKeysStatus status,
+                                QHash<QString, QString> keys = {}, const QString& error = {});
+    void advanceAccountGeneration();
     void fetchFriendQrImpl(FriendQrCompletion completion, bool retryAfterUnauthorized);
     void resolveFriendPhoneImpl(const QString& phone, FriendResolveCompletion completion,
                                 bool retryAfterUnauthorized);
@@ -208,6 +230,18 @@ private:
     std::shared_ptr<AccountAccessCache> accountAccess_ =
         std::make_shared<AccountAccessCache>();
     std::vector<Completion> refreshCallbacks_;
+    // The auth QObject owns only this flight, not a second provider-key cache.
+    bool accountModelKeysInFlight_ = false;
+    quint64 accountModelKeysFlight_ = 0;
+    QString accountModelKeysIdentity_;
+    std::vector<AccountModelKeysResultCompletion> accountModelKeysCallbacks_;
+    struct ModelKeyDispatchLifetime {
+        QMutex mutex;
+        DesktopAuthClient* owner = nullptr;
+        quint64 generation = 1;
+        bool alive = true;
+    };
+    std::shared_ptr<ModelKeyDispatchLifetime> modelKeyDispatch_ = std::make_shared<ModelKeyDispatchLifetime>();
     std::function<void(const DesktopImCredential&)> credentialUpdated_;
     std::function<void(const QString&)> sessionInvalidated_;
 };

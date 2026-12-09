@@ -4691,8 +4691,19 @@ void MainWindow::refreshSettings() {
 
 void MainWindow::setAccountModelKeys(QHash<QString, QString> keys,
                                   const QString& error) {
-  modelApiKeys_ = std::move(keys);
-  modelKeyError_ = error;
+  // The legacy callback cannot distinguish revocation from a network outage.
+  // Production uses the typed result below; an unspecified failure preserves
+  // known usable account keys rather than inventing a revocation.
+  setAccountModelKeysResult({error.isEmpty() ? DesktopAuthClient::AccountModelKeysStatus::Success
+                                           : DesktopAuthClient::AccountModelKeysStatus::Transient,
+                            std::move(keys), error, {}});
+}
+
+void MainWindow::setAccountModelKeysResult(const DesktopAuthClient::AccountModelKeysResult& result) {
+  using Status = DesktopAuthClient::AccountModelKeysStatus;
+  if (result.status == Status::Success) modelApiKeys_ = result.keys;
+  else if (result.status == Status::Denied || result.status == Status::SessionInvalid) modelApiKeys_.clear();
+  modelKeyError_ = result.error;
   {
     QMutexLocker lock(&modelKeyState_->mutex);
     modelKeyState_->keys = modelApiKeys_;
@@ -4739,6 +4750,28 @@ void MainWindow::setAccountModelKeys(QHash<QString, QString> keys,
 
 void MainWindow::setModelKeyRefreshHandler(std::function<void()> handler) {
   modelKeyRefreshHandler_ = std::move(handler);
+}
+
+DesktopAuthClient::AccountModelKeyProvider MainWindow::accountModelKeyProvider() const {
+  // This provider may be captured by the acquirer stored INSIDE keyState.
+  // A weak reference avoids retaining that cache and its keys in a self-cycle.
+  const std::weak_ptr<ModelKeyState> weak = modelKeyState_;
+  return [weak](const QString& provider) {
+    const auto state = weak.lock();
+    if (!state) return QString();
+    QMutexLocker lock(&state->mutex);
+    return state->keys.value(provider);
+  };
+}
+
+void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer) {
+  {
+    QMutexLocker lock(&modelKeyState_->mutex);
+    modelKeyState_->acquire = std::move(acquirer);
+  }
+  // The existing Controller captures this shared state, so installing access
+  // does not rebuild it or reopen its prepared session backend.
+  if (agentPanel_) agentPanel_->refreshModelConfiguration();
 }
 
 void MainWindow::setMediaServiceAccessProvider(
@@ -5362,6 +5395,18 @@ void MainWindow::rebuildAgentPage() {
   modelConfig.accountModelKeyProvider = [keyState](const QString& provider) {
     QMutexLocker lock(&keyState->mutex);
     return keyState->keys.value(provider);
+  };
+  modelConfig.accountModelCredentialAcquisitionAvailable = [keyState] {
+    QMutexLocker lock(&keyState->mutex);
+    return bool(keyState->acquire);
+  };
+  modelConfig.accountModelCredentialAcquirer = [keyState](const QString& provider, const std::atomic<bool>& cancel) {
+    DesktopAuthClient::AccountModelCredentialAcquirer acquire;
+    {
+      QMutexLocker lock(&keyState->mutex);
+      acquire = keyState->acquire;
+    }
+    return acquire && acquire(provider, cancel);
   };
   modelConfig.glmApiKeyProvider = [keyState] {
     QMutexLocker lock(&keyState->mutex);

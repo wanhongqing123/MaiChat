@@ -33,6 +33,7 @@
 
 #include "app/RemoteIMApplication.h"
 #include "auth/DesktopVideoCircleAccess.h"
+#include "auth/DesktopAuthClient.h"
 #include "diagnostics/RemoteDiagnosticsController.h"
 #include "model/MessageNotification.h"
 #include "remote/RemoteDesktopController.h"
@@ -123,6 +124,9 @@ public:
     void setRemoteDesktopCredentialProvider(RemoteDesktopCredentialProvider provider);
     // 账号服务下发的 GLM/DeepSeek Key 只存在当前窗口进程内，切换账号时清空。
     void setAccountModelKeys(QHash<QString, QString> keys, const QString& error = {});
+    void setAccountModelKeysResult(const DesktopAuthClient::AccountModelKeysResult& result);
+    DesktopAuthClient::AccountModelKeyProvider accountModelKeyProvider() const;
+    void setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer);
     void setModelKeyRefreshHandler(std::function<void()> handler);
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
@@ -393,6 +397,7 @@ private:
     struct ModelKeyState {
         QMutex mutex;
         QHash<QString, QString> keys;
+        DesktopAuthClient::AccountModelCredentialAcquirer acquire;
     };
     std::shared_ptr<ModelKeyState> modelKeyState_ = std::make_shared<ModelKeyState>();
     QString modelKeyError_;

@@ -19,6 +19,11 @@ public:
         QString openaiBaseUrl = QStringLiteral("https://api.openai.com/v1");
         // 只读取宿主缓存，不发网络请求；纯配置查询也可在 UI 线程调用。
         std::function<QString(const QString&)> keyProvider;
+        // Invoked on the model worker before this request's first transport;
+        // it validates login lifetime and acquires only the selected provider.
+        // Availability remains a pure query; it is separate from configured.
+        std::function<bool(const QString&, const std::atomic<bool>&)> acquireCredential;
+        std::function<bool()> credentialAcquisitionAvailable;
         MaiModelImagePreparer prepareImage;
         // 测试可注入确定的逐跳网络路由；正式配置为空时在模型工作线程查询系统代理。
         std::function<bool(const std::string&, MaiModelProxy&)> proxyResolver;
@@ -33,6 +38,7 @@ public:
     std::string usageProviderForModel(const std::string& model) const override;
     MaiResult<std::size_t> requestBodyBytes(const MaiModelRequest& request) override;
     bool isConfiguredForModel(const std::string& model) const;
+    bool canAcquireCredentialForModel(const std::string& model) const;
 
 private:
     Config config_;

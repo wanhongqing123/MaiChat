@@ -70,6 +70,8 @@ public:
         QString miniMaxApiKey;
         // 每次请求读取当前账号 Key；配置查询也只读此缓存。宿主须保证线程安全且不触网。
         std::function<QString(const QString&)> accountModelKeyProvider;
+        std::function<bool(const QString&, const std::atomic<bool>&)> accountModelCredentialAcquirer;
+        std::function<bool()> accountModelCredentialAcquisitionAvailable;
         std::function<QString()> glmApiKeyProvider;
         std::function<QString()> miniMaxApiKeyProvider;
         QString glmBaseUrl;
@@ -95,6 +97,9 @@ public:
         QString reasoningEffort;
         MaiWireApi wire = MaiWireApi::Responses;
         bool configured = false;
+        // The selected route can acquire credentials before sending. This does
+        // not claim a cached key is presently configured or perform any I/O.
+        bool credentialAcquisitionAvailable = false;
     };
 
     // databasePath 为空表示纯内存：进程退出后会话和消息都不留。
