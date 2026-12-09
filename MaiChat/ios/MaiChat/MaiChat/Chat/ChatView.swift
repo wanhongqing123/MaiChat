@@ -1341,6 +1341,8 @@ private struct GroupChatDetailView: View {
     @State private var draft = ""
     @State private var isSending = false
     @State private var isLoadingEarlier = false
+    @StateObject private var historyAnchors = MessageHistoryAnchors()
+    @State private var historyActivation: UInt64 = 0
     @State private var followsLatest = true
 
     private var messages: [RemoteIMMessage] {
@@ -1375,6 +1377,7 @@ private struct GroupChatDetailView: View {
                                     senderName: appState.profile(for: message.fromUserID).displayName
                                 )
                                 .id(message.id)
+                                .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.id.uuidString]))
                             }
                         }
                         Color.clear.frame(height: 1).id("group-chat-bottom")
@@ -1385,18 +1388,21 @@ private struct GroupChatDetailView: View {
                         allowsBottomFollowing: false,
                         minimumOlderDragDistance: 24,
                         olderPrefetchDistance: 240,
+                        historyAnchors: historyAnchors,
+                        historyScope: appState.remoteDiagnosticsIdentity + "|group:" + group.groupID + "|" + String(historyActivation),
+                        historyHead: messages.first?.id.uuidString ?? "",
+                        historyIsLoading: isLoadingEarlier,
+                        canLoadEarlier: appState.hasEarlierGroupMessages(groupID: group.groupID) && !isLoadingEarlier,
                         onUserScroll: { followsLatest = false },
                         onUserReachedTop: {
-                            guard appState.hasEarlierGroupMessages(groupID: group.groupID), !isLoadingEarlier else { return }
-                            let anchor = messages.first?.id
+                            guard appState.hasEarlierGroupMessages(groupID: group.groupID), !isLoadingEarlier else { return false }
                             isLoadingEarlier = true
                             followsLatest = false
                             Task {
                                 defer { isLoadingEarlier = false }
                                 await appState.loadEarlierGroupMessages(groupID: group.groupID)
-                                guard !Task.isCancelled else { return }
-                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
                             }
+                            return true
                         },
                         onNearBottomChanged: { _ in }
                     ))
@@ -1407,6 +1413,7 @@ private struct GroupChatDetailView: View {
                 .overlay(alignment: .bottomTrailing) {
                     if !followsLatest && !messages.isEmpty {
                         Button {
+                            historyAnchors.cancelPendingPrepend()
                             followsLatest = true
                             withAnimation(.easeOut(duration: 0.2)) {
                                 proxy.scrollTo("group-chat-bottom", anchor: .bottom)
@@ -1423,6 +1430,7 @@ private struct GroupChatDetailView: View {
                     }
                 }
                 .onAppear {
+                    historyActivation &+= 1
                     DispatchQueue.main.async {
                         proxy.scrollTo("group-chat-bottom", anchor: .bottom)
                     }
@@ -1444,6 +1452,7 @@ private struct GroupChatDetailView: View {
             appState.setGroupConversationVisible(groupID: group.groupID, visible: true)
         }
         .onDisappear {
+            historyActivation &+= 1
             appState.setGroupConversationVisible(groupID: group.groupID, visible: false)
         }
     }
@@ -3010,7 +3019,7 @@ private struct MessageListView: View {
     @EnvironmentObject private var appState: RemoteIMAppState
     @State private var filePreviewItem: RemoteIMFilePreviewItem?
     @State private var isLoadingEarlierMessages = false
-    @State private var earlierPageAnchorID: UUID?
+    @StateObject private var historyAnchors = MessageHistoryAnchors()
     @State private var isVisible = false
     @State private var messageActionEpoch: UInt64 = 0
     @State private var keyboardIsVisible = false
@@ -3069,6 +3078,7 @@ private struct MessageListView: View {
                                 RemoteIMActivityBubble(signal: signal)
                             case .message(let message):
                                 messageRow(message, decisionStates: decisionStates)
+                                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.id.uuidString]))
                             case .toolGroup(let group):
                                 toolGroupRow(group, decisionStates: decisionStates)
                             }
@@ -3084,10 +3094,13 @@ private struct MessageListView: View {
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
                             olderPrefetchDistance: 240,
+                            historyAnchors: historyAnchors,
+                            historyScope: appState.remoteDiagnosticsIdentity + "|" + peerUserID + "|" + String(messageActionEpoch),
+                            historyHead: messages.first?.id.uuidString ?? "",
+                            historyIsLoading: isLoadingEarlierMessages,
+                            canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
                             onUserScroll: { scrollIntent.userDidScroll() },
-                            onUserReachedTop: {
-                                Task { await loadEarlierMessagesIfNeeded() }
-                            },
+                            onUserReachedTop: { loadEarlierMessagesIfNeeded() },
                             onViewportMeasured: { _, visible, _, _, nearBottom in
                                 viewportState.record(visible: visible, nearBottom: nearBottom)
                             }
@@ -3118,7 +3131,7 @@ private struct MessageListView: View {
                         ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottomTrailing) {
                 if hasNewerMessages {
-                    Button(action: returnToLatestMessages) {
+                    Button(action: { historyAnchors.cancelPendingPrepend(); returnToLatestMessages() }) {
                         Image(systemName: "arrow.down")
                             .font(AppTypography.symbol(size: 17, weight: .semibold))
                             .foregroundStyle(AppAppearance.accent)
@@ -3201,15 +3214,6 @@ private struct MessageListView: View {
                     bottomCorrectionRequest += 1
                 }
             }
-            .onChange(of: messages.first?.id) { _ in
-                guard let anchorID = earlierPageAnchorID else { return }
-                earlierPageAnchorID = nil
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollToReadingAnchor(anchorID, proxy: proxy, anchor: .top)
-                }
-            }
             .onChange(of: hasNewerMessages) { showingOlderWindow in
                 guard !showingOlderWindow, isVisible,
                       let latestID = messages.last?.id else { return }
@@ -3279,6 +3283,7 @@ private struct MessageListView: View {
             }
             .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
             .background(RemoteIMToolHeaderPositionReader(position: toolHeaderPositions.position(for: group)))
+            .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: group.messages.map { $0.id.uuidString }))
             .id("tool-group-header-" + group.id.uuidString)
             if expanded {
                 ForEach(group.messages) { message in
@@ -3437,7 +3442,8 @@ private struct MessageListView: View {
             // 先补齐并展开同一运行，再让原来的消息 UUID 定位到真实消息行。
             appState.revealToolRun(containing: targetID, with: peerUserID)
             guard isVisible, scrollIntent.isCurrent(generation) else { return }
-            if let group = toolGroup(containing: targetID) {
+            historyAnchors.cancelPendingPrepend()
+        if let group = toolGroup(containing: targetID) {
                 expandedToolMessageIDs.formUnion(group.messages.map(\.id))
             }
             DispatchQueue.main.async {
@@ -3464,19 +3470,14 @@ private struct MessageListView: View {
     }
 
     @MainActor
-    private func loadEarlierMessagesIfNeeded() async {
-        guard hasEarlierMessages, !isLoadingEarlierMessages else { return }
+    private func loadEarlierMessagesIfNeeded() -> Bool {
+        guard hasEarlierMessages, !isLoadingEarlierMessages else { return false }
         isLoadingEarlierMessages = true
-        let anchorID = messages.first?.id
-        earlierPageAnchorID = anchorID
-        defer {
-            isLoadingEarlierMessages = false
-            if appState.visibleMessages(with: peerUserID).first?.id == anchorID {
-                earlierPageAnchorID = nil
-            }
+        Task {
+            defer { isLoadingEarlierMessages = false }
+            await loadEarlierMessages()
         }
-        // 旧页取回后以原首条为锚点，不让新增行改变用户正在阅读的位置。
-        await loadEarlierMessages()
+        return true
     }
 
 }
