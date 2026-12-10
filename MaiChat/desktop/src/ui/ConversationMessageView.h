@@ -10,6 +10,7 @@
 #include "ui/ConversationToolPresentation.h"
 
 class MarkdownLabel;
+class MarkdownView;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -110,6 +111,10 @@ public:
     void updateActions(Actions actions);
     std::function<bool()> actionLease() const;
     void setTimestamp(const QString& timestamp);
+    // One line/inset implementation for IM and both Creator adapters. A
+    // logical source message may have several rows; only its first is divided.
+    void setDividerVisible(bool visible);
+    static void bindTimelineDividers(MarkdownView& view);
     void setPermissionState(ApprovalState state);
     // Live requests may arrive after the tool/body row. Attach, replace or remove
     // only the ordinary permission region; real target/choice changes expire old

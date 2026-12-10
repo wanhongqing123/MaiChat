@@ -65,6 +65,7 @@ class MarkdownViewTest : public QObject {
 private slots:
     void actionPopupShadowMarginDismissesWithoutChoosing();
     void initTestCase();
+    void structuralNotificationsAreBatchedAndContentIndependent();
     void codeCopyButtonsFollowScrollAndRetainedPages();
     void retainedCostTracksOnlyItsOwnTextAndLatePixels();
     void selectsAcrossMessages();
@@ -100,6 +101,37 @@ private slots:
 private:
     void prepare(MarkdownView& view);
 };
+
+void MarkdownViewTest::structuralNotificationsAreBatchedAndContentIndependent() {
+    MarkdownView view;
+    QSignalSpy changed(&view, &MarkdownView::itemsChanged);
+    auto* a = new QLabel("a");
+    auto* b = new QLabel("b");
+    view.beginBatchUpdates();
+    view.addWidget("a", a);
+    view.addItem("notice", MarkdownView::Style::Notice, "notice");
+    view.addWidget("b", b);
+    view.endBatchUpdates();
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(view.orderedWidgets(), QList<QWidget*>({a, b}));
+    changed.clear();
+    view.updateItem("notice", "streamed notice");
+    a->setText("longer content without structural change");
+    view.resize(850, 500);
+    QCoreApplication::processEvents();
+    QCOMPARE(changed.count(), 0);
+    QVERIFY(view.moveItemBefore("b", "a"));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(view.orderedWidgets(), QList<QWidget*>({b, a}));
+    view.removeItem("b");
+    QCOMPARE(changed.count(), 2);
+    auto page = view.takePage();
+    QCOMPARE(changed.count(), 3);
+    QVERIFY(view.orderedWidgets().isEmpty());
+    view.restorePage(page);
+    QCOMPARE(changed.count(), 4);
+    QCOMPARE(view.orderedWidgets(), QList<QWidget*>({a}));
+}
 
 void MarkdownViewTest::codeCopyButtonsFollowScrollAndRetainedPages() {
     MarkdownView view;

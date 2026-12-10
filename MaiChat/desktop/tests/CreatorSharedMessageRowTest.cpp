@@ -6,6 +6,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QDir>
+#include <QLayout>
+#include <QImage>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -26,6 +29,7 @@
 #include "markdown/MarkdownView.h"
 #include "ui/ConversationMessageView.h"
 #include "ui/UiPalette.h"
+#include "ui/UiZoom.h"
 
 namespace {
 const QString kSession = QStringLiteral("ses_owned_shared_rows");
@@ -236,6 +240,24 @@ void checkConcreteRows(QWidget &root) {
     QCOMPARE(row->objectName(), assistant
                                     ? QStringLiteral("messageRowIncoming")
                                     : QStringLiteral("messageRowOutgoing"));
+    QCOMPARE(row->property("showMessageDivider").toBool(), assistant);
+    QCOMPARE(row->layout()->contentsMargins().top(), assistant ? UiZoom::s(10) : 0);
+    if (assistant) {
+      const QImage pixels = row->grab().toImage();
+      int linePixels = 0;
+      for (int x = 8; x < pixels.width() - 8; ++x) {
+        const QColor color = pixels.pixelColor(x, 0);
+        if (qAbs(color.red() - 237) <= 1 && qAbs(color.green() - 237) <= 1 && qAbs(color.blue() - 237) <= 1)
+          ++linePixels;
+      }
+      QVERIFY2(linePixels > pixels.width() * 0.8, "A real painted separator must span the same row as IM");
+    }
+  }
+  const QString capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
+  if (!capture.isEmpty()) {
+    QVERIFY(QDir().mkpath(capture));
+    const QString kind = dynamic_cast<AgentChatPanel*>(&root) ? "local" : "remote";
+    QVERIFY(root.grab().save(capture + "/" + kind + "-creator.png"));
   }
 }
 } // namespace

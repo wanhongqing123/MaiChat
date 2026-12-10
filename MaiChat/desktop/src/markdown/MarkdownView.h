@@ -6,6 +6,7 @@
 
 #include <QAbstractScrollArea>
 #include <QRectF>
+#include <QList>
 #include <QString>
 #include <functional>
 #include <memory>
@@ -97,6 +98,9 @@ public:
 
     // 嵌一个部件。所有权转给视图。
     void addWidget(const QString& id, QWidget* widget);
+    // Active-page widgets in item order, including offscreen ones. Borrowed;
+    // retained pages are excluded. No message/source semantics live here.
+    QList<QWidget*> orderedWidgets() const;
 
     // 恢复历史消息时合并排版；endBatchUpdates 后几何与滚动范围才更新。
     void beginBatchUpdates();
@@ -137,6 +141,10 @@ public slots:
 
 signals:
     void linkActivated(const QString& href);
+    // Topology only (add/remove/reorder/page swap), coalesced at batch end and
+    // emitted before final layout. Observers may decorate existing widgets;
+    // ordinary text/size changes must not trigger boundary re-projection.
+    void itemsChanged();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -156,6 +164,7 @@ private:
     // source/style, available width and owning view theme remain unchanged.
     // Tool-card resize events must not reshape an entire retained conversation.
     void relayoutAll();
+    void notifyItemsChanged();
     void updateScrollRange();
     void positionWidgets();
     void applySelectionToItems();

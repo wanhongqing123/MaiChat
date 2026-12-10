@@ -760,6 +760,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     layout->insertWidget(1, divider);
 
     runtime_->view = new MarkdownView(this);
+    ConversationMessageView::bindTimelineDividers(*runtime_->view);
     runtime_->view->viewport()->installEventFilter(this);
     auto* historyBar = runtime_->view->verticalScrollBar();
     // Pixel-restore intent is host state; this never schedules a history read.
@@ -930,6 +931,9 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
 }
 
 RemoteAgentPanel::~RemoteAgentPanel() {
+    // Retained-page teardown deletes widgets parented to this viewport and
+    // sends ChildRemoved events. Stop filtering before Runtime is destroyed.
+    if (runtime_->view) runtime_->view->viewport()->removeEventFilter(this);
     invalidateSessionTasks();
     for (const auto& transfer : runtime_->imageTransfers) transfer->cancel();
     if (!runtime_->session.isEmpty()) {

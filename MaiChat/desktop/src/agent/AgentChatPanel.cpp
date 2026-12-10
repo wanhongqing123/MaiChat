@@ -1809,6 +1809,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     // AI 页面使用窗口可用宽度，但正文和表格需要比普通消息列表更宽的呼吸区。
     // 48px 给正文和宽表格留出明确的页面边界，同时仍使用窗口剩余宽度。
     runtime_->view = new MarkdownView(this);
+    ConversationMessageView::bindTimelineDividers(*runtime_->view);
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = UiZoom::s(48);
@@ -2696,6 +2697,9 @@ void AgentChatPanel::receiveStoredToolChange(const QString& sessionId, const QSt
 }
 
 AgentChatPanel::~AgentChatPanel() {
+    // Retained-page teardown deletes widgets parented to this viewport and
+    // sends ChildRemoved events. Stop filtering before Runtime is destroyed.
+    if (runtime_->view) runtime_->view->viewport()->removeEventFilter(this);
     runtime_->historyCancellation->store(true);
     for (auto it = runtime_->pendingImports.cbegin(); it != runtime_->pendingImports.cend(); ++it) {
         it->canceled->store(true);

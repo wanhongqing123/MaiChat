@@ -38,6 +38,8 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownCodeCopyButtons.h"
 #include "markdown/MarkdownLayout.h"
+#include "markdown/MarkdownView.h"
+#include <QSignalSpy>
 #include "ui/ConversationMessageActions.h"
 #include "widgets/ActionPopup.h"
 
@@ -55,6 +57,7 @@ class ConversationMessageViewTest : public QObject {
     Q_OBJECT
 private slots:
     void textKeepsItsIdentityRawSourceAndInlineTime();
+    void timelineDividersFollowRealMessageBoundaries();
     void shortChineseTimeKeepsItsMeasuredLine_data();
     void shortChineseTimeKeepsItsMeasuredLine();
     void attachmentCaptionOwnsInlineTime();
@@ -1172,6 +1175,91 @@ void ConversationMessageViewTest::attachmentCaptionOwnsInlineTime() {
         QVERIFY(QDir().mkpath(captures));
         QVERIFY(row.grab().save(captures + "/caption-time.png"));
     }
+}
+
+void ConversationMessageViewTest::timelineDividersFollowRealMessageBoundaries() {
+    MarkdownView view;
+    ConversationMessageView::bindTimelineDividers(view);
+    QSignalSpy changed(&view, &MarkdownView::itemsChanged);
+    const auto makeRow = [](const QString& message, const QString& part, bool tool = false) {
+        auto value = textPresentation();
+        value.logicalMessageId = message;
+        value.message.id = part;
+        value.timestamp.clear(); // Interior fragments have no logical-tail time.
+        value.message.direction = RemoteIMMessageDirection::Incoming;
+        value.message.text = QStringLiteral("owned **body** and selection");
+        if (tool) {
+            ConversationToolPresentation content;
+            content.messageId = message;
+            content.partId = part;
+            content.toolName = "exec_command";
+            content.state = "completed";
+            value.tool = content;
+        }
+        ConversationMessageView::Actions actions;
+        actions.isCurrent = [] { return true; };
+        return new ConversationMessageView(value, actions);
+    };
+    auto* question = makeRow("msg_question", "part_question");
+    auto* first = makeRow("msg_answer", "part_answer_1");
+    auto* tool = makeRow("msg_answer", "part_answer_tool", true);
+    auto* last = makeRow("msg_answer", "part_answer_2");
+    view.beginBatchUpdates();
+    view.addWidget("question", question);
+    view.addWidget("first", first);
+    view.addItem("notice", MarkdownView::Style::Notice, "owned passive notice");
+    view.addWidget("tool", tool);
+    view.addWidget("last", last);
+    view.endBatchUpdates();
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(!question->property("showMessageDivider").toBool());
+    QVERIFY(first->property("showMessageDivider").toBool());
+    QVERIFY(!tool->property("showMessageDivider").toBool());
+    QVERIFY(!last->property("showMessageDivider").toBool());
+    auto* body = first->findChild<MarkdownLabel*>();
+    QVERIFY(body);
+    body->selectAll();
+    const QString selection = body->selectedText();
+    const auto lease = first->actionLease();
+    changed.clear();
+    // A sibling can stream while the reader selects this existing fragment.
+    // Inserting text inside a select-all range (including terminal LF/time)
+    // is a different, non-contiguous selection contract.
+    last->updateText(QStringLiteral("owned **body** and selection plus streamed tail"));
+    view.updateItem("notice", "updated passive notice");
+    QCoreApplication::processEvents();
+    QCOMPARE(changed.count(), 0); // layout/text deltas never rerun boundary policy
+    QCOMPARE(first->findChild<MarkdownLabel*>(), body);
+    QCOMPARE(body->selectedText(), selection);
+    QVERIFY(lease());
+
+    auto* older = makeRow("msg_older", "part_older");
+    view.beginBatchUpdates();
+    view.addWidget("older", older);
+    QVERIFY(view.moveItemBefore("older", "question"));
+    view.endBatchUpdates();
+    QVERIFY(!older->property("showMessageDivider").toBool());
+    QVERIFY(question->property("showMessageDivider").toBool());
+    QCOMPARE(first->findChild<MarkdownLabel*>(), body);
+    QCOMPARE(body->selectedText(), selection);
+    QVERIFY(lease());
+    view.removeItem("older");
+    QVERIFY(!question->property("showMessageDivider").toBool());
+    QCOMPARE(body->selectedText(), selection);
+    QVERIFY(lease());
+    view.removeItem("first");
+    QVERIFY(tool->property("showMessageDivider").toBool());
+    QVERIFY(!last->property("showMessageDivider").toBool());
+    auto page = view.takePage();
+    QVERIFY(view.orderedWidgets().isEmpty());
+    auto* other = makeRow("msg_other", "part_other");
+    view.addWidget("other", other);
+    QVERIFY(!other->property("showMessageDivider").toBool());
+    view.restorePage(page);
+    QCOMPARE(view.orderedWidgets().size(), 3);
+    QVERIFY(!question->property("showMessageDivider").toBool());
+    QVERIFY(tool->property("showMessageDivider").toBool());
+    QVERIFY(!last->property("showMessageDivider").toBool());
 }
 
 void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble_data() {

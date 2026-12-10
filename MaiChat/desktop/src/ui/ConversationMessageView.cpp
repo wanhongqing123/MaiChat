@@ -19,11 +19,13 @@
 #include <QResizeEvent>
 #include <QHideEvent>
 #include <QSlider>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
 
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
+#include "markdown/MarkdownView.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/ConversationMessageActions.h"
 #include "ui/DesktopRasterImage.h"
@@ -1156,6 +1158,32 @@ std::function<bool()> ConversationMessageView::actionLease() const {
     const auto current = actions_.isCurrent;
     return [owner, epoch, current] { return owner && owner->actionsEpoch_ == epoch && current && current(); };
 }
+void ConversationMessageView::setDividerVisible(bool visible) {
+    if (property("showMessageDivider").isValid() && property("showMessageDivider").toBool() == visible) return;
+    setProperty("showMessageDivider", visible);
+    layout()->setContentsMargins(0, visible ? UiZoom::s(10) : 0, 0, 0);
+    style()->unpolish(this);
+    style()->polish(this);
+    updateGeometry();
+    update();
+}
+
+void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
+    if (view.property("sharedMessageDividersBound").toBool()) return;
+    view.setProperty("sharedMessageDividersBound", true);
+    const auto refresh = [&view] {
+        ConversationMessageView* previous = nullptr;
+        for (QWidget* widget : view.orderedWidgets()) {
+            auto* row = dynamic_cast<ConversationMessageView*>(widget);
+            if (!row) continue; // notices/controls never invent a source-message boundary
+            row->setDividerVisible(previous && previous->logicalMessageId() != row->logicalMessageId());
+            previous = row;
+        }
+    };
+    QObject::connect(&view, &MarkdownView::itemsChanged, &view, refresh);
+    refresh();
+}
+
 void ConversationMessageView::setTimestamp(const QString& timestamp) {
     if (presentation_.timestamp == timestamp) return;
     presentation_.timestamp = timestamp;

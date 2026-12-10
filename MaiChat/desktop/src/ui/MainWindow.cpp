@@ -222,14 +222,7 @@ constexpr int RemoteDesktopStopSendTimeoutMs = 800;
 
 // 分隔线保留在现有行内，避免改变分页边界和消息索引。
 void setMessageRowDivider(QWidget *row, bool visible) {
-  if (row->property("showMessageDivider").isValid() &&
-      row->property("showMessageDivider").toBool() == visible)
-    return;
-  row->setProperty("showMessageDivider", visible);
-  row->layout()->setContentsMargins(0, visible ? UiZoom::s(10) : 0, 0, 0);
-  row->style()->unpolish(row);
-  row->style()->polish(row);
-  row->update();
+  if (auto* message = dynamic_cast<ConversationMessageView*>(row)) message->setDividerVisible(visible);
 }
 
 QString imToolGroupMemberKey(const QString &owner, const QString &peer,

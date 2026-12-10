@@ -308,6 +308,7 @@ class MainWindowLayoutTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void ordinaryImDividersUseTheCommonRowPolicy();
     void sparseConversationOpensAtTheLatestEdge();
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void foldedToolHistoryPrefetchesEarlierContext();
@@ -3269,6 +3270,44 @@ void MainWindowLayoutTest::sendsMultilineTextWithoutFlatteningReturns() {
 // 发送消息的时间仍在正文末尾；成功态不再生成回执图标或在气泡右侧保留空位。
 // A short local conversation must end at the composer edge too. A tail
 // spacer cannot consume the viewport merely because the scroll range is zero.
+void MainWindowLayoutTest::ordinaryImDividersUseTheCommonRowPolicy() {
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont fonts;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client));
+    app.addContact("peer", "Owned IM divider");
+    fake->emitIncomingText("peer", "OWNED FIRST MESSAGE");
+    fake->emitIncomingText("peer", "OWNED SECOND MESSAGE");
+    MainWindow window(app);
+    window.resize(1280, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    QTest::qWait(100);
+    QList<ConversationMessageView*> rows;
+    for (auto* widget : scroll->widget()->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly))
+        if (auto* row = dynamic_cast<ConversationMessageView*>(widget)) rows.append(row);
+    std::sort(rows.begin(), rows.end(), [](auto* a, auto* b) { return a->y() < b->y(); });
+    QCOMPARE(rows.size(), 2);
+    QVERIFY(!rows[0]->property("showMessageDivider").toBool());
+    QVERIFY(rows[1]->property("showMessageDivider").toBool());
+    QCOMPARE(rows[1]->layout()->contentsMargins().top(), UiZoom::s(10));
+    const QImage pixels = rows[1]->grab().toImage();
+    int line = 0;
+    for (int x = 8; x < pixels.width() - 8; ++x) {
+        const QColor color = pixels.pixelColor(x, 0);
+        if (qAbs(color.red() - 237) <= 1 && qAbs(color.green() - 237) <= 1 && qAbs(color.blue() - 237) <= 1) ++line;
+    }
+    QVERIFY(line > pixels.width() * 0.8);
+    const QString capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+        QVERIFY(QDir().mkpath(capture));
+        QVERIFY(window.grab().save(capture + "/ordinary-im.png"));
+    }
+}
+
 void MainWindowLayoutTest::sparseConversationOpensAtTheLatestEdge() {
     ScopedNotificationSettings settings;
     ScopedMessageHeaderFont fonts;

@@ -108,6 +108,7 @@ struct MarkdownView::Runtime {
     int maxContentWidth = 0;
     int batchDepth = 0;
     bool layoutDirty = false;
+    bool itemsDirty = false;
     QString draggingCodeItem;
     MarkdownCodeCopyButtons copyButtons;
 
@@ -271,6 +272,7 @@ void MarkdownView::addItem(const QString& id, Style style, const QString& markdo
     item->source = markdown;
     item->document = MarkdownDocument::parse(markdown);
     runtime_->items.push_back(std::move(item));
+    notifyItemsChanged();
     relayoutAll();
 }
 
@@ -297,6 +299,7 @@ void MarkdownView::removeItem(const QString& id) {
         ++interactionEpoch_;
         if ((*it)->widget != nullptr) (*it)->widget->deleteLater();
         runtime_->items.erase(it);
+        notifyItemsChanged();
         relayoutAll();
         return;
     }
@@ -317,6 +320,7 @@ bool MarkdownView::moveItemAfter(const QString& id, const QString& anchorId) {
         std::rotate(item, item + 1, anchor + 1);
     else
         std::rotate(anchor + 1, item, item + 1);
+    notifyItemsChanged();
     relayoutAll();
     return true;
 }
@@ -335,6 +339,7 @@ bool MarkdownView::moveItemBefore(const QString& id, const QString& anchorId) {
         std::rotate(item, item + 1, anchor);
     else
         std::rotate(anchor, item, item + 1);
+    notifyItemsChanged();
     relayoutAll();
     return true;
 }
@@ -347,7 +352,22 @@ void MarkdownView::addWidget(const QString& id, QWidget* widget) {
     item->id = id;
     item->widget = widget;
     runtime_->items.push_back(std::move(item));
+    notifyItemsChanged();
     relayoutAll();
+}
+
+QList<QWidget*> MarkdownView::orderedWidgets() const {
+    QList<QWidget*> widgets;
+    for (const auto& item : runtime_->items)
+        if (item->widget) widgets.append(item->widget);
+    return widgets;
+}
+
+void MarkdownView::notifyItemsChanged() {
+    runtime_->itemsDirty = true;
+    if (runtime_->batchDepth > 0) return;
+    runtime_->itemsDirty = false;
+    emit itemsChanged();
 }
 
 void MarkdownView::beginBatchUpdates() {
@@ -358,6 +378,12 @@ void MarkdownView::endBatchUpdates() {
     if (runtime_->batchDepth <= 0) {
         Q_ASSERT(false);
         return;
+    }
+    // Decorate while still in the outer batch: any size change produced by
+    // observers joins this same layout instead of re-entering it midway.
+    if (runtime_->batchDepth == 1 && runtime_->itemsDirty) {
+        runtime_->itemsDirty = false;
+        emit itemsChanged();
     }
     if (--runtime_->batchDepth == 0 && runtime_->layoutDirty) {
         runtime_->layoutDirty = false;
@@ -470,6 +496,7 @@ std::shared_ptr<MarkdownView::PageState> MarkdownView::takePage() {
     page->runtime = std::move(runtime_);
     runtime_ = std::move(empty);
     viewport()->setCursor(Qt::IBeamCursor);
+    if (itemCount > 0) notifyItemsChanged();
     relayoutAll();
     if (profile) qInfo("page_take items=%d widgets=%d controls_us=%lld total_us=%lld", itemCount,
                        widgetCount, controlsUs, timer.nsecsElapsed() / 1000);
@@ -506,6 +533,7 @@ void MarkdownView::restorePage(const std::shared_ptr<PageState>& page) {
         item->widget->installEventFilter(this);
     }
     page->widgets.clear(); // Ownership returns to this view's active page.
+    if (itemCount > 0) notifyItemsChanged();
     const qint64 controlsUs = profile ? timer.nsecsElapsed() / 1000 : 0;
     // Ignore transient values only in our follow-state observer. Qt still
     // needs rangeChanged to show/hide the scrollbar and resize the viewport;
@@ -543,12 +571,14 @@ void MarkdownView::clear() {
         item->widget->hide();
         item->widget->deleteLater();
     }
+    const bool hadItems = !runtime_->items.empty();
     runtime_->items.clear();
     runtime_->draggingCodeItem.clear();
     runtime_->anchor = 0;
     runtime_->cursor = 0;
     runtime_->selectionReorderPending = false;
     runtime_->stickToBottom = true;
+    if (hadItems) notifyItemsChanged();
     relayoutAll();
 }
 
