@@ -201,6 +201,9 @@ private:
     void applyIncrementalMessageUpdate(const QList<RemoteIMMessage>& messages);
     // 渲染窗口（只画尾部一批，更早的由「加载更早」分批补；见 cpp 里的成本记录）。
     void prependRenderWindow(const QList<RemoteIMMessage>& messages, int newHeadIndex, bool keepViewport);
+    // Finish the local presentation after entry/late page publication, in small
+    // batches; never read SDK history or outrun a newer user scroll.
+    void scheduleMessageWindowFill(int delayMs = 0);
     bool ensureMessageRendered(const QString& messageId);
     QJsonObject cachedImToolCardData(const RemoteIMMessage& message);
     void reconcileImToolGroups(const QList<RemoteIMMessage>& messages);
@@ -563,6 +566,7 @@ private:
     QString renderedPeerId_;
     // A→B→A must not admit a delayed batch from the previous A view.
     quint64 messageRenderGeneration_ = 0;
+    bool messageWindowFillScheduled_ = false;
     QStringList renderedMessageIds_;
     // 仅用户向上阅读时预取；切会话/重建令旧批次失效，避免后台刷新拖动视口。
     quint64 earlierMessagesGeneration_ = 0;

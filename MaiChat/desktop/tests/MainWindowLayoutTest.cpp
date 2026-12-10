@@ -62,6 +62,9 @@
 #include <QInputMethodEvent>
 #include <QMimeData>
 #include <QTemporaryDir>
+#include <QSemaphore>
+#include <QThreadPool>
+#include <QFutureWatcher>
 #include <QTest>
 #include <QToolTip>
 #include <QHelpEvent>
@@ -308,6 +311,8 @@ private slots:
     void sparseConversationOpensAtTheLatestEdge();
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
     void foldedToolHistoryPrefetchesEarlierContext();
+    void foldedTailEntryReadsWithoutWheel_data();
+    void foldedTailEntryReadsWithoutWheel();
     void peerSwitchKeepsTheLatestMessageStableDuringDeferredHistoryFill();
     void attachmentTimestampsStayInsideAndLocalVideoRepairsAnOldPlaceholder();
     void remoteImToolCardUpdatesInPlaceAndRetainsDisclosure();
@@ -8395,7 +8400,15 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
     window.resize(1100, 760);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
-    QTRY_COMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
+    // A folded tail cannot spend the whole viewport budget on hidden rows.
+    // Wait for real local context before injecting any history gesture. The
+    // separate pure-tool entry control retains the 30-widget hidden-row cap.
+    const auto hasContext = [&] {
+        for (auto* label : window.findChildren<MarkdownLabel*>("messageMarkdownView"))
+            if (label->markdown().startsWith("Owned earlier context")) return true;
+        return false;
+    };
+    QTRY_VERIFY(hasContext());
     auto* scroll = window.findChild<QScrollArea*>("messageScroll");
     QVERIFY(scroll);
     QVERIFY(window.findChild<QPushButton*>("loadEarlierButton") == nullptr);
@@ -8418,6 +8431,139 @@ void MainWindowLayoutTest::foldedToolHistoryPrefetchesEarlierContext() {
         QVERIFY(!label->plainText().startsWith("Owned earlier context"));
 }
 
+
+// The visible row budget is different from the raw-message budget: a run of
+// tool messages can paint only one compact summary. Observe the actual entry
+// before injecting the single older-history gesture used in the field report.
+void MainWindowLayoutTest::foldedTailEntryReadsWithoutWheel_data() {
+    QTest::addColumn<int>("tools");
+    QTest::addColumn<bool>("latePage");
+    QTest::addColumn<bool>("includeBody");
+    QTest::newRow("four-tools-long-body") << 4 << false << true;
+    QTest::newRow("hundred-tools-one-summary") << 100 << false << true;
+    QTest::newRow("four-tools-delayed-local-page") << 4 << true << true;
+    QTest::newRow("pure-folded-tail-keeps-hidden-budget") << 100 << false << false;
+}
+void MainWindowLayoutTest::foldedTailEntryReadsWithoutWheel() {
+    QFETCH(int, tools);
+    QFETCH(bool, latePage);
+    QFETCH(bool, includeBody);
+    ScopedNotificationSettings settings;
+    ScopedMessageHeaderFont fonts;
+    QTemporaryDir directory;
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client),
+        std::make_unique<LocalMessageDatabase>(directory.filePath("entry.db")));
+    app.connectToService(123456, "owned-test-signature");
+    QTRY_VERIFY(app.connectionReady());
+    RemoteIMMessage context;
+    context.id = "owned-entry-body";
+    context.fromUserId = "peer";
+    context.toUserId = "owner";
+    context.createdAtMillis = 1;
+    context.text = QStringLiteral("OWNED_ENTRY_BODY\n\n") +
+        QStringLiteral("这段已存在的正文，进入消息页后应直接可读，不需要再次滚动。**文字**与 `code`。\n\n").repeated(18);
+    QSemaphore entered, release;
+    bool held = false;
+    const auto releaseReader = qScopeGuard([&] {
+        if (held) release.release();
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    if (latePage) {
+        QTRY_VERIFY(app.findChildren<QFutureWatcherBase*>().isEmpty());
+        LocalMessageDatabase seed(directory.filePath("entry.db"));
+        QVERIFY(seed.persistMessageMetadata(context, "peer").ok);
+        auto* readerPool = app.findChild<QThreadPool*>();
+        QVERIFY(readerPool && readerPool->objectName() != "messagePersistencePool");
+        readerPool->setMaxThreadCount(1);
+        held = true;
+        readerPool->start([&] { entered.release(); release.acquire(); });
+        QVERIFY(entered.tryAcquire(1, 2000));
+    }
+    app.addContact("peer", "Owned folded entry");
+    app.selectPeer("peer");
+    if (!latePage && includeBody) app.chatState().appendMessageForRestore(context);
+    for (int i = 0; i < tools; ++i) {
+        const QString id = QStringLiteral("entry-call-%1").arg(i);
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", id, 0), id + "-start");
+        deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_completed", id, 1), id + "-done");
+    }
+    QTRY_COMPARE(app.chatState().messageCountWith("peer"), tools + (!latePage && includeBody ? 1 : 0));
+    class EntryPaints final : public QObject {
+    public:
+        int bodyPaints = 0;
+        QWidget* owner = nullptr;
+        bool eventFilter(QObject* object, QEvent* event) override {
+            auto* body = qobject_cast<MarkdownLabel*>(object);
+            if (event->type() == QEvent::Paint && body && owner && owner->isAncestorOf(body) &&
+                body->markdown().startsWith("OWNED_ENTRY_BODY")) ++bodyPaints;
+            return false;
+        }
+    } paints;
+    MainWindow window(app);
+    QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(),
+             qMin(6, tools + (!latePage && includeBody ? 1 : 0)));
+    paints.owner = &window;
+    qApp->installEventFilter(&paints);
+    const auto removeObserver = qScopeGuard([&] { qApp->removeEventFilter(&paints); });
+    window.resize(1512, 982);
+    QElapsedTimer entryTime;
+    entryTime.start();
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* scroll = window.findChild<QScrollArea*>("messageScroll");
+    QVERIFY(scroll);
+    QTest::qWait(100);
+    if (latePage) {
+        QCOMPARE(app.chatState().messageCountWith("peer"), tools);
+        release.release();
+        held = false;
+        QTRY_COMPARE(app.chatState().messageCountWith("peer"), tools + 1);
+    }
+    QTest::qWait(500); // all initial six-row batches settle; no scroll/repaint injection
+    const auto body = [&]() -> MarkdownLabel* {
+        for (auto* label : window.findChildren<MarkdownLabel*>("messageMarkdownView"))
+            if (label->markdown().startsWith("OWNED_ENTRY_BODY")) return label;
+        return nullptr;
+    };
+    if (!includeBody) {
+        QCOMPARE(window.findChildren<QWidget*>("messageRowIncoming").size(), 30);
+        QCOMPARE(currentImToolGroupSummaries(window).size(), 1);
+        QCOMPARE(currentImToolGroupSummaries(window).first()->property("toolGroupCount").toInt(), tools);
+        QVERIFY(!body());
+        return; // No earlier text exists: do not construct all hidden tool widgets.
+    }
+    // Observe the bounded asynchronous presentation without adding a scroll or
+    // repaint. A raw page with many collapsed cards may need several frames.
+    QElapsedTimer fillWait;
+    fillWait.start();
+    while ((!body() || paints.bodyPaints == 0) && fillWait.elapsed() < 2000) QTest::qWait(20);
+    const bool mountedBefore = body();
+    const int paintsBefore = paints.bodyPaints;
+    const QRect beforeRect = body() ? QRect(body()->mapTo(scroll->viewport(), QPoint()), body()->size()) : QRect();
+    const bool visibleBefore = beforeRect.intersects(scroll->viewport()->rect());
+    qInfo() << "entry_before_wheel" << "readyMs" << entryTime.elapsed() << "raw" << app.chatState().messageCountWith("peer")
+            << "rows" << window.findChildren<QWidget*>("messageRowIncoming").size()
+            << "groups" << currentImToolGroupSummaries(window).size()
+            << "mounted" << mountedBefore << "paintCount" << paintsBefore << "bodyRect" << beforeRect
+            << "viewport" << scroll->viewport()->size() << "range/value"
+            << scroll->verticalScrollBar()->maximum() << scroll->verticalScrollBar()->value();
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("entry-before-") + QTest::currentDataTag()));
+    const QPointF point(scroll->viewport()->rect().center());
+    QWheelEvent wheel(point, scroll->viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(scroll->viewport(), &wheel);
+    QTRY_VERIFY(body());
+    QTRY_VERIFY(paints.bodyPaints > 0);
+    qInfo() << "entry_after_wheel" << "raw" << app.chatState().messageCountWith("peer")
+            << "rows" << window.findChildren<QWidget*>("messageRowIncoming").size()
+            << "mounted" << bool(body()) << "paintCount" << paints.bodyPaints
+            << "range/value" << scroll->verticalScrollBar()->maximum() << scroll->verticalScrollBar()->value();
+    QVERIFY(captureImToolGroupFixture(window, QStringLiteral("entry-after-") + QTest::currentDataTag()));
+    QVERIFY2(mountedBefore, "The already-loaded context was absent until an older-history wheel");
+    QVERIFY2(visibleBefore && paintsBefore > 0, "Entering must expose and paint context without a wheel");
+}
 
 // Sample geometry on actual viewport paints: an eventual final scroll value alone
 // misses the visible jumps while six-row history batches are being laid out.

@@ -6169,6 +6169,7 @@ MainWindow::approvalDisplayState(const RemoteIMMessage &message) const {
 void MainWindow::rebuildMessageList(const QString &peerId,
                                     const QList<RemoteIMMessage> &messages) {
   const quint64 renderGeneration = ++messageRenderGeneration_;
+  messageWindowFillScheduled_ = false;
   if (historyTrigger_) historyTrigger_->reset();
   messageScroll_->setUpdatesEnabled(false);
   const auto reveal = qScopeGuard([this] {
@@ -6299,35 +6300,56 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     });
   });
 
-  // 窗口剩余部分分块补渲染：每块走一轮事件循环，点击先出画面、补排版在后台
-  // 落地。块不能太大，否则单块又是一次可感知的停顿。
-  if (syncRows < window) {
-    constexpr int kFillChunkRows = 6;
-    const int targetRows = window;
-    auto fillStep = std::make_shared<std::function<void()>>();
-    const std::weak_ptr<std::function<void()>> weakFill = fillStep;
-    *fillStep = [this, peerId, renderGeneration, targetRows, weakFill, kFillChunkRows]() {
-      // 切走了/整屏重建了就停；窗口补满也停。
-      if (messageRenderGeneration_ != renderGeneration || renderedPeerId_ != peerId ||
-          app_.chatState().selectedPeerId() != peerId)
-        return;
-      if (renderedMessageIds_.size() >= targetRows)
-        return;
-      const QList<RemoteIMMessage> messages =
-          app_.chatState().messagesWith(peerId);
-      int head = messages.size();
-      for (int i = 0; i < messages.size(); ++i) {
-        if (messageRowById_.contains(messages.at(i).id)) {
-          head = i;
+  // The first SQL page may arrive after a small tool-only preview. Always
+  // arrange an entry fill; a later publication also re-enters this same path.
+  scheduleMessageWindowFill(30);
+}
+
+void MainWindow::scheduleMessageWindowFill(int delayMs) {
+  if (messageWindowFillScheduled_ || !messageScroll_ || renderedPeerId_.isEmpty()) return;
+  const QString peer = renderedPeerId_;
+  const quint64 generation = messageRenderGeneration_;
+  const quint64 userRevision = historyTrigger_ ? historyTrigger_->userRevision() : 0;
+  messageWindowFillScheduled_ = true;
+  QTimer::singleShot(delayMs, this, [this, peer, generation, userRevision] {
+    // An old A callback must neither render into B/A nor clear its pending flag.
+    if (generation != messageRenderGeneration_ || peer != renderedPeerId_ ||
+        peer != app_.chatState().selectedPeerId()) return;
+    messageWindowFillScheduled_ = false;
+    if ((historyTrigger_ && historyTrigger_->userRevision() != userRevision) || earlierMessagesPending_) return;
+    const auto messages = app_.chatState().messagesWith(peer);
+    int head = messages.size();
+    for (int i = 0; i < messages.size(); ++i) {
+      if (messageRowById_.contains(messages.at(i).id)) { head = i; break; }
+    }
+    if (head <= 0 || head == messages.size()) return;
+    const int target = qMin(int(messages.size()), qMax(kMessageRenderWindow, renderedWindowByPeer_.value(peer)));
+    const bool initialWindowPending = renderedMessageIds_.size() < target;
+    updateMessageBubbleWidths();
+    settleMessageLayout();
+    const int contentHeight = messageLayout_->totalHeightForWidth(messageScroll_->viewport()->width());
+    const bool viewportUnderfilled = followingMessageBottom_ &&
+        contentHeight < messageScroll_->viewport()->height();
+    if (!initialWindowPending && !viewportUnderfilled) return;
+    if (!initialWindowPending) {
+      // A purely collapsed run with no earlier visible context is already a
+      // complete screen. Do not instantiate its entire hidden durable history.
+      bool contributesContent = false;
+      for (int i = head - 1; i >= 0; --i) {
+        const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(messages.at(i).id));
+        if (group == imToolGroups_.cend() || group->renderedMembers.isEmpty() ||
+            imToolGroupDisclosureByKey_.value(group->key).expanded) {
+          contributesContent = true;
           break;
         }
       }
-      prependRenderWindow(messages, qMax(0, head - kFillChunkRows), true);
-      if (auto next = weakFill.lock())
-        QTimer::singleShot(0, this, [next] { (*next)(); });
-    };
-    QTimer::singleShot(30, this, [fillStep] { (*fillStep)(); });
-  }
+      if (!contributesContent) return;
+    }
+    // Keep the six-row synchronous entry budget and at most six new widgets
+    // per subsequent frame. The same anchor path preserves reading/selection.
+    prependRenderWindow(messages, qMax(0, head - 6), true);
+    scheduleMessageWindowFill(16);
+  });
 }
 
 // 把渲染窗口向上扩：给 [newHeadIndex, 当前窗口头) 的消息补建气泡行。
@@ -6837,6 +6859,10 @@ void MainWindow::applyIncrementalMessageUpdate(
             app_.chatState().selectedPeerId() != peerId)
           return;
         updateMessageBubbleWidths();
+        // A local history callback can prepend data to ChatState without
+        // adding rows below firstKeptIndex. Resume entry presentation even if
+        // that callback did not append a live row or change the scroll range.
+        scheduleMessageWindowFill();
         QScrollBar *bar = messageScroll_->verticalScrollBar();
         QObject::disconnect(messageScrollToBottomConn_);
         if (prepended) {
