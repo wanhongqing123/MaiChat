@@ -277,6 +277,46 @@ bool seedFailingToolRestore(const QString& path) {
 }
 }  // namespace
 
+
+namespace {
+struct OwnedPreparationReadGate {
+    explicit OwnedPreparationReadGate(const QString& file)
+        : databasePath(QFileInfo(file).canonicalFilePath()) {
+        active = this;
+        installed = sqlite3_auto_extension(reinterpret_cast<void (*)()>(attach)) == SQLITE_OK;
+    }
+    ~OwnedPreparationReadGate() {
+        enabled.store(false); release.release(16);
+        sqlite3_cancel_auto_extension(reinterpret_cast<void (*)()>(attach));
+        active = nullptr;
+    }
+    static int attach(sqlite3* database, char**, const sqlite3_api_routines*) {
+        auto* probe = active;
+        if (probe && QFileInfo(QString::fromUtf8(sqlite3_db_filename(database, "main"))).canonicalFilePath() == probe->databasePath)
+            sqlite3_trace_v2(database, SQLITE_TRACE_STMT, trace, probe);
+        return SQLITE_OK;
+    }
+    static int trace(unsigned, void* context, void* statement, void*) {
+        auto* probe = static_cast<OwnedPreparationReadGate*>(context);
+        if (!probe->enabled.load()) return 0;
+        char* expanded = sqlite3_expanded_sql(static_cast<sqlite3_stmt*>(statement));
+        const QByteArray sql = expanded ? QByteArray(expanded) : QByteArray{};
+        sqlite3_free(expanded);
+        if (!sql.contains("LIMIT 151")) return 0;
+        ++probe->entered;
+        probe->release.acquire();
+        return 0;
+    }
+    static OwnedPreparationReadGate* active;
+    QString databasePath;
+    bool installed = false;
+    std::atomic_bool enabled{true};
+    std::atomic_int entered{0};
+    QSemaphore release;
+};
+OwnedPreparationReadGate* OwnedPreparationReadGate::active = nullptr;
+}
+
 class RemoteIMApplicationTest : public QObject {
     Q_OBJECT
 
@@ -331,6 +371,8 @@ private slots:
     void toolBatchContinuationKeepsEachPeersOriginalClearEpoch();
     void preparedLocalGroupHistoryCannotReviveChangedOwner_data();
     void preparedLocalGroupHistoryCannotReviveChangedOwner();
+    void backgroundPreparationReservesAWorkerForForeground();
+    void selectedPeerFallsBackAfterPreparationBudgetRejection();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
     void contactDeletionHydratesAutomaticallySelectedConversation();
     void sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder();
@@ -2091,6 +2133,71 @@ void RemoteIMApplicationTest::toolBatchContinuationKeepsEachPeersOriginalClearEp
     QCOMPARE(app.chatState().messageCountWith("other-peer"), 1);
     QCOMPARE(announced.size(), 0);
     QCOMPARE(incoming.size(), 0);
+}
+
+
+void RemoteIMApplicationTest::backgroundPreparationReservesAWorkerForForeground() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("owned-preparation-admission.db");
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.isOpen());
+        for (int peer = 1; peer <= 5; ++peer) {
+            const QString id = QStringLiteral("peer-%1").arg(peer);
+            database.upsertContact(RemoteIMContact{id, id});
+            for (int index = 1; index <= 60; ++index) {
+                RemoteIMMessage message;
+                message.id = id + QStringLiteral("-%1").arg(index, 3, 10, QLatin1Char('0'));
+                message.fromUserId = id; message.toUserId = "desktop-user";
+                message.createdAtMillis = index; message.text = "owned admission record";
+                QVERIFY(database.insertMessageIfAbsent(message, id));
+            }
+        }
+    }
+    OwnedPreparationReadGate gate(path);
+    QVERIFY(gate.installed);
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    const auto release = qScopeGuard([&] {
+        gate.enabled.store(false); gate.release.release(16);
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    QTRY_VERIFY(app.localMetadataReady());
+    QTRY_VERIFY(gate.entered.load() > 0);
+    app.selectPeer("peer-5");
+    qInfo() << "owned preparation admission workers" << app.findChild<QThreadPool*>()->maxThreadCount()
+            << "background blocked" << gate.entered.load();
+    QTRY_VERIFY_WITH_TIMEOUT(app.chatState().messageCountWith("peer-5") >= 40, 1500);
+}
+
+void RemoteIMApplicationTest::selectedPeerFallsBackAfterPreparationBudgetRejection() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("owned-preparation-budget.db");
+    {
+        LocalMessageDatabase database(path);
+        QVERIFY(database.isOpen());
+        database.upsertContact(RemoteIMContact{"peer", "Owned peer"});
+        for (int index = 1; index <= 150; ++index) {
+            RemoteIMMessage message;
+            message.id = QStringLiteral("owned-%1").arg(index, 3, 10, QLatin1Char('0'));
+            message.fromUserId = "peer"; message.toUserId = "desktop-user";
+            message.createdAtMillis = index; message.text = QString(20000, QLatin1Char('x'));
+            QVERIFY(database.insertMessageIfAbsent(message, "peer"));
+        }
+    }
+    OwnedPreparationReadGate gate(path);
+    QVERIFY(gate.installed);
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    const auto release = qScopeGuard([&] {
+        gate.enabled.store(false); gate.release.release(16);
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    QTRY_VERIFY(app.localMetadataReady());
+    QTRY_VERIFY(gate.entered.load() > 0);
+    app.selectPeer("peer");
+    gate.enabled.store(false); gate.release.release(16);
+    QTRY_VERIFY_WITH_TIMEOUT(app.chatState().messageCountWith("peer") >= 40, 1500);
 }
 
 void RemoteIMApplicationTest::historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview() {
