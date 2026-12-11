@@ -1,0 +1,192 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+// 所有来源共用的会话边界，不依赖 Qt、IM SDK、Rust 或 Agent 存储结构。
+// identity 是宿主核验过的实际来源；正文、显示名称和导入历史都不能创建该身份。
+struct MaiConversationIdentity {
+    std::string backendId;
+    std::string accountId;
+    std::string conversationId;
+};
+
+struct MaiConversationScope {
+    MaiConversationIdentity identity;
+    std::uint64_t generation = 0;
+};
+
+struct MaiConversationCapabilities {
+    bool send = false;
+    bool interrupt = false;
+    bool history = false;
+    bool approvals = false;
+    bool questions = false;
+    bool toolDetails = false;
+};
+
+enum class MaiConversationRole { User, Assistant, System };
+enum class MaiConversationPartKind { Text, Reasoning, Tool, Image, Audio, Video, File };
+enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled };
+
+struct MaiConversationPart {
+    std::string id;
+    MaiConversationPartKind kind = MaiConversationPartKind::Text;
+    std::string text;
+    std::string toolName;
+    MaiConversationToolState toolState = MaiConversationToolState::Pending;
+    // 媒体引用由来源适配器按当前权限解析；统一协议不向 UI 下发可直接访问的私有路径。
+    std::string attachmentId;
+};
+
+struct MaiConversationQuote {
+    std::string messageId;
+    std::string preview;
+};
+
+struct MaiConversationMessage {
+    std::string id;
+    std::string turnId;
+    MaiConversationRole role = MaiConversationRole::Assistant;
+    std::int64_t createdMillis = 0;
+    std::int64_t completedMillis = 0;
+    std::vector<MaiConversationPart> parts;
+    std::optional<MaiConversationQuote> quote;
+    bool imported = false;
+};
+
+struct MaiConversationSend {
+    std::string text;
+    std::vector<std::string> attachmentIds;
+    std::string quotedMessageId;
+};
+struct MaiConversationInterrupt {
+    std::string turnId;
+};
+struct MaiConversationHistoryRead {
+    std::string cursor;
+    unsigned limit = 40;
+};
+struct MaiConversationPermissionDecision {
+    std::string permissionId;
+    std::string choiceKey;
+};
+struct MaiConversationQuestionAnswer {
+    std::string questionId;
+    std::vector<std::vector<std::string>> answers;
+};
+enum class MaiConversationToolField { Input, Output, Error };
+struct MaiConversationToolRead {
+    std::string messageId;
+    std::string partId;
+    MaiConversationToolField field = MaiConversationToolField::Output;
+    std::string cursor;
+    unsigned maxBytes = 8192;
+};
+
+using MaiConversationCommandBody =
+    std::variant<MaiConversationSend, MaiConversationInterrupt, MaiConversationHistoryRead,
+                 MaiConversationPermissionDecision, MaiConversationQuestionAnswer, MaiConversationToolRead>;
+struct MaiConversationCommand {
+    MaiConversationScope scope;
+    // 由调用方稳定提供，重试必须复用；受理不是执行成功或轮次完成。
+    std::string requestId;
+    MaiConversationCommandBody body;
+};
+
+struct MaiConversationTextDelta {
+    std::string messageId;
+    std::string partId;
+    std::string text;
+};
+struct MaiConversationMessageRemoved {
+    std::string messageId;
+};
+struct MaiConversationHistoryPage {
+    std::string requestId;
+    std::vector<MaiConversationMessage> messages;
+    std::string nextCursor;
+    bool hasMore = false;
+};
+struct MaiConversationToolPage {
+    std::string requestId;
+    std::string messageId;
+    std::string partId;
+    MaiConversationToolField field = MaiConversationToolField::Output;
+    std::string text;
+    std::string nextCursor;
+    bool hasMore = false;
+};
+struct MaiConversationPermissionChoice {
+    std::string key;
+    std::string title;
+};
+struct MaiConversationApproval {
+    std::string permissionId;
+    std::string messageId;
+    std::string partId;
+    std::vector<MaiConversationPermissionChoice> choices;
+};
+struct MaiConversationQuestion {
+    std::string questionId;
+    std::string messageId;
+    std::string partId;
+    std::vector<std::string> prompts;
+};
+struct MaiConversationInputReceipt {
+    std::string requestId;
+    std::string messageId;
+};
+enum class MaiConversationTurnState { Completed, Failed, Canceled };
+struct MaiConversationTurnOutcome {
+    std::string turnId;
+    MaiConversationTurnState state = MaiConversationTurnState::Failed;
+};
+struct MaiConversationFailure {
+    std::string requestId;
+    std::string code;
+    std::string message;
+};
+using MaiConversationEventBody =
+    std::variant<MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta,
+                 MaiConversationMessageRemoved, MaiConversationHistoryPage, MaiConversationToolPage,
+                 MaiConversationApproval, MaiConversationQuestion, MaiConversationInputReceipt,
+                 MaiConversationTurnOutcome, MaiConversationFailure>;
+struct MaiConversationEvent {
+    MaiConversationScope scope;
+    std::uint64_t sequence = 0;
+    MaiConversationEventBody body;
+};
+
+// 来源适配器的普通入口。调用有界且不阻塞 UI；存储、网络和核心调用在来源工作线程。
+// 每个已受理命令通过事件返回真实凭据或失败。权限/身份必须在执行时由来源再次核验。
+// 事件回调可能来自工作线程，必须快速返回；宿主排队后用 binding 再核投递代际。
+// close 在来源工作线程调用并等待回调退出，不能从事件回调自身调用。
+class MaiConversationSource {
+public:
+    using EventHandler = std::function<void(MaiConversationEvent)>;
+    virtual ~MaiConversationSource();
+    virtual MaiConversationCapabilities capabilities() const = 0;
+    virtual void open(const MaiConversationScope& scope, EventHandler handler) = 0;
+    virtual void dispatch(MaiConversationCommand command) = 0;
+    virtual void close() = 0;
+};
+
+// 只负责宿主投递边界，不保存聊天历史、不授予权限。只能在同一宿主/UI线程使用。
+// activate 每次都创建新代际，A→B→A 也不能恢复旧回调；序号只在当前代际内比较。
+class MaiConversationBinding {
+public:
+    MaiConversationScope activate(MaiConversationIdentity identity);
+    void invalidate();
+    bool accepts(const MaiConversationScope& scope) const;
+    bool deliver(const MaiConversationEvent& event);
+
+private:
+    MaiConversationScope mScope;
+    std::uint64_t mLastSequence = 0;
+    bool mActive = false;
+};

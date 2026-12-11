@@ -58,3 +58,27 @@ A local manifest traversal (runtime dependencies only, conservative union includ
 6. Mac/iOS builds are this collaborator's responsibility; Windows/Android consume the same source with independent receipts. Compile/link success alone does not establish engine behavior on a device.
 
 This record establishes the requested architecture and measured source/dependency baseline. No Codex source has yet been deleted, vendored into MaiChat or claimed to be production-integrated. New transitive third-party dependencies require their own inventory under the existing repository policy; user authorization names Codex, not arbitrary unrelated additions.
+
+## Actual implementation checkpoint
+
+Codex branch `maichat/agent` product entry commit `2b42af09c7`: new
+`codex-rs/maichat-agent` uses real core manager startup, independent command/event
+endpoints, original submit/interrupt and exact-registration shutdown. It has no
+app-server transport entry. Pinned Rust1.99.1 `cargo check` passed. Resolved
+macOS normal dependency audit rejects TUI/CLI/app-server runtime packages and
+confirms MCP/model clients remain; shared app-server-protocol types are explicitly
+retained for now. This is a Rust library API, not a completed C ABI/UI integration.
+
+Owned no-model engine lifecycle passed1/0 after explicit no-executor environment
+configuration and the upstream test harness's8MiB host/worker stack + pinned-root
+future. Keep the original missing-runtime-path failure and Tokio default-stack
+SIGABRT, plus the preliminary Homebrew Rust1.96.1 compile failure; no third-party
+source was patched to hide them. Existing native probe receipts remain historical.
+The owned lifecycle verifies no model turn, shell, MCP server or device workflow.
+
+`MaiChat/Conversation` now contains portable neutral commands/events/source port,
+a delivery binding with cross-object unique generations, and the MaiAgent message
+projection. Standalone native C++ build and two owned controls passed2/0. It is
+not yet wired over the existing UI/source adapters. No production process or
+user account/chat was accessed. Native ABI, runtime model/tool controls, actual
+source adapter migration and target-platform integration remain ongoing work.
