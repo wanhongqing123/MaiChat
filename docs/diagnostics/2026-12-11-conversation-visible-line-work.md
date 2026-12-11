@@ -117,6 +117,13 @@ a product pass or attributed to the log collision. The original failing log is
 preserved. The final comparison limits itself to the owned cold/scroll phases;
 separate ordinary history/anchor/cache controls retain their full assertions.
 
+The first committed-source IM regression run retained a 17/1 failure: the
+single-tool fixture sampled its field-label map once immediately after opening,
+before the asynchronous output read completed. It now re-reads visible labels
+while awaiting the same exact command, working directory and output assertions;
+no product field-loading or protocol behavior changes. The failed run remains
+`latency2-exact-im`, separate from the subsequent corrected-fixture run.
+
 The original immediate-answer baseline timeout documented in the first report
 is also unchanged. No claim is made that the complete stutter report, actual
 Mac input/display timing or all pre-existing failures are resolved. Synthetic

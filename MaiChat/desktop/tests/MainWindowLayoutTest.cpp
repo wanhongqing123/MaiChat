@@ -7965,13 +7965,18 @@ void MainWindowLayoutTest::remoteImSingleToolSummaryAndThreeDetailFields() {
     QVERIFY(!card->disclosureButton()->text().contains(command.left(10)));
     QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
     QTRY_VERIFY(card->isExpanded());
-    QHash<QString, QString> fields;
-    for (auto* text : card->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
-        if (text->isVisible()) fields[text->property("detailField").toString()] = text->text();
+    const auto fields = [card] {
+        QHash<QString, QString> values;
+        for (auto* text : card->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+            if (text->isVisible()) values[text->property("detailField").toString()] = text->text();
+        return values;
+    };
     QVERIFY(!card->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"))->text().contains(QStringLiteral("Shell")));
-    QCOMPARE(fields.value("input"), command);
-    QCOMPARE(fields.value("cwd"), QStringLiteral("/owned/workspace"));
-    QVERIFY(fields.value("output").contains(QStringLiteral("owned command output")));
+    // Disclosure creates labels before the ordinary async field reads finish.
+    // Await the original canonical values rather than sampling placeholders.
+    QTRY_COMPARE(fields().value("input"), command);
+    QTRY_COMPARE(fields().value("cwd"), QStringLiteral("/owned/workspace"));
+    QTRY_VERIFY(fields().value("output").contains(QStringLiteral("owned command output")));
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("single-summary-three-fields")));
     const QString input = QStringLiteral("{\"cmd\":\"echo owned\",\"workdir\":\"relative\",\"max_output_tokens\":256}");
     QVERIFY(AgentToolDetailRow::parametersText("shell", input).contains(QStringLiteral("max_output_tokens")));
