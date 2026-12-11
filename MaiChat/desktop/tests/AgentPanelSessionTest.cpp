@@ -5914,9 +5914,9 @@ void AgentPanelSessionTest::conversationUsesAvailableWidth() {
     QVERIFY(view != nullptr);
     view->addItem(QStringLiteral("wide-document"), MarkdownView::Style::Document,
                   QStringLiteral("内容应该使用窗口可用宽度"));
-    QTRY_COMPARE(qRound(view->itemRect(QStringLiteral("wide-document")).left()), UiZoom::s(48));
+    QTRY_COMPARE(qRound(view->itemRect(QStringLiteral("wide-document")).left()), UiZoom::s(28));
     QCOMPARE(qRound(view->viewport()->width() - view->itemRect(QStringLiteral("wide-document")).right()),
-             UiZoom::s(48));
+             UiZoom::s(28));
 }
 
 void AgentPanelSessionTest::execSessionSurvivesAnOrdinaryTurnAndContinuesThroughApproval() {
@@ -7390,6 +7390,14 @@ void AgentPanelSessionTest::changedCompletedMessageRefreshesItsCachedPage() {
     view->clearSelection();
 }
 
+static QPushButton* ownedMemberDisclosure(RemoteIMToolCardWidget& card, const QString& part) {
+    for (auto* widget : card.findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+            detail && detail->property("sourceToolPartId").toString() == part)
+            return detail->findChild<QPushButton*>("remoteAgentToolDisclosure");
+    return nullptr;
+}
+
 void AgentPanelSessionTest::collapsedToolDetailsAreFormattedOnlyOnDisclosure() {
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
@@ -7436,16 +7444,22 @@ void AgentPanelSessionTest::collapsedToolDetailsAreFormattedOnlyOnDisclosure() {
                     labels.append(field);
         return labels;
     };
+    QTRY_COMPARE(outputFields().size(), 1); // Collapsed runs allocate one detail tree.
+    auto* first =
+        CreatorMessageRowTestHelpers::rows(*view).first()->findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(first);
+    first->disclosureButton()->click();
     QTRY_COMPARE(outputFields().size(), 55);
     const auto labels = outputFields();
     for (const auto* field : labels) {
         QVERIFY(!field->text().contains(QStringLiteral("<fixture-literal>")));
         QCOMPARE(field->textFormat(), Qt::PlainText);
     }
-    auto* first =
-        CreatorMessageRowTestHelpers::rows(*view).first()->findChild<RemoteIMToolCardWidget*>();
-    QVERIFY(first);
-    first->disclosureButton()->click();
+    // Listing the run does not fetch any member's fields. Open the real first
+    // part before checking its bounded bytes and all untouched siblings.
+    auto* member = ownedMemberDisclosure(*first, QStringLiteral("prt_fixture_0"));
+    QVERIFY(member);
+    member->click();
     QTRY_VERIFY(labels.first()->text().contains(QStringLiteral("<fixture-literal>")));
     QVERIFY(labels.first()->text().size() < 12500);
     for (int index = 1; index < labels.size(); ++index)
@@ -7549,6 +7563,9 @@ void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHist
     QVERIFY(field(QStringLiteral("output")));
     QVERIFY(!field(QStringLiteral("output"))->text().contains(output));
     card->disclosureButton()->click();
+    auto* member = ownedMemberDisclosure(*card, QStringLiteral("prt_owned_command_receipt"));
+    QVERIFY(member);
+    member->click();
     QTRY_VERIFY(field(QStringLiteral("output"))->text() != QStringLiteral("正在读取…") &&
                 field(QStringLiteral("output"))->text() != QStringLiteral("尚未读取"));
     qInfo().noquote() << "owned_receipt_projection tool=" << tool
@@ -7574,7 +7591,7 @@ void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHist
     }
     for (const auto& value : metadata) QVERIFY2(shown.contains(value), qPrintable(shown.left(500)));
     QCOMPARE(card->presentation().toolName, tool);
-    QVERIFY(card->disclosureButton()->text().contains(tool));
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("Shell")));
     if (title != tool) QVERIFY(!card->disclosureButton()->text().contains(title));
     for (const auto& heading :
          {QStringLiteral("参数"), QStringLiteral("工作目录"), QStringLiteral("输出")}) {

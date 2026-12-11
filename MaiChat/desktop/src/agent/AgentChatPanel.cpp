@@ -1829,7 +1829,9 @@ void AgentChatPanel::resumeHistoryWork() {
 AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     : QWidget(parent), runtime_(std::make_unique<Runtime>()) {
     runtime_->controller = &controller;
-    UiPalette::setStyleSheet(this, QStringLiteral("background:#ffffff;"));
+    // Scope the page background: unqualified CSS paints tool field sections
+    // white through their shared gray detail surface.
+    UiPalette::setStyleSheet(this, QStringLiteral("AgentChatPanel{background:#ffffff;}"));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -1954,13 +1956,12 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     root->addWidget(head);
 
     // ---- 对话流：整片就是一个 MarkdownView ----
-    // AI 页面使用窗口可用宽度，但正文和表格需要比普通消息列表更宽的呼吸区。
-    // 48px 给正文和宽表格留出明确的页面边界，同时仍使用窗口剩余宽度。
+    // 正文、命令卡片与 IM 共用页面边距；可用宽度计算必须与主题一致。
     runtime_->view = new MarkdownView(this);
     ConversationMessageView::bindTimelineDividers(*runtime_->view);
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
-    conversationTheme.viewMargin = UiZoom::s(48);
+    conversationTheme.viewMargin = ConversationMessageView::timelineHorizontalInset();
     runtime_->view->setTheme(conversationTheme);
     auto* conversationSurface = new QWidget(this);
     conversationSurface->setObjectName(QStringLiteral("agentConversationSurface"));
@@ -3682,7 +3683,7 @@ bool AgentChatPanel::eventFilter(QObject* watched, QEvent* event) {
             for (const auto& binding : runtime_->messageRows)
                 if (binding.row)
                     binding.row->setAvailableWidth(
-                        qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+                        qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset()));
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -3969,7 +3970,7 @@ void AgentChatPanel::putSharedMessageRow(const QString& itemId, const QString& o
     }
     const QString message = presentation.logicalMessageId;
     const QString part = sourcePartId.isEmpty() ? presentation.message.id : sourcePartId;
-    presentation.availableWidth = qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48));
+    presentation.availableWidth = qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
     auto* row = new ConversationMessageView(std::move(presentation), {});
     row->setProperty("sourceItemId", itemId);
     row->setProperty("sourceMessageId", message);
@@ -4285,7 +4286,7 @@ void AgentChatPanel::rebindSharedMessageRows() {
     for (const auto& item : items) {
         if (const auto row = runtime_->messageRows.value(item).row)
             row->setAvailableWidth(
-                qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+                qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset()));
         bindSharedMessageRow(item);
     }
 }
@@ -4755,11 +4756,12 @@ void AgentChatPanel::loadToolField(const ConversationToolFieldRequest& request) 
     field.error.clear();
     refreshSharedTool(request.partId);
     const QByteArray previousBytes = field.raw;
+    const bool previousInvalidUtf8 = field.invalidUtf8;
     const auto preview = detail.snapshot.commandPreview;
     const auto toolName = detail.snapshot.presentation.toolName;
     controller->readOnWorker(
         this,
-        [controller, owner, query, result, previousBytes, preview, toolName](MaiAgent& agent) {
+        [controller, owner, query, result, previousBytes, previousInvalidUtf8, preview, toolName](MaiAgent& agent) {
             result->revision = controller->storageEventRevision(owner);
             result->page.emplace(agent.readToolDetail(toUtf8(owner), query));
             if (result->page->isOk()) {
@@ -4772,6 +4774,12 @@ void AgentChatPanel::loadToolField(const ConversationToolFieldRequest& request) 
                                                    qsizetype(result->page->value().totalBytes),
                                                    query.offsetBytes != 0)
                         : QString::fromUtf8(result->raw);
+                // Only a complete, valid parameter document can be formatted.
+                // Keep the original bytes/cursor for paging and source authority.
+                const auto& page = result->page->value();
+                if (query.field == "input" && page.nextOffsetBytes == 0 &&
+                    !previousInvalidUtf8 && page.textIsValidUtf8)
+                    result->text = AgentToolDetailRow::parametersText(toolName, result->text);
             }
         },
         [this, controller, owner, selected, generation, detailGeneration, request, query, result] {

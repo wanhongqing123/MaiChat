@@ -11,6 +11,8 @@ class QVBoxLayout;
 class AgentToolGroupChevron;
 
 QString agentToolStateText(const QString& state);
+// Display-only name; protocol names and routing IDs remain unchanged.
+QString agentToolDisplayName(const QString& tool);
 // Names correspond to the same group as states. Older snapshots without names
 // keep their status-only summary rather than guessing an execution category.
 QString agentToolGroupTitle(const QStringList& states, const QStringList& tools = {});
