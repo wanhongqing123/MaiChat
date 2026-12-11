@@ -29,6 +29,7 @@ private slots:
     void actualModuleDeliversAndRetiresAfterOwnerDeletion();
     void sourceRejectsOldActivationAndSurvivesConsumerDeletion();
     void sourceHandlesRuntimeOwnerDeletion();
+    void actualModuleProjectsHostAuthenticatedSupplierAnswer_data();
     void actualModuleProjectsHostAuthenticatedSupplierAnswer();
     void sourceBudgetRejectsPartialTranscriptUntilReopened();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
@@ -139,7 +140,13 @@ void DesktopCodexRuntimeTest::sourceHandlesRuntimeOwnerDeletion() {
     source.dispatch({scope, "owned-send", MaiConversationSend{"Owned message", {}, {}}});
     QCOMPARE(failures, 1);
 }
+void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer_data() {
+    QTest::addColumn<bool>("recoverAfterUnauthorized");
+    QTest::newRow("direct-host-credential") << false;
+    QTest::newRow("401-refresh-through-host-only") << true;
+}
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
+    QFETCH(bool, recoverAfterUnauthorized);
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
     auto loading = QtConcurrent::run([library] {
@@ -151,13 +158,27 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     const auto loaded = loading.result();
     QVERIFY2(loaded.module, qPrintable(loaded.error));
     httplib::Server server;
-    std::atomic<bool> correctRequest{false};
+    std::atomic<bool> correctRequest{true};
+    std::atomic<int> modelRequests{0};
     server.Post("/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
+        const int index = modelRequests.fetch_add(1);
         const auto rawBody = QByteArray::fromStdString(request.body);
         const auto body = QJsonDocument::fromJson(rawBody).object();
-        correctRequest.store(request.get_header_value("Authorization") == "Bearer owned-qt-supplier-key" &&
-                             body.value("model").toString() == "owned-qt-model" &&
-                             !rawBody.contains("owned-qt-supplier-key") && !rawBody.contains("owned-login-poison"));
+        const auto expected =
+            recoverAfterUnauthorized && index > 0 ? "Bearer owned-qt-refreshed-key" : "Bearer owned-qt-supplier-key";
+        if (request.get_header_value("Authorization") != expected ||
+            body.value("model").toString() != "owned-qt-model" || rawBody.contains("owned-qt-supplier-key") ||
+            rawBody.contains("owned-qt-refreshed-key") || rawBody.contains("owned-login-poison") ||
+            rawBody.contains("owned-env-must-not-be-used"))
+            correctRequest.store(false);
+        if (recoverAfterUnauthorized && index == 0) {
+            response.status = 401;
+            response.set_content(
+                "{\"error\":{\"message\":\"Owned expired "
+                "credential\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}",
+                "application/json");
+            return;
+        }
         const std::string sse =
             "data: {\"type\":\"response.created\",\"response\":{\"id\":\"owned-response\"}}\n\n"
             "data: "
@@ -188,12 +209,18 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QVERIFY(legacy.open(QIODevice::WriteOnly));
     QCOMPARE(legacy.write(poison), poison.size());
     legacy.close();
-    std::atomic<int> acquisitions{0};
+    std::atomic<int> acquisitions{0}, refreshes{0};
+    std::atomic<bool> refreshed{false};
     auto credentials = std::make_shared<MaiCodexCredentialBridge>(
-        88, [] { return std::string("owned-qt-supplier-key"); },
-        [&](bool, const std::atomic<bool>& canceled) {
+        88, [&] { return std::string(refreshed.load() ? "owned-qt-refreshed-key" : "owned-qt-supplier-key"); },
+        [&](bool refresh, const std::atomic<bool>& canceled) {
             ++acquisitions;
-            return !canceled.load();
+            if (canceled.load()) return false;
+            if (refresh) {
+                ++refreshes;
+                refreshed.store(true);
+            }
+            return true;
         });
     auto runtime = std::make_unique<DesktopCodexRuntime>(loaded.module);
     const auto cleanup = qScopeGuard([&] {
@@ -249,6 +276,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QCOMPARE(receiptMessage, userMessage);
     QVERIFY(correctRequest.load());
     QVERIFY(acquisitions.load() > 0);
+    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized ? 2 : 1);
+    QCOMPARE(refreshes.load(), recoverAfterUnauthorized ? 1 : 0);
     QVERIFY(legacy.open(QIODevice::ReadOnly));
     QCOMPARE(legacy.readAll(), poison);
     legacy.close();

@@ -4763,6 +4763,7 @@ void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountMod
     DesktopAuthClient::AccountModelCredentialAcquirer refresh) {
   {
     QMutexLocker lock(&modelKeyState_->mutex);
+    modelKeyState_->credentialBinding = std::make_shared<const int>(0);
     modelKeyState_->acquire = std::move(acquirer);
     modelKeyState_->refresh = std::move(refresh);
   }
@@ -4771,27 +4772,43 @@ void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountMod
   if (agentPanel_) agentPanel_->refreshModelConfiguration();
 }
 
-std::shared_ptr<MaiCodexCredentialBridge> MainWindow::createCodexCredentialBridge(
-    const QString& provider, quint64 generation) const {
-  if (provider.isEmpty() || generation == 0) return {};
-  const std::weak_ptr<ModelKeyState> weak = modelKeyState_;
-  return std::make_shared<MaiCodexCredentialBridge>(generation,
-      [weak, provider] {
-        const auto state = weak.lock();
-        if (!state) return std::string();
-        QMutexLocker lock(&state->mutex);
-        return state->keys.value(provider).toUtf8().toStdString();
-      },
-      [weak, provider](bool refresh, const std::atomic<bool>& cancel) {
-        const auto state = weak.lock();
-        if (!state) return false;
-        DesktopAuthClient::AccountModelCredentialAcquirer acquire;
-        {
-          QMutexLocker lock(&state->mutex);
-          acquire = refresh ? state->refresh : state->acquire;
-        }
-        return acquire && acquire(provider, cancel);
-      });
+std::shared_ptr<MaiCodexCredentialBridge> MainWindow::createCodexCredentialBridge(const QString& provider,
+                                                                                  quint64 generation) const {
+    if (provider.isEmpty() || generation == 0) return {};
+    DesktopAuthClient::AccountModelCredentialAcquirer cached, force;
+    std::shared_ptr<const int> binding;
+    {
+        QMutexLocker lock(&modelKeyState_->mutex);
+        binding = modelKeyState_->credentialBinding;
+        cached = modelKeyState_->acquire;
+        force = modelKeyState_->refresh;
+    }
+    if (!cached || !binding) return {};
+    // Capture the installed login lifetime, not its mutable slot. Replacing the
+    // host acquirer must never retag an old engine into a new account/login.
+    // Key reads still use the same weak host cache, with original lifetime checks
+    // before and after each read inside MaiCodexCredentialBridge.
+    const std::weak_ptr<ModelKeyState> weak = modelKeyState_;
+    return std::make_shared<MaiCodexCredentialBridge>(
+        generation,
+        [weak, provider, binding] {
+            const auto state = weak.lock();
+            if (!state) return std::string();
+            QMutexLocker lock(&state->mutex);
+            if (state->credentialBinding != binding) return std::string();
+            return state->keys.value(provider).toUtf8().toStdString();
+        },
+        [weak, binding, provider, cached = std::move(cached), force = std::move(force)](
+            bool refresh, const std::atomic<bool>& cancel) {
+            const auto state = weak.lock();
+            if (!state) return false;
+            {
+                QMutexLocker lock(&state->mutex);
+                if (state->credentialBinding != binding) return false;
+            }
+            const auto& acquire = refresh ? force : cached;
+            return acquire && acquire(provider, cancel);
+        });
 }
 
 void MainWindow::setMediaServiceAccessProvider(

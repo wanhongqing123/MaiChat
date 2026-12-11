@@ -184,3 +184,29 @@ fixture on parent7ab395a14 reproduced2/1, then byte-restored fixed files rebuilt
 and native host/source suite passed8/0/2207ms. This is a source-adapter control,
 not a real oversized-model/device reproduction. Original logs and the restored
 file SHA inventory remain in `.cache/codex-embedding-20261211/native-gap-control/`.
+
+Actual window credential factory controls (2026-12-11): the lower-level bridge
+controls did not test MainWindow's mutable acquirer slot. With the real window
+factory, owned FakeQrServer/auth components, isolated settings and a memory Agent
+store, reinstalling a provider after same-account login let the old bridge use
+the replacement provider (2/1 RED). Capturing the original callbacks fixed login
+replacement, but clearing the host service still left those captured callbacks
+usable (second2/1 RED). The factory now captures a unique installed-service
+identity as well as the original auth-lifetime callbacks. Reads/acquisitions
+check that identity; replacement/clear revokes old bridges without creating a
+second key cache. Ordinary rotation within one installed service remains live.
+Missing service yields no bridge. Final real factory/auth controls9/0/1784ms;
+normal App build0. Current production logout exits the process; this is an owned
+public-factory lifetime control, not evidence of real-account/device leakage.
+
+Loaded native Core controls now include a supplier401 followed by the host-only
+refresh callback and a second request using the refreshed host credential. Both
+Codex's isolated auth.json and test-child OPENAI_API_KEY/CODEX_API_KEY contain
+different owned poison credentials. Only host credentials are observed in
+Authorization, never model request bodies; auth.json remains unchanged. Native
+host/source suite9/0/3207ms, including exactly one host refresh and two model
+requests in the401 case. This uses the same825121e7 development dylib; it does
+not relabel that artifact as a new build. Logs are `host-native-401-and-poisoned-env.txt`,
+`host-factory-login-replacement-red.txt`, `host-service-revocation-control-red.txt`
+and `host-binding-lease-final-green.txt` under the owned cache. No paid provider,
+Codex/ChatGPT login, user window or real conversation was used.

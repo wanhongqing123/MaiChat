@@ -1,6 +1,12 @@
 // 文件作用：验证桌面端扫码与 MaiChat 账号密码登录及会话安全。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include "MaiCodexCredentialBridge.h"
+#include "MaiMemoryStore.h"
+#include "MaiSessionStore.h"
+#include <QTemporaryDir>
+#include <QStandardPaths>
+#include <QSettings>
+#include <QUuid>
 #include <array>
 #include <httplib.h>
 
@@ -501,6 +507,7 @@ private slots:
     void modelKeyResultsDistinguishTransientFailureAndRevocation();
     void concurrentCredentialWaitersShareRefreshAndCancelIndependently();
     void forceCredentialRefreshDoesNotReuseCachedKeyOnFailure();
+    void windowCodexBridgeCannotAdoptReplacementLoginAcquirer();
     void destroyedAuthUnblocksCredentialWaiters();
     void oldCredentialAcquirerRejectsSameAccountReloginWithCachedKey();
     void staleAccessRefreshFailureIsTransientForModelKeys();
@@ -1517,6 +1524,92 @@ void LoginDialogTest::forceCredentialRefreshDoesNotReuseCachedKeyOnFailure() {
     QVERIFY(!invoke(false));
     QCOMPARE(written, std::size_t(0));
     QCOMPARE(server.mainModelRequestCount, 2);
+}
+
+void LoginDialogTest::windowCodexBridgeCannotAdoptReplacementLoginAcquirer() {
+    QTemporaryDir settings;
+    QVERIFY(settings.isValid());
+    const auto organization = QCoreApplication::organizationName();
+    const auto application = QCoreApplication::applicationName();
+    const auto format = QSettings::defaultFormat();
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("MaiChatOwnedCodexAuth");
+    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    const auto restore = qScopeGuard([&] {
+        QSettings::setDefaultFormat(format);
+        QCoreApplication::setOrganizationName(organization);
+        QCoreApplication::setApplicationName(application);
+        QStandardPaths::setTestModeEnabled(testMode);
+    });
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    RemoteIMApplication remote(auth.authenticatedUserId(), std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(remote, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    QVERIFY(!window.createCodexCredentialBridge("deepseek", 17));
+    const auto publish = [&](const DesktopAuthClient::AccountModelKeysResult& result) {
+        if (result.sessionIdentity == auth.authenticatedSessionIdentity()) window.setAccountModelKeysResult(result);
+    };
+    const auto install = [&] {
+        window.setAccountModelCredentialAcquirer(
+            auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publish),
+            auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publish, true));
+    };
+    install();
+    window.setAccountModelKeys({{"deepseek", "owned-previous-login-key"}});
+    auto previous = window.createCodexCredentialBridge("deepseek", 17);
+    QVERIFY(previous);
+    const auto invoke = [&](const std::shared_ptr<MaiCodexCredentialBridge>& bridge, quint64 generation, bool refresh,
+                            std::string* value) {
+        std::array<std::uint8_t, 128> output{};
+        std::size_t written = 999;
+        std::atomic<bool> done{false};
+        int status = -1;
+        std::thread worker([&] {
+            status = bridge->nativeCallback()(generation, refresh ? 1 : 0, output.data(), output.size(), &written,
+                                              bridge.get());
+            done.store(true);
+        });
+        QElapsedTimer deadline;
+        deadline.start();
+        while (!done.load() && deadline.elapsed() < 5000) QTest::qWait(5);
+        if (!done.load()) bridge->cancel();
+        worker.join();
+        if (status == 0)
+            *value = std::string(reinterpret_cast<const char*>(output.data()), written);
+        else if (written != 0)
+            return false;
+        return status == 0;
+    };
+    std::string value;
+    QVERIFY(invoke(previous, 17, false, &value));
+    QCOMPARE(value, std::string("owned-previous-login-key"));
+    adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    install();
+    window.setAccountModelKeys({{"deepseek", "owned-replacement-login-key"}});
+    // Reinstalling the current host provider must not retag an old engine's
+    // credential bridge into the replacement login, including same-account ABA.
+    QVERIFY(!invoke(previous, 17, false, &value));
+    QVERIFY(!invoke(previous, 17, true, &value));
+    QCOMPARE(server.mainModelRequestCount, 0);
+    auto current = window.createCodexCredentialBridge("deepseek", 18);
+    QVERIFY(current);
+    QVERIFY(invoke(current, 18, false, &value));
+    QCOMPARE(value, std::string("owned-replacement-login-key"));
+    window.setAccountModelKeys({{"deepseek", "owned-same-login-rotated-key"}});
+    QVERIFY(invoke(current, 18, false, &value));
+    QCOMPARE(value, std::string("owned-same-login-rotated-key"));
+    window.setAccountModelCredentialAcquirer({}, {});
+    QVERIFY(!invoke(current, 18, false, &value));
+    QVERIFY(!window.createCodexCredentialBridge("deepseek", 19));
+    QCOMPARE(window.accountModelKeyProvider()("deepseek"), QString("owned-same-login-rotated-key"));
 }
 
 void LoginDialogTest::destroyedAuthUnblocksCredentialWaiters() {

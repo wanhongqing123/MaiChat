@@ -131,6 +131,9 @@ public:
     void setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer,
         DesktopAuthClient::AccountModelCredentialAcquirer refresh = {});
     // Builds only an adapter over this window's ONE account model service.
+    // Captures the installed login/service lifetime. Replacing or clearing
+    // callbacks revokes old bridges; key rotation within that service stays live.
+    // Returns null before a host service is installed.
     // Caller retains it through native shutdown; construction performs no I/O.
     std::shared_ptr<MaiCodexCredentialBridge> createCodexCredentialBridge(
         const QString& provider, quint64 generation) const;
@@ -407,6 +410,8 @@ private:
     struct ModelKeyState {
         QMutex mutex;
         QHash<QString, QString> keys;
+        // Unique installed-service identity, not another credential cache.
+        std::shared_ptr<const int> credentialBinding;
         DesktopAuthClient::AccountModelCredentialAcquirer acquire;
         DesktopAuthClient::AccountModelCredentialAcquirer refresh;
     };
