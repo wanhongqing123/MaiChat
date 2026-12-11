@@ -2,6 +2,8 @@
 
 2026-12-11. User explicitly selected `wanhongqing123/codex` branch `maichat/agent` and requested one presentation/protocol layer with IM, MaiAgent and trimmed Codex adapters. Local Codex checkout is clean and switched from `feat/native-probe-brand-identity` to the existing `maichat/agent`; both pointed at `ae5b4edbadaf62760a69d7a829eff2d15cae958e`. No branch was created and no historical branch deleted. MaiChat remains on main.
 
+User correction in this session: retain the third-party Codex backend's existing MCP capability. The earlier proposal to remove MCP is superseded. This exception does not require MaiAgent or the shared presentation/protocol layer to implement MCP.
+
 ## Target shape
 
 ```mermaid
@@ -41,7 +43,7 @@ A local manifest traversal (runtime dependencies only, conservative union includ
 | app-server, daemon, transports and remote/server clients | Remove from the embedding entry point and final product dependency closure. No stdio RPC or independent Agent process. |
 | app-server-protocol | Identify and move the few neutral core types to neutral protocol crates, or map at the adapter boundary; do not expose server notification types to shared UI. |
 | `codex-client`, API/HTTP/WebSocket/provider clients | Keep the subset required for direct supplier model requests. A package named client is not sufficient evidence for removal. |
-| MCP clients/servers/extensions | Remove from the product compile/dependency closure, configuration and tool discovery. Merely turning off a UI switch does not meet the repository constraint. |
+| MCP clients/servers/extensions | Retain the third-party Codex backend's existing implementation and required dependencies per explicit user instruction. Preserve its configuration, tool/resource discovery and execution semantics behind the Codex adapter. Shared UI receives ordinary conversation/tool/approval events; MaiAgent does not gain a separate MCP implementation. |
 | exec-server / sandbox helpers | Inspect execution, approval and platform isolation responsibilities before cutting. Route allowed host capabilities through shared in-process host services. Unsupported mobile shell/sandbox capabilities remain explicit. Do not substitute an unrestricted shell path. |
 | tools, filesystem, media and approvals | Reuse host service execution cores and authorization. Neither adapter may convert a display event or imported history row into an approval grant. |
 | logging, signals and process startup | Per-instance callbacks and explicit lifecycle. No process stdio takeover, exit, signal-handler installation or global environment mutation during an ordinary Agent call. |
@@ -50,7 +52,7 @@ A local manifest traversal (runtime dependencies only, conservative union includ
 
 1. Inventory actual operation/event/history/tool/approval mappings against the existing protocol implementations. Define the neutral source contract with ownership, cancellation, backpressure and capabilities before moving host call sites.
 2. Expose a normal Codex in-process embedding API using the engine, with explicit create/destroy, submit/cancel and bounded event delivery. C ABI buffers have explicit allocator/free rules; no Rust/Qt types cross it, and no panic crosses it. Keep the stdio probe separate.
-3. Cut app-server/TUI/client front ends from that target's resolved closure, then untangle MCP/core dependencies. Record each preserved dependency and reason. Avoid deleting repository folders before the target is buildable and audited.
+3. Cut app-server/TUI/host-communication client front ends from that target's resolved closure while preserving the Codex MCP runtime and supplier clients. Audit shared dependencies so removing the host server does not remove MCP functionality. Record each preserved dependency and reason. Avoid deleting repository folders before the target is buildable and audited.
 4. Map MaiAgent and IM adapters to the same source contract and preserve current shared message row, fragment selection, media actions, lazy tool details, divider and history-anchor contracts.
 5. First owned acceptance: one session sends through a fake supplier transport, streams text, invokes a shared host tool, waits for approval, answers a question, cancels, resumes history, and survives instance destruction. Check source/account switching and late events. No paid request or real account/chat read.
 6. Mac/iOS builds are this collaborator's responsibility; Windows/Android consume the same source with independent receipts. Compile/link success alone does not establish engine behavior on a device.
