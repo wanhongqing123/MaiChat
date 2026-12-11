@@ -913,7 +913,12 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
         const QPointF position = origin + run.position - QPointF(offset, 0);
         const QRectF bounds(position, QSizeF(run.width, run.height));
         const QRectF codeClip = code ? impl_->codeBlocks[run.codeBlock].viewport.translated(origin) : QRectF();
-        if (clipped && !clip.intersects(code ? codeClip : bounds)) continue;
+        // Each code line is a separate run. Cull its own vertical span rather
+        // than admitting every line whenever any part of the block is visible.
+        // Keep the viewport's horizontal span: a long line can scroll into view
+        // beyond the run's original width without changing its source geometry.
+        const QRectF visibleRun = code ? QRectF(codeClip.left(), position.y(), codeClip.width(), run.height) : bounds;
+        if (clipped && !clip.intersects(visibleRun)) continue;
 
         QVector<QTextLayout::FormatRange> selections;
         if (run.selectable && to > from) {
@@ -933,7 +938,12 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
             painter->save();
             painter->setClipRect(codeClip, Qt::IntersectClip);
         }
-        run.layout->draw(painter, position, selections);
+        // Painter clipping prevents stray pixels but does not stop QTextLayout
+        // from processing every source line in a long paragraph/code block.
+        // Its explicit clip is in painter coordinates, including origin and
+        // horizontal code scrolling, and lets Qt skip offscreen text lines.
+        const QRectF textClip = code ? (clipped ? clip.intersected(codeClip) : codeClip) : clip;
+        run.layout->draw(painter, position, selections, textClip);
         if (code) painter->restore();
     }
     for (int index = 0; index < impl_->codeBlocks.size(); ++index) {

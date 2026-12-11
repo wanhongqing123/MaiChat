@@ -80,6 +80,7 @@ private slots:
     void embeddedWidgetGrowingPushesTheRestDown();
     void wrappedWidgetUsesAssignedWidthHeight_data();
     void wrappedWidgetUsesAssignedWidthHeight();
+    void wrappedWidgetSkipsUnusedNaturalHeight();
     void batchedHistoryMatchesImmediateLayout();
     void movingExistingItemsPreservesWidgetsSelectionAndScroll();
     void movingItemsSupportsBatchingAndRejectsMissingIds();
@@ -101,6 +102,38 @@ private slots:
 private:
     void prepare(MarkdownView& view);
 };
+
+void MarkdownViewTest::wrappedWidgetSkipsUnusedNaturalHeight() {
+    class CountingCard final : public QWidget {
+    public:
+        mutable int naturalQueries = 0;
+        mutable int wrappedQueries = 0;
+        int wrappedHeight = 64;
+        QSize sizeHint() const override { ++naturalQueries; return QSize(80, 500); }
+        bool hasHeightForWidth() const override { return true; }
+        int heightForWidth(int) const override { ++wrappedQueries; return wrappedHeight; }
+    };
+    MarkdownView view;
+    prepare(view);
+    auto* card = new CountingCard;
+    view.addWidget("wrapped", card);
+    QCoreApplication::processEvents();
+    card->naturalQueries = card->wrappedQueries = 0;
+    // Reordering/adding a sibling does not change this card's column width.
+    // Its valid width-specific height is authoritative; the natural height
+    // should only be queried when the HFW implementation declines the width.
+    view.addItem("after", MarkdownView::Style::Document, "Owned following context");
+    QVERIFY(card->wrappedQueries > 0);
+    QCOMPARE(card->naturalQueries, 0);
+    QCOMPARE(view.itemRect("wrapped").height(), qreal(64));
+    card->wrappedHeight = -1;
+    view.updateItem("after", "Owned changed context");
+    QVERIFY(card->naturalQueries > 0);
+    QCOMPARE(view.itemRect("wrapped").height(), qreal(500));
+    card->setFixedHeight(42);
+    view.updateItem("after", "Owned changed context again");
+    QCOMPARE(view.itemRect("wrapped").height(), qreal(42));
+}
 
 void MarkdownViewTest::structuralNotificationsAreBatchedAndContentIndependent() {
     MarkdownView view;

@@ -6,6 +6,7 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <QPaintEngine>
 #include <QScopeGuard>
 #include <QtMath>
 #include <QtTest>
@@ -56,11 +57,90 @@ private slots:
     void narrowCodeKeepsSourceLinesWithoutChangingBodyWrap();
     void codeViewportScrollsLocallyAndPreservesSourceOffsets();
     void paintsWithoutTouchingOutsideTheClip();
+    void clippedCodeProcessesOnlyVisibleLines_data();
+    void clippedCodeProcessesOnlyVisibleLines();
     void listMarkersStayOutOfTheCopiedText();
     void decorativeMarkersIgnoreTextSelection_data();
     void decorativeMarkersIgnoreTextSelection();
     void deepIndentStopsGrowing();
 };
+
+void MarkdownLayoutTest::clippedCodeProcessesOnlyVisibleLines_data() {
+    QTest::addColumn<bool>("selected");
+    QTest::newRow("ordinary") << false;
+    QTest::newRow("selected") << true;
+}
+
+void MarkdownLayoutTest::clippedCodeProcessesOnlyVisibleLines() {
+    QFETCH(bool, selected);
+    class TextCounter final : public QPaintEngine {
+    public:
+        int draws = 0;
+        TextCounter() : QPaintEngine(AllFeatures) {}
+        bool begin(QPaintDevice*) override { return true; }
+        bool end() override { return true; }
+        Type type() const override { return User; }
+        void updateState(const QPaintEngineState&) override {}
+        void drawPath(const QPainterPath&) override {}
+        void drawPixmap(const QRectF&, const QPixmap&, const QRectF&) override {}
+        void drawTextItem(const QPointF&, const QTextItem&) override { ++draws; }
+    };
+    class CountedDevice final : public QPaintDevice {
+    public:
+        mutable TextCounter engine;
+        QPaintEngine* paintEngine() const override { return &engine; }
+        int metric(PaintDeviceMetric metric) const override {
+            switch (metric) {
+                case PdmWidth: case PdmHeight: return 1024;
+                case PdmDpiX: case PdmDpiY: case PdmPhysicalDpiX: case PdmPhysicalDpiY: return 96;
+                case PdmDepth: return 32;
+                case PdmDevicePixelRatio: return 1;
+                case PdmDevicePixelRatioScaled: return devicePixelRatioFScale();
+                default: return 0;
+            }
+        }
+    } device;
+    QString code = QStringLiteral("```text\n");
+    for (int i = 0; i < 100; ++i) code += QStringLiteral("Owned line %1 with a long visible command tail\n").arg(i);
+    code += QStringLiteral("```\n");
+    auto layout = laidOut(code, 220);
+    QCOMPARE(layout.codeBlocks().size(), 1);
+    if (selected) layout.setSelection(0, layout.textLength());
+    const QPointF origin(37, 53);
+    const QRectF block = layout.codeBlocks().first().viewport.translated(origin);
+    const QRectF clip(block.left(), block.center().y(), block.width(), 20);
+    QPainter painter(&device);
+    layout.paint(&painter, origin, clip, {{0, 40}});
+    painter.end();
+    // Record text processing before a raster engine could discard offscreen
+    // pixels. Clipping pixels alone still sends all 100 source lines to draw.
+    QVERIFY(device.engine.draws > 0);
+    QVERIFY2(device.engine.draws <= 6, qPrintable(QStringLiteral("Processed %1 text draws for a 20px slice")
+                                                     .arg(device.engine.draws)));
+    QVERIFY(layout.selectableText().contains(QStringLiteral("Owned line 99")));
+    if (selected) QCOMPARE(layout.selectedText(), layout.selectableText());
+
+    // The optimization must preserve pixels as well as source/selection. Use
+    // a full render as the reference, then crop it with the identical clip.
+    const QSize pixels(350, qCeil(layout.height() + origin.y()) + 20);
+    QImage full(pixels, QImage::Format_ARGB32_Premultiplied);
+    full.fill(Qt::white);
+    QPainter fullPainter(&full);
+    layout.paint(&fullPainter, origin, {}, {{0, 40}});
+    fullPainter.end();
+    QImage expected(pixels, full.format());
+    expected.fill(Qt::white);
+    QPainter expectedPainter(&expected);
+    expectedPainter.setClipRect(clip);
+    expectedPainter.drawImage(QPoint(0, 0), full);
+    expectedPainter.end();
+    QImage actual(pixels, full.format());
+    actual.fill(Qt::white);
+    QPainter actualPainter(&actual);
+    layout.paint(&actualPainter, origin, clip, {{0, 40}});
+    actualPainter.end();
+    QCOMPARE(actual, expected);
+}
 
 void MarkdownLayoutTest::localFileReferenceHitTestsKeepTheFullPathOutsideUrls() {
     const QString path = QStringLiteral("D:/Apollo/u3player-trial/native/engine/inc/stats/ApolloStatBase.h:141:2");

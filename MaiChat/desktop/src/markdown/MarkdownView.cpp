@@ -85,15 +85,17 @@ int widgetSlotWidth(const QWidget* widget, int available) {
 }
 
 int widgetSlotHeight(const QWidget* widget, int width) {
-    int height = widget->sizeHint().height();
+    int height = -1;
     if (widget->hasHeightForWidth() && width > 0) {
         // A natural hint may assume a narrow default width. A supported HFW
         // result already measures wrapping at our actual column width; taking
         // max(hint, HFW) leaves large blank tails in expanded sub-agent cards.
         // Negative HFW means unsupported, so only that case keeps the hint.
-        const int wrappedHeight = widget->heightForWidth(width);
-        if (wrappedHeight >= 0) height = wrappedHeight;
+        height = widget->heightForWidth(width);
     }
+    // The natural hint can walk the whole nested widget layout. Query it only
+    // when HFW is unavailable, rather than computing a value we then discard.
+    if (height < 0) height = widget->sizeHint().height();
     return qBound(widget->minimumHeight(), qMax(height, 1), widget->maximumHeight());
 }
 
