@@ -386,6 +386,10 @@ void test_projection_commit_pending_and_partial_tail() {
         sqlite3_commit_hook(db, [](void*) -> int { return 1; }, nullptr);
         CHECK(!journal.value()->commit());
         CHECK(journal.value()->projectionError());
+        // 权威日志已 durable 但投影提交仍失败，不得把旧 pager 值当缓存命中。
+        const auto blockedStamp = journal.value()->readFingerprint({"owned"});
+        CHECK(!blockedStamp);
+        CHECK(journal.value()->projectionError());
         sqlite3_commit_hook(db, nullptr, nullptr);
         CHECK(!journal.value()->readBarrier());
         sqlite3_stmt* query = nullptr;

@@ -298,6 +298,11 @@ public:
     std::vector<MaiSession> listSessions() const;
     // 会话不存在返回 false，out 不动。
     bool getSession(const std::string& id, MaiSession& out) const;
+    // Original-backend worker only. Optional opaque cache freshness, with the
+    // store's authority/source/error contract; never replaces owner/permission
+    // checks or a use-time revalidation. Unknown backends return nullopt.
+    MaiResult<std::optional<MaiSessionReadStamp>> readStoreStamp(
+        const std::vector<std::string>& sessionIds) const;
     // 按生成顺序。会话不存在时返回空 vector，和"会话存在但没有消息"分不开——要分清先用 getSession。
     std::vector<MaiMessage> listMessages(const std::string& sessionId) const;
 

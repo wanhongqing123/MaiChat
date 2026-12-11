@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSet>
 
 RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* parent)
     : AgentToolGroupWidget(id, parent) {
@@ -15,28 +16,112 @@ RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* paren
     detail_->setMetadataShowsIdentity(false);
     addDetail(detail_);
     for (const QString& field : AgentToolDetailRow::displayFields()) fieldLimits_.insert(field, 8192);
-    detail_->activated = [this](const QJsonObject&, const QString& field) {
+    configureDetail(detail_);
+    setExpanded(false);
+}
+
+void RemoteIMToolCardWidget::configureDetail(AgentToolDetailRow* detail) {
+    detail->setDisclosureVisible(false);
+    detail->setInteractionGuard(isCurrent_);
+    detail->setMessageActions(messageActions_);
+    detail->activated = [this](const QJsonObject& tool, const QString& field) {
         if (isCurrent_ && !isCurrent_()) return;
         if (captured_) {
             if (!fieldLimits_.contains(field)) return;
             fieldLimits_[field] += 8192;
             refreshDetails();
-        } else {
-            const auto kind = conversationToolField(field);
-            if (!kind || !AgentToolDetailRow::fields().contains(field) || !isCurrent_ ||
-                presentation_.messageId.isEmpty() || presentation_.partId.isEmpty())
-                return;
-            const auto value = presentation_.fields.value(*kind);
-            if (value.canLoad && value.enabled && fieldRequested)
-                fieldRequested({presentation_.messageId, presentation_.partId, *kind});
+            return;
         }
+        if (!isCurrent_) return;
+        const QString partId = tool.value(QStringLiteral("id")).toString();
+        const ConversationToolPresentation* source = nullptr;
+        if (run_.isEmpty()) {
+            if (presentation_.partId == partId) source = &presentation_;
+        } else {
+            for (const auto& member : run_)
+                if (member.partId == partId) { source = &member; break; }
+        }
+        if (!source || source->messageId.isEmpty() || source->partId.isEmpty()) return;
+        if (field.isEmpty() && !run_.isEmpty()) {
+            if (memberExpansionChanged) memberExpansionChanged(source->partId, !source->expanded);
+            return;
+        }
+        const auto kind = conversationToolField(field);
+        if (!kind || !AgentToolDetailRow::fields().contains(field)) return;
+        const auto value = source->fields.value(*kind);
+        if (value.canLoad && value.enabled && fieldRequested)
+            fieldRequested({source->messageId, source->partId, *kind});
     };
-    setExpanded(false);
+}
+
+void RemoteIMToolCardWidget::applyDetail(AgentToolDetailRow* detail,
+                                        const ConversationToolPresentation& value) {
+    detail->setMetadataShowsIdentity(!run_.isEmpty());
+    detail->setDisclosureVisible(!run_.isEmpty());
+    detail->setProperty("sourceToolPartId", value.partId);
+    detail->setTool({{QStringLiteral("messageId"), value.messageId},
+                     {QStringLiteral("id"), value.partId},
+                     {QStringLiteral("tool"), value.toolName},
+                     {QStringLiteral("state"), value.state},
+                     {QStringLiteral("detailSummary"), value.detailSummary}});
+    detail->refresh(value, run_.isEmpty() || value.expanded);
+}
+
+bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPresentation>& values) {
+    if (values.isEmpty() || values.first().messageId.isEmpty()) return false;
+    QSet<QString> parts;
+    for (const auto& value : values) {
+        if (value.messageId != values.first().messageId || value.partId.isEmpty() || parts.contains(value.partId))
+            return false;
+        parts.insert(value.partId);
+    }
+    captured_ = false;
+    prepared_.reset();
+    card_ = {};
+    run_ = values;
+    presentation_ = values.first();
+    QStringList names, states;
+    for (const auto& value : values) { names.append(value.toolName); states.append(value.state); }
+    fullTitle_ = agentToolGroupTitle(states, names);
+    refreshSummary();
+    for (auto it = runDetails_.begin(); it != runDetails_.end();) {
+        if (!parts.contains(it.key())) {
+            if (it.value() != detail_) removeDetail(it.value());
+            it = runDetails_.erase(it);
+        } else ++it;
+    }
+    // Keep the first existing detail alive. Remaining members are allocated
+    // only when the user opens this group, and retain identity on later fields.
+    runDetails_.insert(values.first().partId, detail_);
+    populateRunDetails();
+    updateGeometry();
+    return true;
+}
+
+void RemoteIMToolCardWidget::populateRunDetails(bool materialize) {
+    for (const auto& value : run_) {
+        auto* detail = runDetails_.value(value.partId);
+        if (!detail && (isExpanded() || materialize)) {
+            detail = new AgentToolDetailRow(this);
+            configureDetail(detail);
+            addDetail(detail);
+            runDetails_.insert(value.partId, detail);
+        }
+        if (detail) applyDetail(detail, value);
+    }
+}
+
+void RemoteIMToolCardWidget::setExpanded(bool expanded) {
+    if (expanded && !run_.isEmpty()) populateRunDetails(true);
+    AgentToolGroupWidget::setExpanded(expanded);
 }
 
 void RemoteIMToolCardWidget::setPreparedCard(std::shared_ptr<const RemoteIMToolCardPresentation> prepared) {
     if (captured_ && prepared_ == prepared) return;
     captured_ = true;
+    for (auto* detail : runDetails_) if (detail != detail_) removeDetail(detail);
+    runDetails_.clear();
+    run_.clear();
     prepared_ = std::move(prepared);
     card_ = prepared_ ? prepared_->card : QJsonObject{};
     refreshDetails();
@@ -83,6 +168,9 @@ void RemoteIMToolCardWidget::resizeEvent(QResizeEvent* event) {
 
 void RemoteIMToolCardWidget::setPresentation(const ConversationToolPresentation& presentation) {
     captured_ = false;
+    for (auto* detail : runDetails_) if (detail != detail_) removeDetail(detail);
+    runDetails_.clear();
+    run_.clear();
     prepared_.reset();
     card_ = {};
     applyPresentation(presentation);
@@ -93,18 +181,16 @@ void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentatio
     fullTitle_ =
         (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
     refreshSummary();
-    detail_->setTool({{QStringLiteral("messageId"), value.messageId},
-                      {QStringLiteral("id"), value.partId},
-                      {QStringLiteral("tool"), value.toolName},
-                      {QStringLiteral("state"), value.state},
-                      {QStringLiteral("detailSummary"), value.detailSummary}});
-    detail_->refresh(value, true);
+    applyDetail(detail_, value);
     updateGeometry();
 }
 void RemoteIMToolCardWidget::setInteractionGuard(std::function<bool()> current) {
     isCurrent_ = std::move(current);
     detail_->setInteractionGuard(isCurrent_);
+    for (auto* detail : runDetails_) if (detail != detail_) detail->setInteractionGuard(isCurrent_);
 }
 void RemoteIMToolCardWidget::setMessageActions(const ConversationMessageActions::Callbacks& actions) {
+    messageActions_ = actions;
     detail_->setMessageActions(actions);
+    for (auto* detail : runDetails_) if (detail != detail_) detail->setMessageActions(actions);
 }

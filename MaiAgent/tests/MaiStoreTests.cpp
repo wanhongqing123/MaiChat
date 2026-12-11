@@ -2024,6 +2024,73 @@ void test_fixed_tool_model_output() {
     }
 }
 
+// 每次消费都重新取得同一后端的 stamp；第二个标准 store 写 JSONL+投影，
+// 即使 ID/条数/时间不变，也不能命中预读前的正文。未知后端不伪造稳定值。
+static void test_read_stamp_guards_standard_external_revisions() {
+    auto memory = makeMaiMemoryStore();
+    const auto unsupported = memory->readStamp({"owned"});
+    CHECK(unsupported && !unsupported.value());
+    const auto ephemeral = makeMaiSqliteStore(":memory:");
+    CHECK(ephemeral);
+    if (ephemeral) {
+        const auto value = ephemeral.value()->readStamp({"owned"});
+        CHECK(value && !value.value());
+    }
+    TempDir directory;
+    const auto path = directory.file("read-stamp.db");
+    {
+        auto seed = makeMaiSqliteStore(path);
+        CHECK(seed);
+        if (!seed) return;
+        MaiSession session;
+        session.id = "stamp-session";
+        session.directory = directory.root.u8string();
+        seed.value()->putSession(session);
+        MaiMessage message;
+        message.id = "stamp-message";
+        message.role = MaiRole::Assistant;
+        message.created = message.completed = 1;
+        message.parts.push_back({"stamp-part", MaiTextPart{"before"}, 1});
+        seed.value()->putMessage(session.id, message);
+        CHECK(!seed.value()->lastWriteError());
+    }
+    auto opened = makeMaiSqliteStore(path);
+    auto second = makeMaiSqliteStore(path);
+    CHECK(opened && second);
+    if (!opened || !second) return;
+    auto& store = *opened.value();
+    auto first = store.readStamp({"stamp-session"});
+    CHECK(first && first.value());
+    if (!first || !first.value()) return;
+    const auto again = store.readStamp({"stamp-session", "stamp-session"});
+    CHECK(again && again.value() && *again.value() == *first.value());
+    const auto other = second.value()->readStamp({"stamp-session"});
+    CHECK(other && other.value() && *other.value() != *first.value());
+    MaiMessage changed;
+    CHECK(second.value()->getMessage("stamp-session", "stamp-message", changed));
+    std::get<MaiTextPart>(changed.parts.front().body).text = "external-revision";
+    second.value()->putMessage("stamp-session", changed);
+    CHECK(!second.value()->lastWriteError());
+    const auto external = store.readStamp({"stamp-session"});
+    CHECK(external && external.value() && *external.value() != *first.value());
+    MaiMessage current;
+    CHECK(store.getMessage("stamp-session", "stamp-message", current));
+    CHECK(std::get<MaiTextPart>(current.parts.front().body).text == "external-revision");
+    const auto stable = store.readStamp({"stamp-session"});
+    CHECK(stable && stable.value() && *stable.value() == *external.value());
+    std::get<MaiTextPart>(changed.parts.front().body).text = "own-revision";
+    store.putMessage("stamp-session", changed);
+    const auto own = store.readStamp({"stamp-session"});
+    CHECK(own && own.value() && *own.value() != *stable.value());
+    store.clearMessages("stamp-session");
+    const auto cleared = store.readStamp({"stamp-session"});
+    CHECK(cleared && cleared.value() && *cleared.value() != *own.value());
+    CHECK(store.listMessages("stamp-session").empty());
+    const auto unknown = store.readStamp({"missing-session"});
+    CHECK(!unknown);
+    CHECK(store.lastReadError());
+}
+
 int main(int argc, char** argv) {
     test_fixed_tool_model_output();
     if (argc == 2 && std::string(argv[1]) == "--fixed-model-output") return failures ? 1 : 0;
@@ -2072,6 +2139,7 @@ int main(int argc, char** argv) {
     test_message_order_follows_id_order();
     test_non_ascii_round_trip();
     test_journal_preserves_invalid_utf8_bytes();
+    test_read_stamp_guards_standard_external_revisions();
 
     if (failures) {
         std::printf("\n%d checks failed\n", failures);

@@ -135,6 +135,11 @@ public:
     // Canceling discards queued/results, but cannot interrupt a backend read.
     // Controller joins this worker before destroying its unique Agent.
     using ReadCancellation = std::shared_ptr<std::atomic<bool>>;
+    // Same worker/backend, admitted only when ordinary reads and accepted
+    // mutations are drained. A running read cannot be preempted; callers bound
+    // each job and queue length. Shutdown discards queued preparation jobs.
+    void prepareOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                         std::function<void()> completion, ReadCancellation cancellation = {});
     void readOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
                       std::function<void()> completion, ReadCancellation cancellation = {});
     // An accepted mutation uses that same Agent/worker even if its UI context
@@ -298,7 +303,7 @@ signals:
 private:
     void enqueueAgentWork(QObject* context, std::function<void(MaiAgent&)> work,
                           std::function<void()> completion, ReadCancellation cancellation,
-                          bool acceptedMutation);
+                          bool acceptedMutation, bool backgroundPreparation = false);
     void refreshStorageLineage(MaiAgent& agent, const std::string& sessionId);
     void synchronizeStorageLineage(MaiAgent& agent);
     void clearModelRetryProgress(const QString& sessionId, const QString& turnId,

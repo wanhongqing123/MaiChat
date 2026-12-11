@@ -58,6 +58,7 @@ class ConversationMessageViewTest : public QObject {
 private slots:
     void textKeepsItsIdentityRawSourceAndInlineTime();
     void timelineDividersFollowRealMessageBoundaries();
+    void toolRunKeepsRealPartRoutingAndLazyDetails();
     void shortChineseTimeKeepsItsMeasuredLine_data();
     void shortChineseTimeKeepsItsMeasuredLine();
     void attachmentCaptionOwnsInlineTime();
@@ -1260,6 +1261,72 @@ void ConversationMessageViewTest::timelineDividersFollowRealMessageBoundaries() 
     QVERIFY(!question->property("showMessageDivider").toBool());
     QVERIFY(tool->property("showMessageDivider").toBool());
     QVERIFY(!last->property("showMessageDivider").toBool());
+}
+
+void ConversationMessageViewTest::toolRunKeepsRealPartRoutingAndLazyDetails() {
+    auto value = textPresentation();
+    value.message.text.clear();
+    value.message.id = "part_run_0";
+    value.logicalMessageId = "message_real_run";
+    for (int i = 0; i < 6; ++i) {
+        ConversationToolPresentation tool;
+        tool.messageId = value.logicalMessageId;
+        tool.partId = QStringLiteral("part_run_%1").arg(i);
+        tool.toolName = i == 4 ? "write_stdin" : "exec_command";
+        tool.state = "completed";
+        tool.fields[ConversationToolField::Input].text = QStringLiteral("Owned input %1").arg(i);
+        tool.fields[ConversationToolField::Input].canLoad = true;
+        tool.fields[ConversationToolField::Input].button = "Read owned input";
+        value.toolRun.append(tool);
+    }
+    value.tool = value.toolRun.first();
+    QList<ConversationToolFieldRequest> requests;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    actions.loadToolField = [&](const auto& request) { requests.append(request); };
+    ConversationMessageView* current = nullptr;
+    actions.toolMemberExpansionChanged = [&](const QString& part, bool expanded) {
+        for (auto& member : value.toolRun) if (member.partId == part) member.expanded = expanded;
+        if (current) current->updateToolRun(value.toolRun);
+    };
+    ConversationMessageView row(value, actions);
+    current = &row;
+    row.resize(720, 700);
+    row.show();
+    auto* card = row.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    QCOMPARE(card->detailCount(), 1); // Five hidden member field trees do not exist yet.
+    QVERIFY(card->disclosureButton()->text().contains(QStringLiteral("Shell 执行 6 次")));
+    card->disclosureButton()->click();
+    QCOMPARE(card->detailCount(), 6);
+    QVERIFY(requests.isEmpty()); // Run disclosure never reads every member.
+    AgentToolDetailRow* third = nullptr;
+    for (auto* widget : card->findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+            detail && detail->property("sourceToolPartId") == "part_run_3") third = detail;
+    QVERIFY(third);
+    auto* member = third->findChild<QPushButton*>("remoteAgentToolDisclosure");
+    QVERIFY(member);
+    member->click();
+    for (auto* button : third->findChildren<QPushButton*>("remoteAgentToolFieldMore"))
+        if (button->property("detailField") == "input") button->click();
+    QCOMPARE(requests.size(), 1);
+    QCOMPARE(requests.first().messageId, value.logicalMessageId);
+    QCOMPARE(requests.first().partId, QStringLiteral("part_run_3"));
+    auto next = value.toolRun;
+    next[3].fields[ConversationToolField::Input].text = "Owned authoritative next input";
+    const auto lease = row.actionLease();
+    QVERIFY(row.updateToolRun(next));
+    QVERIFY(card->isExpanded());
+    QVERIFY(third && third->tool().value("id") == "part_run_3");
+    QVERIFY(lease());
+    auto foreign = next;
+    foreign[2].messageId = "other_owner_message";
+    QVERIFY(!row.updateToolRun(foreign));
+    foreign = next;
+    foreign[2].partId = foreign[1].partId;
+    QVERIFY(!row.updateToolRun(foreign));
+    QCOMPARE(card->detailCount(), 6);
 }
 
 void ConversationMessageViewTest::attachmentsKeepTimeInsideTheSameBubble_data() {

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,17 @@
 #include "MaiSession.h"
 #include "MaiSpecialistTask.h"
 #include "MaiToolOutput.h"
+
+// An opaque, process-local freshness value for a caller-owned read cache.
+// Compare only values returned by one live store for the same dependency set.
+// Retains no connection/handle and grants no message/tool permission. Never log,
+// display, serialize or persist these backend-only identity fields.
+struct MaiSessionReadStamp {
+    std::shared_ptr<const void> source;
+    std::vector<std::string> fields;
+    bool operator==(const MaiSessionReadStamp& other) const;
+    bool operator!=(const MaiSessionReadStamp& other) const;
+};
 
 // 固定模型工具正文的来源身份。调用方以完整原工具字段及版本计算 sourceFingerprint；
 // 后端只核对会话/消息/工具片段真实归属，不从模型正文或补读句柄推断身份。
@@ -184,6 +196,17 @@ public:
     // 临时/旧后端默认健康；内建持久化后端自行同步，调用方在实际读取后查询。
     virtual MaiError lastReadError() const;
     virtual MaiError lastProjectionError() const;
+    // Synchronous and potentially blocking: invoke on the original backend
+    // worker, never GUI/event-bus threads. A supported backend synchronizes its
+    // authority barrier and validates the live index plus the listed sessions'
+    // source files. This is not a health check for unrelated session JSONL.
+    // nullopt means caching is unavailable/unsafe (including live transactions);
+    // actual source/projection/I/O failures remain errors, never stable zero.
+    // A consumer MUST recheck before every delayed use, plus its own owner,
+    // account, clear/cancellation epochs and byte/count/time budgets.
+    // Memory/custom backends default to nullopt; ordinary reads remain unchanged.
+    virtual MaiResult<std::optional<MaiSessionReadStamp>> readStamp(
+        const std::vector<std::string>& sessionIds) const;
     // 返回该类型最近一次权威原始载荷；没有记录时成功返回空串。
     // 源读取失败返回错误，旧/临时后端默认 NotSupported；快照归调用方持有。
     // 可与普通读写并发，不从日志载荷授予执行权限。

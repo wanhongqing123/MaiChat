@@ -12,6 +12,7 @@
 #include <memory>
 
 #include "ui/ConversationMessageView.h"
+#include "agent/AgentController.h"
 
 class AgentController;
 class QImage;
@@ -43,6 +44,9 @@ public:
 
     // 新建会话使用当前账号在应用数据目录下的默认工作区。
     void openSession(const QString& sessionId = QString());
+    // Prepares recent pure-data snapshots on the existing serial read worker.
+    // At most four owners are retained; no QWidget is made by this operation.
+    void prepareRecentHistory(const QStringList& sessionIds);
     void setDefaultWorkspaceDirectory(const QString& directory);
 
     // 显式新建会话时先让用户挑工作目录；取消选择不改变当前会话。
@@ -69,6 +73,7 @@ public:
     QString sessionId() const;
 
 signals:
+    void historyPreparationReady(const QString& sessionId, int messageCount);
     // 会话列表该重拉了。三种时机：新建了一个、标题被自动填上了、
     // 一轮跑完（updated 变了，列表按它排序，位置会动）。
     void sessionListChanged();
@@ -90,6 +95,11 @@ private:
     // 仅显式首建会话接管空白页草稿；浏览另一历史会话仍按原会话边界切换。
     void openSessionInternal(const QString& sessionId, bool keepBlankDraft);
     struct HistoryRead;
+    void prepareNextHistory();
+    static void prepareHistoryRead(AgentController* controller, MaiAgent& agent,
+        const QString& selected, int pageSize, const QString& before, const QStringList& owners,
+        const QHash<QString, QPair<QString, QString>>& approvalOwners, bool childHistory,
+        const std::shared_ptr<HistoryRead>& result, const AgentController::ReadCancellation& canceled);
     void cancelHistoryRead();
     void cancelEarlierPageIntent();
     void startEarlierPageRead(const QString& sessionId, quint64 pageGeneration,
@@ -198,7 +208,7 @@ private:
     bool refreshModelRetryProgress();
     // Ordinary tools use the same typed message entity and bounded field reader as IM.
     void projectToolPart(const QString& owner, const QString& messageId,
-                         const MaiMessagePart& part);
+                         const MaiMessagePart& part, bool firstOnly = false);
     ConversationToolPresentation sharedToolPresentation(const QString& partId) const;
     void refreshSharedTool(const QString& partId);
     void loadToolField(const ConversationToolFieldRequest& request);

@@ -154,6 +154,112 @@ public:
         std::lock_guard<std::mutex> lock(mMutex);
         return mJournal->projectionError();
     }
+    MaiResult<std::optional<MaiSessionReadStamp>> readStamp(
+        const std::vector<std::string>& sessionIds) const override {
+        maiAssertBlockingAllowed("MaiSessionStore::readStamp");
+        std::lock_guard<std::mutex> lock(mMutex);
+        using Result = MaiResult<std::optional<MaiSessionReadStamp>>;
+        const auto unavailable = []() -> Result { return std::optional<MaiSessionReadStamp>{}; };
+        const auto fail = [this](const MaiError& error) -> Result {
+            mLastReadError = error;
+            return error;
+        };
+        if (mLastReadError) return mLastReadError;
+        if (mJournal->sourceError()) return fail(mJournal->sourceError());
+        if (!sqlite3_get_autocommit(mDatabase)) return unavailable();
+        if (auto error = mJournal->readBarrier()) return fail(error);
+        if (mJournal->projectionError()) return fail(mJournal->projectionError());
+        const char* filename = sqlite3_db_filename(mDatabase, "main");
+        if (!filename || !*filename) return unavailable();
+        const MaiFilePath path = MaiFilePath::fromUtf8(filename);
+        // This performs the authoritative journal barrier before any cache
+        // token is considered. SQLite pager counters alone are insufficient.
+        const auto before = mJournal->readFingerprint(sessionIds);
+        if (!before) {
+            if (before.error().code() == MaiErrorCode::NotSupported) return unavailable();
+            return fail(before.error());
+        }
+        if (mLastReadError) return mLastReadError;
+        const auto liveIndex = [&]() -> MaiResult<std::optional<MaiRegularFileInfo>> {
+#if defined(_WIN32)
+            void* borrowed = nullptr;
+            const int code =
+                sqlite3_file_control(mDatabase, "main", SQLITE_FCNTL_WIN32_GET_HANDLE, &borrowed);
+            if (code == SQLITE_NOTFOUND) return std::optional<MaiRegularFileInfo>{};
+            if (code != SQLITE_OK)
+                return {MaiErrorCode::Internal, "Cannot inspect live projection handle."};
+            const auto info =
+                MaiFileSystem::borrowedFileInfo(reinterpret_cast<std::intptr_t>(borrowed));
+            if (!info) return info.error();
+#else
+            int moved = -1;
+            const int code =
+                sqlite3_file_control(mDatabase, "main", SQLITE_FCNTL_HAS_MOVED, &moved);
+            if (code == SQLITE_NOTFOUND) return std::optional<MaiRegularFileInfo>{};
+            if (code != SQLITE_OK || moved != 0)
+                return {MaiErrorCode::InvalidInput,
+                        "Projection file moved or its identity is unavailable."};
+            auto opened = MaiFileReadHandle::open(path);
+            if (!opened) return opened.error();
+            const auto info = opened.value()->snapshot();
+            if (!info) return info.error();
+            if (auto error = opened.value()->validate(info.value())) return error;
+#endif
+            MaiRegularFileInfo currentPath;
+            if (!MaiFileSystem::regularFileInfo(path, currentPath) ||
+                currentPath.identity != info.value().identity ||
+                currentPath.bytes != info.value().bytes ||
+                currentPath.modified != info.value().modified)
+                return {MaiErrorCode::InvalidInput,
+                        "Projection path no longer matches the live file."};
+            return std::optional<MaiRegularFileInfo>{info.value()};
+        };
+        const auto version = [&]() -> MaiResult<sqlite3_int64> {
+            sqlite3_stmt* statement = nullptr;
+            if (sqlite3_prepare_v2(mDatabase, "PRAGMA data_version", -1, &statement, nullptr) !=
+                SQLITE_OK)
+                return {MaiErrorCode::Internal, "Cannot prepare projection data version."};
+            const int code = sqlite3_step(statement);
+            const sqlite3_int64 value =
+                code == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : -1;
+            sqlite3_finalize(statement);
+            if (code != SQLITE_ROW || value < 0)
+                return {MaiErrorCode::Internal, "Cannot read projection data version."};
+            return value;
+        };
+        const auto firstIndex = liveIndex();
+        if (!firstIndex) return fail(firstIndex.error());
+        if (!firstIndex.value()) return unavailable();
+        const auto firstVersion = version();
+        if (!firstVersion) return fail(firstVersion.error());
+        const sqlite3_int64 ownChanges = sqlite3_total_changes64(mDatabase);
+        const auto after = mJournal->readFingerprint(sessionIds);
+        if (!after) {
+            if (after.error().code() == MaiErrorCode::NotSupported) return unavailable();
+            return fail(after.error());
+        }
+        const auto lastVersion = version();
+        if (!lastVersion) return fail(lastVersion.error());
+        const auto lastIndex = liveIndex();
+        if (!lastIndex) return fail(lastIndex.error());
+        if (!lastIndex.value()) return unavailable();
+        const auto& first = *firstIndex.value();
+        const auto& last = *lastIndex.value();
+        if (before.value() != after.value() || firstVersion.value() != lastVersion.value() ||
+            ownChanges != sqlite3_total_changes64(mDatabase) || first.identity != last.identity ||
+            first.bytes != last.bytes || first.modified != last.modified)
+            return unavailable();  // Concurrent authority/projection activity: never a cache hit.
+        MaiSessionReadStamp stamp;
+        stamp.source = mReadStampSource;
+        stamp.fields = after.value();
+        stamp.fields.push_back(first.identity);
+        stamp.fields.push_back(std::to_string(first.bytes));
+        stamp.fields.push_back(std::to_string(first.modified));
+        stamp.fields.push_back(std::to_string(firstVersion.value()));
+        stamp.fields.push_back(std::to_string(ownChanges));
+        return std::optional<MaiSessionReadStamp>{std::move(stamp)};
+    }
+
     MaiError appendSessionRecord(const std::string& sessionId, const std::string& type,
                                  const std::string& payload) override {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -2522,6 +2628,7 @@ private:
             mLastWriteError = MaiError::make(MaiErrorCode::Internal, std::move(what));
     }
 
+    const std::shared_ptr<const void> mReadStampSource = std::make_shared<int>(0);
     sqlite3* mDatabase = nullptr;
     std::unique_ptr<MaiSessionJournal> mJournal;
     mutable int mLastStatementChanges = 0;

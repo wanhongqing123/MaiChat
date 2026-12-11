@@ -17,6 +17,7 @@
 #include "ui/DesktopMusicPlayerDialog.h"
 #include "MaiVideoCircleClient.h"
 #include "MaiCloudModelCatalog.h"
+#include "MaiSessionRecordCodec.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QAction>
@@ -1277,6 +1278,9 @@ struct AgentChatPanel::ConversationState {
     // GUI identity indexes move with their owning retained page. Core history
     // stays in the one backend; row actions prepare current source on its worker.
     QHash<QString, MessageRow> messageRows;
+    // Real tool part -> its current contiguous-run row; retained with this page.
+    QHash<QString, QString> toolRowItems;
+    QHash<QString, bool> toolRunExpanded;
     QHash<QString, qint64> messageTimes;
     QSet<QString> dirtyAnswers;
     QHash<QString, QByteArray> messageFingerprints;
@@ -1299,6 +1303,11 @@ struct AgentChatPanel::ConversationState {
 // One worker result, borrowed only while its GUI callback projects it. Retained
 // pages keep their existing widgets/IDs; they never retain this storage bundle.
 struct AgentChatPanel::HistoryRead {
+    std::optional<MaiSessionReadStamp> stamp;
+    QElapsedTimer preparedAge;
+    QElapsedTimer profileRoundTrip;
+    qint64 profileWorkerUs = 0;
+    qint64 profilePreparationUs = 0;
     MaiSession session;
     bool exists = false;
     bool latestPage = false;
@@ -1358,6 +1367,11 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     MarkdownView* view = nullptr;
     ConversationHistoryTrigger* historyTrigger = nullptr;
     std::shared_ptr<HistoryRead> historyRead;
+    QHash<QString, std::shared_ptr<HistoryRead>> preparedHistory;
+    QStringList preparationQueue;
+    QSet<QString> preparationOwners;
+    bool preparationInFlight = false;
+    AgentController::ReadCancellation preparationCancellation = std::make_shared<std::atomic<bool>>(false);
     AgentController::ReadCancellation historyCancellation =
         std::make_shared<std::atomic<bool>>(false);
     bool historyReadInFlight = false;
@@ -1467,36 +1481,12 @@ bool AgentChatPanel::readBelongsToSession(const QString& owner) const {
     return false;
 }
 
-void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, const QStringList& ids,
-                                        std::function<void()> completion) {
-    if (runtime_->sessionId.isEmpty()) return;
-    const QString selected = runtime_->sessionId;
-    const quint64 generation = runtime_->historyGeneration;
-    if (runtime_->historyReadInFlight) {
-        runtime_->queuedHistoryReads.append(
-            [this, selected, generation, pageSize, before, ids, completion = std::move(completion)] {
-                // This closure may already be posted after leaving the queue.
-                // Returning to the same ID still belongs to a newer generation.
-                if (runtime_->sessionId != selected || runtime_->historyGeneration != generation) return;
-                requestHistoryRead(pageSize, before, ids, completion);
-            });
-        return;
-    }
-    runtime_->historyReadInFlight = true;
-    const bool olderPage = pageSize > 0 && !before.isEmpty();
-    const quint64 olderEpoch = runtime_->earlierPageRequestEpoch;
-    const auto canceled = runtime_->historyCancellation;
-    auto result = std::make_shared<HistoryRead>();
-    QStringList owners = ids;
-    if (!runtime_->oldestMessage.isEmpty()) owners.append(runtime_->oldestMessage);
-    for (const auto& id : runtime_->unfinishedMessages) owners.append(id);
-    const auto approvalOwners = runtime_->approvalOwners;
-    const bool childHistory = runtime_->questionHistoryDirty;
-    auto* controller = runtime_->controller;
-    runtime_->controller->readOnWorker(
-        this,
-        [selected, pageSize, before, owners, approvalOwners, childHistory, result, canceled,
-         controller](MaiAgent& agent) {
+void AgentChatPanel::prepareHistoryRead(AgentController* controller, MaiAgent& agent,
+    const QString& selected, int pageSize, const QString& before, const QStringList& owners,
+    const QHash<QString, QPair<QString, QString>>& approvalOwners, bool childHistory,
+    const std::shared_ptr<HistoryRead>& result, const AgentController::ReadCancellation& canceled) {
+            QElapsedTimer workerProfile;
+            if (result->profileRoundTrip.isValid()) workerProfile.start();
             const auto watch = [controller, result](const QString& owner) {
                 if (!result->storageRevisions.contains(owner))
                     result->storageRevisions.insert(owner, controller->storageEventRevision(owner));
@@ -1583,6 +1573,8 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                                             page.front());
                 }
             }
+            QElapsedTimer preparationProfile;
+            if (result->profileRoundTrip.isValid()) preparationProfile.start();
             for (auto it = result->messages.cbegin(); it != result->messages.cend(); ++it) {
                 const QString owner = it.key().section(QChar(0x1f), 0, 0);
                 const auto session = result->sessions.constFind(owner);
@@ -1619,6 +1611,7 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                             prepareCreatorLocalTool(fromUtf8(it->id), part, result->permissions,
                                                     owner));
             }
+            if (preparationProfile.isValid()) result->profilePreparationUs = preparationProfile.nsecsElapsed() / 1000;
             const auto outcome = agent.getTurnOutcome(sessionId);
             if (outcome) {
                 result->outcome = outcome.value();
@@ -1634,12 +1627,167 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                 }
                 if (result->context) result->context->usage = usage.value();
             }
+            if (workerProfile.isValid()) result->profileWorkerUs = workerProfile.nsecsElapsed() / 1000;
+}
+
+void AgentChatPanel::prepareRecentHistory(const QStringList& sessionIds) {
+    runtime_->preparationQueue.clear();
+    for (const auto& id : sessionIds) {
+        if (id.isEmpty() || runtime_->preparationQueue.contains(id)) continue;
+        runtime_->preparationQueue.append(id);
+        if (runtime_->preparationQueue.size() == 4) break;
+    }
+    runtime_->preparationOwners = QSet<QString>(runtime_->preparationQueue.begin(), runtime_->preparationQueue.end());
+    // Keep the preparation budget independent of rendered-page retention.
+    for (auto it = runtime_->preparedHistory.begin(); it != runtime_->preparedHistory.end();) {
+        if (!runtime_->preparationQueue.contains(it.key())) it = runtime_->preparedHistory.erase(it);
+        else ++it;
+    }
+    prepareNextHistory();
+}
+
+void AgentChatPanel::prepareNextHistory() {
+    if (runtime_->preparationInFlight || runtime_->preparationQueue.isEmpty()) return;
+    const auto selected = runtime_->preparationQueue.takeFirst();
+    const auto previous = runtime_->preparedHistory.value(selected);
+    if (previous && previous->preparedAge.isValid() && previous->preparedAge.elapsed() < 30000) {
+        QTimer::singleShot(0, this, [this] { prepareNextHistory(); });
+        return;
+    }
+    runtime_->preparationInFlight = true;
+    const auto canceled = runtime_->preparationCancellation;
+    auto result = std::make_shared<HistoryRead>();
+    auto* controller = runtime_->controller;
+    controller->prepareOnWorker(this, [controller, selected, result, canceled](MaiAgent& agent) {
+        // Discover the complete lineage/dependency set, then bracket the same
+        // ordinary preparation with authority stamps. No new connection exists.
+        prepareHistoryRead(controller, agent, selected, 150, {}, {}, {}, true, result, canceled);
+        if (!result->exists || canceled->load()) return;
+        std::vector<std::string> dependencies;
+        for (auto it = result->sessions.cbegin(); it != result->sessions.cend(); ++it)
+            dependencies.push_back(toUtf8(it.key()));
+        const auto before = agent.readStoreStamp(dependencies);
+        if (!before || !before.value()) return;
+        auto verified = std::make_shared<HistoryRead>();
+        prepareHistoryRead(controller, agent, selected, 150, {}, {}, {}, true, verified, canceled);
+        if (verified->sessions.size() != result->sessions.size()) return;
+        for (auto it = verified->sessions.cbegin(); it != verified->sessions.cend(); ++it)
+            if (!result->sessions.contains(it.key())) return;
+        const auto after = agent.readStoreStamp(dependencies);
+        if (!after || !after.value() || *before.value() != *after.value() || canceled->load()) return;
+        // Conservative payload admission: tools retain original fields, never
+        // truncated source data. Oversized owners use ordinary reads instead.
+        quint64 bytes = 0;
+        for (const auto& message : verified->messages) {
+            const auto encoded = MaiSessionRecordCodec::encodeMessage(message);
+            if (!encoded) return;
+            // Accounts for retained message copies and prepared field strings.
+            bytes += sizeof(MaiMessage) + encoded.value().size() * 8;
+            if (bytes > 8 * 1024 * 1024) return;
+        }
+        *result = std::move(*verified);
+        result->stamp = after.value();
+        result->preparedAge.start();
+    }, [this, selected, result] {
+        runtime_->preparationInFlight = false;
+        if (result->stamp && runtime_->preparationOwners.contains(selected)) {
+            runtime_->preparedHistory.insert(selected, result);
+            emit historyPreparationReady(selected, static_cast<int>(result->page.size()));
+        }
+        prepareNextHistory();
+    }, canceled);
+}
+
+void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, const QStringList& ids,
+                                        std::function<void()> completion) {
+    if (runtime_->sessionId.isEmpty()) return;
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    if (runtime_->historyReadInFlight) {
+        runtime_->queuedHistoryReads.append(
+            [this, selected, generation, pageSize, before, ids, completion = std::move(completion)] {
+                // This closure may already be posted after leaving the queue.
+                // Returning to the same ID still belongs to a newer generation.
+                if (runtime_->sessionId != selected || runtime_->historyGeneration != generation) return;
+                requestHistoryRead(pageSize, before, ids, completion);
+            });
+        return;
+    }
+    runtime_->historyReadInFlight = true;
+    const bool olderPage = pageSize > 0 && !before.isEmpty();
+    const quint64 olderEpoch = runtime_->earlierPageRequestEpoch;
+    const auto canceled = runtime_->historyCancellation;
+    auto result = std::make_shared<HistoryRead>();
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) result->profileRoundTrip.start();
+    QStringList owners = ids;
+    if (!runtime_->oldestMessage.isEmpty()) owners.append(runtime_->oldestMessage);
+    for (const auto& id : runtime_->unfinishedMessages) owners.append(id);
+    const auto approvalOwners = runtime_->approvalOwners;
+    const bool childHistory = runtime_->questionHistoryDirty;
+    auto* controller = runtime_->controller;
+    const auto prepared = runtime_->preparedHistory.value(selected);
+    runtime_->controller->readOnWorker(
+        this,
+        [selected, pageSize, before, owners, approvalOwners, childHistory, result, canceled,
+         controller, prepared](MaiAgent& agent) {
+            QElapsedTimer validationProfile;
+            validationProfile.start();
+            bool covered = prepared && prepared->stamp && prepared->preparedAge.isValid() &&
+                           prepared->preparedAge.elapsed() < 30000 && pageSize <= 150;
+            size_t pageBegin = 0;
+            if (covered && !before.isEmpty()) {
+                const auto cursor = std::find_if(prepared->page.begin(), prepared->page.end(),
+                    [&before](const MaiMessage& message) { return fromUtf8(message.id) == before; });
+                covered = cursor != prepared->page.end();
+                if (covered) {
+                    pageBegin = static_cast<size_t>(std::distance(prepared->page.begin(), cursor)) + 1;
+                    covered = prepared->page.size() < 150 || pageBegin + pageSize <= prepared->page.size();
+                }
+            }
+            if (covered) {
+                for (const auto& id : owners) {
+                    const auto key = id.contains(QChar(0x1f)) ? id : selected + QChar(0x1f) + id;
+                    covered &= prepared->messages.contains(key);
+                }
+                for (auto it = approvalOwners.cbegin(); it != approvalOwners.cend(); ++it)
+                    covered &= prepared->messages.contains(it->first + QChar(0x1f) + it->second);
+                for (auto it = prepared->storageRevisions.cbegin(); it != prepared->storageRevisions.cend(); ++it)
+                    covered &= controller->storageEventRevision(it.key()) == it.value();
+            }
+            if (covered) {
+                std::vector<std::string> dependencies;
+                for (auto it = prepared->sessions.cbegin(); it != prepared->sessions.cend(); ++it)
+                    dependencies.push_back(toUtf8(it.key()));
+                const auto current = agent.readStoreStamp(dependencies);
+                if (current && current.value() && *current.value() == *prepared->stamp) {
+                    const auto profile = result->profileRoundTrip;
+                    *result = *prepared;
+                    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE"))
+                        qInfo("conversation_prepare cache_hit=1 page=%d owners=%lld", pageSize, qint64(owners.size()));
+                    result->profileRoundTrip = profile;
+                    result->profileWorkerUs = validationProfile.nsecsElapsed() / 1000;
+                    result->profilePreparationUs = 0;
+                    result->latestPage = pageSize > 0 && before.isEmpty();
+                    if (pageSize == 0) result->page.clear();
+                    else {
+                        const auto pageEnd = qMin(prepared->page.size(), pageBegin + static_cast<size_t>(pageSize));
+                        result->page.assign(prepared->page.begin() + pageBegin, prepared->page.begin() + pageEnd);
+                    }
+                    return;
+                }
+            }
+            prepareHistoryRead(controller, agent, selected, pageSize, before, owners,
+                               approvalOwners, childHistory, result, canceled);
         },
         [this, selected, generation, result, pageSize, before, ids, olderPage, olderEpoch,
          completion = std::move(completion)] {
             if (runtime_->sessionId != selected || runtime_->historyGeneration != generation)
                 return;
             runtime_->historyReadInFlight = false;
+            if (result->profileRoundTrip.isValid())
+                qInfo("conversation_prepare phase=read page=%d owners=%lld roundtrip_us=%lld worker_us=%lld prepare_us=%lld",
+                      pageSize, qint64(result->messages.size()), result->profileRoundTrip.nsecsElapsed() / 1000,
+                      result->profileWorkerUs, result->profilePreparationUs);
             bool revised = false;
             const bool canceledIntent = olderPage &&
                 (olderEpoch != runtime_->earlierPageRequestEpoch || !runtime_->earlierPageRequestPending);
@@ -2701,6 +2849,7 @@ AgentChatPanel::~AgentChatPanel() {
     // sends ChildRemoved events. Stop filtering before Runtime is destroyed.
     if (runtime_->view) runtime_->view->viewport()->removeEventFilter(this);
     runtime_->historyCancellation->store(true);
+    runtime_->preparationCancellation->store(true);
     for (auto it = runtime_->pendingImports.cbegin(); it != runtime_->pendingImports.cend(); ++it) {
         it->canceled->store(true);
         removeComposerMediaDirectory(it.key());
@@ -3445,7 +3594,7 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
                 if (runtime_->toolDetails.contains(partId)) refreshToolCard(messageId, partId);
                 continue;
             }
-            projectToolPart(runtime_->sessionId, messageId, part);
+            projectToolPart(runtime_->sessionId, messageId, part, true);
             recordSubAgentSpawn(messageId, part);
             if (tool->state == MaiToolState::Completed && tool->tool == "generate_pdf")
                 appendPdfPreview(fromUtf8(message.id), partId, fromUtf8(tool->output),
@@ -3802,13 +3951,19 @@ void AgentChatPanel::putSharedMessageRow(const QString& itemId, const QString& o
                                          bool ordinary, const QString& sourcePartId) {
     auto found = runtime_->messageRows.find(itemId);
     if (found != runtime_->messageRows.end() && found->row) {
-        if (presentation.tool)
+        const auto beforeParts = found->row->toolPartIds();
+        if (!presentation.toolRun.isEmpty())
+            found->row->updateToolRun(presentation.toolRun);
+        else if (presentation.tool)
             found->row->updateToolPresentation(*presentation.tool);
         else if (presentation.attachmentState)
             found->row->updateAttachment(presentation.message, *presentation.attachmentState);
         else
             found->row->updateText(presentation.message.text);
         found->row->updatePermission(presentation.permission);
+        found->row->setProperty("sourcePartIds", found->row->toolPartIds().isEmpty()
+            ? QStringList{found->partId} : found->row->toolPartIds());
+        if (beforeParts != found->row->toolPartIds()) bindSharedMessageRow(itemId);
         recordMessageItem(presentation.logicalMessageId, itemId);
         return;
     }
@@ -3819,7 +3974,7 @@ void AgentChatPanel::putSharedMessageRow(const QString& itemId, const QString& o
     row->setProperty("sourceItemId", itemId);
     row->setProperty("sourceMessageId", message);
     row->setProperty("sourcePartId", part);
-    row->setProperty("sourcePartIds", QStringList{part});
+    row->setProperty("sourcePartIds", row->toolPartIds().isEmpty() ? QStringList{part} : row->toolPartIds());
     row->setProperty("sourceEntityKind", QStringLiteral("message"));
     runtime_->view->addWidget(itemId, row);
     runtime_->messageRows.insert(itemId, {row, owner, message, part, ordinary});
@@ -3850,18 +4005,22 @@ void AgentChatPanel::bindSharedMessageRow(const QString& itemId) {
         };
     }
     if (runtime_->toolDetails.contains(binding.partId)) {
-        actions.toolExpansionChanged = [panel, part = binding.partId](bool expanded) {
-            if (!panel || !panel->runtime_->toolDetails.contains(part)) return;
+        const QStringList parts = row->toolPartIds().isEmpty() ? QStringList{binding.partId} : row->toolPartIds();
+        actions.toolExpansionChanged = [panel, itemId](bool expanded) {
+            if (panel) panel->runtime_->toolRunExpanded[itemId] = expanded;
+        };
+        actions.toolMemberExpansionChanged = [panel, parts](const QString& part, bool expanded) {
+            if (!panel || !parts.contains(part) || !panel->runtime_->toolDetails.contains(part)) return;
             auto& detail = panel->runtime_->toolDetails[part];
             detail.expanded = expanded;
+            panel->refreshSharedTool(part);
             if (expanded)
-                for (const auto field :
-                     {ConversationToolField::Input, ConversationToolField::Output,
-                      ConversationToolField::Error})
+                for (const auto field : {ConversationToolField::Input, ConversationToolField::Output,
+                                         ConversationToolField::Error})
                     panel->loadToolField({detail.snapshot.presentation.messageId, part, field});
         };
-        actions.loadToolField = [panel, binding](const ConversationToolFieldRequest& request) {
-            if (panel && request.messageId == binding.messageId && request.partId == binding.partId)
+        actions.loadToolField = [panel, binding, parts](const ConversationToolFieldRequest& request) {
+            if (panel && request.messageId == binding.messageId && parts.contains(request.partId))
                 panel->loadToolField(request);
         };
         actions.decidePermission =
@@ -3882,7 +4041,8 @@ void AgentChatPanel::bindSharedMessageRow(const QString& itemId) {
                     panel->runtime_->controller->approvePermission(
                         decision.targetId,
                         decision.choiceKey == QStringLiteral("approved_for_session"));
-                if (const auto row = panel->runtime_->messageRows.value(part).row)
+                if (const auto row = panel->runtime_->messageRows.value(
+                        panel->runtime_->toolRowItems.value(part, part)).row)
                     row->setPermissionState(ConversationMessageView::ApprovalState::Sending);
             };
     }
@@ -4391,52 +4551,127 @@ bool AgentChatPanel::refreshModelRetryProgress() {
 }
 
 void AgentChatPanel::projectToolPart(const QString& owner, const QString& messageId,
-                                     const MaiMessagePart& part) {
+                                     const MaiMessagePart& part, bool firstOnly) {
     if (!runtime_->historyRead || !std::holds_alternative<MaiToolPart>(part.body)) return;
-    const QString id = fromUtf8(part.id);
-    const auto found = runtime_->historyRead->toolSnapshots.constFind(owner + QChar(0x1f) + id);
-    if (found == runtime_->historyRead->toolSnapshots.cend()) return;
-    auto& detail = runtime_->toolDetails[id];
-    const auto previousPermission = detail.snapshot.permission;
-    const auto samePermission = [](const auto& first, const auto& second) {
-        if (first.has_value() != second.has_value()) return false;
-        if (!first) return true;
-        if (first->targetId != second->targetId || first->choices.size() != second->choices.size())
-            return false;
-        for (int index = 0; index < first->choices.size(); ++index) {
-            const auto& a = first->choices[index];
-            const auto& b = second->choices[index];
-            if (a.kind != b.kind || a.key != b.key || a.title != b.title) return false;
+    MaiMessage message;
+    if (!readMessage(owner, messageId, message)) return;
+    using Run = QVector<const MaiMessagePart*>;
+    QVector<Run> runs;
+    Run run;
+    const auto flush = [&] { if (!run.isEmpty()) runs.append(run); run.clear(); };
+    for (const auto& candidate : message.parts) {
+        if (std::holds_alternative<MaiReasoningPart>(candidate.body)) continue;
+        const auto* tool = std::get_if<MaiToolPart>(&candidate.body);
+        if (!tool) { flush(); continue; }
+        const auto id = fromUtf8(candidate.id);
+        const auto snapshot = runtime_->historyRead->toolSnapshots.constFind(owner + QChar(0x1f) + id);
+        if (snapshot == runtime_->historyRead->toolSnapshots.cend() || tool->tool == "question" ||
+            ((tool->tool == "agent_send_media" || tool->tool == "agent_send_file") &&
+             tool->state == MaiToolState::Completed)) { flush(); continue; }
+        // An approval and a separately visible artifact are real boundaries.
+        // A user-opened standalone member keeps its existing detail widget.
+        const bool singleton = snapshot->permission.has_value() || tool->tool == "spawn_agent" ||
+                               tool->tool == "generate_pdf" || tool->tool == "agent_send_media" ||
+                               tool->tool == "agent_send_file";
+        const auto standalone = runtime_->messageRows.value(id).row;
+        if (singleton) { flush(); runs.append(Run{&candidate}); continue; }
+        if (!run.isEmpty() && standalone && standalone->toolPartIds().size() == 1 &&
+            (runtime_->toolDetails.value(id).expanded || runtime_->toolRunExpanded.value(id))) flush();
+        run.append(&candidate);
+    }
+    flush();
+    const QString target = fromUtf8(part.id);
+    const QString oldItem = runtime_->toolRowItems.value(target, target);
+    const auto oldRow = runtime_->messageRows.value(oldItem).row;
+    const QStringList oldParts = oldRow ? oldRow->toolPartIds() : QStringList{};
+    if (firstOnly) {
+        for (const auto& value : runs)
+            for (const auto* member : value)
+                if (fromUtf8(member->id) == target && member != value.first()) return;
+    }
+    QHash<QString, int> positions;
+    for (int i = 0; i < int(message.parts.size()); ++i) positions.insert(fromUtf8(message.parts[i].id), i);
+    runtime_->view->beginBatchUpdates();
+    const auto finish = qScopeGuard([this] { runtime_->view->endBatchUpdates(); });
+    for (const auto& members : runs) {
+        bool selected = false;
+        for (const auto* member : members)
+            selected |= fromUtf8(member->id) == target || (!firstOnly && oldParts.contains(fromUtf8(member->id)));
+        if (!selected) continue;
+        const QString item = fromUtf8(members.first()->id);
+        const auto previousPermission = runtime_->toolDetails.value(item).snapshot.permission;
+        const auto permissionEqual = [](const auto& a, const auto& b) {
+            if (a.has_value() != b.has_value()) return false;
+            if (!a) return true;
+            if (a->targetId != b->targetId || a->choices.size() != b->choices.size()) return false;
+            for (int i = 0; i < a->choices.size(); ++i) {
+                const auto& x = a->choices[i]; const auto& y = b->choices[i];
+                if (x.kind != y.kind || x.key != y.key || x.title != y.title) return false;
+            }
+            return true;
+        };
+        QStringList ids;
+        QVector<ConversationToolPresentation> presentations;
+        for (const auto* member : members) {
+            const QString id = fromUtf8(member->id);
+            const auto snapshot = runtime_->historyRead->toolSnapshots.value(owner + QChar(0x1f) + id);
+            auto& detail = runtime_->toolDetails[id];
+            if (!detail.snapshot.revision.isEmpty() && detail.snapshot.revision != snapshot.revision) {
+                ++detail.generation;
+                detail.fields.clear();
+                detail.restartRequired = false;
+            }
+            detail.snapshot = snapshot;
+            detail.owner = owner;
+            ids.append(id);
+            presentations.append(sharedToolPresentation(id));
+            runtime_->toolRowItems.insert(id, item);
+            if (snapshot.permission) runtime_->approvalOwners.insert(id, qMakePair(owner, messageId));
         }
-        return true;
-    };
-    if (!detail.snapshot.revision.isEmpty() && detail.snapshot.revision != found->revision) {
-        ++detail.generation;
-        detail.fields.clear();
-        detail.restartRequired = false;
+        // Merge only dormant member rows; expanded standalone rows were made
+        // boundaries above. Existing primary content/fields/selection stay put.
+        for (const auto& id : ids) {
+            if (id == item) continue;
+            if (const auto obsolete = runtime_->messageRows.take(id); obsolete.row) {
+                obsolete.row->hide();
+                runtime_->view->removeItem(id);
+                runtime_->messageItems[messageId].removeAll(id);
+            }
+        }
+        ConversationMessageView::Presentation value;
+        value.logicalMessageId = messageId;
+        value.message.id = item;
+        value.tool = presentations.first();
+        value.toolRun = presentations;
+        value.toolExpanded = runtime_->toolRunExpanded.value(item);
+        value.permission = runtime_->toolDetails.value(item).snapshot.permission;
+        const auto existing = runtime_->messageRows.value(item).row;
+        const auto previousParts = existing ? existing->toolPartIds() : QStringList{};
+        putSharedMessageRow(item, owner, std::move(value));
+        if (existing && previousParts == ids &&
+            !permissionEqual(previousPermission, runtime_->toolDetails.value(item).snapshot.permission))
+            bindSharedMessageRow(item); // permission/source composition, never a plain warm metadata update
+        for (const auto& id : ids) runtime_->questionTimeline[id] = QStringList{item};
+        // A live permission split can insert a new run before already-present
+        // prose/media. Rank by real source part order, never an item-name guess.
+        QString successor;
+        int successorPosition = int(message.parts.size());
+        const int position = positions.value(item, -1);
+        for (auto it = runtime_->messageRows.cbegin(); it != runtime_->messageRows.cend(); ++it) {
+            if (it.key() == item || it->messageId != messageId || !it->row || !runtime_->view->contains(it.key())) continue;
+            const int next = positions.value(it->partId, -1);
+            if (next > position && next < successorPosition) { successor = it.key(); successorPosition = next; }
+        }
+        if (!successor.isEmpty()) runtime_->view->moveItemBefore(item, successor);
     }
-    detail.snapshot = found.value();
-    detail.owner = owner;
-    ConversationMessageView::Presentation value;
-    value.logicalMessageId = messageId;
-    value.message.id = id;
-    value.tool = sharedToolPresentation(id);
-    value.toolExpanded = detail.expanded;
-    value.permission = detail.snapshot.permission;
-    const auto existing = runtime_->messageRows.value(id).row;
-    putSharedMessageRow(id, owner, std::move(value));
-    if (existing) {
-        existing->updatePermission(detail.snapshot.permission);
-        if (!samePermission(previousPermission, detail.snapshot.permission))
-            bindSharedMessageRow(id);
-    }
-    if (detail.snapshot.permission)
-        runtime_->approvalOwners.insert(id, qMakePair(owner, messageId));
+    positionQuestionTranscript();
+    refreshMessageTimestamp(messageId);
 }
 
 ConversationToolPresentation AgentChatPanel::sharedToolPresentation(const QString& id) const {
     const auto detail = runtime_->toolDetails.value(id);
     auto value = detail.snapshot.presentation;
+    value.expanded = detail.expanded;
     if (detail.restartRequired)
         value.note = QStringLiteral("详情已更新，请重读；旧页不会拼入新版结果");
     for (const auto type : {ConversationToolField::Input, ConversationToolField::Output,
@@ -4464,7 +4699,7 @@ ConversationToolPresentation AgentChatPanel::sharedToolPresentation(const QStrin
 }
 
 void AgentChatPanel::refreshSharedTool(const QString& id) {
-    if (const auto row = runtime_->messageRows.value(id).row)
+    if (const auto row = runtime_->messageRows.value(runtime_->toolRowItems.value(id, id)).row)
         row->updateToolPresentation(sharedToolPresentation(id));
 }
 

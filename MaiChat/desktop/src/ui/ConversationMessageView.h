@@ -56,6 +56,7 @@ public:
         QString timestamp;
         std::shared_ptr<const RemoteIMToolCardPresentation> toolCard;
         std::optional<ConversationToolPresentation> tool;
+        QVector<ConversationToolPresentation> toolRun;
         std::optional<Quote> quote;
         std::optional<Permission> permission;
         std::optional<AttachmentState> attachmentState;
@@ -86,6 +87,7 @@ public:
         std::function<void(const QString&)> openQuote;
         std::function<void(const PermissionDecision&)> decidePermission;
         std::function<void(bool)> toolExpansionChanged;
+        std::function<void(const QString& partId, bool)> toolMemberExpansionChanged;
         std::function<void(const ConversationToolFieldRequest&)> loadToolField;
         std::function<void()> retryAttachment;
     };
@@ -103,6 +105,8 @@ public:
     // and widget identities. No tool is executed from this projection.
     void updateToolCard(std::shared_ptr<const RemoteIMToolCardPresentation> card);
     void updateToolPresentation(const ConversationToolPresentation& tool);
+    bool updateToolRun(const QVector<ConversationToolPresentation>& tools);
+    QStringList toolPartIds() const;
     void setAvailableWidth(int width);
     // Rebind retained A→B→A pages without rebuilding content. Leases previously
     // copied by menus/deferred work permanently expire, even if the same source

@@ -2,6 +2,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <vector>
 #include "MaiError.h"
 #include "MaiFilePath.h"
 #include "MaiMessage.h"
@@ -31,6 +32,12 @@ public:
     MaiError commit();
     void rollback();
     MaiError readBarrier();
+    // Under the owning store lock/autocommit: run the normal authority barrier,
+    // then snapshot only metadata and the listed existing session sources.
+    // Does not open/create a log, decode all history or assert unrelated logs'
+    // health. Any source/projection/file error is explicit. Opaque fields are
+    // process-local and must not be shown, logged or persisted by the caller.
+    MaiResult<std::vector<std::string>> readFingerprint(const std::vector<std::string>& sessionIds);
     MaiError ensureSession(const std::string& sessionId, MaiMillis created = 0,
                            const MaiSession* snapshot = nullptr);
     MaiResult<std::string> appendBody(const std::string& sessionId, const std::string& bytes,

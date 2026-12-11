@@ -270,6 +270,7 @@ struct AgentController::Runtime {
         bool acceptedMutation = false;
     };
     std::deque<AgentWork> readWork;
+    std::deque<AgentWork> backgroundPreparationWork;
     bool readStopping = false;
     mutable std::mutex storageRevisionMutex;
     QHash<QString, quint64> storageRevisions;
@@ -778,6 +779,7 @@ AgentController::~AgentController() {
             else
                 ++it;
         }
+        runtime_->backgroundPreparationWork.clear();
     }
     runtime_->readWake.notify_all();
     if (runtime_->readThread.joinable()) runtime_->readThread.join();
@@ -814,6 +816,13 @@ void AgentController::readOnWorker(QObject* context, std::function<void(MaiAgent
                      false);
 }
 
+void AgentController::prepareOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
+                                      std::function<void()> completion,
+                                      ReadCancellation cancellation) {
+    enqueueAgentWork(context, std::move(work), std::move(completion), std::move(cancellation),
+                     false, true);
+}
+
 void AgentController::mutateOnWorker(QObject* context, std::function<void(MaiAgent&)> work,
                                      std::function<void()> completion) {
     enqueueAgentWork(context, std::move(work), std::move(completion), {}, true);
@@ -821,7 +830,8 @@ void AgentController::mutateOnWorker(QObject* context, std::function<void(MaiAge
 
 void AgentController::enqueueAgentWork(QObject* context, std::function<void(MaiAgent&)> work,
                                        std::function<void()> completion,
-                                       ReadCancellation cancellation, bool acceptedMutation) {
+                                       ReadCancellation cancellation, bool acceptedMutation,
+                                       bool backgroundPreparation) {
     if (!context || !work) return;
     const QPointer<QObject> recipient(context);
     std::lock_guard<std::mutex> lock(runtime_->readMutex);
@@ -832,17 +842,23 @@ void AgentController::enqueueAgentWork(QObject* context, std::function<void(MaiA
             std::unique_lock<std::mutex> lock(runtime_->readMutex);
             for (;;) {
                 runtime_->readWake.wait(
-                    lock, [this] { return runtime_->readStopping || !runtime_->readWork.empty(); });
-                if (runtime_->readStopping && runtime_->readWork.empty()) return;
-                auto job = std::move(runtime_->readWork.front());
-                runtime_->readWork.pop_front();
+                    lock, [this] { return runtime_->readStopping || !runtime_->readWork.empty() ||
+                                           !runtime_->backgroundPreparationWork.empty(); });
+                if (runtime_->readStopping && runtime_->readWork.empty() &&
+                    runtime_->backgroundPreparationWork.empty()) return;
+                auto& queue = runtime_->readWork.empty() ? runtime_->backgroundPreparationWork
+                                                         : runtime_->readWork;
+                auto job = std::move(queue.front());
+                queue.pop_front();
                 lock.unlock();
                 job.execute();
                 lock.lock();
             }
         });
     }
-    runtime_->readWork.push_back(
+    auto& queue = backgroundPreparation ? runtime_->backgroundPreparationWork
+                                        : runtime_->readWork;
+    queue.push_back(
         {[this, recipient, cancellation, work = std::move(work),
           completion = std::move(completion)] {
              if (cancellation && cancellation->load()) return;

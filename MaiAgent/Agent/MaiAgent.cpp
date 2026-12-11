@@ -1545,6 +1545,11 @@ bool MaiAgent::getSession(const std::string& id, MaiSession& out) const {
     return mRuntime->store->getSession(id, out);
 }
 
+MaiResult<std::optional<MaiSessionReadStamp>> MaiAgent::readStoreStamp(
+    const std::vector<std::string>& sessionIds) const {
+    return mRuntime->store->readStamp(sessionIds);
+}
+
 std::vector<MaiMessage> MaiAgent::listMessages(const std::string& sessionId) const {
     return mRuntime->store->listMessages(sessionId);
 }

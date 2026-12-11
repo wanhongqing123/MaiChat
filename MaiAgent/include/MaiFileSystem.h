@@ -128,6 +128,11 @@ public:
     static bool modifiedTime(const MaiFilePath& path, std::int64_t& seconds);
     // 不跟随最后一段链接，只接受磁盘普通文件。失败不改 out；调用方还须检查父目录边界。
     static bool regularFileInfo(const MaiFilePath& path, MaiRegularFileInfo& out);
+    // Borrow a live native file handle only for metadata. The caller keeps it
+    // alive/serialized; this never reads, seeks, duplicates or closes it. The
+    // result has the same disk/non-directory/non-reparse/high-resolution
+    // identity contract as regularFileInfo. Not an access grant or file lock.
+    static MaiResult<MaiRegularFileInfo> borrowedFileInfo(std::intptr_t nativeHandle);
 
     // 不跟随最后一级链接，仅接受普通文件和目录；错误保留原生原因，不伪造零值。
     static MaiResult<MaiFileInfo> stat(const MaiFilePath& path);

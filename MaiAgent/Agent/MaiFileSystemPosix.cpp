@@ -215,6 +215,18 @@ MaiResult<std::unique_ptr<MaiFileReadHandle>> MaiFileReadHandle::open(const MaiF
     return std::unique_ptr<MaiFileReadHandle>(new MaiFileReadHandle(descriptor, path));
 }
 
+MaiResult<MaiRegularFileInfo> MaiFileSystem::borrowedFileInfo(std::intptr_t nativeHandle) {
+    maiAssertBlockingAllowed("MaiFileSystem::borrowedFileInfo");
+    if (nativeHandle < 0 || nativeHandle > std::numeric_limits<int>::max())
+        return {MaiErrorCode::InvalidInput, "Invalid borrowed file descriptor."};
+    struct stat info{};
+    if (::fstat(static_cast<int>(nativeHandle), &info) != 0)
+        return errnoAs("cannot stat borrowed file descriptor");
+    if (!S_ISREG(info.st_mode))
+        return {MaiErrorCode::InvalidInput, "Borrowed file is not regular."};
+    return readStatInfo(info);
+}
+
 MaiResult<MaiRegularFileInfo> MaiFileReadHandle::snapshot() const {
     struct stat info{};
     if (::fstat(static_cast<int>(mNativeHandle), &info) != 0)

@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QSemaphore>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
@@ -374,6 +376,7 @@ class AgentControllerTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void preparationYieldsToForegroundAndAcceptedMutations();
     void streams_on_the_main_thread();
     void separates_reasoning_from_text();
     void reports_a_missing_model_instead_of_hanging();
@@ -425,6 +428,39 @@ private slots:
     void taskManagementProjectionRespectsSerializedByteBudget();
     void taskManagementMalformedTargetsHaveBoundedTypedFailures();
 };
+
+void AgentControllerTest::preparationYieldsToForegroundAndAcceptedMutations() {
+    AgentController::ModelConfig config;
+    AgentController controller(config, QString());
+    auto entered = std::make_shared<QSemaphore>();
+    auto release = std::make_shared<QSemaphore>();
+    const auto unblock = qScopeGuard([release] { release->release(); });
+    auto order = std::make_shared<QStringList>();
+    auto mutex = std::make_shared<std::mutex>();
+    controller.readOnWorker(&controller, [entered, release](MaiAgent&) {
+        entered->release();
+        release->acquire();
+    }, {});
+    QTRY_VERIFY(entered->available() > 0);
+    int done = 0;
+    const auto record = [order, mutex](const QString& name) {
+        return [order, mutex, name](MaiAgent&) {
+            std::lock_guard<std::mutex> lock(*mutex);
+            order->append(name);
+        };
+    };
+    controller.prepareOnWorker(&controller, record("background"), [&] { ++done; });
+    auto canceled = std::make_shared<std::atomic<bool>>(false);
+    controller.prepareOnWorker(&controller, record("canceled"), [&] { ++done; }, canceled);
+    controller.readOnWorker(&controller, record("foreground"), [&] { ++done; });
+    controller.mutateOnWorker(&controller, record("accepted-write"), [&] { ++done; });
+    controller.readOnWorker(&controller, record("second-foreground"), [&] { ++done; });
+    canceled->store(true);
+    release->release();
+    QTRY_COMPARE(done, 4);
+    std::lock_guard<std::mutex> lock(*mutex);
+    QCOMPARE(*order, QStringList({"foreground", "accepted-write", "second-foreground", "background"}));
+}
 
 void AgentControllerTest::ordinaryTaskManagementKeepsOwnerRevisionAndInstructionPages() {
     QTemporaryDir directory;

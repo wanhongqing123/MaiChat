@@ -629,6 +629,52 @@ MaiError MaiSessionJournal::readBarrier() {
     s.projectionError = {};
     return {};
 }
+MaiResult<std::vector<std::string>> MaiSessionJournal::readFingerprint(
+    const std::vector<std::string>& sessionIds) {
+    auto& s = *mState;
+    if (!sqlite3_get_autocommit(s.db))
+        return {MaiErrorCode::NotSupported, "A live transaction cannot publish a read stamp."};
+    if (sessionIds.empty() || sessionIds.size() > 128)
+        return {MaiErrorCode::NotSupported, "Read-stamp dependency budget is unavailable."};
+    if (auto error = readBarrier()) return error;
+    if (s.sourceError) return s.sourceError;
+    if (s.projectionError) return s.projectionError;
+    std::set<std::string> owners(sessionIds.begin(), sessionIds.end());
+    std::vector<std::pair<MaiFilePath, std::string>> paths;
+    paths.emplace_back(s.metadata->sourcePath(), "metadata");
+    for (const auto& owner : owners) {
+        if (owner.empty() || owner.find('\0') != std::string::npos)
+            return {MaiErrorCode::InvalidInput, "Invalid read-stamp session identity."};
+        const auto relative = s.pathFor(owner);
+        if (!relative) return relative.error();
+        const auto path = s.sourcePath(relative.value());
+        if (!path) return path.error();
+        paths.emplace_back(path.value(), owner);
+    }
+    std::vector<std::string> fields;
+    std::vector<std::unique_ptr<MaiFileReadHandle>> handles;
+    std::vector<MaiRegularFileInfo> snapshots;
+    for (const auto& entry : paths) {
+        auto opened = MaiFileReadHandle::open(entry.first);
+        if (!opened) return opened.error();
+        auto info = opened.value()->snapshot();
+        if (!info) return info.error();
+        fields.push_back(entry.second);
+        fields.push_back(info.value().identity);
+        fields.push_back(std::to_string(info.value().bytes));
+        fields.push_back(std::to_string(info.value().modified));
+        snapshots.push_back(info.value());
+        handles.push_back(std::move(opened.value()));
+    }
+    MaiRolloutCursor cursor;
+    if (auto error = s.cursor(cursor)) return error;
+    if (snapshots.front().bytes != cursor.byteOffset)
+        return {MaiErrorCode::NotSupported, "Authority advanced during read-stamp capture."};
+    for (std::size_t i = 0; i < handles.size(); ++i)
+        if (auto error = handles[i]->validate(snapshots[i])) return error;
+    return fields;
+}
+
 MaiError MaiSessionJournal::ensureSession(const std::string& sid, MaiMillis created,
                                           const MaiSession* snapshot) {
     auto& s = *mState;

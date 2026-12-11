@@ -89,6 +89,7 @@
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/AgentToolGroupWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/DesktopSessionSyncHost.h"
 #include "MaiChatTools/DesktopMediaTools.h"
@@ -800,6 +801,8 @@ private slots:
     void intermediateProgressStaysVisibleAcrossToolsAndHistoryRestore();
     void consecutiveToolsShareDisclosureWithoutChangingReceipts();
     void busyComposerAcceptsOrderedSteeringWithoutStopping();
+    void backgroundPreparationBoundsOwnersAndMessages();
+    void coldHistoryAppearsInBatchesWithoutLosingMessageParts_data();
     void coldHistoryAppearsInBatchesWithoutLosingMessageParts();
     void coldHistoryBatchSwitchDoesNotLeakAndCachedPageResumes();
     void coldHistoryBatchesPreserveScrollPosition_data();
@@ -6266,7 +6269,9 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
     }
     QVERIFY(captureAgentFixture(panel, QStringLiteral("tool-categories-local-owned")));
     for (auto* button : buttons) button->click();
-    const auto cards = panel.findChildren<QFrame*>(QStringLiteral("agentToolCard"));
+    QList<AgentToolDetailRow*> cards;
+    for (auto* widget : panel.findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget)) cards.append(detail);
     QCOMPARE(cards.size(), 7);
     for (int width : {1000, 680}) {
         panel.resize(width, 820);
@@ -6275,10 +6280,23 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
         const int cardWidth = cards.first()->width();
         const int left = cards.first()->mapTo(&panel, QPoint()).x();
         for (auto* card : cards) {
+            // The shared detail renderer opens fields directly. Seven field
+            // trees need not fit one viewport; expose each before checking its
+            // title, rather than treating virtualized offscreen rows as absent.
+            auto* view = panel.findChild<MarkdownView*>();
+            QVERIFY(view);
+            auto* bar = view->verticalScrollBar();
+            QWidget* root = card;
+            while (root->parentWidget() && root->parentWidget() != view->viewport()) root = root->parentWidget();
+            const QString item = root->property("sourceItemId").toString();
+            QVERIFY(view->contains(item));
+            const int top = qRound(view->itemRect(item).top()) + card->mapTo(root, QPoint()).y();
+            bar->setValue(top - UiZoom::s(48));
+            QCoreApplication::processEvents();
             QCOMPARE(card->width(), cardWidth);
             QCOMPARE(card->mapTo(&panel, QPoint()).x(), left);
             QVERIFY(left + cardWidth <= panel.width());
-            auto* title = card->findChild<QLabel*>(QStringLiteral("agentToolTitle"));
+            auto* title = card->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
             QVERIFY(title && !title->text().isEmpty());
             QVERIFY(title->isVisible());
             QVERIFY(title->width() > UiZoom::s(100));
@@ -6360,7 +6378,35 @@ ConversationMessageView* batchHistoryTailRow(const AgentChatPanel& panel,
 }
 }  // namespace
 
+void AgentPanelSessionTest::backgroundPreparationBoundsOwnersAndMessages() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const auto database = storage.filePath("preparation-budget.db");
+    const QStringList owners{"ses_prepare_1", "ses_prepare_2", "ses_prepare_3", "ses_prepare_4", "ses_prepare_5"};
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), owners, 180));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    QSignalSpy prepared(&panel, &AgentChatPanel::historyPreparationReady);
+    panel.prepareRecentHistory(owners);
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.size(), 4, 10000);
+    QSet<QString> actual;
+    for (const auto& receipt : prepared) {
+        actual.insert(receipt.at(0).toString());
+        QCOMPARE(receipt.at(1).toInt(), 150);
+    }
+    QCOMPARE(actual, QSet<QString>(owners.begin(), owners.begin() + 4));
+    QCOMPARE(panel.sessionId(), QString());
+    QVERIFY(CreatorMessageRowTestHelpers::ownerRows(panel).isEmpty());
+}
+
+void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts_data() {
+    QTest::addColumn<bool>("prewarm");
+    QTest::newRow("ordinary") << false;
+    QTest::newRow("prewarmed") << true;
+}
+
 void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts() {
+    QFETCH(bool, prewarm);
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
     const QString database = storage.filePath(QStringLiteral("batch-history.db"));
@@ -6374,6 +6420,12 @@ void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
 
+    if (prewarm) {
+        QSignalSpy prepared(&panel, &AgentChatPanel::historyPreparationReady);
+        panel.prepareRecentHistory({session});
+        QTRY_COMPARE(prepared.size(), 1);
+        QCOMPARE(prepared.first().at(1).toInt(), 80);
+    }
     QSignalSpy pageReady(&panel, SIGNAL(historyPageReady(QString)));
     QVERIFY(pageReady.isValid());
     panel.openSession(session);
@@ -6653,6 +6705,11 @@ void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore(
     QVERIFY(QTest::qWaitForWindowExposed(&panel));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
+    QSignalSpy prepared(&panel, &AgentChatPanel::historyPreparationReady);
+    panel.prepareRecentHistory({session});
+    QTRY_COMPARE(prepared.size(), 1);
+    QCOMPARE(prepared.first().at(0).toString(), session);
+    QCOMPARE(prepared.first().at(1).toInt(), 80);
     panel.openSession(session);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
@@ -6713,6 +6770,9 @@ void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore(
         qRound(view->itemRect(revisedId + QStringLiteral("-intermediate-tool")).top()));
     QTRY_VERIFY(owner->isVisible());
     QTest::mouseClick(tool->disclosureButton(), Qt::LeftButton);
+    auto* memberDisclosure = owner->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
+    QVERIFY(memberDisclosure);
+    QTest::mouseClick(memberDisclosure, Qt::LeftButton);
     const auto outputField = [owner]() -> QLabel* {
         for (auto* label : owner->findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
             if (label->property("detailField") == QStringLiteral("output")) return label;

@@ -1360,27 +1360,27 @@ void RemoteIMApplicationTest::loadsRecentPageOnStartAndPagesEarlier() {
     auto* fakeClient = client.get();
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(dbPath));
-    // 登录时每个未打开会话只恢复最后一条预览，不解析所有会话的历史正文。
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
+    // 最近会话在原读取池预热最多150条；选择只投影已有数据，旧页仍按40条续读。
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 150);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 60);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
-             QStringLiteral("phone-user-m450"));
+             QStringLiteral("phone-user-m301"));
     QVERIFY(app.hasEarlierMessages(QStringLiteral("phone-user")));
 
     app.selectPeer(QStringLiteral("phone-user"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 150);
     QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id,
-             QStringLiteral("phone-user-m411"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 1);
+             QStringLiteral("phone-user-m301"));
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 60);
     // 漫游重复最后一条不增加消息；反复切换复用已加载页，不叠加或重置历史。
     const RemoteIMMessage last = app.chatState().messagesWith(QStringLiteral("phone-user")).last();
     emit fakeClient->messagesReceived({last});
     app.selectPeer(QStringLiteral("background-user"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("background-user")).size(), 60);
     app.selectPeer(QStringLiteral("phone-user"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 150);
 
-    int total = 40;
+    int total = 150;
     while (app.hasEarlierMessages(QStringLiteral("phone-user"))) {
         const int loaded = loadHistoryForTest(app, QStringLiteral("phone-user"));
         QVERIFY(loaded > 0 && loaded <= 40);
@@ -1405,12 +1405,13 @@ void RemoteIMApplicationTest::initialRoamingSelectionLoadsRecentLocalPage() {
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client),
                             std::make_unique<LocalMessageDatabase>(path));
     QTRY_VERIFY(app.localMetadataReady());
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 85);
     const auto preview = app.chatState().messagesWith(QStringLiteral("phone-user"));
-    QCOMPARE(preview.size(), 1);
+    QCOMPARE(preview.size(), 85);
     emit fake->messagesReceived(preview);
     QTRY_COMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
-    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id, QStringLiteral("m46"));
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 85);
+    QCOMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).first().id, QStringLiteral("m1"));
 }
 
 void RemoteIMApplicationTest::historyPreparationKeepsTheUiResponsiveAndRejectsAClearedPage() {
@@ -1508,7 +1509,7 @@ void RemoteIMApplicationTest::startupMetadataUsesWorkerSqlAndKeepsTheOwnerRespon
     QVERIFY(ticks >= 4);
     QVERIFY(app.chatState().contacts().isEmpty());
     sql.release.release();
-    QTRY_COMPARE(app.chatState().messagesWith("phone-user").size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith("phone-user").size(), 85);
     QVERIFY(sql.workerReads.load() > 0);
     QVERIFY(opens.workerOpens.load() > 0);
 }
@@ -2161,10 +2162,10 @@ void RemoteIMApplicationTest::contactDeletionHydratesAutomaticallySelectedConver
     RemoteIMApplication app(QStringLiteral("desktop-user"), std::make_unique<FakeRemoteIMClient>(),
                             std::make_unique<LocalMessageDatabase>(path));
     app.addContact(QStringLiteral("temporary-peer"), QStringLiteral("Temporary"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 1);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 85);
     app.deleteContact(QStringLiteral("temporary-peer"));
     QCOMPARE(app.chatState().selectedPeerId(), QStringLiteral("phone-user"));
-    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 40);
+    QTRY_COMPARE(app.chatState().messagesWith(QStringLiteral("phone-user")).size(), 85);
 }
 
 void RemoteIMApplicationTest::sameTimeHistoryKeepsDatabaseOrderAndLiveArrivalOrder() {

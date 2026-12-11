@@ -26,6 +26,7 @@
 #include "agent/AgentToolGroupWidget.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "markdown/MarkdownView.h"
+#include "markdown/MarkdownLabel.h"
 #include "ui/UiZoom.h"
 
 namespace {
@@ -54,9 +55,16 @@ bool chooseReply(MarkdownView& view, const QString& id, const std::function<void
         popup->close();
     });
     driver.start(80);
-    const QPoint point = view.itemRect(id).center().toPoint() - QPoint(0, view.verticalScrollBar()->value());
-    QContextMenuEvent event(QContextMenuEvent::Mouse, point, view.viewport()->mapToGlobal(point));
-    QApplication::sendEvent(view.viewport(), &event);
+    MarkdownLabel* body = nullptr;
+    for (auto* widget : view.orderedWidgets()) {
+        if (widget->property("sourceItemId") != id || !view.contains(id)) continue;
+        body = widget->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+        break;
+    }
+    if (!body) return false;
+    const QPoint point = body->rect().center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, body->mapToGlobal(point));
+    QApplication::sendEvent(body, &event);
     return offered && captured;
 }
 
@@ -142,20 +150,30 @@ struct Fixture {
         panel.show();
         QCoreApplication::processEvents();
     }
+    QList<QWidget*> activeRoots() {
+        auto* view = panel.findChild<MarkdownView*>();
+        return view ? view->orderedWidgets() : QList<QWidget*>{};
+    }
     QAbstractButton* groupButton() {
-        return panel.findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+        for (auto* root : activeRoots())
+            if (auto* button = root->findChild<QAbstractButton*>("agentToolGroupDisclosure")) return button;
+        return nullptr;
     }
     QAbstractButton* itemButton() {
-        return panel.findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolDisclosure"));
+        for (auto* root : activeRoots())
+            if (auto* button = root->findChild<QAbstractButton*>("remoteAgentToolDisclosure")) return button;
+        return nullptr;
     }
     QLabel* text(const QString& field) {
-        for (auto* label : panel.findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
-            if (label->property("detailField").toString() == field) return label;
+        for (auto* root : activeRoots())
+            for (auto* label : root->findChildren<QLabel*>("remoteAgentToolFieldText"))
+                if (label->property("detailField").toString() == field) return label;
         return nullptr;
     }
     QAbstractButton* more(const QString& field) {
-        for (auto* button : panel.findChildren<QAbstractButton*>(QStringLiteral("remoteAgentToolFieldMore")))
-            if (button->property("detailField").toString() == field) return button;
+        for (auto* root : activeRoots())
+            for (auto* button : root->findChildren<QAbstractButton*>("remoteAgentToolFieldMore"))
+                if (button->property("detailField").toString() == field) return button;
         return nullptr;
     }
     Read read(const QString& field, int last = 0) const {
@@ -955,7 +973,9 @@ void RemoteToolDetailTest::historyStartedBeforeLiveUpdateCannotRollToolDetailsBa
     auto running = part(); running.insert(QStringLiteral("state"), QStringLiteral("running"));
     snapshot(f.panel, f.current, running);
     int historyReads = 0;
-    f.panel.setHistoryHandler([&](const QJsonObject&, const QString&, int, RemoteAgentPanel::Completion done) {
+    QJsonObject historyOwner;
+    f.panel.setHistoryHandler([&](const QJsonObject& requested, const QString&, int, RemoteAgentPanel::Completion done) {
+        historyOwner = requested;
         ++historyReads;
         done({});
     });
@@ -971,7 +991,7 @@ void RemoteToolDetailTest::historyStartedBeforeLiveUpdateCannotRollToolDetailsBa
     const Read current = f.read(QStringLiteral("output"));
     deliver(f.panel, current, page(current, QStringLiteral("LIVE_COMPLETED_RESULT")));
     const int commands = f.reads.size();
-    snapshot(f.panel, f.current, running);
+    snapshot(f.panel, historyOwner, running);
     QCOMPARE(f.text(QStringLiteral("output"))->text(), QStringLiteral("LIVE_COMPLETED_RESULT"));
     QCOMPARE(f.reads.size(), commands);
     auto* metadata = f.panel.findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
@@ -983,7 +1003,7 @@ void RemoteToolDetailTest::historyStartedBeforeLiveUpdateCannotRollToolDetailsBa
     f.panel.updateSession(f.current);
     QCOMPARE(historyReads, 2);
     const QString thirdRevision(64, QLatin1Char('c'));
-    snapshot(f.panel, f.current, part(thirdRevision));
+    snapshot(f.panel, historyOwner, part(thirdRevision));
     const Read fresh = f.read(QStringLiteral("output"));
     QCOMPARE(fresh.command.value(QStringLiteral("detailRevision")).toString(), thirdRevision);
     deliver(f.panel, fresh, page(fresh, QStringLiteral("FRESH_RECONNECT_RESULT")));
@@ -1056,7 +1076,8 @@ void RemoteToolDetailTest::coordinatorHistoryGenerationKeepsTheCurrentLiveGuard(
     // A newer H3 can update normally, while another room's read is independent.
     auto other = owner(QStringLiteral("other-history-room"));
     coordinator.acceptCatalog(QJsonArray{f.current, other});
-    coordinator.requestRemoteHistory(f.current, {}, 10, [](const QJsonObject&, const QString&) {});
+    f.panel.updateSession(offline);
+    f.panel.updateSession(f.current); // obtains the actual panel generation owner through its handler
     coordinator.requestRemoteHistory(other, {}, 10, [](const QJsonObject&, const QString&) {});
     QCOMPARE(history.size(), 4);
     const QString freshRevision(64, QLatin1Char('c'));

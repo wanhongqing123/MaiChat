@@ -9,6 +9,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFrame>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QLabel>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -409,6 +411,15 @@ QWidget* ConversationMessageView::createQuoteBlock(QWidget* parent) {
 ConversationMessageView::ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent)
     : QWidget(parent), presentation_(std::move(presentation)), actions_(std::move(actions)) {
     const RemoteIMMessage& message = presentation_.message;
+    QElapsedTimer creationProfile;
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) creationProfile.start();
+    const auto recordCreation = qScopeGuard([&] {
+        if (creationProfile.isValid())
+            qInfo("conversation_prepare phase=row tool=%d media=%d us=%lld",
+                  int(presentation_.tool.has_value() || message.hasToolCard),
+                  int(message.hasImage || message.hasVoice || message.hasVideo || message.hasFile),
+                  creationProfile.nsecsElapsed() / 1000);
+    });
     const QString mediaPath = message.hasImage   ? message.image.localPath
                               : message.hasVoice ? message.voice.localPath
                               : message.hasVideo ? message.video.localPath
@@ -419,6 +430,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     if (presentation_.logicalMessageId.isEmpty()) presentation_.logicalMessageId = message.id;
     setProperty("logicalMessageId", presentation_.logicalMessageId);
     setProperty("messageFragmentId", message.id);
+    if (!presentation_.toolRun.isEmpty()) presentation_.tool = presentation_.toolRun.first();
     const bool hasTool = presentation_.tool.has_value() || message.hasToolCard;
     const bool hasPermission = presentation_.permission && !presentation_.permission->targetId.isEmpty();
     const bool hasQuote = presentation_.quote && !presentation_.quote->digest.isEmpty();
@@ -483,7 +495,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
 
     if (hasTool) {
         auto* card = new RemoteIMToolCardWidget(message.id, bubble);
-        if (presentation_.tool)
+        if (!presentation_.toolRun.isEmpty())
+            card->setPresentations(presentation_.toolRun);
+        else if (presentation_.tool)
             card->setPresentation(*presentation_.tool);
         else
             card->setPreparedCard(presentation_.toolCard);
@@ -499,6 +513,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
             if (current() && callback) callback(request);
         };
         card->setExpanded(presentation_.toolExpanded);
+        card->memberExpansionChanged = [this](const QString& part, bool expanded) {
+            if (isCurrent() && actions_.toolMemberExpansionChanged) actions_.toolMemberExpansionChanged(part, expanded);
+        };
         card->expansionChanged = [this](bool expanded) {
             presentation_.toolExpanded = expanded;
             if (isCurrent() && actions_.toolExpansionChanged) actions_.toolExpansionChanged(expanded);
@@ -898,12 +915,40 @@ void ConversationMessageView::updateText(const QString& source) {
     setAvailableWidth(presentation_.availableWidth);
 }
 void ConversationMessageView::updateToolPresentation(const ConversationToolPresentation& tool) {
-    if (!presentation_.tool || presentation_.tool->messageId != tool.messageId ||
-        presentation_.tool->partId != tool.partId)
+    if (!presentation_.toolRun.isEmpty()) {
+        auto values = presentation_.toolRun;
+        for (auto& value : values)
+            if (value.messageId == tool.messageId && value.partId == tool.partId) {
+                value = tool;
+                updateToolRun(values);
+                return;
+            }
         return;
+    }
+    if (!presentation_.tool || presentation_.tool->messageId != tool.messageId ||
+        presentation_.tool->partId != tool.partId) return;
     presentation_.tool = tool;
-    if (auto* widget = findChild<RemoteIMToolCardWidget*>()) widget->setPresentation(tool);
+    if (auto* card = findChild<RemoteIMToolCardWidget*>()) card->setPresentation(tool);
 }
+
+bool ConversationMessageView::updateToolRun(const QVector<ConversationToolPresentation>& tools) {
+    if (tools.isEmpty() || tools.first().messageId != presentation_.logicalMessageId ||
+        tools.first().partId != presentation_.message.id) return false;
+    auto* card = findChild<RemoteIMToolCardWidget*>();
+    if (!card || !card->setPresentations(tools)) return false;
+    presentation_.toolRun = tools;
+    presentation_.tool = tools.first();
+    return true;
+}
+
+QStringList ConversationMessageView::toolPartIds() const {
+    QStringList ids;
+    if (presentation_.toolRun.isEmpty()) {
+        if (presentation_.tool) ids.append(presentation_.tool->partId);
+    } else for (const auto& value : presentation_.toolRun) ids.append(value.partId);
+    return ids;
+}
+
 void ConversationMessageView::setAvailableWidth(int width) {
     presentation_.availableWidth = width;
     applyBubbleWidth(bubble_, width, bubble_->property("expandedTextBubble").toBool());
@@ -1172,13 +1217,22 @@ void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
     if (view.property("sharedMessageDividersBound").toBool()) return;
     view.setProperty("sharedMessageDividersBound", true);
     const auto refresh = [&view] {
+        QElapsedTimer profile;
+        if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) profile.start();
+        int visited = 0;
+        int changed = 0;
         ConversationMessageView* previous = nullptr;
         for (QWidget* widget : view.orderedWidgets()) {
+            ++visited;
             auto* row = dynamic_cast<ConversationMessageView*>(widget);
             if (!row) continue; // notices/controls never invent a source-message boundary
-            row->setDividerVisible(previous && previous->logicalMessageId() != row->logicalMessageId());
+            const bool divided = previous && previous->logicalMessageId() != row->logicalMessageId();
+            changed += !row->property("showMessageDivider").isValid() || row->property("showMessageDivider").toBool() != divided;
+            row->setDividerVisible(divided);
             previous = row;
         }
+        if (profile.isValid()) qInfo("conversation_prepare phase=boundaries widgets=%d changed=%d us=%lld",
+                                   visited, changed, profile.nsecsElapsed() / 1000);
     };
     QObject::connect(&view, &MarkdownView::itemsChanged, &view, refresh);
     refresh();

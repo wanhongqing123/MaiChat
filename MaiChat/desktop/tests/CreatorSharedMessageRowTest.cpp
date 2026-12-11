@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QLayout>
 #include <QImage>
+#include <QPushButton>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -25,6 +27,8 @@
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentController.h"
 #include "agent/RemoteAgentPanel.h"
+#include "agent/RemoteIMToolCardWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ConversationMessageView.h"
@@ -100,7 +104,7 @@ QStringList legacyFooters(QWidget &root) {
   return found;
 }
 
-std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace) {
+std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace, bool toolRun = false) {
   auto store = makeMaiMemoryStore();
   MaiSession session;
   session.id = kSession.toStdString();
@@ -119,6 +123,18 @@ std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace) {
          MaiTextPart{
              (assistant ? kAssistantSource : kUserSource).toStdString()},
          message.created});
+    if (assistant && toolRun) {
+      for (int index = 0; index < 6; ++index) {
+        MaiToolPart tool;
+        tool.tool = index == 4 ? "write_stdin" : "exec_command";
+        tool.callId = "call_owned_run_" + std::to_string(index);
+        tool.state = MaiToolState::Completed;
+        tool.input = "Owned input; no execution";
+        tool.output = "Owned output; no execution";
+        message.parts.push_back({"prt_owned_run_" + std::to_string(index), tool, 2001 + index});
+      }
+      message.parts.push_back({"prt_owned_z_tail", MaiTextPart{"OWNED_RUN_TAIL"}, 2010});
+    }
     store->putMessage(session.id, message);
   }
   return store;
@@ -126,9 +142,11 @@ std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace) {
 
 struct LocalFixture {
   QTemporaryDir workspace;
+  bool toolRun = false;
+  explicit LocalFixture(bool tools = false) : toolRun(tools) {}
   AgentController controller{AgentController::ModelConfig{},
                              QString(),
-                             ownedStore(workspace.path()),
+                             ownedStore(workspace.path(), toolRun),
                              {}};
   AgentChatPanel panel{controller};
 
@@ -152,6 +170,9 @@ struct LocalFixture {
 
 struct RemoteFixture {
   QTemporaryDir directory;
+  bool toolRun = false;
+  QList<QJsonObject> fieldReads;
+  explicit RemoteFixture(bool tools = false) : toolRun(tools) {}
   QJsonObject requestedOwner;
   int reads = 0;
   RemoteAgentPanel::Completion completed;
@@ -161,6 +182,13 @@ struct RemoteFixture {
   bool open() {
     if (!directory.isValid())
       return false;
+    if (toolRun) {
+      panel.setToolDetailScope("owned-run-account", 7);
+      panel.setCommandHandler([this](const QJsonObject&, const QJsonObject& command, RemoteAgentPanel::Completion done) {
+        if (command.value("action") == "get_tool_detail") fieldReads.append(command);
+        done({}); // owned transport observation only; no SDK/model/tool is executed
+      });
+    }
     panel.setHistoryHandler([this](const QJsonObject &owner,
                                    const QString &before, int limit,
                                    RemoteAgentPanel::Completion completion) {
@@ -187,20 +215,24 @@ struct RemoteFixture {
     // owner/generation verbatim rather than forging a second identity.
     for (const bool assistant : {true, false}) {
       const QString id = assistant ? kAssistant : kUser;
+      QJsonArray sourceParts{QJsonObject{
+          {"id", assistant ? "prt_owned_shared_assistant" : "prt_owned_shared_user"},
+          {"kind", "text"}, {"text", assistant ? kAssistantSource : kUserSource}}};
+      if (assistant && toolRun) {
+        for (int index = 0; index < 6; ++index) sourceParts.append(QJsonObject{
+          {"id", QStringLiteral("prt_owned_run_%1").arg(index)}, {"kind", "tool"},
+          {"tool", index == 4 ? "write_stdin" : "exec_command"}, {"state", "completed"},
+          {"detailsAvailable", true}, {"detailRevision", QString(64, QLatin1Char('a'))},
+          {"callId", QStringLiteral("call_owned_run_%1").arg(index)}});
+        sourceParts.append(QJsonObject{{"id", "prt_owned_z_tail"}, {"kind", "text"}, {"text", "OWNED_RUN_TAIL"}});
+      }
       messages.append(QJsonObject{
           {QStringLiteral("id"), id},
           {QStringLiteral("role"),
            assistant ? QStringLiteral("assistant") : QStringLiteral("user")},
           {QStringLiteral("created"), assistant ? 2000 : 1000},
           {QStringLiteral("completed"), assistant ? 8000 : 1000},
-          {QStringLiteral("parts"),
-           QJsonArray{QJsonObject{
-               {QStringLiteral("id"),
-                assistant ? QStringLiteral("prt_owned_shared_assistant")
-                          : QStringLiteral("prt_owned_shared_user")},
-               {QStringLiteral("kind"), QStringLiteral("text")},
-               {QStringLiteral("text"),
-                assistant ? kAssistantSource : kUserSource}}}}});
+          {QStringLiteral("parts"), sourceParts}});
     }
     panel.receivePayload(requestedOwner, QStringLiteral("history_page"),
                          {{QStringLiteral("ok"), true},
@@ -270,6 +302,8 @@ private slots:
   void remoteCreatorMountsConcreteSharedRows();
   void localCompletedRowsHaveNoLegacyFooters();
   void remoteCompletedRowsHaveNoLegacyFooters();
+  void localCreatorCoalescesSixRealToolParts();
+  void remoteCreatorCoalescesSixRealToolParts();
 };
 
 void CreatorSharedMessageRowTest::ordinaryImControlUsesTheConcreteSharedRow() {
@@ -326,6 +360,59 @@ void CreatorSharedMessageRowTest::remoteCompletedRowsHaveNoLegacyFooters() {
   const auto legacy = legacyFooters(fixture.panel);
   QVERIFY2(legacy.isEmpty(), qPrintable(legacy.join(QStringLiteral(" | "))));
   QCOMPARE(fixture.reads, 1);
+}
+
+static void checkOwnedSixToolRun(QWidget& panel) {
+  QTRY_COMPARE(panel.findChildren<QPushButton*>("agentToolGroupDisclosure").size(), 1);
+  auto* button = panel.findChild<QPushButton*>("agentToolGroupDisclosure");
+  QTRY_VERIFY(button->text().contains(QStringLiteral("Shell 执行 6 次")));
+  QTest::qWait(20); // Observe completed owned layout before image capture.
+  qInfo() << "owned_six_run_geometry" << button->parentWidget()->size()
+          << "full_status_visible" << button->text().contains(QStringLiteral("已完成"));
+  auto* card = dynamic_cast<RemoteIMToolCardWidget*>(button->parentWidget());
+  QVERIFY(card);
+  QCOMPARE(card->detailCount(), 1);
+  QVERIFY(containsSource(panel, kAssistantSource));
+  QVERIFY(containsSource(panel, "OWNED_RUN_TAIL"));
+  auto* group = dynamic_cast<ConversationMessageView*>(card->parentWidget()->parentWidget());
+  QVERIFY(group);
+  QCOMPARE(group->logicalMessageId(), kAssistant);
+  QCOMPARE(group->toolPartIds().size(), 6);
+  const QString capture = qEnvironmentVariable("MAICHAT_DIVIDER_CAPTURE_DIR");
+  if (!capture.isEmpty()) {
+    QVERIFY(QDir().mkpath(capture));
+    const QString kind = dynamic_cast<AgentChatPanel*>(&panel) ? "local" : "remote";
+    QVERIFY(panel.grab().save(capture + "/" + kind + "-six-tool-run.png"));
+  }
+  button->click();
+  QCOMPARE(card->detailCount(), 6);
+  AgentToolDetailRow* selected = nullptr;
+  for (auto* widget : card->findChildren<QWidget*>())
+    if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+        detail && detail->property("sourceToolPartId") == "prt_owned_run_3") selected = detail;
+  QVERIFY(selected);
+  auto* member = selected->findChild<QPushButton*>("remoteAgentToolDisclosure");
+  QVERIFY(member);
+  member->click();
+}
+
+void CreatorSharedMessageRowTest::localCreatorCoalescesSixRealToolParts() {
+  LocalFixture fixture(true);
+  QVERIFY(fixture.open());
+  checkOwnedSixToolRun(fixture.panel);
+}
+
+void CreatorSharedMessageRowTest::remoteCreatorCoalescesSixRealToolParts() {
+  RemoteFixture fixture(true);
+  QVERIFY(fixture.open());
+  checkOwnedSixToolRun(fixture.panel);
+  QTRY_COMPARE(fixture.fieldReads.size(), 3);
+  QSet<QString> parts;
+  for (const auto& read : fixture.fieldReads) {
+    QCOMPARE(read.value("messageId").toString(), kAssistant);
+    parts.insert(read.value("partId").toString());
+  }
+  QCOMPARE(parts, QSet<QString>{QStringLiteral("prt_owned_run_3")});
 }
 
 int main(int argc, char **argv) {

@@ -20,6 +20,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QThread>
 #include <QWheelEvent>
 #include <algorithm>
@@ -614,6 +615,12 @@ void MarkdownView::relayoutAll() {
         runtime_->layoutDirty = true;
         return;
     }
+    QElapsedTimer layoutProfile;
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) layoutProfile.start();
+    const auto recordLayout = qScopeGuard([&] {
+        if (layoutProfile.isValid()) qInfo("conversation_prepare phase=view_layout items=%lld us=%lld",
+                                         qint64(runtime_->items.size()), layoutProfile.nsecsElapsed() / 1000);
+    });
     const MarkdownTheme& theme = runtime_->theme;
     const qreal margin = theme.viewMargin;
     const qreal full = qMax<qreal>(viewport()->width() - 2 * margin, 1);

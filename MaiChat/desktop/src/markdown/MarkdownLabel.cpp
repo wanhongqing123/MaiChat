@@ -2,6 +2,7 @@
 // 主要入口：setTheme、theme、setMarkdown、markdown。
 // 直接依赖：markdown/MarkdownDocument.h、markdown/MarkdownLayout.h、markdown/MarkdownLayoutCache.h；实现与这些接口协作。
 #include "markdown/MarkdownLabel.h"
+#include <QElapsedTimer>
 
 #include <QApplication>
 #include <QClipboard>
@@ -93,7 +94,10 @@ const MarkdownTheme& MarkdownLabel::theme() const {
 void MarkdownLabel::setMarkdown(const QString& markdown) {
     returnLayoutToCache();
     runtime_->codeScroll.clear();
+    QElapsedTimer parseProfile;
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) parseProfile.start();
     runtime_->document = MarkdownDocument::parse(markdown);
+    if (parseProfile.isValid()) qInfo("conversation_prepare phase=parse us=%lld", parseProfile.nsecsElapsed() / 1000);
     runtime_->anchor = 0;
     runtime_->cursor = 0;
     invalidate();
@@ -117,7 +121,10 @@ void MarkdownLabel::updateMarkdown(const QString& markdown) {
     // host-owned and stay outside that shared cache; synchronize clamps them
     // to the new block width when the new layout is first needed.
     returnLayoutToCache();
+    QElapsedTimer parseProfile;
+    if (qEnvironmentVariableIsSet("MAICHAT_SESSION_SWITCH_PROFILE")) parseProfile.start();
     runtime_->document = MarkdownDocument::parse(markdown);
+    if (parseProfile.isValid()) qInfo("conversation_prepare phase=parse us=%lld", parseProfile.nsecsElapsed() / 1000);
     runtime_->anchor = runtime_->cursor = 0;
     invalidate();
     if (!text.isEmpty()) {

@@ -28,6 +28,7 @@ struct ConversationToolPresentation {
     QString detailSummary;
     QString note;
     QMap<ConversationToolField, ConversationToolFieldPresentation> fields;
+    bool expanded = false; // Per-member detail, separate from the outer run disclosure.
 };
 
 struct ConversationToolFieldRequest {

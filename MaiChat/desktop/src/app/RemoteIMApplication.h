@@ -412,6 +412,12 @@ private:
     quint64 localMetadataRefreshConnection_ = 0;
     bool localMetadataReady_ = false;
     bool loadRecentPeerHistory(const QString& peerId);
+    void scheduleRecentPeerPreparation();
+    void prepareNextPeerHistory();
+    void readPeerHistory(const QString& peerId, HistoryPageCompletion completion,
+                         std::shared_ptr<std::atomic_bool> canceled, int pageSize);
+    QStringList historyPreparationPeers_;
+    int historyPreparationInFlight_ = 0;
     QList<RemoteIMGroup> groups_;
     QHash<QString, QList<RemoteIMGroupMessage>> groupMessages_;
     QHash<QString, RemoteIMGroupMessage> pendingGroupPreviews_;

@@ -25,7 +25,7 @@ public:
     // delete after the current event, so delayed UI callbacks remain safe.
     void removeDetail(QWidget* detail);
     int detailCount() const;
-    void setExpanded(bool expanded);
+    virtual void setExpanded(bool expanded);
     bool isExpanded() const;
     void setTitle(const QString& title);
     QPushButton* disclosureButton() const;

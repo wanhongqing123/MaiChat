@@ -5540,6 +5540,9 @@ void MainWindow::rebuildAgentPage() {
   sessionImBridge_->scheduleHistoryMaintenance(agentSessions_->projectedLocalRootIds());
   agentPanelStack_ = new QStackedWidget(agentSplitter);
   agentPanel_ = new AgentChatPanel(*agentController_, agentPanelStack_);
+  connect(agentSessions_, &AgentSessionList::localRootIdsProjected, agentPanel_,
+          &AgentChatPanel::prepareRecentHistory);
+  agentPanel_->prepareRecentHistory(agentSessions_->projectedLocalRootIds());
   sessionBindingAgentSend_ = agentPanel_->findChild<QPushButton*>(QStringLiteral("agentSendButton"));
   sessionBindingAgentEditor_ = agentPanel_->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
   connect(agentController_, &AgentController::contextImported, this, [this](const QString& session) {

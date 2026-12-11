@@ -20,6 +20,22 @@ MaiError MaiSessionStore::appendSessionRecord(const std::string&, const std::str
     return {MaiErrorCode::NotSupported, "This store cannot retain original session records."};
 }
 
+bool MaiSessionReadStamp::operator==(const MaiSessionReadStamp& other) const {
+    return source && other.source && source == other.source && !fields.empty() &&
+           fields == other.fields;
+}
+
+bool MaiSessionReadStamp::operator!=(const MaiSessionReadStamp& other) const {
+    return !(*this == other);
+}
+
+MaiResult<std::optional<MaiSessionReadStamp>> MaiSessionStore::readStamp(
+    const std::vector<std::string>&) const {
+    if (auto error = lastReadError()) return error;
+    if (auto error = lastProjectionError()) return error;
+    return std::optional<MaiSessionReadStamp>{};
+}
+
 MaiError MaiSessionStore::lastReadError() const {
     return {};
 }

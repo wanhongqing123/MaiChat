@@ -455,6 +455,7 @@ struct RemoteAgentPanel::Runtime {
     QString quoteMessageId;
     QString quotePreview;
     quint64 replyScopeRevision = 0;
+    quint64 bindingsValidatedRevision = 0;
     struct MessageRow {
         QPointer<ConversationMessageView> row;
         QString messageId;
@@ -465,8 +466,10 @@ struct RemoteAgentPanel::Runtime {
         RemoteIMMessage attachment;
         ConversationMessageView::AttachmentState attachmentState =
             ConversationMessageView::AttachmentState::Pending;
+        quint64 boundScopeRevision = quint64(-1);
     };
     QHash<QString, MessageRow> messageRows;
+    QHash<QString, bool> toolRunExpanded;
     QPushButton* send = nullptr;
     QPushButton* stop = nullptr;
     QPushButton* recover = nullptr;
@@ -944,6 +947,7 @@ RemoteAgentPanel::~RemoteAgentPanel() {
 }
 
 void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
+    const bool validatedAccount = runtime_->bindingsValidatedRevision == runtime_->replyScopeRevision;
     ++runtime_->replyScopeRevision;
     clearReply();
     invalidateSessionTasks();
@@ -956,6 +960,10 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     runtime_->contextRefreshPending = false;
     updateContextUsage();
     runtime_->command = std::move(handler);
+    if (validatedAccount) {
+        runtime_->bindingsValidatedRevision = runtime_->replyScopeRevision;
+        rebindSharedMessageRows(); // explicit transport activation, never ordinary warm metadata
+    }
     runtime_->tasks->setEnabled(sessionTasksAvailable());
     refreshTaskEntry();
     requestSessionModel();
@@ -1290,6 +1298,7 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
     value.partId = tool.value(QStringLiteral("id")).toString();
     value.toolName = tool.value(QStringLiteral("tool")).toString();
     value.state = source.value(QStringLiteral("state")).toString();
+    value.expanded = detail.expanded;
     value.note = source.value(QStringLiteral("note")).toString();
     for (const auto& name : toolDetailFields()) {
         const auto type = conversationToolField(name);
@@ -1322,10 +1331,12 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
 void RemoteAgentPanel::refreshToolDetailViews() {
     for (const auto& binding : runtime_->messageRows) {
         if (!binding.row || !binding.tool || binding.partIds.isEmpty()) continue;
-        const auto key = binding.messageId + QChar(0x1f) + binding.partIds.first();
-        const auto detail = runtime_->toolDetails.constFind(key);
-        if (detail != runtime_->toolDetails.cend())
-            binding.row->updateToolPresentation(sharedToolPresentation(detail->metadata));
+        QVector<ConversationToolPresentation> tools;
+        for (const auto& part : binding.partIds) {
+            const auto detail = runtime_->toolDetails.constFind(binding.messageId + QChar(0x1f) + part);
+            if (detail != runtime_->toolDetails.cend()) tools.append(sharedToolPresentation(detail->metadata));
+        }
+        if (tools.size() == binding.partIds.size()) binding.row->updateToolRun(tools);
     }
 }
 
@@ -1820,6 +1831,7 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         renderRequests({});
         runtime_->rendered.clear();
         runtime_->messageRows.clear();
+    runtime_->toolRunExpanded.clear();
         runtime_->optimisticMessages.clear();
         runtime_->view->clear();
         runtime_->thinking = nullptr;
@@ -2680,6 +2692,7 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
     }
     if (kind == QStringLiteral("history_page"))
         runtime_->hasEarlierHistory = received.size() >= kRemoteHistoryPageSize;
+    if (!received.isEmpty()) runtime_->bindingsValidatedRevision = runtime_->replyScopeRevision;
     renderMessages();
     renderRequests(payload);
     if (prependHistory && !historyAnchor.isEmpty()) {
@@ -2911,24 +2924,13 @@ void RemoteAgentPanel::renderMessages() {
             ++run;
         };
         const auto flushTools = [&] {
-            for (const auto& value : tools) {
-                const auto tool = value.toObject();
-                const QString id = QStringLiteral("remote-tool:") + sourceId + QChar(0x1f) +
-                                   tool.value(QStringLiteral("id")).toString();
-                const QJsonArray single{value};
-                const QString fingerprint =
-                    QString::fromUtf8(QJsonDocument(single).toJson(QJsonDocument::Compact));
-                segments.append({id,
-                                 fingerprint,
-                                 MarkdownView::Style::Document,
-                                 single,
-                                 {},
-                                 {},
-                                 message,
-                                 sourcePartIds(single),
-                                 sourceId,
-                                 replyable});
-            }
+            if (tools.isEmpty()) return;
+            const auto first = tools.first().toObject();
+            const QString id = QStringLiteral("remote-tool:") + sourceId + QChar(0x1f) +
+                               first.value(QStringLiteral("id")).toString();
+            const QString fingerprint = QString::fromUtf8(QJsonDocument(tools).toJson(QJsonDocument::Compact));
+            segments.append({id, fingerprint, MarkdownView::Style::Document, tools, {}, {}, message,
+                             sourcePartIds(tools), sourceId, replyable});
             tools = {};
         };
         for (int index = 0; index < parts.size(); ++index) {
@@ -2980,6 +2982,12 @@ void RemoteAgentPanel::renderMessages() {
                             tool.insert(QStringLiteral("error"), summary);
                     }
                     syncToolDetailMetadata(tool);
+                    const QString item = QStringLiteral("remote-tool:") + sourceId + QChar(0x1f) +
+                                         tool.value(QStringLiteral("id")).toString();
+                    const auto old = runtime_->messageRows.value(item);
+                    const auto key = sourceId + QChar(0x1f) + tool.value(QStringLiteral("id")).toString();
+                    if (!tools.isEmpty() && old.row && old.partIds.size() == 1 &&
+                        (runtime_->toolDetails.value(key).expanded || runtime_->toolRunExpanded.value(item))) flushTools();
                     tools.append(tool);
                 } else {
                     flushTools();
@@ -3086,8 +3094,9 @@ void RemoteAgentPanel::renderMessages() {
                 if (!segment.tools.isEmpty()) {
                     const auto tool = segment.tools.first().toObject();
                     presentation.tool = sharedToolPresentation(tool);
-                    presentation.toolExpanded =
-                        runtime_->toolDetails.value(toolDetailKey(tool)).expanded;
+                    for (const auto& member : segment.tools)
+                        presentation.toolRun.append(sharedToolPresentation(member.toObject()));
+                    presentation.toolExpanded = runtime_->toolRunExpanded.value(segment.id);
                 }
                 const bool outgoing = segment.style == MarkdownView::Style::Bubble;
                 presentation.message.direction = outgoing ? RemoteIMMessageDirection::Outgoing
@@ -3120,15 +3129,25 @@ void RemoteAgentPanel::renderMessages() {
                 bindSharedMessageRow(segment.id);
             } else if (!segment.image.isEmpty()) {
                 runtime_->messageRows[segment.id].attachmentPart = segment.image;
-            } else if (!segment.tools.isEmpty())
-                binding.row->updateToolPresentation(
-                    sharedToolPresentation(segment.tools.first().toObject()));
+            } else if (!segment.tools.isEmpty()) {
+                QVector<ConversationToolPresentation> tools;
+                for (const auto& member : segment.tools) tools.append(sharedToolPresentation(member.toObject()));
+                const bool compositionChanged = binding.partIds != segment.partIds;
+                binding.row->updateToolRun(tools);
+                runtime_->messageRows[segment.id].partIds = segment.partIds;
+                binding.row->setProperty("sourcePartIds", segment.partIds);
+                if (compositionChanged) bindSharedMessageRow(segment.id);
+            }
             else if (runtime_->rendered.value(segment.id) != segment.text)
                 binding.row->updateText(segment.text);
             if (!segment.image.isEmpty())
                 prepareRemoteAttachment(runtime_->messageRows.value(segment.id).row,
                                         segment.logicalId, segment.image);
         }
+        const auto activeBinding = runtime_->messageRows.value(segment.id);
+        if (activeBinding.row && activeBinding.boundScopeRevision != runtime_->replyScopeRevision &&
+            runtime_->bindingsValidatedRevision == runtime_->replyScopeRevision)
+            bindSharedMessageRow(segment.id);
         runtime_->rendered.insert(segment.id, segment.text);
     }
     // Reorder existing rows only. Prepending or a late question projection must
@@ -3160,6 +3179,7 @@ void RemoteAgentPanel::renderMessages() {
 void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
     const auto binding = runtime_->messageRows.value(itemId);
     if (!binding.row) return;
+    runtime_->messageRows[itemId].boundScopeRevision = runtime_->replyScopeRevision;
     const QPointer<RemoteAgentPanel> panel(this);
     const QPointer<ConversationMessageView> row = binding.row;
     const QString owner = sessionKey(runtime_->session);
@@ -3192,25 +3212,26 @@ void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
             panel->beginReply(binding.messageId, messageText(current).simplified().left(80));
         };
     if (binding.tool && !binding.partIds.isEmpty()) {
-        const QString key = binding.messageId + QChar(0x1f) + binding.partIds.first();
-        actions.toolExpansionChanged = [panel, key](bool expanded) {
-            if (!panel || !panel->runtime_->toolDetails.contains(key)) return;
-            auto& detail = panel->runtime_->toolDetails[key];
-            detail.expanded = expanded;  // explicit desired state, never a second toggle
-            if (expanded && !detail.restartRequired)
-                for (const auto& field : toolDetailFields())
-                    panel->requestToolDetailPage(key, field);
-            panel->refreshToolDetailViews();
+        actions.toolExpansionChanged = [panel, itemId](bool expanded) {
+            if (panel) panel->runtime_->toolRunExpanded[itemId] = expanded;
         };
-        actions.loadToolField = [panel, binding, key](const ConversationToolFieldRequest& request) {
-            if (!panel || request.messageId != binding.messageId ||
-                request.partId != binding.partIds.first() ||
-                request.field == ConversationToolField::WorkingDirectory)
-                return;
+        actions.toolMemberExpansionChanged = [panel, binding](const QString& part, bool expanded) {
+            if (!panel || !binding.partIds.contains(part)) return;
+            const QString key = binding.messageId + QChar(0x1f) + part;
+            if (!panel->runtime_->toolDetails.contains(key)) return;
+            auto& detail = panel->runtime_->toolDetails[key];
+            detail.expanded = expanded;
+            panel->refreshToolDetailViews();
+            if (expanded && !detail.restartRequired)
+                for (const auto& field : toolDetailFields()) panel->requestToolDetailPage(key, field);
+        };
+        actions.loadToolField = [panel, binding](const ConversationToolFieldRequest& request) {
+            if (!panel || request.messageId != binding.messageId || !binding.partIds.contains(request.partId) ||
+                request.field == ConversationToolField::WorkingDirectory) return;
+            const auto key = binding.messageId + QChar(0x1f) + request.partId;
             const auto detail = panel->runtime_->toolDetails.constFind(key);
             if (detail != panel->runtime_->toolDetails.cend())
-                panel->activateToolDetail(detail->metadata,
-                                          conversationToolFieldName(request.field));
+                panel->activateToolDetail(detail->metadata, conversationToolFieldName(request.field));
         };
     }
     if (hasAttachment)

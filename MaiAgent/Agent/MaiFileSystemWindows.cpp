@@ -199,6 +199,15 @@ bool readHandleInfo(HANDLE handle, MaiRegularFileInfo& out) {
 }
 }  // namespace
 
+MaiResult<MaiRegularFileInfo> MaiFileSystem::borrowedFileInfo(std::intptr_t nativeHandle) {
+    maiAssertBlockingAllowed("MaiFileSystem::borrowedFileInfo");
+    MaiRegularFileInfo info;
+    if (!nativeHandle || nativeHandle == -1 ||
+        !readHandleInfo(reinterpret_cast<HANDLE>(nativeHandle), info))
+        return {MaiErrorCode::InvalidInput, "Cannot query borrowed regular disk file."};
+    return info;
+}
+
 bool MaiFileSystem::regularFileInfo(const MaiFilePath& path, MaiRegularFileInfo& out) {
     if (path.isEmpty()) return false;
     const HANDLE handle = ::CreateFileW(
