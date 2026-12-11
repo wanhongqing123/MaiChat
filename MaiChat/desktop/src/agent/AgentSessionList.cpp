@@ -17,6 +17,7 @@
 #include <QSet>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
 
 #include "agent/AgentController.h"
 #include "ui/UiZoom.h"
@@ -211,6 +212,9 @@ struct AgentSessionList::Runtime {
     QPushButton* localCreate = nullptr;
     QString current;
     QString currentRemote;
+    QString currentCodex;
+    std::vector<MaiConversationSessionInfo> codexSessions;
+    bool moreCodexSessions = false;
     QJsonArray remoteSessions;
     QJsonArray remoteDevices;
     QSet<QString> collapsedDevices;
@@ -234,6 +238,14 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     auto* toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("agentSessionToolbar"));
     toolbar->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
+    auto* tools = new QHBoxLayout(toolbar);
+    tools->setContentsMargins(UiZoom::s(8), 0, UiZoom::s(8), 0);
+    tools->addStretch();
+    auto* codexCreate = new QPushButton(QStringLiteral("Codex +"), toolbar);
+    codexCreate->setObjectName(QStringLiteral("agentCodexCreateSessionButton"));
+    codexCreate->setAccessibleName(QStringLiteral("新建 Codex 对话"));
+    tools->addWidget(codexCreate);
+    connect(codexCreate, &QPushButton::clicked, this, &AgentSessionList::newCodexSessionRequested);
     column->addWidget(toolbar);
     auto* divider = new QFrame(this);
     divider->setObjectName(QStringLiteral("agentSessionHeaderDivider"));
@@ -310,6 +322,17 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
             refresh();
             return;
         }
+        if (item->data(Qt::UserRole + 11).toBool()) { emit moreCodexSessionsRequested(); return; }
+        const QString codex = item->data(Qt::UserRole + 10).toString();
+        if (!codex.isEmpty()) {
+            if (runtime_->currentCodex == codex) return;
+            runtime_->currentCodex = codex;
+            runtime_->current.clear();
+            runtime_->currentRemote.clear();
+            emit codexSelected(codex);
+            return;
+        }
+        runtime_->currentCodex.clear();
         if (item->data(Qt::UserRole + 1).toBool()) {
             const QJsonObject session = item->data(Qt::UserRole + 2).toJsonObject();
             const QString key = remoteKey(session);
@@ -494,8 +517,28 @@ void AgentSessionList::refresh() {
             item->setToolTip(directory);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);
-            if (sessionId == runtime_->current && runtime_->currentRemote.isEmpty())
+            if (sessionId == runtime_->current && runtime_->currentRemote.isEmpty() && runtime_->currentCodex.isEmpty())
                 runtime_->list->setCurrentItem(item);
+        }
+    }
+    if (!runtime_->codexSessions.empty()) {
+        addHeader(QStringLiteral("codex"), QStringLiteral("Codex · 此电脑"), int(runtime_->codexSessions.size()), false);
+        if (!runtime_->collapsedDevices.contains(QStringLiteral("codex"))) {
+            for (const auto& session : runtime_->codexSessions) {
+                const auto id = fromUtf8(session.id);
+                auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
+                item->setData(Qt::UserRole + 10, id);
+                item->setToolTip(fromUtf8(session.model));
+                item->setSizeHint(QSize(0, UiZoom::s(42)));
+                runtime_->list->addItem(item);
+                if (id == runtime_->currentCodex) runtime_->list->setCurrentItem(item);
+            }
+            if (runtime_->moreCodexSessions) {
+                auto* more = new QListWidgetItem(QStringLiteral("加载更多 Codex 对话"));
+                more->setData(Qt::UserRole + 11, true);
+                more->setSizeHint(QSize(0, UiZoom::s(42)));
+                runtime_->list->addItem(more);
+            }
         }
     }
     QList<DeviceGroup> groups;
@@ -546,7 +589,7 @@ void AgentSessionList::refresh() {
         }
     }
 
-    if (localSessions.empty() && groups.isEmpty() && !runtime_->collapsedDevices.contains(localGroup)) {
+    if (localSessions.empty() && runtime_->codexSessions.empty() && groups.isEmpty() && !runtime_->collapsedDevices.contains(localGroup)) {
         auto* empty = new QListWidgetItem(QStringLiteral("还没有对话"));
         empty->setFlags(Qt::NoItemFlags);
         empty->setForeground(QColor(kInkFaint));
@@ -568,7 +611,20 @@ void AgentSessionList::setRemoteSessions(const QJsonArray& sessions) {
     refresh();
 }
 
+void AgentSessionList::setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore) {
+    runtime_->codexSessions = sessions;
+    runtime_->moreCodexSessions = hasMore;
+    refresh();
+}
+void AgentSessionList::setCurrentCodex(const QString& thread) {
+    runtime_->current.clear();
+    runtime_->currentRemote.clear();
+    runtime_->currentCodex = thread;
+    runtime_->collapsedDevices.remove(QStringLiteral("codex"));
+    refresh();
+}
 void AgentSessionList::setCurrent(const QString& sessionId) {
+    runtime_->currentCodex.clear();
     runtime_->current = sessionId;
     runtime_->currentRemote.clear();
     if (!sessionId.isEmpty() && runtime_->collapsedDevices.remove(QStringLiteral("local"))) refresh();
@@ -585,6 +641,7 @@ void AgentSessionList::setCurrent(const QString& sessionId) {
 }
 
 void AgentSessionList::setCurrentRemote(const QJsonObject& session) {
+    runtime_->currentCodex.clear();
     runtime_->current.clear();
     runtime_->currentRemote = remoteKey(session);
     if (runtime_->collapsedDevices.remove(deviceGroupKey(session))) refresh();

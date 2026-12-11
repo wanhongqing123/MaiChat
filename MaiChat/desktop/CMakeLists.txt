@@ -708,6 +708,7 @@ qt6_add_executable(maichat
 # 版本号带进运行时：日志第一行就得答出"用户跑的到底是哪个包"，
 # 这个问题每次排障都要问一遍。
 target_compile_definitions(maichat PRIVATE MAICHAT_VERSION="${PROJECT_VERSION}")
+include(cmake/MaiCodexNative.cmake)
 if(MAICHAT_LOCAL_PREVIEW)
   target_compile_definitions(maichat PRIVATE MAICHAT_LOCAL_PREVIEW=1)
 endif()
@@ -906,8 +907,6 @@ endif()
 add_library(maichat_agent
   src/ui/ComposerResizeSplitter.h
   src/ui/ComposerResizeSplitter.cpp
-  src/ui/ComposerTextEdit.h
-  src/ui/ComposerTextEdit.cpp
   src/agent/AgentController.h
   src/agent/AgentController.cpp
   src/agent/AgentContextUsagePresentation.h
@@ -962,6 +961,8 @@ add_library(maichat_agent
   ../SessionSync/MaiSessionSyncSocket.cpp
   src/agent/DesktopAccountModelClient.h
   src/agent/DesktopAccountModelClient.cpp
+  src/agent/DesktopCodexBackend.cpp
+  src/agent/DesktopCodexBackend.h
   src/agent/DesktopCodexRuntime.cpp
   src/agent/DesktopCodexConversationSource.cpp
   src/agent/DesktopCodexConversationSource.h
@@ -2057,6 +2058,10 @@ target_link_libraries(remote_im_application_test PRIVATE remote_im_desktop_app r
 
 add_executable(maichat_host_tools_test tests/MaiChatHostToolsTest.cpp)
 target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent Qt6::Test)
+
+add_executable(conversation_source_view_test tests/ConversationSourceViewTest.cpp)
+target_link_libraries(conversation_source_view_test PRIVATE maichat_conversation_presentation Qt6::Test)
+add_test(NAME conversation_source_view_test COMMAND conversation_source_view_test)
 
 add_executable(conversation_protocol_integration_test tests/ConversationProtocolIntegrationTest.cpp)
 target_link_libraries(conversation_protocol_integration_test PRIVATE maichat_conversation_presentation maichat_conversation_maiagent maichat_conversation_codex Qt6::Test)

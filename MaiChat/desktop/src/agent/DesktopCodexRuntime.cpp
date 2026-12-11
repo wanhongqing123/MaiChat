@@ -174,12 +174,21 @@ bool DesktopCodexRuntime::supportsHistory() const {
     return state_ && state_->module && (state_->module->capabilities() & 4) != 0 && !closing_;
 }
 
+bool DesktopCodexRuntime::supportsQuestions() const {
+    return state_ && state_->module && (state_->module->capabilities() & 16) != 0 && !closing_;
+}
+bool DesktopCodexRuntime::supportsLiveSnapshot() const {
+    return state_ && state_->module && (state_->module->capabilities() & 64) != 0 && !closing_;
+}
+
 bool DesktopCodexRuntime::dispatch(const QJsonObject& command) {
     Q_ASSERT(thread() == QThread::currentThread());
     if (!state_ || !state_->handle || closing_) return false;
     {
         std::lock_guard<std::mutex> lock(state_->context.mutex);
-        if (state_->context.overloaded) return false;
+        // Cancellation cannot depend on transcript delivery keeping up. Native
+        // still validates the owned thread; all new work remains blocked.
+        if (state_->context.overloaded && command.value("command").toString() != "interrupt") return false;
     }
     const auto bytes = QJsonDocument(command).toJson(QJsonDocument::Compact);
     return state_->module->api().dispatch(state_->handle, reinterpret_cast<const std::uint8_t*>(bytes.constData()),

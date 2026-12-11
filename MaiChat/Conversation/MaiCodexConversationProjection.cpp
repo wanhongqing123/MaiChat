@@ -88,10 +88,57 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
         };
         const auto kind = string(envelope, "kind");
         if (kind == "error") {
-            const bool resync = string(envelope, "payload") == "native_event_too_large_resync_required";
+            const auto code = string(envelope, "payload");
+            const bool resync =
+                code == "native_event_too_large_resync_required" || code == "live_snapshot_unavailable_resync_required";
             emit(MaiConversationFailure{string(envelope, "request_id"),
                                         resync ? "source_resync_required" : "codex_request_failed",
                                         resync ? "Backend delivery unavailable" : "Backend request failed"});
+            return result;
+        }
+        if (kind == "live_snapshot") {
+            const auto& payload = envelope.at("payload");
+            if (!payload.at("items").is_array() || payload.at("items").size() > 150) return result;
+            MaiConversationLiveSnapshot snapshot;
+            snapshot.requestId = string(envelope, "request_id");
+            snapshot.activity.turnId = string(payload, "running_turn");
+            snapshot.activity.running = !snapshot.activity.turnId.empty();
+            for (const auto& item : payload.at("items")) {
+                auto projected = projectSnapshot(item);
+                if (!projected.hiddenId.empty()) snapshot.removedMessageIds.push_back(std::move(projected.hiddenId));
+                if (projected.message) snapshot.messages.push_back(std::move(*projected.message));
+            }
+            emit(std::move(snapshot));
+            return result;
+        }
+        if (kind == "question") {
+            const auto& payload = envelope.at("payload");
+            MaiConversationQuestion question;
+            question.questionId = string(payload, "id");
+            question.messageId = string(payload, "call_id");
+            question.partId = question.messageId;
+            question.turnId = string(payload, "turn_id");
+            const auto& fields = payload.at("questions");
+            if (question.questionId.empty() || !fields.is_array() || fields.size() > 16) return result;
+            for (const auto& field : fields) {
+                MaiConversationQuestionField value;
+                value.id = string(field, "id");
+                value.header = string(field, "header");
+                value.prompt = string(field, "question");
+                value.allowOther = field.value("isOther", false);
+                value.secret = field.value("isSecret", false);
+                if (value.id.empty()) return result;
+                if (field.contains("options") && field["options"].is_array())
+                    for (const auto& option : field["options"])
+                        value.options.push_back({string(option, "label"), string(option, "description")});
+                question.fields.push_back(std::move(value));
+            }
+            emit(std::move(question));
+            return result;
+        }
+        if (kind == "question_closed") {
+            const auto id = string(envelope, "payload");
+            if (!id.empty()) emit(MaiConversationQuestionRemoved{id});
             return result;
         }
         if (kind == "history_page") {
@@ -128,15 +175,23 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
                 if (!clientId.empty()) emit(MaiConversationInputReceipt{clientId, snapshot.message->id});
             }
             emit(std::move(*snapshot.message));
+        } else if (type == "task_started" || type == "turn_started") {
+            const auto turn = string(msg, "turn_id");
+            if (!turn.empty()) emit(MaiConversationActivity{turn, true});
         } else if (type == "task_complete" || type == "turn_complete") {
             const auto turn = string(msg, "turn_id");
-            if (!turn.empty())
+            if (!turn.empty()) {
+                emit(MaiConversationActivity{turn, false});
                 emit(MaiConversationTurnOutcome{turn, msg.contains("error") && !msg["error"].is_null()
                                                           ? MaiConversationTurnState::Failed
                                                           : MaiConversationTurnState::Completed});
+            }
         } else if (type == "turn_aborted") {
             const auto turn = string(msg, "turn_id");
-            if (!turn.empty()) emit(MaiConversationTurnOutcome{turn, MaiConversationTurnState::Canceled});
+            if (!turn.empty()) {
+                emit(MaiConversationActivity{turn, false});
+                emit(MaiConversationTurnOutcome{turn, MaiConversationTurnState::Canceled});
+            }
         } else if (type == "error") {
             // Original Codex login guidance must not become an application
             // authentication flow. Host renders its own typed failure/action.

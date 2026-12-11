@@ -247,3 +247,172 @@ counted as a code failure.
 This completes the history bridge control only. Product backend selection,
 original live approval/question handles, tool-field reads and complete UI/source
 migration remain active work; do not announce overall Codex integration complete.
+
+### Live questions, session resume and common source host (ongoing)
+
+Reproduction/expected flow: open Creator, choose the explicit Codex entry, send
+an owned text draft, answer an original live Core question, switch to another
+source and back, then recreate the account backend and reopen the same original
+thread. The first page must be readable without another model request. Failed
+submission preserves its draft; an expired/old-account prompt cannot submit an
+answer. Loading/parse work stays on existing workers. No real user conversation,
+provider account, desktop window, shell or paid model request is used by these
+controls.
+
+Fork6af4e6fa77523650347e2a606978a85e8be4da63 adds bounded original question handles,
+catalog and original-store resume. A genuine RED exposed that `load_history`
+rejects native Paginated threads (`unsupported operation: paginated_threads`).
+The adapter now uses Core's documented `load_latest_model_context`; Core retains
+writer acquisition/revalidation. The same native supplier test is GREEN0.77s.
+The first compile failure (ThreadId has no FromStr) and a loopback run accidentally
+using the current proxy (503) are retained separately. The corrected owned
+loopback environment affects only the test child.
+
+Original question `ReplyTo` handles are bound once. Answers map ordered UI fields
+back to the original question field IDs; wrong counts do not consume the handle.
+Stop/withdrawal closes the original handle, removes the UI prompt and rejects
+replay. Serialized history has no reply handle. Full SDK suite: history2/0,
+host-auth1/0, lifecycle1/0, native lifecycle1/0, supplier/catalog/resume1/0 and
+live question answer/Stop2/0. No dependency version/source/checksum changes.
+
+Qt native host/source controls11/0/6037ms include a real two-request question
+continuation and host-only401 refresh. Expanded owner-recreation controls
+11/0/5601ms close the original runtime, create a new account backend over the same
+owned store, obtain the original catalog ID, resume it and render original
+history through ConversationSourceView without another supplier request. The
+first expanded harness used QCoreApplication and failed on QWidget construction;
+it was corrected to QApplication with the owned offscreen platform, not a
+product GUI operation.
+
+The new protocol-only ConversationSourceView uses the existing message rows,
+composer, divider and host action binder. Rows have source-scoped real message
+and part identities; equal part IDs from different messages stay separate.
+Text updates preserve row/action objects. Draft clearing requires the original
+input receipt and never clears subsequently edited text. Question selection,
+retry after rejection, expiry, A/B/A and worker-after-view-deletion controls
+passed7/0/184ms before the viewport sizing follow-up. The common composer code
+was not changed; its sole library owner moved downward to the presentation
+archive. Six existing offscreen Mac drag fixture cases expect a proposed Move
+before delivering an event but Qt proposes Copy; the original15/6 receipt is
+retained and is not relabeled a full pass.
+
+Creator wiring is still being verified. Native module packaging, approvals,
+execution environments, broader source migration and actual target UI acceptance
+remain unfinished; this checkpoint is not overall feature completion or release
+acceptance. Normal desktopApp build succeeded at the initial entry checkpoint;
+newer source/view controls and flat-source compilation are recorded separately.
+No user App was installed, stopped, restarted, foregrounded or operated. Existing
+5.0.9 release/tag/assets and unrelated work remain unchanged.
+
+### Original local executor and ordinary host entry checkpoint
+
+Fork912c42e083a481f4c26c5a33661e542921fc0c63 adds the trimmed
+`maichat-codex-helper` binary and original default-mode questions. The helper
+only re-enters original filesystem, patch, argv0 and platform sandbox functions;
+it creates no Agent manager, model, account, login, TUI or app-server. The native
+Agent stays in the MaiChat process. This is a tool executor child, not an Agent
+service/RPC architecture. Host startup supplies the real bundled helper path;
+there is no fake executable or silent unconfigured-local fallback.
+
+Exact SDK suite after the question publication fence:14/0 across history2,
+helper4, host-auth1, lifecycle1, native lifecycle1, supplier/store2 and
+question/tool3. The real local command exits0, its output reaches the next owned
+supplier request, and the assistant continuation completes. One previous full
+round had a44.62s local startup/completion timeout; the raw failure is retained
+in `helper-and-original-core-sdk-suite.txt`. The same two-instance control and
+subsequent complete rounds pass without weakening assertions. The timeout has
+not been reproduced or attributed to a confirmed product root cause.
+
+The pending-question metadata replay and close notification now publish under
+one original-handle registry fence. A reopened view cannot be sent a captured
+snapshot after that registry has published withdrawal. No history can create a
+reply handle. Actual local tool events also feed the portable projection control:
+real item IDs and Running/Completed states survive, while raw command/output
+remain outside ordinary metadata text. Portable protocol/credential/projection
+controls4/0. External locked package versions/sources/checksums remain unchanged.
+
+Normal desktop CMake now builds the flat pinned library and executor, offline
+with Rust1.99.1, and copies both into the existing App build. The default product
+profile is optimized release; this owned cache explicitly uses dev-small and is
+not a release-size/optimized-product claim. Cargo incremental snapshots remain
+disabled. The copied macOS library ID is relocated to@rpath and ad-hoc signed;
+the helper is separately ad-hoc signed. Both Mach-O deployment targets are14.4
+and strict signature checks pass; no older macOS runtime acceptance is inferred.
+The retained crate notices are collected into a9,203,750B bundle for1084 packages,
+without copying dependency sources into the product. Dependency audit still
+excludes frontend transports/clients and retains generic MCP/model clients.
+
+Owned normal-bundle host/source controls13/0/8247ms include the actual bundled
+local environment, owner recreation, live question continuation,401 refresh,
+source epochs and the failed-transcript Stop routing gate. The latter proves
+routing only when using its no-handle fixture; actual Core Stop/expiry is a
+separate real SDK control. Source-view controls9/0/321ms cover draft/IME behavior,
+question retry/expiry, equal part IDs, queued delivery after destruction and
+history finishing after newer live/removed content. History responses are
+request-fenced and never rewind an already observed live body or reintroduce a
+removed item. Sidebar controls6/0/217ms preserve distinct local/Codex identities.
+Host account-service controls9/0 and the prior IM/Creator layout controls10/0
+also pass on this source checkpoint. Creator common-row controls remain17/0.
+
+Two stale test references were corrected with parent-product evidence retained:
+`agentQuoteAction` no longer exists in HEAD's shared-row implementation, so the
+retained-page fixture now observes the actual original common row and keeps its
+A/B/C/A identity/visibility assertions. Sidebar color expectations still named
+the old palette; exact normal/hover pixel assertions now use HEAD's existing
+neutral colors. No product palette was changed to satisfy these fixtures. Their
+initial9/1 and3/3 failures are retained separately.
+
+An unrelated self-Agent registrar refresh now preserves the Codex engine AND
+its source page when the authenticated owner is unchanged. It retains draft,
+row objects, selection and original pending handles instead of implicitly
+stopping work. An account mismatch discards that page/owner. Two owned host
+controls pass4/0 including init/cleanup, with no native engine or real account in
+those fixtures. Native owner/store recreation is tested separately above.
+
+MaiAgent C++'s eight existing suites all exit0 using owned canonical temporary
+directories; `console_e2e.py` also exits0 with all checks. No C++ Core storage
+source was changed by this checkpoint. All raw receipts remain under
+`.cache/codex-embedding-20261211/`. Completed source-export staging copies are
+removed only after their manifest inventory and flat-source check are retained.
+
+The complete task remains OPEN: approval dispatch/UI, authorized lazy tool
+fields, host model selection and broader source migration still need completion
+and verification. User-window/native GUI, installation/restart, physical iOS,
+Windows/Android and optimized release acceptance are not borrowed from these
+Mac owned controls. No version/tag/release asset was created, replaced or
+uploaded, and no running user App was operated.
+
+### Active-stream return: owned RED to GREEN
+
+A controlled real supplier stream now reproduces A→B→A while A is still
+running. The actual shared row first paints `Owned prefix `; a second real
+native thread B becomes selected; an independent typed source observes
+`middle ` while A is detached. Returning to A must display both fragments
+before the supplier is allowed to finish. Parent behavior fails2/1 at that
+assertion and the screenshot shows only the user row. This is a data baseline
+gap, not a missing repaint: the text was already observed from the real Core.
+
+Forkd74fcd453b4410006b71701e6aa108ef0c042279 adds a bounded current-turn display
+projection in the native event pump, not a second durable history or execution
+state. Snapshot and Core-event publication share one fence. New sources wait
+for their uniquely correlated baseline, discard earlier deltas, install the
+baseline, then consume later deltas. Completed history remains in the original
+store. Snapshot values cannot create input receipts, terminal success, question
+handles or permission grants. Current-turn display is bounded to150 items/4MiB;
+unknown/over-budget state returns explicit resync failure, not truncated data.
+The private native UI callback excludes unused raw/reasoning/hook/output-delta
+streams; ordinary Rust Core event delivery remains unchanged.
+
+The identical real stream control passes3/0/4726ms: the away-generated fragment
+is visible before final completion, final text has no gap/duplication, and exactly
+one supplier request was made. Both owned screenshots were inspected. SDK suite
+now16/0 (including two projection privacy/budget controls); full native Qt suite
+passes14/0/7854ms against the new library. A further generic-view control ensures
+a display snapshot and an older turn outcome cannot admit/clear a newer draft.
+Only the original input receipt for that request can clear it. Delivery failure
+also keeps the explicitly requested interrupt route available, while new work
+stays blocked. These are owned controls, not operation of a user window.
+
+This closes the reproduced active-stream return gap. It does not close the
+remaining approval/tool-field/model-selection/source-migration work or optimized
+release/native-user-window acceptance. No new release/version or installation.

@@ -47,6 +47,8 @@ class MaiToolRegistry;
 class AgentChatPanel;
 class AgentToolGroupWidget;
 class AgentSessionList;
+class DesktopCodexBackend;
+class ConversationSourceView;
 class DesktopSessionSyncCoordinator;
 class DesktopSessionImBridge;
 class DesktopScreenCaptureControl;
@@ -254,6 +256,7 @@ private:
     void showCloudDrivePage();
     void showAgentPage();
     void rebuildAgentPage();
+    void ensureCodexBackend(bool createSession);
     void positionSessionBindingEntry();
     void openSessionBindingDialog();
     void refreshSessionBinding();
@@ -541,6 +544,10 @@ private:
     RemoteAgentPanel* agentRemotePanel_ = nullptr;
     QStackedWidget* agentPanelStack_ = nullptr;
     AgentSessionList* agentSessions_ = nullptr;
+    DesktopCodexBackend* codexBackend_ = nullptr;
+    ConversationSourceView* codexPanel_ = nullptr;
+    bool codexCreatePending_ = false;
+    bool codexOpenPending_ = false;
     DesktopSessionSyncCoordinator* sessionSync_ = nullptr;
     QJsonArray remoteAgentSessions_;
     QJsonArray remoteAgentDevices_;

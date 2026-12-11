@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QWidget>
 #include <memory>
+#include "MaiConversationProtocol.h"
 
 class AgentController;
 
@@ -40,6 +41,9 @@ public:
     QStringList projectedLocalRootIds() const;
     void setRemoteSessions(const QJsonArray& sessions);
     void setRemoteDevices(const QJsonArray& devices);
+    // Ordinary backend catalog values; no native JSON/store/credentials enter this list.
+    void setCodexSessions(const std::vector<MaiConversationSessionInfo>& sessions, bool hasMore = false);
+    void setCurrentCodex(const QString& originalThreadId);
 
     // 高亮某一项（不发 selected 信号，避免和调用方来回打架）。
     void setCurrent(const QString& sessionId);
@@ -58,6 +62,9 @@ signals:
     // 用户按了本机设备标题中的 +。**这里不建会话**——建在哪个目录是面板的事，
     // 列表只负责说"用户想开一个新的"。
     void newSessionRequested();
+    void newCodexSessionRequested();
+    void codexSelected(const QString& originalThreadId);
+    void moreCodexSessionsRequested();
 
 private:
     bool eventFilter(QObject* watched, QEvent* event) override;

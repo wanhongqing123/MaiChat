@@ -29,7 +29,7 @@ credential behavior outside this entry is retained.
 
 The current fork supports Responses wire protocol; other MaiChat model protocols
 are rejected explicitly. This native API does not yet constitute a completed
-MaiChat UI adapter, approval/question bridge or target-device acceptance.
+MaiChat UI adapter, approval bridge or target-device acceptance.
 The existing `native-library-probe` remains the historical app-server feasibility
 probe and is not used by this entry point. No process stdio, signal handler or
 process environment is changed by this crate.
@@ -105,3 +105,52 @@ Display snapshots omit raw tool fields, private paths and reasoning. Optional
 `maichat_codex_capabilities` bit2 advertises history without breaking older ABI3
 libraries. The owned supplier turn control reads two actual store pages and
 checks original IDs/cursor progress; no extra model request is made by history.
+
+Live questions bind Core's original `ReplyTo<RequestUserInputResponse>` once.
+The adapter retains only bounded UI metadata and that original handle, not a
+second permission state machine. Original reply UUIDs are distinct from model
+call IDs; serialized history cannot reconstruct them. Answering, Stop and
+withdrawal follow Core's own submission and cancellation rules. Reopening a
+view can query current live metadata; replayed and expired replies fail.
+
+`catalog` reads the same original thread store (100 metadata rows per page),
+without exposing rollout paths. `resume` checks the host route and loads Core's
+`load_latest_model_context`, which supports native Paginated threads; the legacy
+full-history read intentionally rejects those threads. Core acquires and
+revalidates the original writer during startup. The owned supplier test covers
+close/resume and subsequent original history reads without another model call.
+Native live-question tests cover answer/continuation, reopening metadata, bad
+field count, replay rejection and Stop expiry. Product UI/approvals/tool executor
+and target-device acceptance remain separate work.
+
+## Trimmed local executor helper
+
+The ordinary local environment uses the separately built
+`maichat-codex-helper` executable as its original filesystem/sandbox/patch reentry
+point. It has no Agent manager, model, account, login, TUI, app-server or generic
+CLI dispatch. Unsupported commands (including login/app-server/help) exit64.
+Original filesystem and sandbox policies remain enforced by Core; this helper
+is not an independent Agent service or a replacement tool implementation.
+`helper_executable` must point to this real bundled executable. Omitting it is
+valid only when the host has explicitly configured environments without a local
+executor; a nonexistent or fake path is not a supported fallback.
+
+The owned controls exercise original metadata reads, patching and Unix argv0
+execution only in fresh temporary workspaces. A real native Core turn uses the
+local environment to execute an owned command, returns its output to the same
+supplier loop and completes the assistant continuation. Ordinary host mode now
+enables Core's existing default-mode question feature because MaiChat owns its
+live reply port; no TUI mode is required. Approvals and full product/device
+acceptance remain distinct requirements.
+
+`live_snapshot` (optional native capability bit6) provides a bounded projection
+of the current turn for view reattachment. It is neither persisted history nor
+an execution/reply state machine. Its public item IDs/text and running-turn
+observation come from the original event pump, limited to150 items/4MiB; an
+exceeded budget returns an explicit resync error instead of truncation. It never
+replays input receipts, grants, question handles or terminal command outcomes.
+Publication shares the original event pump's display fence: hosts discard deltas
+before the snapshot response, install that baseline, then consume later deltas.
+Durable history still uses the original store and cursors. The ordinary Rust
+Core event endpoint is unchanged; the private native UI adapter omits unused
+raw model/reasoning/hook streams and output deltas from its GUI-bound callbacks.

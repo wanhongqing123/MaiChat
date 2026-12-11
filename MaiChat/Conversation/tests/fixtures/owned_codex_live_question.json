@@ -1,0 +1,30 @@
+{
+  "kind": "question",
+  "payload": {
+    "call_id": "owned-ask-call",
+    "id": "3ee4edae-d459-4053-9418-4182f9ff199c",
+    "questions": [
+      {
+        "header": "Owned",
+        "id": "owned_field",
+        "isOther": true,
+        "isSecret": false,
+        "options": [
+          {
+            "description": "Owned first option",
+            "label": "Owned selected"
+          },
+          {
+            "description": "Owned second option",
+            "label": "Owned other"
+          }
+        ],
+        "question": "Choose an owned option"
+      }
+    ],
+    "turn_id": "01a264d3-7835-7942-844e-3a1efd9bb4ef"
+  },
+  "request_id": "",
+  "sequence": 22,
+  "thread_id": "01a264d3-780a-7692-9992-cbb128b045e5"
+}

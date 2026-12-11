@@ -1,0 +1,77 @@
+[
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a26532-a71a-70e3-a26d-55d5083dcf44",
+      "msg": {
+        "item": {
+          "command": [
+            "/bin/zsh",
+            "-c",
+            "printf 'Owned local execution'"
+          ],
+          "cwd": "file:///var/folders/30/c_mhtwjd49xgfqyq61r1_57m0000gn/T/.tmpVNVF0X",
+          "id": "owned-local-call",
+          "parsed_cmd": [
+            {
+              "cmd": "printf 'Owned local execution'",
+              "type": "unknown"
+            }
+          ],
+          "process_id": "76070",
+          "source": "unified_exec_startup",
+          "status": "in_progress",
+          "type": "CommandExecution"
+        },
+        "started_at_ms": 1796994148398,
+        "thread_id": "01a26532-a6f4-7981-9386-d30f952391a0",
+        "turn_id": "01a26532-a71a-70e3-a26d-55d5083dcf44",
+        "type": "item_started"
+      }
+    },
+    "request_id": "",
+    "sequence": 22,
+    "thread_id": "01a26532-a6f4-7981-9386-d30f952391a0"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a26532-a71a-70e3-a26d-55d5083dcf44",
+      "msg": {
+        "completed_at_ms": 1796994148399,
+        "item": {
+          "aggregated_output": "Owned local execution",
+          "command": [
+            "/bin/zsh",
+            "-c",
+            "printf 'Owned local execution'"
+          ],
+          "cwd": "file:///var/folders/30/c_mhtwjd49xgfqyq61r1_57m0000gn/T/.tmpVNVF0X",
+          "duration": {
+            "nanos": 22875,
+            "secs": 0
+          },
+          "exit_code": 0,
+          "id": "owned-local-call",
+          "parsed_cmd": [
+            {
+              "cmd": "printf 'Owned local execution'",
+              "type": "unknown"
+            }
+          ],
+          "process_id": "76070",
+          "source": "unified_exec_startup",
+          "status": "completed",
+          "type": "CommandExecution"
+        },
+        "started_at_ms": 1796994148398,
+        "thread_id": "01a26532-a6f4-7981-9386-d30f952391a0",
+        "turn_id": "01a26532-a71a-70e3-a26d-55d5083dcf44",
+        "type": "item_completed"
+      }
+    },
+    "request_id": "",
+    "sequence": 24,
+    "thread_id": "01a26532-a6f4-7981-9386-d30f952391a0"
+  }
+]

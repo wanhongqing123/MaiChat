@@ -1,0 +1,254 @@
+#include "ui/ConversationSourceView.h"
+#include "ui/ComposerTextEdit.h"
+#include "markdown/MarkdownLabel.h"
+#include <QApplication>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QGroupBox>
+#include <QSignalSpy>
+#include <QInputMethodEvent>
+#include <QTest>
+#include <thread>
+
+static QList<ConversationMessageView*> sourceRows(QWidget& view) {
+    QList<ConversationMessageView*> result;
+    for (auto* widget : view.findChildren<QWidget*>())
+        if (auto* row = dynamic_cast<ConversationMessageView*>(widget)) result.push_back(row);
+    return result;
+}
+class OwnedSource final : public MaiConversationSource {
+public:
+    MaiConversationScope scope;
+    EventHandler handler;
+    std::vector<MaiConversationCommand> commands;
+    std::uint64_t sequence = 0;
+    bool history = false;
+    MaiConversationCapabilities capabilities() const override {
+        MaiConversationCapabilities c;
+        c.send = true;
+        c.interrupt = true;
+        c.questions = true;
+        c.history = history;
+        return c;
+    }
+    void open(const MaiConversationScope& value, EventHandler receive) override {
+        scope = value;
+        handler = std::move(receive);
+        sequence = 0;
+        emitEvent(capabilities());
+    }
+    void dispatch(MaiConversationCommand command) override {
+        commands.push_back(std::move(command));
+    }
+    void close() override {
+        handler = {};
+    }
+    void emitEvent(MaiConversationEventBody body) {
+        if (handler) handler({scope, ++sequence, std::move(body)});
+    }
+};
+class ConversationSourceViewTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
+    void switchRejectsOldEventsAndRestoresItsOwnDraft();
+    void queuedWorkerDeliveryCannotUseADeletedView();
+    void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
+    void equalPartIdsFromDifferentMessagesRemainSeparate();
+    void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
+    void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
+    void displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft();
+};
+void ConversationSourceViewTest::receiptOwnsDraftClearingAndBackendOwnsMessageIdentity() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(800, 650);
+    view.show();
+    view.setSource(source, {"owned-backend", "owned-account", "owned-thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    editor->setPlainText("Owned draft");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    QCOMPARE(editor->toPlainText(), QString("Owned draft"));
+    const auto request = source->commands.front().requestId;
+    source->emitEvent(MaiConversationInputReceipt{request, "original-backend-message"});
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+    MaiConversationMessage message;
+    message.id = "original-backend-message";
+    message.role = MaiConversationRole::User;
+    message.direction = MaiConversationDirection::Outgoing;
+    message.delivery = MaiConversationDelivery::Sent;
+    message.parts.push_back({"original-backend-part", MaiConversationPartKind::Text, "Owned draft"});
+    source->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("original-backend-message"));
+    auto* body = sourceRows(view).front()->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(body);
+    QTRY_VERIFY(body->width() > 50);
+    if (const auto path = qEnvironmentVariable("MAICHAT_OWNED_SOURCE_VIEW_CAPTURE"); !path.isEmpty())
+        QVERIFY(view.grab().save(path));
+}
+void ConversationSourceViewTest::switchRejectsOldEventsAndRestoresItsOwnDraft() {
+    auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(a, {"owned-backend", "owned-account", "A"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    QVERIFY(editor);
+    editor->setPlainText("A draft");
+    const auto old = a->handler;
+    const auto scope = a->scope;
+    view.setSource(b, {"owned-backend", "owned-account", "B"});
+    QCOMPARE(editor->toPlainText(), QString());
+    editor->setPlainText("B draft");
+    MaiConversationMessage stale;
+    stale.id = "old-source-message";
+    stale.parts.push_back({"old-part", MaiConversationPartKind::Text, "Must not appear"});
+    old({scope, 100, std::move(stale)});
+    QTest::qWait(30);
+    QCOMPARE(sourceRows(view).size(), qsizetype(0));
+    view.setSource(a, {"owned-backend", "owned-account", "A"});
+    QCOMPARE(editor->toPlainText(), QString("A draft"));
+}
+void ConversationSourceViewTest::queuedWorkerDeliveryCannotUseADeletedView() {
+    auto source = std::make_shared<OwnedSource>();
+    auto view = std::make_unique<ConversationSourceView>();
+    view->setSource(source, {"owned-backend", "owned-account", "owned-thread"});
+    const auto handler = source->handler;
+    const auto scope = source->scope;
+    std::thread worker([&] { handler({scope, 100, MaiConversationFailure{{}, "owned_failure", "Owned"}}); });
+    worker.join();
+    view.reset();
+    QCoreApplication::processEvents();
+}
+void ConversationSourceViewTest::questionKeepsItsOriginalChoiceAndCanRetryAfterFailure() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    MaiConversationQuestion question;
+    question.questionId = "original-live-reply";
+    question.fields.push_back(
+        {"original-field", "", "Owned question", {{"Choice A", ""}, {"Choice B", ""}}, true, true});
+    source->emitEvent(question);
+    QTRY_COMPARE(view.findChildren<QGroupBox*>().size(), qsizetype(1));
+    auto* form = view.findChild<QGroupBox*>();
+    auto* choices = form->findChild<QComboBox*>();
+    auto* other = form->findChild<QLineEdit*>();
+    auto* answer = form->findChild<QPushButton*>();
+    QVERIFY(choices && other && answer);
+    QCOMPARE(other->echoMode(), QLineEdit::Password);
+    choices->setCurrentIndex(2);
+    QVERIFY(other->isEnabled());
+    other->setText("Old other text");
+    choices->setCurrentIndex(1);
+    QVERIFY(!other->isEnabled());
+    answer->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto& sent = std::get<MaiConversationQuestionAnswer>(source->commands.back().body);
+    QCOMPARE(sent.questionId, question.questionId);
+    QCOMPARE(sent.answers.front().front(), std::string("Choice B"));
+    QVERIFY(!answer->isEnabled());
+    source->emitEvent(MaiConversationFailure{source->commands.back().requestId, "not_queued", "Owned failure"});
+    QTRY_VERIFY(answer->isEnabled());
+    source->emitEvent(MaiConversationQuestionRemoved{question.questionId});
+    QTRY_COMPARE(view.findChildren<QGroupBox*>().size(), qsizetype(0));
+    QCOMPARE(source->commands.size(), std::size_t(1));
+}
+void ConversationSourceViewTest::equalPartIdsFromDifferentMessagesRemainSeparate() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    for (const auto* id : {"message-A", "message-B"}) {
+        MaiConversationMessage message;
+        message.id = id;
+        message.parts.push_back({"same-part", MaiConversationPartKind::Text, id});
+        source->emitEvent(std::move(message));
+    }
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(2));
+    source->emitEvent(MaiConversationMessageRemoved{"message-A"});
+    QTRY_VERIFY(sourceRows(view).size() <= 1);
+    QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("message-B"));
+}
+void ConversationSourceViewTest::enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    QCoreApplication::processEvents();
+    QVERIFY(!send->isEnabled());
+    editor->setPlainText("Owned composed draft");
+    QInputMethodEvent composing(QStringLiteral("owned-preedit"), {});
+    QCoreApplication::sendEvent(editor, &composing);
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(0));
+    QInputMethodEvent committed;
+    QCoreApplication::sendEvent(editor, &committed);
+    editor->setPlainText("Owned composed draft");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    source->emitEvent(MaiConversationFailure{source->commands.back().requestId, "not_queued", "Owned failure"});
+    QTRY_VERIFY(send->isEnabled());
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned composed draft"));
+}
+void ConversationSourceViewTest::delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent() {
+    auto source = std::make_shared<OwnedSource>();
+    source->history = true;
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    QTRY_COMPARE(source->commands.size(), std::size_t(1));
+    QVERIFY(std::holds_alternative<MaiConversationHistoryRead>(source->commands.front().body));
+    const auto request = source->commands.front().requestId;
+    MaiConversationMessage live;
+    live.id = "original-message";
+    live.parts.push_back({"original-part", MaiConversationPartKind::Text, "New live body"});
+    source->emitEvent(live);
+    source->emitEvent(MaiConversationMessageRemoved{"removed-message"});
+    auto old = live;
+    old.parts.front().text = "Old stored body";
+    auto hidden = live;
+    hidden.id = "removed-message";
+    hidden.parts.front().id = "removed-part";
+    hidden.parts.front().text = "Must remain removed";
+    source->emitEvent(MaiConversationHistoryResult{request, {old, hidden}, {}, false});
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    auto* body = sourceRows(view).front()->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(body);
+    QCOMPARE(body->markdown(), QStringLiteral("New live body"));
+}
+void ConversationSourceViewTest::displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    editor->setPlainText("Owned new draft");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    const auto request = source->commands.back().requestId;
+    MaiConversationMessage prior;
+    prior.id = "owned-prior-input";
+    prior.parts.push_back({"owned-prior-part", MaiConversationPartKind::Text, "Owned prior body"});
+    MaiConversationLiveSnapshot snapshot;
+    snapshot.messages.push_back(prior);
+    snapshot.activity = {"owned-prior-turn", true};
+    QSignalSpy finished(&view, &ConversationSourceView::turnFinished);
+    source->emitEvent(snapshot);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned new draft"));
+    QVERIFY(!send->isEnabled());
+    QCOMPARE(finished.size(), 0);
+    source->emitEvent(MaiConversationTurnOutcome{"owned-prior-turn", MaiConversationTurnState::Completed});
+    QTRY_COMPARE(finished.size(), 1);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned new draft"));
+    QVERIFY(!send->isEnabled());
+    source->emitEvent(MaiConversationInputReceipt{request, "owned-new-core-input"});
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+}
+QTEST_MAIN(ConversationSourceViewTest)
+#include "ConversationSourceViewTest.moc"

@@ -174,6 +174,8 @@
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
+#include "agent/DesktopCodexBackend.h"
+#include "ui/ConversationSourceView.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopSessionImBridge.h"
 #include "agent/DesktopSessionAttachments.h"
@@ -1862,6 +1864,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 MainWindow::~MainWindow() {
+  delete codexBackend_;
+  codexBackend_ = nullptr;
   // QObject destroys children after this body. The bridge must release its
   // controller subscriptions while that borrowed controller is still alive.
   delete sessionImBridge_;
@@ -1870,6 +1874,11 @@ MainWindow::~MainWindow() {
 
 void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
   accountDisconnectPending_ = true;
+  if (codexPanel_) codexPanel_->detachSource();
+  delete codexBackend_;
+  codexBackend_ = nullptr;
+  codexCreatePending_ = false;
+  codexOpenPending_ = false;
   if (sessionImBridge_) sessionImBridge_->suspend();
   if (passwordChangeRequests_) passwordChangeRequests_->cancelForAccountChange();
   ++videoCircleProbeGeneration_;
@@ -5418,6 +5427,27 @@ void MainWindow::rebuildAgentPage() {
           ? agentRemotePanel_->session() : QJsonObject();
   const QList<int> sizesToRestore = agentSplitter->sizes();
 
+  const auto codexIdentity = codexPanel_ ? codexPanel_->identity() : MaiConversationIdentity{};
+  const auto currentOwner = app_.chatState().ownerUserId();
+  const bool preserveCodex = codexPanel_ &&
+      (codexIdentity.accountId.empty() || codexIdentity.accountId == currentOwner.toStdString()) &&
+      (!codexBackend_ || codexBackend_->account() == currentOwner);
+  const bool restoreCodex = preserveCodex && agentPanelStack_ &&
+      agentPanelStack_->currentWidget() == codexPanel_;
+  if (preserveCodex) {
+    // A self-Agent registrar refresh is not Codex/account shutdown. Keep its
+    // actual engine, pending prompts, row objects, selection and drafts intact.
+    codexPanel_->setParent(agentPage_);
+    codexPanel_->hide();
+  } else {
+    if (codexPanel_) codexPanel_->detachSource();
+    delete codexPanel_;
+    codexPanel_ = nullptr;
+    delete codexBackend_;
+    codexBackend_ = nullptr;
+    codexCreatePending_ = false;
+    codexOpenPending_ = false;
+  }
   if (agentPanelStack_) delete agentPanelStack_;
   else delete agentPanel_;
   agentPanelStack_ = nullptr;
@@ -5613,6 +5643,21 @@ void MainWindow::rebuildAgentPage() {
   agentRemotePanel_->setConversationHostBinder(bindMessageHost);
   agentPanelStack_->addWidget(agentPanel_);
   agentPanelStack_->addWidget(agentRemotePanel_);
+  if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
+  codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
+  codexPanel_->setConversationHostBinder(bindMessageHost);
+  agentPanelStack_->addWidget(codexPanel_);
+  connect(agentSessions_, &AgentSessionList::newCodexSessionRequested, this,
+          [this] { ensureCodexBackend(true); });
+  connect(agentSessions_, &AgentSessionList::moreCodexSessionsRequested, this,
+          [this] { if (codexBackend_) codexBackend_->loadMoreSessions(); });
+  connect(agentSessions_, &AgentSessionList::codexSelected, this, [this](const QString& thread) {
+    codexOpenPending_ = true;
+    if (!codexBackend_ || !codexBackend_->resumeSession(thread)) {
+      codexOpenPending_ = false;
+      showToast(QStringLiteral("Codex 对话暂不可用，请重试"), 13, 2500);
+    }
+  });
   agentSessions_->setRemoteSessions(remoteAgentSessions_);
   agentSessions_->setRemoteDevices(remoteAgentDevices_);
   wireRemoteAgentPanel();
@@ -5658,6 +5703,8 @@ void MainWindow::rebuildAgentPage() {
 
   connect(agentSessions_, &AgentSessionList::selected, agentPanel_,
           [this](const QString &sessionId) {
+            codexOpenPending_ = false;
+            if (codexPanel_) codexPanel_->detachSource();
             agentPanelStack_->setCurrentWidget(agentPanel_);
             agentPanel_->openSession(sessionId);
           });
@@ -5667,13 +5714,18 @@ void MainWindow::rebuildAgentPage() {
               showToast(QStringLiteral("设备同步服务尚未连接"), 13, 2500);
               return;
             }
+            codexOpenPending_ = false;
+            if (codexPanel_) codexPanel_->detachSource();
             agentPanelStack_->setCurrentWidget(agentRemotePanel_);
             agentRemotePanel_->openSession(session);
           });
   connect(agentSessions_, &AgentSessionList::newSessionRequested, agentPanel_,
           [this] {
-            if (agentPanel_->chooseDirectoryAndCreateSession())
+            codexOpenPending_ = false;
+            if (agentPanel_->chooseDirectoryAndCreateSession()) {
+              if (codexPanel_) codexPanel_->detachSource();
               agentPanelStack_->setCurrentWidget(agentPanel_);
+            }
           });
   connect(agentSessions_, &AgentSessionList::deleteSessionRequested, this,
           [this](const QString& sessionId) {
@@ -5799,8 +5851,113 @@ void MainWindow::rebuildAgentPage() {
     agentRemotePanel_->openSession(remoteToRestore);
     agentSessions_->setCurrentRemote(remoteToRestore);
   }
+  if (codexBackend_)
+    agentSessions_->setCodexSessions(codexBackend_->sessions(), codexBackend_->hasMoreSessions());
+  if (restoreCodex) {
+    agentPanelStack_->setCurrentWidget(codexPanel_);
+    agentSessions_->setCurrentCodex(QString::fromStdString(codexIdentity.conversationId));
+  }
   restoreSessionBindings();
   refreshSessionBinding();
+}
+
+// Codex uses the same account model service and common transcript host. The
+// engine is lazy and account-owned; merely opening Creator reads its catalog
+// without creating an empty native session or touching another source's state.
+void MainWindow::ensureCodexBackend(bool createSession) {
+  if (!agentSessions_ || !codexPanel_ || accountDisconnectPending_) return;
+  if (createSession) {
+    codexCreatePending_ = true;
+    codexOpenPending_ = true;
+  }
+  if (createSession && codexBackend_ && codexBackend_->hasFailed()) {
+    if (!codexBackend_->canRetryStart()) {
+      codexCreatePending_ = false;
+      codexOpenPending_ = false;
+      showToast(QStringLiteral("Codex 暂不可用，当前任务未被自动停止"), 13, 3500);
+      return;
+    }
+    codexPanel_->detachSource();
+    delete codexBackend_;
+    codexBackend_ = nullptr;
+  }
+  if (codexBackend_) {
+    if (codexCreatePending_ && codexBackend_->isReady()) {
+      codexCreatePending_ = false;
+      if (!codexBackend_->createSession())
+        showToast(QStringLiteral("Codex 正在处理上一次操作，请稍后重试"), 13, 2500);
+    }
+    return;
+  }
+  const auto owner = app_.chatState().ownerUserId();
+  if (owner.isEmpty()) return;
+  const auto model = loadAgentModelConfig(modelApiKeys_);
+  const auto info = maiCloudModelInfo(model.modelName.toStdString());
+  if (!info || info->wire != MaiWireApi::Responses) return;
+  auto credentials = createCodexCredentialBridge(QString::fromStdString(info->provider), agentControllerGeneration_);
+  if (!credentials) {
+    if (createSession) showToast(QStringLiteral("账号模型尚未就绪，请稍后重试"), 13, 2500);
+    codexCreatePending_ = false;
+    codexOpenPending_ = false;
+    return;
+  }
+  DesktopCodexBackend::Configuration config;
+  config.account = owner;
+#ifdef Q_OS_MACOS
+  config.libraryPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("../Frameworks/libcodex_maichat_agent.dylib"));
+#elif defined(Q_OS_WIN)
+  config.libraryPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("codex_maichat_agent.dll"));
+#else
+  config.libraryPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("libcodex_maichat_agent.so"));
+#endif
+  const auto accountRoot = accountAgentDirectory(owner);
+  if (accountRoot.isEmpty()) return;
+#ifdef Q_OS_MACOS
+  const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("../Helpers/maichat-codex-helper"));
+#elif defined(Q_OS_WIN)
+  const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("maichat-codex-helper.exe"));
+#else
+  const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+      QStringLiteral("maichat-codex-helper"));
+#endif
+  config.options = {{"storage_directory", QDir(accountRoot).absoluteFilePath(QStringLiteral("Codex"))},
+                    {"workspace", QDir(accountRoot).absoluteFilePath(QStringLiteral("Workspace"))},
+                    {"helper_executable", helper},
+                    {"account_generation", qint64(agentControllerGeneration_)},
+                    {"model", QJsonObject{{"id", model.modelName}, {"base_url", model.baseUrl},
+                                          {"wire_api", "responses"}}}};
+  config.credentials = std::move(credentials);
+  codexBackend_ = new DesktopCodexBackend(std::move(config), this);
+  connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
+    if (ready && codexCreatePending_) {
+      codexCreatePending_ = false;
+      if (!codexBackend_->createSession())
+        showToast(QStringLiteral("Codex 对话创建失败，请重试"), 13, 2500);
+    }
+  });
+  connect(codexBackend_, &DesktopCodexBackend::sessionsChanged, this, [this] {
+    agentSessions_->setCodexSessions(codexBackend_->sessions(), codexBackend_->hasMoreSessions());
+  });
+  connect(codexBackend_, &DesktopCodexBackend::sessionReady, this, [this, owner](const QString& thread) {
+    if (!codexOpenPending_ || app_.chatState().ownerUserId() != owner) return;
+    codexOpenPending_ = false;
+    codexPanel_->setTitle(QStringLiteral("Codex · %1").arg(loadAgentModelConfig(modelApiKeys_).modelName));
+    codexPanel_->setSource(codexBackend_->source(thread), {"codex", owner.toStdString(), thread.toStdString()});
+    agentSessions_->setCurrentCodex(thread);
+    agentPanelStack_->setCurrentWidget(codexPanel_);
+  });
+  connect(codexBackend_, &DesktopCodexBackend::failed, this, [this](const QString&) {
+    if (codexCreatePending_ || codexOpenPending_)
+      showToast(QStringLiteral("Codex 暂不可用，已保留当前对话"), 13, 3500);
+    codexCreatePending_ = false;
+    codexOpenPending_ = false;
+  });
+  codexBackend_->start();
 }
 
 void MainWindow::requestAgentModelChange(const QString& model) {
@@ -5989,6 +6146,7 @@ void MainWindow::showRemotePage() {
 }
 
 void MainWindow::showAgentPage() {
+  ensureCodexBackend(false);
   // 第一次进来才建会话：不进这一页的用户不该在库里留下一个空会话。
   // 已经有历史的话挑最近动过的那个接着用（listSessions 按 updated 倒序）。
   if (agentPanel_->sessionId().isEmpty()) {

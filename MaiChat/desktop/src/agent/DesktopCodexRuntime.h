@@ -42,6 +42,8 @@ public:
     bool start(QJsonObject options, std::shared_ptr<MaiCodexCredentialBridge> credentials);
     bool dispatch(const QJsonObject& command);
     bool supportsHistory() const;
+    bool supportsQuestions() const;
+    bool supportsLiveSnapshot() const;
     // Detach consumers/cancel host acquisition immediately, then poll native
     // shutdown without blocking UI. A view detach must not call this operation;
     // this belongs to the account/runtime owner, not transcript visibility.

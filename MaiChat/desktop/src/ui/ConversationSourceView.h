@@ -1,0 +1,41 @@
+#pragma once
+
+#include <QWidget>
+#include <memory>
+#include "MaiConversationProtocol.h"
+#include "ui/ConversationMessageView.h"
+
+// Protocol-only conversation host. Backend ownership and execution stay in the
+// supplied source. Message rendering, menus and composer reuse the normal UI.
+// The source must accept bounded open/dispatch/close calls on the GUI thread;
+// its event handler may run on a worker. Detaching does not interrupt an Agent.
+class ConversationSourceView final : public QWidget {
+    Q_OBJECT
+public:
+    explicit ConversationSourceView(QWidget* parent = nullptr);
+    ~ConversationSourceView() override;
+    void setSource(std::shared_ptr<MaiConversationSource> source, MaiConversationIdentity identity);
+    void detachSource();
+    void setConversationHostBinder(ConversationMessageView::HostBinder binder);
+    void setTitle(const QString& title);
+    MaiConversationIdentity identity() const;
+
+signals:
+    void sourceError(const QString& code);
+    void turnFinished();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+    void receive(MaiConversationEvent event);
+    void sendText();
+    std::string dispatch(MaiConversationCommandBody body);
+    void upsert(const MaiConversationMessage& message, bool fromHistory = false);
+    void showQuestion(const MaiConversationQuestion& question);
+    void refreshComposer();
+    void removeMessage(const std::string& id);
+    void applyActivity(const MaiConversationActivity& activity);
+};

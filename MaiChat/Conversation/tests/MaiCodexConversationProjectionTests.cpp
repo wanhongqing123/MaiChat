@@ -57,8 +57,8 @@ int main(int argc, char** argv) {
     auto failed = packets.back();
     failed["payload"]["msg"]["error"] = {{"message", "owned failure"}};
     const auto failure = maiProjectCodexConversationEvent(scope, failed.dump());
-    if (failure.size() != 1 ||
-        std::get<MaiConversationTurnOutcome>(failure.front().body).state != MaiConversationTurnState::Failed)
+    if (failure.size() != 2 || std::get<MaiConversationActivity>(failure.front().body).running ||
+        std::get<MaiConversationTurnOutcome>(failure.back().body).state != MaiConversationTurnState::Failed)
         return 11;
     if (!maiProjectCodexConversationEvent(scope, "not-json").empty()) return 12;
     const auto historyPath =
@@ -90,6 +90,48 @@ int main(int argc, char** argv) {
     if (messages.size() != 2 || messages.front().role != MaiConversationRole::User ||
         messages.back().role != MaiConversationRole::Assistant)
         return 18;
+    const auto separator = std::string(argv[1]).find_last_of("/\\");
+    const auto directory =
+        separator == std::string::npos ? std::string(".") : std::string(argv[1]).substr(0, separator);
+    std::ifstream questionFile(directory + "/owned_codex_live_question.json");
+    const auto questionPacket = nlohmann::json::parse(questionFile);
+    auto questionScope = scope;
+    questionScope.identity.conversationId = questionPacket.at("thread_id").get<std::string>();
+    const auto questionEvents = maiProjectCodexConversationEvent(questionScope, questionPacket.dump());
+    if (questionEvents.size() != 1 || !std::holds_alternative<MaiConversationQuestion>(questionEvents.front().body))
+        return 19;
+    const auto& question = std::get<MaiConversationQuestion>(questionEvents.front().body);
+    if (question.questionId.empty() || question.questionId != questionPacket["payload"]["id"] ||
+        question.fields.size() != 1 || question.fields.front().id != "owned_field" ||
+        question.fields.front().options.size() != 2)
+        return 20;
+    auto closedQuestion = questionPacket;
+    closedQuestion["kind"] = "question_closed";
+    closedQuestion["payload"] = question.questionId;
+    const auto removedQuestion = maiProjectCodexConversationEvent(questionScope, closedQuestion.dump());
+    if (removedQuestion.size() != 1 ||
+        !std::holds_alternative<MaiConversationQuestionRemoved>(removedQuestion.front().body))
+        return 21;
+    std::ifstream toolFile(directory + "/owned_codex_local_tool.json");
+    const auto toolPackets = nlohmann::json::parse(toolFile);
+    int runningTools = 0, completedTools = 0;
+    for (const auto& packet : toolPackets) {
+        auto toolScope = scope;
+        toolScope.identity.conversationId = packet.at("thread_id").get<std::string>();
+        const auto projected = maiProjectCodexConversationEvent(toolScope, packet.dump());
+        if (projected.size() != 1 || !std::holds_alternative<MaiConversationMessage>(projected.front().body)) return 22;
+        const auto& message = std::get<MaiConversationMessage>(projected.front().body);
+        if (message.id != packet["payload"]["msg"]["item"]["id"] || message.parts.size() != 1) return 23;
+        const auto& part = message.parts.front();
+        // Actual command/output stay with the source's authorized lazy read.
+        // The shared metadata event must not turn them into generic prose.
+        if (part.kind != MaiConversationPartKind::Tool || part.toolName != "exec_command" || !part.text.empty() ||
+            !part.attachmentId.empty())
+            return 24;
+        runningTools += part.toolState == MaiConversationToolState::Running;
+        completedTools += part.toolState == MaiConversationToolState::Completed;
+    }
+    if (runningTools != 1 || completedTools != 1) return 25;
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }

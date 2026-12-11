@@ -15,6 +15,13 @@ struct MaiConversationIdentity {
     std::string conversationId;
 };
 
+// Display catalog metadata only; replay and storage ownership stay with the backend.
+struct MaiConversationSessionInfo {
+    std::string id;
+    std::string title;
+    std::string model;
+};
+
 struct MaiConversationScope {
     MaiConversationIdentity identity;
     std::uint64_t generation = 0;
@@ -139,11 +146,40 @@ struct MaiConversationApproval {
     std::string partId;
     std::vector<MaiConversationPermissionChoice> choices;
 };
+struct MaiConversationQuestionOption {
+    std::string label;
+    std::string description;
+};
+struct MaiConversationQuestionField {
+    std::string id;
+    std::string header;
+    std::string prompt;
+    std::vector<MaiConversationQuestionOption> options;
+    bool allowOther = false;
+    bool secret = false;
+};
 struct MaiConversationQuestion {
+    // 来源真实的实时回复标识；不能从历史记录或模型调用名称恢复。
     std::string questionId;
     std::string messageId;
     std::string partId;
-    std::vector<std::string> prompts;
+    std::string turnId;
+    std::vector<MaiConversationQuestionField> fields;
+};
+struct MaiConversationQuestionRemoved {
+    std::string questionId;
+};
+struct MaiConversationActivity {
+    std::string turnId;
+    bool running = false;
+};
+// Current-turn display baseline only. It never admits input, recreates a reply
+// handle, replaces durable history, or reports a command's terminal success.
+struct MaiConversationLiveSnapshot {
+    std::string requestId;
+    std::vector<MaiConversationMessage> messages;
+    std::vector<std::string> removedMessageIds;
+    MaiConversationActivity activity;
 };
 struct MaiConversationInputReceipt {
     std::string requestId;
@@ -162,8 +198,9 @@ struct MaiConversationFailure {
 using MaiConversationEventBody =
     std::variant<MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta,
                  MaiConversationMessageRemoved, MaiConversationHistoryResult, MaiConversationToolPage,
-                 MaiConversationApproval, MaiConversationQuestion, MaiConversationInputReceipt,
-                 MaiConversationTurnOutcome, MaiConversationFailure>;
+                 MaiConversationApproval, MaiConversationQuestion, MaiConversationQuestionRemoved,
+                 MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
+                 MaiConversationActivity, MaiConversationLiveSnapshot>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;

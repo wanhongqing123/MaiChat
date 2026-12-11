@@ -30,8 +30,10 @@ use tokio::sync::mpsc;
 use crate::MaichatAgentCommands;
 use crate::MaichatEngine;
 use crate::host_model::MaichatModel;
+use crate::live::LiveProjection;
 pub use crate::native_credentials::CredentialCallback;
 use crate::native_credentials::{NativeCredentials, Provider};
+use crate::questions::Questions;
 
 pub const OK: i32 = 0;
 pub const INVALID: i32 = 1;
@@ -79,6 +81,28 @@ enum Command {
         thread_id: String,
         cursor: Option<String>,
         limit: usize,
+    },
+    AnswerQuestion {
+        request_id: String,
+        thread_id: String,
+        question_id: String,
+        answers: Vec<Vec<String>>,
+    },
+    PendingQuestions {
+        request_id: String,
+        thread_id: String,
+    },
+    LiveSnapshot {
+        request_id: String,
+        thread_id: String,
+    },
+    Catalog {
+        request_id: String,
+        cursor: Option<String>,
+    },
+    Resume {
+        request_id: String,
+        thread_id: String,
     },
     Shutdown,
 }
@@ -175,12 +199,132 @@ impl Callback {
 struct Session {
     commands: MaichatAgentCommands,
     pump: JoinHandleGuard,
+    questions: Arc<Questions>,
+    live: Arc<tokio::sync::Mutex<LiveProjection>>,
 }
 struct JoinHandleGuard(tokio::task::JoinHandle<()>);
 impl Drop for JoinHandleGuard {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+// Only the private UI adapter is filtered. The ordinary Rust Core event
+// endpoint remains unchanged. Do not copy raw model/reasoning/hook streams or
+// command output deltas into every GUI queue when the renderer cannot use them.
+fn display_event(event: &codex_protocol::protocol::EventMsg) -> bool {
+    use codex_protocol::items::TurnItem;
+    use codex_protocol::protocol::EventMsg;
+    let public_item = |item: &TurnItem| {
+        matches!(
+            item,
+            TurnItem::UserMessage(_)
+                | TurnItem::AgentMessage(_)
+                | TurnItem::CommandExecution(_)
+                | TurnItem::McpToolCall(_)
+                | TurnItem::DynamicToolCall(_)
+        )
+    };
+    match event {
+        EventMsg::ItemStarted(event) => public_item(&event.item),
+        EventMsg::ItemCompleted(event) => public_item(&event.item),
+        EventMsg::Error(_)
+        | EventMsg::Warning(_)
+        | EventMsg::GuardianWarning(_)
+        | EventMsg::AuthRecoveryStarted(_)
+        | EventMsg::AuthRecoveryCompleted(_)
+        | EventMsg::TurnStarted(_)
+        | EventMsg::TurnComplete(_)
+        | EventMsg::TurnAborted(_)
+        | EventMsg::AgentMessageContentDelta(_)
+        | EventMsg::AgentMessage(_)
+        | EventMsg::UserMessage(_)
+        | EventMsg::TokenCount(_)
+        | EventMsg::ExecCommandBegin(_)
+        | EventMsg::ExecCommandEnd(_)
+        | EventMsg::ExecApprovalRequest(_)
+        | EventMsg::ApplyPatchApprovalRequest(_)
+        | EventMsg::RequestPermissions(_)
+        | EventMsg::RequestUserInput(_)
+        | EventMsg::ElicitationRequest(_)
+        | EventMsg::ElicitationAbandoned(_)
+        | EventMsg::McpStartupUpdate(_)
+        | EventMsg::McpStartupComplete(_)
+        | EventMsg::McpToolCallBegin(_)
+        | EventMsg::McpToolCallEnd(_)
+        | EventMsg::PatchApplyBegin(_)
+        | EventMsg::PatchApplyUpdated(_)
+        | EventMsg::PatchApplyEnd(_)
+        | EventMsg::ThreadSettingsApplied(_)
+        | EventMsg::ThreadQueueChanged(_)
+        | EventMsg::ShutdownComplete => true,
+        _ => false,
+    }
+}
+
+fn install_session(
+    agent: crate::MaichatAgent,
+    request_id: &str,
+    callback: &Arc<Callback>,
+    sessions: &mut HashMap<String, Session>,
+) {
+    let (commands, mut events) = agent.into_parts();
+    let thread_id = commands.thread_id().to_string();
+    callback.send(
+        "session_started",
+        request_id,
+        &thread_id,
+        commands.configured(),
+    );
+    let sink = Arc::clone(&callback);
+    let owner = thread_id.clone();
+    let questions = Arc::new(Questions::default());
+    let pending = Arc::clone(&questions);
+    let live = Arc::new(tokio::sync::Mutex::new(LiveProjection::new(
+        commands.thread_id(),
+    )));
+    let projection = Arc::clone(&live);
+    let prompt_commands = commands.clone();
+    let pump = tokio::spawn(async move {
+        let mut watchers: Vec<JoinHandleGuard> = Vec::new();
+        while let Ok(event) = events.next_event().await {
+            watchers.retain(|watcher| !watcher.0.is_finished());
+            if let codex_protocol::protocol::EventMsg::RequestUserInput(ref request) = event.msg {
+                match pending.bind(&prompt_commands, request).await {
+                    Ok(Some((question, closed))) => {
+                        sink.send("question", "", &owner, &question);
+                        let registry = Arc::clone(&pending);
+                        let target = Arc::clone(&sink);
+                        let thread = owner.clone();
+                        watchers.push(JoinHandleGuard(tokio::spawn(async move {
+                            closed.await;
+                            registry
+                                .remove_closed_and_publish(&question.id, || {
+                                    target.send("question_closed", "", &thread, &question.id);
+                                })
+                                .await;
+                        })));
+                    }
+                    Ok(None) => (),
+                    Err(_) => sink.send("error", "", &owner, "question_binding_failed"),
+                }
+            }
+            let mut display = projection.lock().await;
+            display.observe(&event.msg);
+            if display_event(&event.msg) {
+                sink.send("core_event", "", &owner, event);
+            }
+        }
+    });
+    sessions.insert(
+        thread_id,
+        Session {
+            commands,
+            pump: JoinHandleGuard(pump),
+            questions,
+            live,
+        },
+    );
 }
 
 async fn run(
@@ -246,28 +390,7 @@ async fn run(
                 let result = engine.start(start).await;
                 match result {
                     Ok(agent) => {
-                        let (commands, mut events) = agent.into_parts();
-                        let thread_id = commands.thread_id().to_string();
-                        callback.send(
-                            "session_started",
-                            &request_id,
-                            &thread_id,
-                            commands.configured(),
-                        );
-                        let sink = Arc::clone(&callback);
-                        let owner = thread_id.clone();
-                        let pump = tokio::spawn(async move {
-                            while let Ok(event) = events.next_event().await {
-                                sink.send("core_event", "", &owner, event);
-                            }
-                        });
-                        sessions.insert(
-                            thread_id,
-                            Session {
-                                commands,
-                                pump: JoinHandleGuard(pump),
-                            },
-                        );
+                        install_session(agent, &request_id, &callback, &mut sessions);
                     }
                     _ => callback.send("error", &request_id, "", "session_start_failed"),
                 }
@@ -345,6 +468,99 @@ async fn run(
                     callback.send("error", &request_id, &thread_id, "unknown_thread");
                 }
             }
+            Command::AnswerQuestion {
+                request_id,
+                thread_id,
+                question_id,
+                answers,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    match session.questions.answer(&question_id, answers).await {
+                        Ok(()) => callback.send("accepted", &request_id, &thread_id, ()),
+                        Err(_) => callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "question_no_longer_live_or_invalid",
+                        ),
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::PendingQuestions {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    session
+                        .questions
+                        .publish_snapshot(|question| {
+                            callback.send("question", &request_id, &thread_id, question);
+                        })
+                        .await;
+                    callback.send("pending_questions_complete", &request_id, &thread_id, ());
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::LiveSnapshot {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    let display = session.live.lock().await;
+                    if let Some(snapshot) = display.snapshot() {
+                        callback.send("live_snapshot", &request_id, &thread_id, snapshot);
+                    } else {
+                        callback.send(
+                            "error",
+                            &request_id,
+                            &thread_id,
+                            "live_snapshot_unavailable_resync_required",
+                        );
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
+            Command::Catalog { request_id, cursor } => match engine.catalog(cursor).await {
+                Ok(page) => {
+                    let rows=page.items.into_iter().map(|item| serde_json::json!({
+                            "id":item.thread_id.to_string(), "title":item.name.unwrap_or(item.preview),
+                            "model":item.model, "updated_at_ms":item.updated_at.timestamp_millis(),
+                        })).collect::<Vec<_>>();
+                    callback.send(
+                        "catalog",
+                        &request_id,
+                        "",
+                        serde_json::json!({"items":rows,"next_cursor":page.next_cursor}),
+                    );
+                }
+                Err(_) => callback.send("error", &request_id, "", "catalog_read_failed"),
+            },
+            Command::Resume {
+                request_id,
+                thread_id,
+            } => {
+                if let Some(session) = sessions.get(&thread_id) {
+                    callback.send(
+                        "session_started",
+                        &request_id,
+                        &thread_id,
+                        session.commands.configured(),
+                    );
+                } else if let Ok(id) = codex_protocol::ThreadId::from_string(&thread_id) {
+                    match engine.resume(config.clone(), id).await {
+                        Ok(agent) => install_session(agent, &request_id, &callback, &mut sessions),
+                        Err(_) => {
+                            callback.send("error", &request_id, &thread_id, "session_resume_failed")
+                        }
+                    }
+                } else {
+                    callback.send("error", &request_id, &thread_id, "unknown_thread");
+                }
+            }
             Command::Close {
                 request_id,
                 thread_id,
@@ -378,7 +594,7 @@ pub extern "C" fn maichat_codex_abi_version() -> u32 {
 /// Optional ABI3 feature query. Older ABI3 libraries expose only text/interrupt.
 #[unsafe(no_mangle)]
 pub extern "C" fn maichat_codex_capabilities() -> u64 {
-    1 | 2 | 4 // text send, session interrupt, original paginated history
+    1 | 2 | 4 | 16 | 64 // text, interrupt, history, questions, live display snapshot
 }
 
 pub(crate) fn during_callback<R>(work: impl FnOnce() -> R) -> R {
@@ -401,7 +617,12 @@ fn valid_request(command: &Command) -> bool {
         | Command::Send { request_id, .. }
         | Command::Interrupt { request_id, .. }
         | Command::Close { request_id, .. }
-        | Command::History { request_id, .. } => request_id,
+        | Command::History { request_id, .. }
+        | Command::AnswerQuestion { request_id, .. }
+        | Command::PendingQuestions { request_id, .. }
+        | Command::LiveSnapshot { request_id, .. }
+        | Command::Catalog { request_id, .. }
+        | Command::Resume { request_id, .. } => request_id,
         Command::Shutdown => return false,
     };
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_graphic())

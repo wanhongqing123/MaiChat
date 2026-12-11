@@ -83,6 +83,43 @@ bool capture(AgentSessionList& sidebar, const QString& name) {
 class AgentSessionListScrollBarTest final : public QObject {
     Q_OBJECT
 private slots:
+    void codexCatalogUsesAnIndependentSourceIdentity() {
+        OwnedSidebar fixture;
+        fixture.sidebar.resize(340, 700);
+        fixture.sidebar.show();
+        fixture.sidebar.setCodexSessions({{"original-thread", "Owned Codex thread", "owned-model"}});
+        auto* entries = fixture.sidebar.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
+        auto* create = fixture.sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+        QVERIFY(entries && create);
+        QSignalSpy local(&fixture.sidebar, &AgentSessionList::selected);
+        QSignalSpy codex(&fixture.sidebar, &AgentSessionList::codexSelected);
+        QSignalSpy newCodex(&fixture.sidebar, &AgentSessionList::newCodexSessionRequested);
+        create->click();
+        QCOMPARE(newCodex.size(), 1);
+        const auto clickCodex = [&] {
+            for (int row = 0; row < entries->count(); ++row) {
+                auto* item = entries->item(row);
+                if (item->data(Qt::UserRole + 10).toString() != QStringLiteral("original-thread")) continue;
+                entries->scrollToItem(item);
+                QTest::mouseClick(entries->viewport(), Qt::LeftButton, Qt::NoModifier,
+                                  entries->visualItemRect(item).center());
+                return true;
+            }
+            return false;
+        };
+        QVERIFY(clickCodex());
+        QCOMPARE(codex.size(), 1);
+        QCOMPARE(codex.front().front().toString(), QStringLiteral("original-thread"));
+        QCOMPARE(local.size(), 0);
+        fixture.sidebar.setCurrentCodex(QStringLiteral("original-thread"));
+        fixture.sidebar.refresh();
+        QVERIFY(clickCodex());
+        QCOMPARE(codex.size(), 1); // Refresh must not reopen or change the source.
+        fixture.sidebar.setCurrent(QStringLiteral("original-thread"));
+        QVERIFY(clickCodex());
+        QCOMPARE(codex.size(), 2); // Equal local/backend IDs do not share selection.
+        QCOMPARE(local.size(), 0);
+    }
     void themedScrollbarKeepsNativeScrolling_data() {
         QTest::addColumn<int>("width");
         QTest::addColumn<int>("height");
@@ -132,13 +169,13 @@ private slots:
         QVERIFY(subcontrol(bar, QStyle::SC_ScrollBarSubLine).isEmpty());
         const QRect handle = subcontrol(bar, QStyle::SC_ScrollBarSlider);
         QVERIFY(handle.height() >= UiZoom::s(24));
-        QCOMPARE(renderedColor(bar, handle.center()), QColor(QStringLiteral("#d3dae4")));
+        QCOMPARE(renderedColor(bar, handle.center()), QColor(QStringLiteral("#dedede")));
         // Rounded thumb corners expose the transparent track rather than a square block.
-        QVERIFY(renderedColor(bar, handle.topLeft()) != QColor(QStringLiteral("#d3dae4")));
+        QVERIFY(renderedColor(bar, handle.topLeft()) != QColor(QStringLiteral("#dedede")));
         const QPoint track(bar->width() / 2, handle.bottom() + UiZoom::s(12));
         QCOMPARE(renderedColor(bar, track).alpha(), 0);
         QTest::mouseMove(bar, handle.center());
-        QTRY_COMPARE(renderedColor(bar, handle.center()), QColor(QStringLiteral("#b9c3d1")));
+        QTRY_COMPARE(renderedColor(bar, handle.center()), QColor(QStringLiteral("#b3b3b3")));
         QVERIFY(capture(fixture.sidebar, QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral("-hover")));
 
         auto* create = fixture.sidebar.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));

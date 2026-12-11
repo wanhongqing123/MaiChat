@@ -1,5 +1,12 @@
 #include "agent/DesktopCodexRuntime.h"
 #include "agent/DesktopCodexConversationSource.h"
+#include "agent/DesktopCodexBackend.h"
+#include "ui/ConversationSourceView.h"
+#include "ui/ComposerTextEdit.h"
+#include "markdown/MarkdownLabel.h"
+#include <QPushButton>
+#include <condition_variable>
+#include <mutex>
 #include <QJsonArray>
 #include <httplib.h>
 #include <thread>
@@ -36,6 +43,8 @@ private slots:
     void sourceBudgetRejectsPartialTranscriptUntilReopened();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
     void historyResultDoesNotCrossReopen();
+    void transcriptResyncFailureStillRoutesAnExplicitStop();
+    void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
 };
 void DesktopCodexRuntimeTest::actualModuleDeliversAndRetiresAfterOwnerDeletion() {
     const auto path = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -145,11 +154,19 @@ void DesktopCodexRuntimeTest::sourceHandlesRuntimeOwnerDeletion() {
 }
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer_data() {
     QTest::addColumn<bool>("recoverAfterUnauthorized");
-    QTest::newRow("direct-host-credential") << false;
-    QTest::newRow("401-refresh-through-host-only") << true;
+    QTest::addColumn<bool>("requestQuestion");
+    QTest::addColumn<bool>("localEnvironment");
+    QTest::newRow("direct-host-credential") << false << false << false;
+    QTest::newRow("401-refresh-through-host-only") << true << false << false;
+    QTest::newRow("original-live-question-through-neutral-source") << false << true << false;
+    QTest::newRow("normal-bundled-local-environment") << false << false << true;
 }
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
     QFETCH(bool, recoverAfterUnauthorized);
+    QFETCH(bool, requestQuestion);
+    QFETCH(bool, localEnvironment);
+    const auto helper = qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER");
+    if (localEnvironment && helper.isEmpty()) QSKIP("Requires the real bundled owned executor helper");
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
     auto loading = QtConcurrent::run([library] {
@@ -182,6 +199,33 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
                 "application/json");
             return;
         }
+        if (requestQuestion && index == 0) {
+            const QJsonObject field{
+                {"id", "owned-field"},
+                {"header", "Owned"},
+                {"question", "Choose an owned option"},
+                {"options", QJsonArray{QJsonObject{{"label", "Owned A"}, {"description", "First"}},
+                                       QJsonObject{{"label", "Owned B"}, {"description", "Second"}}}}};
+            const QJsonObject item{
+                {"type", "function_call"},
+                {"id", "owned-ask-item"},
+                {"call_id", "owned-ask-call"},
+                {"name", "request_user_input"},
+                {"arguments",
+                 QString::fromUtf8(
+                     QJsonDocument(QJsonObject{{"questions", QJsonArray{field}}}).toJson(QJsonDocument::Compact))}};
+            QByteArray stream;
+            for (const auto& event :
+                 QJsonArray{QJsonObject{{"type", "response.created"},
+                                        {"response", QJsonObject{{"id", "owned-question-response"}}}},
+                            QJsonObject{{"type", "response.output_item.done"}, {"item", item}},
+                            QJsonObject{{"type", "response.completed"},
+                                        {"response", QJsonObject{{"id", "owned-question-response"}}}}})
+                stream += "data: " + QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact) + "\n\n";
+            response.set_content(stream.toStdString(), "text/event-stream");
+            return;
+        }
+        if (requestQuestion && !rawBody.contains("Owned B")) correctRequest.store(false);
         const std::string sse =
             "data: {\"type\":\"response.created\",\"response\":{\"id\":\"owned-response\"}}\n\n"
             "data: "
@@ -203,10 +247,16 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     });
     QTemporaryDir home, workspace;
     QVERIFY(home.isValid() && workspace.isValid());
-    QFile environments(home.filePath("environments.toml"));
-    QVERIFY(environments.open(QIODevice::WriteOnly));
-    environments.write("default=\"none\"\ninclude_local=false\n");
-    environments.close();
+    if (!localEnvironment) {
+        QFile environments(home.filePath("environments.toml"));
+        QVERIFY(environments.open(QIODevice::WriteOnly));
+        environments.write("default=\"none\"\ninclude_local=false\n");
+        environments.close();
+    }
+    QFile config(home.filePath("config.toml"));
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    config.write("[features]\nrespect_system_proxy=false\n");
+    config.close();
     const QByteArray poison = "{\"OPENAI_API_KEY\":\"owned-login-poison\"}";
     QFile legacy(home.filePath("auth.json"));
     QVERIFY(legacy.open(QIODevice::WriteOnly));
@@ -244,13 +294,14 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         }
         return QJsonObject{};
     };
-    QVERIFY(runtime->start({{"storage_directory", home.path()},
-                            {"workspace", workspace.path()},
-                            {"account_generation", 88},
-                            {"model", QJsonObject{{"id", "owned-qt-model"},
-                                                  {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
-                                                  {"wire_api", "responses"}}}},
-                           credentials));
+    QJsonObject nativeOptions{{"storage_directory", home.path()},
+                              {"workspace", workspace.path()},
+                              {"account_generation", 88},
+                              {"model", QJsonObject{{"id", "owned-qt-model"},
+                                                    {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
+                                                    {"wire_api", "responses"}}}};
+    if (localEnvironment) nativeOptions.insert("helper_executable", helper);
+    QVERIFY(runtime->start(nativeOptions, credentials));
     QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("ready").isEmpty(), 15000);
     QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-start"}}));
     QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("session_started").isEmpty(), 15000);
@@ -260,7 +311,12 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     bool answer = false, completed = false;
     std::string receiptMessage, userMessage;
     std::vector<MaiConversationHistoryResult> historyPages;
+    MaiConversationQuestion question;
+    bool questionClosed = false;
     source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* q = std::get_if<MaiConversationQuestion>(&event.body)) question = *q;
+        if (const auto* closed = std::get_if<MaiConversationQuestionRemoved>(&event.body))
+            questionClosed |= closed->questionId == question.questionId;
         if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) historyPages.push_back(*page);
         if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
             QCOMPARE(receipt->requestId, std::string("owned-input"));
@@ -274,16 +330,26 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body))
             completed |= outcome->state == MaiConversationTurnState::Completed;
     });
+    QTRY_VERIFY_WITH_TIMEOUT(source.capabilities().send, 5000);
     source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
+    if (requestQuestion) {
+        QVERIFY(source.capabilities().questions);
+        QTRY_VERIFY_WITH_TIMEOUT(!question.questionId.empty(), 15000);
+        QVERIFY(question.questionId != "owned-ask-call");
+        QCOMPARE(question.fields.size(), std::size_t(1));
+        QCOMPARE(question.fields.front().id, std::string("owned-field"));
+        source.dispatch({scope, "owned-answer", MaiConversationQuestionAnswer{question.questionId, {{"Owned B"}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(questionClosed, 15000);
+    }
     QTRY_VERIFY_WITH_TIMEOUT(completed, 20000);
     QVERIFY(answer);
     QVERIFY(!receiptMessage.empty());
     QCOMPARE(receiptMessage, userMessage);
     QVERIFY(correctRequest.load());
     QVERIFY(acquisitions.load() > 0);
-    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized ? 2 : 1);
+    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion ? 2 : 1);
     QCOMPARE(refreshes.load(), recoverAfterUnauthorized ? 1 : 0);
-    if (qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
+    if (!requestQuestion && qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
         QVERIFY(runtime->supportsHistory());
         QVERIFY(source.capabilities().history);
         source.dispatch({scope, "owned-history-first", MaiConversationHistoryRead{{}, 1}});
@@ -303,6 +369,46 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     legacy.close();
     source.close();
     runtime.reset();
+    QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+    // Recreate the account backend, not just its visible transcript. Catalog and
+    // replay come from the original durable store; no second model request or
+    // history copied from this view is involved.
+    auto freshCredentials = std::make_shared<MaiCodexCredentialBridge>(
+        88, [] { return std::string("owned-unused-on-history-read"); },
+        [](bool, const std::atomic<bool>& cancel) { return !cancel.load(); });
+    DesktopCodexBackend::Configuration owner;
+    owner.account = "owned";
+    owner.libraryPath = library;
+    owner.credentials = freshCredentials;
+    owner.options = nativeOptions;
+    auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
+    QSignalSpy catalog(backend.get(), &DesktopCodexBackend::sessionsChanged);
+    QSignalSpy restored(backend.get(), &DesktopCodexBackend::sessionReady);
+    QSignalSpy backendErrors(backend.get(), &DesktopCodexBackend::failed);
+    backend->start();
+    QTRY_VERIFY_WITH_TIMEOUT(catalog.size() > 0, 15000);
+    const auto containsOriginal = [&] {
+        for (const auto& session : backend->sessions())
+            if (session.id == nativeThread) return true;
+        return false;
+    };
+    QVERIFY(containsOriginal());
+    QVERIFY(backend->resumeSession(QString::fromStdString(nativeThread)));
+    QTRY_COMPARE_WITH_TIMEOUT(restored.size(), 1, 15000);
+    QCOMPARE(restored.front().front().toString().toStdString(), nativeThread);
+    ConversationSourceView sharedView;
+    sharedView.setSource(backend->source(QString::fromStdString(nativeThread)), {"codex", "owned", nativeThread});
+    const auto hasOriginalAnswer = [&] {
+        for (auto* widget : sharedView.findChildren<QWidget*>())
+            if (auto* row = dynamic_cast<ConversationMessageView*>(widget))
+                if (row->logicalMessageId() == "owned-qt-answer") return true;
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(hasOriginalAnswer(), 10000);
+    QCOMPARE(backendErrors.size(), 0);
+    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion ? 2 : 1);
+    sharedView.detachSource();
+    backend.reset();
     QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
 }
 void DesktopCodexRuntimeTest::sourceBudgetRejectsPartialTranscriptUntilReopened() {
@@ -405,5 +511,193 @@ void DesktopCodexRuntimeTest::historyResultDoesNotCrossReopen() {
     runtime.eventReady(QJsonDocument(packets.first().toObject()).toJson());
     QTRY_COMPARE_WITH_TIMEOUT(currentPages, 1, 5000);
 }
-QTEST_GUILESS_MAIN(DesktopCodexRuntimeTest)
+void DesktopCodexRuntimeTest::transcriptResyncFailureStillRoutesAnExplicitStop() {
+    DesktopCodexRuntime runtime({});
+    DesktopCodexConversationSource source(runtime, "owned", "thread");
+    const MaiConversationScope scope{{"codex", "owned", "thread"}, 1};
+    std::vector<std::string> failures;
+    source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) failures.push_back(failure->code);
+    });
+    runtime.errorCode(QStringLiteral("owned_delivery_failure"));
+    source.dispatch({scope, "owned-send", MaiConversationSend{"Owned", {}, {}}});
+    QCOMPARE(failures.back(), std::string("source_resync_required"));
+    source.dispatch({scope, "owned-stop", MaiConversationInterrupt{}});
+    // This runtime has no native handle: reaching its not-queued result proves
+    // Stop passed the failed-transcript gate. Real Core cancellation is covered
+    // separately by the live-question Stop control, never faked here.
+    QCOMPARE(failures.back(), std::string("not_queued"));
+}
+void DesktopCodexRuntimeTest::reopeningAnActiveThreadKeepsTextGeneratedWhileAway() {
+    const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
+    if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned native library");
+    struct Gate {
+        std::mutex mutex;
+        std::condition_variable changed;
+        int allowed = 1, written = 0;
+    } gate;
+    const auto allow = [&](int stage) {
+        {
+            std::lock_guard<std::mutex> lock(gate.mutex);
+            gate.allowed = stage;
+        }
+        gate.changed.notify_all();
+    };
+    std::atomic<int> requests{0};
+    httplib::Server server;
+    server.Post("/v1/responses", [&](const httplib::Request&, httplib::Response& response) {
+        ++requests;
+        auto stage = std::make_shared<int>(0);
+        response.set_chunked_content_provider("text/event-stream", [&, stage](std::size_t, httplib::DataSink& sink) {
+            const int next = ++*stage;
+            {
+                std::unique_lock<std::mutex> lock(gate.mutex);
+                if (!gate.changed.wait_for(lock, std::chrono::seconds(20), [&] { return gate.allowed >= next; }))
+                    return false;
+            }
+            QJsonArray events;
+            if (next == 1) {
+                events = {QJsonObject{{"type", "response.created"},
+                                      {"response", QJsonObject{{"id", "owned-stream-response"}}}},
+                          QJsonObject{{"type", "response.output_item.added"},
+                                      {"output_index", 0},
+                                      {"item", QJsonObject{{"id", "owned-stream-item"},
+                                                           {"type", "message"},
+                                                           {"role", "assistant"},
+                                                           {"content", QJsonArray{}}}}},
+                          QJsonObject{{"type", "response.output_text.delta"},
+                                      {"item_id", "owned-stream-item"},
+                                      {"output_index", 0},
+                                      {"content_index", 0},
+                                      {"delta", "Owned prefix "}}};
+            } else if (next == 2) {
+                events = {QJsonObject{{"type", "response.output_text.delta"},
+                                      {"item_id", "owned-stream-item"},
+                                      {"output_index", 0},
+                                      {"content_index", 0},
+                                      {"delta", "middle "}}};
+            } else {
+                events = {QJsonObject{{"type", "response.output_text.delta"},
+                                      {"item_id", "owned-stream-item"},
+                                      {"output_index", 0},
+                                      {"content_index", 0},
+                                      {"delta", "tail"}},
+                          QJsonObject{{"type", "response.output_item.done"},
+                                      {"item", QJsonObject{{"id", "owned-stream-item"},
+                                                           {"type", "message"},
+                                                           {"role", "assistant"},
+                                                           {"content", QJsonArray{QJsonObject{
+                                                                           {"type", "output_text"},
+                                                                           {"text", "Owned prefix middle tail"}}}}}}},
+                          QJsonObject{{"type", "response.completed"},
+                                      {"response", QJsonObject{{"id", "owned-stream-response"}}}}};
+            }
+            QByteArray bytes;
+            for (const auto& event : events)
+                bytes += "data: " + QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact) + "\n\n";
+            const bool written = sink.write(bytes.constData(), std::size_t(bytes.size()));
+            {
+                std::lock_guard<std::mutex> lock(gate.mutex);
+                gate.written = next;
+            }
+            if (next == 3) sink.done();
+            return written;
+        });
+    });
+    const auto port = server.bind_to_any_port("127.0.0.1");
+    QVERIFY(port > 0);
+    std::thread worker([&] { server.listen_after_bind(); });
+    const auto stopServer = qScopeGuard([&] {
+        allow(3);
+        server.stop();
+        worker.join();
+    });
+    QTemporaryDir home, workspace;
+    QVERIFY(home.isValid() && workspace.isValid());
+    QFile environments(home.filePath("environments.toml"));
+    QVERIFY(environments.open(QIODevice::WriteOnly));
+    environments.write("default=\"none\"\ninclude_local=false\n");
+    environments.close();
+    QFile config(home.filePath("config.toml"));
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    config.write("[features]\nrespect_system_proxy=false\n");
+    config.close();
+    DesktopCodexBackend::Configuration owner;
+    owner.libraryPath = library;
+    owner.account = "owned";
+    owner.credentials = std::make_shared<MaiCodexCredentialBridge>(
+        123, [] { return std::string("owned-stream-key"); },
+        [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); });
+    owner.options = {{"storage_directory", home.path()},
+                     {"workspace", workspace.path()},
+                     {"account_generation", 123},
+                     {"model", QJsonObject{{"id", "owned-model"},
+                                           {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
+                                           {"wire_api", "responses"}}}};
+    auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
+    std::shared_ptr<MaiConversationSource> observer;
+    const auto cleanup = qScopeGuard([&] {
+        allow(3);
+        if (observer) observer->close();
+        backend.reset();
+        QElapsedTimer timer;
+        timer.start();
+        while (DesktopCodexRuntime::pendingShutdownCount() && timer.elapsed() < 15000) QTest::qWait(10);
+        if (DesktopCodexRuntime::pendingShutdownCount()) {
+            home.setAutoRemove(false);
+            workspace.setAutoRemove(false);
+        }
+    });
+    QSignalSpy started(backend.get(), &DesktopCodexBackend::sessionReady);
+    backend->start();
+    QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
+    QVERIFY(backend->createSession());
+    QTRY_COMPARE_WITH_TIMEOUT(started.size(), 1, 15000);
+    const auto a = started.front().front().toString();
+    observer = backend->source(a);
+    MaiConversationBinding observing;
+    const auto observingScope = observing.activate({"codex", "owned", a.toStdString()});
+    bool middleObserved = false;
+    observer->open(observingScope, [&](MaiConversationEvent event) {
+        if (const auto* delta = std::get_if<MaiConversationTextDelta>(&event.body))
+            middleObserved |= delta->text.find("middle") != std::string::npos;
+    });
+    ConversationSourceView view;
+    view.resize(900, 700);
+    view.show();
+    view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(editor && send);
+    editor->setPlainText("Owned stream prompt");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    const auto body = [&]() -> MarkdownLabel* {
+        for (auto* widget : view.findChildren<QWidget*>())
+            if (auto* row = dynamic_cast<ConversationMessageView*>(widget))
+                if (row->logicalMessageId() == "owned-stream-item")
+                    return row->findChild<MarkdownLabel*>("messageMarkdownView");
+        return nullptr;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(body() && body()->markdown() == "Owned prefix ", 15000);
+    QVERIFY(backend->createSession());
+    QTRY_COMPARE_WITH_TIMEOUT(started.size(), 2, 15000);
+    const auto b = started.back().front().toString();
+    QVERIFY(a != b);
+    view.setSource(backend->source(b), {"codex", "owned", b.toStdString()});
+    allow(2);
+    QTRY_VERIFY_WITH_TIMEOUT(middleObserved, 15000);
+    QVERIFY(backend->resumeSession(a));
+    QTRY_COMPARE_WITH_TIMEOUT(started.size(), 3, 15000);
+    view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
+    const auto hasAwayText = [&] { return body() && body()->markdown() == "Owned prefix middle "; };
+    QTest::qWait(250);
+    if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_STREAM_REOPEN_CAPTURE"); !capture.isEmpty())
+        QVERIFY(view.grab().save(capture));
+    QTRY_VERIFY_WITH_TIMEOUT(hasAwayText(), 1500);
+    allow(3);
+    QTRY_VERIFY_WITH_TIMEOUT(body() && body()->markdown() == "Owned prefix middle tail", 15000);
+    QCOMPARE(requests.load(), 1);
+}
+QTEST_MAIN(DesktopCodexRuntimeTest)
 #include "DesktopCodexRuntimeTest.moc"

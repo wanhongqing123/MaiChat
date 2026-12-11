@@ -4,7 +4,9 @@
 
 #include <QFutureWatcher>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QThread>
+#include <QUuid>
 #include <QtConcurrent>
 #include <type_traits>
 
@@ -34,10 +36,11 @@ DesktopCodexConversationSource::~DesktopCodexConversationSource() {
 }
 MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const {
     MaiConversationCapabilities result;
-    result.send = true;
+    result.send = !waitingSnapshot_ && !deliveryFailed_;
     result.interrupt = true;
-    result.history = runtime_ && runtime_->supportsHistory();
-    // Approval/question/tool-detail bindings remain unavailable; never offer
+    result.history = result.send && runtime_ && runtime_->supportsHistory();
+    result.questions = result.send && runtime_ && runtime_->supportsQuestions();
+    // Approval/tool-detail bindings remain unavailable; never offer
     // controls that silently dispatch to an unrelated MaiAgent/IM source.
     return result;
 }
@@ -51,12 +54,36 @@ void DesktopCodexConversationSource::open(const MaiConversationScope& scope, Eve
     handler_ = std::move(handler);
     sequence_ = 0;
     deliveryFailed_ = false;
+    waitingSnapshot_ = runtime_ && runtime_->supportsLiveSnapshot();
+    snapshotRequest_ = "snapshot-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+    QPointer<DesktopCodexConversationSource> guard(this);
+    const auto activation = activation_;
+    const auto installedScope = scope_;
     publish(capabilities());
+    if (!guard || activation != activation_ || !same(installedScope, scope_) || !handler_) return;
+    if (waitingSnapshot_) {
+        if (!runtime_ ||
+            !runtime_->dispatch(
+                {{"command", "live_snapshot"}, {"request_id", text(snapshotRequest_)}, {"thread_id", text(thread_)}})) {
+            waitingSnapshot_ = false;
+            deliveryFailed_ = true;
+            publish(MaiConversationFailure{snapshotRequest_, "source_resync_required", "Live baseline unavailable"});
+        }
+    } else
+        requestPendingQuestions();
+}
+void DesktopCodexConversationSource::requestPendingQuestions() {
+    if (runtime_ && handler_ && capabilities().questions)
+        runtime_->dispatch({{"command", "pending_questions"},
+                            {"request_id", QString("pending-%1").arg(scope_.generation)},
+                            {"thread_id", text(thread_)}});
 }
 void DesktopCodexConversationSource::close() {
     Q_ASSERT(thread() == QThread::currentThread());
     ++activation_;
     handler_ = {};
+    waitingSnapshot_ = false;
+    snapshotRequest_.clear();
     pending_.clear();
     pendingBytes_ = 0;
 }
@@ -70,8 +97,12 @@ void DesktopCodexConversationSource::publish(MaiConversationEventBody body) {
 void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
     Q_ASSERT(thread() == QThread::currentThread());
     if (!handler_ || !same(command.scope, scope_) || command.requestId.empty()) return;
-    if (deliveryFailed_) {
+    if (deliveryFailed_ && !std::holds_alternative<MaiConversationInterrupt>(command.body)) {
         publish(MaiConversationFailure{command.requestId, "source_resync_required", "Backend delivery unavailable"});
+        return;
+    }
+    if (waitingSnapshot_ && !std::holds_alternative<MaiConversationInterrupt>(command.body)) {
+        publish(MaiConversationFailure{command.requestId, "source_sync_pending", "Live baseline is pending"});
         return;
     }
     QJsonObject request{{"request_id", text(command.requestId)}, {"thread_id", text(thread_)}};
@@ -94,6 +125,17 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 request.insert("cursor",
                                value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
                 request.insert("limit", int(value.limit));
+            } else if constexpr (std::is_same_v<Body, MaiConversationQuestionAnswer>) {
+                supported = capabilities().questions && !value.questionId.empty();
+                request.insert("command", "answer_question");
+                request.insert("question_id", text(value.questionId));
+                QJsonArray answers;
+                for (const auto& field : value.answers) {
+                    QJsonArray values;
+                    for (const auto& answer : field) values.append(text(answer));
+                    answers.append(values);
+                }
+                request.insert("answers", answers);
             } else {
                 supported = false;
             }
@@ -136,6 +178,33 @@ void DesktopCodexConversationSource::parseNext() {
                 if (activation == activation_ && same(scope, scope_) && handler_) {
                     QPointer<DesktopCodexConversationSource> guard(this);
                     for (const auto& event : events) {
+                        if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
+                            if (!waitingSnapshot_ || snapshot->requestId != snapshotRequest_) continue;
+                            waitingSnapshot_ = false;
+                            publish(capabilities());
+                            if (!guard) return;
+                            if (activation != activation_ || !same(scope, scope_) || !handler_) break;
+                            publish(*snapshot);
+                            if (!guard) return;
+                            if (activation != activation_ || !same(scope, scope_) || !handler_) break;
+                            requestPendingQuestions();
+                            continue;
+                        }
+                        if (waitingSnapshot_) {
+                            const auto* failure = std::get_if<MaiConversationFailure>(&event.body);
+                            if (!failure ||
+                                (failure->code != "source_resync_required" && failure->requestId != snapshotRequest_))
+                                continue;
+                            waitingSnapshot_ = false;
+                            deliveryFailed_ = true;
+                            ++activation_;
+                            pending_.clear();
+                            pendingBytes_ = 0;
+                            publish(MaiConversationFailure{snapshotRequest_, "source_resync_required",
+                                                           "Live baseline unavailable"});
+                            if (!guard) return;
+                            break;
+                        }
                         if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body);
                             failure && failure->code == "source_resync_required") {
                             ++activation_;

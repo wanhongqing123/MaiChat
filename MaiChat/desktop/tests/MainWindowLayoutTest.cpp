@@ -2,8 +2,11 @@
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <httplib.h>
 #include "MaiSqliteStore.h"
+#include "MaiMemoryStore.h"
 #include "markdown/TypographyTokens.h"
 #include "ui/UiPalette.h"
+#include "ui/ConversationSourceView.h"
+#include "ui/ComposerTextEdit.h"
 
 #include <QAbstractButton>
 #include <QBuffer>
@@ -324,6 +327,8 @@ private slots:
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
     void agentSessionSwitchReusesTheExistingPage();
+    void sourcePageSurvivesUnrelatedRegistrarRefresh();
+    void registrarRefreshDiscardsADifferentAccountSourcePage();
     void ordinaryImSwitchMeasuresItsOwnRenderingPath();
     void agentCaptureStopEntryLivesAboveBothConversationPanes();
     void agentCommonCaptureStopSurvivesSessionAndOwnerPageChanges();
@@ -2744,6 +2749,101 @@ void MainWindowLayoutTest::ordinaryImSwitchMeasuresItsOwnRenderingPath() {
     }
 }
 
+namespace {
+class OwnedProtocolPageSource final : public MaiConversationSource {
+public:
+    EventHandler handler;
+    MaiConversationScope scope;
+    std::uint64_t sequence = 0;
+    int closes = 0;
+    MaiConversationCapabilities capabilities() const override {
+        MaiConversationCapabilities value;
+        value.send = true;
+        return value;
+    }
+    void open(const MaiConversationScope& value, EventHandler receive) override {
+        scope = value;
+        handler = std::move(receive);
+        sequence = 0;
+        handler({scope, ++sequence, capabilities()});
+    }
+    void dispatch(MaiConversationCommand) override {}
+    void close() override {
+        ++closes;
+        handler = {};
+    }
+    void body(const std::string& value) {
+        MaiConversationMessage message;
+        message.id = "owned-original-message";
+        message.parts.push_back({"owned-original-part", MaiConversationPartKind::Text, value});
+        if (handler) handler({scope, ++sequence, std::move(message)});
+    }
+};
+}  // namespace
+void MainWindowLayoutTest::sourcePageSurvivesUnrelatedRegistrarRefresh() {
+    const QString owner = QStringLiteral("source-registrar-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto hash = QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto ownedRoot = QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(hash));
+    QVERIFY(!QFileInfo::exists(ownedRoot));
+    const auto cleanup = qScopeGuard([dataRoot, ownedRoot, hash] {
+        if (!QFileInfo::exists(ownedRoot)) return;
+        const auto canonical = QFileInfo(ownedRoot).canonicalFilePath();
+        QVERIFY(canonical == QDir(dataRoot).canonicalPath() + QStringLiteral("/Agent/Accounts/") + hash);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(), 3000);
+    });
+    RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    auto* view = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    QVERIFY(view);
+    auto source = std::make_shared<OwnedProtocolPageSource>();
+    view->setSource(source, {"codex", owner.toStdString(), "owned-original-thread"});
+    auto* stack = qobject_cast<QStackedWidget*>(view->parentWidget());
+    QVERIFY(stack);
+    stack->setCurrentWidget(view);
+    auto* editor = view->findChild<ComposerTextEdit*>(QStringLiteral("conversationSourceComposer"));
+    QVERIFY(editor);
+    editor->setPlainText(QStringLiteral("Owned retained draft"));
+    source->body("Owned before refresh");
+    QTRY_VERIFY(view->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView")));
+    QPointer<MarkdownLabel> body = view->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"));
+    window.setMediaServiceAccessProvider([] { return QPair<QString, QString>{}; });
+    QCOMPARE(window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel")), view);
+    QCOMPARE(source->closes, 0);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("Owned retained draft"));
+    QVERIFY(body);
+    source->body("Owned after refresh");
+    QTRY_COMPARE(body->markdown(), QStringLiteral("Owned after refresh"));
+    QCOMPARE(qobject_cast<QStackedWidget*>(view->parentWidget())->currentWidget(), view);
+}
+void MainWindowLayoutTest::registrarRefreshDiscardsADifferentAccountSourcePage() {
+    const QString owner = QStringLiteral("source-account-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto hash = QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto ownedRoot = QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(hash));
+    QVERIFY(!QFileInfo::exists(ownedRoot));
+    const auto cleanup = qScopeGuard([dataRoot, ownedRoot, hash] {
+        if (!QFileInfo::exists(ownedRoot)) return;
+        const auto canonical = QFileInfo(ownedRoot).canonicalFilePath();
+        QVERIFY(canonical == QDir(dataRoot).canonicalPath() + QStringLiteral("/Agent/Accounts/") + hash);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(), 3000);
+    });
+    RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    QPointer<ConversationSourceView> old =
+        window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    QVERIFY(old);
+    auto source = std::make_shared<OwnedProtocolPageSource>();
+    old->setSource(source, {"codex", "different-owned-account", "owned-original-thread"});
+    window.setMediaServiceAccessProvider([] { return QPair<QString, QString>{}; });
+    QVERIFY(!old);
+    QCOMPARE(source->closes, 1);
+    auto* current = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    QVERIFY(current);
+    QVERIFY(current->identity().accountId.empty());
+    QVERIFY(!current->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView")));
+}
+
 void MainWindowLayoutTest::agentSessionSwitchReusesTheExistingPage() {
     ScopedMessageHeaderFont productFonts;
     QTemporaryDir workspace;
@@ -2824,11 +2924,17 @@ void MainWindowLayoutTest::agentSessionSwitchReusesTheExistingPage() {
         };
         QVERIFY(clickSession(ids[0]));
         QCoreApplication::processEvents();
-        QPointer<QPushButton> original;
+        QPointer<ConversationMessageView> original;
         const QString lastId = QStringLiteral("msg_%1_0039").arg(ids[0]);
-        for (QPushButton* quote : panel->findChildren<QPushButton*>(QStringLiteral("agentQuoteAction")))
-            if (quote->isVisible() && quote->property("messageId").toString() == lastId) original = quote;
-        QVERIFY(original);
+        // Common rows expose actions through their leased host menu, not the
+        // removed agentQuoteAction button. Observe the actual retained body.
+        const auto findOriginal = [&] {
+            for (auto* widget : panel->findChildren<QWidget*>())
+                if (auto* row = dynamic_cast<ConversationMessageView*>(widget))
+                    if (row->isVisible() && row->logicalMessageId() == lastId) original = row;
+            return !original.isNull();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findOriginal(), 5000);
         QVERIFY(clickSession(ids[1]));
         QCoreApplication::processEvents();
         QVERIFY(clickSession(ids[2]));
