@@ -504,3 +504,30 @@ or release asset was operated. This is not optimized release or Windows proof.
 Remaining task work includes host model selection/configuration metadata and
 the remaining source integration/target-platform acceptance; these results
 do not make the whole embedding task complete.
+
+
+### Host model semantics (2026-12-12)
+
+Fork4eae620652a4d95570611183fe4b9d7bfdf5c749 is now flat-pinned. The native
+startup applies the selected MaiChat model's effort, supported efforts, context
+window and image capability after the original Codex config loader. The
+original models manager receives that selected metadata, preserving original
+Core prompts/tools. This also fixes an evidence-backed boundary: setting only
+Config.model_context_window is insufficient because the original unknown-model
+metadata caps it at272000. The owned1048576-token catalog control checks the
+actual model max, not merely the requested override. An unconfirmed extra
+reasoning.summary key is not inferred from effort support. Missing host effort
+does not reuse a stale Codex file choice. The backend title now reads its actual
+fixed configuration, not a later self-Agent default.
+
+SDK20/0 includes real direct supplier requests asserting high effort and no
+unconfirmed summary parameter, plus the separate file-default/actual model
+metadata control. Normal flat-source App build0; real bundled library/helper
+Qt source/host15/0/10547ms verifies the same effort over actual requests. Two
+owned registrar controls4/0/975ms preserve the same view/owner and discard a
+different account. These do not claim dynamic model/provider switching: that
+work remains open and must bind each original root to its own host credentials,
+without replacing another running root or sending a provider the wrong key.
+No C++ MaiAgent Core, version, release asset, actual user App or paid supplier
+was changed/operated. New fork root-credential work is still uncommitted and is
+not included in this pinned checkpoint or these test counts.

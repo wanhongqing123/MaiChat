@@ -36,6 +36,7 @@ public:
     bool hasFailed() const;
     bool canRetryStart() const;
     QString account() const;
+    QString configuredModel() const;
 
 signals:
     void readyChanged(bool ready);

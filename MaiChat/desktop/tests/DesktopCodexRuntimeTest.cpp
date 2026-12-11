@@ -193,7 +193,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         const auto expected =
             recoverAfterUnauthorized && index > 0 ? "Bearer owned-qt-refreshed-key" : "Bearer owned-qt-supplier-key";
         if (request.get_header_value("Authorization") != expected ||
-            body.value("model").toString() != "owned-qt-model" || rawBody.contains("owned-qt-supplier-key") ||
+            body.value("model").toString() != "owned-qt-model" ||
+            body.value("reasoning").toObject().value("effort").toString() != "high" || rawBody.contains("owned-qt-supplier-key") ||
             rawBody.contains("owned-qt-refreshed-key") || rawBody.contains("owned-login-poison") ||
             rawBody.contains("owned-env-must-not-be-used"))
             correctRequest.store(false);
@@ -335,7 +336,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
                               {"account_generation", 88},
                               {"model", QJsonObject{{"id", "owned-qt-model"},
                                                     {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
-                                                    {"wire_api", "responses"}}}};
+                                                    {"wire_api", "responses"},
+                                                    {"reasoning_effort", "high"}, {"context_window", 1048576}}}};
     if (localEnvironment) nativeOptions.insert("helper_executable", helper);
     QVERIFY(runtime->start(nativeOptions, credentials));
     QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("ready").isEmpty(), 15000);
@@ -478,6 +480,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     owner.credentials = freshCredentials;
     owner.options = nativeOptions;
     auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
+    QCOMPARE(backend->configuredModel(), QStringLiteral("owned-qt-model"));
     QSignalSpy catalog(backend.get(), &DesktopCodexBackend::sessionsChanged);
     QSignalSpy restored(backend.get(), &DesktopCodexBackend::sessionReady);
     QSignalSpy backendErrors(backend.get(), &DesktopCodexBackend::failed);

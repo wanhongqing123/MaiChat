@@ -5925,12 +5925,17 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
       QStringLiteral("maichat-codex-helper"));
 #endif
+  QJsonArray reasoningEfforts;
+  for (const auto& effort : maiReasoningEffortsForModel(info->model))
+    reasoningEfforts.append(QString::fromStdString(effort));
   config.options = {{"storage_directory", QDir(accountRoot).absoluteFilePath(QStringLiteral("Codex"))},
                     {"workspace", QDir(accountRoot).absoluteFilePath(QStringLiteral("Workspace"))},
                     {"helper_executable", helper},
                     {"account_generation", qint64(agentControllerGeneration_)},
                     {"model", QJsonObject{{"id", model.modelName}, {"base_url", model.baseUrl},
-                                          {"wire_api", "responses"}}}};
+                                          {"wire_api", "responses"}, {"reasoning_effort", model.reasoningEffort},
+                                          {"context_window", qint64(info->contextLimits.contextWindowTokens)},
+                                          {"reasoning_efforts", reasoningEfforts}, {"supports_images", info->supportsImages}}}};
   config.credentials = std::move(credentials);
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);
   connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
@@ -5946,7 +5951,9 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   connect(codexBackend_, &DesktopCodexBackend::sessionReady, this, [this, owner](const QString& thread) {
     if (!codexOpenPending_ || app_.chatState().ownerUserId() != owner) return;
     codexOpenPending_ = false;
-    codexPanel_->setTitle(QStringLiteral("Codex · %1").arg(loadAgentModelConfig(modelApiKeys_).modelName));
+    // This engine retains its original host route while another local session
+    // changes model. Never label it with a later self-Agent default.
+    codexPanel_->setTitle(QStringLiteral("Codex · %1").arg(codexBackend_->configuredModel()));
     codexPanel_->setSource(codexBackend_->source(thread), {"codex", owner.toStdString(), thread.toStdString()});
     agentSessions_->setCurrentCodex(thread);
     agentPanelStack_->setCurrentWidget(codexPanel_);

@@ -31,6 +31,9 @@ bool DesktopCodexBackend::canRetryStart() const {
 QString DesktopCodexBackend::account() const {
     return configuration_.account;
 }
+QString DesktopCodexBackend::configuredModel() const {
+    return configuration_.options.value("model").toObject().value("id").toString();
+}
 const std::vector<MaiConversationSessionInfo>& DesktopCodexBackend::sessions() const {
     return sessions_;
 }
