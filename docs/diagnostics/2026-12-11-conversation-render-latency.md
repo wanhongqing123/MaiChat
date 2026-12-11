@@ -163,6 +163,21 @@ safe or that permission/question regressions are universally green. A separate
 ready-page A/B/A case verifies the original pending-question ID and real answer;
 it does not replace or erase the failing immediate-answer case.
 
+Final verification removed all diagnostic source overlays and the owned input
+probe header from the reused consumer. Normal App build/deployment/PE checks
+passed at merged source `85a3c5c4917beb68c1074eb66e5e66bb3c1304a8`:
+`maichat.exe` 191,829,504 bytes, SHA256
+`5a81e0164f955ba58cf3aa62432a66a55efadd85006b5bbe513bd12014ee0684`.
+Creator/Row/Remote exact-source runs passed 21/0, 65/0/1 opt-in skip and 47/0.
+After the paging-fixture correction, source
+`bd241ce7846c530095dfc8f67743c223f95b884f` changes only tests/documentation;
+all six product file blobs remain identical. Rebuilt Local and session tests
+then passed Local 7/0, cache/history 20/0 and ready-page QA 12/0. IM 18/0,
+MarkdownLabel 15/0, MarkdownView 39/0 and MarkdownLayout 27/0 also passed.
+These receipts are `latency-exact-*`; the task-local `final-evidence.json`
+records source IDs, binary hashes and product blob equality. No test probes
+remain in tracked consumer sources, and unrelated Qt/skill work was preserved.
+
 Owned HWND-only IM and rich Creator recordings were captured and their frames
 inspected. They use fake source content and synthetic wheel/key events. The
 initial recording wait and idle baseline are explicit; recording timings are
