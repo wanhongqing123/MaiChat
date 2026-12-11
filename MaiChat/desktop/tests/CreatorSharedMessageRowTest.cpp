@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QUuid>
 
 #include <memory>
@@ -129,7 +130,9 @@ std::unique_ptr<MaiSessionStore> ownedStore(const QString &workspace, bool toolR
         tool.tool = index == 4 ? "write_stdin" : "exec_command";
         tool.callId = "call_owned_run_" + std::to_string(index);
         tool.state = MaiToolState::Completed;
-        tool.input = "Owned input; no execution";
+        tool.input = index == 3
+                         ? "{\"cmd\":\"printf OWNED_COMMAND\",\"workdir\":\"/owned/requested\",\"yield_time_ms\":15000}"
+                         : "Owned input; no execution";
         tool.output = "Owned output; no execution";
         message.parts.push_back({"prt_owned_run_" + std::to_string(index), tool, 2001 + index});
       }
@@ -172,6 +175,7 @@ struct RemoteFixture {
   QTemporaryDir directory;
   bool toolRun = false;
   QList<QJsonObject> fieldReads;
+  QString responseInput;
   explicit RemoteFixture(bool tools = false) : toolRun(tools) {}
   QJsonObject requestedOwner;
   int reads = 0;
@@ -184,9 +188,49 @@ struct RemoteFixture {
       return false;
     if (toolRun) {
       panel.setToolDetailScope("owned-run-account", 7);
-      panel.setCommandHandler([this](const QJsonObject&, const QJsonObject& command, RemoteAgentPanel::Completion done) {
-        if (command.value("action") == "get_tool_detail") fieldReads.append(command);
-        done({}); // owned transport observation only; no SDK/model/tool is executed
+      panel.setCommandHandler([this](const QJsonObject &owner,
+                                     const QJsonObject &command,
+                                     RemoteAgentPanel::Completion done) {
+        if (command.value("action") != "get_tool_detail") {
+          done({});
+          return;
+        }
+        fieldReads.append(command);
+        if (responseInput.isEmpty()) {
+          done({});
+          return;
+        }
+        const QString field = command.value("field").toString();
+        const QString text = field == "input"    ? responseInput
+                             : field == "output" ? QStringLiteral("Owned output")
+                                                 : QString();
+        const int bytes = text.toUtf8().size();
+        const QJsonObject result{{"ok", true},
+                                 {"requestId", command.value("requestId")},
+                                 {"sessionId", owner.value("id")},
+                                 {"messageId", command.value("messageId")},
+                                 {"partId", command.value("partId")},
+                                 {"callId", "call_owned_run_3"},
+                                 {"tool", "exec_command"},
+                                 {"state", "completed"},
+                                 {"field", field},
+                                 {"detailRevision", command.value("detailRevision")},
+                                 {"offset", command.value("offset")},
+                                 {"sourceBytesRead", bytes},
+                                 {"totalBytes", bytes},
+                                 {"hasMore", false},
+                                 {"nextOffset", 0},
+                                 {"textIsValidUtf8", true},
+                                 {"text", text}};
+        done({});
+        const auto id = command.value("requestId");
+        QTimer::singleShot(0, &panel, [this, owner, id, result] {
+          panel.receivePayload(owner, "event",
+                               {{"type", "command_result"},
+                                {"command_id", id},
+                                {"request_id", id},
+                                {"result", result}});
+        });
       });
     }
     panel.setHistoryHandler([this](const QJsonObject &owner,
@@ -302,6 +346,8 @@ private slots:
   void remoteCreatorMountsConcreteSharedRows();
   void localCompletedRowsHaveNoLegacyFooters();
   void remoteCompletedRowsHaveNoLegacyFooters();
+  void toolCardMatchesImPresentation_data();
+  void toolCardMatchesImPresentation();
   void localCreatorCoalescesSixRealToolParts();
   void remoteCreatorCoalescesSixRealToolParts();
 };
@@ -413,6 +459,109 @@ void CreatorSharedMessageRowTest::remoteCreatorCoalescesSixRealToolParts() {
     parts.insert(read.value("partId").toString());
   }
   QCOMPARE(parts, QSet<QString>{QStringLiteral("prt_owned_run_3")});
+}
+
+
+void CreatorSharedMessageRowTest::toolCardMatchesImPresentation_data() {
+  QTest::addColumn<bool>("remote");
+  QTest::addColumn<int>("aspect");
+  for (int aspect = 0; aspect < 4; ++aspect) {
+    QTest::newRow(qPrintable(QStringLiteral("local-%1").arg(aspect)))
+        << false << aspect;
+    QTest::newRow(qPrintable(QStringLiteral("remote-%1").arg(aspect)))
+        << true << aspect;
+  }
+}
+void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
+  QFETCH(bool, remote);
+  QFETCH(int, aspect);
+  const QString input = QStringLiteral("{\"cmd\":\"printf "
+                                       "OWNED_COMMAND\",\"workdir\":\"/owned/"
+                                       "requested\",\"yield_time_ms\":15000}");
+  auto verify = [&](QWidget &panel) {
+    auto *view = panel.findChild<MarkdownView *>();
+    QVERIFY(view);
+    if (aspect == 0) {
+      QCOMPARE(view->theme().viewMargin, UiZoom::s(28));
+      return;
+    }
+    checkOwnedSixToolRun(panel);
+    AgentToolDetailRow *selected = nullptr;
+    for (auto *widget : panel.findChildren<QWidget *>())
+      if (auto *detail = dynamic_cast<AgentToolDetailRow *>(widget);
+          detail && detail->property("sourceToolPartId") == "prt_owned_run_3")
+        selected = detail;
+    QVERIFY(selected);
+    auto *fields = selected->findChild<QWidget *>("remoteAgentToolFields");
+    QVERIFY(fields);
+    QTRY_VERIFY(selected->findChild<QWidget *>("remoteAgentToolFields")
+                    ->isVisibleTo(&panel));
+    QTest::qWait(
+        50); // Let the actual timeline assign the expanded field geometry.
+    if (aspect == 1) {
+      QLabel *field = nullptr;
+      for (auto *label :
+           selected->findChildren<QLabel *>("remoteAgentToolFieldText"))
+        if (label->property("detailField") == "input")
+          field = label;
+      QVERIFY(field);
+      QTRY_VERIFY(field->parentWidget()->width() > 20 &&
+                  field->parentWidget()->height() > 5);
+      // Capture the host surface: grabbing a transparent section alone
+      // omits the ancestor's gray background and paints palette white.
+      const QPixmap frame = panel.grab();
+      const QPoint point = field->parentWidget()->mapTo(
+          &panel, QPoint(field->parentWidget()->width() - 4,
+                         field->parentWidget()->height() / 2));
+      QVERIFY(panel.rect().contains(point));
+      const QColor color = frame.toImage().pixelColor(
+          qRound(point.x() * frame.devicePixelRatio()),
+          qRound(point.y() * frame.devicePixelRatio()));
+      qInfo() << "owned command field background" << color;
+      QCOMPARE(color, QColor(245, 245, 245));
+    } else if (aspect == 2) {
+      QLabel *field = nullptr;
+      for (auto *label :
+           selected->findChildren<QLabel *>("remoteAgentToolFieldText"))
+        if (label->property("detailField") == "input")
+          field = label;
+      QVERIFY(field);
+      QTRY_VERIFY(field->text().contains("OWNED_COMMAND"));
+      QCOMPARE(
+          field->text(),
+          QStringLiteral(
+              "printf OWNED_COMMAND\n\n{\n    \"yield_time_ms\": 15000\n}"));
+    } else {
+      auto *label = selected->findChild<QLabel *>("remoteAgentToolDetail");
+      QVERIFY(label);
+      QVERIFY2(label->text().startsWith("Shell"), qPrintable(label->text()));
+    }
+    const QString capture =
+        qEnvironmentVariable("MAICHAT_COMMAND_PARITY_CAPTURE_DIR");
+    if (!capture.isEmpty()) {
+      QVERIFY(QDir().mkpath(capture));
+      QVERIFY(panel.grab().save(capture + QStringLiteral("/%1-%2.png")
+                                              .arg(remote ? "remote" : "local")
+                                              .arg(aspect)));
+    }
+  };
+  if (!remote) {
+    LocalFixture fixture(true);
+    QVERIFY(fixture.open());
+    verify(fixture.panel);
+    MaiMessage original;
+    QVERIFY(fixture.controller.agent().getMessage(
+        kSession.toStdString(), kAssistant.toStdString(), original));
+    for (const auto &part : original.parts)
+      if (part.id == "prt_owned_run_3")
+        QCOMPARE(QString::fromStdString(std::get<MaiToolPart>(part.body).input),
+                 input);
+  } else {
+    RemoteFixture fixture(true);
+    fixture.responseInput = input;
+    QVERIFY(fixture.open());
+    verify(fixture.panel);
+  }
 }
 
 int main(int argc, char **argv) {

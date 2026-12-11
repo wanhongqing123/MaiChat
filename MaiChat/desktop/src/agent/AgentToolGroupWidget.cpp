@@ -68,6 +68,10 @@ private:
     bool expanded_ = false;
 };
 
+QString agentToolDisplayName(const QString& tool) {
+    return isShellProcessTool(tool) ? QStringLiteral("Shell") : tool;
+}
+
 QString agentToolStateText(const QString& state) {
     const QString value = state.trimmed().toLower();
     if (value == QStringLiteral("pending")) return QStringLiteral("等待授权");

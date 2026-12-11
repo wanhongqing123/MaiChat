@@ -2338,7 +2338,8 @@ void MainWindow::buildUi() {
   messageContainer_->setObjectName(QStringLiteral("messageContainer"));
   messageLayout_ = new QVBoxLayout(messageContainer_);
   messageLayout_->setObjectName(QStringLiteral("messageLayout"));
-  messageLayout_->setContentsMargins(28, 22, 28, 22);
+  const int messageInset = ConversationMessageView::timelineHorizontalInset();
+  messageLayout_->setContentsMargins(messageInset, 22, messageInset, 22);
   messageLayout_->setSpacing(14);
   messageScroll_->setWidget(messageContainer_);
   connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::valueChanged, this, [this](int value) {

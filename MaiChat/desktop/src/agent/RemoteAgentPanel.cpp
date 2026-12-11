@@ -589,7 +589,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
     }
     setObjectName(QStringLiteral("remoteAgentPanel"));
-    UiPalette::setStyleSheet(this, QStringLiteral("background:#ffffff;"));
+    // The host page must not override shared tool-detail child backgrounds.
+    UiPalette::setStyleSheet(this, QStringLiteral("QWidget#remoteAgentPanel{background:#ffffff;}"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -779,7 +780,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         [this] { ++runtime_->historyScrollRevision; });
     runtime_->view->setContextMenuPresentation(MessageContextMenu::presentMarkdownMenu);
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
-    conversationTheme.viewMargin = UiZoom::s(48);
+    conversationTheme.viewMargin = ConversationMessageView::timelineHorizontalInset();
     runtime_->view->setTheme(conversationTheme);
     layout->addWidget(runtime_->view, 1);
     runtime_->requests = new QWidget(this);
@@ -1920,7 +1921,7 @@ bool RemoteAgentPanel::eventFilter(QObject* watched, QEvent* event) {
         for (const auto& binding : runtime_->messageRows)
             if (binding.row)
                 binding.row->setAvailableWidth(
-                    qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+                    qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset()));
     if (runtime_->view && watched == runtime_->view->viewport() && event->type() == QEvent::Wheel)
         ++runtime_->historyScrollRevision;
     return QWidget::eventFilter(watched, event);
@@ -3104,7 +3105,7 @@ void RemoteAgentPanel::renderMessages() {
                 presentation.message.status =
                     outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
                 presentation.availableWidth =
-                    qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48));
+                    qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
                 for (const auto& value : segment.source.value(QStringLiteral("parts")).toArray()) {
                     const auto part = value.toObject();
                     if (part.value(QStringLiteral("kind")) == QStringLiteral("quote")) {
@@ -3391,7 +3392,7 @@ void RemoteAgentPanel::rebindSharedMessageRows() {
     for (const auto& item : runtime_->messageRows.keys()) {
         if (const auto row = runtime_->messageRows.value(item).row)
             row->setAvailableWidth(
-                qMax(1, runtime_->view->viewport()->width() - 2 * UiZoom::s(48)));
+                qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset()));
         bindSharedMessageRow(item);
     }
 }

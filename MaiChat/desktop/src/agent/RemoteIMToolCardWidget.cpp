@@ -177,7 +177,7 @@ void RemoteIMToolCardWidget::setPresentation(const ConversationToolPresentation&
 }
 void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentation& value) {
     presentation_ = value;
-    const QString name = value.displayName.isEmpty() ? value.toolName : value.displayName;
+    const QString name = value.displayName.isEmpty() ? agentToolDisplayName(value.toolName) : value.displayName;
     fullTitle_ =
         (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
     refreshSummary();

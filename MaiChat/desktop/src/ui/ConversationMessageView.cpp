@@ -408,6 +408,10 @@ QWidget* ConversationMessageView::createQuoteBlock(QWidget* parent) {
     return block;
 }
 
+int ConversationMessageView::timelineHorizontalInset() {
+    return UiZoom::s(28);
+}
+
 ConversationMessageView::ConversationMessageView(Presentation presentation, Actions actions, QWidget* parent)
     : QWidget(parent), presentation_(std::move(presentation)), actions_(std::move(actions)) {
     const RemoteIMMessage& message = presentation_.message;

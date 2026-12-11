@@ -190,7 +190,7 @@ ConversationToolPresentation AgentToolDetailRow::project(const QJsonObject& tool
     result.messageId = tool.value(QStringLiteral("messageId")).toString();
     result.partId = tool.value(QStringLiteral("id")).toString();
     result.toolName = tool.value(QStringLiteral("tool")).toString();
-    result.displayName = commandTool(result.toolName) ? QStringLiteral("Shell") : result.toolName;
+    result.displayName = agentToolDisplayName(result.toolName);
     result.state = presentation.contains(QStringLiteral("state"))
                        ? presentation.value(QStringLiteral("state")).toString()
                        : tool.value(QStringLiteral("state")).toString();
@@ -273,7 +273,7 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
 }
 
 void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
-    QString name = tool.value(QStringLiteral("tool")).toString().trimmed();
+    QString name = agentToolDisplayName(tool.value(QStringLiteral("tool")).toString().trimmed());
     if (name.isEmpty()) name = QStringLiteral("工具");
     QString detail = metadataShowsIdentity_ ? name + QStringLiteral(" · ") +
         agentToolStateText(tool.value(QStringLiteral("state")).toString()) : QString{};

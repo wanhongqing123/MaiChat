@@ -24,6 +24,8 @@ class DesktopAudioPlayback;
 // media decoding uses MessageImageLoader. Width must be set before first paint.
 class ConversationMessageView final : public QWidget {
 public:
+    // Timeline hosts share the ordinary IM inset, including UI zoom.
+    static int timelineHorizontalInset();
     enum class ApprovalState { Available, Sending, Sent, Resolved, AutoDeclined };
     enum class AttachmentState { Pending, Ready, Failed };
     struct Quote {

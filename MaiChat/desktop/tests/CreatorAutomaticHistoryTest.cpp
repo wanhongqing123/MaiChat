@@ -31,6 +31,7 @@
 #include "MaiSessionStore.h"
 #include "agent/AgentChatPanel.h"
 #include "agent/RemoteIMToolCardWidget.h"
+#include "agent/AgentToolDetailRow.h"
 #include "ui/DesktopAudioPlayback.h"
 #include "CreatorMessageRowTestHelpers.h"
 #include "agent/AgentController.h"
@@ -45,6 +46,20 @@ QString messageId(const QString& session, int index) {
 
 QString partId(const QString& session, int index) {
     return QStringLiteral("part_") + messageId(session, index);
+}
+
+void expandOwnedToolMember(RemoteIMToolCardWidget& card, const QString& part) {
+    // The outer run lists members; only the selected real part reads fields.
+    // Keep the canonical I/O/lease controls on that actual user interaction.
+    AgentToolDetailRow* selected = nullptr;
+    for (auto* widget : card.findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+            detail && detail->property("sourceToolPartId").toString() == part)
+            selected = detail;
+    QVERIFY(selected);
+    auto* button = selected->findChild<QPushButton*>("remoteAgentToolDisclosure");
+    QVERIFY(button);
+    button->click();
 }
 
 struct ReadGate {
@@ -1132,6 +1147,7 @@ void CreatorAutomaticHistoryTest::typedToolFieldsUseTheBackgroundCanonicalReader
     fixture.gate->armMessage(fixture.first, ownerMessage);
     const auto release = qScopeGuard([&] { fixture.gate->release(); });
     QTest::mouseClick(card->disclosureButton(), Qt::LeftButton);
+    expandOwnedToolMember(*card, toolPart);
     QTRY_VERIFY(fixture.gate->entered.load());
     if (action == QStringLiteral("switch"))
         panel->openSession(fixture.second);
@@ -1214,6 +1230,7 @@ void CreatorAutomaticHistoryTest::commandPreviewCannotRestoreAnOlderCanonicalRev
     fixture.gate->armMessage(fixture.first, message);
     const auto release = qScopeGuard([&] { fixture.gate->release(); });
     card->disclosureButton()->click();
+    expandOwnedToolMember(*card, part);
     QTRY_VERIFY(fixture.gate->entered.load());
     auto& changed = std::get<MaiToolPart>(source.parts.back().body);
     changed.output = R"({"chunk_id":"owned_new","output":"NEW_OWNED_STDOUT\n"})";
