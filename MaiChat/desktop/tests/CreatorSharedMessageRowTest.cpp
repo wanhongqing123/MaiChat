@@ -16,6 +16,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QDynamicPropertyChangeEvent>
+#include <QSignalSpy>
+#include <QScopeGuard>
 #include <QUuid>
 
 #include <memory>
@@ -346,8 +349,12 @@ private slots:
   void remoteCreatorMountsConcreteSharedRows();
   void localCompletedRowsHaveNoLegacyFooters();
   void remoteCompletedRowsHaveNoLegacyFooters();
+  void localColdOwnerDoesNotStampItsIntermediateText();
+  void unchangedCompletionDoesNotClearAndRestoreTheSameTimestamp();
   void toolCardMatchesImPresentation_data();
   void toolCardMatchesImPresentation();
+  void collapsedRunsCreateFieldsOnlyForTheChosenMember_data();
+  void collapsedRunsCreateFieldsOnlyForTheChosenMember();
   void localCreatorCoalescesSixRealToolParts();
   void remoteCreatorCoalescesSixRealToolParts();
 };
@@ -462,6 +469,66 @@ void CreatorSharedMessageRowTest::remoteCreatorCoalescesSixRealToolParts() {
 }
 
 
+namespace {
+class OwnedTimestampObserver final : public QObject {
+public:
+  QWidget* root = nullptr;
+  QString source;
+  int changes = 0;
+  int nonempty = 0;
+  bool eventFilter(QObject* object, QEvent* event) override {
+    if (event->type() == QEvent::DynamicPropertyChange &&
+        static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "messageTimestamp") {
+      auto* body = dynamic_cast<MarkdownLabel*>(object);
+      if (body && root->isAncestorOf(body) && body->markdown() == source) {
+        ++changes;
+        nonempty += !body->property("messageTimestamp").toString().isEmpty();
+      }
+    }
+    return false;
+  }
+};
+}
+
+void CreatorSharedMessageRowTest::localColdOwnerDoesNotStampItsIntermediateText() {
+  LocalFixture fixture(true);
+  OwnedTimestampObserver observer;
+  observer.root = &fixture.panel;
+  observer.source = kAssistantSource;
+  qApp->installEventFilter(&observer);
+  const auto detach = qScopeGuard([&] { qApp->removeEventFilter(&observer); });
+  QVERIFY(fixture.open());
+  auto* view = fixture.panel.findChild<MarkdownView*>();
+  QTRY_VERIFY(view->contains("prt_owned_z_tail"));
+  QCOMPARE(observer.nonempty, 0); // The full owner already declares a later visible tail.
+}
+
+void CreatorSharedMessageRowTest::unchangedCompletionDoesNotClearAndRestoreTheSameTimestamp() {
+  LocalFixture fixture;
+  QSignalSpy ready(&fixture.panel, &AgentChatPanel::historyPageReady);
+  QVERIFY(fixture.open());
+  QTRY_COMPARE(ready.size(), 1);
+  auto* row = concreteRow(fixture.panel, kAssistant);
+  QVERIFY(row);
+  auto* body = row->findChild<MarkdownLabel*>("messageMarkdownView");
+  QVERIFY(body);
+  const QString timestamp = body->property("messageTimestamp").toString();
+  QVERIFY(!timestamp.isEmpty());
+  OwnedTimestampObserver observer;
+  observer.root = &fixture.panel;
+  observer.source = kAssistantSource;
+  qApp->installEventFilter(&observer);
+  const auto detach = qScopeGuard([&] { qApp->removeEventFilter(&observer); });
+  QSignalSpy refreshed(&fixture.panel, &AgentChatPanel::sessionListChanged);
+  // Redeliver completion metadata for an already-completed owned store. The
+  // real handler still performs its canonical worker read; no turn is executed.
+  emit fixture.controller.turnFinished(kSession);
+  QTRY_COMPARE(refreshed.size(), 1);
+  QCOMPARE(concreteRow(fixture.panel, kAssistant), row);
+  QCOMPARE(body->property("messageTimestamp").toString(), timestamp);
+  QCOMPARE(observer.changes, 0);
+}
+
 void CreatorSharedMessageRowTest::toolCardMatchesImPresentation_data() {
   QTest::addColumn<bool>("remote");
   QTest::addColumn<int>("aspect");
@@ -559,6 +626,78 @@ void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
   } else {
     RemoteFixture fixture(true);
     fixture.responseInput = input;
+    QVERIFY(fixture.open());
+    verify(fixture.panel);
+  }
+}
+
+
+void CreatorSharedMessageRowTest::
+    collapsedRunsCreateFieldsOnlyForTheChosenMember_data() {
+  QTest::addColumn<bool>("remote");
+  QTest::newRow("local") << false;
+  QTest::newRow("remote") << true;
+}
+void CreatorSharedMessageRowTest::
+    collapsedRunsCreateFieldsOnlyForTheChosenMember() {
+  QFETCH(bool, remote);
+  const auto verify = [](QWidget &panel) {
+    QTRY_COMPARE(
+        panel.findChildren<QPushButton *>("agentToolGroupDisclosure").size(),
+        1);
+    auto *outer = panel.findChild<QPushButton *>("agentToolGroupDisclosure");
+    auto *card = dynamic_cast<RemoteIMToolCardWidget *>(outer->parentWidget());
+    QVERIFY(card);
+    QCOMPARE(card->detailCount(), 1);
+    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
+    outer->click();
+    QCOMPARE(card->detailCount(), 6);
+    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 0);
+    AgentToolDetailRow *selected = nullptr;
+    for (auto *widget : card->findChildren<QWidget *>())
+      if (auto *detail = dynamic_cast<AgentToolDetailRow *>(widget);
+          detail && detail->property("sourceToolPartId") == "prt_owned_run_3")
+        selected = detail;
+    QVERIFY(selected);
+    auto *member =
+        selected->findChild<QPushButton *>("remoteAgentToolDisclosure");
+    QVERIFY(member);
+    member->click();
+    QTRY_COMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(),
+                 1);
+    auto *fields = selected->findChild<QWidget *>("remoteAgentToolFields");
+    QVERIFY(fields);
+    QTRY_VERIFY(fields->isVisibleTo(&panel));
+    QLabel *input = nullptr;
+    for (auto *label :
+         selected->findChildren<QLabel *>("remoteAgentToolFieldText"))
+      if (label->property("detailField") == "input")
+        input = label;
+    QVERIFY(input);
+    QTRY_VERIFY(input->text().contains("OWNED_COMMAND"));
+    input->setSelection(0, qMin(2, input->text().size()));
+    const QString selection = input->selectedText();
+    member->click();
+    outer->click();
+    outer->click();
+    member->click();
+    QTRY_VERIFY(fields->isVisibleTo(&panel));
+    QCOMPARE(selected->findChild<QWidget *>("remoteAgentToolFields"), fields);
+    QCOMPARE(input->selectedText(), selection);
+    QCOMPARE(card->findChildren<QWidget *>("remoteAgentToolFields").size(), 1);
+  };
+  if (remote) {
+    RemoteFixture fixture(true);
+    fixture.responseInput =
+        QStringLiteral("{\"cmd\":\"printf OWNED_COMMAND\"}");
+    QVERIFY(fixture.open());
+    verify(fixture.panel);
+    QTRY_COMPARE(fixture.fieldReads.size(), 3);
+    for (const auto &read : fixture.fieldReads)
+      QCOMPARE(read.value("partId").toString(),
+               QStringLiteral("prt_owned_run_3"));
+  } else {
+    LocalFixture fixture(true);
     QVERIFY(fixture.open());
     verify(fixture.panel);
   }

@@ -346,9 +346,11 @@ void MarkdownLabel::ensureLayout(qreal width) {
     if (runtime_->layoutWorthCaching && runtime_->laidOutWidth >= 0) {
         auto owned = std::make_unique<MarkdownLayout>(std::move(runtime_->layout));
         runtime_->layout = MarkdownLayout();
+        // A painted layout must return under the same font key used by lookup.
         MarkdownLayoutCache::put(runtime_->document.source(), runtime_->noteText,
                                  runtime_->notePixelSize, runtime_->noteColor.rgba(),
-                                 runtime_->laidOutWidth, runtime_->theme.zoom, std::move(owned));
+                                 runtime_->laidOutWidth, runtime_->theme.zoom, std::move(owned),
+                                 runtime_->theme.bodyFamily + QLatin1Char('\n') + runtime_->theme.codeFamily);
         runtime_->laidOutWidth = -1;
     }
     runtime_->layoutWorthCaching = false;

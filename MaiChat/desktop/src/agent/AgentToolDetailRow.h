@@ -41,7 +41,13 @@ public:
     void setMessageActions(const ConversationMessageActions::Callbacks& actions);
 
 private:
+    // Collapsed runs retain metadata, not an unused tree of field widgets.
+    // Materialize once when its host explicitly opens this member. Expanded
+    // retained pages still need full geometry even while their window is hidden.
+    void ensureFields();
     void refreshMetadata(const QJsonObject& tool);
+    std::function<bool()> current_;
+    ConversationMessageActions::Callbacks messageActions_;
     QJsonObject tool_;
     QLabel* metadata_ = nullptr;
     bool metadataShowsIdentity_ = true;

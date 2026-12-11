@@ -39,6 +39,7 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownCodeCopyButtons.h"
 #include "markdown/MarkdownLayout.h"
+#include "markdown/MarkdownLayoutCache.h"
 #include "markdown/MarkdownView.h"
 #include <QSignalSpy>
 #include "ui/ConversationMessageActions.h"
@@ -61,6 +62,9 @@ private slots:
     void textKeepsItsIdentityRawSourceAndInlineTime();
     void timelineDividersFollowRealMessageBoundaries();
     void toolRunKeepsRealPartRoutingAndLazyDetails();
+    void toolMemberCallbackKeepsItsIdAfterReplacingTheRun();
+    void incomingTextDoesNotShapeAnUnknownDefaultWidth();
+    void paintedWidthRoundTripRetainsItsFontCacheIdentity();
     void shortChineseTimeKeepsItsMeasuredLine_data();
     void shortChineseTimeKeepsItsMeasuredLine();
     void attachmentCaptionOwnsInlineTime();
@@ -1300,6 +1304,81 @@ void ConversationMessageViewTest::timelineDividersFollowRealMessageBoundaries() 
     QVERIFY(!question->property("showMessageDivider").toBool());
     QVERIFY(tool->property("showMessageDivider").toBool());
     QVERIFY(!last->property("showMessageDivider").toBool());
+}
+
+void ConversationMessageViewTest::paintedWidthRoundTripRetainsItsFontCacheIdentity() {
+    MarkdownLayoutCache::clear();
+    const auto reset = qScopeGuard([] { MarkdownLayoutCache::clear(); });
+    MarkdownLabel body;
+    body.setTheme(MarkdownTheme::standard(1, QStringLiteral("sans-serif")));
+    body.setMarkdown(QStringLiteral("Owned cached width 中文\n\n").repeated(10));
+    for (const int width : {600, 800, 600}) {
+        body.resize(width, 400);
+        QVERIFY(body.plainText().contains(QStringLiteral("Owned cached width")));
+    }
+    QCOMPARE(MarkdownLayoutCache::misses(), 2);
+    QCOMPARE(MarkdownLayoutCache::hits(), 1);
+    body.setTheme(MarkdownTheme::standard(1, QStringLiteral("serif")));
+    QVERIFY(!body.plainText().isEmpty());
+    QCOMPARE(MarkdownLayoutCache::misses(), 3); // A different font is a new layout.
+}
+
+void ConversationMessageViewTest::incomingTextDoesNotShapeAnUnknownDefaultWidth() {
+    MarkdownLayoutCache::clear();
+    const auto reset = qScopeGuard([] { MarkdownLayoutCache::clear(); });
+    auto value = textPresentation();
+    value.message.direction = RemoteIMMessageDirection::Incoming;
+    value.message.text = QStringLiteral("Owned wide paragraph 中文排版，不执行命令。\n\n").repeated(20);
+    value.availableWidth = 1000;
+    ConversationMessageView row(value, {});
+    auto* body = row.findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(body);
+    const auto padding = body->parentWidget()->layout()->contentsMargins();
+    QVERIFY(body->heightForWidth(value.availableWidth - padding.left() - padding.right()) > 0);
+    // The incoming column width is known before parsing. Its initial height
+    // must not require shaping once at QWidget's default width and once again
+    // at the actual column width, even before any window is shown.
+    QCOMPARE(MarkdownLayoutCache::misses(), 1);
+}
+
+void ConversationMessageViewTest::toolMemberCallbackKeepsItsIdAfterReplacingTheRun() {
+    const auto run = [](const QString& prefix) {
+        QVector<ConversationToolPresentation> values;
+        for (int i = 0; i < 6; ++i) {
+            ConversationToolPresentation value;
+            value.messageId = "owned-message";
+            value.partId = prefix + QString::number(i);
+            value.toolName = "exec_command";
+            value.state = "completed";
+            values.append(value);
+        }
+        return values;
+    };
+    RemoteIMToolCardWidget card("owned-replacement");
+    card.setInteractionGuard([] { return true; });
+    QVERIFY(card.setPresentations(run("original-part-")));
+    QString observed;
+    card.memberExpansionChanged = [&](const QString& part, bool expanded) {
+        QVERIFY(expanded);
+        QVERIFY(card.setPresentations(run("replacement-part-")));
+        // Replacing the run can release its old storage before the receiver
+        // finishes using this argument. Keep a same-sized unrelated run alive.
+        const auto unrelated = run("unrelated-part-");
+        QCOMPARE(unrelated.size(), 6);
+        observed = part;
+    };
+    card.resize(720, 600);
+    card.show();
+    card.setExpanded(true);
+    AgentToolDetailRow* member = nullptr;
+    for (auto* widget : card.findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget);
+            detail && detail->property("sourceToolPartId") == "original-part-3") member = detail;
+    QVERIFY(member);
+    auto* button = member->findChild<QPushButton*>("remoteAgentToolDisclosure");
+    QVERIFY(button);
+    button->click();
+    QCOMPARE(observed, QStringLiteral("original-part-3"));
 }
 
 void ConversationMessageViewTest::toolRunKeepsRealPartRoutingAndLazyDetails() {

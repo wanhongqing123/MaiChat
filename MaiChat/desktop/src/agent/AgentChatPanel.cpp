@@ -56,6 +56,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QMap>
 #include <QPolygonF>
 #include <QPushButton>
@@ -137,6 +138,9 @@ const char* const kInkSoft = "#737373";
 const char* const kInkFaint = "#a3a3a3";
 const char* const kLine = "#dedede";
 const char* const kLineSoft = "#f0f0f0";
+// Whole source owners stay atomic. Leave frame time for layout/paint rather
+// than making a fixed count of expensive owners block the first visible page.
+constexpr qint64 kHistoryGuiBudgetNs = 8 * 1000 * 1000;
 const char* const kAccent = "#171717";
 const char* const kDanger = "#c62828";
 const QString kComposerVideoPrefix = QStringLiteral("maichat-video:");
@@ -1365,6 +1369,9 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     QList<QPushButton*> effortOptionButtons;
     QList<QPushButton*> policyOptionButtons;
     MarkdownView* view = nullptr;
+    // Synchronous projection scope only; never retained with a conversation
+    // page. Intermediate fragments do not need a temporary trailing timestamp.
+    QString timestampProjectionScope;
     ConversationHistoryTrigger* historyTrigger = nullptr;
     std::shared_ptr<HistoryRead> historyRead;
     QHash<QString, std::shared_ptr<HistoryRead>> preparedHistory;
@@ -3301,13 +3308,20 @@ void AgentChatPanel::reloadFromStore() {
         runtime_->oldestMessage = page.empty() ? QString() : fromUtf8(page.back().id);
         runtime_->historyBeforeMessage = runtime_->oldestMessage;
         runtime_->hasEarlierHistory = page.size() == 40;
-        const std::size_t firstBatch = qMin<std::size_t>(6, page.size());
-        for (std::size_t index = firstBatch; index < page.size(); ++index)
-            runtime_->pendingHistoryIds.append(fromUtf8(page[index].id));
+        const std::size_t maximumFirstBatch = qMin<std::size_t>(6, page.size());
+        for (const auto& message : page)
+            runtime_->pendingHistoryIds.append(fromUtf8(message.id));
         bool active = false;
+        QElapsedTimer firstProjection;
+        firstProjection.start();
         runtime_->view->beginBatchUpdates();
-        for (std::size_t index = firstBatch; index > 0; --index)
-            active |= appendStoredMessage(page[index - 1], read.session);
+        for (std::size_t index = 0; index < maximumFirstBatch; ++index) {
+            // Start with the latest complete owner. recordMessageItem keeps
+            // source order when an older owner is subsequently prepended.
+            runtime_->pendingHistoryIds.removeFirst();
+            active |= appendStoredMessage(page[index], read.session);
+            if (firstProjection.nsecsElapsed() >= kHistoryGuiBudgetNs) break;
+        }
         runtime_->view->endBatchUpdates();
         restoreConversationControls(active);
         refreshModelConfiguration();
@@ -3499,6 +3513,17 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
     const QByteArray fingerprint =
         snapshotFingerprint.isEmpty() ? storedMessageFingerprint(message) : snapshotFingerprint;
     if (message.completed != 0 && runtime_->messageFingerprints.value(messageId) == fingerprint) return false;
+    const QString selected = runtime_->sessionId;
+    const quint64 generation = runtime_->historyGeneration;
+    const QString previousTimestampScope = runtime_->timestampProjectionScope;
+    runtime_->timestampProjectionScope = selected + QChar(0x1f) + QString::number(generation) + QChar(0x1f) + messageId;
+    const QPointer<AgentChatPanel> panel(this);
+    const auto finishTimestamp = qScopeGuard([panel, selected, generation, messageId, previousTimestampScope] {
+        if (!panel || !panel->runtime_) return;
+        panel->runtime_->timestampProjectionScope = previousTimestampScope;
+        if (panel->runtime_->sessionId == selected && panel->runtime_->historyGeneration == generation)
+            panel->refreshMessageTimestamp(messageId);
+    });
     runtime_->messageFingerprints.insert(messageId, fingerprint);
     runtime_->messageShapes.insert(messageId, storedMessageShape(message));
     runtime_->loadedMessageIds.insert(messageId);
@@ -3605,7 +3630,6 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
     if (message.completed != 0)
         appendTextMediaCards(fromUtf8(message.id), textFragments.join(QLatin1Char('\n')),
                              fromUtf8(selectedSession.directory));
-    refreshMessageTimestamp(fromUtf8(message.id));
     return activeAssistantHasVisibleActivity;
 }
 
@@ -3794,7 +3818,7 @@ void AgentChatPanel::applyPendingHistory() {
         }
         // Parsing one complete owner is atomic. Layout at endBatchUpdates may
         // exceed this budget for a single huge table; it is not a frame deadline.
-        if (timer.nsecsElapsed() >= 8 * 1000 * 1000) break;
+        if (timer.nsecsElapsed() >= kHistoryGuiBudgetNs) break;
     }
     profile.mark("authority_projection");
     runtime_->view->endBatchUpdates();
@@ -4292,21 +4316,24 @@ void AgentChatPanel::rebindSharedMessageRows() {
 }
 
 void AgentChatPanel::refreshMessageTimestamp(const QString& messageId) {
+    if (runtime_->timestampProjectionScope == runtime_->sessionId + QChar(0x1f) +
+            QString::number(runtime_->historyGeneration) + QChar(0x1f) + messageId) return;
     QPointer<ConversationMessageView> last;
+    QList<QPointer<ConversationMessageView>> rows;
     for (const auto& item : runtime_->messageItems.value(messageId)) {
         if (!runtime_->view->contains(item)) continue;
         const auto row = runtime_->messageRows.value(item).row;
-        if (row) row->setTimestamp({});
+        if (row) rows.append(row);
         // A later non-message artifact remains the actual tail until its source
         // adapter supplies the common row. Never stamp an earlier body twice.
         if (!runtime_->auxiliaryItems.contains(item)) last = row;
     }
-    if (last) {
-        const auto created = runtime_->messageTimes.value(messageId);
-        last->setTimestamp(
-            created > 0 ? QDateTime::fromMSecsSinceEpoch(created).toString(QStringLiteral("HH:mm"))
-                        : QString());
-    }
+    const auto created = runtime_->messageTimes.value(messageId);
+    const QString timestamp = created > 0 ? QDateTime::fromMSecsSinceEpoch(created).toString(QStringLiteral("HH:mm"))
+                                          : QString();
+    // Match the remote host: assign each final value directly. Clearing and
+    // restoring an unchanged note needlessly invalidates the whole text layout.
+    for (const auto& row : rows) if (row) row->setTimestamp(row == last ? timestamp : QString());
 }
 
 void AgentChatPanel::jumpToSourceMessage(const QString& id) {
