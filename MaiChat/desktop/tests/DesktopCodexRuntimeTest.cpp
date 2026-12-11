@@ -462,6 +462,38 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_TOOL_UI_CAPTURE"); !capture.isEmpty())
             QVERIFY(approvalUi->grab().save(capture));
     }
+    if (!requestApproval && !requestQuestion && !recoverAfterUnauthorized && !localEnvironment) {
+        QTemporaryDir otherHome;
+        QVERIFY(otherHome.isValid());
+        QFile environments(otherHome.filePath("environments.toml"));
+        QVERIFY(environments.open(QIODevice::WriteOnly));
+        environments.write("default=\"none\"\ninclude_local=false\n");
+        environments.close();
+        DesktopCodexBackend::Configuration otherOwner;
+        otherOwner.account = "another-owned-account";
+        otherOwner.libraryPath = library;
+        otherOwner.options = nativeOptions;
+        otherOwner.options.insert("storage_directory", otherHome.path());
+        otherOwner.options.insert("account_generation", 89);
+        otherOwner.credentials = std::make_shared<MaiCodexCredentialBridge>(89,
+            [] { return std::string("owned-unused-other-account"); },
+            [](bool, const std::atomic<bool>&) { return false; });
+        auto separate = std::make_unique<DesktopCodexBackend>(std::move(otherOwner));
+        QSignalSpy listed(separate.get(), &DesktopCodexBackend::sessionsChanged);
+        QSignalSpy errors(separate.get(), &DesktopCodexBackend::failed);
+        separate->start();
+        QTRY_VERIFY_WITH_TIMEOUT(!listed.isEmpty() || !errors.isEmpty(), 15000);
+        QCOMPARE(errors.size(), 0);
+        QVERIFY(separate->isReady());
+        // Both roots are still alive. A temporary codex_home alone must not
+        // let inherited CODEX_SQLITE_HOME expose A's committed thread to B.
+        for (const auto& session : separate->sessions())
+            QVERIFY2(session.id != nativeThread, "another account observed the original thread");
+        QVERIFY(separate->sessions().empty());
+        separate.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+        QCOMPARE(modelRequests.load(), 1);
+    }
     QVERIFY(legacy.open(QIODevice::ReadOnly));
     QCOMPARE(legacy.readAll(), poison);
     legacy.close();

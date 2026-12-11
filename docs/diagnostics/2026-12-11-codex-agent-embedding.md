@@ -531,3 +531,49 @@ without replacing another running root or sending a provider the wrong key.
 No C++ MaiAgent Core, version, release asset, actual user App or paid supplier
 was changed/operated. New fork root-credential work is still uncommitted and is
 not included in this pinned checkpoint or these test counts.
+
+
+### Account storage and actual bundled-library correction (2026-12-12)
+
+Forkcd306af9ddbc4e79b1f4f00a071e37343d5cc512 is flat-pinned, with unchanged
+external dependency identities. Core root admission accepts a host credential
+object without serializing it; children/internal sessions cannot override their
+captured parent's auth. The SDK binds all start/resume configurations to the
+manager's initial account root. One original manager/store serves two real
+supplier roots; the owned control verifies A/B credential routing, B close and
+same-ID resume, three actual requests and exactly two ordinary catalog threads.
+SDK21/0; original Core bound-approval1/0, resumed-parent auth inheritance2/0 and
+hidden-internal1/0. All3204 Core unit cases compile; only those four run here.
+
+The first two-supplier control exposed a separate integration omission: the
+parent process inherited CODEX_SQLITE_HOME, which is independent of codex_home.
+Its catalog unexpectedly included a previous owned-qt-model fixture. Earlier
+temporary-home test receipts remain execution/auth observations; they are not
+account-database-isolation proof. The host now explicitly sets sqlite_home and
+log_dir, checks resolved DB/log roots before init_state_db, and rejects another
+account's otherwise valid configuration. A controlled parent-file test uses an
+owned external SQLite directory: identical new fixture fails the exact home
+assertion before a DB opens, restored code passes; that directory remains empty.
+Initial inherited-environment failures and the controlled red/green are retained.
+No shared ambient DB is removed/rewritten as cleanup.
+
+A packaging check then found compiler output226284080B contained the new guard
+but the App still had its old224952272B library. Cargo's order dependency alone
+did not rerun maichat POST_BUILD when only Rust changed. MaiCodexNative.cmake
+now adds the real library/helper as LINK_DEPENDS inputs, so normal Make/Ninja
+relinks and executes the existing copy/relocation/signing path. This changes no
+project version or release asset. The actual App now contains the guard; both
+child artifacts verify strict signatures and deployment target14.4. The reused
+cache remains explicitly dev-small for Rust, not optimized release acceptance.
+
+The same compiled Qt fixture with the retained old library produces2/1: while
+A remains alive, B sees A's committed original thread. This also reproduces with
+an owned external SQLite directory, without needing ambient data. After normal
+build/deployment, the exact fixture passes; complete bundled host/source15/0/
+10435ms and generic view14/0/239ms pass. The owned external directory's entire
+file inventory/SHA is unchanged across that final run. No actual user window,
+App installation/restart, clipboard or paid supplier was operated. Windows and
+older macOS runtime validation are not borrowed from this Mac control.
+
+Native multi-model route callbacks and the model picker are separate uncommitted
+work. They are not included in this pin or these counts. The task remains OPEN.

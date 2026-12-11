@@ -38,6 +38,12 @@ add_custom_target(maichat_codex_native
   COMMENT "Building pinned in-process Codex engine (no frontend transport)"
   VERBATIM)
 add_dependencies(maichat maichat_codex_native)
+# A target-order dependency alone does not rerun the executable's POST_BUILD
+# deployment when only Cargo outputs change. Track both dynamic artifacts so a
+# Rust-only fix cannot leave the old library/helper inside an otherwise green App.
+set_property(TARGET maichat APPEND PROPERTY LINK_DEPENDS
+  "${_codex_library}"
+  "${MAICHAT_CODEX_TARGET_DIRECTORY}/${MAICHAT_CODEX_CARGO_PROFILE}/${_codex_helper_name}")
 if(APPLE)
   set(_codex_destination "$<TARGET_BUNDLE_DIR:maichat>/Contents/Frameworks")
   set(_codex_notices "$<TARGET_BUNDLE_DIR:maichat>/Contents/Resources/ThirdPartyLicenses")
