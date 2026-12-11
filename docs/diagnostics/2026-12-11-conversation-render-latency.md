@@ -147,7 +147,11 @@ expectation also used 48px rather than the existing shared-row 28px. With these
 fixture corrections, the related ready-page QA passed 12/0 including setup and
 cleanup (`latency-qa-ready2`). One intermediate candidate run retained a real
 test failure from expecting exactly six owners despite the new time budget;
-the latest-prefix and final authoritative metadata assertions are retained.
+the first exact merged-source cache run also retained a fixed-six lower bound
+after a gesture (19/1). Both scheduling expectations now use the admitted
+initial prefix; latest-prefix, page bounds and final authoritative metadata
+assertions are retained. The scroll-anchor fixture waits for its actual anchor
+owner rather than assuming that owner fits the initial time slice.
 
 The third original case, `pendingQuestionIsRestoredOnlyInItsSession`, remains
 unchanged and unresolved: it answers immediately on a restored page and blocks

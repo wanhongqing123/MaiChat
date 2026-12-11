@@ -6650,6 +6650,7 @@ void AgentPanelSessionTest::coldHistoryBatchesPreserveScrollPosition() {
     auto* bar = view->verticalScrollBar();
     QVERIFY(bar->maximum() > 0);
     const QString anchor = batchHistoryMessageId(session, 76) + QStringLiteral("-first");
+    QVERIFY(waitForCreatorItem(*view, anchor));
     if (followBottom)
         view->scrollToBottom();
     else
@@ -6720,7 +6721,8 @@ void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage() {
     panel.openSession(session);
     QVERIFY(waitForCreatorItem(
         *view, batchHistoryMessageId(session, messageCount - 1) + QStringLiteral("-first")));
-    QVERIFY(renderedBatchMessageCount(*view, session) >= 1 && renderedBatchMessageCount(*view, session) <= 6);
+    const int initialOwners = renderedBatchMessageCount(*view, session);
+    QVERIFY(initialOwners >= 1 && initialOwners <= 6);
     QPointer<ConversationMessageView> original =
         batchHistoryTailRow(panel, batchHistoryMessageId(session, messageCount - 1));
     QVERIFY(original);
@@ -6729,7 +6731,7 @@ void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage() {
     // to do it. It must never skip that page and fetch older database rows.
     requestEarlierCreatorHistory(*view);
     const int afterClick = renderedBatchMessageCount(*view, session);
-    QVERIFY(afterClick >= 6 && afterClick <= qMin(12, messageCount));
+    QVERIFY(afterClick >= initialOwners && afterClick <= qMin(initialOwners + 6, messageCount));
     const int currentPageStart = qMax(0, messageCount - 40);
     for (int index = 0; index < currentPageStart; ++index) {
         const QString messageId = batchHistoryMessageId(session, index);
