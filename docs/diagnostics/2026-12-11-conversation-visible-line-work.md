@@ -129,3 +129,22 @@ is also unchanged. No claim is made that the complete stutter report, actual
 Mac input/display timing or all pre-existing failures are resolved. Synthetic
 wheel replay and GUI-thread CPU are not hardware input-to-display FPS. A new
 Skia/unified-list design remains outside this narrow fix.
+
+## Final committed-source verification
+
+Product commit `a501a13dd6769d9e1f018d1545fe04fde0ea13d1` was consumed into
+the reused Windows build after removing all diagnostic source overlays and the
+owned input-probe header. Normal `maichat` build/deployment/PE validation passed.
+Exact-source results: MarkdownView 40/0, MarkdownLabel 15/0, MarkdownLayout 29/0,
+Creator shared Row 21/0, message Row 65/0/1 existing opt-in image skip, Remote
+history 47/0 and Creator history/cache 20/0. These are separate registered runs.
+
+The asynchronous-field fixture correction is test/doc-only commit
+`b8320d3ca179d8b3103a8ee91a019a70fc9cea19`; product source blobs stay identical.
+Normal App/IM-test rebuild passed there, followed by IM 18/0 and ready-page
+question/permission controls 12/0. Final `maichat.exe` is 191,829,504B, SHA256
+`68b4b682bb98b4066d2095d4f25a8d83374cf5381e44a246f3a69e2a9de9c0da`.
+`latency2-exact-*` and `latency2-exact2-*` receipts retain exact source/binary
+identities; task-local `final-evidence.json` lists the individual results.
+The consumer has no tracked diagnostic overlays. Unrelated skill and Qt work
+was preserved. No version, installation, package or public-release asset changed.
