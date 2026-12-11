@@ -256,7 +256,8 @@ private:
     void showCloudDrivePage();
     void showAgentPage();
     void rebuildAgentPage();
-    void ensureCodexBackend(bool createSession);
+    void ensureCodexBackend(bool createSession, const QString& model = {});
+    void chooseNewCodexModel();
     void positionSessionBindingEntry();
     void openSessionBindingDialog();
     void refreshSessionBinding();
@@ -547,6 +548,7 @@ private:
     DesktopCodexBackend* codexBackend_ = nullptr;
     ConversationSourceView* codexPanel_ = nullptr;
     bool codexCreatePending_ = false;
+    QString codexRequestedModel_;
     bool codexOpenPending_ = false;
     DesktopSessionSyncCoordinator* sessionSync_ = nullptr;
     QJsonArray remoteAgentSessions_;

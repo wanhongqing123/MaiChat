@@ -169,6 +169,32 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             if (!id.empty()) emit(MaiConversationQuestionRemoved{id});
             return result;
         }
+        if (kind == "model_configuration") {
+            const auto& payload = envelope.at("payload");
+            MaiConversationModelState state;
+            state.requestId = string(envelope, "request_id");
+            state.modelId = string(payload, "model");
+            state.effort = string(payload, "effort");
+            if (state.modelId.empty() || !payload.at("choices").is_array() || payload.at("choices").size() > 16)
+                return result;
+            for (const auto& value : payload.at("choices")) {
+                MaiConversationModelOption option;
+                option.id = string(value, "id");
+                if (option.id.empty() || option.id.size() > 256 || !value.at("efforts").is_array() ||
+                    value.at("efforts").size() > 16)
+                    return result;
+                for (const auto& effort : value.at("efforts")) {
+                    if (!effort.is_string() || effort.get_ref<const std::string&>().size() > 64) return result;
+                    option.efforts.push_back(effort.get<std::string>());
+                }
+                state.choices.push_back(std::move(option));
+            }
+            if (std::none_of(state.choices.begin(), state.choices.end(),
+                             [&](const auto& choice) { return choice.id == state.modelId; }))
+                return result;
+            emit(std::move(state));
+            return result;
+        }
         if (kind == "tool_page") {
             const auto& payload = envelope.at("payload");
             MaiConversationToolPage page;

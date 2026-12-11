@@ -175,6 +175,8 @@
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopAccountModelClient.h"
+#include "widgets/ActionPopup.h"
 #include "ui/ConversationSourceView.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopSessionImBridge.h"
@@ -1416,6 +1418,10 @@ AgentController::ModelConfig loadAgentModelConfig(
     config.reasoningEffort = QStringLiteral("high");
   config.wire = MaiWireApi::Responses;
   config.baseUrl = QStringLiteral("https://api.deepseek.com");
+  config.glmBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/v1");
+  config.deepseekBaseUrl = config.baseUrl;
+  config.openrouterBaseUrl = QStringLiteral("https://openrouter.ai/api/v1");
+  config.openaiBaseUrl = QStringLiteral("https://api.openai.com/v1");
   config.apiKey = modelKeys.value(QStringLiteral("deepseek"));
   config.glmApiKey = modelKeys.value(QStringLiteral("glm"));
   config.miniMaxApiKey = modelKeys.value(QStringLiteral("minimax"));
@@ -5484,11 +5490,6 @@ void MainWindow::rebuildAgentPage() {
     QMutexLocker lock(&keyState->mutex);
     return keyState->keys.value(QStringLiteral("minimax"));
   };
-  modelConfig.glmBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/v1");
-  modelConfig.deepseekBaseUrl = QStringLiteral("https://api.deepseek.com");
-  modelConfig.openrouterBaseUrl = QStringLiteral("https://openrouter.ai/api/v1");
-  // OpenAI uses the same live provider-key cache as the other account routes.
-  modelConfig.openaiBaseUrl = QStringLiteral("https://api.openai.com/v1");
   modelConfig.arkApiKeyProvider = arkApiKeyProvider_;
   modelConfig.wanCredentialsProvider = wanCredentialsProvider_;
   modelConfig.mediaServiceAccessProvider = mediaServiceAccessProvider_;
@@ -5648,10 +5649,14 @@ void MainWindow::rebuildAgentPage() {
   codexPanel_->setConversationHostBinder(bindMessageHost);
   agentPanelStack_->addWidget(codexPanel_);
   connect(agentSessions_, &AgentSessionList::newCodexSessionRequested, this,
-          [this] { ensureCodexBackend(true); });
+          [this] { chooseNewCodexModel(); });
   connect(agentSessions_, &AgentSessionList::moreCodexSessionsRequested, this,
           [this] { if (codexBackend_) codexBackend_->loadMoreSessions(); });
   connect(agentSessions_, &AgentSessionList::codexSelected, this, [this](const QString& thread) {
+    if (codexCreatePending_ || codexOpenPending_) {
+      showToast(QStringLiteral("正在打开 Codex 对话，请稍后重试"), 13, 2500);
+      return;
+    }
     codexOpenPending_ = true;
     if (!codexBackend_ || !codexBackend_->resumeSession(thread)) {
       codexOpenPending_ = false;
@@ -5864,11 +5869,35 @@ void MainWindow::rebuildAgentPage() {
 // Codex uses the same account model service and common transcript host. The
 // engine is lazy and account-owned; merely opening Creator reads its catalog
 // without creating an empty native session or touching another source's state.
-void MainWindow::ensureCodexBackend(bool createSession) {
+void MainWindow::chooseNewCodexModel() {
+  if (!agentSessions_ || accountDisconnectPending_) return;
+  const auto owner = app_.chatState().ownerUserId();
+  const auto generation = agentControllerGeneration_;
+  QPointer<MainWindow> guard(this);
+  ActionPopup popup(this);
+  MessageContextMenu::applyStyle(popup);
+  for (const auto& model : DesktopAccountModelClient::supportedModels()) {
+    auto* action = popup.addAction(DesktopAccountModelClient::displayName(model));
+    action->setData(model);
+  }
+  auto* anchor = agentSessions_->findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+  const auto point = anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : agentSessions_->mapToGlobal(QPoint(0, 54));
+  auto* chosen = popup.exec(point);
+  if (!guard || !chosen || accountDisconnectPending_ || owner != app_.chatState().ownerUserId() ||
+      generation != agentControllerGeneration_) return;
+  ensureCodexBackend(true, chosen->data().toString());
+}
+
+void MainWindow::ensureCodexBackend(bool createSession, const QString& requestedModel) {
   if (!agentSessions_ || !codexPanel_ || accountDisconnectPending_) return;
   if (createSession) {
+    if (codexCreatePending_ || codexOpenPending_) {
+      showToast(QStringLiteral("正在打开 Codex 对话，请稍后重试"), 13, 2500);
+      return;
+    }
     codexCreatePending_ = true;
     codexOpenPending_ = true;
+    codexRequestedModel_ = requestedModel;
   }
   if (createSession && codexBackend_ && codexBackend_->hasFailed()) {
     if (!codexBackend_->canRetryStart()) {
@@ -5884,8 +5913,10 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   if (codexBackend_) {
     if (codexCreatePending_ && codexBackend_->isReady()) {
       codexCreatePending_ = false;
-      if (!codexBackend_->createSession())
+      if (!codexBackend_->createSession(codexRequestedModel_)) {
+        codexOpenPending_ = false;
         showToast(QStringLiteral("Codex 正在处理上一次操作，请稍后重试"), 13, 2500);
+      }
     }
     return;
   }
@@ -5894,13 +5925,20 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   const auto model = loadAgentModelConfig(modelApiKeys_);
   const auto info = maiCloudModelInfo(model.modelName.toStdString());
   if (!info || info->wire != MaiWireApi::Responses) return;
-  auto credentials = createCodexCredentialBridge(QString::fromStdString(info->provider), agentControllerGeneration_);
-  if (!credentials) {
-    if (createSession) showToast(QStringLiteral("账号模型尚未就绪，请稍后重试"), 13, 2500);
-    codexCreatePending_ = false;
-    codexOpenPending_ = false;
-    return;
-  }
+  DesktopAccountModelClient::Config endpoints;
+  endpoints.glmBaseUrl = model.glmBaseUrl; endpoints.deepseekBaseUrl = model.deepseekBaseUrl;
+  endpoints.openrouterBaseUrl = model.openrouterBaseUrl; endpoints.openaiBaseUrl = model.openaiBaseUrl;
+  const auto modelValue = [&](const MaiCloudModelInfo& selected) {
+    QJsonArray efforts;
+    if (selected.supportsReasoningEffort)
+      for (const auto& effort : maiReasoningEffortsForModel(selected.model)) efforts.append(QString::fromStdString(effort));
+    const auto selectedEffort = maiNormalizeReasoningEffortForModel(selected.model, model.reasoningEffort.toStdString());
+    return QJsonObject{{"id", QString::fromStdString(selected.model)},
+      {"base_url", DesktopAccountModelClient::baseUrlForProvider(endpoints, QString::fromStdString(selected.provider))},
+      {"wire_api", "responses"}, {"reasoning_effort", selected.supportsReasoningEffort ? QJsonValue(QString::fromStdString(selectedEffort)) : QJsonValue(QJsonValue::Null)},
+      {"context_window", qint64(selected.contextLimits.contextWindowTokens)},
+      {"reasoning_efforts", efforts}, {"supports_images", selected.supportsImages}};
+  };
   DesktopCodexBackend::Configuration config;
   config.account = owner;
 #ifdef Q_OS_MACOS
@@ -5925,24 +5963,35 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
       QStringLiteral("maichat-codex-helper"));
 #endif
-  QJsonArray reasoningEfforts;
-  for (const auto& effort : maiReasoningEffortsForModel(info->model))
-    reasoningEfforts.append(QString::fromStdString(effort));
+  QJsonArray additional;
+  for (const auto& id : DesktopAccountModelClient::supportedModels()) {
+    const auto selected = maiCloudModelInfo(id.toStdString());
+    if (!selected || selected->wire != MaiWireApi::Responses) continue;
+    if (!config.credentialRoutes.count(selected->provider)) {
+      auto bridge = createCodexCredentialBridge(QString::fromStdString(selected->provider), agentControllerGeneration_);
+      if (!bridge) continue;
+      config.credentialRoutes.emplace(selected->provider, std::move(bridge));
+    }
+    if (selected->model != info->model)
+      additional.append(QJsonObject{{"credential_binding", QString::fromStdString(selected->provider)}, {"model", modelValue(*selected)}});
+  }
+  if (!config.credentialRoutes.count(info->provider)) {
+    if (createSession) showToast(QStringLiteral("账号模型尚未就绪，请稍后重试"), 13, 2500);
+    codexCreatePending_ = false; codexOpenPending_ = false; return;
+  }
   config.options = {{"storage_directory", QDir(accountRoot).absoluteFilePath(QStringLiteral("Codex"))},
                     {"workspace", QDir(accountRoot).absoluteFilePath(QStringLiteral("Workspace"))},
-                    {"helper_executable", helper},
-                    {"account_generation", qint64(agentControllerGeneration_)},
-                    {"model", QJsonObject{{"id", model.modelName}, {"base_url", model.baseUrl},
-                                          {"wire_api", "responses"}, {"reasoning_effort", model.reasoningEffort},
-                                          {"context_window", qint64(info->contextLimits.contextWindowTokens)},
-                                          {"reasoning_efforts", reasoningEfforts}, {"supports_images", info->supportsImages}}}};
-  config.credentials = std::move(credentials);
+                    {"helper_executable", helper}, {"account_generation", qint64(agentControllerGeneration_)},
+                    {"credential_binding", QString::fromStdString(info->provider)},
+                    {"model", modelValue(*info)}, {"model_routes", additional}};
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);
   connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
     if (ready && codexCreatePending_) {
       codexCreatePending_ = false;
-      if (!codexBackend_->createSession())
+      if (!codexBackend_->createSession(codexRequestedModel_)) {
+        codexOpenPending_ = false;
         showToast(QStringLiteral("Codex 对话创建失败，请重试"), 13, 2500);
+      }
     }
   });
   connect(codexBackend_, &DesktopCodexBackend::sessionsChanged, this, [this] {
@@ -5951,9 +6000,8 @@ void MainWindow::ensureCodexBackend(bool createSession) {
   connect(codexBackend_, &DesktopCodexBackend::sessionReady, this, [this, owner](const QString& thread) {
     if (!codexOpenPending_ || app_.chatState().ownerUserId() != owner) return;
     codexOpenPending_ = false;
-    // This engine retains its original host route while another local session
-    // changes model. Never label it with a later self-Agent default.
-    codexPanel_->setTitle(QStringLiteral("Codex · %1").arg(codexBackend_->configuredModel()));
+    // The source's original settings observation owns the model picker.
+    codexPanel_->setTitle(QStringLiteral("Codex"));
     codexPanel_->setSource(codexBackend_->source(thread), {"codex", owner.toStdString(), thread.toStdString()});
     agentSessions_->setCurrentCodex(thread);
     agentPanelStack_->setCurrentWidget(codexPanel_);

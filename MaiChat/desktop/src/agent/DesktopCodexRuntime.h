@@ -6,6 +6,8 @@
 #include <QString>
 #include <cstdint>
 #include <memory>
+#include <map>
+#include <string>
 
 #include "MaiCodexCredentialBridge.h"
 
@@ -14,11 +16,15 @@
 class DesktopCodexModule {
 public:
     using Event = void (*)(const std::uint8_t*, std::size_t, void*);
+    using RoutedCredential = std::int32_t (*)(std::uint64_t, const std::uint8_t*, std::size_t, std::uint32_t,
+                                              std::uint8_t*, std::size_t, std::size_t*, void*);
     struct Api {
         std::int32_t (*create)(const std::uint8_t*, std::size_t, Event, void*, MaiCodexCredentialBridge::Callback,
                                void*, std::uint64_t*) = nullptr;
         std::int32_t (*dispatch)(std::uint64_t, const std::uint8_t*, std::size_t) = nullptr;
         std::int32_t (*destroy)(std::uint64_t, std::uint32_t) = nullptr;
+        std::int32_t (*createRouted)(const std::uint8_t*, std::size_t, Event, void*, RoutedCredential, void*,
+                                     std::uint64_t*) = nullptr;
     };
     static std::shared_ptr<DesktopCodexModule> load(const QString& path, QString* error);
     ~DesktopCodexModule();
@@ -40,6 +46,9 @@ public:
     explicit DesktopCodexRuntime(std::shared_ptr<DesktopCodexModule> module, QObject* parent = nullptr);
     ~DesktopCodexRuntime() override;
     bool start(QJsonObject options, std::shared_ptr<MaiCodexCredentialBridge> credentials);
+    using CredentialRoutes = std::map<std::string, std::shared_ptr<MaiCodexCredentialBridge>>;
+    bool startRouted(QJsonObject options, CredentialRoutes credentials);
+    bool supportsModelConfiguration() const;
     bool dispatch(const QJsonObject& command);
     bool supportsHistory() const;
     bool supportsQuestions() const;
@@ -63,4 +72,6 @@ private:
     void retire(bool notify);
     void receive(QByteArray bytes);
     static void nativeEvent(const std::uint8_t*, std::size_t, void*) noexcept;
+    static std::int32_t routedCredential(std::uint64_t, const std::uint8_t*, std::size_t, std::uint32_t, std::uint8_t*,
+                                         std::size_t, std::size_t*, void*) noexcept;
 };

@@ -56,14 +56,31 @@ bool resolveSystemModelProxy(const std::string& url, MaiModelProxy& result) {
 
 }  // namespace
 
+QStringList DesktopAccountModelClient::supportedModels() {
+    return {QStringLiteral("glm-5.4"),
+            QStringLiteral("glm-5.3-flash"),
+            QStringLiteral("deepseek-flash"),
+            QStringLiteral("deepseek-v4-pro"),
+            QStringLiteral("anthropic/claude-fable-5.2"),
+            QStringLiteral("anthropic/claude-opus-5.5"),
+            QStringLiteral("particle-ai/particle-1:free"),
+            QStringLiteral("gpt-6.1-sol")};
+}
+QString DesktopAccountModelClient::displayName(const QString& model) {
+    return model == QStringLiteral("gpt-6.1-sol")                   ? QStringLiteral("GPT-6.1 Sol")
+           : model == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）")
+                                                                    : model;
+}
+QString DesktopAccountModelClient::baseUrlForProvider(const Config& config, const QString& provider) {
+    return providerBaseUrl(config, provider);
+}
+
 DesktopAccountModelClient::DesktopAccountModelClient(Config config) : config_(std::move(config)) {
     MaiRoutedModelConfig routed;
     // 这里只列产品提供的型号，供应商、协议和能力统一来自 Core 目录。
     // 每条 route 的凭据回调在 stream 时执行，不能捕获构造时的旧 Key。
-    for (const char* model :
-         {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro", "anthropic/claude-fable-5.2",
-          "anthropic/claude-opus-5.5", "particle-ai/particle-1:free", "gpt-6.1-sol"}) {
-        const auto info = maiCloudModelInfo(model);
+    for (const auto& model : supportedModels()) {
+        const auto info = maiCloudModelInfo(toUtf8(model));
         if (!info) continue;
         const QString provider = QString::fromStdString(info->provider);
         MaiModelRoute route;

@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[2]
 class Glm54HostCatalogTest(unittest.TestCase):
     def test_desktop_choices_and_routes_replace_only_flagship(self):
         for relative in (
-            "desktop/src/agent/AgentChatPanel.cpp",
             "desktop/src/agent/RemoteAgentPanel.cpp",
             "desktop/src/agent/DesktopAccountModelClient.cpp",
         ):
@@ -18,6 +17,11 @@ class Glm54HostCatalogTest(unittest.TestCase):
                 self.assertTrue('"glm-5.4"' in source, "GLM-5.4 must be selectable and routed")
                 self.assertIn('"glm-5.3-flash"', source)
                 self.assertNotIn('"glm-5.3"', source)
+
+    def test_local_creator_uses_the_same_offered_catalog_as_routing(self):
+        source = (ROOT / "desktop/src/agent/AgentChatPanel.cpp").read_text(encoding="utf-8")
+        self.assertIn("DesktopAccountModelClient::supportedModels()", source)
+        self.assertIn("DesktopAccountModelClient::displayName(model)", source)
 
     def test_ios_choices_and_provider_keep_flash_and_responses(self):
         source = (ROOT / "ios/MaiChat/MaiChat/Assistant/AIAssistantModel.swift").read_text(encoding="utf-8")

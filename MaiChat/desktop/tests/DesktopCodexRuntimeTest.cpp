@@ -7,6 +7,7 @@
 #include "ui/ComposerTextEdit.h"
 #include "markdown/MarkdownLabel.h"
 #include <QPushButton>
+#include <QComboBox>
 #include <QPlainTextEdit>
 #include <condition_variable>
 #include <mutex>
@@ -38,6 +39,7 @@ struct Loaded {
 class DesktopCodexRuntimeTest final : public QObject {
     Q_OBJECT
 private slots:
+    void routedCredentialsRemainAliveUntilCanceledAcquisitionRetires();
     void actualModuleDeliversAndRetiresAfterOwnerDeletion();
     void sourceRejectsOldActivationAndSurvivesConsumerDeletion();
     void sourceHandlesRuntimeOwnerDeletion();
@@ -49,6 +51,90 @@ private slots:
     void transcriptResyncFailureStillRoutesAnExplicitStop();
     void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
 };
+void DesktopCodexRuntimeTest::routedCredentialsRemainAliveUntilCanceledAcquisitionRetires() {
+    const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
+    if (library.isEmpty()) QSKIP("Requires explicitly prepared owned native library");
+    auto loading = QtConcurrent::run([library] {
+        Loaded value;
+        value.module = DesktopCodexModule::load(library, &value.error);
+        return value;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(loading.isFinished(), 15000);
+    const auto loaded = loading.result();
+    QVERIFY2(loaded.module, qPrintable(loaded.error));
+    if (!loaded.module->api().createRouted) QSKIP("No routed extension in this prepared library");
+    QTemporaryDir home, workspace;
+    QVERIFY(home.isValid() && workspace.isValid());
+    QFile env(home.filePath("environments.toml"));
+    QVERIFY(env.open(QIODevice::WriteOnly));
+    env.write("default=\"none\"\ninclude_local=false\n");
+    env.close();
+    std::atomic<bool> entered{false}, returned{false};
+    auto blocked = std::make_shared<MaiCodexCredentialBridge>(
+        42, [] { return std::string(); },
+        [&](bool, const std::atomic<bool>& canceled) {
+            entered.store(true);
+            while (!canceled.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            returned.store(true);
+            return false;
+        });
+    auto unused = std::make_shared<MaiCodexCredentialBridge>(
+        42, [] { return std::string(); }, [](bool, const std::atomic<bool>&) { return false; });
+    const std::weak_ptr<MaiCodexCredentialBridge> weakBlocked = blocked, weakUnused = unused;
+    auto runtime = std::make_unique<DesktopCodexRuntime>(loaded.module);
+    const auto cleanup = qScopeGuard([&] {
+        runtime.reset();
+        QElapsedTimer timer;
+        timer.start();
+        while (DesktopCodexRuntime::pendingShutdownCount() && timer.elapsed() < 15000) QTest::qWait(10);
+        if (DesktopCodexRuntime::pendingShutdownCount()) {
+            home.setAutoRemove(false);
+            workspace.setAutoRemove(false);
+        }
+    });
+    QSignalSpy events(runtime.get(), &DesktopCodexRuntime::eventReady);
+    QVERIFY(runtime->startRouted({{"storage_directory", home.path()},
+                                  {"workspace", workspace.path()},
+                                  {"account_generation", 42},
+                                  {"credential_binding", "owned-blocked"},
+                                  {"model", QJsonObject{{"id", "owned-blocked-model"},
+                                                        {"base_url", "http://127.0.0.1:1/v1"},
+                                                        {"wire_api", "responses"}}}},
+                                 {{"owned-blocked", blocked}, {"owned-unused", unused}}));
+    blocked.reset();
+    unused.reset();
+    const auto thread = [&] {
+        for (const auto& event : events) {
+            const auto value = QJsonDocument::fromJson(event.front().toByteArray()).object();
+            if (value.value("kind").toString() == "session_started") return value.value("thread_id").toString();
+        }
+        return QString();
+    };
+    const auto ready = [&] {
+        for (const auto& event : events)
+            if (QJsonDocument::fromJson(event.front().toByteArray()).object().value("kind").toString() == "ready")
+                return true;
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(ready() || entered.load(), 15000);
+    if (!entered.load()) {
+        QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-blocked-start"}}));
+        QTRY_VERIFY_WITH_TIMEOUT(!thread().isEmpty() || entered.load(), 10000);
+        if (!entered.load())
+            QVERIFY(runtime->dispatch({{"command", "send"},
+                                       {"request_id", "owned-blocked-input"},
+                                       {"thread_id", thread()},
+                                       {"text", "Owned cancellation control"}}));
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(entered.load(), 10000);
+    QVERIFY(!weakBlocked.expired() && !weakUnused.expired());
+    runtime->close();
+    runtime.reset();
+    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+    QTRY_VERIFY(weakBlocked.expired() && weakUnused.expired());
+}
+
 void DesktopCodexRuntimeTest::actualModuleDeliversAndRetiresAfterOwnerDeletion() {
     const auto path = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (path.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
@@ -160,17 +246,20 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QTest::addColumn<bool>("requestQuestion");
     QTest::addColumn<bool>("localEnvironment");
     QTest::addColumn<bool>("requestApproval");
-    QTest::newRow("direct-host-credential") << false << false << false << false;
-    QTest::newRow("401-refresh-through-host-only") << true << false << false << false;
-    QTest::newRow("original-live-question-through-neutral-source") << false << true << false << false;
-    QTest::newRow("normal-bundled-local-environment") << false << false << true << false;
-    QTest::newRow("original-approval-through-shared-ui") << false << false << true << true;
+    QTest::addColumn<bool>("routedModels");
+    QTest::newRow("direct-host-credential") << false << false << false << false << false;
+    QTest::newRow("401-refresh-through-host-only") << true << false << false << false << false;
+    QTest::newRow("original-live-question-through-neutral-source") << false << true << false << false << false;
+    QTest::newRow("normal-bundled-local-environment") << false << false << true << false << false;
+    QTest::newRow("original-approval-through-shared-ui") << false << false << true << true << false;
+    QTest::newRow("routed-host-model-picker") << false << false << false << false << true;
 }
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
     QFETCH(bool, recoverAfterUnauthorized);
     QFETCH(bool, requestQuestion);
     QFETCH(bool, localEnvironment);
     QFETCH(bool, requestApproval);
+    QFETCH(bool, routedModels);
     const auto helper = qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER");
     if (localEnvironment && helper.isEmpty()) QSKIP("Requires the real bundled owned executor helper");
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -183,6 +272,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QTRY_VERIFY_WITH_TIMEOUT(loading.isFinished(), 15000);
     const auto loaded = loading.result();
     QVERIFY2(loaded.module, qPrintable(loaded.error));
+    if (routedModels && !loaded.module->api().createRouted)
+        QSKIP("This prepared library has no routed model extension");
     httplib::Server server;
     std::atomic<bool> correctRequest{true};
     std::atomic<int> modelRequests{0};
@@ -193,10 +284,10 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         const auto expected =
             recoverAfterUnauthorized && index > 0 ? "Bearer owned-qt-refreshed-key" : "Bearer owned-qt-supplier-key";
         if (request.get_header_value("Authorization") != expected ||
-            body.value("model").toString() != "owned-qt-model" ||
-            body.value("reasoning").toObject().value("effort").toString() != "high" || rawBody.contains("owned-qt-supplier-key") ||
-            rawBody.contains("owned-qt-refreshed-key") || rawBody.contains("owned-login-poison") ||
-            rawBody.contains("owned-env-must-not-be-used"))
+            body.value("model").toString() != (routedModels ? "owned-qt-model-second" : "owned-qt-model") ||
+            body.value("reasoning").toObject().value("effort").toString() != (routedModels ? "low" : "high") ||
+            rawBody.contains("owned-qt-supplier-key") || rawBody.contains("owned-qt-refreshed-key") ||
+            rawBody.contains("owned-login-poison") || rawBody.contains("owned-env-must-not-be-used"))
             correctRequest.store(false);
         if (recoverAfterUnauthorized && index == 0) {
             response.status = 401;
@@ -274,6 +365,24 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             "\n\n";
         response.set_content(sse, "text/event-stream");
     });
+    server.Post("/other/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
+        ++modelRequests;
+        const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
+        if (!routedModels || request.get_header_value("Authorization") != "Bearer owned-qt-other-key" ||
+            body.value("model").toString() != "owned-qt-other")
+            correctRequest.store(false);
+        response.set_content(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"owned-other-response\"}}\n\n"
+            "data: "
+            "{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"owned-other-answer\",\"type\":\"message\","
+            "\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Owned other provider "
+            "answer\"}]}}\n\n"
+            "data: "
+            "{\"type\":\"response.completed\",\"response\":{\"id\":\"owned-other-response\",\"usage\":{\"input_"
+            "tokens\":0,\"input_tokens_details\":null,\"output_tokens\":0,\"output_tokens_details\":null,\"total_"
+            "tokens\":0}}}\n\n",
+            "text/event-stream");
+    });
     const auto port = server.bind_to_any_port("127.0.0.1");
     QVERIFY(port > 0);
     std::thread serverThread([&] { server.listen_after_bind(); });
@@ -337,9 +446,27 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
                               {"model", QJsonObject{{"id", "owned-qt-model"},
                                                     {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
                                                     {"wire_api", "responses"},
-                                                    {"reasoning_effort", "high"}, {"context_window", 1048576}}}};
+                                                    {"reasoning_effort", "high"},
+                                                    {"context_window", 1048576}}}};
     if (localEnvironment) nativeOptions.insert("helper_executable", helper);
-    QVERIFY(runtime->start(nativeOptions, credentials));
+    if (routedModels) {
+        auto second = nativeOptions.value("model").toObject();
+        second.insert("id", "owned-qt-model-second");
+        second.insert("reasoning_efforts", QJsonArray{"low", "high"});
+        auto other = second;
+        other.insert("id", "owned-qt-other");
+        other.insert("base_url", QString("http://127.0.0.1:%1/other/v1").arg(port));
+        nativeOptions.insert("credential_binding", "owned-provider");
+        nativeOptions.insert("model_routes",
+                             QJsonArray{QJsonObject{{"credential_binding", "owned-provider"}, {"model", second}},
+                                        QJsonObject{{"credential_binding", "owned-other-provider"}, {"model", other}}});
+        auto different = std::make_shared<MaiCodexCredentialBridge>(
+            88, [] { return std::string("owned-qt-other-key"); },
+            [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); });
+        QVERIFY(runtime->startRouted(nativeOptions,
+                                     {{"owned-provider", credentials}, {"owned-other-provider", different}}));
+    } else
+        QVERIFY(runtime->start(nativeOptions, credentials));
     QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("ready").isEmpty(), 15000);
     QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-start"}}));
     QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("session_started").isEmpty(), 15000);
@@ -369,9 +496,14 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         if (const auto* q = std::get_if<MaiConversationQuestion>(&event.body)) question = *q;
         if (const auto* closed = std::get_if<MaiConversationQuestionRemoved>(&event.body))
             questionClosed |= closed->questionId == question.questionId;
-        if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) historyPages.push_back(*page);
+        if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body))
+            if (page->requestId == "owned-history-first" || page->requestId == "owned-history-second")
+                historyPages.push_back(*page);
         if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
-            QCOMPARE(receipt->requestId, std::string("owned-input"));
+            if (!routedModels)
+                QCOMPARE(receipt->requestId, std::string("owned-input"));
+            else
+                QVERIFY(!receipt->requestId.empty());
             receiptMessage = receipt->messageId;
         }
         if (const auto* page = std::get_if<MaiConversationToolPage>(&event.body)) toolPages.push_back(*page);
@@ -386,7 +518,39 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             completed |= outcome->state == MaiConversationTurnState::Completed;
     });
     QTRY_VERIFY_WITH_TIMEOUT(source.capabilities().send, 5000);
-    source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
+    std::unique_ptr<ConversationSourceView> modelUi;
+    if (routedModels) {
+        modelUi = std::make_unique<ConversationSourceView>();
+        modelUi->resize(1000, 720);
+        modelUi->show();
+        modelUi->setSource(std::make_shared<DesktopCodexConversationSource>(*runtime, "owned", nativeThread),
+                           {"codex", "owned", nativeThread});
+        auto* picker = modelUi->findChild<QComboBox*>("conversationModelPicker");
+        auto* effort = modelUi->findChild<QComboBox*>("conversationEffortPicker");
+        auto* editor = modelUi->findChild<ComposerTextEdit*>("conversationSourceComposer");
+        QVERIFY(picker && effort && editor);
+        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && picker->count() == 2, 5000);
+        editor->setPlainText("Owned draft survives model selection");
+        const auto target = picker->findData("owned-qt-model-second");
+        QVERIFY(target >= 0);
+        picker->setCurrentIndex(target);
+        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Qt::DirectConnection, Q_ARG(int, target)));
+        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && picker->currentData().toString() == "owned-qt-model-second",
+                                 5000);
+        const auto low = effort->findData("low");
+        QVERIFY(low >= 0);
+        effort->setCurrentIndex(low);
+        QVERIFY(QMetaObject::invokeMethod(effort, "activated", Qt::DirectConnection, Q_ARG(int, low)));
+        QTRY_VERIFY_WITH_TIMEOUT(effort->isEnabled() && effort->currentData().toString() == "low", 5000);
+        QCOMPARE(editor->toPlainText(), QString("Owned draft survives model selection"));
+        editor->setPlainText("Owned Qt prompt");
+        auto* send = modelUi->findChild<QPushButton*>("conversationSourceSend");
+        QVERIFY(send);
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QTRY_VERIFY_WITH_TIMEOUT(editor->toPlainText().isEmpty(), 5000);
+    } else
+        source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
     if (requestApproval) {
         QVERIFY(source.capabilities().approvals);
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
@@ -411,11 +575,42 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     }
     QTRY_VERIFY_WITH_TIMEOUT(completed, 20000);
     QVERIFY(answer);
+    if (routedModels) {
+        if (const auto path = qEnvironmentVariable("MAICHAT_OWNED_MODEL_UI_CAPTURE"); !path.isEmpty())
+            QVERIFY(modelUi->grab().save(path));
+        QVERIFY(runtime->dispatch(
+            {{"command", "start"}, {"request_id", "owned-other-start"}, {"model_route", "owned-qt-other"}}));
+        const auto otherReady = [&] {
+            for (const auto& event : events) {
+                const auto value = QJsonDocument::fromJson(event.front().toByteArray()).object();
+                if (value.value("kind").toString() == "session_started" &&
+                    value.value("request_id").toString() == "owned-other-start")
+                    return value;
+            }
+            return QJsonObject{};
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(!otherReady().isEmpty(), 5000);
+        const auto otherThread = otherReady().value("thread_id").toString().toStdString();
+        QVERIFY(otherThread != nativeThread);
+        DesktopCodexConversationSource other(*runtime, "owned", otherThread);
+        MaiConversationScope otherScope{{"codex", "owned", otherThread}, 89};
+        bool finishedOther = false;
+        other.open(otherScope, [&](MaiConversationEvent event) {
+            if (const auto* end = std::get_if<MaiConversationTurnOutcome>(&event.body))
+                finishedOther = end->state == MaiConversationTurnState::Completed;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(other.capabilities().send, 5000);
+        other.dispatch({otherScope, "owned-other-input", MaiConversationSend{"Owned other provider prompt", {}, {}}});
+        QTRY_VERIFY_WITH_TIMEOUT(finishedOther, 15000);
+        other.close();
+        QVERIFY(correctRequest.load());
+    }
     QVERIFY(!receiptMessage.empty());
     QCOMPARE(receiptMessage, userMessage);
     QVERIFY(correctRequest.load());
     QVERIFY(acquisitions.load() > 0);
-    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion || requestApproval ? 2 : 1);
+    QCOMPARE(modelRequests.load(),
+             recoverAfterUnauthorized || requestQuestion || requestApproval || routedModels ? 2 : 1);
     QCOMPARE(refreshes.load(), recoverAfterUnauthorized ? 1 : 0);
     if (!requestQuestion && !requestApproval && qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
         QVERIFY(runtime->supportsHistory());
@@ -455,14 +650,16 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         output->click();
         const auto visibleOutput = [&] {
             for (auto* label : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
-                if (label->property("detailField").toString() == "output" && label->text().contains("Owned approved execution")) return true;
+                if (label->property("detailField").toString() == "output" &&
+                    label->text().contains("Owned approved execution"))
+                    return true;
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(visibleOutput(), 5000);
         if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_TOOL_UI_CAPTURE"); !capture.isEmpty())
             QVERIFY(approvalUi->grab().save(capture));
     }
-    if (!requestApproval && !requestQuestion && !recoverAfterUnauthorized && !localEnvironment) {
+    if (!requestApproval && !requestQuestion && !recoverAfterUnauthorized && !localEnvironment && !routedModels) {
         QTemporaryDir otherHome;
         QVERIFY(otherHome.isValid());
         QFile environments(otherHome.filePath("environments.toml"));
@@ -475,8 +672,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         otherOwner.options = nativeOptions;
         otherOwner.options.insert("storage_directory", otherHome.path());
         otherOwner.options.insert("account_generation", 89);
-        otherOwner.credentials = std::make_shared<MaiCodexCredentialBridge>(89,
-            [] { return std::string("owned-unused-other-account"); },
+        otherOwner.credentials = std::make_shared<MaiCodexCredentialBridge>(
+            89, [] { return std::string("owned-unused-other-account"); },
             [](bool, const std::atomic<bool>&) { return false; });
         auto separate = std::make_unique<DesktopCodexBackend>(std::move(otherOwner));
         QSignalSpy listed(separate.get(), &DesktopCodexBackend::sessionsChanged);
@@ -511,6 +708,13 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     owner.libraryPath = library;
     owner.credentials = freshCredentials;
     owner.options = nativeOptions;
+    if (routedModels) {
+        owner.credentialRoutes = {
+            {"owned-provider", freshCredentials},
+            {"owned-other-provider", std::make_shared<MaiCodexCredentialBridge>(
+                                         88, [] { return std::string("owned-unused-other-on-history"); },
+                                         [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); })}};
+    }
     auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
     QCOMPARE(backend->configuredModel(), QStringLiteral("owned-qt-model"));
     QSignalSpy catalog(backend.get(), &DesktopCodexBackend::sessionsChanged);
@@ -536,8 +740,44 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         return false;
     };
     QTRY_VERIFY_WITH_TIMEOUT(hasOriginalAnswer(), 10000);
+    if (routedModels) {
+        auto* model = sharedView.findChild<QComboBox*>("conversationModelPicker");
+        auto* effort = sharedView.findChild<QComboBox*>("conversationEffortPicker");
+        QVERIFY(model && effort);
+        QTRY_COMPARE_WITH_TIMEOUT(model->currentData().toString(), QString("owned-qt-model-second"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(effort->currentData().toString(), QString("low"), 5000);
+    }
     QCOMPARE(backendErrors.size(), 0);
-    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion || requestApproval ? 2 : 1);
+    QCOMPARE(modelRequests.load(),
+             recoverAfterUnauthorized || requestQuestion || requestApproval || routedModels ? 2 : 1);
+    if (!requestApproval && !requestQuestion && !recoverAfterUnauthorized && !localEnvironment && !routedModels) {
+        auto control = backend->source(QString::fromStdString(nativeThread));
+        QVERIFY(control);
+        MaiConversationBinding observer;
+        const auto selected = observer.activate({"codex", "owned", nativeThread});
+        bool rejected = false;
+        control->open(selected, [&](MaiConversationEvent event) {
+            if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body))
+                rejected |= failure->requestId == "owned-source-only-error";
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(control->capabilities().toolDetails, 5000);
+        MaiConversationToolRead read;
+        read.messageId = "owned-nonexistent-tool";
+        read.partId = read.messageId;
+        read.turnId = "owned-nonexistent-turn";
+        control->dispatch({selected, "owned-source-only-error", read});
+        QTRY_VERIFY_WITH_TIMEOUT(rejected, 5000);
+        // Two real catalog observations fence the owner's serial metadata
+        // parser even when an older refresh was already pending.
+        const auto previous = catalog.size();
+        backend->refreshCatalog();
+        QTRY_VERIFY_WITH_TIMEOUT(catalog.size() > previous, 5000);
+        backend->refreshCatalog();
+        QTRY_VERIFY_WITH_TIMEOUT(catalog.size() > previous + 1, 5000);
+        QCOMPARE(backendErrors.size(), 0);
+        QVERIFY(backend->isReady());
+        control->close();
+    }
     sharedView.detachSource();
     backend.reset();
     QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);

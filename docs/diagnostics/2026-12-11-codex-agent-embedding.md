@@ -577,3 +577,60 @@ older macOS runtime validation are not borrowed from this Mac control.
 
 Native multi-model route callbacks and the model picker are separate uncommitted
 work. They are not included in this pin or these counts. The task remains OPEN.
+
+
+### Host model picker and routed credentials (2026-12-12)
+
+Fork2a008e96b7a3610708ad43814b988051d0e97b5e is flat-pinned with the same
+approved external dependency identities. The optional ABI3 routed-create export
+accepts only non-secret credential bindings and an approved table of at most16
+models. Legacy create rejects routed options. All roots still share the one
+original manager/store/execution core; a second supplier does not replace a
+running root or borrow its key. Current-root changes stay within the same
+credential owner and endpoint; another supplier uses a new conversation.
+
+The desktop Codex+ action uses the existing ActionPopup and the same8-model
+offer list as ordinary desktop account routing/local Creator. SourceView uses
+the ordinary protocol model/effort values, not Rust types or callback payloads.
+Only the original Core settings acknowledgement updates the selected value.
+Pending/failure and source changes preserve the composer draft and body row;
+controls are disabled while the current task is running. Provider metadata and
+key acquisition use the existing host service and login lifetime. No key enters
+the protocol, history, option JSON or UI values.
+
+New real supplier controls found two display/resume gaps before UI acceptance:
+warm reopen replayed startup's old model, and cold resume reapplied the host's
+new-thread high effort over an accepted low selection. Their original failing
+receipts remain; the same control now verifies actual settings plus four HTTP
+requests through model change and A/B warm/cold reopens. Another controlled
+source error previously reached the backend owner's failed signal and could
+consume a different pending navigation intent. Parent policy gives2/1; exact
+restoration gives3/0 with serial catalog-observation fences, no sampled flag.
+Scoped failures now remain with their original source.
+
+SDK22/0; a prior backward-control round had one20.44s direct-supplier timeout
+after user-message events. Its raw receipt is retained; focused repeat and the
+final complete round pass without weakened deadlines. Like the earlier44.62s
+observation, it remains unattributed and is not claimed fixed. Normal flat-source
+App build0, then actual bundled library/helper Qt host17/0/13287ms and generic
+view15/0/250ms. The routed UI control clicks the real model/effort controls and
+Send, verifies actual endpoint/model/effort/key, then a second supplier and
+owner recreation. A held credential-acquisition control additionally proves
+logout/owner destruction cancels callbacks and retains every borrowed route
+context until successful native destroy.
+
+Related unchanged business contracts: account routing/credential/proxy controls
+31/0; MainWindow model menu/cancel plus both registrar controls5/0; local/remote
+Creator common-row21/0; canonical row65/0/1 existing opt-in image skip; portable
+protocol/projection/credential4/0; catalog-source checks5/0. A history observation
+fixture initially counted another same-thread UI source's automatic page; it
+now correlates the original explicit request IDs, retaining count/identity
+assertions. The original failed2/1 UI receipt is kept.
+
+Owned routed-picker screenshots were inspected. Initial clipped model text was
+corrected with bounded control widths; the same real model ID remains action
+data. All GUI controls here are owned offscreen fixtures, not the user's actual
+window. No paid supplier, real conversations, clipboard, user App operation,
+version/tag/release asset or mobile product source was used/changed. Rust in the
+reused cache is still dev-small; optimized/native-user-window acceptance and
+Windows/Android/iOS are not borrowed from this checkpoint.

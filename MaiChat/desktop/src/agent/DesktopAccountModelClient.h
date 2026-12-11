@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,6 +30,11 @@ public:
         std::function<bool(const std::string&, MaiModelProxy&)> proxyResolver;
     };
 
+    // One desktop offer list for routing and both creation-center backends.
+    // Pure metadata queries: no credentials, transport or storage access.
+    static QStringList supportedModels();
+    static QString displayName(const QString& model);
+    static QString baseUrlForProvider(const Config& config, const QString& provider);
     explicit DesktopAccountModelClient(Config config);
     MaiError stream(const MaiModelRequest& request, const MaiStreamSink& sink,
                     const std::atomic<bool>& cancel) override;

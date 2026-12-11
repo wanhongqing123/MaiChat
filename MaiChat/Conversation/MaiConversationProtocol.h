@@ -34,6 +34,7 @@ struct MaiConversationCapabilities {
     bool approvals = false;
     bool questions = false;
     bool toolDetails = false;
+    bool modelSelection = false;
 };
 
 enum class MaiConversationRole { User, Assistant, System };
@@ -93,6 +94,22 @@ struct MaiConversationQuestionAnswer {
     std::string questionId;
     std::vector<std::vector<std::string>> answers;
 };
+struct MaiConversationModelSelect {
+    std::string modelId;
+    // Missing selects the source's model default; empty explicitly inherits.
+    std::optional<std::string> effort;
+};
+struct MaiConversationModelOption {
+    std::string id;
+    std::vector<std::string> efforts;
+    std::string title;
+};
+struct MaiConversationModelState {
+    std::string requestId;
+    std::string modelId;
+    std::string effort;
+    std::vector<MaiConversationModelOption> choices;
+};
 enum class MaiConversationToolField { Input, Output, Error, WorkingDirectory };
 struct MaiConversationToolRead {
     std::string messageId;
@@ -105,7 +122,8 @@ struct MaiConversationToolRead {
 
 using MaiConversationCommandBody =
     std::variant<MaiConversationSend, MaiConversationInterrupt, MaiConversationHistoryRead,
-                 MaiConversationPermissionDecision, MaiConversationQuestionAnswer, MaiConversationToolRead>;
+                 MaiConversationPermissionDecision, MaiConversationQuestionAnswer, MaiConversationToolRead,
+                 MaiConversationModelSelect>;
 struct MaiConversationCommand {
     MaiConversationScope scope;
     // 由调用方稳定提供，重试必须复用；受理不是执行成功或轮次完成。
@@ -205,12 +223,11 @@ struct MaiConversationFailure {
     std::string code;
     std::string message;
 };
-using MaiConversationEventBody =
-    std::variant<MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta,
-                 MaiConversationMessageRemoved, MaiConversationHistoryResult, MaiConversationToolPage,
-                 MaiConversationApproval, MaiConversationQuestion, MaiConversationQuestionRemoved,
-                 MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
-                 MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved>;
+using MaiConversationEventBody = std::variant<
+    MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta, MaiConversationMessageRemoved,
+    MaiConversationHistoryResult, MaiConversationToolPage, MaiConversationApproval, MaiConversationQuestion,
+    MaiConversationQuestionRemoved, MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
+    MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved, MaiConversationModelState>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;

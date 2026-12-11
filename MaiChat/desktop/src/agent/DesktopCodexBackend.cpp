@@ -49,7 +49,7 @@ void DesktopCodexBackend::fail(const QString& code) {
 }
 void DesktopCodexBackend::start() {
     if (loading_ || runtime_ || failed_) return;
-    if (!configuration_.credentials || configuration_.account.isEmpty()) {
+    if ((!configuration_.credentials && configuration_.credentialRoutes.empty()) || configuration_.account.isEmpty()) {
         fail(QStringLiteral("codex_host_account_unavailable"));
         return;
     }
@@ -67,8 +67,10 @@ void DesktopCodexBackend::start() {
         runtime_ = std::make_unique<DesktopCodexRuntime>(std::move(loaded.first));
         connect(runtime_.get(), &DesktopCodexRuntime::eventReady, this, &DesktopCodexBackend::enqueue);
         connect(runtime_.get(), &DesktopCodexRuntime::errorCode, this, &DesktopCodexBackend::fail);
-        if (!runtime_->start(configuration_.options, configuration_.credentials))
-            fail(QStringLiteral("codex_start_not_queued"));
+        const bool started = configuration_.credentialRoutes.empty()
+                                 ? runtime_->start(configuration_.options, configuration_.credentials)
+                                 : runtime_->startRouted(configuration_.options, configuration_.credentialRoutes);
+        if (!started) fail(QStringLiteral("codex_start_not_queued"));
     });
     const auto path = configuration_.libraryPath;
     const auto storage = configuration_.options.value("storage_directory").toString();
@@ -82,10 +84,12 @@ void DesktopCodexBackend::start() {
         return std::make_pair(std::move(module), std::move(error));
     }));
 }
-bool DesktopCodexBackend::createSession() {
+bool DesktopCodexBackend::createSession(const QString& model) {
     if (!isReady() || !pendingSessionRequest_.isEmpty()) return false;
     pendingSessionRequest_ = requestId();
-    if (runtime_->dispatch({{"command", "start"}, {"request_id", pendingSessionRequest_}})) return true;
+    QJsonObject request{{"command", "start"}, {"request_id", pendingSessionRequest_}};
+    if (!model.isEmpty()) request.insert("model_route", model);
+    if (runtime_->dispatch(request)) return true;
     pendingSessionRequest_.clear();
     return false;
 }
@@ -231,8 +235,11 @@ void DesktopCodexBackend::apply(Metadata value) {
             fail(value.error.isEmpty() ? QStringLiteral("codex_start_failed") : value.error);
             return;
         }
-        if (value.request == pendingSessionRequest_) pendingSessionRequest_.clear();
-        if (value.request == catalogRequest_) catalogRequest_.clear();
+        const bool sessionRequest = !pendingSessionRequest_.isEmpty() && value.request == pendingSessionRequest_;
+        const bool catalogRequest = !catalogRequest_.isEmpty() && value.request == catalogRequest_;
+        if (!sessionRequest && !catalogRequest) return;  // The original source reports its own scoped error.
+        if (sessionRequest) pendingSessionRequest_.clear();
+        if (catalogRequest) catalogRequest_.clear();
         emit failed(value.error.isEmpty() ? QStringLiteral("codex_backend_unavailable") : value.error);
     }
 }

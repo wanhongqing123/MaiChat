@@ -37,6 +37,7 @@ public:
     bool history = false;
     bool approvals = false;
     bool toolDetails = false;
+    bool models = false;
     MaiConversationCapabilities capabilities() const override {
         MaiConversationCapabilities c;
         c.send = true;
@@ -45,6 +46,7 @@ public:
         c.history = history;
         c.approvals = approvals;
         c.toolDetails = toolDetails;
+        c.modelSelection = models;
         return c;
     }
     void open(const MaiConversationScope& value, EventHandler receive) override {
@@ -66,6 +68,7 @@ public:
 class ConversationSourceViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
     void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
@@ -79,6 +82,64 @@ private slots:
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
+void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody() {
+    auto source = std::make_shared<OwnedSource>();
+    source->models = true;
+    ConversationSourceView view;
+    view.resize(900, 700);
+    view.show();
+    view.setSource(source, {"owned", "account", "thread"});
+    auto* model = view.findChild<QComboBox*>("conversationModelPicker");
+    auto* effort = view.findChild<QComboBox*>("conversationEffortPicker");
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QVERIFY(model && effort && editor && send);
+    MaiConversationMessage message;
+    message.id = "owned-body";
+    message.parts.push_back({"owned-text", MaiConversationPartKind::Text, "Owned stable body"});
+    source->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    QPointer<ConversationMessageView> row = sourceRows(view).front();
+    MaiConversationModelState state{"initial",
+                                    "owned-model-one",
+                                    "high",
+                                    {{"owned-model-one", {"low", "high"}}, {"owned-model-two", {"low", "high"}}}};
+    source->emitEvent(state);
+    QTRY_VERIFY(model->isEnabled());
+    editor->setPlainText("Owned draft survives selection");
+    const auto choose = [&] {
+        const auto index = model->findData("owned-model-two");
+        model->setCurrentIndex(index);
+        QVERIFY(QMetaObject::invokeMethod(model, "activated", Qt::DirectConnection, Q_ARG(int, index)));
+    };
+    choose();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto first = source->commands.back().requestId;
+    QCOMPARE(std::get<MaiConversationModelSelect>(source->commands.back().body).modelId,
+             std::string("owned-model-two"));
+    QCOMPARE(model->currentData().toString(), QString("owned-model-one"));
+    QVERIFY(!model->isEnabled() && !send->isEnabled());
+    source->emitEvent(state);  // Earlier observation cannot complete this action.
+    QCoreApplication::processEvents();
+    QVERIFY(!model->isEnabled());
+    source->emitEvent(MaiConversationFailure{first, "owned-selection-rejected", "Owned rejection"});
+    QTRY_VERIFY(model->isEnabled());
+    QCOMPARE(model->currentData().toString(), QString("owned-model-one"));
+    choose();
+    state.requestId = source->commands.back().requestId;
+    state.modelId = "owned-model-two";
+    state.effort = "low";
+    source->emitEvent(state);
+    QTRY_VERIFY(model->isEnabled());
+    QCOMPARE(model->currentData().toString(), QString("owned-model-two"));
+    QCOMPARE(effort->currentData().toString(), QString("low"));
+    QCOMPARE(editor->toPlainText(), QString("Owned draft survives selection"));
+    QCOMPARE(sourceRows(view).front(), row.data());
+    source->emitEvent(MaiConversationActivity{"owned-turn", true});
+    QTRY_VERIFY(!model->isEnabled());
+    source->emitEvent(MaiConversationActivity{"owned-turn", false});
+    QTRY_VERIFY(model->isEnabled());
+}
 void ConversationSourceViewTest::retainedPageKeepsBodyAndScrollButExpiresOldActionLeases() {
     auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
     ConversationSourceView view;

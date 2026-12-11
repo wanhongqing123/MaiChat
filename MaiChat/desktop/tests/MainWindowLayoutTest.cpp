@@ -1,3 +1,5 @@
+#include "agent/DesktopAccountModelClient.h"
+#include <QToolButton>
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <httplib.h>
@@ -327,6 +329,7 @@ private slots:
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
     void agentSessionSwitchReusesTheExistingPage();
+    void codexCreationMenuUsesTheSharedCatalogAndCanCancel();
     void sourcePageSurvivesUnrelatedRegistrarRefresh();
     void registrarRefreshDiscardsADifferentAccountSourcePage();
     void ordinaryImSwitchMeasuresItsOwnRenderingPath();
@@ -2780,6 +2783,43 @@ public:
     }
 };
 }  // namespace
+void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
+    const QString owner = QStringLiteral("codex-menu-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const auto hash = QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const auto ownedRoot = QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(hash));
+    QVERIFY(!QFileInfo::exists(ownedRoot));
+    const auto cleanup = qScopeGuard([dataRoot, ownedRoot, hash] {
+        if (!QFileInfo::exists(ownedRoot)) return;
+        const auto canonical = QFileInfo(ownedRoot).canonicalFilePath();
+        QVERIFY(canonical == QDir(dataRoot).canonicalPath() + QStringLiteral("/Agent/Accounts/") + hash);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(),3000);
+    });
+    RemoteIMApplication app(owner,std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app,0,{},{},nullptr,nullptr,makeMaiMemoryStore());
+    auto* create = window.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+    QVERIFY(create);
+    bool inspected = false;
+    QTimer::singleShot(0,&window,[&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (!popup) return;
+        const auto dismiss = qScopeGuard([popup] { popup->close(); });
+        QCOMPARE(popup->objectName(),QStringLiteral("messageActionPopup"));
+        QStringList offered;
+        for (auto* button : popup->findChildren<QToolButton*>(QStringLiteral("messageActionPopupItem"))) {
+            QVERIFY(button->defaultAction());
+            offered.push_back(button->defaultAction()->data().toString());
+        }
+        QCOMPARE(offered,DesktopAccountModelClient::supportedModels());
+        inspected = true;
+    });
+    create->click();
+    QTRY_VERIFY(inspected);
+    auto* source = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    QVERIFY(source);
+    QVERIFY(source->identity().conversationId.empty());
+}
+
 void MainWindowLayoutTest::sourcePageSurvivesUnrelatedRegistrarRefresh() {
     const QString owner = QStringLiteral("source-registrar-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);

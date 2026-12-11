@@ -64,6 +64,8 @@ std::shared_ptr<DesktopCodexModule> DesktopCodexModule::load(const QString& path
     api.create = reinterpret_cast<decltype(api.create)>(library.resolve("maichat_codex_engine_create"));
     api.dispatch = reinterpret_cast<decltype(api.dispatch)>(library.resolve("maichat_codex_engine_dispatch"));
     api.destroy = reinterpret_cast<decltype(api.destroy)>(library.resolve("maichat_codex_engine_destroy"));
+    api.createRouted =
+        reinterpret_cast<decltype(api.createRouted)>(library.resolve("maichat_codex_engine_create_routed"));
     if (!api.create || !api.dispatch || !api.destroy) {
         if (error) *error = QStringLiteral("codex_library_exports_missing");
         return {};
@@ -141,6 +143,7 @@ struct DesktopCodexRuntime::State {
     } context;
     std::shared_ptr<DesktopCodexModule> module;
     std::shared_ptr<MaiCodexCredentialBridge> credentials;
+    CredentialRoutes credentialRoutes;  // Immutable after create, retained through successful destroy.
     std::uint64_t handle = 0;
 };
 
@@ -168,6 +171,43 @@ bool DesktopCodexRuntime::start(QJsonObject options, std::shared_ptr<MaiCodexCre
         return false;
     }
     return true;
+}
+
+bool DesktopCodexRuntime::startRouted(QJsonObject options, CredentialRoutes credentials) {
+    Q_ASSERT(thread() == QThread::currentThread());
+    if (!state_ || !state_->module || state_->handle || closing_ || credentials.empty() ||
+        !state_->module->api().createRouted || !(state_->module->capabilities() & 128))
+        return false;
+    for (const auto& route : credentials)
+        if (route.first.empty() || !route.second) return false;
+    state_->credentialRoutes = std::move(credentials);
+    const auto bytes = QJsonDocument(options).toJson(QJsonDocument::Compact);
+    const auto result = state_->module->api().createRouted(reinterpret_cast<const std::uint8_t*>(bytes.constData()),
+                                                           std::size_t(bytes.size()), nativeEvent, &state_->context,
+                                                           routedCredential, state_.get(), &state_->handle);
+    if (result != 0) {
+        emit errorCode(QStringLiteral("codex_routed_create_rejected"));
+        return false;
+    }
+    return true;
+}
+bool DesktopCodexRuntime::supportsModelConfiguration() const {
+    return state_ && !closing_ && !state_->credentialRoutes.empty() && state_->module &&
+           (state_->module->capabilities() & 128) && state_->module->api().createRouted;
+}
+std::int32_t DesktopCodexRuntime::routedCredential(std::uint64_t generation, const std::uint8_t* name,
+                                                   std::size_t length, std::uint32_t refresh, std::uint8_t* output,
+                                                   std::size_t capacity, std::size_t* written, void* context) noexcept {
+    try {
+        if (!context || !name || !length || length > 128 || !output || !written) return 2;
+        const auto* state = static_cast<const State*>(context);
+        const std::string binding(reinterpret_cast<const char*>(name), length);
+        const auto route = state->credentialRoutes.find(binding);
+        if (route == state->credentialRoutes.end() || !route->second) return 2;
+        return route->second->provide(generation, refresh, output, capacity, written);
+    } catch (...) {
+        return 2;
+    }
 }
 
 bool DesktopCodexRuntime::supportsHistory() const {
@@ -274,6 +314,8 @@ void DesktopCodexRuntime::retire(bool notify) {
         state->context.owner = nullptr;
     }
     if (state->credentials) state->credentials->cancel();
+    for (const auto& route : state->credentialRoutes)
+        if (route.second) route.second->cancel();
     if (!state->handle) {
         if (notify) QTimer::singleShot(0, this, [this] { emit closed(); });
         return;

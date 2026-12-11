@@ -9,6 +9,7 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QComboBox>
+#include <QSignalBlocker>
 #include <QGroupBox>
 #include <QPointer>
 #include <QDateTime>
@@ -72,6 +73,10 @@ struct ConversationSourceView::State {
     ConversationMessageView::HostBinder binder;
     QLabel* title = nullptr;
     QLabel* status = nullptr;
+    QComboBox* model = nullptr;
+    QComboBox* effort = nullptr;
+    MaiConversationModelState modelState;
+    std::string pendingModel;
     MarkdownView* timeline = nullptr;
     ComposerTextEdit* editor = nullptr;
     QPushButton* send = nullptr;
@@ -130,9 +135,57 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->title = new QLabel(this);
     state_->title->setText(QStringLiteral("Codex"));
     state_->title->setFixedHeight(UiZoom::s(54));
-    UiZoom::setStyle(state_->title, QStringLiteral("QLabel{padding:0 28px;border-bottom:1px solid #dedede;}"));
+    UiZoom::setStyle(state_->title, QStringLiteral("QLabel{padding:0 28px;border:0;}"));
     UiZoom::setFont(state_->title, UiZoom::TextRole::Body, state_->title->font());
-    layout->addWidget(state_->title);
+    auto* header = new QWidget(this);
+    header->setObjectName("conversationSourceHeader");
+    UiZoom::setStyle(header, QStringLiteral("QWidget#conversationSourceHeader{border-bottom:1px solid #dedede;}"));
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(0, 0, UiZoom::s(16), 0);
+    headerLayout->addWidget(state_->title, 1);
+    state_->model = new QComboBox(header);
+    state_->model->setObjectName("conversationModelPicker");
+    state_->effort = new QComboBox(header);
+    state_->effort->setObjectName("conversationEffortPicker");
+    state_->model->setMinimumWidth(UiZoom::s(240));
+    state_->model->setMaximumWidth(UiZoom::s(390));
+    state_->model->setMinimumContentsLength(22);
+    state_->model->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    state_->model->setToolTip(tr("可切换同一供应商的模型；其他供应商请新建 Codex 对话"));
+    state_->effort->setMinimumWidth(UiZoom::s(90));
+    for (auto* picker : {state_->model, state_->effort}) {
+        picker->hide();
+        picker->setEnabled(false);
+        picker->setFrame(false);
+        picker->setMinimumHeight(UiZoom::s(34));
+        UiZoom::setFont(picker, UiZoom::TextRole::Detail, picker->font());
+        UiZoom::setStyle(picker, QStringLiteral("QComboBox{background:#ffffff;color:#171717;border:0;padding:8px;}"
+                           "QComboBox::drop-down{border:0;width:20px;}"));
+        headerLayout->addWidget(picker);
+    }
+    layout->addWidget(header);
+    connect(state_->model, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+        if (!state_->model->isEnabled() || index < 0) return;
+        const auto selected = bytes(state_->model->itemData(index).toString());
+        if (selected == state_->modelState.modelId) return;
+        {
+            const QSignalBlocker blocker(state_->model);
+            state_->model->setCurrentIndex(state_->model->findData(text(state_->modelState.modelId)));
+        }
+        state_->pendingModel = dispatch(MaiConversationModelSelect{selected, std::nullopt});
+        refreshComposer();
+    });
+    connect(state_->effort, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+        if (!state_->effort->isEnabled() || index < 0) return;
+        const auto selected = bytes(state_->effort->itemData(index).toString());
+        if (selected == state_->modelState.effort) return;
+        {
+            const QSignalBlocker blocker(state_->effort);
+            state_->effort->setCurrentIndex(state_->effort->findData(text(state_->modelState.effort)));
+        }
+        state_->pendingModel = dispatch(MaiConversationModelSelect{state_->modelState.modelId, selected});
+        refreshComposer();
+    });
     state_->older = new QPushButton(tr("加载更早消息"), this);
     state_->older->hide();
     layout->addWidget(state_->older);
@@ -234,7 +287,14 @@ bool ConversationSourceView::eventFilter(QObject* watched, QEvent* event) {
 }
 void ConversationSourceView::refreshComposer() {
     state_->send->setEnabled(state_->source && state_->capabilities.send && state_->pendingInput.empty() &&
-                             !state_->editor->toPlainText().trimmed().isEmpty());
+                             state_->pendingModel.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
+    const bool models = state_->source && state_->capabilities.send && state_->capabilities.modelSelection &&
+                        state_->pendingModel.empty() && state_->pendingInput.empty() && !state_->running;
+    state_->model->setVisible(state_->capabilities.modelSelection);
+    state_->effort->setVisible(state_->capabilities.modelSelection &&
+                               (state_->effort->count() > 1 || !state_->modelState.effort.empty()));
+    state_->model->setEnabled(models && state_->model->count() > 0);
+    state_->effort->setEnabled(models && state_->effort->count() > 0);
     const bool stopping =
         state_->source && state_->capabilities.interrupt && (state_->running || !state_->pendingInput.empty());
     state_->stop->setEnabled(stopping);
@@ -276,6 +336,10 @@ void ConversationSourceView::detachSource() {
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
+    state_->model->hidePopup();
+    state_->effort->hidePopup();
+    state_->model->setEnabled(false);
+    state_->effort->setEnabled(false);
     if (state_->source) {
         const auto& identity = state_->scope.identity;
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
@@ -359,6 +423,12 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->running = false;
     state_->activeTurn.clear();
     state_->capabilities = {};
+    state_->pendingModel.clear();
+    state_->modelState = {};
+    state_->model->clear();
+    state_->effort->clear();
+    state_->model->hide();
+    state_->effort->hide();
     state_->scope = state_->binding.activate(std::move(identity));
     state_->source = std::move(source);
     const auto& selected = state_->scope.identity;
@@ -543,6 +613,31 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
     } else
         row->updateActions(std::move(actions));
 }
+void ConversationSourceView::showModelState(const MaiConversationModelState& value) {
+    if (!state_->pendingModel.empty() && state_->pendingModel != value.requestId) return;
+    state_->pendingModel.clear();
+    state_->modelState = value;
+    const QSignalBlocker modelBlock(state_->model), effortBlock(state_->effort);
+    state_->model->clear();
+    state_->effort->clear();
+    for (const auto& choice : value.choices) {
+        state_->model->addItem(choice.title.empty() ? text(choice.id) : text(choice.title), text(choice.id));
+        if (choice.id != value.modelId) continue;
+        state_->effort->addItem(tr("默认强度"), QString());
+        for (const auto& effort : choice.efforts) {
+            const auto title = effort == "low"      ? tr("较低")
+                               : effort == "medium" ? tr("标准")
+                               : effort == "high"   ? tr("较高")
+                               : effort == "xhigh"  ? tr("很高")
+                               : effort == "max"    ? tr("最高")
+                                                    : text(effort);
+            state_->effort->addItem(title, text(effort));
+        }
+    }
+    state_->model->setCurrentIndex(state_->model->findData(text(value.modelId)));
+    state_->effort->setCurrentIndex(state_->effort->findData(text(value.effort)));
+    refreshComposer();
+}
 void ConversationSourceView::refreshTool(const QString& key) {
     const auto tool = state_->tools.constFind(key);
     if (tool != state_->tools.cend())
@@ -722,6 +817,8 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         state_->capabilities = *caps;
         refreshComposer();
         if (first) dispatch(MaiConversationHistoryRead{{}, 40});
+    } else if (const auto* model = std::get_if<MaiConversationModelState>(&event.body)) {
+        showModelState(*model);
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
@@ -830,6 +927,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         if (outcome->state == MaiConversationTurnState::Failed) state_->status->setText(tr("本次任务失败，请重试"));
         emit turnFinished();
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        if (!state_->pendingModel.empty() && state_->pendingModel == failure->requestId) {
+            state_->pendingModel.clear();
+            showModelState(state_->modelState);
+        }
         const auto toolRequest = state_->toolRequests.find(text(failure->requestId));
         if (toolRequest != state_->toolRequests.end()) {
             const auto target = *toolRequest;
@@ -859,6 +960,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         if (failure->code == "source_resync_required") {
             state_->pendingInput.clear();
             state_->capabilities.send = false;
+            refreshComposer();
             state_->send->setEnabled(false);
             // A lost transcript must still permit an explicit session Stop.
             // No completion is inferred from successfully queuing that request.

@@ -3,6 +3,7 @@
 // 直接依赖：MaiPathGuard.h、agent/AgentController.h、markdown/MarkdownView.h、ui/ComposerResizeSplitter.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "agent/AgentChatPanel.h"
+#include "agent/DesktopAccountModelClient.h"
 #include "agent/CreatorMediaProjection.h"
 #include "agent/CreatorToolSourceDisplay.h"
 #include "agent/AgentTaskButton.h"
@@ -2325,14 +2326,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     auto* modelOptionsLayout = new QVBoxLayout(modelOptions);
     modelOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     modelOptionsLayout->setSpacing(0);
-    for (const QString& model :
-         {QStringLiteral("glm-5.4"), QStringLiteral("glm-5.3-flash"), QStringLiteral("deepseek-flash"),
-          QStringLiteral("deepseek-v4-pro"), QStringLiteral("anthropic/claude-fable-5.2"),
-          QStringLiteral("anthropic/claude-opus-5.5"), QStringLiteral("particle-ai/particle-1:free"),
-          QStringLiteral("gpt-6.1-sol")}) {
-        const QString title =
-            model == QStringLiteral("gpt-6.1-sol") ? QStringLiteral("GPT-6.1 Sol") :
-            model == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）") : model;
+    for (const QString& model : DesktopAccountModelClient::supportedModels()) {
+        const QString title = DesktopAccountModelClient::displayName(model);
         auto* option = new QPushButton(title, modelOptions);
         if (model == QStringLiteral("particle-ai/particle-1:free"))
             option->setToolTip(QStringLiteral("免费主模型有额度限制；外部工具按各自规则计费。"));

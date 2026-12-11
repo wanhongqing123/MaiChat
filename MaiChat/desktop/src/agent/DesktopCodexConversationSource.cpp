@@ -1,5 +1,6 @@
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexRuntime.h"
+#include "agent/DesktopAccountModelClient.h"
 #include "MaiCodexConversationProjection.h"
 
 #include <QFutureWatcher>
@@ -42,6 +43,7 @@ MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const
     result.questions = result.send && runtime_ && runtime_->supportsQuestions();
     result.approvals = result.send && runtime_ && runtime_->supportsApprovals();
     result.toolDetails = result.send && runtime_ && runtime_->supportsToolFields();
+    result.modelSelection = result.send && runtime_ && runtime_->supportsModelConfiguration();
     return result;
 }
 void DesktopCodexConversationSource::open(const MaiConversationScope& scope, EventHandler handler) {
@@ -74,6 +76,10 @@ void DesktopCodexConversationSource::open(const MaiConversationScope& scope, Eve
         requestLiveControls();
 }
 void DesktopCodexConversationSource::requestLiveControls() {
+    if (runtime_ && handler_ && capabilities().modelSelection)
+        runtime_->dispatch({{"command", "model_configuration"},
+                            {"request_id", QString("model-%1").arg(scope_.generation)},
+                            {"thread_id", text(thread_)}});
     if (runtime_ && handler_ && capabilities().approvals)
         runtime_->dispatch({{"command", "pending_approvals"},
                             {"request_id", QString("approvals-%1").arg(scope_.generation)},
@@ -93,6 +99,9 @@ void DesktopCodexConversationSource::close() {
     pendingBytes_ = 0;
 }
 void DesktopCodexConversationSource::publish(MaiConversationEventBody body) {
+    if (auto* model = std::get_if<MaiConversationModelState>(&body))
+        for (auto& choice : model->choices)
+            choice.title = DesktopAccountModelClient::displayName(text(choice.id)).toUtf8().toStdString();
     if (auto* approval = std::get_if<MaiConversationApproval>(&body)) {
         const auto localized = [](const std::string& value) -> std::string {
             const auto translate = [](const QString& value) { return value.toUtf8().toStdString(); };
@@ -158,6 +167,11 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 request.insert("cursor",
                                value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
                 request.insert("limit", int(value.limit));
+            } else if constexpr (std::is_same_v<Body, MaiConversationModelSelect>) {
+                supported = capabilities().modelSelection && !value.modelId.empty();
+                request.insert("command", "select_model");
+                request.insert("model_route", text(value.modelId));
+                if (value.effort) request.insert("effort", text(*value.effort));
             } else if constexpr (std::is_same_v<Body, MaiConversationToolRead>) {
                 supported = capabilities().toolDetails && !value.turnId.empty() && !value.messageId.empty() &&
                             value.messageId == value.partId && value.maxBytes >= 256 && value.maxBytes <= 32768;

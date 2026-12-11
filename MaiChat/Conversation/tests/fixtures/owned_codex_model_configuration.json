@@ -1,0 +1,30 @@
+{
+  "kind": "model_configuration",
+  "payload": {
+    "choices": [
+      {
+        "context_window": 1048576,
+        "efforts": [
+          "low",
+          "high"
+        ],
+        "id": "owned-A",
+        "supports_images": false
+      },
+      {
+        "context_window": 1048576,
+        "efforts": [
+          "low",
+          "high"
+        ],
+        "id": "owned-A2",
+        "supports_images": false
+      }
+    ],
+    "effort": "low",
+    "model": "owned-A2"
+  },
+  "request_id": "select-A2",
+  "sequence": 7,
+  "thread_id": "01a26660-1317-7b30-a26a-9a05d48391b9"
+}

@@ -21,11 +21,12 @@ public:
         QString account;
         QJsonObject options;
         std::shared_ptr<MaiCodexCredentialBridge> credentials;
+        DesktopCodexRuntime::CredentialRoutes credentialRoutes;
     };
     explicit DesktopCodexBackend(Configuration configuration, QObject* parent = nullptr);
     ~DesktopCodexBackend() override;
     void start();
-    bool createSession();
+    bool createSession(const QString& model = {});
     bool resumeSession(const QString& originalThreadId);
     void refreshCatalog();
     bool hasMoreSessions() const;

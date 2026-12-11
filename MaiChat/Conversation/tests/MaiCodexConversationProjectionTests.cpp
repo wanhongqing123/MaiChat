@@ -165,6 +165,16 @@ int main(int argc, char** argv) {
         field.nextCursor != "original-cursor" || field.requestId != "owned-field") return 31;
     toolPage["payload"]["field"] = "private_reasoning";
     if (!maiProjectCodexConversationEvent(approvalScope, toolPage.dump()).empty()) return 32;
+    std::ifstream modelFile(directory + "/owned_codex_model_configuration.json");
+    const auto modelPacket = nlohmann::json::parse(modelFile);
+    auto modelScope = scope; modelScope.identity.conversationId = modelPacket.at("thread_id").get<std::string>();
+    const auto modelEvents = maiProjectCodexConversationEvent(modelScope, modelPacket.dump());
+    if (modelEvents.size() != 1 || !std::holds_alternative<MaiConversationModelState>(modelEvents.front().body)) return 33;
+    const auto& model = std::get<MaiConversationModelState>(modelEvents.front().body);
+    if (model.modelId != "owned-A2" || model.effort != "low" || model.choices.size() != 2 ||
+        model.requestId != "select-A2") return 34;
+    for (const auto& choice : model.choices)
+        if (choice.id == "owned-B") return 35; // Another credential owner is not a same-root option.
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }
