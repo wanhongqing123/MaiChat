@@ -2,7 +2,7 @@
   "repository": "https://github.com/wanhongqing123/codex",
   "branch": "maichat/agent",
   "exporterSha256": "352d7712c75bc393fb27d992f17085d71a2f4ecb92e6b94b367c6e69c31f52ef",
-  "commit": "e284ac1f84a2bbb03f8a1a68f29e45b18090b750",
+  "commit": "049f062b2432412f8085c7fc28e303991b913325",
   "license": "Apache-2.0; retain LICENSE, NOTICE and component notices",
   "localPatches": [
     "Workspace members restricted to embedded path dependency closure",
@@ -18301,8 +18301,8 @@
       "sha256": "4a246dce320033ec19fa6482df70ddf210f30806d994dd70cb7b304ef1ebee9d"
     },
     "codex-rs/maichat-agent/README.md": {
-      "bytes": 10924,
-      "sha256": "b5829f960e9537e506ead2d5acc3af6961ae9fa1438c4088c68d4cf88dc58b79"
+      "bytes": 11554,
+      "sha256": "09ef2c5817716be6f271302fbaeaf84a9a711494628dd475959dc2bbd571095a"
     },
     "codex-rs/maichat-agent/audit.py": {
       "bytes": 2111,
@@ -18313,8 +18313,8 @@
       "sha256": "352d7712c75bc393fb27d992f17085d71a2f4ecb92e6b94b367c6e69c31f52ef"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 5202,
-      "sha256": "8d1d07e67146542d940acb39eae91a1e1024d8e4f3aa39f2f39171ef82613cf5"
+      "bytes": 5553,
+      "sha256": "e0b4e2fccd3d5b597fc5c148ab4ab90cb576184f23077cdf09f613b984e0b84e"
     },
     "codex-rs/maichat-agent/src/approvals.rs": {
       "bytes": 9818,
@@ -18337,16 +18337,16 @@
       "sha256": "279d9529dd4f56634c4bf457a6d89e2fca823ce50fec8582ac4f7e19f314a588"
     },
     "codex-rs/maichat-agent/src/lib.rs": {
-      "bytes": 12250,
-      "sha256": "17a0d07f5737c2b33c317e3662ed2051baa9938e8cddae9018535089c2b50e0b"
+      "bytes": 13986,
+      "sha256": "7242c23c2ec4d42a3ff096b0a9cda21328975f14fcb7299c228db1d652af7bc3"
     },
     "codex-rs/maichat-agent/src/live.rs": {
       "bytes": 10243,
       "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 35562,
-      "sha256": "e6366e8ee1274e824fbf8d61408c19e8409a7876f529f26c31c94102c25786d1"
+      "bytes": 36774,
+      "sha256": "0598f758b883d016e2756fb7975b2bcc8cee88e1dc32b391bbe406ce35ac7d9b"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 3632,
@@ -18355,6 +18355,10 @@
     "codex-rs/maichat-agent/src/questions.rs": {
       "bytes": 3707,
       "sha256": "d585d914ace39a460b38d583aa17233e733b14e19d780e26ec3c3877fa4cf81e"
+    },
+    "codex-rs/maichat-agent/src/tools.rs": {
+      "bytes": 5675,
+      "sha256": "7a8309aa9f109c14889a9949bd0b6291c4adf831d16864b3bab942e952446820"
     },
     "codex-rs/maichat-agent/tests/executor_helper.rs": {
       "bytes": 2821,
@@ -18377,8 +18381,8 @@
       "sha256": "9b8ac54025b50e532b7f7b3b69a1f86aa3de683430269d609179177167e0f299"
     },
     "codex-rs/maichat-agent/tests/native_question.rs": {
-      "bytes": 21592,
-      "sha256": "e988125f68251cb8c45f92bdf4afaec576ff111d8afe31ab580abb133cf657e3"
+      "bytes": 23435,
+      "sha256": "38b8599b645c0ddb76b3812c0b56f7ac7f86bc353a18f0462486cbd9c6e58972"
     },
     "codex-rs/memories/README.md": {
       "bytes": 7488,

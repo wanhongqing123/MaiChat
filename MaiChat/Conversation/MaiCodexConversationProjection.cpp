@@ -169,6 +169,30 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             if (!id.empty()) emit(MaiConversationQuestionRemoved{id});
             return result;
         }
+        if (kind == "tool_page") {
+            const auto& payload = envelope.at("payload");
+            MaiConversationToolPage page;
+            page.requestId = string(envelope, "request_id");
+            page.messageId = string(payload, "message_id");
+            page.partId = page.messageId;
+            const auto field = string(payload, "field");
+            if (field == "input")
+                page.field = MaiConversationToolField::Input;
+            else if (field == "working_directory")
+                page.field = MaiConversationToolField::WorkingDirectory;
+            else if (field == "output")
+                page.field = MaiConversationToolField::Output;
+            else if (field == "error")
+                page.field = MaiConversationToolField::Error;
+            else
+                return result;
+            page.text = string(payload, "text");
+            page.nextCursor = string(payload, "next_cursor");
+            page.hasMore = !page.nextCursor.empty();
+            if (page.messageId.empty() || page.text.size() > 32768 || page.nextCursor.size() > 4096) return result;
+            emit(std::move(page));
+            return result;
+        }
         if (kind == "history_page") {
             const auto& payload = envelope.at("payload");
             const auto& items = payload.at("items");

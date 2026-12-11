@@ -153,6 +153,18 @@ int main(int argc, char** argv) {
     storedApproval["kind"] = "core_event";
     storedApproval["payload"] = {{"msg", {{"type", "exec_approval_request"}, {"call_id", approval.messageId}}}};
     if (!maiProjectCodexConversationEvent(approvalScope, storedApproval.dump()).empty()) return 29;
+    auto toolPage = approvalPacket;
+    toolPage["kind"] = "tool_page";
+    toolPage["request_id"] = "owned-field";
+    toolPage["payload"] = {{"message_id", "owned-tool"}, {"field", "output"},
+                             {"text", "Owned explicit output"}, {"next_cursor", "original-cursor"}};
+    const auto fields = maiProjectCodexConversationEvent(approvalScope, toolPage.dump());
+    if (fields.size() != 1 || !std::holds_alternative<MaiConversationToolPage>(fields.front().body)) return 30;
+    const auto& field = std::get<MaiConversationToolPage>(fields.front().body);
+    if (field.messageId != "owned-tool" || field.partId != "owned-tool" || !field.hasMore ||
+        field.nextCursor != "original-cursor" || field.requestId != "owned-field") return 31;
+    toolPage["payload"]["field"] = "private_reasoning";
+    if (!maiProjectCodexConversationEvent(approvalScope, toolPage.dump()).empty()) return 32;
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }

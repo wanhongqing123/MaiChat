@@ -41,4 +41,8 @@ private:
     void showApproval(const MaiConversationApproval& approval);
     void closeApproval(const std::string& id);
     void refreshLiveControls();
+    void loadToolField(const ConversationToolFieldRequest& request);
+    void refreshTool(const QString& key);
+    void closeBinding();
+    void bindRowActions(ConversationMessageView* row, const std::string& messageId, const std::string& partId);
 };

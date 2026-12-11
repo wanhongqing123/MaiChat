@@ -1,6 +1,9 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
+#include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
+#include "markdown/MarkdownView.h"
+#include <QScrollBar>
 #include <QApplication>
 #include <QPushButton>
 #include <QLineEdit>
@@ -14,8 +17,15 @@
 
 static QList<ConversationMessageView*> sourceRows(QWidget& view) {
     QList<ConversationMessageView*> result;
+    auto* timeline = view.findChild<MarkdownView*>();
+    if (timeline)
+        for (auto* widget : timeline->orderedWidgets())
+            if (auto* row = dynamic_cast<ConversationMessageView*>(widget)) result.push_back(row);
+    // Live controls have deliberately empty message identity and live outside
+    // the timeline. Inactive retained pages must not count as active rows.
     for (auto* widget : view.findChildren<QWidget*>())
-        if (auto* row = dynamic_cast<ConversationMessageView*>(widget)) result.push_back(row);
+        if (auto* row = dynamic_cast<ConversationMessageView*>(widget))
+            if (row->logicalMessageId().isEmpty()) result.push_back(row);
     return result;
 }
 class OwnedSource final : public MaiConversationSource {
@@ -26,6 +36,7 @@ public:
     std::uint64_t sequence = 0;
     bool history = false;
     bool approvals = false;
+    bool toolDetails = false;
     MaiConversationCapabilities capabilities() const override {
         MaiConversationCapabilities c;
         c.send = true;
@@ -33,6 +44,7 @@ public:
         c.questions = true;
         c.history = history;
         c.approvals = approvals;
+        c.toolDetails = toolDetails;
         return c;
     }
     void open(const MaiConversationScope& value, EventHandler receive) override {
@@ -54,6 +66,8 @@ public:
 class ConversationSourceViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
+    void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
     void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
     void queuedWorkerDeliveryCannotUseADeletedView();
@@ -65,6 +79,103 @@ private slots:
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
+void ConversationSourceViewTest::retainedPageKeepsBodyAndScrollButExpiresOldActionLeases() {
+    auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(800, 600);
+    view.show();
+    view.setSource(a, {"owned", "account", "A"});
+    MaiConversationMessage message;
+    message.id = "original-long-body";
+    message.parts.push_back({"original-part", MaiConversationPartKind::Text,
+                             QString("Owned retained body\n\n").repeated(80).toStdString()});
+    a->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    auto* row = sourceRows(view).front();
+    auto* body = row->findChild<MarkdownLabel*>("messageMarkdownView");
+    QVERIFY(body);
+    body->selectAll();
+    QVERIFY(body->hasSelection());
+    const auto selected = body->selectedText();
+    auto* timeline = view.findChild<MarkdownView*>();
+    QTRY_VERIFY(timeline->verticalScrollBar()->maximum() > 250);
+    timeline->verticalScrollBar()->setValue(180);
+    const auto position = timeline->verticalScrollBar()->value();
+    const auto oldLease = row->actionLease();
+    QVERIFY(oldLease());
+    view.setSource(b, {"owned", "account", "B"});
+    QVERIFY(!oldLease());
+    QVERIFY(row->isHidden());
+    QCOMPARE(sourceRows(view).size(), qsizetype(0));
+    view.setSource(a, {"owned", "account", "A"});
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(sourceRows(view).front(), row);
+    QCOMPARE(row->findChild<MarkdownLabel*>("messageMarkdownView"), body);
+    QVERIFY(!oldLease());
+    QVERIFY(row->actionLease()());
+    QCOMPARE(body->selectedText(), selected);
+    QTRY_COMPARE(timeline->verticalScrollBar()->value(), position);
+    const auto current = row->actionLease();
+    view.setSource(b, {"owned", "another-account", "B"});
+    QVERIFY(!current());
+    QCOMPARE(sourceRows(view).size(), qsizetype(0));
+}
+void ConversationSourceViewTest::toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets() {
+    auto source = std::make_shared<OwnedSource>();
+    source->toolDetails = true;
+    ConversationSourceView view;
+    view.resize(900, 700);
+    view.show();
+    view.setSource(source, {"owned", "account", "thread"});
+    MaiConversationMessage message;
+    message.id = "original-tool";
+    message.turnId = "original-turn";
+    MaiConversationPart part;
+    part.id = message.id;
+    part.kind = MaiConversationPartKind::Tool;
+    part.toolName = "exec_command";
+    part.toolState = MaiConversationToolState::Running;
+    message.parts.push_back(part);
+    source->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    auto* card = view.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card && card->fieldRequested);
+    QCOMPARE(source->commands.size(), std::size_t(0));
+    card->setExpanded(true);
+    QCOMPARE(source->commands.size(), std::size_t(0));
+    card->fieldRequested({"original-tool", "original-tool", ConversationToolField::Output});
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto read = std::get<MaiConversationToolRead>(source->commands.back().body);
+    QCOMPARE(read.turnId, message.turnId);
+    QCOMPARE(read.cursor, std::string());
+    const auto first = source->commands.back().requestId;
+    source->emitEvent(MaiConversationToolPage{
+        first, "wrong-tool", "wrong-tool", MaiConversationToolField::Output, "Wrong", {}, false});
+    QCoreApplication::processEvents();
+    QVERIFY(card->presentation().fields[ConversationToolField::Output].text.isEmpty());
+    source->emitEvent(MaiConversationToolPage{first, message.id, part.id, MaiConversationToolField::Output,
+                                              "Owned first", "original-cursor", true});
+    QTRY_COMPARE(card->presentation().fields[ConversationToolField::Output].text, QString("Owned first"));
+    card->fieldRequested({"original-tool", "original-tool", ConversationToolField::Output});
+    QCOMPARE(source->commands.size(), std::size_t(2));
+    QCOMPARE(std::get<MaiConversationToolRead>(source->commands.back().body).cursor, std::string("original-cursor"));
+    const auto late = source->commands.back().requestId;
+    message.parts.front().toolState = MaiConversationToolState::Completed;
+    source->emitEvent(message);
+    QTRY_VERIFY(card->presentation().fields[ConversationToolField::Output].text.isEmpty());
+    source->emitEvent(
+        MaiConversationToolPage{late, message.id, part.id, MaiConversationToolField::Output, "Stale", {}, false});
+    QCoreApplication::processEvents();
+    QVERIFY(card->presentation().fields[ConversationToolField::Output].text.isEmpty());
+    QCOMPARE(view.findChild<RemoteIMToolCardWidget*>(), card);
+    view.setSource(std::make_shared<OwnedSource>(), {"owned", "account", "other"});
+    // The card callback itself is owned by the destroyed card; its captured row
+    // may not be invoked. Source-scoped delayed pages are tested through events.
+    source->emitEvent(
+        MaiConversationToolPage{late, message.id, part.id, MaiConversationToolField::Output, "Old source", {}, false});
+    QCoreApplication::processEvents();
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(0));
+}
 void ConversationSourceViewTest::receiptOwnsDraftClearingAndBackendOwnsMessageIdentity() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;

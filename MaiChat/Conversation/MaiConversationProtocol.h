@@ -93,13 +93,14 @@ struct MaiConversationQuestionAnswer {
     std::string questionId;
     std::vector<std::vector<std::string>> answers;
 };
-enum class MaiConversationToolField { Input, Output, Error };
+enum class MaiConversationToolField { Input, Output, Error, WorkingDirectory };
 struct MaiConversationToolRead {
     std::string messageId;
     std::string partId;
     MaiConversationToolField field = MaiConversationToolField::Output;
     std::string cursor;
     unsigned maxBytes = 8192;
+    std::string turnId;  // Original owning turn; never inferred from a tool/call ID.
 };
 
 using MaiConversationCommandBody =

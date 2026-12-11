@@ -457,3 +457,50 @@ stopped/installed/launched, and no version/tag/release asset changed.
 
 The task remains OPEN: tool-field reads, host model configuration and remaining
 source/page-state integration are still being implemented.
+
+
+### Explicit tool fields and retained source pages (2026-12-12)
+
+Fork049f062b2432412f8085c7fc28e303991b913325 is flat-pinned without any
+external dependency identity change. Explicit tool-field commands read the
+original store by its actual thread/turn/item IDs. Only public stored command,
+MCP and dynamic-tool fields are mapped; ordinary metadata/history still omit
+raw inputs/output/paths and reasoning. Each page is256..32768B and UTF-8 safe.
+Its opaque continuation binds original target, field and update ordinal; a
+changed revision or wrong turn fails instead of combining different output.
+No model request, DB connection or tool execution is added by a field read.
+
+The common tool card dispatches only on explicit field action. At most8 reads
+are pending, each field retains at most256KiB, and active prepared fields share
+a4MiB display budget. Metadata updates preserve row identity/expansion; a tool
+state transition invalidates old in-flight pages. Invalid requests preserve a
+retry from the beginning. Source/account changes expire all old callbacks.
+SDK19/0 includes the original real local command, later original-store output
+lookup and wrong-turn rejection; the UTF-8/revision/field/owner cursor control is
+separate from that actual native/store path. Portable projection suite4/0.
+
+ConversationSourceView now uses MarkdownView's existing take/restore page API.
+The same body widgets, selection and reading position survive A/B/A. Only
+display/layout observations survive: actions are rebound once per activation,
+old leases stay invalid, live approvals/questions are re-queried, and tool
+fields restart their original-source read. The4 inactive page /16MiB estimated
+cost /10-minute bounds are conservative UI retention limits, not process RSS
+claims. Another account and explicit owner detach discard inactive pages.
+A retained history cursor is preserved while the fresh head is reconciled.
+Current-turn baseline synchronization and late-history/tombstone fences remain
+in force; retained display is not a durable replica or grant source.
+
+Normal App build exits0. Bundled library/helper native/source suite15/0/11060ms
+includes clicking the real shared output button after an actual approved
+command; the original output appears and supplier request count stays2. The
+owned screenshot owned-explicit-tool-output.png was inspected. Generic view
+14/0/239ms includes unchanged body/selection/scroll and permanent expiry of old
+action leases, plus late/wrong-target output rejection. Initial helper counting
+of retained/standalone controls failed12/2; the active timeline plus separate
+identity-less live-control lookup is now explicit and those raw failures remain.
+No actual user window, account contents, clipboard, paid supplier, installation
+or release asset was operated. This is not optimized release or Windows proof.
+
+Remaining task work includes host model selection/configuration metadata and
+the remaining source integration/target-platform acceptance; these results
+do not make the whole embedding task complete.

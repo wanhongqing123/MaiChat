@@ -26,6 +26,7 @@
 #include <unordered_set>
 #include <map>
 #include <tuple>
+#include <algorithm>
 
 namespace {
 QString text(const std::string& value) {
@@ -84,6 +85,30 @@ struct ConversationSourceView::State {
     QHash<QString, QString> pendingApprovals;
     QSet<QString> standaloneApprovals;
     QHash<QString, QPointer<ConversationMessageView>> rows;
+    struct ToolState {
+        ConversationToolPresentation presentation;
+        QMap<ConversationToolField, std::string> cursors;
+        QSet<ConversationToolField> pending;
+        MaiConversationToolState status = MaiConversationToolState::Unknown;
+    };
+    QHash<QString, ToolState> tools;
+    QHash<QString, ConversationToolFieldRequest> toolRequests;
+    using PageKey = std::tuple<std::string, std::string, std::string>;
+    struct RetainedPage {
+        std::shared_ptr<MarkdownView::PageState> page;
+        QHash<QString, QPointer<ConversationMessageView>> rows;
+        QStringList order;
+        std::unordered_map<std::string, MaiConversationMessage> messages;
+        QHash<QString, ToolState> tools;
+        std::string cursor;
+        bool hasMore = false;
+        qint64 retainedMillis = 0;
+        quint64 serial = 0;
+        quint64 cost = 0;
+    };
+    std::map<PageKey, RetainedPage> pages;
+    quint64 pageSerial = 0;
+    bool restoringHistory = false;
     QStringList order;
     std::unordered_map<std::string, MaiConversationMessage> messages;
     std::unordered_set<std::string> liveMessages;
@@ -233,6 +258,7 @@ void ConversationSourceView::removeMessage(const std::string& id) {
         if (auto row = state_->rows.take(key)) row->hide();
         state_->timeline->removeItem(key);
         state_->order.removeAll(key);
+        state_->tools.remove(key);
     }
     state_->messages.erase(found);
 }
@@ -246,6 +272,10 @@ void ConversationSourceView::setConversationHostBinder(ConversationMessageView::
     state_->binder = std::move(binder);
 }
 void ConversationSourceView::detachSource() {
+    closeBinding();
+    state_->pages.clear();  // Explicit owner detach releases inactive account pages.
+}
+void ConversationSourceView::closeBinding() {
     if (state_->source) {
         const auto& identity = state_->scope.identity;
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
@@ -270,11 +300,51 @@ void ConversationSourceView::detachSource() {
 void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> source,
                                        MaiConversationIdentity identity) {
     Q_ASSERT(thread() == QThread::currentThread());
-    detachSource();
-    for (const auto& key : state_->order) state_->timeline->removeItem(key);
+    const auto previousIdentity = state_->scope.identity;
+    closeBinding();
+    const State::PageKey previous{previousIdentity.backendId, previousIdentity.accountId,
+                                  previousIdentity.conversationId};
+    if (!state_->order.isEmpty() && !previousIdentity.accountId.empty()) {
+        State::RetainedPage saved;
+        saved.page = state_->timeline->takePage();
+        saved.rows = std::move(state_->rows);
+        saved.order = std::move(state_->order);
+        saved.messages = std::move(state_->messages);
+        saved.tools = std::move(state_->tools);
+        saved.cursor = state_->cursor;
+        saved.hasMore = !state_->older->isHidden();
+        saved.retainedMillis = QDateTime::currentMSecsSinceEpoch();
+        saved.serial = ++state_->pageSerial;
+        saved.cost = MarkdownView::estimatedRetainedBytes(saved.page);
+        for (const auto& message : saved.messages)
+            for (const auto& part : message.second.parts) saved.cost += part.text.size() * 2;
+        for (const auto& tool : saved.tools)
+            for (const auto& field : tool.presentation.fields) saved.cost += quint64(field.text.size()) * 2;
+        state_->pages[previous] = std::move(saved);
+    }
+    // Retained widgets are GUI-owned, never background-prepared. Count, bytes
+    // and age bound dormant pages; account changes discard them immediately.
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    quint64 bytes = 0;
+    for (auto it = state_->pages.begin(); it != state_->pages.end();) {
+        if (std::get<1>(it->first) != identity.accountId || now - it->second.retainedMillis > 10 * 60 * 1000)
+            it = state_->pages.erase(it);
+        else {
+            bytes += it->second.cost;
+            ++it;
+        }
+    }
+    while (!state_->pages.empty() && (state_->pages.size() > 4 || bytes > 16 * 1024 * 1024)) {
+        auto oldest = std::min_element(state_->pages.begin(), state_->pages.end(),
+                                       [](const auto& a, const auto& b) { return a.second.serial < b.second.serial; });
+        bytes -= oldest->second.cost;
+        state_->pages.erase(oldest);
+    }
     state_->order.clear();
     state_->rows.clear();
     state_->messages.clear();
+    state_->tools.clear();
+    state_->toolRequests.clear();
     state_->liveMessages.clear();
     for (const auto& row : state_->questionRows)
         if (row) delete row;
@@ -294,6 +364,38 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     const auto& selected = state_->scope.identity;
     state_->editor->setPlainText(state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}]);
     if (!state_->source) return;
+    const State::PageKey next{selected.backendId, selected.accountId, selected.conversationId};
+    state_->restoringHistory = false;
+    if (auto found = state_->pages.find(next); found != state_->pages.end()) {
+        auto saved = std::move(found->second);
+        state_->pages.erase(found);
+        state_->rows = std::move(saved.rows);
+        state_->order = std::move(saved.order);
+        state_->messages = std::move(saved.messages);
+        state_->tools = std::move(saved.tools);
+        state_->cursor = std::move(saved.cursor);
+        state_->older->setVisible(saved.hasMore);
+        for (auto& tool : state_->tools) {
+            tool.pending.clear();
+            tool.cursors.clear();
+            for (auto& field : tool.presentation.fields) {
+                field.text.clear();
+                field.enabled = true;
+                field.canLoad = true;
+                field.button = tr("读取");
+            }
+        }
+        // Only observation/layout survives. Every action is rebound once to
+        // the new scope; old leases and live permission controls stay expired.
+        for (const auto& message : state_->messages)
+            for (const auto& part : message.second.parts)
+                if (auto row = state_->rows.value(rowKey(message.first, part.id))) {
+                    bindRowActions(row, message.first, part.id);
+                    if (part.kind == MaiConversationPartKind::Tool) refreshTool(rowKey(message.first, part.id));
+                }
+        state_->timeline->restorePage(saved.page);
+        state_->restoringHistory = true;
+    }
     auto delivery = state_->delivery;
     state_->source->open(state_->scope, [delivery](MaiConversationEvent event) {
         std::lock_guard<std::mutex> lock(delivery->mutex);
@@ -346,35 +448,32 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             presentation.availableWidth =
                 qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
             if (part.kind == MaiConversationPartKind::Tool) {
-                presentation.tool = toolPresentation(message, part);
+                auto tool = toolPresentation(message, part);
+                if (state_->capabilities.toolDetails) {
+                    for (auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
+                                       ConversationToolField::Output, ConversationToolField::Error}) {
+                        ConversationToolFieldPresentation value;
+                        value.canLoad = true;
+                        value.button = tr("读取");
+                        tool.fields.insert(field, value);
+                    }
+                }
+                state_->tools.insert(key, {tool, {}, {}, part.toolState});
+                presentation.tool = std::move(tool);
             }
             ConversationMessageView::Actions actions;
             const auto scope = state_->scope;
             QPointer<ConversationSourceView> owner(this);
             actions.isCurrent = [owner, scope] { return owner && owner->state_->binding.accepts(scope); };
+            actions.loadToolField = [owner, scope](const ConversationToolFieldRequest& request) {
+                if (owner && owner->state_->binding.accepts(scope)) owner->loadToolField(request);
+            };
+            actions.toolMemberExpansionChanged = [owner, scope, key](const QString&, bool expanded) {
+                if (owner && owner->state_->binding.accepts(scope))
+                    owner->state_->tools[key].presentation.expanded = expanded;
+            };
             row = new ConversationMessageView(std::move(presentation), actions);
-            if (state_->binder && part.kind == MaiConversationPartKind::Text) {
-                const auto messageId = message.id;
-                const auto partId = part.id;
-                state_->binder(row, std::move(actions), [owner, scope, messageId, partId](auto complete) {
-                    if (!owner || !owner->state_->binding.accepts(scope)) {
-                        complete({}, QStringLiteral("source_changed"));
-                        return;
-                    }
-                    const auto found = owner->state_->messages.find(messageId);
-                    if (found == owner->state_->messages.end()) {
-                        complete({}, QStringLiteral("source_unavailable"));
-                        return;
-                    }
-                    for (const auto& fragment : found->second.parts)
-                        if (fragment.id == partId) {
-                            auto value = conversationProtocolPresentation(found->second, &fragment);
-                            complete(std::move(value.message), {});
-                            return;
-                        }
-                    complete({}, QStringLiteral("source_unavailable"));
-                });
-            }
+            bindRowActions(row, message.id, part.id);
             state_->rows.insert(key, row);
             state_->order.push_back(key);
             state_->timeline->addWidget(key, row);
@@ -382,9 +481,98 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             row->updateText(text(part.text));
             row->setTimestamp(timestamp);
         } else if (part.kind == MaiConversationPartKind::Tool) {
-            row->updateToolPresentation(toolPresentation(message, part));
+            auto& stored = state_->tools[key];
+            auto updated = toolPresentation(message, part);
+            updated.expanded = stored.presentation.expanded;
+            updated.fields = stored.presentation.fields;
+            if (stored.status != part.toolState) {
+                // A newly persisted revision must be read from its beginning;
+                // old in-flight pages cannot overwrite the completed tool.
+                for (auto it = state_->toolRequests.begin(); it != state_->toolRequests.end();)
+                    if (rowKey(bytes(it->messageId), bytes(it->partId)) == key)
+                        it = state_->toolRequests.erase(it);
+                    else
+                        ++it;
+                stored.cursors.clear();
+                stored.pending.clear();
+                for (auto& field : updated.fields) {
+                    field.text.clear();
+                    field.enabled = true;
+                    field.canLoad = true;
+                    field.button = tr("读取");
+                }
+            }
+            stored.status = part.toolState;
+            stored.presentation = std::move(updated);
+            refreshTool(key);
         }
     }
+}
+void ConversationSourceView::bindRowActions(ConversationMessageView* row, const std::string& messageId,
+                                            const std::string& partId) {
+    const auto scope = state_->scope;
+    const auto key = rowKey(messageId, partId);
+    QPointer<ConversationSourceView> owner(this);
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [owner, scope] { return owner && owner->state_->binding.accepts(scope); };
+    actions.loadToolField = [owner, scope](const ConversationToolFieldRequest& request) {
+        if (owner && owner->state_->binding.accepts(scope)) owner->loadToolField(request);
+    };
+    actions.toolMemberExpansionChanged = [owner, scope, key](const QString&, bool expanded) {
+        if (owner && owner->state_->binding.accepts(scope)) owner->state_->tools[key].presentation.expanded = expanded;
+    };
+    if (state_->binder && state_->messages.count(messageId) &&
+        std::any_of(
+            state_->messages.at(messageId).parts.begin(), state_->messages.at(messageId).parts.end(),
+            [&](const auto& part) { return part.id == partId && part.kind == MaiConversationPartKind::Text; })) {
+        state_->binder(row, std::move(actions), [owner, scope, messageId, partId](auto complete) {
+            if (!owner || !owner->state_->binding.accepts(scope)) {
+                complete({}, QStringLiteral("source_changed"));
+                return;
+            }
+            const auto found = owner->state_->messages.find(messageId);
+            if (found != owner->state_->messages.end())
+                for (const auto& part : found->second.parts)
+                    if (part.id == partId) {
+                        auto value = conversationProtocolPresentation(found->second, &part);
+                        complete(std::move(value.message), {});
+                        return;
+                    }
+            complete({}, QStringLiteral("source_unavailable"));
+        });
+    } else
+        row->updateActions(std::move(actions));
+}
+void ConversationSourceView::refreshTool(const QString& key) {
+    const auto tool = state_->tools.constFind(key);
+    if (tool != state_->tools.cend())
+        if (auto row = state_->rows.value(key)) row->updateToolPresentation(tool->presentation);
+}
+void ConversationSourceView::loadToolField(const ConversationToolFieldRequest& request) {
+    if (!state_->capabilities.toolDetails || state_->toolRequests.size() >= 8) return;
+    const auto key = rowKey(bytes(request.messageId), bytes(request.partId));
+    auto tool = state_->tools.find(key);
+    const auto message = state_->messages.find(bytes(request.messageId));
+    if (tool == state_->tools.end() || message == state_->messages.end() || message->second.turnId.empty() ||
+        tool->pending.contains(request.field))
+        return;
+    auto field = tool->presentation.fields.find(request.field);
+    if (field == tool->presentation.fields.end() || !field->canLoad) return;
+    MaiConversationToolRead read;
+    read.messageId = bytes(request.messageId);
+    read.partId = bytes(request.partId);
+    read.turnId = message->second.turnId;
+    read.field = request.field == ConversationToolField::Input              ? MaiConversationToolField::Input
+                 : request.field == ConversationToolField::WorkingDirectory ? MaiConversationToolField::WorkingDirectory
+                 : request.field == ConversationToolField::Error            ? MaiConversationToolField::Error
+                                                                            : MaiConversationToolField::Output;
+    read.cursor = tool->cursors.value(request.field);
+    field->enabled = false;
+    field->button = tr("读取中…");
+    tool->pending.insert(request.field);
+    refreshTool(key);
+    const auto id = dispatch(std::move(read));
+    if (!id.empty()) state_->toolRequests.insert(text(id), request);
 }
 void ConversationSourceView::closeApproval(const std::string& id) {
     const auto key = text(id);
@@ -437,6 +625,14 @@ void ConversationSourceView::showApproval(const MaiConversationApproval& approva
     auto row = state_->rows.value(rowKey(approval.messageId, approval.partId));
     if (row && !row->toolPartIds().contains(text(approval.partId))) row = nullptr;
     if (row) {
+        const auto toolKey = rowKey(approval.messageId, approval.partId);
+        actions.loadToolField = [owner, scope](const ConversationToolFieldRequest& request) {
+            if (owner && owner->state_->binding.accepts(scope)) owner->loadToolField(request);
+        };
+        actions.toolMemberExpansionChanged = [owner, scope, toolKey](const QString&, bool expanded) {
+            if (owner && owner->state_->binding.accepts(scope))
+                owner->state_->tools[toolKey].presentation.expanded = expanded;
+        };
         row->updateActions(std::move(actions));  // Real permission composition change, not streamed metadata.
         row->updatePermission(std::move(permission));
     } else {
@@ -567,8 +763,46 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         for (const auto& key : older) state_->order.removeAll(key);
         state_->order = older + state_->order;
         state_->timeline->endBatchUpdates();
-        state_->cursor = page->nextCursor;
-        state_->older->setVisible(page->hasMore);
+        if (!state_->restoringHistory) {
+            state_->cursor = page->nextCursor;
+            state_->older->setVisible(page->hasMore);
+        }
+        state_->restoringHistory = false;
+    } else if (const auto* page = std::get_if<MaiConversationToolPage>(&event.body)) {
+        const auto request = state_->toolRequests.find(text(page->requestId));
+        if (request == state_->toolRequests.end()) return;
+        const auto target = *request;
+        const auto expected = target.field == ConversationToolField::Input ? MaiConversationToolField::Input
+                              : target.field == ConversationToolField::WorkingDirectory
+                                  ? MaiConversationToolField::WorkingDirectory
+                              : target.field == ConversationToolField::Error ? MaiConversationToolField::Error
+                                                                             : MaiConversationToolField::Output;
+        if (page->messageId != bytes(target.messageId) || page->partId != bytes(target.partId) ||
+            page->field != expected)
+            return;
+        state_->toolRequests.erase(request);
+        const auto key = rowKey(page->messageId, page->partId);
+        auto tool = state_->tools.find(key);
+        if (tool == state_->tools.end()) return;
+        auto& field = tool->presentation.fields[target.field];
+        tool->pending.remove(target.field);
+        field.enabled = true;
+        std::size_t preparedBytes = 0;
+        for (const auto& value : state_->tools)
+            for (const auto& prepared : value.presentation.fields)
+                preparedBytes += std::size_t(prepared.text.toUtf8().size());
+        if (std::size_t(field.text.toUtf8().size()) + page->text.size() > 256 * 1024 ||
+            preparedBytes + page->text.size() > 4 * 1024 * 1024) {
+            field.canLoad = false;
+            field.button.clear();
+            tool->presentation.note = tr("详情达到当前显示上限");
+        } else {
+            field.text += text(page->text);
+            tool->cursors[target.field] = page->nextCursor;
+            field.canLoad = page->hasMore;
+            field.button = page->hasMore ? tr("继续读取") : QString();
+        }
+        refreshTool(key);
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
         if (receipt->requestId == state_->pendingInput) {
             if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
@@ -596,11 +830,28 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         if (outcome->state == MaiConversationTurnState::Failed) state_->status->setText(tr("本次任务失败，请重试"));
         emit turnFinished();
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        const auto toolRequest = state_->toolRequests.find(text(failure->requestId));
+        if (toolRequest != state_->toolRequests.end()) {
+            const auto target = *toolRequest;
+            state_->toolRequests.erase(toolRequest);
+            const auto key = rowKey(bytes(target.messageId), bytes(target.partId));
+            if (auto tool = state_->tools.find(key); tool != state_->tools.end()) {
+                tool->pending.remove(target.field);
+                tool->cursors.remove(target.field);
+                auto& field = tool->presentation.fields[target.field];
+                field.text.clear();
+                field.enabled = true;
+                field.canLoad = true;
+                field.button = tr("重新读取");
+                refreshTool(key);
+            }
+        }
         const auto approval = state_->pendingApprovals.take(text(failure->requestId));
         if (auto row = state_->approvalRows.value(approval))
             row->setPermissionState(ConversationMessageView::ApprovalState::Available);
         if (!state_->pendingHistory.empty() && failure->requestId == state_->pendingHistory) {
             state_->pendingHistory.clear();
+            state_->restoringHistory = false;
             state_->older->setEnabled(true);
             state_->older->show();
         }

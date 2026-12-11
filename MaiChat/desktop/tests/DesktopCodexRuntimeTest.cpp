@@ -1,6 +1,8 @@
 #include "agent/DesktopCodexRuntime.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/RemoteIMToolCardWidget.h"
+#include <QLabel>
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
 #include "markdown/MarkdownLabel.h"
@@ -348,6 +350,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     MaiConversationQuestion question;
     bool questionClosed = false, approvalClosed = false;
     MaiConversationApproval approval;
+    std::vector<MaiConversationToolPage> toolPages;
+    MaiConversationMessage originalTool;
     std::unique_ptr<ConversationSourceView> approvalUi;
     if (requestApproval) {
         approvalUi = std::make_unique<ConversationSourceView>();
@@ -368,7 +372,10 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             QCOMPARE(receipt->requestId, std::string("owned-input"));
             receiptMessage = receipt->messageId;
         }
+        if (const auto* page = std::get_if<MaiConversationToolPage>(&event.body)) toolPages.push_back(*page);
         if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
+            for (const auto& part : message->parts)
+                if (part.kind == MaiConversationPartKind::Tool) originalTool = *message;
             answer |= message->id == "owned-qt-answer" && !message->parts.empty() &&
                       message->parts.front().text == "Owned Qt supplier answer";
             if (message->role == MaiConversationRole::User) userMessage = message->id;
@@ -422,6 +429,36 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         QCOMPARE(historyPages.back().messages.size(), std::size_t(1));
         QCOMPARE(historyPages.back().messages.front().id, userMessage);
         QVERIFY(!historyPages.back().hasMore);
+    }
+    if (requestApproval) {
+        QVERIFY(source.capabilities().toolDetails);
+        QVERIFY(!originalTool.id.empty() && !originalTool.turnId.empty());
+        MaiConversationToolRead read;
+        read.messageId = originalTool.id;
+        read.partId = originalTool.parts.front().id;
+        read.turnId = originalTool.turnId;
+        read.field = MaiConversationToolField::Output;
+        source.dispatch({scope, "owned-explicit-output", read});
+        QTRY_COMPARE_WITH_TIMEOUT(toolPages.size(), std::size_t(1), 5000);
+        QCOMPARE(toolPages.front().messageId, originalTool.id);
+        QVERIFY(toolPages.front().text.find("Owned approved execution") != std::string::npos);
+        QCOMPARE(modelRequests.load(), 2);
+        auto* card = approvalUi->findChild<RemoteIMToolCardWidget*>();
+        QVERIFY(card);
+        card->setExpanded(true);
+        QPushButton* output = nullptr;
+        for (auto* button : card->findChildren<QPushButton*>("remoteAgentToolFieldMore"))
+            if (button->property("detailField").toString() == "output") output = button;
+        QVERIFY(output && output->isEnabled());
+        output->click();
+        const auto visibleOutput = [&] {
+            for (auto* label : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+                if (label->property("detailField").toString() == "output" && label->text().contains("Owned approved execution")) return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(visibleOutput(), 5000);
+        if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_TOOL_UI_CAPTURE"); !capture.isEmpty())
+            QVERIFY(approvalUi->grab().save(capture));
     }
     QVERIFY(legacy.open(QIODevice::ReadOnly));
     QCOMPARE(legacy.readAll(), poison);

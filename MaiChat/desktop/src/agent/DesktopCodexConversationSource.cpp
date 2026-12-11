@@ -41,8 +41,7 @@ MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const
     result.history = result.send && historyReady_ && runtime_ && runtime_->supportsHistory();
     result.questions = result.send && runtime_ && runtime_->supportsQuestions();
     result.approvals = result.send && runtime_ && runtime_->supportsApprovals();
-    // Tool-detail bindings remain unavailable; never offer
-    // controls that silently dispatch to an unrelated MaiAgent/IM source.
+    result.toolDetails = result.send && runtime_ && runtime_->supportsToolFields();
     return result;
 }
 void DesktopCodexConversationSource::open(const MaiConversationScope& scope, EventHandler handler) {
@@ -159,6 +158,20 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 request.insert("cursor",
                                value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
                 request.insert("limit", int(value.limit));
+            } else if constexpr (std::is_same_v<Body, MaiConversationToolRead>) {
+                supported = capabilities().toolDetails && !value.turnId.empty() && !value.messageId.empty() &&
+                            value.messageId == value.partId && value.maxBytes >= 256 && value.maxBytes <= 32768;
+                request.insert("command", "tool_field");
+                request.insert("turn_id", text(value.turnId));
+                request.insert("item_id", text(value.messageId));
+                request.insert("field", value.field == MaiConversationToolField::Input ? "input"
+                                        : value.field == MaiConversationToolField::WorkingDirectory
+                                            ? "working_directory"
+                                        : value.field == MaiConversationToolField::Error ? "error"
+                                                                                         : "output");
+                request.insert("cursor",
+                               value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
+                request.insert("max_bytes", int(value.maxBytes));
             } else if constexpr (std::is_same_v<Body, MaiConversationPermissionDecision>) {
                 supported = capabilities().approvals && !value.permissionId.empty() && !value.choiceKey.empty();
                 request.insert("command", "decide_approval");

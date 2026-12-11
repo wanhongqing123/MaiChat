@@ -180,6 +180,9 @@ bool DesktopCodexRuntime::supportsQuestions() const {
 bool DesktopCodexRuntime::supportsLiveSnapshot() const {
     return state_ && state_->module && (state_->module->capabilities() & 64) != 0 && !closing_;
 }
+bool DesktopCodexRuntime::supportsToolFields() const {
+    return state_ && state_->module && (state_->module->capabilities() & 32) != 0 && !closing_;
+}
 bool DesktopCodexRuntime::supportsApprovals() const {
     return state_ && state_->module && (state_->module->capabilities() & 8) != 0 && !closing_;
 }
