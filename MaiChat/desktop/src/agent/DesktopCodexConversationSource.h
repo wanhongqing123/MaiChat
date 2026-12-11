@@ -1,0 +1,42 @@
+#pragma once
+#include "MaiConversationProtocol.h"
+#include <QObject>
+#include <QPointer>
+#include "agent/DesktopCodexRuntime.h"
+#include <QByteArray>
+#include <QString>
+#include <deque>
+
+// Adapter only: authoritative execution/storage stays in the original Codex
+// runtime. Private SDK JSON is projected on an existing I/O pool before GUI
+// delivery; the presentation consumes only the common typed protocol.
+// All methods and event handlers use the constructing host event-loop thread.
+// The runtime must belong to that same thread; deleting it makes sends fail.
+// open binds an already authenticated account and original native thread ID.
+// Delivery overflow fails closed until the owner resynchronizes/reopens the source.
+class DesktopCodexConversationSource final : public QObject, public MaiConversationSource {
+    Q_OBJECT
+public:
+    DesktopCodexConversationSource(DesktopCodexRuntime& runtime, std::string account, std::string nativeThread,
+                                   QObject* parent = nullptr);
+    ~DesktopCodexConversationSource() override;
+    MaiConversationCapabilities capabilities() const override;
+    void open(const MaiConversationScope&, EventHandler) override;
+    void dispatch(MaiConversationCommand) override;
+    // Detaches observation only. Switching a view does not interrupt an Agent.
+    void close() override;
+
+private:
+    QPointer<DesktopCodexRuntime> runtime_;
+    std::string account_, thread_;
+    MaiConversationScope scope_;
+    EventHandler handler_;
+    std::deque<QByteArray> pending_;
+    std::size_t pendingBytes_ = 0;
+    std::uint64_t activation_ = 0, sequence_ = 0;
+    bool parsing_ = false;
+    bool deliveryFailed_ = false;
+    void enqueue(const QByteArray&);
+    void parseNext();
+    void publish(MaiConversationEventBody);
+};

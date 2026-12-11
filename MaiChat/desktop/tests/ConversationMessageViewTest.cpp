@@ -1,6 +1,7 @@
 // Owned widget contracts only: never show a window, capture a screen, start an
 // App, touch real account data or call a model provider.
 #include "ui/ConversationMessageView.h"
+#include "ui/ConversationProtocolPresentation.h"
 
 #include <QAction>
 #include <QApplication>
@@ -56,6 +57,7 @@ public slots:
 class ConversationMessageViewTest : public QObject {
     Q_OBJECT
 private slots:
+    void protocolPreservesIncomingHumanAndDeliveryWithoutBodyMerging();
     void textKeepsItsIdentityRawSourceAndInlineTime();
     void timelineDividersFollowRealMessageBoundaries();
     void toolRunKeepsRealPartRoutingAndLazyDetails();
@@ -98,6 +100,43 @@ private slots:
 };
 
 static ConversationMessageView::Presentation textPresentation();
+
+void ConversationMessageViewTest::protocolPreservesIncomingHumanAndDeliveryWithoutBodyMerging() {
+    RemoteIMMessage source;
+    source.id = "owned-im-message";
+    source.fromUserId = "owned-peer";
+    source.toUserId = "owned-local";
+    source.text = QStringLiteral("Owned body 中文");
+    source.direction = RemoteIMMessageDirection::Incoming;
+    source.status = RemoteIMMessageStatus::Received;
+    source.hasQuote = true;
+    source.quote = {"owned-original", "owned-author", "owned quote"};
+    const auto projected = projectImConversationMessage(source);
+    QCOMPARE(projected.role, MaiConversationRole::User);
+    QCOMPARE(projected.direction, MaiConversationDirection::Incoming);
+    auto result = conversationProtocolPresentation(projected, &projected.parts.front(), source, "12:34");
+    QCOMPARE(result.message.direction, source.direction);
+    QCOMPARE(result.message.status, source.status);
+    QCOMPARE(result.message.text, source.text);
+    QCOMPARE(result.logicalMessageId, source.id);
+    QVERIFY(result.quote);
+    QCOMPARE(result.quote->targetId, source.quote.msgId);
+    source.direction = RemoteIMMessageDirection::Outgoing;
+    source.status = RemoteIMMessageStatus::Pending;
+    const auto pending = projectImConversationMessage(source);
+    result = conversationProtocolPresentation(pending, &pending.parts.front(), source);
+    QCOMPARE(result.message.status, RemoteIMMessageStatus::Pending);
+    QCOMPARE(result.message.direction, RemoteIMMessageDirection::Outgoing);
+    MaiConversationMessage compound;
+    compound.id = "owned-agent";
+    compound.parts = {{"first", MaiConversationPartKind::Text, "before"},
+                      {"tool", MaiConversationPartKind::Tool, {}},
+                      {"last", MaiConversationPartKind::Text, "after"}};
+    result = conversationProtocolPresentation(compound, &compound.parts.back());
+    QCOMPARE(result.message.id, QStringLiteral("last"));
+    QCOMPARE(result.message.text, QStringLiteral("after"));
+    QCOMPARE(result.logicalMessageId, QStringLiteral("owned-agent"));
+}
 
 void ConversationMessageViewTest::localFileReferenceCopiesAreExplicitAndExpireOnRebind() {
     // Clipboard assertions are confined to Qt's owned offscreen implementation.

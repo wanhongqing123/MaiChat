@@ -6,6 +6,8 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/ConversationToolPresentation.cpp
   src/ui/ConversationMessageView.h
   src/ui/ConversationMessageView.cpp
+  src/ui/ConversationProtocolPresentation.h
+  src/ui/ConversationProtocolPresentation.cpp
   src/ui/ConversationMessageActions.h
   src/ui/ConversationMessageActions.cpp
   src/ui/MessageImageLoader.h
@@ -18,5 +20,5 @@ add_library(maichat_conversation_presentation STATIC
   src/agent/RemoteIMToolCardWidget.cpp)
 target_include_directories(maichat_conversation_presentation PUBLIC src)
 target_link_libraries(maichat_conversation_presentation
-  PUBLIC maichat_ui_foundation maichat_markdown Qt6::Widgets Qt6::Concurrent
+  PUBLIC maichat_conversation_protocol maichat_ui_foundation maichat_markdown Qt6::Widgets Qt6::Concurrent
   PRIVATE maichat_image_presentation maichat_performance_metrics)

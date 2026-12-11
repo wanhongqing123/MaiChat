@@ -3,9 +3,11 @@
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
 #include "ui/MainWindow.h"
+#include "MaiCodexCredentialBridge.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
 #include "ui/ConversationMessageView.h"
+#include "ui/ConversationProtocolPresentation.h"
 #include "ui/ConversationMessageActions.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "ui/DesktopRasterImage.h"
@@ -4757,14 +4759,39 @@ DesktopAuthClient::AccountModelKeyProvider MainWindow::accountModelKeyProvider()
   };
 }
 
-void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer) {
+void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer,
+    DesktopAuthClient::AccountModelCredentialAcquirer refresh) {
   {
     QMutexLocker lock(&modelKeyState_->mutex);
     modelKeyState_->acquire = std::move(acquirer);
+    modelKeyState_->refresh = std::move(refresh);
   }
   // The existing Controller captures this shared state, so installing access
   // does not rebuild it or reopen its prepared session backend.
   if (agentPanel_) agentPanel_->refreshModelConfiguration();
+}
+
+std::shared_ptr<MaiCodexCredentialBridge> MainWindow::createCodexCredentialBridge(
+    const QString& provider, quint64 generation) const {
+  if (provider.isEmpty() || generation == 0) return {};
+  const std::weak_ptr<ModelKeyState> weak = modelKeyState_;
+  return std::make_shared<MaiCodexCredentialBridge>(generation,
+      [weak, provider] {
+        const auto state = weak.lock();
+        if (!state) return std::string();
+        QMutexLocker lock(&state->mutex);
+        return state->keys.value(provider).toUtf8().toStdString();
+      },
+      [weak, provider](bool refresh, const std::atomic<bool>& cancel) {
+        const auto state = weak.lock();
+        if (!state) return false;
+        DesktopAuthClient::AccountModelCredentialAcquirer acquire;
+        {
+          QMutexLocker lock(&state->mutex);
+          acquire = refresh ? state->refresh : state->acquire;
+        }
+        return acquire && acquire(provider, cancel);
+      });
 }
 
 void MainWindow::setMediaServiceAccessProvider(
@@ -7883,10 +7910,9 @@ void MainWindow::jumpToQuotedMessage(const QString &sdkMsgId) {
 
 // IM 源适配：准备展示值与宿主动作；消息行、附件、时间和菜单统一由共用类组装。
 QWidget* MainWindow::createMessageBubble(const RemoteIMMessage& message) {
-    ConversationMessageView::Presentation presentation;
-    presentation.message = message;
-    presentation.logicalMessageId = message.id;
-    presentation.timestamp = messageTimeText(message);
+    const auto projected = projectImConversationMessage(message);
+    auto presentation = conversationProtocolPresentation(projected,
+        projected.parts.empty() ? nullptr : &projected.parts.front(), message, messageTimeText(message));
     presentation.toolCard = message.toolCardPresentation;
     presentation.toolExpanded = expandedToolCards_.value(message.id, false);
     if (message.hasQuote && !message.quote.digest.isEmpty())

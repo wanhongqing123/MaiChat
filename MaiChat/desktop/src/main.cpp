@@ -364,7 +364,8 @@ int main(int argc, char* argv[]) {
         modelKeysWindow->setAccountModelKeysResult(result);
     };
     window.setAccountModelCredentialAcquirer(
-        auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publishAccountModelKeys));
+        auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publishAccountModelKeys),
+        auth.accountModelCredentialAcquirer(window.accountModelKeyProvider(), publishAccountModelKeys, true));
     const auto refreshAccountModelKeys = [&] {
         if (!invalidatingSession) auth.fetchAccountModelKeysResult(publishAccountModelKeys);
     };

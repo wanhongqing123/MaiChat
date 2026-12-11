@@ -999,15 +999,16 @@ void DesktopAuthClient::finishAccountModelKeys(quint64 flight, AccountModelKeysS
 }
 
 DesktopAuthClient::AccountModelCredentialAcquirer DesktopAuthClient::accountModelCredentialAcquirer(
-    AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish) {
+    AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish, bool forceRefresh) {
     const auto lifetime = modelKeyDispatch_;
     const quint64 generation = accountGeneration_;
-    return [lifetime, generation, provider = std::move(provider), publish = std::move(publish)](
+    return [lifetime, generation, forceRefresh, provider = std::move(provider), publish = std::move(publish)](
                const QString& selectedProvider, const std::atomic<bool>& cancel) {
         struct Waiter {
             std::mutex mutex;
             std::condition_variable changed;
             bool done = false;
+            bool refreshed = false;
             std::atomic<bool> abandoned{false};
         };
         auto waiter = std::make_shared<Waiter>();
@@ -1017,23 +1018,23 @@ DesktopAuthClient::AccountModelCredentialAcquirer DesktopAuthClient::accountMode
                 !lifetime->owner || !provider) return false;
             // Every stream validates the account lifetime, even the cached-key
             // fast path. Readiness queries never invoke this worker-only path.
-            if (!provider(selectedProvider).isEmpty()) return true;
+            if (!forceRefresh && !provider(selectedProvider).isEmpty()) return true;
             if (QThread::currentThread() == lifetime->owner->thread()) return false;
             if (!QMetaObject::invokeMethod(lifetime->owner,
-                [owner = lifetime->owner, generation, selectedProvider, provider, publish, waiter] {
-                    auto done = [waiter] {
-                        { std::lock_guard<std::mutex> lock(waiter->mutex); waiter->done = true; }
+                [owner = lifetime->owner, generation, selectedProvider, forceRefresh, provider, publish, waiter] {
+                    auto done = [waiter](bool refreshed) {
+                        { std::lock_guard<std::mutex> lock(waiter->mutex); waiter->done = true; waiter->refreshed = refreshed; }
                         waiter->changed.notify_all();
                     };
                     if (waiter->abandoned.load() || owner->accountGeneration_ != generation || owner->loggingOut_) {
-                        done(); return;
+                        done(false); return;
                     }
                     // Another joined request may have published while this
                     // dispatch was queued; do not issue a second refresh.
-                    if (!provider(selectedProvider).isEmpty()) { done(); return; }
+                    if (!forceRefresh && !provider(selectedProvider).isEmpty()) { done(false); return; }
                     owner->fetchAccountModelKeysResult([publish, done, waiter](const AccountModelKeysResult& result) {
                         if (!waiter->abandoned.load() && publish) publish(result);
-                        done();
+                        done(result.status == AccountModelKeysStatus::Success);
                     });
                 }, Qt::QueuedConnection)) return false;
         }
@@ -1055,7 +1056,7 @@ DesktopAuthClient::AccountModelCredentialAcquirer DesktopAuthClient::accountMode
         }
         QMutexLocker lock(&lifetime->mutex);
         return !cancel.load() && lifetime->alive && lifetime->generation == generation &&
-               !provider(selectedProvider).isEmpty();
+               (!forceRefresh || waiter->refreshed) && !provider(selectedProvider).isEmpty();
     };
 }
 

@@ -1,0 +1,291 @@
+#include "agent/DesktopCodexRuntime.h"
+#include "agent/DesktopCodexConversationSource.h"
+#include <QJsonArray>
+#include <httplib.h>
+#include <thread>
+#include <QPointer>
+
+#include <QCoreApplication>
+#include <QScopeGuard>
+#include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QtConcurrent>
+#include <QFile>
+
+namespace {
+struct Loaded {
+    std::shared_ptr<DesktopCodexModule> module;
+    QString error;
+};
+}  // namespace
+class DesktopCodexRuntimeTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void actualModuleDeliversAndRetiresAfterOwnerDeletion();
+    void sourceRejectsOldActivationAndSurvivesConsumerDeletion();
+    void sourceHandlesRuntimeOwnerDeletion();
+    void actualModuleProjectsHostAuthenticatedSupplierAnswer();
+    void sourceBudgetRejectsPartialTranscriptUntilReopened();
+};
+void DesktopCodexRuntimeTest::actualModuleDeliversAndRetiresAfterOwnerDeletion() {
+    const auto path = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
+    if (path.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
+    auto load = QtConcurrent::run([path] {
+        Loaded result;
+        result.module = DesktopCodexModule::load(path, &result.error);
+        return result;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(load.isFinished(), 15000);
+    auto loaded = load.result();
+    QVERIFY2(loaded.module, qPrintable(loaded.error));
+    QTemporaryDir home, workspace;
+    QVERIFY(home.isValid() && workspace.isValid());
+    QFile environments(home.filePath("environments.toml"));
+    QVERIFY(environments.open(QIODevice::WriteOnly));
+    environments.write("default=\"none\"\ninclude_local=false\n");
+    environments.close();
+    auto credentials = std::make_shared<MaiCodexCredentialBridge>(
+        17, [] { return std::string("owned-runtime-not-a-real-key"); },
+        [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); });
+    auto runtime = std::make_unique<DesktopCodexRuntime>(loaded.module);
+    const auto cleanup = qScopeGuard([&] {
+        runtime.reset();
+        QElapsedTimer deadline;
+        deadline.start();
+        while (DesktopCodexRuntime::pendingShutdownCount() && deadline.elapsed() < 15000) QTest::qWait(10);
+        if (DesktopCodexRuntime::pendingShutdownCount()) {
+            home.setAutoRemove(false);
+            workspace.setAutoRemove(false);
+        }
+    });
+    QSignalSpy events(runtime.get(), &DesktopCodexRuntime::eventReady);
+    QSignalSpy errors(runtime.get(), &DesktopCodexRuntime::errorCode);
+    QVERIFY(runtime->start(
+        {{"storage_directory", home.path()},
+         {"workspace", workspace.path()},
+         {"account_generation", 17},
+         {"model",
+          QJsonObject{{"id", "owned-model"}, {"base_url", "http://127.0.0.1:9/v1"}, {"wire_api", "responses"}}}},
+        credentials));
+    const auto has = [&](const QString& kind) {
+        for (const auto& event : events) {
+            const auto value = QJsonDocument::fromJson(event.first().toByteArray()).object();
+            if (value.value("kind").toString() == kind) return true;
+        }
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(has("ready"), 15000);
+    QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-start"}}));
+    QTRY_VERIFY_WITH_TIMEOUT(has("session_started"), 15000);
+    QCOMPARE(errors.size(), 0);
+    // Destruction detaches the QObject before the native callback fence. The
+    // account reaper, not a deleted window or GUI wait, owns remaining contexts.
+    runtime.reset();
+    QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+    QTest::qWait(40);
+}
+void DesktopCodexRuntimeTest::sourceRejectsOldActivationAndSurvivesConsumerDeletion() {
+    QFile fixture(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto packets = QJsonDocument::fromJson(fixture.readAll()).array();
+    QVERIFY(!packets.isEmpty());
+    const auto nativeThread = packets.first().toObject().value("thread_id").toString().toStdString();
+    DesktopCodexRuntime runtime({});
+    auto source = std::make_unique<DesktopCodexConversationSource>(runtime, "owned", nativeThread);
+    const MaiConversationScope oldScope{{"codex", "owned", nativeThread}, 1};
+    const MaiConversationScope newScope{{"codex", "owned", nativeThread}, 3};
+    int oldMessages = 0, newMessages = 0;
+    source->open(oldScope, [&](MaiConversationEvent e) {
+        if (!std::holds_alternative<MaiConversationCapabilities>(e.body)) ++oldMessages;
+    });
+    // Real captured packets are being parsed on a worker when A detaches.
+    for (const auto& packet : packets) runtime.eventReady(QJsonDocument(packet.toObject()).toJson());
+    source->close();
+    QTest::qWait(30);
+    QCOMPARE(oldMessages, 0);
+    source->open(newScope, [&](MaiConversationEvent e) {
+        QCOMPARE(e.scope.generation, std::uint64_t(3));
+        if (!std::holds_alternative<MaiConversationCapabilities>(e.body)) ++newMessages;
+    });
+    for (const auto& packet : packets) runtime.eventReady(QJsonDocument(packet.toObject()).toJson());
+    QTRY_VERIFY_WITH_TIMEOUT(newMessages > 0, 5000);
+    source->close();
+    QTest::qWait(30);
+    QPointer<DesktopCodexConversationSource> guard(source.get());
+    source->open({{"codex", "owned", nativeThread}, 4}, [&](MaiConversationEvent e) {
+        if (std::holds_alternative<MaiConversationMessage>(e.body)) source.reset();
+    });
+    for (const auto& packet : packets) runtime.eventReady(QJsonDocument(packet.toObject()).toJson());
+    QTRY_VERIFY_WITH_TIMEOUT(!guard, 5000);
+}
+void DesktopCodexRuntimeTest::sourceHandlesRuntimeOwnerDeletion() {
+    auto runtime = std::make_unique<DesktopCodexRuntime>(std::shared_ptr<DesktopCodexModule>{});
+    DesktopCodexConversationSource source(*runtime, "owned", "thread");
+    const MaiConversationScope scope{{"codex", "owned", "thread"}, 1};
+    int failures = 0;
+    source.open(scope, [&](MaiConversationEvent e) {
+        if (const auto* failure = std::get_if<MaiConversationFailure>(&e.body)) {
+            QCOMPARE(failure->code, std::string("not_queued"));
+            ++failures;
+        }
+    });
+    runtime.reset();
+    source.dispatch({scope, "owned-send", MaiConversationSend{"Owned message", {}, {}}});
+    QCOMPARE(failures, 1);
+}
+void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
+    const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
+    if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
+    auto loading = QtConcurrent::run([library] {
+        Loaded result;
+        result.module = DesktopCodexModule::load(library, &result.error);
+        return result;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(loading.isFinished(), 15000);
+    const auto loaded = loading.result();
+    QVERIFY2(loaded.module, qPrintable(loaded.error));
+    httplib::Server server;
+    std::atomic<bool> correctRequest{false};
+    server.Post("/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
+        const auto rawBody = QByteArray::fromStdString(request.body);
+        const auto body = QJsonDocument::fromJson(rawBody).object();
+        correctRequest.store(request.get_header_value("Authorization") == "Bearer owned-qt-supplier-key" &&
+                             body.value("model").toString() == "owned-qt-model" &&
+                             !rawBody.contains("owned-qt-supplier-key") && !rawBody.contains("owned-login-poison"));
+        const std::string sse =
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"owned-response\"}}\n\n"
+            "data: "
+            "{\"type\":\"response.output_item.done\",\"item\":{\"id\":\"owned-qt-answer\",\"type\":\"message\","
+            "\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Owned Qt supplier "
+            "answer\"}]}}\n\n"
+            "data: "
+            "{\"type\":\"response.completed\",\"response\":{\"id\":\"owned-response\",\"usage\":{\"input_tokens\":0,"
+            "\"input_tokens_details\":null,\"output_tokens\":0,\"output_tokens_details\":null,\"total_tokens\":0}}}"
+            "\n\n";
+        response.set_content(sse, "text/event-stream");
+    });
+    const auto port = server.bind_to_any_port("127.0.0.1");
+    QVERIFY(port > 0);
+    std::thread serverThread([&] { server.listen_after_bind(); });
+    const auto stopServer = qScopeGuard([&] {
+        server.stop();
+        serverThread.join();
+    });
+    QTemporaryDir home, workspace;
+    QVERIFY(home.isValid() && workspace.isValid());
+    QFile environments(home.filePath("environments.toml"));
+    QVERIFY(environments.open(QIODevice::WriteOnly));
+    environments.write("default=\"none\"\ninclude_local=false\n");
+    environments.close();
+    const QByteArray poison = "{\"OPENAI_API_KEY\":\"owned-login-poison\"}";
+    QFile legacy(home.filePath("auth.json"));
+    QVERIFY(legacy.open(QIODevice::WriteOnly));
+    QCOMPARE(legacy.write(poison), poison.size());
+    legacy.close();
+    std::atomic<int> acquisitions{0};
+    auto credentials = std::make_shared<MaiCodexCredentialBridge>(
+        88, [] { return std::string("owned-qt-supplier-key"); },
+        [&](bool, const std::atomic<bool>& canceled) {
+            ++acquisitions;
+            return !canceled.load();
+        });
+    auto runtime = std::make_unique<DesktopCodexRuntime>(loaded.module);
+    const auto cleanup = qScopeGuard([&] {
+        runtime.reset();
+        QElapsedTimer deadline;
+        deadline.start();
+        while (DesktopCodexRuntime::pendingShutdownCount() && deadline.elapsed() < 15000) QTest::qWait(10);
+        if (DesktopCodexRuntime::pendingShutdownCount()) {
+            home.setAutoRemove(false);
+            workspace.setAutoRemove(false);
+        }
+    });
+    QSignalSpy events(runtime.get(), &DesktopCodexRuntime::eventReady);
+    const auto eventOfKind = [&](const QString& kind) {
+        for (const auto& event : events) {
+            const auto object = QJsonDocument::fromJson(event.first().toByteArray()).object();
+            if (object.value("kind").toString() == kind) return object;
+        }
+        return QJsonObject{};
+    };
+    QVERIFY(runtime->start({{"storage_directory", home.path()},
+                            {"workspace", workspace.path()},
+                            {"account_generation", 88},
+                            {"model", QJsonObject{{"id", "owned-qt-model"},
+                                                  {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
+                                                  {"wire_api", "responses"}}}},
+                           credentials));
+    QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("ready").isEmpty(), 15000);
+    QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-start"}}));
+    QTRY_VERIFY_WITH_TIMEOUT(!eventOfKind("session_started").isEmpty(), 15000);
+    const auto nativeThread = eventOfKind("session_started").value("thread_id").toString().toStdString();
+    DesktopCodexConversationSource source(*runtime, "owned", nativeThread);
+    const MaiConversationScope scope{{"codex", "owned", nativeThread}, 88};
+    bool answer = false, completed = false;
+    source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* message = std::get_if<MaiConversationMessage>(&event.body))
+            answer |= message->id == "owned-qt-answer" && !message->parts.empty() &&
+                      message->parts.front().text == "Owned Qt supplier answer";
+        if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body))
+            completed |= outcome->state == MaiConversationTurnState::Completed;
+    });
+    source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
+    QTRY_VERIFY_WITH_TIMEOUT(completed, 20000);
+    QVERIFY(answer);
+    QVERIFY(correctRequest.load());
+    QVERIFY(acquisitions.load() > 0);
+    QVERIFY(legacy.open(QIODevice::ReadOnly));
+    QCOMPARE(legacy.readAll(), poison);
+    legacy.close();
+    source.close();
+    runtime.reset();
+    QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+}
+void DesktopCodexRuntimeTest::sourceBudgetRejectsPartialTranscriptUntilReopened() {
+    QFile fixture(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto packets = QJsonDocument::fromJson(fixture.readAll()).array();
+    QJsonObject packet;
+    for (const auto& item : packets) {
+        const auto candidate = item.toObject();
+        const auto message = candidate.value("payload").toObject().value("msg").toObject();
+        if (message.value("item").toObject().value("id").toString() == "owned-answer") packet = candidate;
+    }
+    QVERIFY(!packet.isEmpty());
+    const auto nativeThread = packet.value("thread_id").toString().toStdString();
+    packet.insert("owned_padding", QString(1024 * 1024, QChar('x')));
+    const auto bytes = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+    DesktopCodexRuntime runtime({});
+    DesktopCodexConversationSource source(runtime, "owned", nativeThread);
+    const MaiConversationScope scope{{"codex", "owned", nativeThread}, 1};
+    int messages = 0, failures = 0;
+    source.open(scope, [&](MaiConversationEvent event) {
+        if (std::holds_alternative<MaiConversationMessage>(event.body)) ++messages;
+        if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+            QCOMPARE(failure->code, std::string("source_resync_required"));
+            ++failures;
+        }
+    });
+    // Deliberately withhold the host event loop while a real item is being
+    // projected. A lost delivery must invalidate even its pending result.
+    for (int i = 0; i < 12; ++i) runtime.eventReady(bytes);
+    QCOMPARE(failures, 1);
+    QTest::qWait(100);
+    QCOMPARE(messages, 0);
+    source.dispatch({scope, "owned-after-overflow", MaiConversationSend{"Owned", {}, {}}});
+    QCOMPARE(failures, 2);
+    source.open({{"codex", "owned", nativeThread}, 2}, [&](MaiConversationEvent event) {
+        QCOMPARE(event.scope.generation, std::uint64_t(2));
+        if (std::holds_alternative<MaiConversationMessage>(event.body)) ++messages;
+    });
+    packet.remove("owned_padding");
+    runtime.eventReady(QJsonDocument(packet).toJson(QJsonDocument::Compact));
+    QTRY_COMPARE_WITH_TIMEOUT(messages, 1, 5000);
+}
+QTEST_GUILESS_MAIN(DesktopCodexRuntimeTest)
+#include "DesktopCodexRuntimeTest.moc"

@@ -1,0 +1,151 @@
+[
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "collaboration_mode_kind": "default",
+        "model_context_window": 258400,
+        "root_turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "started_at": 1796968068,
+        "turn_attribution": {
+          "initiating_agent_path": null,
+          "parent_turn_id": null,
+          "root_turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+          "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+          "turn_trigger": null
+        },
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "task_started"
+      }
+    },
+    "request_id": "",
+    "sequence": 6,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "item": {
+          "client_id": "owned-input",
+          "content": [
+            {
+              "text": "Owned native model prompt",
+              "text_elements": [],
+              "type": "text"
+            }
+          ],
+          "id": "01a263a4-b67f-7e70-88d2-2264ce4cc8b2",
+          "type": "UserMessage"
+        },
+        "started_at_ms": 1796968068736,
+        "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640",
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "item_started"
+      }
+    },
+    "request_id": "",
+    "sequence": 14,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "completed_at_ms": 1796968068736,
+        "item": {
+          "client_id": "owned-input",
+          "content": [
+            {
+              "text": "Owned native model prompt",
+              "text_elements": [],
+              "type": "text"
+            }
+          ],
+          "id": "01a263a4-b67f-7e70-88d2-2264ce4cc8b2",
+          "type": "UserMessage"
+        },
+        "started_at_ms": 1796968068736,
+        "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640",
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "item_completed"
+      }
+    },
+    "request_id": "",
+    "sequence": 15,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "item": {
+          "content": [
+            {
+              "text": "Owned native model answer",
+              "type": "Text"
+            }
+          ],
+          "id": "owned-answer",
+          "type": "AgentMessage"
+        },
+        "started_at_ms": 1796968068749,
+        "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640",
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "item_started"
+      }
+    },
+    "request_id": "",
+    "sequence": 17,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "completed_at_ms": 1796968068749,
+        "item": {
+          "content": [
+            {
+              "text": "Owned native model answer",
+              "type": "Text"
+            }
+          ],
+          "id": "owned-answer",
+          "type": "AgentMessage"
+        },
+        "started_at_ms": 1796968068749,
+        "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640",
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "item_completed"
+      }
+    },
+    "request_id": "",
+    "sequence": 18,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  },
+  {
+    "kind": "core_event",
+    "payload": {
+      "id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+      "msg": {
+        "completed_at": 1796968068,
+        "duration_ms": 781,
+        "last_agent_message": "Owned native model answer",
+        "root_turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "started_at": 1796968068,
+        "time_to_first_token_ms": 710,
+        "turn_id": "01a263a4-b3c3-72b2-a078-188cc0ff0ef3",
+        "type": "task_complete"
+      }
+    },
+    "request_id": "",
+    "sequence": 25,
+    "thread_id": "01a263a4-b331-7283-9a1e-a0d083dd9640"
+  }
+]
