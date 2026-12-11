@@ -122,6 +122,7 @@ elseif(APPLE)
   set(MAIAGENT_BUILD_GRAPHICS ON CACHE BOOL "" FORCE)
 endif()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent maiagent EXCLUDE_FROM_ALL)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../Conversation conversation)
 
 set(ZLIB_FOUND ${_maichat_zlib_found})
 set(CMAKE_AUTOMOC ${_maichat_automoc})
@@ -625,6 +626,7 @@ target_include_directories(remote_im_desktop_ui PRIVATE "${MAICHAT_QUIRC_DIR}"
   ../MaiChatTools ../../MaiAgent/third_party/nlohmann)
 target_include_directories(remote_im_desktop_ui PUBLIC src)
 target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_im_core
+  maichat_conversation_protocol
   maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
 target_link_libraries(remote_im_desktop_ui PRIVATE Qt6::Concurrent CURL::libcurl)
@@ -960,6 +962,10 @@ add_library(maichat_agent
   ../SessionSync/MaiSessionSyncSocket.cpp
   src/agent/DesktopAccountModelClient.h
   src/agent/DesktopAccountModelClient.cpp
+  src/agent/DesktopCodexRuntime.cpp
+  src/agent/DesktopCodexConversationSource.cpp
+  src/agent/DesktopCodexConversationSource.h
+  src/agent/DesktopCodexRuntime.h
   src/MaiChatTools/DesktopPdfRenderer.h
   src/MaiChatTools/DesktopPdfRenderer.cpp
   src/MaiChatTools/DesktopPdfPasswordPrompt.h
@@ -1025,6 +1031,7 @@ target_include_directories(maichat_agent PRIVATE ../Media ../MaiChatTools
   ../../MaiAgent/third_party/openssl/include)
 target_compile_definitions(maichat_agent PRIVATE ASIO_STANDALONE _WEBSOCKETPP_CPP11_STRICT_)
 target_link_libraries(maichat_agent PUBLIC
+  maichat_conversation_protocol maichat_codex_credentials maichat_conversation_codex
   Qt6::Core Qt6::Widgets Qt6::Concurrent
   maiagent maichat_markdown maichat_conversation_presentation maichat_pdf_preview maichat_agent_document_thumbnail mai_video_circle_client)
 target_link_libraries(maichat_agent PRIVATE ${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY})
@@ -2051,6 +2058,18 @@ target_link_libraries(remote_im_application_test PRIVATE remote_im_desktop_app r
 add_executable(maichat_host_tools_test tests/MaiChatHostToolsTest.cpp)
 target_link_libraries(maichat_host_tools_test PRIVATE remote_im_desktop_app remote_im_core maiagent Qt6::Test)
 
+add_executable(conversation_protocol_integration_test tests/ConversationProtocolIntegrationTest.cpp)
+target_link_libraries(conversation_protocol_integration_test PRIVATE maichat_conversation_presentation maichat_conversation_maiagent maichat_conversation_codex Qt6::Test)
+target_include_directories(conversation_protocol_integration_test PRIVATE ../../MaiAgent/include)
+target_compile_definitions(conversation_protocol_integration_test PRIVATE MAICHAT_CODEX_MESSAGE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Conversation/tests/fixtures/owned_codex_message_events.json")
+add_test(NAME conversation_protocol_integration_test COMMAND conversation_protocol_integration_test)
+
+add_executable(desktop_codex_runtime_test tests/DesktopCodexRuntimeTest.cpp)
+target_link_libraries(desktop_codex_runtime_test PRIVATE remote_im_desktop_ui Qt6::Test)
+target_include_directories(desktop_codex_runtime_test PRIVATE ../../MaiAgent/third_party/httplib)
+target_compile_definitions(desktop_codex_runtime_test PRIVATE MAICHAT_CODEX_MESSAGE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Conversation/tests/fixtures/owned_codex_message_events.json")
+add_test(NAME desktop_codex_runtime_test COMMAND desktop_codex_runtime_test)
+
 add_executable(login_dialog_test tests/LoginDialogTest.cpp)
 if(WIN32)
   add_executable(desktop_service_route_test tests/DesktopServiceRouteTest.cpp)
@@ -2059,6 +2078,7 @@ if(WIN32)
   add_test(NAME desktop_service_route_test COMMAND desktop_service_route_test)
 endif()
 target_link_libraries(login_dialog_test PRIVATE remote_im_desktop_ui remote_im_desktop_app remote_im_core Qt6::Widgets Qt6::Test)
+target_link_libraries(login_dialog_test PRIVATE maichat_conversation_protocol maichat_codex_credentials)
 
 add_executable(secure_refresh_token_store_test
   tests/SecureRefreshTokenStoreTest.cpp

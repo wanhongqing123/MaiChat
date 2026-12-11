@@ -9,6 +9,9 @@ MaiConversationMessage maiProjectAgentConversationMessage(const MaiMessage& mess
     result.id = message.id;
     result.turnId = message.turnId;
     result.role = message.role == MaiRole::User ? MaiConversationRole::User : MaiConversationRole::Assistant;
+    result.direction =
+        message.role == MaiRole::User ? MaiConversationDirection::Outgoing : MaiConversationDirection::Incoming;
+    result.delivery = message.role == MaiRole::User ? MaiConversationDelivery::Sent : MaiConversationDelivery::Received;
     result.createdMillis = message.created;
     result.completedMillis = message.completed;
     result.imported = message.contextImportOrigin.has_value();

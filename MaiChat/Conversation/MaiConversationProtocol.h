@@ -30,15 +30,17 @@ struct MaiConversationCapabilities {
 };
 
 enum class MaiConversationRole { User, Assistant, System };
+enum class MaiConversationDirection { Incoming, Outgoing };
+enum class MaiConversationDelivery { Sending, Sent, Received, Failed };
 enum class MaiConversationPartKind { Text, Reasoning, Tool, Image, Audio, Video, File };
-enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled };
+enum class MaiConversationToolState { Pending, Running, Completed, Failed, Canceled, Unknown };
 
 struct MaiConversationPart {
     std::string id;
     MaiConversationPartKind kind = MaiConversationPartKind::Text;
     std::string text;
     std::string toolName;
-    MaiConversationToolState toolState = MaiConversationToolState::Pending;
+    MaiConversationToolState toolState = MaiConversationToolState::Unknown;
     // 媒体引用由来源适配器按当前权限解析；统一协议不向 UI 下发可直接访问的私有路径。
     std::string attachmentId;
 };
@@ -46,12 +48,17 @@ struct MaiConversationPart {
 struct MaiConversationQuote {
     std::string messageId;
     std::string preview;
+    std::string senderId;
 };
 
 struct MaiConversationMessage {
     std::string id;
     std::string turnId;
     MaiConversationRole role = MaiConversationRole::Assistant;
+    MaiConversationDirection direction = MaiConversationDirection::Incoming;
+    MaiConversationDelivery delivery = MaiConversationDelivery::Received;
+    std::string senderId;
+    std::string recipientId;
     std::int64_t createdMillis = 0;
     std::int64_t completedMillis = 0;
     std::vector<MaiConversationPart> parts;
@@ -106,7 +113,7 @@ struct MaiConversationTextDelta {
 struct MaiConversationMessageRemoved {
     std::string messageId;
 };
-struct MaiConversationHistoryPage {
+struct MaiConversationHistoryResult {
     std::string requestId;
     std::vector<MaiConversationMessage> messages;
     std::string nextCursor;
@@ -153,7 +160,7 @@ struct MaiConversationFailure {
 };
 using MaiConversationEventBody =
     std::variant<MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta,
-                 MaiConversationMessageRemoved, MaiConversationHistoryPage, MaiConversationToolPage,
+                 MaiConversationMessageRemoved, MaiConversationHistoryResult, MaiConversationToolPage,
                  MaiConversationApproval, MaiConversationQuestion, MaiConversationInputReceipt,
                  MaiConversationTurnOutcome, MaiConversationFailure>;
 struct MaiConversationEvent {
@@ -165,7 +172,8 @@ struct MaiConversationEvent {
 // 来源适配器的普通入口。调用有界且不阻塞 UI；存储、网络和核心调用在来源工作线程。
 // 每个已受理命令通过事件返回真实凭据或失败。权限/身份必须在执行时由来源再次核验。
 // 事件回调可能来自工作线程，必须快速返回；宿主排队后用 binding 再核投递代际。
-// close 在来源工作线程调用并等待回调退出，不能从事件回调自身调用。
+// close 注销当前观察；调用线程和同步边界由具体来源约定。关闭观察不取消 Agent 轮次。
+// 处理函数可以使观察失效；来源在每次投递前复核代际，不能在回调返回后继续使用已销毁的对象。
 class MaiConversationSource {
 public:
     using EventHandler = std::function<void(MaiConversationEvent)>;

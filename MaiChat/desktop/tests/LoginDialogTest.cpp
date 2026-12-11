@@ -1,5 +1,7 @@
 // 文件作用：验证桌面端扫码与 MaiChat 账号密码登录及会话安全。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
+#include "MaiCodexCredentialBridge.h"
+#include <array>
 #include <httplib.h>
 
 #include <QLabel>
@@ -498,6 +500,7 @@ private slots:
     void rejectsModelKeysAfterSameAccountLoginGenerationChanges();
     void modelKeyResultsDistinguishTransientFailureAndRevocation();
     void concurrentCredentialWaitersShareRefreshAndCancelIndependently();
+    void forceCredentialRefreshDoesNotReuseCachedKeyOnFailure();
     void destroyedAuthUnblocksCredentialWaiters();
     void oldCredentialAcquirerRejectsSameAccountReloginWithCachedKey();
     void staleAccessRefreshFailureIsTransientForModelKeys();
@@ -1455,6 +1458,65 @@ void LoginDialogTest::concurrentCredentialWaitersShareRefreshAndCancelIndependen
     QVERIFY(secondResult);
     QCOMPARE(server.mainModelRequestCount, 1);
     QCOMPARE(provider(QStringLiteral("deepseek")), QStringLiteral("synthetic-shared-key"));
+}
+
+void LoginDialogTest::forceCredentialRefreshDoesNotReuseCachedKeyOnFailure() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    std::mutex keyMutex;
+    QHash<QString, QString> keys{{QStringLiteral("deepseek"), QStringLiteral("synthetic-cached-key")}};
+    auto provider = [&](const QString& name) { std::lock_guard<std::mutex> lock(keyMutex); return keys.value(name); };
+    auto publish = [&](const auto& result) {
+        if (result.sessionIdentity == auth.authenticatedSessionIdentity() &&
+            result.status == DesktopAuthClient::AccountModelKeysStatus::Success) {
+            std::lock_guard<std::mutex> lock(keyMutex); keys = result.keys;
+        }
+    };
+    auto cached = auth.accountModelCredentialAcquirer(provider, publish);
+    auto force = auth.accountModelCredentialAcquirer(provider, publish, true);
+    MaiCodexCredentialBridge bridge(17,
+        [&] { return provider(QStringLiteral("deepseek")).toUtf8().toStdString(); },
+        [&](bool refresh, const std::atomic<bool>& cancel) {
+            return (refresh ? force : cached)(QStringLiteral("deepseek"), cancel);
+        });
+    std::array<std::uint8_t, 128> output{};
+    std::size_t written = 0;
+    const auto invoke = [&](bool refresh) {
+        std::atomic<bool> done{false};
+        int status = -1;
+        std::thread worker([&] {
+            status = bridge.nativeCallback()(17, refresh ? 1 : 0, output.data(), output.size(), &written, &bridge);
+            done.store(true);
+        });
+        QElapsedTimer deadline; deadline.start();
+        while (!done.load() && deadline.elapsed() < 5000) QTest::qWait(5);
+        if (!done.load()) bridge.cancel();
+        worker.join();
+        return done.load() && status == 0;
+    };
+    QVERIFY(invoke(false));
+    QCOMPARE(server.mainModelRequestCount, 0);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(output.data()), written), QByteArray("synthetic-cached-key"));
+    server.mainModelKeysOverride = {{QStringLiteral("deepseek"), QStringLiteral("synthetic-refreshed-key")}};
+    QVERIFY(invoke(true));
+    QCOMPARE(server.mainModelRequestCount, 1);
+    QCOMPARE(provider(QStringLiteral("deepseek")), QStringLiteral("synthetic-refreshed-key"));
+    server.mainModelStatus = 503;
+    QVERIFY(!invoke(true));
+    QCOMPARE(server.mainModelRequestCount, 2);
+    QCOMPARE(written, std::size_t(0));
+    // A refresh failure preserves the ONE host cache for ordinary consumers,
+    // but does not let the requesting Codex refresh claim fresh credentials.
+    QCOMPARE(provider(QStringLiteral("deepseek")), QStringLiteral("synthetic-refreshed-key"));
+    adopted = false;
+    auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
+    QVERIFY(!invoke(false));
+    QCOMPARE(written, std::size_t(0));
+    QCOMPARE(server.mainModelRequestCount, 2);
 }
 
 void LoginDialogTest::destroyedAuthUnblocksCredentialWaiters() {

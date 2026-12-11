@@ -58,6 +58,7 @@ function(maichat_verify_conversation_presentation)
     "maichat_ui_foundation|src/ui/UiZoom.cpp"
     "maichat_ui_foundation|src/ui/AppMessageDialog.cpp"
     "maichat_conversation_presentation|src/ui/ConversationMessageView.cpp"
+    "maichat_conversation_presentation|src/ui/ConversationProtocolPresentation.cpp"
     "maichat_conversation_presentation|src/ui/ConversationMessageActions.cpp"
     "maichat_conversation_presentation|src/ui/ConversationToolPresentation.cpp"
     "maichat_conversation_presentation|src/ui/MessageImageLoader.cpp"

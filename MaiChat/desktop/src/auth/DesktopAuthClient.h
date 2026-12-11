@@ -121,10 +121,13 @@ public:
     void fetchAccountModelKeysResult(AccountModelKeysResultCompletion completion);
     // Worker-only acquisition before this request's first provider transport.
     // The provider remains a pure read of the host's ONE existing key cache.
+    // forceRefresh bypasses a cached key and requires a fresh successful result;
+    // it reuses this same request/owner/cancellation path for third-party engines.
     // Publish runs on the auth thread before waking waiters; each waiter owns
     // its own cancellation. Destruction/login change retires all waiting work.
     AccountModelCredentialAcquirer accountModelCredentialAcquirer(
-        AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish);
+        AccountModelKeyProvider provider, AccountModelKeysResultCompletion publish,
+        bool forceRefresh = false);
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
     void fetchFriendQr(FriendQrCompletion completion);
     QUrl sessionSyncSocketUrl() const;

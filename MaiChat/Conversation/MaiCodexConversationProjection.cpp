@@ -1,0 +1,107 @@
+#include "MaiCodexConversationProjection.h"
+
+#include "json.hpp"
+
+namespace {
+using Json = nlohmann::json;
+std::string string(const Json& value, const char* key) {
+    const auto it = value.find(key);
+    return it != value.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+std::int64_t number(const Json& value, const char* key) {
+    const auto it = value.find(key);
+    return it != value.end() && it->is_number_integer() ? it->get<std::int64_t>() : 0;
+}
+MaiConversationToolState state(const std::string& value) {
+    if (value == "in_progress" || value == "inProgress") return MaiConversationToolState::Running;
+    if (value == "completed") return MaiConversationToolState::Completed;
+    if (value == "failed") return MaiConversationToolState::Failed;
+    if (value == "declined" || value == "canceled") return MaiConversationToolState::Canceled;
+    return MaiConversationToolState::Unknown;
+}
+}  // namespace
+
+std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConversationScope& scope,
+                                                                   std::string_view nativeEvent) {
+    std::vector<MaiConversationEvent> result;
+    if (nativeEvent.size() > 8 * 1024 * 1024) return result;
+    try {
+        const auto envelope = Json::parse(nativeEvent);
+        if (string(envelope, "thread_id") != scope.identity.conversationId) return result;
+        const auto sequence = envelope.value("sequence", std::uint64_t(0));
+        if (!sequence) return result;
+        const auto emit = [&](MaiConversationEventBody body) { result.push_back({scope, sequence, std::move(body)}); };
+        const auto kind = string(envelope, "kind");
+        if (kind == "error") {
+            emit(MaiConversationFailure{string(envelope, "request_id"), "codex_request_failed",
+                                        "Backend request failed"});
+            return result;
+        }
+        if (kind != "core_event") return result;
+        const auto& msg = envelope.at("payload").at("msg");
+        if (msg.contains("thread_id") && string(msg, "thread_id") != scope.identity.conversationId) return result;
+        const auto type = string(msg, "type");
+        if (type == "agent_message_content_delta") {
+            const auto item = string(msg, "item_id");
+            if (!item.empty()) emit(MaiConversationTextDelta{item, item, string(msg, "delta")});
+        } else if (type == "item_started" || type == "item_completed") {
+            const auto& item = msg.at("item");
+            MaiConversationMessage message;
+            message.id = string(item, "id");
+            message.turnId = string(msg, "turn_id");
+            if (message.id.empty()) return result;
+            message.createdMillis = number(msg, "started_at_ms");
+            message.completedMillis = number(msg, "completed_at_ms");
+            MaiConversationPart part;
+            // Codex exposes one stable item identity for an atomic message's
+            // text content; no synthetic backend content-part ID is created.
+            part.id = message.id;
+            const auto itemType = string(item, "type");
+            if (itemType == "UserMessage" || itemType == "AgentMessage") {
+                const bool user = itemType == "UserMessage";
+                message.role = user ? MaiConversationRole::User : MaiConversationRole::Assistant;
+                message.direction = user ? MaiConversationDirection::Outgoing : MaiConversationDirection::Incoming;
+                message.delivery = user ? MaiConversationDelivery::Sent : MaiConversationDelivery::Received;
+                if (!user && item.contains("moderation") && item["moderation"].is_object()) {
+                    const auto& moderation = item["moderation"];
+                    if (moderation.contains("display") && moderation["display"].is_object() &&
+                        string(moderation["display"], "mode") != "show") {
+                        emit(MaiConversationMessageRemoved{message.id});
+                        return result;
+                    }
+                }
+                const auto& content = item.at("content");
+                for (const auto& entry : content) {
+                    const auto entryType = string(entry, "type");
+                    if (entryType == "Text" || entryType == "text") part.text += string(entry, "text");
+                }
+                part.kind = MaiConversationPartKind::Text;
+            } else if (itemType == "CommandExecution" || itemType == "McpToolCall" || itemType == "DynamicToolCall") {
+                part.kind = MaiConversationPartKind::Tool;
+                part.toolName = itemType == "CommandExecution" ? "exec_command" : string(item, "tool");
+                part.toolState = state(string(item, "status"));
+            } else {
+                return result;  // Source-specific/opaque items are not generic text.
+            }
+            message.parts.push_back(std::move(part));
+            emit(std::move(message));
+        } else if (type == "task_complete" || type == "turn_complete") {
+            const auto turn = string(msg, "turn_id");
+            if (!turn.empty())
+                emit(MaiConversationTurnOutcome{turn, msg.contains("error") && !msg["error"].is_null()
+                                                          ? MaiConversationTurnState::Failed
+                                                          : MaiConversationTurnState::Completed});
+        } else if (type == "turn_aborted") {
+            const auto turn = string(msg, "turn_id");
+            if (!turn.empty()) emit(MaiConversationTurnOutcome{turn, MaiConversationTurnState::Canceled});
+        } else if (type == "error") {
+            // Original Codex login guidance must not become an application
+            // authentication flow. Host renders its own typed failure/action.
+            emit(
+                MaiConversationFailure{string(envelope, "request_id"), "model_request_failed", "Model request failed"});
+        }
+    } catch (const Json::exception&) {
+        // Malformed or future incompatible payloads cannot mutate a transcript.
+    }
+    return result;
+}

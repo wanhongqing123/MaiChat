@@ -82,3 +82,80 @@ projection. Standalone native C++ build and two owned controls passed2/0. It is
 not yet wired over the existing UI/source adapters. No production process or
 user account/chat was accessed. Native ABI, runtime model/tool controls, actual
 source adapter migration and target-platform integration remain ongoing work.
+
+
+User clarified authentication while implementation continued: Codex/ChatGPT
+login is not acceptable. MaiChat owns account login, selected model route,
+supplier credentials and refresh. The earlier API prototype's default
+`AuthManager::shared_from_config` path is superseded and being removed. No
+production account or credential was used by the earlier owned startup tests.
+The new entry requires a host credential provider, disables ambient auth
+fallback, and binds native callbacks to the captured account generation. Model
+credentials are not passed through command JSON. The selected fork currently
+accepts only Responses wire protocol (`model-provider-info::WireApi`); unsupported
+MaiChat model protocols must fail explicitly rather than switch providers or
+introduce a model proxy. MCP server authorization remains separate from the
+prohibited Codex/ChatGPT account-login flow.
+
+## Host-only credentials and native adapter checkpoint (2026-12-11)
+
+Codex source checkpoint: `6675191383` on the requested `maichat/agent` branch.
+The loaded ABI3 test artifact was built from these runtime inputs before the
+README and whitespace-only capture-test formatting changes, not from a new
+post-commit rebuild. Source artifact identity is retained in the owned evidence.
+
+Reproduction/expected result: provide an owned MaiChat account-generation-bound
+credential, place a different valid credential in an isolated Codex `auth.json`,
+start the original Core and submit to a local Responses fixture. Only the host
+model/credential may reach that endpoint. Revoking the provider, failing refresh
+or replacing it with a failed provider must not reuse the prior cached credential
+or consult Codex login storage. No real account, paid endpoint or user window is
+part of this control.
+
+The prototype's ambient constructor is replaced by a mandatory host provider and
+a host-owned fail-closed AuthManager mode. The legacy mode outside this entry is
+unchanged. Codex-specific ChatGPT Apps/identity entry points are disabled; generic
+MCP remains in the original runtime. MaiChat keeps one account/model credential
+cache and acquisition service; forced refresh reports genuine success separately
+from an older key retained for ordinary callers. Model keys never enter command
+JSON. Host callback lifetime is fenced through successful native destroy.
+
+Actual results on macOS arm64, Rust1.99.1 and native Qt6.12 Release/min14.4:
+
+- SDK host-auth, Core lifecycle, native lifecycle and direct supplier controls: each
+  1 passed, no failures (`host-auth-abi3-final.txt`). Legacy external-auth unit
+  controls:9/0 (`legacy-external-auth-lib-final.txt`). Two preliminary invocations
+  selected a nonexistent test target and then a filter matching0 tests; neither is
+  counted as compatibility coverage.
+- Real loaded ABI3 library -> C++ host credential bridge -> original Core -> local
+  fake supplier -> neutral conversation events: native host/source suite7/0,
+  including detach/A-B-A, consumer deletion inside delivery and runtime-owner
+  deletion, and failure/reopen after a delivery budget overflow. The native Qt
+  callback queue and source projection queue both have byte/count bounds; overflow
+  invalidates pending projections rather than publishing a partial transcript.
+  The owned poison auth file remains unchanged. Test-child-only
+  NO_PROXY covers loopback; no global/application proxy setting was changed.
+- Neutral C++ protocol/projections/credential bridge4/0; captured original Codex
+  message events, an actual MaiAgent message and an ordinary IM message all
+  enter the same concrete message row via one neutral factory3/0.
+- Shared row62/0/1 original opt-in screenshot skip; actual ordinary IM layout
+  controls12/0 and Creator shared row9/0. Existing real-service host credential
+  acquisition/refresh/cancel/logout controls6/0. Normal App build exits0, and the
+  configured presentation-link audit still finds no upward App/Agent/SDK edge.
+
+The native library is an unoptimized development artifact, not a release size or
+performance result. Original compile, stack, local proxy and incorrect test-command
+failures remain under `.cache/codex-embedding-20261211/`. The QtNetwork include
+experiment failed because this existing Qt build has no Network component; the
+passing fixture reuses existing httplib test infrastructure without adding a
+library. Normal App source is built but no user's running App was controlled or
+updated. UI backend selection, complete source migration, native approval/question/
+history/tool detail bindings, vendored reproducible product input and mobile/
+Windows validation remain outstanding; this checkpoint is not whole-task closure.
+
+Storage follow-up: user reported low Mac space. Verified no active compiler, then
+locked the dev-small Cargo output and removed only this task's incremental cache
+(entries all created2026-12-11). The16,481,403,559 logical bytes removed increased
+actual free space from4,979,314,688 to20,335,845,376 bytes. Linked libraries,
+executables, source, original evidence and release packages remain. Inventory:
+`.cache/codex-embedding-20261211/incremental-cache-cleanup-20261211.json`.

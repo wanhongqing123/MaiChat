@@ -77,6 +77,8 @@ struct MaiCloudVod;
 
 class ConversationHistoryTrigger;
 
+class MaiCodexCredentialBridge;
+
 class MainWindow final : public QMainWindow {
 public:
     using FriendQrCompletion = std::function<void(const QString&, const QByteArray&, const QString&)>;
@@ -126,7 +128,12 @@ public:
     void setAccountModelKeys(QHash<QString, QString> keys, const QString& error = {});
     void setAccountModelKeysResult(const DesktopAuthClient::AccountModelKeysResult& result);
     DesktopAuthClient::AccountModelKeyProvider accountModelKeyProvider() const;
-    void setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer);
+    void setAccountModelCredentialAcquirer(DesktopAuthClient::AccountModelCredentialAcquirer acquirer,
+        DesktopAuthClient::AccountModelCredentialAcquirer refresh = {});
+    // Builds only an adapter over this window's ONE account model service.
+    // Caller retains it through native shutdown; construction performs no I/O.
+    std::shared_ptr<MaiCodexCredentialBridge> createCodexCredentialBridge(
+        const QString& provider, quint64 generation) const;
     void setModelKeyRefreshHandler(std::function<void()> handler);
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
@@ -401,6 +408,7 @@ private:
         QMutex mutex;
         QHash<QString, QString> keys;
         DesktopAuthClient::AccountModelCredentialAcquirer acquire;
+        DesktopAuthClient::AccountModelCredentialAcquirer refresh;
     };
     std::shared_ptr<ModelKeyState> modelKeyState_ = std::make_shared<ModelKeyState>();
     QString modelKeyError_;
