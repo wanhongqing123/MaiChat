@@ -15,11 +15,15 @@
 struct DesktopCodexModule::Data {
     std::shared_ptr<QLibrary> library;
     Api api;
+    std::uint64_t capabilities = 3;  // ABI3 baseline: text send and session interrupt.
 };
 DesktopCodexModule::DesktopCodexModule() : data_(std::make_unique<Data>()) {}
 DesktopCodexModule::~DesktopCodexModule() = default;
 const DesktopCodexModule::Api& DesktopCodexModule::api() const {
     return data_->api;
+}
+std::uint64_t DesktopCodexModule::capabilities() const {
+    return data_->capabilities;
 }
 
 std::shared_ptr<DesktopCodexModule> DesktopCodexModule::load(const QString& path, QString* error) {
@@ -64,6 +68,8 @@ std::shared_ptr<DesktopCodexModule> DesktopCodexModule::load(const QString& path
         if (error) *error = QStringLiteral("codex_library_exports_missing");
         return {};
     }
+    const auto capabilities = reinterpret_cast<std::uint64_t (*)()>(library.resolve("maichat_codex_capabilities"));
+    if (capabilities) module->data_->capabilities = capabilities();
     // Publication transfers only after loader work is finished. Deferred Qt
     // deletion then belongs to the host loop, including abandoned load results.
     library.moveToThread(hostThread);
@@ -162,6 +168,10 @@ bool DesktopCodexRuntime::start(QJsonObject options, std::shared_ptr<MaiCodexCre
         return false;
     }
     return true;
+}
+
+bool DesktopCodexRuntime::supportsHistory() const {
+    return state_ && state_->module && (state_->module->capabilities() & 4) != 0 && !closing_;
 }
 
 bool DesktopCodexRuntime::dispatch(const QJsonObject& command) {

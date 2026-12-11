@@ -1,0 +1,55 @@
+[
+  {
+    "kind": "history_page",
+    "payload": {
+      "items": [
+        {
+          "completed_at_ms": 1796986119467,
+          "item": {
+            "content": [
+              {
+                "text": "Owned native model answer",
+                "type": "Text"
+              }
+            ],
+            "id": "owned-answer",
+            "moderation": null,
+            "type": "AgentMessage"
+          },
+          "started_at_ms": 1796986119467,
+          "turn_id": "01a264b8-2403-73f0-b521-47eb60bb4ae9"
+        }
+      ],
+      "next_cursor": "{\"requestedThreadId\":\"01a264b8-23e1-7653-bd8b-b0590cb1d531\",\"rolloutOrdinal\":9,\"includeAnchor\":false,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
+    },
+    "request_id": "owned-history-1",
+    "sequence": 26,
+    "thread_id": "01a264b8-23e1-7653-bd8b-b0590cb1d531"
+  },
+  {
+    "kind": "history_page",
+    "payload": {
+      "items": [
+        {
+          "completed_at_ms": 1796986119451,
+          "item": {
+            "content": [
+              {
+                "text": "Owned native model prompt",
+                "type": "text"
+              }
+            ],
+            "id": "01a264b8-251a-75e1-b21e-5918d66c7a4a",
+            "type": "UserMessage"
+          },
+          "started_at_ms": 1796986119451,
+          "turn_id": "01a264b8-2403-73f0-b521-47eb60bb4ae9"
+        }
+      ],
+      "next_cursor": null
+    },
+    "request_id": "owned-history-2",
+    "sequence": 27,
+    "thread_id": "01a264b8-23e1-7653-bd8b-b0590cb1d531"
+  }
+]

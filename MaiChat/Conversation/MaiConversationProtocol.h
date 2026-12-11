@@ -115,6 +115,7 @@ struct MaiConversationMessageRemoved {
 };
 struct MaiConversationHistoryResult {
     std::string requestId;
+    // 单页按会话先后顺序排列；nextCursor 是继续读取更旧内容的来源原始游标。
     std::vector<MaiConversationMessage> messages;
     std::string nextCursor;
     bool hasMore = false;

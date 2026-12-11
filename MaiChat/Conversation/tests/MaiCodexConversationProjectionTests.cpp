@@ -61,6 +61,35 @@ int main(int argc, char** argv) {
         std::get<MaiConversationTurnOutcome>(failure.front().body).state != MaiConversationTurnState::Failed)
         return 11;
     if (!maiProjectCodexConversationEvent(scope, "not-json").empty()) return 12;
+    const auto historyPath =
+        std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of('/')) + "/owned_codex_history_events.json";
+    std::ifstream historyFile(historyPath);
+    const auto history = nlohmann::json::parse(historyFile);
+    auto storedScope = scope;
+    storedScope.identity.conversationId = history.front().at("thread_id").get<std::string>();
+    std::vector<std::string> storedIds;
+    for (const auto& packet : history) {
+        const auto projected = maiProjectCodexConversationEvent(storedScope, packet.dump());
+        if (projected.size() != 1 || !std::holds_alternative<MaiConversationHistoryResult>(projected[0].body))
+            return 14;
+        const auto& page = std::get<MaiConversationHistoryResult>(projected[0].body);
+        if (page.messages.size() != 1 || page.requestId != packet.at("request_id").get<std::string>()) return 15;
+        storedIds.push_back(page.messages.front().id);
+        if (page.nextCursor != (packet["payload"]["next_cursor"].is_null()
+                                    ? std::string()
+                                    : packet["payload"]["next_cursor"].get<std::string>()))
+            return 16;
+    }
+    if (storedIds.size() != 2 || storedIds.front() != "owned-answer" || storedIds.back().empty() ||
+        storedIds.front() == storedIds.back())
+        return 17;
+    auto combined = history.front();
+    combined["payload"]["items"].push_back(history.back()["payload"]["items"].front());
+    const auto combinedPage = maiProjectCodexConversationEvent(storedScope, combined.dump());
+    const auto& messages = std::get<MaiConversationHistoryResult>(combinedPage.front().body).messages;
+    if (messages.size() != 2 || messages.front().role != MaiConversationRole::User ||
+        messages.back().role != MaiConversationRole::Assistant)
+        return 18;
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }
