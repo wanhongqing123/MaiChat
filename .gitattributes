@@ -6,3 +6,6 @@ bin/imcli.mjs text eol=lf
 
 # Shared embedded Skill resources must have identical bytes on every platform.
 MaiAgent/resources/skills/** text eol=lf
+
+# Vendored Cargo checksums require identical bytes on Windows/macOS checkout.
+MaiAgent/third_party/codex/** -text
