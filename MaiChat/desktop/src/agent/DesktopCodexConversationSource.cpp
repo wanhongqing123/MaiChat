@@ -36,7 +36,8 @@ MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const
     MaiConversationCapabilities result;
     result.send = true;
     result.interrupt = true;
-    // These native bindings are not yet exposed by this adapter; never offer
+    result.history = runtime_ && runtime_->supportsHistory();
+    // Approval/question/tool-detail bindings remain unavailable; never offer
     // controls that silently dispatch to an unrelated MaiAgent/IM source.
     return result;
 }
@@ -87,6 +88,12 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 // cannot safely be weakened to stop whichever turn is current.
                 supported = value.turnId.empty();
                 request.insert("command", "interrupt");
+            } else if constexpr (std::is_same_v<Body, MaiConversationHistoryRead>) {
+                supported = capabilities().history && value.limit >= 1 && value.limit <= 150;
+                request.insert("command", "history");
+                request.insert("cursor",
+                               value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
+                request.insert("limit", int(value.limit));
             } else {
                 supported = false;
             }

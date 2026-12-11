@@ -1,8 +1,9 @@
 # Embedded Codex source input
 
 Source: https://github.com/wanhongqing123/codex, branch `maichat/agent`, pinned
-commit `b2c2e86ea0fd25ca0a7734ae15b4f8b63d8fc20a`. Runtime/host-auth code was
-introduced in6675191383; b2 changes only the compact build profile and README.
+commit `aeed438f3f0cfdc7d2ef8f4756f362e22bcbafc8`. Host-only authentication originated in6675191383. This update adds original
+Core paginated history to the native/ordinary SDK API without changing external
+crate versions or introducing another store.
 The production entry is `codex-rs/maichat-agent`, calling the original Core in
 process. CLI/TUI/app-server frontends are omitted from the embedded workspace.
 Generic MCP and the supplier HTTP clients remain. Shared app-server-protocol
@@ -41,7 +42,7 @@ login-environment model credentials. MCP server authorization is separate.
 No model proxy or Agent service process is introduced by this native entry.
 
 Current native adapter exposes session startup, text send, session interrupt and
-shutdown. Approval/question/history/tool-detail bindings and product UI backend
+shutdown and original paginated history. Approval/question/tool-detail bindings and product UI backend
 selection remain ongoing work. Target runtime behavior, native packaging,
 permissions/tool execution and actual device/UI acceptance are separate checks;
 source presence and dependency audit do not establish those results.

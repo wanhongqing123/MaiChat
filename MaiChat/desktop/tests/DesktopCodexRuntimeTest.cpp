@@ -16,6 +16,8 @@
 #include <QTest>
 #include <QtConcurrent>
 #include <QFile>
+#include <QFileInfo>
+#include <QDir>
 
 namespace {
 struct Loaded {
@@ -33,6 +35,7 @@ private slots:
     void actualModuleProjectsHostAuthenticatedSupplierAnswer();
     void sourceBudgetRejectsPartialTranscriptUntilReopened();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
+    void historyResultDoesNotCrossReopen();
 };
 void DesktopCodexRuntimeTest::actualModuleDeliversAndRetiresAfterOwnerDeletion() {
     const auto path = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -256,7 +259,9 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     const MaiConversationScope scope{{"codex", "owned", nativeThread}, 88};
     bool answer = false, completed = false;
     std::string receiptMessage, userMessage;
+    std::vector<MaiConversationHistoryResult> historyPages;
     source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) historyPages.push_back(*page);
         if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
             QCOMPARE(receipt->requestId, std::string("owned-input"));
             receiptMessage = receipt->messageId;
@@ -278,6 +283,21 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QVERIFY(acquisitions.load() > 0);
     QCOMPARE(modelRequests.load(), recoverAfterUnauthorized ? 2 : 1);
     QCOMPARE(refreshes.load(), recoverAfterUnauthorized ? 1 : 0);
+    if (qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
+        QVERIFY(runtime->supportsHistory());
+        QVERIFY(source.capabilities().history);
+        source.dispatch({scope, "owned-history-first", MaiConversationHistoryRead{{}, 1}});
+        QTRY_COMPARE_WITH_TIMEOUT(historyPages.size(), std::size_t(1), 5000);
+        QCOMPARE(historyPages.front().messages.size(), std::size_t(1));
+        QCOMPARE(historyPages.front().messages.front().id, std::string("owned-qt-answer"));
+        QVERIFY(historyPages.front().hasMore);
+        source.dispatch(
+            {scope, "owned-history-second", MaiConversationHistoryRead{historyPages.front().nextCursor, 1}});
+        QTRY_COMPARE_WITH_TIMEOUT(historyPages.size(), std::size_t(2), 5000);
+        QCOMPARE(historyPages.back().messages.size(), std::size_t(1));
+        QCOMPARE(historyPages.back().messages.front().id, userMessage);
+        QVERIFY(!historyPages.back().hasMore);
+    }
     QVERIFY(legacy.open(QIODevice::ReadOnly));
     QCOMPARE(legacy.readAll(), poison);
     legacy.close();
@@ -359,6 +379,31 @@ void DesktopCodexRuntimeTest::nativeResyncFailureInvalidatesLaterCoreEvents() {
     QCOMPARE(completed, 0);
     source.dispatch({scope, "owned-after-native-gap", MaiConversationSend{"Owned", {}, {}}});
     QCOMPARE(failures, 2);
+}
+void DesktopCodexRuntimeTest::historyResultDoesNotCrossReopen() {
+    QFile fixture(
+        QFileInfo(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE)).dir().filePath("owned_codex_history_events.json"));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto packets = QJsonDocument::fromJson(fixture.readAll()).array();
+    QVERIFY(!packets.isEmpty());
+    const auto owner = packets.first().toObject().value("thread_id").toString().toStdString();
+    DesktopCodexRuntime runtime({});
+    DesktopCodexConversationSource source(runtime, "owned", owner);
+    int oldPages = 0, currentPages = 0;
+    source.open({{"codex", "owned", owner}, 1}, [&](MaiConversationEvent event) {
+        if (std::holds_alternative<MaiConversationHistoryResult>(event.body)) ++oldPages;
+    });
+    for (const auto& packet : packets) runtime.eventReady(QJsonDocument(packet.toObject()).toJson());
+    source.close();
+    source.open({{"codex", "owned", owner}, 2}, [&](MaiConversationEvent event) {
+        QCOMPARE(event.scope.generation, std::uint64_t(2));
+        if (std::holds_alternative<MaiConversationHistoryResult>(event.body)) ++currentPages;
+    });
+    QTest::qWait(30);
+    QCOMPARE(oldPages, 0);
+    QCOMPARE(currentPages, 0);
+    runtime.eventReady(QJsonDocument(packets.first().toObject()).toJson());
+    QTRY_COMPARE_WITH_TIMEOUT(currentPages, 1, 5000);
 }
 QTEST_GUILESS_MAIN(DesktopCodexRuntimeTest)
 #include "DesktopCodexRuntimeTest.moc"

@@ -210,3 +210,40 @@ not relabel that artifact as a new build. Logs are `host-native-401-and-poisoned
 `host-factory-login-replacement-red.txt`, `host-service-revocation-control-red.txt`
 and `host-binding-lease-final-green.txt` under the owned cache. No paid provider,
 Codex/ChatGPT login, user window or real conversation was used.
+
+## Original paginated history bridge (2026-12-11)
+
+Fork aeed438f3f adds `history_page` to the ordinary Rust API and the same native
+command. Core's existing ThreadStore.list_items owns the read/cursor validation;
+no connection, schema, secondary store or persistent history cache is added. New
+native-created threads request Core's original Paginated mode. Legacy/unsupported
+stores fail explicitly without migration or an invented empty page. Reads are
+bounded to1..150 original items and4MiB preparation input. Display projection
+retains item/turn IDs, exact lifecycle times and original older-page cursors while
+omitting raw tool fields, private paths and reasoning. Each common UI page is
+ordered oldest-to-newest; no history snapshot creates an input receipt or turn
+completion event. Optional ABI3 capabilities bit2 prevents an older library from
+advertising unsupported history.
+
+Owned real-Core local supplier turn + one-item page + original cursor older page
+passed1/0; history privacy/identity controls2/0, plus host-auth/lifecycle/native
+lifecycle each1/0 in the SDK suite. Captured actual store envelopes are retained
+in Conversation/tests/fixtures/owned_codex_history_events.json and consumed by
+the common C++ projection controls (4/0 total). A real loaded new library then
+exercised the same two pages through DesktopCodexConversationSource in both
+ordinary and401-host-refresh cases. Full native host/source suite10/0/3061ms
+includes old-history-result rejection across close/reopen. Poisoned login file
+and test-child API environments remain unused; no paid model or user data is read.
+
+Pinned base input updated in third_party to the same aeed revision. External
+registry/Git crate identities/checksums are byte-identical; no1.3GB vendor copy
+was made. Empty owned Cargo source cache, offline/locked, actual product path
+check passed0/2m51s with the existing warning unchanged. Compiled dev artifact
+still requires its separate SHA receipt; no release/GUI/device acceptance is
+implied. The initial format/test invocation used the outside repository working
+directory and failed to find Cargo.toml; it is retained separately and not
+counted as a code failure.
+
+This completes the history bridge control only. Product backend selection,
+original live approval/question handles, tool-field reads and complete UI/source
+migration remain active work; do not announce overall Codex integration complete.

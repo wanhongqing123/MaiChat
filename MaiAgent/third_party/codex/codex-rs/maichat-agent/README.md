@@ -29,7 +29,7 @@ credential behavior outside this entry is retained.
 
 The current fork supports Responses wire protocol; other MaiChat model protocols
 are rejected explicitly. This native API does not yet constitute a completed
-MaiChat UI adapter, approval/question/history bridge or target-device acceptance.
+MaiChat UI adapter, approval/question bridge or target-device acceptance.
 The existing `native-library-probe` remains the historical app-server feasibility
 probe and is not used by this entry point. No process stdio, signal handler or
 process environment is changed by this crate.
@@ -77,3 +77,31 @@ macOS build accumulated roughly15GiB of them. Cargo still retains compiled
 libraries and executable outputs. Clearing those snapshots does not delete the
 source, linked native library or test evidence; the next edited crate may compile
 more slowly. Historical/native probe build directories are separate.
+
+## Pinned embedded source export
+
+`export_source.py --ref <commit> --destination <new-directory> --cargo <rustup-cargo>`
+exports committed files only, without switching branches, copying Git metadata
+or copying target directories. It keeps the path-dependency closure across target,
+build and test manifests, including independently selected nested support crates.
+It omits unused frontend workspaces, prunes only unused lock packages offline and
+rejects changes to retained source/version/checksum identities. Cargo-classified
+unused Git patches are omitted so an empty Cargo home need not open TUI/V8 Git
+checkouts. The export reports every retained base file's SHA256.
+
+For a standalone product source tree, vendor the locked external crates into a
+**separate `codex-rs/rust-vendor` directory**. The upstream `codex-rs/vendor`
+directory already contains bubblewrap source and must be retained. Configure
+Cargo directory-source replacement and offline mode, retain all crate licenses
+and checksums, and verify resolution with an empty owned Cargo home before
+building. Runtime-closure audit, actual compilation and native integration are
+separate checks; source export by itself is not target-platform acceptance.
+
+Native-created sessions now select Core's original Paginated history mode.
+`history` calls the same bounded `history_page` library API (1..150 items,4MiB
+preparation budget) and returns original store cursors/item IDs. Legacy or
+unsupported stores fail explicitly; they are never migrated or reported as empty.
+Display snapshots omit raw tool fields, private paths and reasoning. Optional
+`maichat_codex_capabilities` bit2 advertises history without breaking older ABI3
+libraries. The owned supplier turn control reads two actual store pages and
+checks original IDs/cursor progress; no extra model request is made by history.
