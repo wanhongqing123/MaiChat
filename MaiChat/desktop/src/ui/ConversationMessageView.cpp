@@ -203,7 +203,7 @@ public:
         updateContentHeight();
     }
 
-    void setMessageMarkdown(const QString& markdown, const QString& timestamp = {}) {
+    void setMessageMarkdown(const QString& markdown, const QString& timestamp = {}, int initialContentWidth = 0) {
         setProperty("messageTimestamp", timestamp);
         // 时间戳接在正文最后一行的末尾，不另起一行——另起一行的话，
         // 一条「好」这样的单行消息会凭空多出一整行高。
@@ -211,6 +211,10 @@ public:
                         UiPalette::resolveColor(QColor(QStringLiteral("#171717"))),
                         UiZoom::textPixels(UiZoom::TextRole::Metadata));
         setMarkdown(markdown);
+        // A fixed incoming column is known before this child joins its layout.
+        // Seed that width after parsing but before measuring its first height;
+        // QWidget's temporary default width would shape the whole document twice.
+        if (initialContentWidth > 0) resize(initialContentWidth, height());
         updateContentHeight();
     }
 
@@ -763,7 +767,10 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         if (actions_.reply) markdownView->setReplyHandler([this, quoted = message] { beginReplyTo(quoted); });
         if (actions_.forward)
             markdownView->setForwardHandler([this, forwarded = message] { openForwardDialog(forwarded); });
-        markdownView->setMessageMarkdown(message.text, inlineDate ? presentation_.timestamp : QString());
+        const QMargins padding = bubbleLayout->contentsMargins();
+        const int initialTextWidth = fullWidthBody && expandedTextBubble && presentation_.availableWidth > 0
+                                         ? qMax(1, bubble->minimumWidth() - padding.left() - padding.right()) : 0;
+        markdownView->setMessageMarkdown(message.text, inlineDate ? presentation_.timestamp : QString(), initialTextWidth);
         contentRow->addWidget(markdownView, 1);
     }
 

@@ -43,7 +43,11 @@ void RemoteIMToolCardWidget::configureDetail(AgentToolDetailRow* detail) {
         }
         if (!source || source->messageId.isEmpty() || source->partId.isEmpty()) return;
         if (field.isEmpty() && !run_.isEmpty()) {
-            if (memberExpansionChanged) memberExpansionChanged(source->partId, !source->expanded);
+            // The callback can replace this run synchronously. Never lend it
+            // a QString object stored in the vector that it is about to free.
+            const QString part = source->partId;
+            const bool expanded = !source->expanded;
+            if (memberExpansionChanged) memberExpansionChanged(part, expanded);
             return;
         }
         const auto kind = conversationToolField(field);
@@ -64,7 +68,7 @@ void RemoteIMToolCardWidget::applyDetail(AgentToolDetailRow* detail,
                      {QStringLiteral("tool"), value.toolName},
                      {QStringLiteral("state"), value.state},
                      {QStringLiteral("detailSummary"), value.detailSummary}});
-    detail->refresh(value, run_.isEmpty() || value.expanded);
+    detail->refresh(value, isExpanded() && (run_.isEmpty() || value.expanded));
 }
 
 bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPresentation>& values) {
@@ -112,8 +116,11 @@ void RemoteIMToolCardWidget::populateRunDetails(bool materialize) {
 }
 
 void RemoteIMToolCardWidget::setExpanded(bool expanded) {
-    if (expanded && !run_.isEmpty()) populateRunDetails(true);
     AgentToolGroupWidget::setExpanded(expanded);
+    // Disclosure intent, not ancestor visibility, controls field allocation.
+    // Preserve accurate geometry for an expanded retained page before showing it.
+    if (!run_.isEmpty()) populateRunDetails(expanded);
+    else applyDetail(detail_, presentation_);
 }
 
 void RemoteIMToolCardWidget::setPreparedCard(std::shared_ptr<const RemoteIMToolCardPresentation> prepared) {

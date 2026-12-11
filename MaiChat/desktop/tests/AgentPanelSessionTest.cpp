@@ -3,6 +3,7 @@
 // 文件作用：验证桌面端创作中心会话切换、工作区选择及跨会话状态隔离。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
 #include <QApplication>
+#include <QChildEvent>
 #include <QClipboard>
 #include <QDir>
 #include <QDataStream>
@@ -179,7 +180,7 @@ bool captureAgentFixture(QWidget& panel, const QString& name) {
 }
 
 // Await only the worker's first projection opportunity. A coarse 50ms poll can
-// miss the six-owner frame and accidentally observe later queued batches.
+// miss the bounded first-owner frame and observe later queued batches instead.
 bool waitForCreatorItem(MarkdownView& view, const QString& id) {
     QElapsedTimer deadline;
     deadline.start();
@@ -786,6 +787,7 @@ private slots:
     void pendingApprovalIsRestoredAfterSessionSwitch();
     void approvedChildToolCompletesWhileParentPageIsCached();
     void pendingQuestionIsRestoredOnlyInItsSession();
+    void questionAnswerOnVerifiedRestoredPageKeepsItsOwner();
     void questionUsesNormalTranscriptAndSurvivesColdReplay();
     void childQuestionUsesParentComposerWithoutConsumingMedia();
     void childQuestionKeepsItsPositionBetweenParentParts();
@@ -802,6 +804,7 @@ private slots:
     void consecutiveToolsShareDisclosureWithoutChangingReceipts();
     void busyComposerAcceptsOrderedSteeringWithoutStopping();
     void backgroundPreparationBoundsOwnersAndMessages();
+    void coldHistoryYieldsAfterOneSlowOwner();
     void coldHistoryAppearsInBatchesWithoutLosingMessageParts_data();
     void coldHistoryAppearsInBatchesWithoutLosingMessageParts();
     void coldHistoryBatchSwitchDoesNotLeakAndCachedPageResumes();
@@ -3630,26 +3633,26 @@ void AgentPanelSessionTest::pendingApprovalIsRestoredAfterSessionSwitch() {
     auto* stop = panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"));
     QVERIFY(stop != nullptr && stop->isVisible() && stop->isEnabled());
 
-    auto approvalIsVisible = [&panel] {
-        for (QLabel* label : panel.findChildren<QLabel*>()) {
-            if (label->text() == QStringLiteral("等你点头") && label->isVisible()) return true;
-        }
-        return false;
+    const QString permissionPart = QString::fromStdString(controller.agent().listPendingPermissions().front().partId);
+    auto approvalIsVisible = [&panel, permissionPart] {
+        auto* view = panel.findChild<MarkdownView*>();
+        auto* row = CreatorMessageRowTestHelpers::fragment(*view, permissionPart);
+        auto* allow = row ? row->findChild<QPushButton*>(QStringLiteral("approvalApproveOnceButton")) : nullptr;
+        return allow && allow->isVisibleTo(&panel) && allow->isEnabled();
     };
     QTRY_VERIFY(approvalIsVisible());
 
-    panel.openSession(controller.createSession(QDir::currentPath()));
+    const QString unrelatedSession = controller.createSession(QDir::currentPath());
+    QSignalSpy unrelatedReady(&panel, &AgentChatPanel::historyPageReady);
+    panel.openSession(unrelatedSession);
+    QTRY_VERIFY(!unrelatedReady.empty() && unrelatedReady.last().at(0).toString() == unrelatedSession);
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
     QVERIFY(send->isEnabled());
     QVERIFY(stop->isHidden());
-    auto unrelatedApprovalIsVisible = [&panel] {
-        for (QWidget* card : panel.findChildren<QWidget*>(QStringLiteral("agentToolCard"))) {
-            if (card->isVisible()) return true;
-        }
-        return false;
-    };
-    QTRY_VERIFY(!unrelatedApprovalIsVisible());
+    QTRY_VERIFY(!approvalIsVisible());
+    QSignalSpy restored(&panel, &AgentChatPanel::historyPageReady);
     panel.openSession(session);
+    QTRY_VERIFY(!restored.empty() && restored.last().at(0).toString() == session);
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
     QVERIFY(send->isEnabled());
     QVERIFY(stop->isVisible() && stop->isEnabled());
@@ -3736,14 +3739,24 @@ void AgentPanelSessionTest::approvedChildToolCompletesWhileParentPageIsCached() 
     gate->released.store(true);
     controller.agent().waitIdle();
     QCoreApplication::processEvents();
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
     panel.openSession(parent);
+    QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == parent);
     QTRY_VERIFY(summary && summary->isVisible());
     QTRY_VERIFY(summary->text().contains(QStringLiteral("已完成")));
     QTest::mouseClick(summary, Qt::LeftButton);
-    bool foundOutput = false;
-    for (QLabel* label : panel.findChildren<QLabel*>(QStringLiteral("agentToolDetail")))
-        foundOutput |= label->text().contains(QStringLiteral("Child fixture completed"));
-    QVERIFY(foundOutput);
+    for (auto* widget : summary->parentWidget()->findChildren<QWidget*>())
+        if (auto* detail = dynamic_cast<AgentToolDetailRow*>(widget)) {
+            auto* disclosure = detail->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
+            if (disclosure) disclosure->click();
+        }
+    const auto hasOutput = [&] {
+        for (QLabel* label : panel.findChildren<QLabel*>(QStringLiteral("remoteAgentToolFieldText")))
+            if (label->property("detailField") == "output" && label->text().contains(QStringLiteral("Child fixture completed")))
+                return true;
+        return false;
+    };
+    QTRY_VERIFY(hasOutput());
 }
 
 // The question tool is persisted protocol state; the visible conversation uses
@@ -3771,7 +3784,7 @@ void AgentPanelSessionTest::questionUsesNormalTranscriptAndSurvivesColdReplay() 
     QTRY_VERIFY(view->contains(questionItem));
     QCOMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
-    QCOMPARE(view->itemRect(questionItem).left(), qreal(UiZoom::s(48)));
+    QCOMPARE(view->itemRect(questionItem).left(), qreal(UiZoom::s(28)));
     QVERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentToolGroup")).empty());
     QVERIFY(captureAgentFixture(panel, QStringLiteral("normal-question-pending")));
     editor->setPlainText(QStringLiteral("Use A"));
@@ -4043,6 +4056,43 @@ void AgentPanelSessionTest::rootQuestionAfterSteeringKeepsItsPartPosition() {
     for (int i = 0; i < 3; ++i) panel.openSession(controller.createSession(QDir::currentPath()));
     panel.openSession(root);
     QVERIFY(view->itemRect(questionItem).top() > view->itemRect(userItem).top());
+}
+
+void AgentPanelSessionTest::questionAnswerOnVerifiedRestoredPageKeepsItsOwner() {
+    AgentController controller(std::make_unique<QuestionModel>(), QString());
+    AgentChatPanel panel(controller);
+    panel.resize(800, 550);
+    panel.show();
+    const QString session = controller.createSession(QDir::currentPath());
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
+    panel.openSession(session);
+    QTRY_VERIFY(!ready.empty());
+    auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(editor && send && view);
+    editor->setPlainText(QStringLiteral("ask me"));
+    send->click();
+    QTRY_COMPARE(controller.pendingQuestions().size(), std::size_t(1));
+    const auto question = controller.pendingQuestions().front();
+    const QString item = QString::fromStdString(question.partId) + QStringLiteral("-question");
+    QTRY_VERIFY(view->contains(item));
+    const QString other = controller.createSession(QDir::currentPath());
+    ready.clear();
+    panel.openSession(other);
+    QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == other);
+    QVERIFY(!view->contains(item));
+    QCOMPARE(controller.pendingQuestions().front().id, question.id);
+    ready.clear();
+    panel.openSession(session);
+    QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == session);
+    QVERIFY(view->contains(item));
+    QCOMPARE(controller.pendingQuestions().front().id, question.id);
+    editor->setPlainText(QStringLiteral("A"));
+    send->click();
+    QTRY_VERIFY(controller.pendingQuestions().empty());
+    controller.agent().waitIdle();
+    QTRY_VERIFY(view->contains(QString::fromStdString(question.partId) + QStringLiteral("-answer")));
 }
 
 void AgentPanelSessionTest::pendingQuestionIsRestoredOnlyInItsSession() {
@@ -6378,6 +6428,49 @@ ConversationMessageView* batchHistoryTailRow(const AgentChatPanel& panel,
 }
 }  // namespace
 
+void AgentPanelSessionTest::coldHistoryYieldsAfterOneSlowOwner() {
+    QTemporaryDir storage;
+    QVERIFY(storage.isValid());
+    const auto database = storage.filePath("slow-owner-admission.db");
+    const QString session = "ses_slow_owner_admission";
+    QVERIFY(writeBatchHistoryFixture(database, storage.path(), {session}));
+    AgentController controller(std::make_unique<SilentModel>(), database);
+    AgentChatPanel panel(controller);
+    panel.resize(1000, 700);
+    panel.show();
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    struct SlowAdmission final : QObject {
+        QSet<QString> owners;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::ChildAdded)
+                if (auto* row = dynamic_cast<ConversationMessageView*>(static_cast<QChildEvent*>(event)->child());
+                    row && !owners.contains(row->logicalMessageId())) {
+                    owners.insert(row->logicalMessageId());
+                    // Owned row-admission gate only: simulate expensive GUI
+                    // work without changing a server, store or product clock.
+                    QTest::qSleep(10);
+                }
+            return false;
+        }
+    } slow;
+    view->viewport()->installEventFilter(&slow);
+    const auto detach = qScopeGuard([&] { view->viewport()->removeEventFilter(&slow); });
+    panel.openSession(session);
+    const QString latest = batchHistoryMessageId(session, 79);
+    QVERIFY(waitForCreatorItem(*view, latest + "-first"));
+    QCOMPARE(renderedBatchMessageCount(*view, session), 1);
+    QPointer<ConversationMessageView> original = batchHistoryTailRow(panel, latest);
+    QVERIFY(original);
+    const QString tail = CreatorMessageRowTestHelpers::tailItem(*view, latest);
+    const qreal initialBottom = view->itemRect(tail).bottom() - view->verticalScrollBar()->value();
+    view->viewport()->removeEventFilter(&slow);
+    QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    QCOMPARE(batchHistoryTailRow(panel, latest), original.data());
+    QTRY_VERIFY(view->isAtBottom());
+    QTRY_VERIFY(qAbs(view->itemRect(tail).bottom() - view->verticalScrollBar()->value() - initialBottom) <= 1);
+}
+
 void AgentPanelSessionTest::backgroundPreparationBoundsOwnersAndMessages() {
     QTemporaryDir storage;
     QVERIFY(storage.isValid());
@@ -6429,16 +6522,17 @@ void AgentPanelSessionTest::coldHistoryAppearsInBatchesWithoutLosingMessageParts
     QSignalSpy pageReady(&panel, SIGNAL(historyPageReady(QString)));
     QVERIFY(pageReady.isValid());
     panel.openSession(session);
-    // The first worker delivery projects six complete recent messages; the
+    // The first worker delivery projects up to six complete recent messages; the
     // remaining fetched owners stay deferred until later GUI turns.
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    const int initialOwners = renderedBatchMessageCount(*view, session);
+    QVERIFY(initialOwners >= 1 && initialOwners <= 6);
     QCOMPARE(pageReady.count(), 0);
-    QCOMPARE(CreatorMessageRowTestHelpers::ownerRows(panel).size(), 6);
+    QCOMPARE(CreatorMessageRowTestHelpers::ownerRows(panel).size(), initialOwners);
     for (int index = 0; index < 80; ++index) {
         const QString messageId = batchHistoryMessageId(session, index);
-        const bool expected = index >= 74;
+        const bool expected = index >= 80 - initialOwners;
         QCOMPARE(view->contains(messageId + QStringLiteral("-first")), expected);
         QCOMPARE(view->contains(messageId + QStringLiteral("-last")), expected);
         QCOMPARE(view->contains(CreatorMessageRowTestHelpers::tailItem(*view, messageId)),
@@ -6500,7 +6594,7 @@ void AgentPanelSessionTest::coldHistoryBatchSwitchDoesNotLeakAndCachedPageResume
 
     panel.openSession(first);
     QVERIFY(waitForCreatorItem(*view, batchHistoryMessageId(first, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, first), 6);
+    QVERIFY(renderedBatchMessageCount(*view, first) >= 1 && renderedBatchMessageCount(*view, first) <= 6);
     const QString latest = batchHistoryMessageId(first, 79);
     QPointer<ConversationMessageView> original = batchHistoryTailRow(panel, latest);
     QVERIFY(original);
@@ -6508,7 +6602,7 @@ void AgentPanelSessionTest::coldHistoryBatchSwitchDoesNotLeakAndCachedPageResume
     panel.openSession(second);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(second, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, second), 6);
+    QVERIFY(renderedBatchMessageCount(*view, second) >= 1 && renderedBatchMessageCount(*view, second) <= 6);
     QCOMPARE(renderedBatchMessageCount(*view, first), 0);
     QTRY_COMPARE(renderedBatchMessageCount(*view, second), 40);
     QCOMPARE(renderedBatchMessageCount(*view, first), 0);
@@ -6552,10 +6646,11 @@ void AgentPanelSessionTest::coldHistoryBatchesPreserveScrollPosition() {
     panel.openSession(session);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(renderedBatchMessageCount(*view, session) >= 1 && renderedBatchMessageCount(*view, session) <= 6);
     auto* bar = view->verticalScrollBar();
     QVERIFY(bar->maximum() > 0);
     const QString anchor = batchHistoryMessageId(session, 76) + QStringLiteral("-first");
+    QVERIFY(waitForCreatorItem(*view, anchor));
     if (followBottom)
         view->scrollToBottom();
     else
@@ -6588,7 +6683,7 @@ void AgentPanelSessionTest::coldHistoryBatchCallbacksCannotRestoreClearedMessage
     panel.openSession(session);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(renderedBatchMessageCount(*view, session) >= 1 && renderedBatchMessageCount(*view, session) <= 6);
     QVERIFY(controller.agent().submit(MaiClearMessages{session.toStdString()}));
     controller.agent().waitIdle();
     QSignalSpy clearedReady(&panel, SIGNAL(historyPageReady(QString)));
@@ -6626,7 +6721,8 @@ void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage() {
     panel.openSession(session);
     QVERIFY(waitForCreatorItem(
         *view, batchHistoryMessageId(session, messageCount - 1) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    const int initialOwners = renderedBatchMessageCount(*view, session);
+    QVERIFY(initialOwners >= 1 && initialOwners <= 6);
     QPointer<ConversationMessageView> original =
         batchHistoryTailRow(panel, batchHistoryMessageId(session, messageCount - 1));
     QVERIFY(original);
@@ -6635,7 +6731,7 @@ void AgentPanelSessionTest::coldHistoryUpwardGestureFinishesPendingPage() {
     // to do it. It must never skip that page and fetch older database rows.
     requestEarlierCreatorHistory(*view);
     const int afterClick = renderedBatchMessageCount(*view, session);
-    QVERIFY(afterClick >= 6 && afterClick <= qMin(12, messageCount));
+    QVERIFY(afterClick >= initialOwners && afterClick <= qMin(initialOwners + 6, messageCount));
     const int currentPageStart = qMax(0, messageCount - 40);
     for (int index = 0; index < currentPageStart; ++index) {
         const QString messageId = batchHistoryMessageId(session, index);
@@ -6713,7 +6809,7 @@ void AgentPanelSessionTest::coldHistoryBatchReadsRevisedPendingMessageFromStore(
     panel.openSession(session);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(renderedBatchMessageCount(*view, session) >= 1 && renderedBatchMessageCount(*view, session) <= 6);
     const QString revisedId = batchHistoryMessageId(session, 40);
     QVERIFY(!view->contains(revisedId + QStringLiteral("-first")));
     const QString latest = batchHistoryMessageId(session, 79);
@@ -6846,7 +6942,7 @@ void AgentPanelSessionTest::pendingHistoryWorkspaceChangeRefreshesAuthoritativeM
     panel.openSession(session);
     QVERIFY(
         waitForCreatorItem(*view, batchHistoryMessageId(session, 79) + QStringLiteral("-first")));
-    QCOMPARE(renderedBatchMessageCount(*view, session), 6);
+    QVERIFY(renderedBatchMessageCount(*view, session) >= 1 && renderedBatchMessageCount(*view, session) <= 6);
     QVERIFY(workspaceButton->toolTip().contains(QDir::toNativeSeparators(firstDirectory)));
     const QString draft = QStringLiteral("Keep this owned draft while the pending workspace changes.");
     editor->setPlainText(draft);
@@ -7444,26 +7540,25 @@ void AgentPanelSessionTest::collapsedToolDetailsAreFormattedOnlyOnDisclosure() {
                     labels.append(field);
         return labels;
     };
-    QTRY_COMPARE(outputFields().size(), 1); // Collapsed runs allocate one detail tree.
+    QTRY_VERIFY(!CreatorMessageRowTestHelpers::rows(*view).isEmpty());
+    QCOMPARE(outputFields().size(), 0); // Closed runs do not allocate field trees.
     auto* first =
         CreatorMessageRowTestHelpers::rows(*view).first()->findChild<RemoteIMToolCardWidget*>();
     QVERIFY(first);
     first->disclosureButton()->click();
-    QTRY_COMPARE(outputFields().size(), 55);
-    const auto labels = outputFields();
-    for (const auto* field : labels) {
-        QVERIFY(!field->text().contains(QStringLiteral("<fixture-literal>")));
-        QCOMPARE(field->textFormat(), Qt::PlainText);
-    }
+    QCOMPARE(first->detailCount(), 55);
+    QCOMPARE(outputFields().size(), 0);
     // Listing the run does not fetch any member's fields. Open the real first
     // part before checking its bounded bytes and all untouched siblings.
     auto* member = ownedMemberDisclosure(*first, QStringLiteral("prt_fixture_0"));
     QVERIFY(member);
     member->click();
+    QTRY_COMPARE(outputFields().size(), 1);
+    const auto labels = outputFields();
+    QCOMPARE(labels.first()->textFormat(), Qt::PlainText);
     QTRY_VERIFY(labels.first()->text().contains(QStringLiteral("<fixture-literal>")));
     QVERIFY(labels.first()->text().size() < 12500);
-    for (int index = 1; index < labels.size(); ++index)
-        QVERIFY(!labels[index]->text().contains(QStringLiteral("<fixture-literal>")));
+    QCOMPARE(outputFields().size(), 1); // Other members still have no field widgets.
 }
 
 void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHistory_data() {
@@ -7560,12 +7655,12 @@ void AgentPanelSessionTest::commandReceiptsShowReadableOutputWithoutChangingHist
             if (label->property("detailField") == name) return label;
         return nullptr;
     };
-    QVERIFY(field(QStringLiteral("output")));
-    QVERIFY(!field(QStringLiteral("output"))->text().contains(output));
+    QVERIFY(!field(QStringLiteral("output"))); // No field controls before disclosure.
     card->disclosureButton()->click();
     auto* member = ownedMemberDisclosure(*card, QStringLiteral("prt_owned_command_receipt"));
     QVERIFY(member);
     member->click();
+    QTRY_VERIFY(field(QStringLiteral("output")));
     QTRY_VERIFY(field(QStringLiteral("output"))->text() != QStringLiteral("正在读取…") &&
                 field(QStringLiteral("output"))->text() != QStringLiteral("尚未读取"));
     qInfo().noquote() << "owned_receipt_projection tool=" << tool

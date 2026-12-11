@@ -117,6 +117,13 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     UiPalette::setStyleSheet(disclosure_, QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;padding:0;}"));
     head->addWidget(disclosure_);
     column->addLayout(head);
+    QObject::connect(disclosure_, &QPushButton::clicked, this, [this] {
+        if (activated) activated(tool_, {});
+    });
+}
+
+void AgentToolDetailRow::ensureFields() {
+    if (body_) return;
     body_ = new QWidget(this);
     auto* fieldsLayout = new QVBoxLayout(body_);
     fieldsLayout->setContentsMargins(UiZoom::s(9), UiZoom::s(7), UiZoom::s(9), UiZoom::s(7));
@@ -141,6 +148,10 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
         UiPalette::setStyleSheet(label, QStringLiteral("color:#737373;background:transparent;"));
         layout->addWidget(label);
         auto* text = new SourceToolLabel(section);
+        // A source may have been rebound while collapsed. New fields use the
+        // current owner guard/actions, just like already-materialized fields.
+        text->current = current_;
+        text->messageActions = messageActions_;
         text->setObjectName(QStringLiteral("remoteAgentToolFieldText"));
         text->setProperty("detailField", field);
         text->setTextFormat(Qt::PlainText);
@@ -164,10 +175,7 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
         });
     }
     body_->hide();
-    column->addWidget(body_);
-    QObject::connect(disclosure_, &QPushButton::clicked, this, [this] {
-        if (activated) activated(tool_, {});
-    });
+    static_cast<QVBoxLayout*>(layout())->addWidget(body_);
 }
 
 void AgentToolDetailRow::setDisclosureVisible(bool visible) {
@@ -243,8 +251,13 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
     metadata.insert(QStringLiteral("state"), presentation.state);
     metadata.insert(QStringLiteral("detailSummary"), presentation.detailSummary);
     refreshMetadata(metadata);
-    body_->setVisible(expanded);
     disclosure_->setText(expanded ? QStringLiteral("⌄") : QStringLiteral("›"));
+    if (expanded) ensureFields();
+    if (!body_) {
+        updateGeometry();
+        return;
+    }
+    body_->setVisible(expanded);
     note_->setText(presentation.note);
     note_->setVisible(!presentation.note.isEmpty());
     for (const QString& field : displayFields()) {
@@ -288,10 +301,12 @@ void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
 }
 
 void AgentToolDetailRow::setInteractionGuard(std::function<bool()> current) {
-    static_cast<SourceToolLabel*>(metadata_)->current = current;
-    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->current = current;
+    current_ = std::move(current);
+    static_cast<SourceToolLabel*>(metadata_)->current = current_;
+    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->current = current_;
 }
 void AgentToolDetailRow::setMessageActions(const ConversationMessageActions::Callbacks& actions) {
-    static_cast<SourceToolLabel*>(metadata_)->messageActions = actions;
-    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->messageActions = actions;
+    messageActions_ = actions;
+    static_cast<SourceToolLabel*>(metadata_)->messageActions = messageActions_;
+    for (auto* label : texts_) static_cast<SourceToolLabel*>(label)->messageActions = messageActions_;
 }
