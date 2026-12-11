@@ -634,3 +634,35 @@ window. No paid supplier, real conversations, clipboard, user App operation,
 version/tag/release asset or mobile product source was used/changed. Rust in the
 reused cache is still dev-small; optimized/native-user-window acceptance and
 Windows/Android/iOS are not borrowed from this checkpoint.
+
+
+### Optimized normal App candidate (2026-12-12)
+
+Exact product source561f09bb9ea073b3c87d0ffd6026533dfe4b5b86 with Codex
+2a008e96b7a3610708ad43814b988051d0e97b5e now builds with actual Rust release
+optimization plus line-table debug information. Reused normal C++ Release cache
+and14.4 deployment target are unchanged. Cargo completes0 in15m15s; normal App
+link/copy/relocation/ad-hoc signing completes0. All6376 flat base source files
+match their recorded hashes; tracked product inputs are clean.
+
+Actual bundle children: library191748432B/SHAa021b4f742198e1a39fe5dbf915c1fbbb17907da0b50443b0c32be96db94c914;
+executor21474304B/SHA83b3bda0f8bb2ac575ea8ecad1f6d4a70bfd8d1f2b9a0725bb05debc1d6bae3a.
+Both strict signature checks exit0 and Mach-O minOS14.4 is confirmed. The actual
+App executable is184599224B/SHAa48671f22a0964cadfce87db5e8c84c7f5653a4ee235017e852bc30f9a185369.
+This is a private candidate with unchanged actual bundle version5.0.9, not a
+replacement/relabel/upload of the old public assets. Compiler outputs retain
+debug information for diagnosis; these sizes are not stripped package claims.
+
+The same prebuilt Qt controls now load those actual optimized bundle children:
+full native/host17/0/12868ms and generic source view15/0/257ms. The optimized
+owned routed-model UI screenshot was inspected. This is execution validation,
+not a product CPU comparison against the previous unoptimized receipts.
+Candidate inputs, signatures, exact bytes/hashes and boundaries are retained in
+.cache/codex-embedding-20261211/optimized-candidate.json.
+
+Code integration and owned build/control verification are complete for this
+desktop entry. Actual user-window/native GUI, user installation/restart, paid
+suppliers, Windows/Android/iOS acceptance and notarization remain unperformed.
+The existing user desktop restriction remains in force. The release coordinator
+receives the exact candidate identity before any required GUI/update choice; no
+new version/tag/release asset or actual running App is changed by this task.
