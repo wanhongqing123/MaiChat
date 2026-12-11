@@ -39,8 +39,10 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
         };
         const auto kind = string(envelope, "kind");
         if (kind == "error") {
-            emit(MaiConversationFailure{string(envelope, "request_id"), "codex_request_failed",
-                                        "Backend request failed"});
+            const bool resync = string(envelope, "payload") == "native_event_too_large_resync_required";
+            emit(MaiConversationFailure{string(envelope, "request_id"),
+                                        resync ? "source_resync_required" : "codex_request_failed",
+                                        resync ? "Backend delivery unavailable" : "Backend request failed"});
             return result;
         }
         if (kind != "core_event") return result;

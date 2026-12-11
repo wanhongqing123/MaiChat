@@ -31,6 +31,7 @@ private slots:
     void sourceHandlesRuntimeOwnerDeletion();
     void actualModuleProjectsHostAuthenticatedSupplierAnswer();
     void sourceBudgetRejectsPartialTranscriptUntilReopened();
+    void nativeResyncFailureInvalidatesLaterCoreEvents();
 };
 void DesktopCodexRuntimeTest::actualModuleDeliversAndRetiresAfterOwnerDeletion() {
     const auto path = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -295,6 +296,40 @@ void DesktopCodexRuntimeTest::sourceBudgetRejectsPartialTranscriptUntilReopened(
     packet.remove("owned_padding");
     runtime.eventReady(QJsonDocument(packet).toJson(QJsonDocument::Compact));
     QTRY_COMPARE_WITH_TIMEOUT(messages, 1, 5000);
+}
+void DesktopCodexRuntimeTest::nativeResyncFailureInvalidatesLaterCoreEvents() {
+    QFile fixture(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const auto packets = QJsonDocument::fromJson(fixture.readAll()).array();
+    const auto nativeThread = packets.first().toObject().value("thread_id").toString();
+    DesktopCodexRuntime runtime({});
+    DesktopCodexConversationSource source(runtime, "owned", nativeThread.toStdString());
+    const MaiConversationScope scope{{"codex", "owned", nativeThread.toStdString()}, 1};
+    int failures = 0, snapshots = 0, completed = 0;
+    source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+            QCOMPARE(failure->code, std::string("source_resync_required"));
+            ++failures;
+        }
+        if (std::holds_alternative<MaiConversationMessage>(event.body)) ++snapshots;
+        if (std::holds_alternative<MaiConversationTurnOutcome>(event.body)) ++completed;
+    });
+    // The SDK emits this actual scalar error envelope when bounded serialization
+    // cannot deliver an original Core item. A later task_complete cannot repair
+    // that missing transcript, so it must not turn this into successful delivery.
+    runtime.eventReady(QJsonDocument(QJsonObject{{"kind", "error"},
+                                                 {"thread_id", nativeThread},
+                                                 {"sequence", 1},
+                                                 {"request_id", ""},
+                                                 {"payload", "native_event_too_large_resync_required"}})
+                           .toJson());
+    for (const auto& packet : packets) runtime.eventReady(QJsonDocument(packet.toObject()).toJson());
+    QTRY_COMPARE_WITH_TIMEOUT(failures, 1, 5000);
+    QTest::qWait(100);
+    QCOMPARE(snapshots, 0);
+    QCOMPARE(completed, 0);
+    source.dispatch({scope, "owned-after-native-gap", MaiConversationSend{"Owned", {}, {}}});
+    QCOMPARE(failures, 2);
 }
 QTEST_GUILESS_MAIN(DesktopCodexRuntimeTest)
 #include "DesktopCodexRuntimeTest.moc"

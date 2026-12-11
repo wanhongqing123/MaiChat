@@ -129,6 +129,13 @@ void DesktopCodexConversationSource::parseNext() {
                 if (activation == activation_ && same(scope, scope_) && handler_) {
                     QPointer<DesktopCodexConversationSource> guard(this);
                     for (const auto& event : events) {
+                        if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body);
+                            failure && failure->code == "source_resync_required") {
+                            ++activation_;
+                            deliveryFailed_ = true;
+                            pending_.clear();
+                            pendingBytes_ = 0;
+                        }
                         publish(event.body);
                         if (!guard) return;
                         if (activation != activation_ || !same(scope, scope_) || !handler_) break;

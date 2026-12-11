@@ -173,3 +173,14 @@ metadata parsing succeeds; no new build was run merely for this profile setting.
 The ABI3 artifact still has its honest667519 runtime-input identity. A later disk
 read showed37GiB available; only the14.3GiB increase in our before/after cleanup
 receipt is attributed to this task, rather than unrelated concurrent disk changes.
+
+Native delivery-gap follow-up: the original SDK's bounded serializer already emits
+`native_event_too_large_resync_required`; the C++ projection had treated that as
+an ordinary request error. It now preserves the resynchronization classification
+and invalidates pending source work. Later Core snapshots/task completion cannot
+claim successful delivery across that gap. Ordinary request errors keep their
+existing nonfatal behavior. Same owned scalar-envelope + captured real Core
+fixture on parent7ab395a14 reproduced2/1, then byte-restored fixed files rebuilt0
+and native host/source suite passed8/0/2207ms. This is a source-adapter control,
+not a real oversized-model/device reproduction. Original logs and the restored
+file SHA inventory remain in `.cache/codex-embedding-20261211/native-gap-control/`.
