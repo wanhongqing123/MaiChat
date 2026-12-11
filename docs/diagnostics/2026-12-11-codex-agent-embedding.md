@@ -159,3 +159,17 @@ locked the dev-small Cargo output and removed only this task's incremental cache
 actual free space from4,979,314,688 to20,335,845,376 bytes. Linked libraries,
 executables, source, original evidence and release packages remain. Inventory:
 `.cache/codex-embedding-20261211/incremental-cache-cleanup-20261211.json`.
+
+Input receipt follow-up: original UserMessage `client_id` supplies the host request
+ID, paired with the actual Core item ID. Receipt and message have separate strictly
+advancing delivery ordinals; no optimistic submission or turn completion is used
+as a delivered-message identity. The captured Core fixture is checked through the
+real neutral binding, and the dynamically loaded Core control checks the matching
+original user item ID.
+
+To prevent cache regrowth, Codex follow-up `b2c2e86ea0` changes only the compact
+`dev-small` profile's `incremental=false` and its README. Cargo offline/locked
+metadata parsing succeeds; no new build was run merely for this profile setting.
+The ABI3 artifact still has its honest667519 runtime-input identity. A later disk
+read showed37GiB available; only the14.3GiB increase in our before/after cleanup
+receipt is attributed to this task, rather than unrelated concurrent disk changes.

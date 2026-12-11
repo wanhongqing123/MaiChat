@@ -1,6 +1,7 @@
 #include "MaiCodexConversationProjection.h"
 
 #include "json.hpp"
+#include <limits>
 
 namespace {
 using Json = nlohmann::json;
@@ -28,9 +29,14 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
     try {
         const auto envelope = Json::parse(nativeEvent);
         if (string(envelope, "thread_id") != scope.identity.conversationId) return result;
-        const auto sequence = envelope.value("sequence", std::uint64_t(0));
-        if (!sequence) return result;
-        const auto emit = [&](MaiConversationEventBody body) { result.push_back({scope, sequence, std::move(body)}); };
+        const auto nativeSequence = envelope.value("sequence", std::uint64_t(0));
+        if (!nativeSequence || nativeSequence > std::numeric_limits<std::uint64_t>::max() / 2) return result;
+        // One original user item can produce a receipt and a message. Give
+        // both distinct delivery ordinals; native item/request IDs stay intact.
+        auto sequence = nativeSequence * 2;
+        const auto emit = [&](MaiConversationEventBody body) {
+            result.push_back({scope, sequence++, std::move(body)});
+        };
         const auto kind = string(envelope, "kind");
         if (kind == "error") {
             emit(MaiConversationFailure{string(envelope, "request_id"), "codex_request_failed",
@@ -84,6 +90,10 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
                 return result;  // Source-specific/opaque items are not generic text.
             }
             message.parts.push_back(std::move(part));
+            if (itemType == "UserMessage" && type == "item_started") {
+                const auto clientId = string(item, "client_id");
+                if (!clientId.empty()) emit(MaiConversationInputReceipt{clientId, message.id});
+            }
             emit(std::move(message));
         } else if (type == "task_complete" || type == "turn_complete") {
             const auto turn = string(msg, "turn_id");

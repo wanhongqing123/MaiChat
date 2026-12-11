@@ -10,13 +10,23 @@ int main(int argc, char** argv) {
     const auto thread = packets.front().at("thread_id").get<std::string>();
     const MaiConversationScope scope{{"codex", "owned-maichat-account", thread}, 77};
     std::string userId, assistantId;
-    int snapshots = 0, terminal = 0;
+    int snapshots = 0, terminal = 0, receipts = 0;
+    std::string receiptMessage;
+    MaiConversationBinding binding;
+    const auto boundScope = binding.activate(scope.identity);
     for (const auto& packet : packets) {
-        const auto events = maiProjectCodexConversationEvent(scope, packet.dump());
+        const auto events = maiProjectCodexConversationEvent(boundScope, packet.dump());
         for (const auto& event : events) {
             if (event.scope.identity.conversationId != thread ||
-                event.sequence != packet.at("sequence").get<std::uint64_t>())
+                (event.sequence < packet.at("sequence").get<std::uint64_t>() * 2 ||
+                 event.sequence > packet.at("sequence").get<std::uint64_t>() * 2 + 1) ||
+                !binding.deliver(event))
                 return 2;
+            if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
+                ++receipts;
+                if (receipt->requestId != "owned-input" || receipt->messageId.empty()) return 13;
+                receiptMessage = receipt->messageId;
+            }
             if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
                 ++snapshots;
                 if (message->role == MaiConversationRole::User) {
@@ -41,7 +51,9 @@ int main(int argc, char** argv) {
         wrong.identity.conversationId = "different-owner";
         if (!maiProjectCodexConversationEvent(wrong, packet.dump()).empty()) return 9;
     }
-    if (snapshots != 4 || terminal != 1 || userId.empty() || assistantId != "owned-answer") return 10;
+    if (snapshots != 4 || terminal != 1 || receipts != 1 || receiptMessage != userId || userId.empty() ||
+        assistantId != "owned-answer")
+        return 10;
     auto failed = packets.back();
     failed["payload"]["msg"]["error"] = {{"message", "owned failure"}};
     const auto failure = maiProjectCodexConversationEvent(scope, failed.dump());

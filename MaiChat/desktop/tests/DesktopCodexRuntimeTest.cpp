@@ -227,16 +227,25 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     DesktopCodexConversationSource source(*runtime, "owned", nativeThread);
     const MaiConversationScope scope{{"codex", "owned", nativeThread}, 88};
     bool answer = false, completed = false;
+    std::string receiptMessage, userMessage;
     source.open(scope, [&](MaiConversationEvent event) {
-        if (const auto* message = std::get_if<MaiConversationMessage>(&event.body))
+        if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
+            QCOMPARE(receipt->requestId, std::string("owned-input"));
+            receiptMessage = receipt->messageId;
+        }
+        if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
             answer |= message->id == "owned-qt-answer" && !message->parts.empty() &&
                       message->parts.front().text == "Owned Qt supplier answer";
+            if (message->role == MaiConversationRole::User) userMessage = message->id;
+        }
         if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body))
             completed |= outcome->state == MaiConversationTurnState::Completed;
     });
     source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
     QTRY_VERIFY_WITH_TIMEOUT(completed, 20000);
     QVERIFY(answer);
+    QVERIFY(!receiptMessage.empty());
+    QCOMPARE(receiptMessage, userMessage);
     QVERIFY(correctRequest.load());
     QVERIFY(acquisitions.load() > 0);
     QVERIFY(legacy.open(QIODevice::ReadOnly));
