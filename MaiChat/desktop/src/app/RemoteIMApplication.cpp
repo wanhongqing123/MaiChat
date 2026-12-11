@@ -1513,9 +1513,11 @@ void RemoteIMApplication::scheduleRecentPeerPreparation() {
 }
 
 void RemoteIMApplication::prepareNextPeerHistory() {
-    // The existing pool has four slots. Background history occupies at most two
-    // and starts only below three active reads, reserving foreground admission.
-    if (!database_ || disconnecting_ || historyPreparationInFlight_ >= 2 ||
+    // Reserve a real worker for foreground reads, not just a logical queue slot.
+    // The pool normally has two threads; a one-thread pool disables optional
+    // preparation instead of letting it block all foreground history work.
+    const int backgroundLimit = qBound(0, messageQueryPool_->maxThreadCount() - 1, 2);
+    if (!database_ || disconnecting_ || historyPreparationInFlight_ >= backgroundLimit ||
         pendingHistoryPeers_.size() + pendingGroupHistory_.size() >= 3) return;
     while (!historyPreparationPeers_.isEmpty()) {
         const auto peer = historyPreparationPeers_.takeFirst();
@@ -1617,6 +1619,19 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
             if (page.errorCode == "identity_changed" && historyPeerEpochs_.value(peer) == epoch &&
                 !recentHistoryLoadedPeers_.contains(peer) && state_.selectedPeerId() == peer && !disconnecting_) {
                 QTimer::singleShot(0, this, [this, peer] { loadRecentPeerHistory(peer); });
+            }
+            if (pageSize > kMessagesPageSize && page.errorCode == "history_preparation_budget" &&
+                state_.selectedPeerId() == peer && !recentHistoryLoadedPeers_.contains(peer)) {
+                // Selection may have joined this in-flight background read.
+                // Optional cache admission must not strand it at its preview;
+                // fall back once to the ordinary page under the same identity.
+                QTimer::singleShot(0, this, [this, peer, generation, queryGeneration, epoch] {
+                    if (disconnecting_ || connectionGeneration_ != generation ||
+                        messageQueryGeneration_->load() != queryGeneration ||
+                        historyPeerEpochs_.value(peer) != epoch || state_.selectedPeerId() != peer)
+                        return;
+                    loadRecentPeerHistory(peer);
+                });
             }
             // A rapid fifth selection can exceed the bounded queue. When an
             // older owner releases a slot, hydrate the current owner once;
