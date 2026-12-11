@@ -43,6 +43,7 @@ public:
         QString targetId;
         QList<PermissionChoice> choices;
         ApprovalState state = ApprovalState::Available;
+        QString description;
     };
     struct PermissionDecision {
         QString targetId;

@@ -136,15 +136,23 @@ struct MaiConversationToolPage {
     std::string nextCursor;
     bool hasMore = false;
 };
+enum class MaiConversationPermissionChoiceKind { Approve, Remember, Reject };
 struct MaiConversationPermissionChoice {
     std::string key;
     std::string title;
+    MaiConversationPermissionChoiceKind kind = MaiConversationPermissionChoiceKind::Reject;
 };
 struct MaiConversationApproval {
     std::string permissionId;
     std::string messageId;
     std::string partId;
     std::vector<MaiConversationPermissionChoice> choices;
+    std::string title;
+    std::string summary;
+    std::string turnId;
+};
+struct MaiConversationApprovalRemoved {
+    std::string permissionId;
 };
 struct MaiConversationQuestionOption {
     std::string label;
@@ -180,6 +188,7 @@ struct MaiConversationLiveSnapshot {
     std::vector<MaiConversationMessage> messages;
     std::vector<std::string> removedMessageIds;
     MaiConversationActivity activity;
+    bool historyReady = true;
 };
 struct MaiConversationInputReceipt {
     std::string requestId;
@@ -200,7 +209,7 @@ using MaiConversationEventBody =
                  MaiConversationMessageRemoved, MaiConversationHistoryResult, MaiConversationToolPage,
                  MaiConversationApproval, MaiConversationQuestion, MaiConversationQuestionRemoved,
                  MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
-                 MaiConversationActivity, MaiConversationLiveSnapshot>;
+                 MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;

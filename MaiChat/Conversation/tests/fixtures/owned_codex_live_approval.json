@@ -1,0 +1,30 @@
+{
+  "kind": "approval",
+  "payload": {
+    "call_id": "owned-local-call",
+    "choices": [
+      {
+        "key": "0",
+        "kind": "approve",
+        "title": "Allow once"
+      },
+      {
+        "key": "1",
+        "kind": "remember",
+        "title": "Allow and save command rule"
+      },
+      {
+        "key": "2",
+        "kind": "reject",
+        "title": "Stop"
+      }
+    ],
+    "id": "01ff4d45-27c4-49ae-b530-4f2327899a29",
+    "summary": "[\n  \"/bin/zsh\",\n  \"-c\",\n  \"printf 'Owned local execution'\"\n]\n/var/folders/30/c_mhtwjd49xgfqyq61r1_57m0000gn/T/.tmpWS5W1c\nOwned one-time execution approval\nnull\nnull\n[\n  \"approved\",\n  {\n    \"approved_execpolicy_amendment\": {\n      \"proposed_execpolicy_amendment\": [\n        \"printf\",\n        \"Owned local execution\"\n      ]\n    }\n  },\n  \"abort\"\n]",
+    "title": "Command approval",
+    "turn_id": "01a265d4-f4b2-7390-8951-1212dfbe97f8"
+  },
+  "request_id": "",
+  "sequence": 12,
+  "thread_id": "01a265d4-f491-7890-82f3-93e728e8f0ca"
+}

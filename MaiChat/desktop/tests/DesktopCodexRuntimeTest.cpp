@@ -5,6 +5,7 @@
 #include "ui/ComposerTextEdit.h"
 #include "markdown/MarkdownLabel.h"
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <condition_variable>
 #include <mutex>
 #include <QJsonArray>
@@ -156,15 +157,18 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QTest::addColumn<bool>("recoverAfterUnauthorized");
     QTest::addColumn<bool>("requestQuestion");
     QTest::addColumn<bool>("localEnvironment");
-    QTest::newRow("direct-host-credential") << false << false << false;
-    QTest::newRow("401-refresh-through-host-only") << true << false << false;
-    QTest::newRow("original-live-question-through-neutral-source") << false << true << false;
-    QTest::newRow("normal-bundled-local-environment") << false << false << true;
+    QTest::addColumn<bool>("requestApproval");
+    QTest::newRow("direct-host-credential") << false << false << false << false;
+    QTest::newRow("401-refresh-through-host-only") << true << false << false << false;
+    QTest::newRow("original-live-question-through-neutral-source") << false << true << false << false;
+    QTest::newRow("normal-bundled-local-environment") << false << false << true << false;
+    QTest::newRow("original-approval-through-shared-ui") << false << false << true << true;
 }
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
     QFETCH(bool, recoverAfterUnauthorized);
     QFETCH(bool, requestQuestion);
     QFETCH(bool, localEnvironment);
+    QFETCH(bool, requestApproval);
     const auto helper = qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER");
     if (localEnvironment && helper.isEmpty()) QSKIP("Requires the real bundled owned executor helper");
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -199,6 +203,35 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
                 "application/json");
             return;
         }
+        if (requestApproval && index == 0) {
+#ifdef Q_OS_WIN
+            const auto command = QStringLiteral("Write-Output 'Owned approved execution'");
+#else
+            const auto command = QStringLiteral("printf 'Owned approved execution'");
+#endif
+            const QJsonObject arguments{{"cmd", command},
+                                        {"login", false},
+                                        {"sandbox_permissions", "require_escalated"},
+                                        {"justification", "Owned shared approval control"},
+                                        {"max_output_tokens", 64}};
+            const QJsonObject item{
+                {"type", "function_call"},
+                {"id", "owned-qt-approval-item"},
+                {"call_id", "owned-qt-approval-call"},
+                {"name", "exec_command"},
+                {"arguments", QString::fromUtf8(QJsonDocument(arguments).toJson(QJsonDocument::Compact))}};
+            QByteArray stream;
+            for (const auto& event :
+                 QJsonArray{QJsonObject{{"type", "response.created"},
+                                        {"response", QJsonObject{{"id", "owned-approval-response"}}}},
+                            QJsonObject{{"type", "response.output_item.done"}, {"item", item}},
+                            QJsonObject{{"type", "response.completed"},
+                                        {"response", QJsonObject{{"id", "owned-approval-response"}}}}})
+                stream += "data: " + QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact) + "\n\n";
+            response.set_content(stream.toStdString(), "text/event-stream");
+            return;
+        }
+        if (requestApproval && !rawBody.contains("Owned approved execution")) correctRequest.store(false);
         if (requestQuestion && index == 0) {
             const QJsonObject field{
                 {"id", "owned-field"},
@@ -255,7 +288,8 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     }
     QFile config(home.filePath("config.toml"));
     QVERIFY(config.open(QIODevice::WriteOnly));
-    config.write("[features]\nrespect_system_proxy=false\n");
+    config.write(
+        "approval_policy=\"on-request\"\napprovals_reviewer=\"user\"\n[features]\nrespect_system_proxy=false\n");
     config.close();
     const QByteArray poison = "{\"OPENAI_API_KEY\":\"owned-login-poison\"}";
     QFile legacy(home.filePath("auth.json"));
@@ -312,8 +346,20 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     std::string receiptMessage, userMessage;
     std::vector<MaiConversationHistoryResult> historyPages;
     MaiConversationQuestion question;
-    bool questionClosed = false;
+    bool questionClosed = false, approvalClosed = false;
+    MaiConversationApproval approval;
+    std::unique_ptr<ConversationSourceView> approvalUi;
+    if (requestApproval) {
+        approvalUi = std::make_unique<ConversationSourceView>();
+        approvalUi->resize(900, 700);
+        approvalUi->show();
+        approvalUi->setSource(std::make_shared<DesktopCodexConversationSource>(*runtime, "owned", nativeThread),
+                              {"codex", "owned", nativeThread});
+    }
     source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* value = std::get_if<MaiConversationApproval>(&event.body)) approval = *value;
+        if (const auto* closed = std::get_if<MaiConversationApprovalRemoved>(&event.body))
+            approvalClosed |= closed->permissionId == approval.permissionId;
         if (const auto* q = std::get_if<MaiConversationQuestion>(&event.body)) question = *q;
         if (const auto* closed = std::get_if<MaiConversationQuestionRemoved>(&event.body))
             questionClosed |= closed->questionId == question.questionId;
@@ -332,6 +378,19 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     });
     QTRY_VERIFY_WITH_TIMEOUT(source.capabilities().send, 5000);
     source.dispatch({scope, "owned-input", MaiConversationSend{"Owned Qt prompt", {}, {}}});
+    if (requestApproval) {
+        QVERIFY(source.capabilities().approvals);
+        QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
+        QVERIFY(approval.permissionId != "owned-qt-approval-call");
+        QTRY_VERIFY_WITH_TIMEOUT(approvalUi->findChild<QPushButton*>("approvalApproveOnceButton"), 15000);
+        auto* details = approvalUi->findChild<QPlainTextEdit*>("approvalDescription");
+        QVERIFY(details && details->isReadOnly());
+        QVERIFY(details->toPlainText().contains("Owned approved execution"));
+        if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_APPROVAL_UI_CAPTURE"); !capture.isEmpty())
+            QVERIFY(approvalUi->grab().save(capture));
+        approvalUi->findChild<QPushButton*>("approvalApproveOnceButton")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(approvalClosed, 15000);
+    }
     if (requestQuestion) {
         QVERIFY(source.capabilities().questions);
         QTRY_VERIFY_WITH_TIMEOUT(!question.questionId.empty(), 15000);
@@ -347,9 +406,9 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QCOMPARE(receiptMessage, userMessage);
     QVERIFY(correctRequest.load());
     QVERIFY(acquisitions.load() > 0);
-    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion ? 2 : 1);
+    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion || requestApproval ? 2 : 1);
     QCOMPARE(refreshes.load(), recoverAfterUnauthorized ? 1 : 0);
-    if (!requestQuestion && qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
+    if (!requestQuestion && !requestApproval && qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_EXPECT_HISTORY")) {
         QVERIFY(runtime->supportsHistory());
         QVERIFY(source.capabilities().history);
         source.dispatch({scope, "owned-history-first", MaiConversationHistoryRead{{}, 1}});
@@ -406,7 +465,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     };
     QTRY_VERIFY_WITH_TIMEOUT(hasOriginalAnswer(), 10000);
     QCOMPARE(backendErrors.size(), 0);
-    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion ? 2 : 1);
+    QCOMPARE(modelRequests.load(), recoverAfterUnauthorized || requestQuestion || requestApproval ? 2 : 1);
     sharedView.detachSource();
     backend.reset();
     QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);

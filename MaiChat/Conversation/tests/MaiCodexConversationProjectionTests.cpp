@@ -132,6 +132,27 @@ int main(int argc, char** argv) {
         completedTools += part.toolState == MaiConversationToolState::Completed;
     }
     if (runningTools != 1 || completedTools != 1) return 25;
+    std::ifstream approvalFile(directory + "/owned_codex_live_approval.json");
+    const auto approvalPacket = nlohmann::json::parse(approvalFile);
+    auto approvalScope = scope;
+    approvalScope.identity.conversationId = approvalPacket.at("thread_id").get<std::string>();
+    const auto approvals = maiProjectCodexConversationEvent(approvalScope, approvalPacket.dump());
+    if (approvals.size() != 1 || !std::holds_alternative<MaiConversationApproval>(approvals.front().body)) return 26;
+    const auto& approval = std::get<MaiConversationApproval>(approvals.front().body);
+    if (approval.permissionId != approvalPacket["payload"]["id"] || approval.permissionId == approval.messageId ||
+        approval.choices.empty() || approval.choices.front().kind != MaiConversationPermissionChoiceKind::Approve)
+        return 27;
+    auto withdrawn = approvalPacket;
+    withdrawn["kind"] = "approval_closed";
+    withdrawn["payload"] = approval.permissionId;
+    const auto closedApproval = maiProjectCodexConversationEvent(approvalScope, withdrawn.dump());
+    if (closedApproval.size() != 1 ||
+        !std::holds_alternative<MaiConversationApprovalRemoved>(closedApproval.front().body))
+        return 28;
+    auto storedApproval = approvalPacket;
+    storedApproval["kind"] = "core_event";
+    storedApproval["payload"] = {{"msg", {{"type", "exec_approval_request"}, {"call_id", approval.messageId}}}};
+    if (!maiProjectCodexConversationEvent(approvalScope, storedApproval.dump()).empty()) return 29;
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }

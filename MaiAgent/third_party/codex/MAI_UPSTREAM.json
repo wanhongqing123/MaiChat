@@ -2,7 +2,7 @@
   "repository": "https://github.com/wanhongqing123/codex",
   "branch": "maichat/agent",
   "exporterSha256": "352d7712c75bc393fb27d992f17085d71a2f4ecb92e6b94b367c6e69c31f52ef",
-  "commit": "d74fcd453b4410006b71701e6aa108ef0c042279",
+  "commit": "e284ac1f84a2bbb03f8a1a68f29e45b18090b750",
   "license": "Apache-2.0; retain LICENSE, NOTICE and component notices",
   "localPatches": [
     "Workspace members restricted to embedded path dependency closure",
@@ -5977,8 +5977,8 @@
       "sha256": "79b008e6e7102321708f04b3fc4e189aba88806d05b611991ec9b705edeb4470"
     },
     "codex-rs/app-server-protocol/src/protocol/thread_history_tests.rs": {
-      "bytes": 118605,
-      "sha256": "56d3a86186e7c2063e8f81327d52f7dcf30280fff88bb1d11ff15c39e10e73ed"
+      "bytes": 118633,
+      "sha256": "b861588c501cd28cff7e7a75631914bc11171adc3a8dac9468a21aa9b5e62fe8"
     },
     "codex-rs/app-server-protocol/src/protocol/turn_items_view.rs": {
       "bytes": 1462,
@@ -9917,8 +9917,8 @@
       "sha256": "b68aa61db340b7efed91ab7a93bb72cff1d93ae981f50a01d8c420b09134ec23"
     },
     "codex-rs/core/src/lib.rs": {
-      "bytes": 12156,
-      "sha256": "10c53c03576aaaba53b1cff94d087aa086139bd3c91d16343abc25f1d467b800"
+      "bytes": 12204,
+      "sha256": "ea9028e24892eef96fc9e6c1d557ed524763b8607bb9c2191659bfded8be18f5"
     },
     "codex-rs/core/src/mcp.rs": {
       "bytes": 28373,
@@ -10192,6 +10192,14 @@
       "bytes": 7495,
       "sha256": "0fae7b99ff54ff0ac89fc7789b8c3eada67eb5054095cb45ed21fb1ccd73fab7"
     },
+    "codex-rs/core/src/session/approval_reply.rs": {
+      "bytes": 3732,
+      "sha256": "4628fc0cb856de1846fcc4921dfd1257ab9c9751b916e134241cb68b83a623d1"
+    },
+    "codex-rs/core/src/session/approval_reply_tests.rs": {
+      "bytes": 4525,
+      "sha256": "bca4c94c4946c8aec596457080510f5edfa1906d874c5b0ecc778b51406a2926"
+    },
     "codex-rs/core/src/session/approved_plan.rs": {
       "bytes": 4891,
       "sha256": "30baae567b797242aeefc83f753dc41ba7b8c3d9e18764c0fa687475ddd1455e"
@@ -10301,8 +10309,8 @@
       "sha256": "4e83fcdc02d816d462202b190f3d22e007673fb0ee964771bb76cb389a0022c9"
     },
     "codex-rs/core/src/session/handlers.rs": {
-      "bytes": 47106,
-      "sha256": "77a64c1fbfeda5d68e58b1c1279d852fd9c4f530f34de09c8d6100b967450915"
+      "bytes": 50827,
+      "sha256": "9d72279823ac58a88b68561e9468da252a65fd7f4ef2a7a7d3da0898403dcf58"
     },
     "codex-rs/core/src/session/inject.rs": {
       "bytes": 13944,
@@ -10353,8 +10361,8 @@
       "sha256": "789860328e919ab1e39785fd02c2373c916aad1ae9c479ff893b00e09641efef"
     },
     "codex-rs/core/src/session/mod.rs": {
-      "bytes": 276144,
-      "sha256": "f30870e6e9783c42b06362165dd08979ee4c30b773e5e1843dd2a258cc125ba0"
+      "bytes": 276845,
+      "sha256": "65ef5672e1f44137b1340950b94095db0aef32850718a8a71ba56eab29260d16"
     },
     "codex-rs/core/src/session/model_catalog_settings.rs": {
       "bytes": 3313,
@@ -10489,8 +10497,8 @@
       "sha256": "7db946e4da0cc0753f19fd3668673f433bcad1b305ccafdb88022f2725a97668"
     },
     "codex-rs/core/src/session/tests.rs": {
-      "bytes": 500373,
-      "sha256": "61c72752b5857e0d2eea278996451920663500f6c308501f83d4442e7eb492bd"
+      "bytes": 500435,
+      "sha256": "e3e301f0fc6b9ea62dfc7dab0c5046dbaa8140a4fd311b002001cde0a8bad641"
     },
     "codex-rs/core/src/session/thread_settings.rs": {
       "bytes": 7823,
@@ -10613,8 +10621,8 @@
       "sha256": "45fe4094e9c04b55dab1acd579315a9cded8c86bad52b4e7b601d75e991f50f0"
     },
     "codex-rs/core/src/state/mod.rs": {
-      "bytes": 636,
-      "sha256": "16a9a1f11977e8b5591b1e25e4fa94d3145f0bc7cc7531266bbda6b2e1b212cf"
+      "bytes": 676,
+      "sha256": "61b7e0bb5bc61a1e67dfbcf7a8081f23498812a4455d34f77e7f79bea18d0d56"
     },
     "codex-rs/core/src/state/service.rs": {
       "bytes": 6805,
@@ -10629,8 +10637,8 @@
       "sha256": "65e25d5a3b838fadceb3e64b8261a90fc06ca4236fa1f717729d95bfdd6ddb0b"
     },
     "codex-rs/core/src/state/turn.rs": {
-      "bytes": 11323,
-      "sha256": "9fab9357339b7afd43fbba663a364e6db0db39d424e444f56551908b3c3fed92"
+      "bytes": 14375,
+      "sha256": "6760c6badc2dc3c17ec229324fb45292106a243c29635ea097885bd89ff81fd1"
     },
     "codex-rs/core/src/state/turn_token_usage.rs": {
       "bytes": 1853,
@@ -18293,8 +18301,8 @@
       "sha256": "4a246dce320033ec19fa6482df70ddf210f30806d994dd70cb7b304ef1ebee9d"
     },
     "codex-rs/maichat-agent/README.md": {
-      "bytes": 9898,
-      "sha256": "6bf5bde480bfd751cc5e04c20b17f3121de6d0b85630f5ed82045be824ed8993"
+      "bytes": 10924,
+      "sha256": "b5829f960e9537e506ead2d5acc3af6961ae9fa1438c4088c68d4cf88dc58b79"
     },
     "codex-rs/maichat-agent/audit.py": {
       "bytes": 2111,
@@ -18305,8 +18313,12 @@
       "sha256": "352d7712c75bc393fb27d992f17085d71a2f4ecb92e6b94b367c6e69c31f52ef"
     },
     "codex-rs/maichat-agent/include/maichat_codex_agent.h": {
-      "bytes": 4676,
-      "sha256": "93699a9d27e4e4b1ad8be52fb4472fa249fba2ffa17ee004dda6b815cc25b75e"
+      "bytes": 5202,
+      "sha256": "8d1d07e67146542d940acb39eae91a1e1024d8e4f3aa39f2f39171ef82613cf5"
+    },
+    "codex-rs/maichat-agent/src/approvals.rs": {
+      "bytes": 9818,
+      "sha256": "e61f4fd851325d13778582e522695be044014dc4146367073f5efff8c4527eed"
     },
     "codex-rs/maichat-agent/src/bin/helper.rs": {
       "bytes": 2273,
@@ -18325,16 +18337,16 @@
       "sha256": "279d9529dd4f56634c4bf457a6d89e2fca823ce50fec8582ac4f7e19f314a588"
     },
     "codex-rs/maichat-agent/src/lib.rs": {
-      "bytes": 11468,
-      "sha256": "c7bdec0ca86711e30e2acdbf5cc76f2d9e24a554229fc0f4872aeb83feb4ab93"
+      "bytes": 12250,
+      "sha256": "17a0d07f5737c2b33c317e3662ed2051baa9938e8cddae9018535089c2b50e0b"
     },
     "codex-rs/maichat-agent/src/live.rs": {
-      "bytes": 9874,
-      "sha256": "754216fbdd50ba984c15609d88b254e593cc40df622c4b8d0abb427b811a35a0"
+      "bytes": 10243,
+      "sha256": "ef4718a0f880ca21ec1db10f853e2b83e23ca58429889a2d9a67c492e19ba7dd"
     },
     "codex-rs/maichat-agent/src/native.rs": {
-      "bytes": 31862,
-      "sha256": "338bf6a01e563b9ee07fe6c5e329a78d06fd5c1737f95f18dab781db57b16c3a"
+      "bytes": 35562,
+      "sha256": "e6366e8ee1274e824fbf8d61408c19e8409a7876f529f26c31c94102c25786d1"
     },
     "codex-rs/maichat-agent/src/native_credentials.rs": {
       "bytes": 3632,
@@ -18365,8 +18377,8 @@
       "sha256": "9b8ac54025b50e532b7f7b3b69a1f86aa3de683430269d609179177167e0f299"
     },
     "codex-rs/maichat-agent/tests/native_question.rs": {
-      "bytes": 17065,
-      "sha256": "8e794c5b08888df888747834335da9ac6cef9aa3a5de3bff2bdead41f0f52ff2"
+      "bytes": 21592,
+      "sha256": "e988125f68251cb8c45f92bdf4afaec576ff111d8afe31ab580abb133cf657e3"
     },
     "codex-rs/memories/README.md": {
       "bytes": 7488,
@@ -19925,8 +19937,8 @@
       "sha256": "18ddefda817a89b299cfbec14ea8e95ff4248e9fe5aca616656f39f7d5cfb045"
     },
     "codex-rs/protocol/src/approvals.rs": {
-      "bytes": 20378,
-      "sha256": "a0a77dce4e9243623b015dac037a64daaacbfdb7da4ffd5981c05edf8fbd5854"
+      "bytes": 20744,
+      "sha256": "cb35283ec0c2648ab5627f18f228512053d547fb9af1586c47a8d8fcc024f28c"
     },
     "codex-rs/protocol/src/auth.rs": {
       "bytes": 9851,
@@ -20209,8 +20221,8 @@
       "sha256": "ac8ae107a0d72fe3476b430afb161ea4e67da2e446d778aefc44828160559807"
     },
     "codex-rs/protocol/src/protocol.rs": {
-      "bytes": 261477,
-      "sha256": "18809ee4f4ad46b794c4ee2898317c9c3f6596cbb3670128f5181fd1b48ea099"
+      "bytes": 262129,
+      "sha256": "fae37312468b4cb65e12266a53fdcd8bef9fd1e5fde5dc038e02641d0ab93c96"
     },
     "codex-rs/protocol/src/realtime.rs": {
       "bytes": 4126,

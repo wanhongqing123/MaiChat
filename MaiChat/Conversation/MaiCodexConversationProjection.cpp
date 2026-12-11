@@ -103,12 +103,40 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             snapshot.requestId = string(envelope, "request_id");
             snapshot.activity.turnId = string(payload, "running_turn");
             snapshot.activity.running = !snapshot.activity.turnId.empty();
+            snapshot.historyReady = payload.value("history_ready", true);
             for (const auto& item : payload.at("items")) {
                 auto projected = projectSnapshot(item);
                 if (!projected.hiddenId.empty()) snapshot.removedMessageIds.push_back(std::move(projected.hiddenId));
                 if (projected.message) snapshot.messages.push_back(std::move(*projected.message));
             }
             emit(std::move(snapshot));
+            return result;
+        }
+        if (kind == "approval") {
+            const auto& payload = envelope.at("payload");
+            MaiConversationApproval approval;
+            approval.permissionId = string(payload, "id");
+            approval.messageId = string(payload, "call_id");
+            approval.partId = approval.messageId;
+            approval.turnId = string(payload, "turn_id");
+            approval.title = string(payload, "title");
+            approval.summary = string(payload, "summary");
+            if (approval.permissionId.empty() || approval.summary.size() > 256 * 1024 ||
+                !payload.at("choices").is_array() || payload.at("choices").size() > 32)
+                return result;
+            for (const auto& choice : payload.at("choices")) {
+                const auto kind = string(choice, "kind");
+                approval.choices.push_back({string(choice, "key"), string(choice, "title"),
+                                            kind == "approve"    ? MaiConversationPermissionChoiceKind::Approve
+                                            : kind == "remember" ? MaiConversationPermissionChoiceKind::Remember
+                                                                 : MaiConversationPermissionChoiceKind::Reject});
+            }
+            if (!approval.choices.empty()) emit(std::move(approval));
+            return result;
+        }
+        if (kind == "approval_closed") {
+            const auto id = string(envelope, "payload");
+            if (!id.empty()) emit(MaiConversationApprovalRemoved{id});
             return result;
         }
         if (kind == "question") {

@@ -416,3 +416,44 @@ stays blocked. These are owned controls, not operation of a user window.
 This closes the reproduced active-stream return gap. It does not close the
 remaining approval/tool-field/model-selection/source-migration work or optimized
 release/native-user-window acceptance. No new release/version or installation.
+
+
+### Original live approvals (2026-12-12)
+
+Fork e284ac1f84a2bbb03f8a1a68f29e45b18090b750 is pinned in the flat
+tracked source; external locked versions/sources/checksums are unchanged.
+Command, patch and permission prompts bind their original Core callbacks. A
+process-local nonce omitted from serialization distinguishes retries even with
+the same call and turn IDs. Core atomically claims the original registration;
+the adapter cannot manufacture a grant from metadata or history. Invalid choice
+keys retain the handle; replay and Stop-expired decisions fail. Dropping an
+unused handle releases its original wait. Existing policy/persistence and queued
+decision semantics remain in the original Core.
+
+The common row shows bounded approval details and original offered choices.
+Controls outside an existing tool row deliberately have no backend message ID.
+Pending controls are re-queried from live handles after source reattachment;
+old source action leases stay expired. Queuing a choice is not success. Only
+the original closure notification removes the control. A new unpersisted native
+thread reports history_ready=false; it no longer flashes a failed history read
+or an empty live-control pane before a first stored turn.
+
+Owned native supplier controls execute an actually approved local command,
+observe its output in the next direct supplier request, and separately Stop
+before command launch. SDK18/0; protocol380/0; new bound-patch callback control
+1/0 plus existing patch cancellation1/0, elicitation19/0 and guardian authority
+2/0. The unoptimized Core test initially overflowed its default test stack;
+those failures are retained, and the final owned wrapper uses explicit8MiB
+threads matching the native host. It is not a product stack-regression claim.
+
+Normal App build from the pinned flat source exits0. Full desktop native/source
+controls15/0 and generic view12/0 pass against that bundled library and real
+helper. Shared canonical row65/0/1 existing opt-in image skip and portable
+protocol/credential/projection4/0 pass. The owned clean approval screenshot was
+inspected; localization subsequently changes only prompt/choice labels. Actual
+patch/permission end-to-end UI, optimized release, physical devices and the
+user's native window are not inferred from the command control. No user App was
+stopped/installed/launched, and no version/tag/release asset changed.
+
+The task remains OPEN: tool-field reads, host model configuration and remaining
+source/page-state integration are still being implemented.

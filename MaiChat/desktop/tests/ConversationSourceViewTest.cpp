@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QGroupBox>
 #include <QSignalSpy>
+#include <QPlainTextEdit>
 #include <QInputMethodEvent>
 #include <QTest>
 #include <thread>
@@ -24,12 +25,14 @@ public:
     std::vector<MaiConversationCommand> commands;
     std::uint64_t sequence = 0;
     bool history = false;
+    bool approvals = false;
     MaiConversationCapabilities capabilities() const override {
         MaiConversationCapabilities c;
         c.send = true;
         c.interrupt = true;
         c.questions = true;
         c.history = history;
+        c.approvals = approvals;
         return c;
     }
     void open(const MaiConversationScope& value, EventHandler receive) override {
@@ -59,6 +62,8 @@ private slots:
     void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
     void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
     void displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft();
+    void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
+    void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
 void ConversationSourceViewTest::receiptOwnsDraftClearingAndBackendOwnsMessageIdentity() {
     auto source = std::make_shared<OwnedSource>();
@@ -249,6 +254,60 @@ void ConversationSourceViewTest::displaySnapshotAndAnOlderOutcomeCannotAdmitANew
     QVERIFY(!send->isEnabled());
     source->emitEvent(MaiConversationInputReceipt{request, "owned-new-core-input"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
+}
+void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage() {
+    auto source = std::make_shared<OwnedSource>();
+    source->approvals = true;
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    QCoreApplication::processEvents();
+    MaiConversationApproval approval;
+    approval.permissionId = "original-core-callback";
+    approval.title = "Owned approval";
+    approval.summary = "Owned exact command and scope";
+    approval.choices.push_back({"original-choice", "Owned allow once", MaiConversationPermissionChoiceKind::Approve});
+    QSignalSpy finished(&view, &ConversationSourceView::turnFinished);
+    source->emitEvent(approval);
+    QTRY_VERIFY(view.findChild<QPushButton*>("approvalApproveOnceButton"));
+    auto* details = view.findChild<QPlainTextEdit*>("approvalDescription");
+    QVERIFY(details && details->isReadOnly());
+    QVERIFY(details->toPlainText().contains(QString::fromStdString(approval.summary)));
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    QVERIFY(sourceRows(view).front()->logicalMessageId().isEmpty());
+    view.findChild<QPushButton*>("approvalApproveOnceButton")->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto& decision = std::get<MaiConversationPermissionDecision>(source->commands.back().body);
+    QCOMPARE(decision.permissionId, approval.permissionId);
+    QCOMPARE(decision.choiceKey, std::string("original-choice"));
+    QCOMPARE(finished.size(), 0);
+    source->emitEvent(MaiConversationApprovalRemoved{approval.permissionId});
+    QTRY_VERIFY(!view.findChild<QPlainTextEdit*>("approvalDescription"));
+    QCOMPARE(finished.size(), 0);  // Prompt withdrawal is not task completion.
+}
+void ConversationSourceViewTest::switchingSourcesPermanentlyExpiresTheOldApprovalLease() {
+    auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
+    a->approvals = b->approvals = true;
+    ConversationSourceView view;
+    view.setSource(a, {"owned", "account", "A"});
+    QCoreApplication::processEvents();
+    MaiConversationApproval approval;
+    approval.permissionId = "original-core-callback";
+    approval.choices.push_back({"original-choice", "Owned allow", MaiConversationPermissionChoiceKind::Approve});
+    a->emitEvent(approval);
+    QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+    const auto lease = sourceRows(view).front()->actionLease();
+    QVERIFY(lease());
+    const auto stale = a->handler;
+    const auto scope = a->scope;
+    view.setSource(b, {"owned", "account", "B"});
+    QVERIFY(!lease());
+    stale({scope, 100, approval});
+    QCoreApplication::processEvents();
+    QVERIFY(!view.findChild<QPushButton*>("approvalApproveOnceButton"));
+    view.setSource(a, {"owned", "account", "A"});
+    QCoreApplication::processEvents();
+    QVERIFY(!lease());
+    QCOMPARE(a->commands.size(), std::size_t(0));
 }
 QTEST_MAIN(ConversationSourceViewTest)
 #include "ConversationSourceViewTest.moc"

@@ -37,9 +37,10 @@ private:
     bool parsing_ = false;
     bool deliveryFailed_ = false;
     bool waitingSnapshot_ = false;
+    bool historyReady_ = true;
     std::string snapshotRequest_;
     void enqueue(const QByteArray&);
     void parseNext();
     void publish(MaiConversationEventBody);
-    void requestPendingQuestions();
+    void requestLiveControls();
 };

@@ -38,9 +38,10 @@ MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const
     MaiConversationCapabilities result;
     result.send = !waitingSnapshot_ && !deliveryFailed_;
     result.interrupt = true;
-    result.history = result.send && runtime_ && runtime_->supportsHistory();
+    result.history = result.send && historyReady_ && runtime_ && runtime_->supportsHistory();
     result.questions = result.send && runtime_ && runtime_->supportsQuestions();
-    // Approval/tool-detail bindings remain unavailable; never offer
+    result.approvals = result.send && runtime_ && runtime_->supportsApprovals();
+    // Tool-detail bindings remain unavailable; never offer
     // controls that silently dispatch to an unrelated MaiAgent/IM source.
     return result;
 }
@@ -54,6 +55,7 @@ void DesktopCodexConversationSource::open(const MaiConversationScope& scope, Eve
     handler_ = std::move(handler);
     sequence_ = 0;
     deliveryFailed_ = false;
+    historyReady_ = true;
     waitingSnapshot_ = runtime_ && runtime_->supportsLiveSnapshot();
     snapshotRequest_ = "snapshot-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
     QPointer<DesktopCodexConversationSource> guard(this);
@@ -70,9 +72,13 @@ void DesktopCodexConversationSource::open(const MaiConversationScope& scope, Eve
             publish(MaiConversationFailure{snapshotRequest_, "source_resync_required", "Live baseline unavailable"});
         }
     } else
-        requestPendingQuestions();
+        requestLiveControls();
 }
-void DesktopCodexConversationSource::requestPendingQuestions() {
+void DesktopCodexConversationSource::requestLiveControls() {
+    if (runtime_ && handler_ && capabilities().approvals)
+        runtime_->dispatch({{"command", "pending_approvals"},
+                            {"request_id", QString("approvals-%1").arg(scope_.generation)},
+                            {"thread_id", text(thread_)}});
     if (runtime_ && handler_ && capabilities().questions)
         runtime_->dispatch({{"command", "pending_questions"},
                             {"request_id", QString("pending-%1").arg(scope_.generation)},
@@ -88,6 +94,34 @@ void DesktopCodexConversationSource::close() {
     pendingBytes_ = 0;
 }
 void DesktopCodexConversationSource::publish(MaiConversationEventBody body) {
+    if (auto* approval = std::get_if<MaiConversationApproval>(&body)) {
+        const auto localized = [](const std::string& value) -> std::string {
+            const auto translate = [](const QString& value) { return value.toUtf8().toStdString(); };
+            if (value == "Command approval") return translate(tr("命令审批"));
+            if (value == "File change approval") return translate(tr("文件更改审批"));
+            if (value == "Permission request") return translate(tr("权限请求"));
+            if (value == "Allow once") return translate(tr("仅允许本次"));
+            if (value == "Allow for this session") return translate(tr("允许当前会话"));
+            if (value == "Allow and save command rule") return translate(tr("允许并记住命令规则"));
+            if (value == "Allow and save tool policy") return translate(tr("允许并记住工具规则"));
+            if (value == "Save network allow rule") return translate(tr("记住网络允许规则"));
+            if (value == "Save network deny rule") return translate(tr("记住网络拒绝规则"));
+            if (value == "Allow for this turn") return translate(tr("允许本轮"));
+            if (value == "Stop") return translate(tr("停止"));
+            if (value == "Deny") return translate(tr("拒绝"));
+            return value;
+        };
+        approval->title = localized(approval->title);
+        for (auto& choice : approval->choices) choice.title = localized(choice.title);
+        auto summary = text(approval->summary);
+        summary.replace("Command arguments:\n", tr("命令参数：\n"));
+        summary.replace("Working directory:\n", tr("工作目录：\n"));
+        summary.replace("Reason:\n", tr("原因：\n"));
+        summary.replace("Requested permissions:\n", tr("请求的权限：\n"));
+        summary.replace("Network destination:\n", tr("网络目标：\n"));
+        summary.replace("Proposed remembered command prefix:\n", tr("将记住的命令前缀：\n"));
+        approval->summary = summary.toUtf8().toStdString();
+    }
     if (handler_) {
         // Copy before invoking: the consumer may close or delete this source.
         auto handler = handler_;
@@ -125,6 +159,11 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 request.insert("cursor",
                                value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
                 request.insert("limit", int(value.limit));
+            } else if constexpr (std::is_same_v<Body, MaiConversationPermissionDecision>) {
+                supported = capabilities().approvals && !value.permissionId.empty() && !value.choiceKey.empty();
+                request.insert("command", "decide_approval");
+                request.insert("approval_id", text(value.permissionId));
+                request.insert("choice_key", text(value.choiceKey));
             } else if constexpr (std::is_same_v<Body, MaiConversationQuestionAnswer>) {
                 supported = capabilities().questions && !value.questionId.empty();
                 request.insert("command", "answer_question");
@@ -181,13 +220,14 @@ void DesktopCodexConversationSource::parseNext() {
                         if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
                             if (!waitingSnapshot_ || snapshot->requestId != snapshotRequest_) continue;
                             waitingSnapshot_ = false;
+                            historyReady_ = snapshot->historyReady;
                             publish(capabilities());
                             if (!guard) return;
                             if (activation != activation_ || !same(scope, scope_) || !handler_) break;
                             publish(*snapshot);
                             if (!guard) return;
                             if (activation != activation_ || !same(scope, scope_) || !handler_) break;
-                            requestPendingQuestions();
+                            requestLiveControls();
                             continue;
                         }
                         if (waitingSnapshot_) {
@@ -215,6 +255,12 @@ void DesktopCodexConversationSource::parseNext() {
                         publish(event.body);
                         if (!guard) return;
                         if (activation != activation_ || !same(scope, scope_) || !handler_) break;
+                        if (!historyReady_ && std::holds_alternative<MaiConversationTurnOutcome>(event.body)) {
+                            historyReady_ = true;
+                            publish(capabilities());
+                            if (!guard) return;
+                            if (activation != activation_ || !same(scope, scope_) || !handler_) break;
+                        }
                     }
                 }
                 parseNext();

@@ -38,4 +38,7 @@ private:
     void refreshComposer();
     void removeMessage(const std::string& id);
     void applyActivity(const MaiConversationActivity& activity);
+    void showApproval(const MaiConversationApproval& approval);
+    void closeApproval(const std::string& id);
+    void refreshLiveControls();
 };

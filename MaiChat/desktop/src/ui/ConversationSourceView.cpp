@@ -13,9 +13,11 @@
 #include <QPointer>
 #include <QDateTime>
 #include <QScrollBar>
+#include <QScrollArea>
 #include <QUuid>
 #include <QThread>
 #include <QEvent>
+#include <QSet>
 #include <QKeyEvent>
 #include <QInputMethodEvent>
 #include <QMimeData>
@@ -75,8 +77,12 @@ struct ConversationSourceView::State {
     QPushButton* stop = nullptr;
     QPushButton* older = nullptr;
     QVBoxLayout* questions = nullptr;
+    QScrollArea* controls = nullptr;
     QHash<QString, QPointer<QWidget>> questionRows;
     QHash<QString, QPointer<QPushButton>> pendingQuestions;
+    QHash<QString, QPointer<ConversationMessageView>> approvalRows;
+    QHash<QString, QString> pendingApprovals;
+    QSet<QString> standaloneApprovals;
     QHash<QString, QPointer<ConversationMessageView>> rows;
     QStringList order;
     std::unordered_map<std::string, MaiConversationMessage> messages;
@@ -112,8 +118,15 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->timeline->viewport()->installEventFilter(this);
     layout->addWidget(state_->timeline, 1);
     ConversationMessageView::bindTimelineDividers(*state_->timeline);
-    state_->questions = new QVBoxLayout;
-    layout->addLayout(state_->questions);
+    state_->controls = new QScrollArea(this);
+    state_->controls->setWidgetResizable(true);
+    state_->controls->setFrameShape(QFrame::NoFrame);
+    state_->controls->setMaximumHeight(UiZoom::s(280));
+    auto* controlsHost = new QWidget(state_->controls);
+    state_->questions = new QVBoxLayout(controlsHost);
+    state_->controls->setWidget(controlsHost);
+    state_->controls->hide();
+    layout->addWidget(state_->controls);
     state_->status = new QLabel(this);
     state_->status->setWordWrap(true);
     layout->addWidget(state_->status);
@@ -246,6 +259,10 @@ void ConversationSourceView::detachSource() {
         if (row) delete row;
     state_->questionRows.clear();
     state_->pendingQuestions.clear();
+    const auto approvals = state_->approvalRows.keys();
+    for (const auto& id : approvals) closeApproval(bytes(id));
+    state_->pendingApprovals.clear();
+    refreshLiveControls();
     state_->send->setEnabled(false);
     state_->stop->setEnabled(false);
     state_->stop->hide();
@@ -369,7 +386,76 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         }
     }
 }
+void ConversationSourceView::closeApproval(const std::string& id) {
+    const auto key = text(id);
+    if (auto row = state_->approvalRows.take(key)) {
+        if (state_->standaloneApprovals.remove(key))
+            delete row;
+        else
+            row->updatePermission(std::nullopt);
+    }
+    for (auto it = state_->pendingApprovals.begin(); it != state_->pendingApprovals.end();)
+        if (it.value() == key)
+            it = state_->pendingApprovals.erase(it);
+        else
+            ++it;
+    refreshLiveControls();
+}
+void ConversationSourceView::refreshLiveControls() {
+    state_->controls->setVisible(!state_->questionRows.isEmpty() || !state_->standaloneApprovals.isEmpty());
+}
+void ConversationSourceView::showApproval(const MaiConversationApproval& approval) {
+    if (!state_->capabilities.approvals) return;
+    const auto id = text(approval.permissionId);
+    if (state_->approvalRows.value(id)) return;
+    ConversationMessageView::Permission permission;
+    permission.targetId = id;
+    permission.description = text(approval.title) + QLatin1Char('\n') + text(approval.summary);
+    for (const auto& choice : approval.choices) {
+        const auto kind = choice.kind == MaiConversationPermissionChoiceKind::Approve
+                              ? ConversationMessageView::PermissionChoiceKind::Approve
+                          : choice.kind == MaiConversationPermissionChoiceKind::Remember
+                              ? ConversationMessageView::PermissionChoiceKind::Remember
+                              : ConversationMessageView::PermissionChoiceKind::Reject;
+        permission.choices.push_back({kind, text(choice.key), text(choice.title)});
+    }
+    const auto scope = state_->scope;
+    QPointer<ConversationSourceView> owner(this);
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [owner, scope] { return owner && owner->state_->binding.accepts(scope); };
+    actions.decidePermission = [owner, scope, id](const auto& decision) {
+        if (!owner || !owner->state_->binding.accepts(scope) || decision.targetId != id) return;
+        const auto row = owner->state_->approvalRows.value(id);
+        if (!row) return;
+        row->setPermissionState(ConversationMessageView::ApprovalState::Sending);
+        const auto request = owner->dispatch(MaiConversationPermissionDecision{bytes(id), bytes(decision.choiceKey)});
+        if (request.empty())
+            row->setPermissionState(ConversationMessageView::ApprovalState::Available);
+        else
+            owner->state_->pendingApprovals.insert(text(request), id);
+    };
+    auto row = state_->rows.value(rowKey(approval.messageId, approval.partId));
+    if (row && !row->toolPartIds().contains(text(approval.partId))) row = nullptr;
+    if (row) {
+        row->updateActions(std::move(actions));  // Real permission composition change, not streamed metadata.
+        row->updatePermission(std::move(permission));
+    } else {
+        // A live control is not another backend message. Empty message/fragment
+        // IDs intentionally keep this outside timeline identity and forwarding.
+        ConversationMessageView::Presentation presentation;
+        presentation.message.id.clear();
+        presentation.message.direction = RemoteIMMessageDirection::Incoming;
+        presentation.permission = std::move(permission);
+        presentation.availableWidth = qMax(1, width() - 24);
+        row = new ConversationMessageView(std::move(presentation), std::move(actions));
+        state_->standaloneApprovals.insert(id);
+        state_->questions->addWidget(row);
+    }
+    state_->approvalRows.insert(id, row);
+    refreshLiveControls();
+}
 void ConversationSourceView::showQuestion(const MaiConversationQuestion& question) {
+    if (!state_->capabilities.questions) return;
     const auto id = text(question.questionId);
     if (state_->questionRows.value(id)) return;
     auto* box = new QGroupBox(tr("需要你的回答"), this);
@@ -431,6 +517,7 @@ void ConversationSourceView::showQuestion(const MaiConversationQuestion& questio
     });
     state_->questionRows.insert(id, box);
     state_->questions->addWidget(box);
+    refreshLiveControls();
 }
 void ConversationSourceView::receive(MaiConversationEvent event) {
     if (!state_->binding.deliver(event)) return;
@@ -490,6 +577,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->running = true;
             refreshComposer();
         }
+    } else if (const auto* approval = std::get_if<MaiConversationApproval>(&event.body)) {
+        showApproval(*approval);
+    } else if (const auto* removed = std::get_if<MaiConversationApprovalRemoved>(&event.body)) {
+        closeApproval(removed->permissionId);
     } else if (const auto* question = std::get_if<MaiConversationQuestion>(&event.body)) {
         showQuestion(*question);
     } else if (const auto* closed = std::get_if<MaiConversationQuestionRemoved>(&event.body)) {
@@ -499,11 +590,15 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
                 it = state_->pendingQuestions.erase(it);
             else
                 ++it;
+        refreshLiveControls();
     } else if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
         applyActivity({outcome->turnId, false});
         if (outcome->state == MaiConversationTurnState::Failed) state_->status->setText(tr("本次任务失败，请重试"));
         emit turnFinished();
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        const auto approval = state_->pendingApprovals.take(text(failure->requestId));
+        if (auto row = state_->approvalRows.value(approval))
+            row->setPermissionState(ConversationMessageView::ApprovalState::Available);
         if (!state_->pendingHistory.empty() && failure->requestId == state_->pendingHistory) {
             state_->pendingHistory.clear();
             state_->older->setEnabled(true);

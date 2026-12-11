@@ -16,6 +16,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
@@ -1068,6 +1069,16 @@ void ConversationMessageView::rebuildPermissionControls() {
             delete item;
     }
     const ApprovalState approvalState = presentation_.permission->state;
+    if (!presentation_.permission->description.isEmpty()) {
+        auto* details = new QPlainTextEdit(permissionHost_);
+        details->setObjectName(QStringLiteral("approvalDescription"));
+        details->setReadOnly(true);
+        details->setPlainText(presentation_.permission->description);
+        details->setMaximumHeight(UiZoom::s(180));
+        details->setMinimumHeight(UiZoom::s(60));
+        UiZoom::setFont(details, UiZoom::TextRole::Body, details->font());
+        column->addWidget(details);
+    }
     if (approvalState != ApprovalState::Available) {
         const bool sent = approvalState == ApprovalState::Sent;
         const bool autoDeclined = approvalState == ApprovalState::AutoDeclined;
