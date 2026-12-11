@@ -98,3 +98,26 @@ Shell labels and continuous gray card interiors were visible. This is Windows
 owned-fixture verification, not a claim of a new Mac build, installed user App
 or end-user acceptance. No version, release asset, tag or normal user process
 was changed. No message was sent to the Mac collaborator.
+
+## Clean committed-source follow-up
+
+Product commit: `89e04b676ad72554bdb2262214bd71faebaf51f1`. After consuming the
+intervening Codex-only commits normally, the existing consumer was fast-forwarded
+to this exact commit. Its only remaining pre-existing change is the Qt submodule
+overlay; no product/test file overlay remains. Normal App plus all seven test
+targets rebuilt successfully (`tool-parity-exact-r2-build.json`, 48.512s).
+App EXE SHA256 is
+`110965324fe116f7922e3e71d33bea358862e2c38aa887ca806ae6bed3bc0e98`.
+
+On this exact committed source, the seven separate groups again reported
+Creator **17/0**, Row **62/0/1**, remote details **47/0**, canonical local fields
+**7/0**, local cache/receipts **19/0**, IM window **18/0** and remote automatic
+history **9/0**. Actual local/remote native captures under `exact-shots/` were
+inspected. `exact-final.json` checks each receipt's source commit, current test
+binary SHA and raw totals, plus the protected unrelated Skill working-file SHA.
+
+The first exact-consumption attempt was rejected by Git on a CRLF-only stale
+index stat. Its subsequent baseline build is retained as
+`tool-parity-exact-build.json` and is not used as exact-source acceptance.
+Refreshing that one index stat allowed the normal fast-forward; the `exact-r2`
+build and `tool-parity-exact-*` test receipts identify the actual committed source.
