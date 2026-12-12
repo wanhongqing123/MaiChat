@@ -1298,7 +1298,9 @@ struct AgentChatPanel::HistoryRead {
     bool latestPage = false;
     bool busy = false;
     QHash<QString, quint64> storageRevisions;
-    std::vector<MaiMessage> page;
+    // Shared on a cache hit. Slice just the requested owners without first
+    // deep-copying 150 bodies and tool outputs for every deferred fill.
+    QList<MaiMessage> page;
     QHash<QString, MaiSession> sessions;
     QHash<QString, MaiMessage> messages;
     QHash<QString, CreatorLocalToolSnapshot> toolSnapshots;
@@ -1514,8 +1516,10 @@ void AgentChatPanel::prepareHistoryRead(AgentController* controller, MaiAgent& a
             };
             if (pageSize > 0) {
                 result->latestPage = before.isEmpty();
-                result->page = agent.listMessagesPage(sessionId, toUtf8(before), pageSize);
-                for (const auto& message : result->page)
+                auto messages = agent.listMessagesPage(sessionId, toUtf8(before), pageSize);
+                result->page.reserve(qsizetype(messages.size()));
+                for (auto& message : messages) result->page.append(std::move(message));
+                for (const auto& message : std::as_const(result->page))
                     result->messages.insert(selected + QChar(0x1f) + fromUtf8(message.id), message);
             }
             for (const auto& id : owners) {
@@ -1647,9 +1651,10 @@ void AgentChatPanel::prepareNextHistory() {
     auto result = std::make_shared<HistoryRead>();
     auto* controller = runtime_->controller;
     controller->prepareOnWorker(this, [controller, selected, result, canceled](MaiAgent& agent) {
-        // Discover the complete lineage/dependency set, then bracket the same
-        // ordinary preparation with authority stamps. No new connection exists.
-        prepareHistoryRead(controller, agent, selected, 150, {}, {}, {}, true, result, canceled);
+        // Lineage comes from session, permission, question and child metadata,
+        // not the selected owner's page. Discover it without loading that page.
+        // Only materialize the 150 bodies and their media inside the two stamps.
+        prepareHistoryRead(controller, agent, selected, 0, {}, {}, {}, true, result, canceled);
         if (!result->exists || canceled->load()) return;
         std::vector<std::string> dependencies;
         for (auto it = result->sessions.cbegin(); it != result->sessions.cend(); ++it)
@@ -1722,14 +1727,15 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
             validationProfile.start();
             bool covered = prepared && prepared->stamp && prepared->preparedAge.isValid() &&
                            prepared->preparedAge.elapsed() < 30000 && pageSize <= 150;
-            size_t pageBegin = 0;
+            qsizetype pageBegin = 0;
             if (covered && !before.isEmpty()) {
-                const auto cursor = std::find_if(prepared->page.begin(), prepared->page.end(),
+                const auto& page = prepared->page;
+                const auto cursor = std::find_if(page.cbegin(), page.cend(),
                     [&before](const MaiMessage& message) { return fromUtf8(message.id) == before; });
-                covered = cursor != prepared->page.end();
+                covered = cursor != page.cend();
                 if (covered) {
-                    pageBegin = static_cast<size_t>(std::distance(prepared->page.begin(), cursor)) + 1;
-                    covered = prepared->page.size() < 150 || pageBegin + pageSize <= prepared->page.size();
+                    pageBegin = std::distance(page.cbegin(), cursor) + 1;
+                    covered = page.size() < 150 || pageBegin + pageSize <= page.size();
                 }
             }
             if (covered) {
@@ -1756,11 +1762,7 @@ void AgentChatPanel::requestHistoryRead(int pageSize, const QString& before, con
                     result->profileWorkerUs = validationProfile.nsecsElapsed() / 1000;
                     result->profilePreparationUs = 0;
                     result->latestPage = pageSize > 0 && before.isEmpty();
-                    if (pageSize == 0) result->page.clear();
-                    else {
-                        const auto pageEnd = qMin(prepared->page.size(), pageBegin + static_cast<size_t>(pageSize));
-                        result->page.assign(prepared->page.begin() + pageBegin, prepared->page.begin() + pageEnd);
-                    }
+                    result->page = prepared->page.mid(pageBegin, pageSize);
                     return;
                 }
             }
@@ -3168,6 +3170,9 @@ void AgentChatPanel::reloadFromStore() {
             active |= appendStoredMessage(page[index], read.session);
             if (firstProjection.nsecsElapsed() >= kHistoryGuiBudgetNs) break;
         }
+        // Only a partially materialized page needs this. A complete short
+        // conversation retains its normal alignment.
+        runtime_->view->setAlignShortContentToBottom(!runtime_->pendingHistoryIds.isEmpty());
         runtime_->view->endBatchUpdates();
         restoreConversationControls(active);
         refreshModelConfiguration();
@@ -3628,6 +3633,13 @@ void AgentChatPanel::applyPendingHistory() {
 
     auto* bar = runtime_->view->verticalScrollBar();
     const bool followsBottom = runtime_->view->isAtBottom();
+    // Prepending adds the shared divider to the former first row. Anchor
+    // its content, not the new decoration above it. Read the actual scaled
+    // inset instead of duplicating the divider policy here.
+    const auto textInset = [this](const QString& id) {
+        const auto row = runtime_->messageRows.value(id).row;
+        return row && row->layout() ? row->layout()->contentsMargins().top() : 0;
+    };
     QString anchor;
     qreal anchorTop = 0;
     qreal offset = 0;
@@ -3638,7 +3650,7 @@ void AgentChatPanel::applyPendingHistory() {
             if (frame.bottom() > bar->value() && (anchor.isEmpty() || frame.top() < anchorTop)) {
                 anchor = id;
                 anchorTop = frame.top();
-                offset = frame.top() - bar->value();
+                offset = frame.top() + textInset(id) - bar->value();
             }
         }
 
@@ -3667,6 +3679,7 @@ void AgentChatPanel::applyPendingHistory() {
         if (timer.nsecsElapsed() >= kHistoryGuiBudgetNs) break;
     }
     profile.mark("authority_projection");
+    if (runtime_->pendingHistoryIds.isEmpty()) runtime_->view->setAlignShortContentToBottom(false);
     runtime_->view->endBatchUpdates();
     profile.mark("layout");
     restoreConversationControls(activeAssistantHasVisibleActivity, false);
@@ -3674,12 +3687,13 @@ void AgentChatPanel::applyPendingHistory() {
 
     // Keep the actual visible item's offset rather than a raw scroll value.
     // Deferred widget geometry must not move another page or a cleared history.
-    const auto restore = [this, sessionId, generation, followsBottom, anchor, offset] {
+    const auto restore = [this, sessionId, generation, followsBottom, anchor, offset, textInset] {
         if (runtime_->sessionId != sessionId || runtime_->historyGeneration != generation) return;
         if (followsBottom)
             runtime_->view->scrollToBottom();
         else if (!anchor.isEmpty() && runtime_->view->contains(anchor))
-            runtime_->view->verticalScrollBar()->setValue(qRound(runtime_->view->itemRect(anchor).top() - offset));
+            runtime_->view->verticalScrollBar()->setValue(
+                qRound(runtime_->view->itemRect(anchor).top() + textInset(anchor) - offset));
     };
     restore();
     const int expectedPosition = bar->value();

@@ -401,7 +401,13 @@ private:
     // Only contiguous database pages advance this cursor. Roaming can add older
     // isolated records without making the intervening local history unreachable.
     QHash<QString, QPair<qint64, QString>> historyPageCursors_;
-    QSet<QString> pendingHistoryPeers_;
+    // A non-null token identifies a speculative request. Only these can be
+    // superseded on selection. Foreground requests retain their own callbacks.
+    using PendingHistory = QHash<QString, std::shared_ptr<std::atomic_bool>>;
+    PendingHistory pendingHistoryPeers_;
+    bool supersedePreparation(PendingHistory& pending, const QString& id);
+    int pendingHistoryCount() const;
+    int supersededHistoryReads_ = 0;
     QHash<QString, quint64> historyPeerEpochs_;
     QSet<QString> contactGroupEdits_;
     QSet<QString> contactGroupPeerEdits_;
@@ -413,7 +419,15 @@ private:
     bool localMetadataReady_ = false;
     bool loadRecentPeerHistory(const QString& peerId);
     void scheduleRecentPeerPreparation();
-    void prepareNextPeerHistory();
+    void prepareNextHistory();
+    void scheduleGroupPreparation(const QString& group);
+    void readGroupHistory(const QString& group, HistoryPageCompletion completion,
+                          std::shared_ptr<std::atomic_bool> canceled, bool prepare);
+    struct PreparedGroup;
+    void discardGroupPreparation(const QString& group);
+    void resetHistoryPreparation();
+    QStringList historyPreparationGroups_;
+    QHash<QString, std::shared_ptr<PreparedGroup>> preparedGroups_;
     void readPeerHistory(const QString& peerId, HistoryPageCompletion completion,
                          std::shared_ptr<std::atomic_bool> canceled, int pageSize);
     QStringList historyPreparationPeers_;
@@ -427,7 +441,7 @@ private:
     // Database keyset progress is independent of SDK sequence/display order and
     // isolated roaming arrivals, exactly like private historyPageCursors_.
     QHash<QString, QPair<qint64, QString>> groupHistoryCursors_;
-    QSet<QString> pendingGroupHistory_;
+    PendingHistory pendingGroupHistory_;
     QSet<QString> recentGroupHistoryLoaded_;
     QHash<QString, quint64> groupHistoryEpochs_;
     void loadRecentGroupHistory(const QString& groupId);

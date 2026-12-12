@@ -98,9 +98,15 @@ public:
     LocalHistoryRows historyPage(const QString& peer, const QString& toolScope,
                                  const std::optional<QPair<qint64, QString>>& before, int limit,
                                  const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline) const;
+    // Only compare on this same, read-only worker connection. Unknown file
+    // identity or a failed version read disables prepared group pages.
+    std::optional<qint64> groupReadVersion() const;
+    // Optional read-ahead returns only the ordinary page on a budget miss.
+    // Both limits include the extra cursor probe.
     LocalGroupHistoryRows groupHistoryPage(const QString& groupId, const QPair<qint64, QString>& before, int limit,
                                            const std::shared_ptr<std::atomic_bool>& canceled,
-                                           QDeadlineTimer deadline) const;
+                                           QDeadlineTimer deadline, int prepareLimit = 0,
+                                           quint64 prepareBytes = 0) const;
     LocalMessageSearchResult search(const LocalMessageSearchRequest& request,
                                    const std::shared_ptr<std::atomic_bool>& canceled,
                                    QDeadlineTimer deadline = QDeadlineTimer(5000)) const;

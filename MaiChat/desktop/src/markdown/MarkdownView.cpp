@@ -118,6 +118,7 @@ struct MarkdownView::Runtime {
 
     // 贴底跟随。用户自己往上滚过就停掉——正在看历史却被拽回底部很烦。
     bool stickToBottom = true;
+    bool alignShortContentToBottom = false;
     bool preservingScrollState = false;
 
     // 选区，整片的字符偏移。
@@ -248,6 +249,12 @@ void MarkdownView::setContextMenuPresentation(ContextMenuPresentation presentati
 
 void MarkdownView::setContextMenuReplyResolver(ReplyResolver resolver) {
     runtime_->replyResolver = std::move(resolver);
+}
+
+void MarkdownView::setAlignShortContentToBottom(bool enabled) {
+    if (runtime_->alignShortContentToBottom == enabled) return;
+    runtime_->alignShortContentToBottom = enabled;
+    relayoutAll();
 }
 
 void MarkdownView::setMaxContentWidth(int width) {
@@ -594,6 +601,7 @@ void MarkdownView::clear() {
     runtime_->cursor = 0;
     runtime_->selectionReorderPending = false;
     runtime_->stickToBottom = true;
+    runtime_->alignShortContentToBottom = false;
     if (hadItems) notifyItemsChanged();
     relayoutAll();
 }
@@ -718,6 +726,16 @@ void MarkdownView::relayoutAll() {
     }
 
     runtime_->contentHeight = y + margin;
+    // Shift the actual layout, including text hit testing and embedded widgets.
+    // Natural height and scrollbar range still describe only materialized items.
+    const qreal spare = viewport()->height() - runtime_->contentHeight;
+    if (runtime_->alignShortContentToBottom && spare > 0) {
+        for (const auto& item : runtime_->items) {
+            if (item->collapsed) continue;
+            item->frame.translate(0, spare);
+            item->origin.ry() += spare;
+        }
+    }
     runtime_->restoreSelectionAfterReorder(textStart);
     updateScrollRange();
     applySelectionToItems();

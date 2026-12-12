@@ -302,7 +302,12 @@ struct OwnedPreparationReadGate {
         char* expanded = sqlite3_expanded_sql(static_cast<sqlite3_stmt*>(statement));
         const QByteArray sql = expanded ? QByteArray(expanded) : QByteArray{};
         sqlite3_free(expanded);
-        if (!sql.contains("LIMIT 151")) return 0;
+        if (sql.contains("FROM im_group_messages WHERE group_id =")) {
+            if (sql.contains("LIMIT 151")) ++probe->groupPreparations;
+            else ++probe->groupOrdinary;
+            if (sql.contains("'foreground-group'")) return 0;
+            if (!probe->holdGroups && !(probe->holdGroupPreparation && sql.contains("LIMIT 151"))) return 0;
+        } else if (!sql.contains("LIMIT 151")) return 0;
         ++probe->entered;
         probe->release.acquire();
         return 0;
@@ -311,7 +316,9 @@ struct OwnedPreparationReadGate {
     QString databasePath;
     bool installed = false;
     std::atomic_bool enabled{true};
-    std::atomic_int entered{0};
+    std::atomic_int entered{0}, groupPreparations{0}, groupOrdinary{0};
+    bool holdGroups = false;
+    bool holdGroupPreparation = false;
     QSemaphore release;
 };
 OwnedPreparationReadGate* OwnedPreparationReadGate::active = nullptr;
@@ -372,6 +379,12 @@ private slots:
     void preparedLocalGroupHistoryCannotReviveChangedOwner_data();
     void preparedLocalGroupHistoryCannotReviveChangedOwner();
     void backgroundPreparationReservesAWorkerForForeground();
+    void groupPreparationReservesForegroundAndLimitsTheVisibleWindow();
+    void groupPreparationReusesPagesUntilAnotherConnectionWrites();
+    void preparationPrefersTheRecentPeerOverAlphabeticalOrder();
+    void oversizedGroupPreparationStillPublishesTheOrdinaryPage();
+    void selectingThePreparingConversationDoesNotWait_data();
+    void selectingThePreparingConversationDoesNotWait();
     void selectedPeerFallsBackAfterPreparationBudgetRejection();
     void historyBudgetDoesNotLeaveTheNewestSelectionAtItsPreview();
     void contactDeletionHydratesAutomaticallySelectedConversation();
@@ -2135,6 +2148,180 @@ void RemoteIMApplicationTest::toolBatchContinuationKeepsEachPeersOriginalClearEp
     QCOMPARE(incoming.size(), 0);
 }
 
+
+namespace {
+bool seedPreparationGroup(LocalMessageDatabase& database, const QString& group, int count) {
+    if (!database.upsertGroup({group, group, 2})) return false;
+    for (int index = 1; index <= count; ++index) {
+        RemoteIMGroupMessage row;
+        row.groupId = group;
+        row.id = group + QStringLiteral("-%1").arg(index, 4, 10, QLatin1Char('0'));
+        row.senderId = "friend";
+        row.text = "Owned local history";
+        row.createdAtMillis = index;
+        row.sequence = index;
+        if (!database.insertGroupMessageIfAbsent(row)) return false;
+    }
+    return true;
+}
+} // namespace
+
+void RemoteIMApplicationTest::groupPreparationReservesForegroundAndLimitsTheVisibleWindow() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("group-slots.db");
+    {
+        LocalMessageDatabase db(path);
+        for (int index = 0; index < 4; ++index)
+            QVERIFY(seedPreparationGroup(db, QStringLiteral("warm-%1").arg(index), 155));
+        QVERIFY(seedPreparationGroup(db, "foreground-group", 30));
+    }
+    OwnedPreparationReadGate gate(path);
+    gate.holdGroups = true;
+    QVERIFY(gate.installed);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owner", std::move(client), std::make_unique<LocalMessageDatabase>(path));
+    const auto release = qScopeGuard([&] {
+        gate.enabled.store(false); gate.release.release(16);
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    QTRY_VERIFY(gate.entered.load() > 0);
+    app.selectGroup("foreground-group");
+    QTRY_COMPARE_WITH_TIMEOUT(app.groupMessages("foreground-group").size(), 20, 1500);
+    QCOMPARE(gate.entered.load(), 1);
+    gate.release.release(8);
+    for (int index = 0; index < 4; ++index)
+        QTRY_COMPARE(app.groupMessages(QStringLiteral("warm-%1").arg(index)).size(), 20);
+    QCOMPARE(gate.groupPreparations.load(), 4);
+    QCOMPARE(fake->groupHistoryRequestCount(), 0);
+}
+
+void RemoteIMApplicationTest::preparationPrefersTheRecentPeerOverAlphabeticalOrder() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("peer-order.db");
+    {
+        LocalMessageDatabase db(path);
+        for (int peer = 1; peer <= 5; ++peer) {
+            const QString id = QStringLiteral("peer-%1").arg(peer);
+            QVERIFY(db.upsertContact({id, id}));
+            for (int index = 1; index <= 5; ++index) {
+                RemoteIMMessage row;
+                row.id = id + QString::number(index);
+                row.fromUserId = id; row.toUserId = "desktop-user";
+                row.text = "owned recent row";
+                row.createdAtMillis = peer * 100 + index;
+                QVERIFY(db.insertMessageIfAbsent(row, id));
+            }
+        }
+    }
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.chatState().messageCountWith("peer-5"), 5);
+    QTRY_COMPARE(app.chatState().messageCountWith("peer-2"), 5);
+    QCOMPARE(app.chatState().messageCountWith("peer-1"), 1);
+}
+
+void RemoteIMApplicationTest::oversizedGroupPreparationStillPublishesTheOrdinaryPage() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("group-budget.db");
+    LocalMessageDatabase db(path);
+    QVERIFY(seedPreparationGroup(db, "large", 40));
+    for (int index = 41; index <= 150; ++index) {
+        RemoteIMGroupMessage row;
+        row.groupId = "large"; row.senderId = "friend";
+        row.id = QStringLiteral("large-%1").arg(index);
+        row.createdAtMillis = index;
+        row.text = QString(20000, QLatin1Char('x'));
+        QVERIFY(db.insertGroupMessageIfAbsent(row));
+    }
+    OwnedPreparationReadGate gate(path);
+    QVERIFY(gate.installed);
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    QTRY_COMPARE(app.groupMessages("large").size(), 20);
+    QCOMPARE(app.groupMessages("large").first().createdAtMillis, 131);
+    QCOMPARE(gate.groupPreparations.load(), 1);
+    app.loadEarlierGroupMessages("large");
+    QTRY_COMPARE(app.groupMessages("large").size(), 40);
+    QCOMPARE(app.groupMessages("large").first().createdAtMillis, 111);
+    QCOMPARE(gate.groupOrdinary.load(), 1);
+}
+
+void RemoteIMApplicationTest::selectingThePreparingConversationDoesNotWait_data() {
+    QTest::addColumn<bool>("group");
+    QTest::newRow("group") << true;
+    QTest::newRow("peer") << false;
+}
+
+void RemoteIMApplicationTest::selectingThePreparingConversationDoesNotWait() {
+    QFETCH(bool, group);
+    QTemporaryDir directory;
+    const QString path = directory.filePath("foreground-joins-preparation.db");
+    if (group) {
+        LocalMessageDatabase db(path);
+        QVERIFY(seedPreparationGroup(db, "warm", 162));
+    } else {
+        QVERIFY(seedPagedHistory(path));
+    }
+    OwnedPreparationReadGate gate(path);
+    gate.holdGroupPreparation = true;
+    QVERIFY(gate.installed);
+    RemoteIMApplication app("desktop-user", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    auto* pool = app.findChild<QThreadPool*>();
+    const auto release = qScopeGuard([&] {
+        gate.enabled.store(false); gate.release.release(16);
+        for (auto* owned : app.findChildren<QThreadPool*>()) owned->waitForDone();
+    });
+    QTRY_COMPARE(gate.entered.load(), 1);
+    const auto size = [&] { return group ? int(app.groupMessages("warm").size())
+                                        : app.chatState().messageCountWith("phone-user"); };
+    if (group) app.selectGroup("warm");
+    else app.selectPeer("phone-user");
+    QTRY_COMPARE_WITH_TIMEOUT(size(), group ? 20 : 40, 1200);
+    // A late result must not replace this foreground cursor or add extra rows.
+    gate.enabled.store(false);
+    gate.release.release(16);
+    QVERIFY(pool->waitForDone(2000));
+    QCoreApplication::processEvents();
+    QCOMPARE(size(), group ? 20 : 40);
+    if (group) app.loadEarlierGroupMessages("warm");
+    else app.loadEarlierMessages("phone-user", {});
+    QTRY_COMPARE(size(), group ? 40 : 80);
+}
+
+void RemoteIMApplicationTest::groupPreparationReusesPagesUntilAnotherConnectionWrites() {
+    QTemporaryDir directory;
+    const QString path = directory.filePath("group-revision.db");
+    LocalMessageDatabase db(path);
+    QVERIFY(seedPreparationGroup(db, "warm", 165));
+    OwnedPreparationReadGate gate(path);
+    QVERIFY(gate.installed);
+    RemoteIMApplication app("owner", std::make_unique<FakeRemoteIMClient>(),
+                            std::make_unique<LocalMessageDatabase>(path));
+    const auto release = qScopeGuard([&] {
+        for (auto* pool : app.findChildren<QThreadPool*>()) pool->waitForDone();
+    });
+    QTRY_COMPARE(app.groupMessages("warm").size(), 20);
+    QCOMPARE(gate.groupPreparations.load(), 1);
+    for (int count = 40; count <= 120; count += 20) {
+        app.loadEarlierGroupMessages("warm");
+        QTRY_COMPARE(app.groupMessages("warm").size(), count);
+        QCOMPARE(app.groupMessages("warm").first().sequence, 166 - count);
+    }
+    QCOMPARE(gate.groupOrdinary.load(), 0);
+    // Same row ID and timestamp, different delivery state in the next page.
+    QVERIFY(db.updateGroupMessageStatus("warm-0041", false, true));
+    app.loadEarlierGroupMessages("warm");
+    QTRY_COMPARE(app.groupMessages("warm").size(), 140);
+    QCOMPARE(gate.groupOrdinary.load(), 1);
+    QVERIFY(app.groupMessages("warm").at(15).failed);
+    app.loadEarlierGroupMessages("warm");
+    QTRY_COMPARE(app.groupMessages("warm").size(), 160);
+    app.loadEarlierGroupMessages("warm");
+    QTRY_COMPARE(app.groupMessages("warm").size(), 165);
+    QVERIFY(!app.hasEarlierGroupMessages("warm"));
+}
 
 void RemoteIMApplicationTest::backgroundPreparationReservesAWorkerForForeground() {
     QTemporaryDir directory;

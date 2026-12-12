@@ -159,10 +159,13 @@ AvatarUploadOutcome uploadAvatar(const QString& path, const RemoteIMApplication:
     return result;
 }
 
-// 登录先恢复会话预览；打开会话后才读取最近一页，更早正文按需分页。
+// 列表预览、后台预读和实际展示窗口互相独立。分页始终使用原始数据库游标。
 constexpr int kConversationPreviewSize = 1;
 constexpr int kMessagesPageSize = 40;
 constexpr int kGroupPageSize = 20;
+constexpr int kPreparationSize = 150;
+constexpr int kRecentHistoryLimit = 4;
+constexpr quint64 kPreparationBytes = 8 * 1024 * 1024;
 
 bool groupMessageLess(const RemoteIMGroupMessage& lhs, const RemoteIMGroupMessage& rhs) {
     if (lhs.createdAtMillis != rhs.createdAtMillis) return lhs.createdAtMillis < rhs.createdAtMillis;
@@ -427,7 +430,12 @@ void RemoteIMApplication::requestLocalMetadata() {
                 if (!self || generation != connectionGeneration_ || query != messageQueryGeneration_->load()) return;
                 emit groupsChanged();
                 if (!self || generation != connectionGeneration_ || query != messageQueryGeneration_->load()) return;
-                for (const auto& group : groups_) loadRecentGroupHistory(group.groupId);
+                if (!selectedGroupId_.isEmpty()) loadRecentGroupHistory(selectedGroupId_);
+                for (const auto& group : rows.groups)
+                    if (groupHistoryEpochs_.value(group.groupId) == groupEpochs.value(group.groupId) &&
+                        (!joinedGroupIdsReady_ || joinedGroupIds_.contains(group.groupId) || group.pendingActivation))
+                        scheduleGroupPreparation(group.groupId);
+                for (const auto& group : groups_) scheduleGroupPreparation(group.groupId);
                 if (!state_.selectedPeerId().isEmpty()) loadRecentPeerHistory(state_.selectedPeerId());
                 scheduleRecentPeerPreparation();
             } else if (valid) {
@@ -875,7 +883,10 @@ void RemoteIMApplication::mergeGroup(const RemoteIMGroup& group) {
     queueGroupPersistence([group](LocalMessageDatabase& writer) {
         return LocalMessagePersistenceResult{writer.upsertGroup(group), false, {}};
     });
-    if (database_ && !groupMessages_.contains(group.groupId)) loadRecentGroupHistory(group.groupId);
+    if (database_ && localMetadataReady_ && !groupMessages_.contains(group.groupId)) {
+        scheduleGroupPreparation(group.groupId);
+        prepareNextHistory();
+    }
     if (pendingGroupPreviews_.contains(group.groupId))
         ingestGroupMessages({pendingGroupPreviews_.take(group.groupId)}, false);
 }
@@ -887,6 +898,7 @@ void RemoteIMApplication::selectGroup(const QString& groupId) {
         })) return;
     setHumanTypingActive(false);
     selectedGroupId_ = id;
+    if (supersedePreparation(pendingGroupHistory_, id)) discardGroupPreparation(id);
     loadRecentGroupHistory(id);
     groupUnreadCounts_.remove(id);
     client_->markGroupRead(id, {});
@@ -926,6 +938,7 @@ void RemoteIMApplication::refreshGroups() {
                     return LocalMessagePersistenceResult{writer.removeGroup(id), false, {}};
                 });
                 ++self->groupHistoryEpochs_[group.groupId];
+                self->discardGroupPreparation(group.groupId);
                 self->groupMessages_.remove(group.groupId);
                 self->groupHistoryCursors_.remove(group.groupId);
                 self->recentGroupHistoryLoaded_.remove(group.groupId);
@@ -1235,6 +1248,52 @@ void RemoteIMApplication::ingestGroupMessages(const QList<RemoteIMGroupMessage>&
         });
 }
 
+// The owner holds only a ticket. Its reader and rows are used serially on
+// the existing query pool (one pending request per group), never by widgets.
+struct RemoteIMApplication::PreparedGroup {
+    QString account;
+    bool loggedIn = false;
+    QDeadlineTimer expiry{30000};
+    std::shared_ptr<LocalMessageSearchReader> reader;
+    std::optional<qint64> version;
+    QList<RemoteIMGroupMessage> rows;
+    bool more = false;
+
+    std::optional<LocalGroupHistoryRows> earlier(const QPair<qint64, QString>& cursor) {
+        if (!reader || !version || expiry.hasExpired() || reader->groupReadVersion() != version) return {};
+        // Use database order, not sequence/display order. Never splice the
+        // end of the prepared range onto a different authoritative page.
+        const auto it = std::find_if(rows.cbegin(), rows.cend(), [&](const auto& row) {
+            return row.createdAtMillis == cursor.first && row.id == cursor.second;
+        });
+        const int end = int(it - rows.cbegin());
+        if (it == rows.cend() || (more && end <= kGroupPageSize)) return {};
+        const int start = qMax(0, end - kGroupPageSize - 1);
+        return LocalGroupHistoryRows{rows.mid(start, end - start), {}};
+    }
+};
+
+void RemoteIMApplication::discardGroupPreparation(const QString& group) {
+    historyPreparationGroups_.removeAll(group);
+    // The last reference may close SQLite. Release it on I/O even when the
+    // page expired unused, the account changed or the host is going away.
+    if (auto entry = preparedGroups_.take(group))
+        messageQueryPool_->start([entry = std::move(entry)]() mutable { entry.reset(); });
+}
+
+void RemoteIMApplication::resetHistoryPreparation() {
+    historyPreparationPeers_.clear();
+    historyPreparationGroups_.clear();
+    for (const auto& id : preparedGroups_.keys()) discardGroupPreparation(id);
+}
+
+void RemoteIMApplication::scheduleGroupPreparation(const QString& group) {
+    if (!database_ || disconnecting_ || recentGroupHistoryLoaded_.contains(group) ||
+        pendingGroupHistory_.contains(group) || historyPreparationGroups_.contains(group) ||
+        preparedGroups_.size() + historyPreparationGroups_.size() >= kRecentHistoryLimit) return;
+    historyPreparationGroups_.append(group);
+}
+
 void RemoteIMApplication::loadRecentGroupHistory(const QString& groupId) {
     if (recentGroupHistoryLoaded_.contains(groupId) || pendingGroupHistory_.contains(groupId)) return;
     // In-memory hosts have no persistent history to prepare. Production clients
@@ -1250,6 +1309,11 @@ void RemoteIMApplication::loadRecentGroupHistory(const QString& groupId) {
 
 void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, HistoryPageCompletion completion,
                                                    std::shared_ptr<std::atomic_bool> canceled) {
+    readGroupHistory(groupId, std::move(completion), std::move(canceled), false);
+}
+
+void RemoteIMApplication::readGroupHistory(const QString& groupId, HistoryPageCompletion completion,
+                                           std::shared_ptr<std::atomic_bool> canceled, bool prepare) {
     const QString group = groupId.trimmed();
     if (!canceled) canceled = std::make_shared<std::atomic_bool>(false);
     if (canceled->load()) {
@@ -1261,7 +1325,7 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
         if (completion) completion(0, QStringLiteral("history_unavailable"));
         return;
     }
-    if (pendingGroupHistory_.contains(group) || pendingGroupHistory_.size() + pendingHistoryPeers_.size() >= 4) {
+    if (pendingGroupHistory_.contains(group) || pendingHistoryCount() >= 4) {
         if (completion) completion(0, QStringLiteral("history_busy"));
         return;
     }
@@ -1290,14 +1354,37 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
         operation->canceled->store(true);
         operation->done = {};
     });
-    pendingGroupHistory_.insert(group);
+    historyPreparationGroups_.removeAll(group);
+    if (const auto it = preparedGroups_.constFind(group); it != preparedGroups_.cend() &&
+        ((*it)->account != profile.accountId || (*it)->loggedIn != profile.loggedIn || (*it)->expiry.hasExpired()))
+        discardGroupPreparation(group);
+    if (prepare && initial) {
+        auto entry = std::make_shared<PreparedGroup>();
+        entry->account = profile.accountId;
+        entry->loggedIn = profile.loggedIn;
+        preparedGroups_.insert(group, entry);
+        QTimer::singleShot(30000, this, [this, group, ticket = std::weak_ptr<PreparedGroup>(entry)] {
+            if (!ticket.expired() && ticket.lock() == preparedGroups_.value(group))
+                discardGroupPreparation(group);
+        });
+    }
+    if (prepare) ++historyPreparationInFlight_;
+    pendingGroupHistory_.insert(group, prepare ? canceled : nullptr);
     const QPointer<RemoteIMApplication> self(this);
     auto* watcher = new QFutureWatcher<LocalGroupHistoryRows>(this);
     connect(watcher, &QFutureWatcher<LocalGroupHistoryRows>::finished, this,
-            [this, self, watcher, operation, group, cursor, initial, profile, generation, query, epoch, deadline] {
+            [this, self, watcher, operation, group, cursor, initial, profile, generation, query, epoch, deadline, prepare] {
                 auto page = watcher->result();
                 watcher->deleteLater();
                 QObject::disconnect(operation->destroyed);
+                if (prepare) {
+                    --historyPreparationInFlight_;
+                    if (operation->canceled->load()) {
+                        --supersededHistoryReads_;
+                        prepareNextHistory();
+                        return; // The new foreground request owns the pending flag and signals.
+                    }
+                }
                 pendingGroupHistory_.remove(group);
                 const auto current = currentAccountProfile();
                 if (operation->canceled->load())
@@ -1310,6 +1397,8 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                          current.loggedIn != profile.loggedIn || current.accountId != profile.accountId ||
                          current.imUserId != profile.imUserId)
                     page.errorCode = QStringLiteral("identity_changed");
+                if (!page.errorCode.isEmpty() || page.messages.size() <= kGroupPageSize)
+                    discardGroupPreparation(group);
                 int count = 0;
                 if (page.errorCode.isEmpty()) {
                     const bool more = page.messages.size() > kGroupPageSize;
@@ -1337,12 +1426,11 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                     QTimer::singleShot(0, this, [this, selected] {
                         if (state_.selectedPeerId() == selected) loadRecentPeerHistory(selected);
                     });
-                if (initial && page.errorCode == QStringLiteral("identity_changed") &&
-                    groupHistoryEpochs_.value(group) == epoch && !recentGroupHistoryLoaded_.contains(group) &&
-                    !disconnecting_)
-                    QTimer::singleShot(0, this, [this, group] { loadRecentGroupHistory(group); });
+                // Never let a persistent read failure schedule the very same
+                // foreground read forever. A later user selection may retry.
                 const QString selectedGroup = selectedGroupId_;
-                if (!selectedGroup.isEmpty() && !recentGroupHistoryLoaded_.contains(selectedGroup) &&
+                if (!selectedGroup.isEmpty() && (selectedGroup != group || page.errorCode == "identity_changed") &&
+                    !recentGroupHistoryLoaded_.contains(selectedGroup) &&
                     !pendingGroupHistory_.contains(selectedGroup) && !disconnecting_)
                     QTimer::singleShot(0, this, [this, selectedGroup] {
                         if (selectedGroupId_ == selectedGroup) loadRecentGroupHistory(selectedGroup);
@@ -1351,15 +1439,34 @@ void RemoteIMApplication::loadEarlierGroupMessages(const QString& groupId, Histo
                 if (done) done(count, page.errorCode);
                 if (self && initial) emit self->groupHistoryFinished(group, page.errorCode.isEmpty());
                 if (self) emit self->groupLocalHistoryFinished(group, page.errorCode.isEmpty());
-                if (self) prepareNextPeerHistory();
+                if (self) prepareNextHistory();
             });
     watcher->setFuture(
-        QtConcurrent::run(messageQueryPool_, [source = std::move(source), group, cursor, canceled, deadline]() mutable {
+        QtConcurrent::run(messageQueryPool_, [source = std::move(source), group, cursor, canceled, deadline,
+                                               entry = preparedGroups_.value(group), initial]() mutable {
             if (canceled->load()) return LocalGroupHistoryRows{{}, QStringLiteral("canceled")};
             if (deadline.hasExpired()) return LocalGroupHistoryRows{{}, QStringLiteral("history_timeout")};
+            if (!initial && entry) {
+                if (auto page = entry->earlier(cursor)) return std::move(*page);
+                entry->reader.reset();
+                entry->rows.clear();
+            }
             auto reader = source->createSearchReader();
             if (!reader) return LocalGroupHistoryRows{{}, QStringLiteral("history_unavailable")};
-            auto page = reader->groupHistoryPage(group, cursor, kGroupPageSize + 1, canceled, deadline);
+            const auto before = initial && entry ? reader->groupReadVersion() : std::nullopt;
+            auto page = reader->groupHistoryPage(group, cursor, kGroupPageSize + 1, canceled, deadline,
+                before ? kPreparationSize + 1 : 0, kPreparationBytes);
+            if (before && page.errorCode.isEmpty() && page.messages.size() > kGroupPageSize + 1) {
+                if (reader->groupReadVersion() == before) {
+                    entry->more = page.messages.size() > kPreparationSize;
+                    entry->rows = page.messages.mid(qMax(qsizetype(0), page.messages.size() - kPreparationSize));
+                    entry->reader = std::move(reader);
+                    entry->version = before;
+                }
+                // Even a concurrently changed preparation can
+                // return its ordinary initial page from the same SQL snapshot.
+                page.messages = page.messages.mid(page.messages.size() - kGroupPageSize - 1);
+            }
             reader.reset();
             source.reset();
             return page;
@@ -1402,7 +1509,7 @@ void RemoteIMApplication::setContactGroup(const QString& userId, const QString& 
     emit stateChanged();
 }
 
-RemoteIMApplication::~RemoteIMApplication() = default;
+RemoteIMApplication::~RemoteIMApplication() { resetHistoryPreparation(); }
 
 const ChatState& RemoteIMApplication::chatState() const { return state_; }
 ChatState& RemoteIMApplication::chatState() { return state_; }
@@ -1502,32 +1609,62 @@ bool RemoteIMApplication::hasEarlierMessages(const QString& peerId) const {
     return hasEarlierMessages_.value(peerId.trimmed(), false);
 }
 
-void RemoteIMApplication::scheduleRecentPeerPreparation() {
-    historyPreparationPeers_.clear();
-    for (const auto& contact : state_.contacts()) {
-        if (historyPreparationPeers_.size() == 4) break;
-        if (!contact.userId.isEmpty() && !recentHistoryLoadedPeers_.contains(contact.userId))
-            historyPreparationPeers_.append(contact.userId);
-    }
-    prepareNextPeerHistory();
+int RemoteIMApplication::pendingHistoryCount() const {
+    return int(pendingHistoryPeers_.size() + pendingGroupHistory_.size()) + supersededHistoryReads_;
 }
 
-void RemoteIMApplication::prepareNextPeerHistory() {
+bool RemoteIMApplication::supersedePreparation(PendingHistory& pending, const QString& id) {
+    const auto token = pending.value(id);
+    if (!token || pendingHistoryCount() >= 4) return false;
+    // Switch the logical owner to the small foreground page immediately.
+    // Charge the retiring job against both caps until its worker returns.
+    token->store(true);
+    pending.remove(id);
+    ++supersededHistoryReads_;
+    return true;
+}
+
+void RemoteIMApplication::scheduleRecentPeerPreparation() {
+    historyPreparationPeers_.clear();
+    // Contacts arrive sorted by user ID. Rank the existing preview metadata,
+    // retaining at most four candidates and stable order for equal timestamps.
+    QList<qint64> newest;
+    for (const auto& contact : state_.contacts()) {
+        RemoteIMMessage latest;
+        if (recentHistoryLoadedPeers_.contains(contact.userId) || pendingHistoryPeers_.contains(contact.userId) ||
+            !state_.latestMessageWith(contact.userId, &latest)) continue;
+        int position = 0;
+        while (position < newest.size() && newest.at(position) >= latest.createdAtMillis) ++position;
+        if (position >= kRecentHistoryLimit) continue;
+        if (newest.size() == kRecentHistoryLimit) {
+            newest.removeLast();
+            historyPreparationPeers_.removeLast();
+        }
+        newest.insert(position, latest.createdAtMillis);
+        historyPreparationPeers_.insert(position, contact.userId);
+    }
+    prepareNextHistory();
+}
+
+void RemoteIMApplication::prepareNextHistory() {
     // Reserve a real worker for foreground reads, not just a logical queue slot.
     // The pool normally has two threads; a one-thread pool disables optional
     // preparation instead of letting it block all foreground history work.
     const int backgroundLimit = qBound(0, messageQueryPool_->maxThreadCount() - 1, 2);
     if (!database_ || disconnecting_ || historyPreparationInFlight_ >= backgroundLimit ||
-        pendingHistoryPeers_.size() + pendingGroupHistory_.size() >= 3) return;
+        pendingHistoryCount() >= 3) return;
+    while (!historyPreparationGroups_.isEmpty()) {
+        const auto group = historyPreparationGroups_.takeFirst();
+        if (recentGroupHistoryLoaded_.contains(group) || pendingGroupHistory_.contains(group)) continue;
+        readGroupHistory(group, {}, {}, true);
+        prepareNextHistory();
+        return;
+    }
     while (!historyPreparationPeers_.isEmpty()) {
         const auto peer = historyPreparationPeers_.takeFirst();
         if (recentHistoryLoadedPeers_.contains(peer) || pendingHistoryPeers_.contains(peer)) continue;
-        ++historyPreparationInFlight_;
-        readPeerHistory(peer, [this](int, const QString&) {
-            --historyPreparationInFlight_;
-            prepareNextPeerHistory();
-        }, {}, 150);
-        prepareNextPeerHistory();
+        readPeerHistory(peer, {}, {}, kPreparationSize);
+        prepareNextHistory();
         break;
     }
 }
@@ -1554,7 +1691,7 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
         if (completion) completion(0, QStringLiteral("history_unavailable"));
         return;
     }
-    if (pendingHistoryPeers_.contains(peer) || pendingHistoryPeers_.size() + pendingGroupHistory_.size() >= 4) {
+    if (pendingHistoryPeers_.contains(peer) || pendingHistoryCount() >= 4) {
         if (completion) completion(0, QStringLiteral("history_busy"));
         return;
     }
@@ -1581,7 +1718,8 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
         operation->canceled->store(true);
         operation->done = {};
     });
-    pendingHistoryPeers_.insert(peer);
+    if (pageSize > kMessagesPageSize) ++historyPreparationInFlight_;
+    pendingHistoryPeers_.insert(peer, pageSize > kMessagesPageSize ? canceled : nullptr);
     const QPointer<RemoteIMApplication> self(this);
     auto* watcher = new QFutureWatcher<LocalHistoryRows>(this);
     connect(
@@ -1590,6 +1728,14 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
             auto page = watcher->result();
             watcher->deleteLater();
             QObject::disconnect(operation->destroyed);
+            if (pageSize > kMessagesPageSize) {
+                --historyPreparationInFlight_;
+                if (operation->canceled->load()) {
+                    --supersededHistoryReads_;
+                    prepareNextHistory();
+                    return;
+                }
+            }
             pendingHistoryPeers_.remove(peer);
             if (operation->canceled->load())
                 page.errorCode = QStringLiteral("canceled");
@@ -1651,7 +1797,7 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
                 });
             auto done = std::move(operation->done);
             if (done) done(added, page.errorCode);
-            if (self) prepareNextPeerHistory();
+            if (self) prepareNextHistory();
         });
     watcher->setFuture(QtConcurrent::run(
         messageQueryPool_, [source = std::move(source), peer, scope, initial, cursor, canceled, deadline, pageSize]() mutable {
@@ -1667,7 +1813,7 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
                 for (const auto& message : page.messages) {
                     bytes += sizeof(RemoteIMMessage) + 8 * quint64(message.text.size() +
                         message.toolCardJson.size() + message.toolFrameJson.size() + message.quote.digest.size());
-                    if (bytes > 8 * 1024 * 1024) {
+                    if (bytes > kPreparationBytes) {
                         page.messages.clear();
                         page.errorCode = QStringLiteral("history_preparation_budget");
                         break;
@@ -1684,7 +1830,7 @@ void RemoteIMApplication::connectToService(int sdkAppId, const QString& userSig)
     const quint64 generation = ++connectionGeneration_;
     messageQueryGeneration_->fetch_add(1);
     connected_ = false;
-    historyPreparationPeers_.clear();
+    resetHistoryPreparation();
     resetToolState();
     const QString requestedToolScope = toolAccountScope(sdkAppId > 0 ? quint64(sdkAppId) : 0, state_.ownerUserId());
     if (displayedToolScope_ != requestedToolScope) {
@@ -1740,6 +1886,7 @@ void RemoteIMApplication::disconnectFromService(RemoteIMCompletion completion) {
     if (completion) disconnectCallbacks_.push_back(std::move(completion));
     if (disconnecting_) return;
     disconnecting_ = true;
+    resetHistoryPreparation();
     resetToolState();
     ++connectionGeneration_;
     messageQueryGeneration_->fetch_add(1);
@@ -1825,6 +1972,7 @@ void RemoteIMApplication::setNicknameUpdater(
 
 void RemoteIMApplication::setAccountProfileProvider(std::function<AccountProfile()> provider) {
     messageQueryGeneration_->fetch_add(1);
+    resetHistoryPreparation();
     accountProfileProvider_ = std::move(provider);
     // A profile replacement can retain the same SDK owner and file. Cancel its
     // captured fences now instead of waiting for an old callback we suppress.
@@ -2217,6 +2365,7 @@ void RemoteIMApplication::selectPeer(const QString& userId) {
         }
     }
 
+    supersedePreparation(pendingHistoryPeers_, peerId);
     const bool loadedHistory = loadRecentPeerHistory(peerId);
     state_.selectPeer(peerId);
     if (!knownContact) {

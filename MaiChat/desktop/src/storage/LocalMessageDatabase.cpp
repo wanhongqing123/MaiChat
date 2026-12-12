@@ -21,6 +21,9 @@
 #include <QUuid>
 #include <QVariant>
 #include <sqlite3.h>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #include <limits>
 #include <utility>
@@ -318,7 +321,8 @@ LocalHistoryRows readHistoryRows(sqlite3* db, const QString& scope, const QStrin
 }
 
 LocalGroupHistoryRows readGroupHistoryRows(sqlite3* db, const QString& groupId, qint64 beforeCreatedAt,
-                                           const QString& beforeId, int limit) {
+                                           const QString& beforeId, int limit, int prepareLimit = 0,
+                                           quint64 prepareBytes = 0) {
     LocalGroupHistoryRows result;
     if (!db || groupId.isEmpty() || limit <= 0) return {{}, QStringLiteral("invalid_group_history")};
     Statement query(db);
@@ -331,12 +335,23 @@ LocalGroupHistoryRows readGroupHistoryRows(sqlite3* db, const QString& groupId, 
     query.addBindValue(beforeCreatedAt);
     query.addBindValue(beforeCreatedAt);
     query.addBindValue(beforeId);
-    query.addBindValue(limit);
+    query.addBindValue(qMax(limit, prepareLimit));
     if (!query.exec()) return {{}, QStringLiteral("group_history_read_failed")};
-    while (query.next())
+    quint64 bytes = 0;
+    while (query.next()) {
         result.messages.prepend({query.value(0).toString(), query.value(1).toString(), query.value(2).toString(),
                                  query.value(3).toString(), query.value(4).toLongLong(), query.value(5).toLongLong(),
                                  query.value(6).toBool(), query.value(7).toBool(), query.value(8).toBool()});
+        if (prepareLimit <= limit) continue;
+        const auto& row = result.messages.constFirst();
+        bytes += sizeof(row) + 8 * quint64(row.id.size() + row.groupId.size() + row.senderId.size() + row.text.size());
+        // SQL returns newest first. Once over budget, finish only the ordinary
+        // page plus probe, without decoding the rest or issuing a second read.
+        if (bytes > prepareBytes && result.messages.size() >= limit) {
+            result.messages = result.messages.mid(result.messages.size() - limit);
+            return result;
+        }
+    }
     if (!query.succeeded()) return {{}, QStringLiteral("group_history_read_failed")};
     return result;
 }
@@ -435,7 +450,12 @@ LocalMessageStartupRows LocalMessageSearchReader::startupRows(
         }
         if (!peers.succeeded()) return failed();
         Statement imGroups(db_);
-        if (!imGroups.exec(QStringLiteral("SELECT group_id, name, member_count, pending_activation FROM im_groups")))
+        // One indexed tail lookup per group, on the startup worker. Warm recent
+        // conversations first, independently of the order in which they joined.
+        if (!imGroups.exec(QStringLiteral(
+                "SELECT group_id, name, member_count, pending_activation FROM im_groups AS g "
+                "ORDER BY (SELECT created_at FROM im_group_messages WHERE group_id=g.group_id "
+                "ORDER BY created_at DESC, id DESC LIMIT 1) DESC, g.group_id")))
             return failed();
         while (imGroups.next()) rows.groups.append({imGroups.value(0).toString(), imGroups.value(1).toString(),
                                                    imGroups.value(2).toInt(), imGroups.value(3).toBool()});
@@ -451,12 +471,47 @@ LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, cons
     return controlledHistoryRead(db_, canceled, deadline,
                                  [&] { return readHistoryRows(db_, scope, peer, before, limit); });
 }
+std::optional<qint64> LocalMessageSearchReader::groupReadVersion() const {
+    if (!db_ || sqlite3_db_readonly(db_, "main") != 1 || !sqlite3_get_autocommit(db_)) return {};
+#ifdef Q_OS_WIN
+    // Win32 VFS does not implement HAS_MOVED. Borrow, never close, SQLite's
+    // handle and compare it with an attributes-only handle for the current path.
+    HANDLE file = nullptr;
+    BY_HANDLE_FILE_INFORMATION opened{}, current{};
+    if (sqlite3_file_control(db_, "main", SQLITE_FCNTL_WIN32_GET_HANDLE, &file) != SQLITE_OK ||
+        !file || file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file, &opened)) return {};
+    const auto path = QDir::toNativeSeparators(QString::fromUtf8(sqlite3_db_filename(db_, "main")));
+    const HANDLE probe = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (probe == INVALID_HANDLE_VALUE) return {};
+    const bool ok = GetFileInformationByHandle(probe, &current);
+    CloseHandle(probe);
+    if (!ok || (current.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        opened.dwVolumeSerialNumber != current.dwVolumeSerialNumber ||
+        opened.nFileIndexHigh != current.nFileIndexHigh || opened.nFileIndexLow != current.nFileIndexLow) return {};
+#else
+    int moved = 0;
+    if (sqlite3_file_control(db_, "main", SQLITE_FCNTL_HAS_MOVED, &moved) != SQLITE_OK || moved) return {};
+#endif
+    // PRAGMA refreshes visibility of other WAL commits. A pager getter alone
+    // does not. No read transaction is retained between history requests.
+    Statement version(db_);
+    if (!version.exec(QStringLiteral("PRAGMA main.data_version")) || !version.next()) return {};
+    bool okVersion = false;
+    const auto value = version.value(0).toLongLong(&okVersion);
+    if (!okVersion || version.next() || !version.succeeded()) return {};
+    return value;
+}
+
 LocalGroupHistoryRows LocalMessageSearchReader::groupHistoryPage(const QString& group,
                                                                  const QPair<qint64, QString>& before, int limit,
                                                                  const std::shared_ptr<std::atomic_bool>& canceled,
-                                                                 QDeadlineTimer deadline) const {
-    return controlledHistoryRead(db_, canceled, deadline,
-                                 [&] { return readGroupHistoryRows(db_, group, before.first, before.second, limit); });
+                                                                 QDeadlineTimer deadline, int prepareLimit,
+                                                                 quint64 prepareBytes) const {
+    return controlledHistoryRead(db_, canceled, deadline, [&] {
+        return readGroupHistoryRows(db_, group, before.first, before.second, limit, prepareLimit, prepareBytes);
+    });
 }
 
 LocalMessageSearchResult LocalMessageSearchReader::search(

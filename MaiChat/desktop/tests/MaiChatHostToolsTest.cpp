@@ -422,7 +422,13 @@ void MaiChatHostToolsTest::groupMessageToolRetriesLocalAdmissionAfterOtherGroupR
   QVERIFY(entered.tryAcquire(1, 2000));
   emit fake->groupsReceived(groups);
   QCOMPARE(app.groups().size(), 5);
-  for (int index = 0; index < 4; ++index) QVERIFY(app.isGroupHistoryLoading(groups.at(index).groupId));
+  // A one-thread pool reserves its only worker for foreground use. Fill
+  // all four admission slots explicitly, independently of optional warming.
+  for (const auto& group : groups) QVERIFY(!app.isGroupHistoryLoading(group.groupId));
+  for (int index = 0; index < 4; ++index) {
+    app.ensureGroupHistory(groups.at(index).groupId);
+    QVERIFY(app.isGroupHistoryLoading(groups.at(index).groupId));
+  }
   const QString target = groups.last().groupId;
   QVERIFY(!app.isGroupHistoryLoading(target));
   QVERIFY(!app.hasLoadedGroupHistory(target));

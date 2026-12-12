@@ -36,6 +36,7 @@
 #include "CreatorMessageRowTestHelpers.h"
 #include "agent/AgentController.h"
 #include "markdown/MarkdownView.h"
+#include "markdown/MarkdownLabel.h"
 #include "ui/UiPalette.h"
 
 namespace {
@@ -495,10 +496,19 @@ void CreatorAutomaticHistoryTest::upwardWheelLoadsOneOlderPageAndRetainsItsPixel
     QCOMPARE(fixture.gate->heldPageReads.load(), 1);
     // Later real wheel events represent a newer reading position. Compare the
     // prepend against that position, rather than restoring the first gesture.
-    const qreal expectedOffset = view->itemRect(anchor).top() - bar->value();
+    // The former first row gains a divider above its body. Its outer frame
+    // must move up by that inset to leave the text itself at the same pixel.
+    const QPointer<MarkdownLabel> body = original->findChild<MarkdownLabel*>();
+    QVERIFY(body && body->isVisible());
+    QVERIFY(!original->property("showMessageDivider").toBool());
+    const int expectedY = body->mapTo(view->viewport(), QPoint()).y();
+    const qreal expectedBottom = view->itemRect(anchor).bottom() - bar->value();
     fixture.gate->release();
     QTRY_VERIFY(view->contains(partId(fixture.first, 41)));
-    QTRY_VERIFY(qAbs(view->itemRect(anchor).top() - bar->value() - expectedOffset) <= 2.0);
+    QTRY_VERIFY(original && original->isVisible() && original->property("showMessageDivider").toBool());
+    QTRY_VERIFY(body && body->isVisible() && qAbs(body->mapTo(view->viewport(), QPoint()).y() - expectedY) <= 2);
+    QTRY_VERIFY(qAbs(view->itemRect(anchor).bottom() - bar->value() - expectedBottom) <= 2.0);
+    qInfo() << "owned wheel anchor text" << expectedY << body->mapTo(view->viewport(), QPoint()).y();
     QVERIFY(original && original->isVisible());
     QVERIFY(!fixture.gate->timedOut);
     QCOMPARE(fixture.gate->guiReads.load(), 0);

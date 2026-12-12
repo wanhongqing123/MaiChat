@@ -14,6 +14,7 @@
 #include <QFileDialog>
 #include <QLineEdit>
 #include <QElapsedTimer>
+#include "../../../MaiAgent/third_party/sqlite/sqlite3.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QFuture>
@@ -6471,12 +6472,42 @@ void AgentPanelSessionTest::coldHistoryYieldsAfterOneSlowOwner() {
     QVERIFY(original);
     const QString tail = CreatorMessageRowTestHelpers::tailItem(*view, latest);
     const qreal initialBottom = view->itemRect(tail).bottom() - view->verticalScrollBar()->value();
+    const int firstHeight = view->viewport()->height();
+    const auto capture = qEnvironmentVariable("MAICHAT_OWNED_FILL_CAPTURE");
+    if (!capture.isEmpty()) QVERIFY(panel.grab().save(capture + "-first.png"));
     view->viewport()->removeEventFilter(&slow);
     QTRY_COMPARE(renderedBatchMessageCount(*view, session), 40);
+    if (!capture.isEmpty()) QVERIFY(panel.grab().save(capture + "-final.png"));
+    qInfo() << "owned first and final tail" << initialBottom
+            << view->itemRect(tail).bottom() - view->verticalScrollBar()->value()
+            << "viewport heights" << firstHeight << view->viewport()->height();
     QCOMPARE(batchHistoryTailRow(panel, latest), original.data());
     QTRY_VERIFY(view->isAtBottom());
     QTRY_VERIFY(qAbs(view->itemRect(tail).bottom() - view->verticalScrollBar()->value() - initialBottom) <= 1);
 }
+
+namespace {
+// Count full root pages on this fixture only. Descendant discovery and the
+// freshness checks are allowed, but must not materialize the same page twice.
+struct OwnedRootPageProbe {
+    inline static std::atomic_int pages{0};
+    inline static QString path;
+    static int attach(sqlite3* db, char**, const sqlite3_api_routines*) {
+        if (QFileInfo(QString::fromUtf8(sqlite3_db_filename(db, "main"))).canonicalFilePath() != path)
+            return SQLITE_OK;
+        return sqlite3_trace_v2(db, SQLITE_TRACE_STMT, [](unsigned, void*, void* raw, void*) {
+            auto* statement = static_cast<sqlite3_stmt*>(raw);
+            const QByteArray sql(sqlite3_sql(statement));
+            if (sql.contains("FROM messages WHERE session_id=") && sql.contains("ORDER BY id DESC LIMIT")) {
+                char* expanded = sqlite3_expanded_sql(statement);
+                if (expanded && QByteArray(expanded).endsWith("LIMIT 150")) ++pages;
+                sqlite3_free(expanded);
+            }
+            return 0;
+        }, nullptr);
+    }
+};
+} // namespace
 
 void AgentPanelSessionTest::backgroundPreparationBoundsOwnersAndMessages() {
     QTemporaryDir storage;
@@ -6484,6 +6515,12 @@ void AgentPanelSessionTest::backgroundPreparationBoundsOwnersAndMessages() {
     const auto database = storage.filePath("preparation-budget.db");
     const QStringList owners{"ses_prepare_1", "ses_prepare_2", "ses_prepare_3", "ses_prepare_4", "ses_prepare_5"};
     QVERIFY(writeBatchHistoryFixture(database, storage.path(), owners, 180));
+    OwnedRootPageProbe::pages = 0;
+    OwnedRootPageProbe::path = QFileInfo(database).canonicalFilePath();
+    QVERIFY(!OwnedRootPageProbe::path.isEmpty());
+    const auto probe = reinterpret_cast<void (*)()>(&OwnedRootPageProbe::attach);
+    QCOMPARE(sqlite3_auto_extension(probe), SQLITE_OK);
+    const auto cleanup = qScopeGuard([probe] { sqlite3_cancel_auto_extension(probe); });
     AgentController controller(std::make_unique<SilentModel>(), database);
     AgentChatPanel panel(controller);
     QSignalSpy prepared(&panel, &AgentChatPanel::historyPreparationReady);
@@ -6495,6 +6532,7 @@ void AgentPanelSessionTest::backgroundPreparationBoundsOwnersAndMessages() {
         QCOMPARE(receipt.at(1).toInt(), 150);
     }
     QCOMPARE(actual, QSet<QString>(owners.begin(), owners.begin() + 4));
+    QCOMPARE(OwnedRootPageProbe::pages.load(), 4);
     QCOMPARE(panel.sessionId(), QString());
     QVERIFY(CreatorMessageRowTestHelpers::ownerRows(panel).isEmpty());
 }
@@ -7023,7 +7061,11 @@ void AgentPanelSessionTest::historyOpensLatestPageAndPrependsWithoutMovingReadin
     QVERIFY(existingRow);
     requestEarlierCreatorHistory(*view);
     const qreal viewportOffset = view->itemRect(anchor).top() - bar->value();
+    const auto formerHead = QStringLiteral("prt_msg_page_0081");
+    const auto headBefore = view->itemRect(formerHead).translated(0, -bar->value());
     QTRY_VERIFY(view->contains(QStringLiteral("prt_msg_page_0041")));
+    qInfo() << "owned prepend positions" << viewportOffset << view->itemRect(anchor).top() - bar->value()
+            << "old first row" << headBefore << view->itemRect(formerHead).translated(0, -bar->value());
     QVERIFY(!view->contains(QStringLiteral("prt_msg_page_0040")));
     QCOMPARE(CreatorMessageRowTestHelpers::ownerRows(panel).size(), 80);
     QTRY_VERIFY(qAbs(view->itemRect(anchor).top() - bar->value() - viewportOffset) <= 2.0);
@@ -7332,12 +7374,12 @@ void AgentPanelSessionTest::boundedSessionPagesPreserveComposerDrafts() {
         return nullptr;
     };
     panel.openSession(sessions[0]);
-    QCoreApplication::processEvents();
+    QTRY_VERIFY(visibleQuote());
     QPointer<ConversationMessageView> firstQuote = visibleQuote();
     QVERIFY(firstQuote);
     editor->setPlainText(QStringLiteral("Draft belongs to the first page"));
     panel.openSession(sessions[1]);
-    QCoreApplication::processEvents();
+    QTRY_VERIFY(visibleQuote());
     QPointer<ConversationMessageView> secondQuote = visibleQuote();
     QVERIFY(secondQuote);
     panel.openSession(sessions[2]);

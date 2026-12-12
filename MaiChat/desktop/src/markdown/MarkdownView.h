@@ -83,6 +83,10 @@ public:
     // 0 表示不限制（IM 的气泡列表就不需要限）。
     void setMaxContentWidth(int width);
 
+    // 页面从最新消息往前补齐时，让未满一屏的内容也保持末行位置。
+    // 默认关闭。属于当前页，随页面保存和恢复，clear 后重置。
+    void setAlignShortContentToBottom(bool enabled);
+
     // id 由调用方给，流式更新和删除都按它找。重复的 id 会被当成更新。
     void addItem(const QString& id, Style style, const QString& markdown);
     // 流式期间只改这一条，其余的版不动。

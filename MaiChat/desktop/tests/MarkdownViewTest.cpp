@@ -71,6 +71,7 @@ private slots:
     void selectsAcrossMessages();
     void shortBubbleIsNarrowerThanLongOne();
     void followsBottomUntilTheUserScrollsUp();
+    void shortBottomAlignmentBelongsToThePageAndDoesNotInventScrollRange();
     void embeddedWidgetMovesWithTheContent();
     void updatingOneItemMovesTheOnesAfterIt();
     void emitsLinkActivatedOnClick();
@@ -822,6 +823,35 @@ void MarkdownViewTest::shortBubbleIsNarrowerThanLongOne() {
 
     // 再长也不能占满整行。
     QVERIFY(longRect.width() < view.viewport()->width());
+}
+
+void MarkdownViewTest::shortBottomAlignmentBelongsToThePageAndDoesNotInventScrollRange() {
+    MarkdownView view;
+    prepare(view);
+    const auto margin = view.theme().viewMargin;
+    view.addItem("body", MarkdownView::Style::Document, "A short body");
+    const auto normalTop = view.itemRect("body").top();
+    auto* card = new QLabel("Embedded");
+    card->setFixedHeight(35);
+    view.addWidget("tail", card);
+    const auto naturalHeight = view.contentHeight();
+    view.setAlignShortContentToBottom(true);
+    QCOMPARE(view.contentHeight(), naturalHeight);
+    QCOMPARE(view.verticalScrollBar()->maximum(), 0);
+    QCOMPARE(view.itemRect("tail").bottom(), view.viewport()->height() - margin);
+    QCOMPARE(card->geometry(), view.itemRect("tail").toRect());
+    QVERIFY(view.itemRect("body").top() > normalTop);
+
+    auto saved = view.takePage();
+    view.addItem("ordinary", MarkdownView::Style::Document, "Ordinary");
+    QCOMPARE(view.itemRect("ordinary").top(), normalTop);
+    view.resize(view.width(), view.height() + 80);
+    view.restorePage(saved);
+    QCOMPARE(view.itemRect("tail").bottom(), view.viewport()->height() - margin);
+    QCOMPARE(view.verticalScrollBar()->maximum(), 0);
+    view.clear();
+    view.addItem("cleared", MarkdownView::Style::Document, "Fresh page");
+    QCOMPARE(view.itemRect("cleared").top(), normalTop);
 }
 
 void MarkdownViewTest::followsBottomUntilTheUserScrollsUp() {
