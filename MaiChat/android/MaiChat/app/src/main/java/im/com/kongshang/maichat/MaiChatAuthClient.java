@@ -262,7 +262,8 @@ public final class MaiChatAuthClient {
 
     // 只有显式开启的 Debug 模拟器连接本机假账号服务；普通调试和发布包使用正式地址。
     // 普通 JVM 合同测试没有 Android 设备指纹；缺失值不能触发空指针或被当作模拟器。
-    private static final String BASE_URL = BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
+    private static final String BASE_URL = MaiCodexOwnedUiConfig.enabled() ? MaiCodexOwnedUiConfig.authUrl()
+        : BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
         Build.FINGERPRINT != null &&
         (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic"))
         ? "http://10.0.2.2:18190/v1/" : "https://ichat.life/api/v1/";
@@ -873,6 +874,7 @@ public final class MaiChatAuthClient {
     // The explicit local-auth debug build must keep its session-sync transport
     // with the same local fixture, rather than sending its fake account to production.
     String sessionSyncWebSocketUrl() {
+        if (MaiCodexOwnedUiConfig.enabled()) return "wss://localhost:18391/v1/session-sync/ws";
         if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
             (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
             return "wss://localhost:18191/v1/session-sync/ws";
@@ -889,6 +891,7 @@ public final class MaiChatAuthClient {
     public synchronized VideoCircleAccess videoCircleAccess() throws Exception {
         if (!hasSession()) return null;
         String token = currentAccessToken();
+        if (MaiCodexOwnedUiConfig.enabled()) return new VideoCircleAccess("https://localhost:18394", "https://localhost:18394", token);
         if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
             (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
             return new VideoCircleAccess("https://localhost:18444",
@@ -900,6 +903,7 @@ public final class MaiChatAuthClient {
     public synchronized CloudDriveAccess cloudDriveAccess() throws Exception {
         if (!hasSession()) return null;
         String token = currentAccessToken();
+        if (MaiCodexOwnedUiConfig.enabled()) return new CloudDriveAccess("https://localhost:18394", token);
         if (BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH &&
             (Build.FINGERPRINT.contains("sdk_gphone") || Build.FINGERPRINT.contains("generic")))
             return new CloudDriveAccess("https://localhost:18444", token);

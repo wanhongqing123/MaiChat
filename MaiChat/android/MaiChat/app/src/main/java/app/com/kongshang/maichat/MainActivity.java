@@ -162,6 +162,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private Consumer<Boolean> pendingScreenShare;
     private RemoteIMMediaStore mediaStore;
     private AIAssistantPanel aiAssistant;
+    private MaiCodexConversationPanel codexAssistant;
+    private boolean codexCreator;
     private Dialog videoDialog;
     private final Map<Dialog, MaiCloudVod.Session> cloudPlayerStreams = new HashMap<>();
     private String cloudPlayerOwner = "";
@@ -199,10 +201,12 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         final MePage page;
         final RemoteIMTab tab;
         final AIAssistantPanel.DraftSnapshot assistantDrafts;
+        final boolean codexCreator;
         RetainedAppearanceState(MainActivity activity) {
             direct = new HashMap<>(activity.draftsByPeer); groups = new HashMap<>(activity.groupDrafts);
             owner = activity.displayedOwner; page = activity.mePage; tab = activity.activeTab;
             assistantDrafts = activity.aiAssistant == null ? activity.retainedAssistantDrafts : activity.aiAssistant.exportDrafts();
+            codexCreator = activity.codexCreator;
         }
     }
     @Override public Object onRetainCustomNonConfigurationInstance() {
@@ -438,6 +442,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             socialUiHandler.post(socialBindingTick);
         }
         if (aiAssistant != null && aiAssistant.isAttachedToWindow()) aiAssistant.setForeground(true);
+        if (codexAssistant != null && codexAssistant.isAttachedToWindow()) codexAssistant.setForeground(true);
         if (diagnostics != null) diagnostics.foreground(true);
         if (pendingStateRefresh) { pendingStateRefresh = false; onStateChanged(); }
         if (notificationPreferenceValue != null) notificationPreferenceValue.setText(notificationState());
@@ -477,6 +482,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         socialUiHandler.removeCallbacks(socialBindingTick);
         if (session != null) session.setAppForeground(false);
         if (aiAssistant != null) aiAssistant.setForeground(false);
+        if (codexAssistant != null) codexAssistant.setForeground(false);
         allowKeyboardLocation = false;
         if (diagnostics != null) diagnostics.foreground(false);
         if (session != null) session.stopHumanTyping();
@@ -542,6 +548,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (aiAssistant != null) aiAssistant.cancelPendingAgentLocalMedia();
         if (aiAssistant != null) aiAssistant.closeLocalMusic();
         if (maiChatHostTools != null) maiChatHostTools.onDestroy();
+        if (codexAssistant != null) codexAssistant.dispose();
         MaiAndroidAccountTools.unbind(session);
         AIAssistantController.shared(this).setHostToolHandler(null);
         if (swipeBack != null) swipeBack.dispose();
@@ -597,7 +604,9 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             return;
         }
         // 创作目录优先收起；闭合时继续使用原有的返回消息页行为。
-        if (activeTab == RemoteIMTab.ASSISTANT && aiAssistant != null
+        if (activeTab == RemoteIMTab.ASSISTANT && codexCreator && codexAssistant != null
+                && codexAssistant.closeSessionDrawerOnBack()) return;
+        if (activeTab == RemoteIMTab.ASSISTANT && !codexCreator && aiAssistant != null
                 && aiAssistant.closeSessionDrawerOnBack()) return;
         if (activeTab != RemoteIMTab.MESSAGES && !session.requiresLogin()) {
             activeTab = RemoteIMTab.MESSAGES;
@@ -1039,7 +1048,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         // Agent 页只在当前页签可见时消费实时事件；换账号先撤销旧页状态，再配置新工作区。
         boolean showingAssistant = activityInForeground && activeTab == RemoteIMTab.ASSISTANT
             && activeChatUserId == null && !showInitialLogin && !session.requiresLogin();
-        if (aiAssistant != null) aiAssistant.setForeground(showingAssistant);
+        if (aiAssistant != null) aiAssistant.setForeground(showingAssistant && !codexCreator);
+        if (codexAssistant != null) codexAssistant.setForeground(showingAssistant && codexCreator);
         String owner = session.requiresLogin() ? "" : session.settings().loginUserId();
         MaiAndroidAccountTools.bind(this, session);
         clearInvalidAvatarSelection();
@@ -1059,6 +1069,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             assistantVoiceActive = false;
             assistantVoiceText = "";
             retainedAssistantDrafts = null;
+            if (codexAssistant != null) { codexAssistant.dispose(); codexAssistant = null; }
+            codexCreator = false;
             if (aiAssistant != null) {
                 aiAssistant.setForeground(false);
                 if (maiChatHostTools != null) maiChatHostTools.browser().close();
@@ -1083,6 +1095,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 draftsByPeer.putAll(retainedAppearance.direct); groupDrafts.putAll(retainedAppearance.groups);
                 activeTab = retainedAppearance.tab; mePage = retainedAppearance.page;
                 retainedAssistantDrafts = retainedAppearance.assistantDrafts;
+                codexCreator = retainedAppearance.codexCreator;
             }
             retainedAppearance = null;
         }
@@ -1132,8 +1145,10 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             }
             return;
         }
-        if (activeTab == RemoteIMTab.ASSISTANT && activeChatUserId == null && aiAssistant != null
-                && aiAssistant.isAttachedToWindow() && !showInitialLogin && !session.requiresLogin()) return;
+        boolean creatorAttached = codexCreator ? codexAssistant != null && codexAssistant.isAttachedToWindow()
+            : aiAssistant != null && aiAssistant.isAttachedToWindow();
+        if (activeTab == RemoteIMTab.ASSISTANT && activeChatUserId == null && creatorAttached
+                && !showInitialLogin && !session.requiresLogin()) return;
         if (activeTab == RemoteIMTab.CLOUD && activeChatUserId == null
                 && cloudDriveDialog != null && cloudDriveDialog.isEmbedded()
                 && !showInitialLogin && !session.requiresLogin()) return;
@@ -1315,13 +1330,29 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                     cloudDriveDialog.showEmbedded(content);
                     break;
                 case ASSISTANT:
-                    if (aiAssistant == null) {
+                    if (!codexCreator && aiAssistant == null) {
                         aiAssistant = new AIAssistantPanel(this);
                         aiAssistant.restoreDrafts(retainedAssistantDrafts); retainedAssistantDrafts = null;
                     }
-                    if (aiAssistant.getParent() instanceof ViewGroup)
-                        ((ViewGroup) aiAssistant.getParent()).removeView(aiAssistant);
-                    content.addView(aiAssistant, matchMatch());
+                    if (codexCreator && codexAssistant == null) codexAssistant = new MaiCodexConversationPanel(this);
+                    LinearLayout creator = new LinearLayout(this);
+                    creator.setOrientation(LinearLayout.VERTICAL);
+                    LinearLayout engines = new LinearLayout(this);
+                    engines.setPadding(dp(12), 0, dp(12), 0);
+                    for (boolean nativeEngine : new boolean[]{false, true}) {
+                        Button choice = new Button(this);
+                        choice.setText(nativeEngine ? "Codex" : "MaiAgent");
+                        choice.setAllCaps(false);
+                        choice.setTextColor(codexCreator == nativeEngine ? MaiChatTheme.ACCENT : MaiChatTheme.SECONDARY);
+                        choice.setOnClickListener(view -> switchCreatorBackend(nativeEngine));
+                        engines.addView(choice, new LinearLayout.LayoutParams(0, dp(44), 1));
+                    }
+                    creator.addView(engines, new LinearLayout.LayoutParams(-1, -2));
+                    View surface = codexCreator ? codexAssistant : aiAssistant;
+                    if (surface.getParent() instanceof ViewGroup) ((ViewGroup) surface.getParent()).removeView(surface);
+                    creator.addView(surface, new LinearLayout.LayoutParams(-1, 0, 1));
+                    content.addView(creator, matchMatch());
+                    if (codexAssistant != null) codexAssistant.setForeground(codexCreator && showingAssistant);
                     break;
                 case CONTACTS:
                     renderContacts();
@@ -1343,13 +1374,22 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             || (activeTab == RemoteIMTab.REMOTE && session.remoteDesktop().isActive());
         if (!hideTabs) {
             renderedTabBar = bottomTabBar();
-            if (activeTab == RemoteIMTab.ASSISTANT && aiAssistant != null) {
+            if (activeTab == RemoteIMTab.ASSISTANT && !codexCreator && aiAssistant != null) {
                 // As on iOS, Creation owns its navigation inside the same moving page.
                 // Other tabs keep the ordinary root bar and its existing inset handling.
                 aiAssistant.setBottomNavigation(renderedTabBar);
             } else root.addView(renderedTabBar, match(dp(66)));
             renderedPrimaryTab = activeTab;
         }
+    }
+
+    private void switchCreatorBackend(boolean nativeEngine) {
+        if (codexCreator == nativeEngine) return;
+        if (aiAssistant != null) aiAssistant.setForeground(false);
+        if (codexAssistant != null) codexAssistant.setForeground(false);
+        codexCreator = nativeEngine;
+        renderedPrimaryTab = null;
+        render();
     }
 
     private void refreshRootTabBar() {

@@ -27,6 +27,13 @@ public final class MaiCodexConversationPageTest {
         page.apply(new JSONObject().put("type", "receipt").put("requestId", "original-request").put("messageId", "actual-core-user"));
         assertEquals("next draft", page.draft); assertFalse(page.sending());
     }
+    @Test public void receiptDoesNotEraseTheSameTextExplicitlyEnteredAgain() throws Exception {
+        MaiCodexConversationPage page=new MaiCodexConversationPage("original-thread");
+        page.editDraft("same text",1);page.beginInput("original-request",page.draft);
+        page.editDraft("same text",2);
+        page.apply(new JSONObject().put("type","receipt").put("requestId","original-request").put("messageId","actual-core-user"));
+        assertEquals("same text",page.draft);assertFalse(page.sending());
+    }
     @Test public void liveSnapshotRestoresAnOffscreenStreamWithoutResending() throws Exception {
         MaiCodexConversationPage page = new MaiCodexConversationPage("original-thread");
         page.apply(new JSONObject().put("type", "history").put("messages", new JSONArray().put(message("actual-message", "first")))
@@ -49,5 +56,10 @@ public final class MaiCodexConversationPageTest {
         MaiCodexConversationPage page = new MaiCodexConversationPage("original-thread");
         page.apply(new JSONObject().put("type", "delta").put("messageId", "actual-message").put("partId", "actual-part").put("text", "middle"));
         assertTrue(page.needsLive); assertTrue(page.messages.isEmpty());
+    }
+    @Test public void retiredRuntimeReleasesUnknownInputTrackingWithoutDiscardingOrResendingDraft() {
+        MaiCodexConversationPage page=new MaiCodexConversationPage("original-thread");page.editDraft("unconfirmed",1);
+        page.beginInput("original-request",page.draft);assertTrue(page.retireRuntime());
+        assertFalse(page.sending());assertEquals("unconfirmed",page.draft);
     }
 }

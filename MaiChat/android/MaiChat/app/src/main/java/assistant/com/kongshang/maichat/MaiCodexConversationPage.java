@@ -15,15 +15,23 @@ final class MaiCodexConversationPage {
     final Set<String> expanded = new HashSet<>();
     String draft = "", cursor = "", model = "", effort = "", turn = "", error = "";
     boolean busy, hasMore, loading, needsLive;
+    long draftRevision;
+    boolean receiptClearedDraft;
+    private long inputRevision;
     private String inputId = "", inputText = "";
 
     MaiCodexConversationPage(String thread) { this.thread = thread; }
     void beginInput(String id, String text) {
         if (!inputId.isEmpty() || id.isEmpty()) throw new IllegalStateException("Input still awaiting its original receipt");
         inputId = id; inputText = text;
+        inputRevision = draftRevision;
     }
+    void editDraft(String text,long revision) { draft=text;draftRevision=revision; }
     boolean sending() { return !inputId.isEmpty(); }
     void inputFailed(String id) { if (inputId.equals(id)) { inputId = ""; inputText = ""; } }
+    boolean retireRuntime() {
+        boolean uncertain=sending();inputId="";inputText="";loading=false;invalidateActions();return uncertain;
+    }
     void invalidateActions() { approvals.clear(); questions.clear(); }
     private JSONObject copyMessage(JSONObject source) throws Exception {
         if (source == null || source.optString("id").isEmpty() || !(source.opt("parts") instanceof JSONArray))
@@ -51,6 +59,10 @@ final class MaiCodexConversationPage {
         }
     }
     void apply(JSONObject event) throws Exception {
+        apply(event,true);
+    }
+    void apply(JSONObject event,boolean mayClearDraft) throws Exception {
+        receiptClearedDraft=false;
         switch (event.getString("type")) {
         case "message": upsert(event.getJSONObject("value")); break;
         case "history": {
@@ -91,7 +103,9 @@ final class MaiCodexConversationPage {
         case "outcome": busy = false; invalidateActions(); break;
         case "receipt":
             if (!inputId.isEmpty() && inputId.equals(event.optString("requestId")) && !event.optString("messageId").isEmpty()) {
-                if (draft.equals(inputText)) draft = "";
+                if (mayClearDraft && draftRevision==inputRevision && draft.equals(inputText)) {
+                    draft = ""; receiptClearedDraft=true;
+                }
                 inputId = ""; inputText = "";
             }
             break;

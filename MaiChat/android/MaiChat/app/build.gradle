@@ -30,7 +30,7 @@ android {
         applicationId "com.kongshang.maichat"
         minSdk 26
         targetSdk 34
-        versionCode 302
+        versionCode 303
         versionName "4.0.4"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -57,11 +57,14 @@ android {
     buildTypes {
         debug {
             if (project.findProperty("maichatIsolatedDebug") == "true")
-                applicationIdSuffix ".isolated"
+                applicationIdSuffix (project.findProperty("maichatOwnedCodexUi") == "true" ? ".codexui" : ".isolated")
+            buildConfigField "boolean", "OWNED_CODEX_UI",
+                (project.findProperty("maichatOwnedCodexUi") == "true" && project.findProperty("maichatIsolatedDebug") == "true").toString()
             buildConfigField "boolean", "USE_LOCAL_UI_AUTH",
                 (project.findProperty("maichatLocalUiAuth") == "true").toString()
         }
         release {
+            buildConfigField "boolean", "OWNED_CODEX_UI", "false"
             buildConfigField "boolean", "USE_LOCAL_UI_AUTH", "false"
             if (releaseStorePath && releaseStorePassword && releaseKeyAlias && releaseKeyPassword)
                 signingConfig signingConfigs.release

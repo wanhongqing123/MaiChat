@@ -73,6 +73,17 @@ final class MaiAndroidCodexBackend {
                     "default = \"none\"\ninclude_local = false\n".getBytes(StandardCharsets.UTF_8));
                 workspace = work.getCanonicalPath(); environment.allowWorkspace(work);
                 JSONArray routes = modelRoutes(object(MaiMobileCodexBridge.modelCatalog()));
+                if (MaiCodexOwnedUiConfig.enabled()) {
+                    JSONArray owned = new JSONArray();
+                    for (int i = 0; i < routes.length(); ++i) {
+                        JSONObject route = routes.getJSONObject(i);
+                        if (AIAssistantModelSettings.OPENAI_MODEL.equals(route.getJSONObject("model").getString("id"))) {
+                            route.getJSONObject("model").put("base_url", MaiCodexOwnedUiConfig.modelUrl());
+                            owned.put(route);
+                        }
+                    }
+                    routes = owned;
+                }
                 JSONObject first = routes.getJSONObject(0);
                 JSONArray rest = new JSONArray();
                 for (int i = 1; i < routes.length(); ++i) rest.put(routes.get(i));
@@ -87,7 +98,7 @@ final class MaiAndroidCodexBackend {
                         .put("options", options))));
                 if (!accepted.optBoolean("ok")) throw new IOException("Codex configuration rejected");
                 worker.post(poll);
-            } catch (Exception failure) { failed("startup_failed"); close(); }
+            } catch (Exception | LinkageError failure) { failed("startup_failed"); close(); }
         });
     }
     void request(JSONObject command, Consumer<Boolean> admitted) {
@@ -119,6 +130,7 @@ final class MaiAndroidCodexBackend {
         } catch (Exception ignored) { /* Failure delivery must not tear down a callback owner early. */ }
     }
     boolean isClosing() { return closing.get(); }
+    boolean execute(Runnable action) { return !closing.get() && worker.post(action); }
     CompletableFuture<Void> close() {
         if (closing.compareAndSet(false, true)) worker.post(() -> {
             worker.removeCallbacks(poll);
