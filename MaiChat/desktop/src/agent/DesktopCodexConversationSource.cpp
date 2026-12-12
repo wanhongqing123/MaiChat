@@ -105,6 +105,7 @@ void DesktopCodexConversationSource::publish(MaiConversationEventBody body) {
     if (auto* approval = std::get_if<MaiConversationApproval>(&body)) {
         const auto localized = [](const std::string& value) -> std::string {
             const auto translate = [](const QString& value) { return value.toUtf8().toStdString(); };
+            if (value == "Tool approval") return translate(tr("工具审批"));
             if (value == "Command approval") return translate(tr("命令审批"));
             if (value == "File change approval") return translate(tr("文件更改审批"));
             if (value == "Permission request") return translate(tr("权限请求"));

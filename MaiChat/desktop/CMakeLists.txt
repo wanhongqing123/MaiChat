@@ -903,6 +903,10 @@ if(MAICHAT_USE_FAKE_CLIENT)
 endif()
 
 # ---- agent 接入层 ----
+add_library(maichat_shared_tool_service STATIC ../MaiChatTools/MaiSharedToolService.cpp)
+set_target_properties(maichat_shared_tool_service PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(maichat_shared_tool_service PUBLIC ../MaiChatTools)
+target_link_libraries(maichat_shared_tool_service PUBLIC maiagent)
 # 只做一件事：把 MaiAgent 的事件搬到 Qt 主线程。界面代码不直接碰 MaiAgent 的事件总线。
 add_library(maichat_agent
   src/ui/ComposerResizeSplitter.h
@@ -987,6 +991,7 @@ add_library(maichat_agent
   src/agent/AgentSessionList.cpp
 )
 target_compile_features(maichat_agent PRIVATE c_std_11)
+target_link_libraries(maichat_agent PUBLIC maichat_shared_tool_service)
 # Keep DTO validation independent of Qt/the model host and usable by each native
 # backend and its recording receiver, without a static-library dependency cycle.
 add_library(maichat_desktop_input_types STATIC src/MaiChatTools/DesktopComputerInputTypes.cpp)
@@ -2074,6 +2079,10 @@ target_link_libraries(desktop_codex_runtime_test PRIVATE remote_im_desktop_ui Qt
 target_include_directories(desktop_codex_runtime_test PRIVATE ../../MaiAgent/third_party/httplib)
 target_compile_definitions(desktop_codex_runtime_test PRIVATE MAICHAT_CODEX_MESSAGE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Conversation/tests/fixtures/owned_codex_message_events.json")
 add_test(NAME desktop_codex_runtime_test COMMAND desktop_codex_runtime_test)
+add_executable(desktop_codex_host_tools_test tests/DesktopCodexHostToolsTest.cpp)
+target_link_libraries(desktop_codex_host_tools_test PRIVATE remote_im_desktop_ui Qt6::Test)
+target_include_directories(desktop_codex_host_tools_test PRIVATE ../../MaiAgent/third_party/httplib)
+add_test(NAME desktop_codex_host_tools_test COMMAND desktop_codex_host_tools_test)
 
 add_executable(login_dialog_test tests/LoginDialogTest.cpp)
 if(WIN32)

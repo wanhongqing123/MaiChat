@@ -49,6 +49,7 @@ class AgentChatPanel;
 class AgentToolGroupWidget;
 class AgentSessionList;
 class DesktopCodexBackend;
+class MaiSharedToolService;
 class ConversationSourceView;
 class DesktopSessionSyncCoordinator;
 class DesktopSessionImBridge;
@@ -545,6 +546,9 @@ private:
     QStackedWidget* agentPanelStack_ = nullptr;
     AgentSessionList* agentSessions_ = nullptr;
     DesktopCodexBackend* codexBackend_ = nullptr;
+    std::shared_ptr<MaiSharedToolService> sharedTools_;
+    QString sharedToolsOwner_;
+    std::shared_ptr<MaiSharedToolService> sharedToolService();
     ConversationSourceView* codexPanel_ = nullptr;
     bool codexCreatePending_ = false;
     QString codexRequestedModel_;

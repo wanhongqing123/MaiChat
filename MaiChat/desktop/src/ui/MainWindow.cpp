@@ -175,6 +175,7 @@
 #include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopCodexBackend.h"
+#include "MaiSharedToolService.h"
 #include "agent/DesktopAccountModelClient.h"
 #include "widgets/ActionPopup.h"
 #include "ui/ConversationSourceView.h"
@@ -1870,6 +1871,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 MainWindow::~MainWindow() {
+  if (sharedTools_) sharedTools_->revoke();
   delete codexBackend_;
   codexBackend_ = nullptr;
   // QObject destroys children after this body. The bridge must release its
@@ -1880,6 +1882,7 @@ MainWindow::~MainWindow() {
 
 void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
   accountDisconnectPending_ = true;
+  if (sharedTools_) sharedTools_->revoke();
   if (codexPanel_) codexPanel_->detachSource();
   delete codexBackend_;
   codexBackend_ = nullptr;
@@ -5498,33 +5501,7 @@ void MainWindow::rebuildAgentPage() {
       std::move(preparedAgentStore_),
       [this](MaiToolRegistry &registry) {
         registerSessionImBindingTool(registry);
-        registerMaiChatHostTools(registry, app_);
-        QPointer<MainWindow> cloudPresenter(this);
-        registerDesktopCloudDriveTools(
-            registry, videoCircleAccessProvider_, this,
-            [cloudPresenter](const QString& path, bool isImage,
-                             std::shared_ptr<MaiCloudVod> cloudSource) {
-              if (cloudPresenter.isNull()) return false;
-              if (isImage) {
-                if (cloudPresenter->imagePreviewDialog_) return false;
-                MaiImageReadOptions options{};
-                options.max_output_width = options.max_output_height = 4096;
-                const QImage decoded = desktopReadRasterFile(path, options).image;
-                if (decoded.isNull()) return false;
-                const QPixmap image = QPixmap::fromImage(decoded);
-                cloudPresenter->openImagePreview(path, nullptr, &image);
-                if (!cloudPresenter->imagePreviewDialog_) return false;
-                QObject::connect(cloudPresenter->imagePreviewDialog_, &QObject::destroyed,
-                                 cloudPresenter.data(), [path] { QFile::remove(path); });
-                return true;
-              }
-              if (!cloudPresenter->openCloudVideo(path, std::move(cloudSource))) return false;
-              return true;
-            },
-            [cloudPresenter](const QString& session) {
-              return cloudPresenter && cloudPresenter->sessionSync_ ?
-                  cloudPresenter->sessionSync_->localRoom(session) : DesktopSessionRoom{};
-            });
+        if (auto tools = sharedToolService()) tools->addProxies(registry);
         registerDesktopRemoteSessionTools(
             registry, this, [this] { return sessionSync_; });
         const auto sshPassword =
@@ -5888,6 +5865,55 @@ void MainWindow::chooseNewCodexModel() {
   ensureCodexBackend(true, chosen->data().toString());
 }
 
+std::shared_ptr<MaiSharedToolService> MainWindow::sharedToolService() {
+    const auto owner = app_.chatState().ownerUserId();
+    if (owner.isEmpty()) return {};
+    if (sharedTools_ && sharedToolsOwner_ == owner && sharedTools_->isActive()) return sharedTools_;
+    if (sharedTools_) sharedTools_->revoke();
+    // This context has one owner: the shared service. A QObject parent would
+    // destroy it while an admitted worker still retains the service.
+    auto host = std::shared_ptr<QObject>(new QObject, [](QObject* object) {
+        if (object->thread() == QThread::currentThread())
+            delete object;
+        else
+            object->deleteLater();
+    });
+    auto registry = std::make_unique<MaiToolRegistry>();
+    registerMaiChatHostTools(*registry, app_);
+    QPointer<MainWindow> cloudPresenter(this);
+    registerDesktopCloudDriveTools(
+        *registry,
+        [cloudPresenter, provider = videoCircleAccessProvider_] {
+            return cloudPresenter && provider ? provider() : DesktopVideoCircleAccess{};
+        },
+        host.get(),
+        [cloudPresenter](const QString& path, bool isImage, std::shared_ptr<MaiCloudVod> cloudSource) {
+            if (cloudPresenter.isNull()) return false;
+            if (isImage) {
+                if (cloudPresenter->imagePreviewDialog_) return false;
+                MaiImageReadOptions options{};
+                options.max_output_width = options.max_output_height = 4096;
+                const QImage decoded = desktopReadRasterFile(path, options).image;
+                if (decoded.isNull()) return false;
+                const QPixmap image = QPixmap::fromImage(decoded);
+                cloudPresenter->openImagePreview(path, nullptr, &image);
+                if (!cloudPresenter->imagePreviewDialog_) return false;
+                QObject::connect(cloudPresenter->imagePreviewDialog_, &QObject::destroyed, cloudPresenter.data(),
+                                 [path] { QFile::remove(path); });
+                return true;
+            }
+            if (!cloudPresenter->openCloudVideo(path, std::move(cloudSource))) return false;
+            return true;
+        },
+        [cloudPresenter](const QString& session) {
+            return cloudPresenter && cloudPresenter->sessionSync_ ? cloudPresenter->sessionSync_->localRoom(session)
+                                                                  : DesktopSessionRoom{};
+        });
+    sharedTools_ = std::make_shared<MaiSharedToolService>(std::move(registry), std::move(host));
+    sharedToolsOwner_ = owner;
+    return sharedTools_;
+}
+
 void MainWindow::ensureCodexBackend(bool createSession, const QString& requestedModel) {
   if (!agentSessions_ || !codexPanel_ || accountDisconnectPending_) return;
   if (createSession) {
@@ -5941,6 +5967,12 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
   };
   DesktopCodexBackend::Configuration config;
   config.account = owner;
+  config.sharedTools = sharedToolService();
+  const QPointer<MainWindow> toolOwner(this);
+  config.hostToolsOwnerValid = [toolOwner, owner] {
+    return toolOwner && !toolOwner->accountDisconnectPending_ &&
+        toolOwner->app_.chatState().ownerUserId() == owner;
+  };
 #ifdef Q_OS_MACOS
   config.libraryPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
       QStringLiteral("../Frameworks/libcodex_maichat_agent.dylib"));

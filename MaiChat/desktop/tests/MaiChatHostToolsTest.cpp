@@ -738,6 +738,13 @@ void MaiChatHostToolsTest::searchesPersistedHistoryOutsidePreviewAndOpenConversa
   }
   RemoteIMApplication app(QStringLiteral("owner"), std::make_unique<FakeRemoteIMClient>(),
                           std::make_unique<LocalMessageDatabase>(path));
+  // This fixture specifically needs a preview-only unopened conversation and
+  // then a 40-row page. One owned query worker disables optional background
+  // preparation, so the normal 150-row prewarm cannot consume that condition.
+  // Keep the original 1/40/65 and database-search assertions unchanged.
+  auto* queryPool = app.findChild<QThreadPool*>();
+  QVERIFY(queryPool);
+  queryPool->setMaxThreadCount(1);
   QTRY_VERIFY(app.localMetadataReady());
   QCOMPARE(app.chatState().messagesWith(QStringLiteral("alice")).size(), 1);
   MaiToolRegistry registry;

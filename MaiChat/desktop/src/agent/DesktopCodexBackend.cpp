@@ -6,10 +6,14 @@
 #include <QJsonDocument>
 #include <QUuid>
 #include <QtConcurrent>
+#include <QTimer>
+#include "MaiThread.h"
 
 struct DesktopCodexBackend::Metadata {
     QString kind, request, thread, error, cursor, eventType, model, title;
     std::vector<MaiConversationSessionInfo> sessions;
+    QJsonObject tool;
+    QString toolId;
 };
 namespace {
 QString requestId() {
@@ -18,7 +22,9 @@ QString requestId() {
 }  // namespace
 DesktopCodexBackend::DesktopCodexBackend(Configuration configuration, QObject* parent)
     : QObject(parent), configuration_(std::move(configuration)) {}
-DesktopCodexBackend::~DesktopCodexBackend() = default;
+DesktopCodexBackend::~DesktopCodexBackend() {
+    cancelHostTools();
+}
 bool DesktopCodexBackend::isReady() const {
     return ready_ && !failed_;
 }
@@ -39,6 +45,7 @@ const std::vector<MaiConversationSessionInfo>& DesktopCodexBackend::sessions() c
 }
 void DesktopCodexBackend::fail(const QString& code) {
     if (failed_) return;
+    cancelHostTools();
     failed_ = true;
     ready_ = false;
     pending_.clear();
@@ -53,6 +60,25 @@ void DesktopCodexBackend::start() {
         fail(QStringLiteral("codex_host_account_unavailable"));
         return;
     }
+    if (configuration_.sharedTools) {
+        if (!configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid()) {
+            fail(QStringLiteral("codex_host_tool_owner_unavailable"));
+            return;
+        }
+        QJsonArray definitions;
+        for (const auto& spec : configuration_.sharedTools->codexSpecs()) {
+            const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(spec.tool.parametersJson));
+            if (!schema.isObject()) {
+                fail(QStringLiteral("codex_host_tool_schema_invalid"));
+                return;
+            }
+            definitions.append(QJsonObject{{"name", QString::fromStdString(spec.tool.name)},
+                                           {"description", QString::fromStdString(spec.tool.description)},
+                                           {"input_schema", schema.object()},
+                                           {"requires_approval", spec.requiresApproval}});
+        }
+        configuration_.options.insert("host_tools", definitions);
+    }
     loading_ = true;
     auto* watcher = new QFutureWatcher<std::pair<std::shared_ptr<DesktopCodexModule>, QString>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
@@ -64,7 +90,12 @@ void DesktopCodexBackend::start() {
             fail(loaded.second);
             return;
         }
+        if (configuration_.sharedTools && !(loaded.first->capabilities() & 256)) {
+            fail(QStringLiteral("codex_host_tools_not_supported"));
+            return;
+        }
         runtime_ = std::make_unique<DesktopCodexRuntime>(std::move(loaded.first));
+        connect(runtime_.get(), &DesktopCodexRuntime::aboutToInterrupt, this, &DesktopCodexBackend::cancelHostTools);
         connect(runtime_.get(), &DesktopCodexRuntime::eventReady, this, &DesktopCodexBackend::enqueue);
         connect(runtime_.get(), &DesktopCodexRuntime::errorCode, this, &DesktopCodexBackend::fail);
         const bool started = configuration_.credentialRoutes.empty()
@@ -172,6 +203,8 @@ void DesktopCodexBackend::parseNext() {
         if (result.kind == "core_event")
             result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
         if (result.kind == "error") result.error = value.value("payload").toString();
+        if (result.kind == "host_tool_request") result.tool = value.value("payload").toObject();
+        if (result.kind == "host_tool_closed") result.toolId = value.value("payload").toString();
         if (result.kind == "catalog") {
             const auto payload = value.value("payload").toObject();
             result.cursor = payload.value("next_cursor").toString();
@@ -187,7 +220,15 @@ void DesktopCodexBackend::parseNext() {
     }));
 }
 void DesktopCodexBackend::apply(Metadata value) {
-    if (value.kind == "ready") {
+    if (value.kind == "host_tool_request") {
+        startHostTool(value.thread, value.tool);
+    } else if (value.kind == "host_tool_closed") {
+        const auto found = toolJobs_.find(value.toolId);
+        if (found != toolJobs_.end() && found->second->thread == value.thread) {
+            found->second->cancel->store(true);
+            toolJobs_.erase(found);
+        }
+    } else if (value.kind == "ready") {
         everReady_ = true;
         ready_ = true;
         QPointer<DesktopCodexBackend> guard(this);
@@ -242,4 +283,109 @@ void DesktopCodexBackend::apply(Metadata value) {
         if (catalogRequest) catalogRequest_.clear();
         emit failed(value.error.isEmpty() ? QStringLiteral("codex_backend_unavailable") : value.error);
     }
+}
+
+void DesktopCodexBackend::cancelHostTools(const QString& thread) {
+    for (auto it = toolJobs_.begin(); it != toolJobs_.end();) {
+        if (thread.isEmpty() || it->second->thread == thread) {
+            it->second->cancel->store(true);
+            it = toolJobs_.erase(it);
+        } else
+            ++it;
+    }
+}
+void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject& payload) {
+    const auto service = configuration_.sharedTools;
+    const auto id = payload.value("id").toString();
+    if (!isReady() || thread.isEmpty() || !id.startsWith("host-tool-") || id.size() > 128 || toolJobs_.count(id))
+        return;
+    if (toolJobs_.size() >= 64) {
+        if (runtime_) runtime_->close();
+        fail(QStringLiteral("codex_host_tool_budget_exceeded"));
+        return;
+    }
+    auto job = std::make_shared<ToolJob>();
+    job->thread = thread;
+    job->cancel = std::make_shared<std::atomic<bool>>(false);
+    const bool budget = toolJobs_.size() >= 8;
+    toolJobs_.emplace(id, job);
+    if (budget || !service || !service->isActive() || !configuration_.hostToolsOwnerValid ||
+        !configuration_.hostToolsOwnerValid() || !payload.value("arguments").isObject()) {
+        job->result = {{"command", "complete_host_tool"},
+                       {"request_id", id},
+                       {"thread_id", thread},
+                       {"tool_id", id},
+                       {"success", false},
+                       {"output", "Host tool is unavailable or its worker budget was exceeded; no tool was started."}};
+        submitHostToolResult(id, job);
+        return;
+    }
+    job->cancel = service->createCancellation();
+    job->enteredExecution = true;
+    MaiToolContext context;
+    context.sessionId = thread.toStdString();
+    context.turnId = payload.value("turn_id").toString().toStdString();
+    context.callId = payload.value("call_id").toString().toStdString();
+    context.partId = context.callId;
+    context.messageId = context.callId;
+    context.model = configuredModel().toStdString();
+    context.root = configuration_.options.value("workspace").toString().toStdString();
+    context.cancel = job->cancel.get();
+    const auto authorized = payload.value("approval_granted").toBool(false);
+    const auto name = payload.value("tool").toString().toStdString();
+    const auto args = QJsonDocument(payload.value("arguments").toObject()).toJson(QJsonDocument::Compact).toStdString();
+    auto* watcher = new QFutureWatcher<std::pair<bool, QString>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, job, id] {
+        auto result = watcher->result();
+        watcher->deleteLater();
+        const auto found = toolJobs_.find(id);
+        if (found == toolJobs_.end() || found->second != job || job->cancel->load() || !isReady()) return;
+        if (!configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid()) {
+            cancelHostTools(job->thread);
+            if (runtime_)
+                runtime_->dispatch({{"command", "interrupt"}, {"request_id", id}, {"thread_id", job->thread}});
+            return;
+        }
+        job->result = {{"command", "complete_host_tool"}, {"request_id", id},
+                       {"thread_id", job->thread},        {"tool_id", id},
+                       {"success", result.first},         {"output", result.second}};
+        submitHostToolResult(id, job);
+    });
+    watcher->setFuture(QtConcurrent::run([service, job, context, name, args, authorized] {
+        MaiThread::setCurrentName("codex-host-tool");
+        // Native only publishes host_tool_request after the original live
+        // approval has been consumed. Approval is never a model argument.
+        const auto result = service->executeCodex(name, args, context, [authorized] { return authorized; });
+        const std::string raw = result.hasError() ? result.error().message() : result.output();
+        QString output = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
+        if (raw.size() > 32768) {
+            output = QString::fromUtf8(QJsonDocument(QJsonObject{{"output_truncated", true},
+                                                                 {"original_bytes", qint64(raw.size())},
+                                                                 {"result_prefix", output.left(8192)},
+                                                                 {"notice",
+                                                                  "Output was truncated. Query fewer records. Do not "
+                                                                  "repeat a write just to obtain its output."}})
+                                           .toJson(QJsonDocument::Compact));
+        }
+        return std::make_pair(!result.hasError(), std::move(output));
+    }));
+}
+void DesktopCodexBackend::submitHostToolResult(const QString& id, const std::shared_ptr<ToolJob>& job) {
+    const auto found = toolJobs_.find(id);
+    if (found == toolJobs_.end() || found->second != job || job->cancel->load() || !runtime_ || !isReady()) return;
+    if (job->enteredExecution && (!configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid() ||
+                                  !configuration_.sharedTools || !configuration_.sharedTools->isActive())) {
+        cancelHostTools(job->thread);
+        runtime_->dispatch({{"command", "interrupt"}, {"request_id", id}, {"thread_id", job->thread}});
+        return;
+    }
+    const auto status = runtime_->submit(job->result);
+    if (status == 2 && job->retries++ < 1500) {
+        QTimer::singleShot(20, this, [this, id, job] { submitHostToolResult(id, job); });
+        return;
+    }
+    // Retry only a busy result submission, never execution. Cancellation or
+    // an expired native callback cannot resurrect the call on another thread.
+    if (status != 0) job->cancel->store(true);
+    toolJobs_.erase(found);
 }

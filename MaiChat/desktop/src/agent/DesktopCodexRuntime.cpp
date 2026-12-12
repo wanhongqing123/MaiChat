@@ -204,12 +204,24 @@ bool DesktopCodexRuntime::supportsApprovals() const {
 }
 
 bool DesktopCodexRuntime::dispatch(const QJsonObject& command) {
+    return submit(command) == 0;
+}
+bool DesktopCodexRuntime::supportsHostTools() const {
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(256);
+}
+int DesktopCodexRuntime::submit(const QJsonObject& command) {
     Q_ASSERT(thread() == QThread::currentThread());
-    if (!state_ || !state_->runtime || closing_) return false;
+    if (!state_ || !state_->runtime || closing_) return 1;
     const auto bytes = QJsonDocument(command).toJson(QJsonDocument::Compact);
-    const auto kind = command.value("command").toString() == "interrupt" ? codex_agent::Runtime::DispatchKind::Interrupt
-                                                                         : codex_agent::Runtime::DispatchKind::Command;
-    return state_->runtime->dispatchJson(std::string_view(bytes.constData(), std::size_t(bytes.size())), kind);
+    const auto operation = command.value("command").toString();
+    const auto kind = operation == "interrupt"            ? codex_agent::Runtime::DispatchKind::Interrupt
+                      : operation == "complete_host_tool" ? codex_agent::Runtime::DispatchKind::ToolResult
+                                                          : codex_agent::Runtime::DispatchKind::Command;
+    // An observer may retire this QObject during the synchronous Stop signal.
+    // Keep the portable owner local; its closing gate then rejects new work.
+    const auto runtime = state_->runtime;
+    if (operation == "interrupt") emit aboutToInterrupt(command.value("thread_id").toString());
+    return runtime->submitJson(std::string_view(bytes.constData(), std::size_t(bytes.size())), kind);
 }
 
 void DesktopCodexRuntime::receive() {

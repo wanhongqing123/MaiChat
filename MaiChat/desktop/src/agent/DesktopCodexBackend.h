@@ -7,6 +7,8 @@
 #include <memory>
 #include "agent/DesktopCodexRuntime.h"
 #include "MaiConversationProtocol.h"
+#include "MaiSharedToolService.h"
+#include <map>
 
 // Account/model owner for the original in-process Codex engine. Views borrow
 // sources; changing transcript visibility never stops this owner. Configuration
@@ -22,6 +24,10 @@ public:
         QJsonObject options;
         std::shared_ptr<MaiCodexCredentialBridge> credentials;
         DesktopCodexRuntime::CredentialRoutes credentialRoutes;
+        std::shared_ptr<MaiSharedToolService> sharedTools;
+        // Host-loop-only check against the installed account owner. Never
+        // evaluate Qt/platform account state from a tool worker.
+        std::function<bool()> hostToolsOwnerValid;
     };
     explicit DesktopCodexBackend(Configuration configuration, QObject* parent = nullptr);
     ~DesktopCodexBackend() override;
@@ -63,4 +69,15 @@ private:
     void parseNext();
     void apply(Metadata metadata);
     void fail(const QString& code);
+    struct ToolJob {
+        QString thread;
+        std::shared_ptr<std::atomic<bool>> cancel;
+        QJsonObject result;
+        unsigned retries = 0;
+        bool enteredExecution = false;
+    };
+    std::map<QString, std::shared_ptr<ToolJob>> toolJobs_;
+    void startHostTool(const QString& thread, const QJsonObject& payload);
+    void submitHostToolResult(const QString& id, const std::shared_ptr<ToolJob>& job);
+    void cancelHostTools(const QString& thread = {});
 };

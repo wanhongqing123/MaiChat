@@ -41,6 +41,8 @@ public:
     bool startRouted(QJsonObject options, CredentialRoutes credentials);
     bool supportsModelConfiguration() const;
     bool dispatch(const QJsonObject& command);
+    int submit(const QJsonObject& command);
+    bool supportsHostTools() const;
     bool supportsHistory() const;
     bool supportsQuestions() const;
     bool supportsLiveSnapshot() const;
@@ -52,6 +54,7 @@ public:
     void close();
     static std::size_t pendingShutdownCount();
 signals:
+    void aboutToInterrupt(const QString& thread);
     void eventReady(const QByteArray& privateBackendEvent);
     void errorCode(const QString& code);
     void closed();
