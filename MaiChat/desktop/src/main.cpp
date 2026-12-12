@@ -4,6 +4,7 @@
 #include "ui/UiPalette.h"
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFont>
@@ -13,6 +14,7 @@
 #include <QSettings>
 #include <QPointer>
 #include <QTimer>
+#include <QTemporaryDir>
 #include <memory>
 #include <utility>
 #include <curl/curl.h>
@@ -93,6 +95,21 @@ int main(int argc, char* argv[]) {
 
     const QStringList arguments = QCoreApplication::arguments();
     const bool smokeMode = arguments.contains(QStringLiteral("--smoke"));
+    std::unique_ptr<QTemporaryDir> smokeSettings;
+    if (smokeMode) {
+        // Package startup checks must not read production settings or let the
+        // logger rotate/purge a running user's files. Windows known folders and
+        // native QSettings are not isolated merely by replacing USERPROFILE.
+        smokeSettings = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/maichat-smoke-XXXXXX"));
+        if (!smokeSettings->isValid()) return 1;
+        QStandardPaths::setTestModeEnabled(true);
+        QApplication::setOrganizationName(QStringLiteral("MaiChatSmoke"));
+        QApplication::setApplicationName(QStringLiteral("Smoke-%1-%2")
+                                            .arg(QCoreApplication::applicationPid())
+                                            .arg(QDateTime::currentMSecsSinceEpoch()));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, smokeSettings->path());
+    }
 #ifdef MAICHAT_VERSION
     QApplication::setApplicationVersion(QStringLiteral(MAICHAT_VERSION));
 #endif
@@ -170,7 +187,10 @@ int main(int argc, char* argv[]) {
 
     DesktopAuthClient auth;
     LoginDialog loginDialog(&auth);
-    if (smokeMode) QTimer::singleShot(300, &loginDialog, &QDialog::reject);
+    if (smokeMode) {
+        loginDialog.setAttribute(Qt::WA_DontShowOnScreen);
+        QTimer::singleShot(300, &loginDialog, &QDialog::reject);
+    }
     else QTimer::singleShot(0, &loginDialog, &LoginDialog::start);
     if (loginDialog.exec() != QDialog::Accepted) {
         return 0;

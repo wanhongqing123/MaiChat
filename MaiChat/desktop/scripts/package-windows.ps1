@@ -62,6 +62,21 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 
 Copy-Item $exePath (Join-Path $staging 'maichat.exe')
 
+# QLibrary loads the embedded engine explicitly, so neither windeployqt nor
+# maichat.exe's PE imports can discover this library or its executor helper.
+foreach ($nativeName in 'codex_maichat_agent.dll', 'maichat-codex-helper.exe') {
+    $source = Join-Path $exeDir $nativeName
+    $target = Join-Path $staging $nativeName
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Missing built Codex runtime: $source. Complete the normal maichat target first."
+    }
+    Copy-Item -LiteralPath $source -Destination $target -Force
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) {
+        throw "Codex runtime copy hash mismatch: $target"
+    }
+}
+
 # windeployqt 旁挂 Qt 运行时；--no-translations 减小体积
 # （应用界面文案为中文硬编码，不依赖 Qt 翻译文件）。
 # 注意：不用 --compiler-runtime——它依赖 vcvars 环境变量定位 VC 运行库，
@@ -176,7 +191,8 @@ $repositoryRoot = (Resolve-Path (Join-Path $projectRoot '..\..')).Path
 $licenseTargetDir = Join-Path $staging 'ThirdPartyLicenses'
 New-Item -ItemType Directory -Force $licenseTargetDir | Out-Null
 foreach ($licenseName in 'QUIRC_LICENSE', 'QPDF_LICENSE.txt', 'QPDF_NOTICE.md',
-    'CODEX_SHELL_LICENSE.txt', 'CODEX_SHELL_NOTICE.txt') {
+    'CODEX_SHELL_LICENSE.txt', 'CODEX_SHELL_NOTICE.txt',
+    'CODEX_LICENSE', 'CODEX_NOTICE', 'CODEX_CRATES.json', 'CODEX_THIRD_PARTY_NOTICES.txt') {
     $licenseSource = Join-Path $exeDir "ThirdPartyLicenses\$licenseName"
     if (-not (Test-Path -LiteralPath $licenseSource -PathType Leaf)) {
         throw "第三方许可缺失：$licenseSource"
@@ -315,7 +331,7 @@ if (-not $linkerLine) { throw "CMakeCache.txt 里没有 CMAKE_LINKER，无法检
 $linkerPath = $linkerLine.Matches[0].Groups[1].Value
 $dumpbin = Join-Path (Split-Path -Parent $linkerPath) 'dumpbin.exe'
 & (Join-Path $PSScriptRoot 'verify-windows-runtime.ps1') `
-    -AppDir $staging -DumpbinPath $dumpbin
+    -AppDir $staging -DumpbinPath $dumpbin -RequireCodex
 
 if ($SkipZip) {
     Write-Host ""

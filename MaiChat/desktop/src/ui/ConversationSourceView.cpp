@@ -28,6 +28,7 @@
 #include <map>
 #include <tuple>
 #include <algorithm>
+#include <optional>
 
 namespace {
 QString text(const std::string& value) {
@@ -398,6 +399,19 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
             ++it;
         }
     }
+    // The requested page becomes active, so remove it from the inactive budget
+    // before pruning the enlarged inactive set. Otherwise a five-page rotation
+    // evicts the very page selected for restoration. Account/age checks above
+    // still apply, and a null source must not consume a cached page.
+    std::optional<State::RetainedPage> requested;
+    const State::PageKey requestedKey{identity.backendId, identity.accountId, identity.conversationId};
+    if (source) {
+        if (auto found = state_->pages.find(requestedKey); found != state_->pages.end()) {
+            bytes -= found->second.cost;
+            requested.emplace(std::move(found->second));
+            state_->pages.erase(found);
+        }
+    }
     while (!state_->pages.empty() && (state_->pages.size() > 4 || bytes > 16 * 1024 * 1024)) {
         auto oldest = std::min_element(state_->pages.begin(), state_->pages.end(),
                                        [](const auto& a, const auto& b) { return a.second.serial < b.second.serial; });
@@ -434,11 +448,9 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     const auto& selected = state_->scope.identity;
     state_->editor->setPlainText(state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}]);
     if (!state_->source) return;
-    const State::PageKey next{selected.backendId, selected.accountId, selected.conversationId};
     state_->restoringHistory = false;
-    if (auto found = state_->pages.find(next); found != state_->pages.end()) {
-        auto saved = std::move(found->second);
-        state_->pages.erase(found);
+    if (requested) {
+        auto saved = std::move(*requested);
         state_->rows = std::move(saved.rows);
         state_->order = std::move(saved.order);
         state_->messages = std::move(saved.messages);
