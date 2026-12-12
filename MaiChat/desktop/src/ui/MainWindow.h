@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ui/ConversationMessageView.h"
+#include "MaiCodexCredentialBridge.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -78,8 +79,6 @@ class DesktopPasswordChangeRequests;
 struct MaiCloudVod;
 
 class ConversationHistoryTrigger;
-
-class MaiCodexCredentialBridge;
 
 class MainWindow final : public QMainWindow {
 public:
