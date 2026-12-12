@@ -1,6 +1,7 @@
 // 文件作用：把 Agent 工具调用转发给移动端宿主，并管理处理器注册、并发调用与释放。
 // 调用边界：由 MaiChat 媒体或 Agent 宿主调用；平台资源在停止或失败时须正确释放。
 #include "MaiMobileHostTools.h"
+#include "MaiMobileToolInvocation.h"
 #include "MaiChangePasswordTool.h"
 #include "MaiPortraitHostTools.h"
 #include "MaiAccountTools.h"
@@ -27,18 +28,34 @@
 using Json = nlohmann::json;
 
 class MaiMobileHostDispatcher {
+    struct CallGuard {
+        MaiMobileHostDispatcher* owner;
+        bool entered = false;
+        std::shared_ptr<MaiMobileToolInvocation> ticket;
+        const char* response = nullptr;
+        void* context = nullptr;
+        MaiMobileHostToolResponseFree responseFree = nullptr;
+        ~CallGuard() {
+            if (response && responseFree) responseFree(context, response);
+            if (ticket) ticket->finish();
+            if (entered) {
+                std::lock_guard<std::mutex> lock(owner->mMutex);
+                --owner->mActiveCalls;
+            }
+        }
+    };
+
 public:
     ~MaiMobileHostDispatcher() {
         clear();
     }
 
-    bool set(void* context, MaiMobileHostToolHandler handler,
-             MaiMobileHostToolResponseFree responseFree,
-             MaiMobileHostToolContextRelease contextRelease) {
-        if (handler == nullptr && context != nullptr) return false;
-        if ((handler == nullptr) != (responseFree == nullptr) ||
-            (handler == nullptr) != (contextRelease == nullptr))
-            return false;
+    bool set(void* context, MaiMobileHostToolHandler handler, MaiMobileHostToolResponseFree responseFree,
+             MaiMobileHostToolContextRelease contextRelease, MaiMobileHostToolHandlerV2 handlerV2 = nullptr) {
+        const bool hasHandler = handler || handlerV2;
+        if ((!hasHandler && context != nullptr) || (handler && handlerV2)) return false;
+        if (hasHandler != (responseFree != nullptr) || hasHandler != (contextRelease != nullptr)) return false;
+        auto nextBinding = std::make_shared<std::atomic<bool>>(hasHandler);
         void* previousContext = nullptr;
         MaiMobileHostToolContextRelease previousRelease = nullptr;
         {
@@ -47,7 +64,10 @@ public:
             previousContext = mContext;
             previousRelease = mContextRelease;
             mContext = context;
+            mBinding->store(false);
+            mBinding = std::move(nextBinding);
             mHandler = handler;
+            mHandlerV2 = handlerV2;
             mResponseFree = responseFree;
             mContextRelease = contextRelease;
         }
@@ -57,61 +77,77 @@ public:
 
     // 先在锁内固定宿主回调和上下文，再解锁执行；宿主可能回调 Agent，不能持锁跨越边界。
     // 归还宿主响应后统一解析结果，并把协议错误映射为 Agent 可识别的失败类型。
-    MaiToolResult call(const std::string& toolName, const std::string& argumentsJson) {
+    MaiToolResult call(const std::string& toolName, const std::string& argumentsJson,
+                       const MaiToolContext* toolContext = nullptr) {
         void* context = nullptr;
         MaiMobileHostToolHandler handler = nullptr;
+        MaiMobileHostToolHandlerV2 handlerV2 = nullptr;
+        std::shared_ptr<std::atomic<bool>> binding;
+        CallGuard guard{this};
         MaiMobileHostToolResponseFree responseFree = nullptr;
         {
             std::lock_guard<std::mutex> lock(mMutex);
-            if (mHandler == nullptr)
+            if ((!mHandler && !mHandlerV2) || !mBinding->load())
                 return MaiToolResult::failure(MaiErrorCode::NotConfigured,
                                               "the MaiChat host tool handler is not registered");
             ++mActiveCalls;
+            guard.entered = true;
+            binding = mBinding;
             context = mContext;
             handler = mHandler;
+            handlerV2 = mHandlerV2;
             responseFree = mResponseFree;
         }
 
-        const char* response = handler(context, toolName.c_str(), argumentsJson.c_str());
-        std::string responseJson;
-        if (response != nullptr) responseJson = response;
-        if (response != nullptr) responseFree(context, response);
-        {
-            std::lock_guard<std::mutex> lock(mMutex);
-            --mActiveCalls;
-        }
+        guard.context = context;
+        guard.responseFree = responseFree;
+        guard.ticket = MaiMobileToolInvocation::create(toolContext, std::move(binding));
+        if (!guard.ticket->isCurrent())
+            return MaiToolResult::failure(MaiErrorCode::Canceled, "The host invocation was canceled.");
+        guard.response = handlerV2
+                             ? handlerV2(context, toolName.c_str(), argumentsJson.c_str(), guard.ticket->json().c_str())
+                             : handler(context, toolName.c_str(), argumentsJson.c_str());
+        const std::string responseJson = guard.response ? guard.response : "";
         if (responseJson.empty())
-            return MaiToolResult::failure(MaiErrorCode::Internal,
-                                          "the MaiChat host returned an empty response");
+            return MaiToolResult::failure(MaiErrorCode::Internal, "the MaiChat host returned an empty response");
         try {
             const Json parsed = Json::parse(responseJson);
             const bool success = parsed.value("ok", parsed.value("success", false));
             if (!success) {
                 const std::string code = parsed.value("errorCode", "internal");
                 MaiErrorCode errorCode = MaiErrorCode::Internal;
-                if (code == "invalid_input") errorCode = MaiErrorCode::InvalidInput;
-                else if (code == "busy") errorCode = MaiErrorCode::Busy;
-                else if (code == "not_found") errorCode = MaiErrorCode::NotFound;
-                else if (code == "not_configured") errorCode = MaiErrorCode::NotConfigured;
-                else if (code == "not_supported") errorCode = MaiErrorCode::NotSupported;
-                else if (code == "canceled") errorCode = MaiErrorCode::Canceled;
-                else if (code == "network") errorCode = MaiErrorCode::Network;
-                else if (code == "protocol") errorCode = MaiErrorCode::Protocol;
+                if (code == "invalid_input")
+                    errorCode = MaiErrorCode::InvalidInput;
+                else if (code == "busy")
+                    errorCode = MaiErrorCode::Busy;
+                else if (code == "not_found")
+                    errorCode = MaiErrorCode::NotFound;
+                else if (code == "not_configured")
+                    errorCode = MaiErrorCode::NotConfigured;
+                else if (code == "not_supported")
+                    errorCode = MaiErrorCode::NotSupported;
+                else if (code == "canceled")
+                    errorCode = MaiErrorCode::Canceled;
+                else if (code == "network")
+                    errorCode = MaiErrorCode::Network;
+                else if (code == "protocol")
+                    errorCode = MaiErrorCode::Protocol;
                 return MaiToolResult::failure(
-                    errorCode, parsed.value("error", parsed.value(
-                        "errorMessage", "the MaiChat host tool failed")));
+                    errorCode, parsed.value("error", parsed.value("errorMessage", "the MaiChat host tool failed")));
             }
             if (!parsed.contains("output"))
-                return MaiToolResult::failure(MaiErrorCode::Protocol,
-                                              "the MaiChat host response has no output");
-            return MaiToolResult::success(parsed["output"].is_string()
-                                              ? parsed["output"].get<std::string>()
-                                              : parsed["output"].dump());
+                return MaiToolResult::failure(MaiErrorCode::Protocol, "the MaiChat host response has no output");
+            return MaiToolResult::success(parsed["output"].is_string() ? parsed["output"].get<std::string>()
+                                                                       : parsed["output"].dump());
         } catch (const std::exception& error) {
             return MaiToolResult::failure(MaiErrorCode::Protocol,
-                                          std::string("invalid MaiChat host response: ") +
-                                              error.what());
+                                          std::string("invalid MaiChat host response: ") + error.what());
         }
+    }
+
+    void revoke() {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mBinding->store(false);
     }
 
     void clear() {
@@ -119,11 +155,13 @@ public:
         MaiMobileHostToolContextRelease contextRelease = nullptr;
         {
             std::lock_guard<std::mutex> lock(mMutex);
+            mBinding->store(false);
             if (mActiveCalls != 0) return;
             context = mContext;
             contextRelease = mContextRelease;
             mContext = nullptr;
             mHandler = nullptr;
+            mHandlerV2 = nullptr;
             mResponseFree = nullptr;
             mContextRelease = nullptr;
         }
@@ -134,6 +172,8 @@ private:
     std::mutex mMutex;
     void* mContext = nullptr;
     MaiMobileHostToolHandler mHandler = nullptr;
+    MaiMobileHostToolHandlerV2 mHandlerV2 = nullptr;
+    std::shared_ptr<std::atomic<bool>> mBinding = std::make_shared<std::atomic<bool>>(false);
     MaiMobileHostToolResponseFree mResponseFree = nullptr;
     MaiMobileHostToolContextRelease mContextRelease = nullptr;
     int mActiveCalls = 0;
@@ -600,7 +640,7 @@ public:
             if (context.isCanceled())
                 return observed(MaiToolResult::failure(MaiErrorCode::Canceled,
                                                        "message history query was canceled"), false);
-            MaiToolResult result = mDispatcher->call(mName, argumentsJson);
+            MaiToolResult result = mDispatcher->call(mName, argumentsJson, &context);
             if (context.isCanceled())
                 return observed(MaiToolResult::failure(MaiErrorCode::Canceled,
                                                        "message history query was canceled"), true);
@@ -625,7 +665,7 @@ public:
                         "or library permission is needed for that file.");
             }
         }
-        return mDispatcher->call(mName, argumentsJson);
+        return mDispatcher->call(mName, argumentsJson, &context);
     }
 
 private:
@@ -977,26 +1017,37 @@ std::shared_ptr<MaiMobileHostDispatcher> makeMaiMobileHostDispatcher() {
     return std::make_shared<MaiMobileHostDispatcher>();
 }
 
-bool setMaiMobileHostToolHandler(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher,
-                                 void* context, MaiMobileHostToolHandler handler,
-                                 MaiMobileHostToolResponseFree responseFree,
+bool setMaiMobileHostToolHandler(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher, void* context,
+                                 MaiMobileHostToolHandler handler, MaiMobileHostToolResponseFree responseFree,
                                  MaiMobileHostToolContextRelease contextRelease) {
     return dispatcher->set(context, handler, responseFree, contextRelease);
+}
+
+bool setMaiMobileHostToolHandlerV2(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher, void* context,
+                                   MaiMobileHostToolHandlerV2 handler, MaiMobileHostToolResponseFree responseFree,
+                                   MaiMobileHostToolContextRelease contextRelease) {
+    return dispatcher && dispatcher->set(context, nullptr, responseFree, contextRelease, handler);
+}
+void revokeMaiMobileHostToolHandler(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher) {
+    if (dispatcher) dispatcher->revoke();
 }
 
 void clearMaiMobileHostToolHandler(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher) {
     dispatcher->clear();
 }
 
-MaiToolResult callMaiMobileHostTool(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher,
-                                   const std::string& name, const std::string& argumentsJson) {
+MaiToolResult callMaiMobileHostTool(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher, const std::string& name,
+                                    const std::string& argumentsJson) {
     return dispatcher->call(name, argumentsJson);
 }
 
-void addMaiMobileHostTool(MaiToolRegistry& tools, const char* name, const char* description,
-                          const char* schema,
-                          const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher,
-                          bool approval) {
+MaiToolResult callMaiMobileHostTool(const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher, const std::string& name,
+                                    const std::string& argumentsJson, const MaiToolContext& context) {
+    return dispatcher->call(name, argumentsJson, &context);
+}
+
+void addMaiMobileHostTool(MaiToolRegistry& tools, const char* name, const char* description, const char* schema,
+                          const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher, bool approval) {
     tools.add(std::make_unique<MaiMobileHostTool>(name, description, schema, dispatcher, approval));
 }
 
@@ -1004,8 +1055,8 @@ void addMaiMobileHostTool(MaiToolRegistry& tools, const char* name, const char* 
 // 具有外部副作用的入口要求审批，注册时不能因同组只读工具而放宽权限。
 void registerMaiChatHostTools(MaiToolRegistry& tools,
                               const std::shared_ptr<MaiMobileHostDispatcher>& dispatcher) {
-    tools.add(makeMaiCurrentAccountTool([dispatcher](const std::string& arguments, const MaiToolContext&) {
-        return callMaiMobileHostTool(dispatcher, "maichat_get_current_account", arguments);
+    tools.add(makeMaiCurrentAccountTool([dispatcher](const std::string& arguments, const MaiToolContext& context) {
+        return callMaiMobileHostTool(dispatcher, "maichat_get_current_account", arguments, context);
     }));
     tools.add(makeMaiSetAvatarTool(
         [dispatcher](const std::string& arguments, const MaiToolContext&) {
