@@ -43,6 +43,7 @@ private final class OwnedMetadataSDKMessage: V2TIMMessage, @unchecked Sendable {
 
 @MainActor
 private final class SessionBindingTestIMClient: RemoteIMClient {
+    var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)?
     var toolHistoryLoader: ((String, Int, String?) async throws -> RemoteIMToolHistoryPage)?
     func toolHistory(peerUserID: String, count: Int, beforeRemoteID: String?) async throws -> RemoteIMToolHistoryPage {
         if let toolHistoryLoader { return try await toolHistoryLoader(peerUserID, count, beforeRemoteID) }
@@ -510,12 +511,49 @@ struct IMSessionBindingUITestRoot: View {
 @MainActor
 private final class OwnedHistoryReadGate: ObservableObject {
     @Published var calls = 0
+    // Hold the page independently of SDK traffic so opening a different chat
+    // or returning to the same chat exercises the real navigation lifetime.
+    @Published var localReads = 0
+    @Published var committed = 0
+    // Send owned data through the ordinary SDK callback, reducer and SQLite
+    // writer while a different conversation's first local page is held.
+    func streamTools(_ client: SessionBindingTestIMClient, account: String) async throws {
+        guard let receive = client.onIncomingToolFrame else { return }
+        for i in 1...150 {
+            try await Task.sleep(for: .milliseconds(70))
+            let id = "owned-call-\(i)"
+            let event: [String: Any] = ["protocolVersion": 1, "provider": "codex", "sessionId": "owned-source",
+                "threadId": "owned-thread", "turnId": "owned-turn", "itemId": id, "messageId": id,
+                "toolType": "commandExecution", "kind": "tool_completed", "sequence": 1,
+                "truncated": false, "originalBytes": 0,
+                "item": ["id": id, "type": "commandExecution", "command": "owned", "status": "completed",
+                         "aggregatedOutput": "owned output", "exitCode": 0]]
+            let bytes = try JSONSerialization.data(withJSONObject: event)
+            let frame: [String: Any] = ["namespace": "multi-ai-code-tool", "version": 1,
+                "transferId": id, "sourceSessionId": "owned-source", "partIndex": 0,
+                "partCount": 1, "data": bytes.base64EncodedString()]
+            let raw = String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self)
+            let receipt = await receive(.init(accountTag: account, fromUserID: "sim-tool", frameJSON: raw,
+                                              remoteID: id, createdAt: Date(), isHistory: false))
+            guard receipt.recognized && receipt.persisted else { return }
+            if i == 1 || i == 150 { committed = i }
+        }
+    }
+
+    private var localWaiters: [CheckedContinuation<Void, Never>] = []
+    func holdFirstPeer(_ peer: String) async {
+        guard peer == "sim-friend-a" else { return }
+        localReads += 1
+        await withCheckedContinuation { localWaiters.append($0) }
+    }
     private var pending: CheckedContinuation<RemoteIMToolHistoryPage, Never>?
     func read() async -> RemoteIMToolHistoryPage {
         calls += 1
         return await withCheckedContinuation { pending = $0 }
     }
     func release() {
+        localWaiters.forEach { $0.resume() }
+        localWaiters.removeAll()
         pending?.resume(returning: .init(nextCursor: nil, hasMore: false, scannedCount: 0)); pending = nil
     }
 }
@@ -523,21 +561,44 @@ private final class OwnedHistoryReadGate: ObservableObject {
 struct OwnedLocalHistoryNavigationUITestRoot: View {
     @StateObject private var appState: RemoteIMAppState
     @StateObject private var gate: OwnedHistoryReadGate
+    private let client: SessionBindingTestIMClient
     init() {
         let gate = OwnedHistoryReadGate(), client = SessionBindingTestIMClient()
+        self.client = client
         client.toolHistoryLoader = { _, _, _ in await gate.read() }
         _gate = StateObject(wrappedValue: gate)
-        _appState = StateObject(wrappedValue: RemoteIMAppState(client: client, loadedSettings: .empty))
+        let id = UUID().uuidString
+        let state = RemoteIMAppState(settingsStore: LocalSettingsStore(defaults: UserDefaults(suiteName: id)!),
+            historyStore: LocalChatHistoryStore(baseDirectoryURL: FileManager.default.temporaryDirectory.appendingPathComponent(id)),
+            client: client, loadedSettings: .empty)
+        if ProcessInfo.processInfo.arguments.contains("--owned-hold-local-page") {
+            state.beforeOwnedInitialPage = { peer in await gate.holdFirstPeer(peer) }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--owned-fail-first-read") {
+            state.beforeOwnedInitialPage = { peer in
+                guard gate.localReads == 0 else { return }
+                await gate.holdFirstPeer(peer)
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
+        _appState = StateObject(wrappedValue: state)
     }
     var body: some View {
         RootView().environmentObject(appState)
             .safeAreaInset(edge: .top) {
                 HStack {
+                    Text(String(gate.committed)).accessibilityIdentifier("owned-committed")
+                    Text("Local").accessibilityIdentifier("owned-local-reads").accessibilityValue(String(gate.localReads))
                     Text("SDK reads").accessibilityIdentifier("owned-history-sdk-reads").accessibilityValue(String(gate.calls))
                     Button("Release owned SDK") { gate.release() }.accessibilityIdentifier("owned-history-release")
                 }
             }
-            .task { appState.configureOwnedLocalHistoryNavigationForUITest() }
+            .task {
+                appState.configureOwnedLocalHistoryNavigationForUITest()
+                if ProcessInfo.processInfo.arguments.contains("--owned-hold-local-page") {
+                    try? await gate.streamTools(client, account: appState.remoteDiagnosticsAccountTag)
+                }
+            }
     }
 }
 // Real local SQLite pages; only the owned read delay is controlled. The exact

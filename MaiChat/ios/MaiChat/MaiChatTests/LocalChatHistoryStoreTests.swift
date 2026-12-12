@@ -45,6 +45,72 @@ final class LocalChatHistoryStoreTests: XCTestCase {
             sdkAppID: 1_600_148_979, ownerUserID: owner)
     }
 
+    // An unrelated SDK custom object must not acquire a writer or invalidate
+    // a partial transfer, even when another connection holds BEGIN IMMEDIATE.
+    func testActivityBypassesToolWriterWhileBusy() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let frames = try ownedToolFrames(parts: 2)
+        XCTAssertEqual(try ingestOwnedTool(frames[0], into: store).status, "partial")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("messages.sqlite3").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+        for _ in 0..<32 {
+            let result = try ingestOwnedTool(#"{"namespace":"owned-activity"}"#, into: store)
+            XCTAssertEqual(result.status, "not_tool")
+            XCTAssertFalse(result.applied || result.inserted)
+        }
+        XCTAssertEqual(sqlite3_exec(db, "ROLLBACK", nil, nil, nil), SQLITE_OK)
+        XCTAssertTrue(try ingestOwnedTool(frames[1], into: store).inserted)
+    }
+
+    func testOnlyConfirmedOtherCustomObjectsBypassTheReducer() throws {
+        XCTAssertTrue(LocalChatHistoryStore.isNonToolFrame(#"{"namespace":"multi-ai-code-activity"}"#))
+        XCTAssertFalse(LocalChatHistoryStore.isNonToolFrame(try ownedToolFrames()[0]))
+        XCTAssertFalse(LocalChatHistoryStore.isNonToolFrame(#"{"namespace":"multi-ai-code-\u0074ool"}"#))
+        XCTAssertFalse(LocalChatHistoryStore.isNonToolFrame("not JSON"))
+        XCTAssertFalse(LocalChatHistoryStore.isNonToolFrame("[]"))
+        XCTAssertFalse(LocalChatHistoryStore.isNonToolFrame("{}" + String(repeating: " ", count: 8192)))
+    }
+
+    func testLateMultipartDeltaAfterRestartCannotReopenCompletedCard() throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let finish = try ownedToolFrames(kind: "tool_completed", sequence: 2, output: "closed")[0]
+        let stored = try ingestOwnedTool(finish, into: LocalChatHistoryStore(baseDirectoryURL: root))
+        let late = try ownedToolFrames(kind: "tool_output_delta", sequence: 3, transfer: "late", parts: 2)
+        XCTAssertEqual(try ingestOwnedTool(late[0], into: LocalChatHistoryStore(baseDirectoryURL: root)).status, "partial")
+        let reopened = LocalChatHistoryStore(baseDirectoryURL: root)
+        let ignored = try ingestOwnedTool(late[1], into: reopened)
+        XCTAssertEqual(ignored.status, "ignored")
+        XCTAssertFalse(ignored.applied || ignored.inserted)
+        let page = try reopened.loadConversationPage(sdkAppID: 1_600_148_979, ownerUserID: "ios-master",
+                                                     peerUserID: "target", before: nil, limit: 20)
+        XCTAssertEqual(page.messages.count, 1)
+        XCTAssertEqual(page.messages.first?.id, stored.message?.id)
+        XCTAssertEqual(page.messages.first?.toolCard?.output, "closed")
+    }
+
+    func testBackgroundToolWriterSurvivesBriefContention() async throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = LocalChatHistoryStore(baseDirectoryURL: root).makePersistence()
+        try await writer.prepareDatabase()
+        let frame = try ownedToolFrames()[0]
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("messages.sqlite3").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+        async let received = writer.ingestToolFrame(frameJSON: frame, peerUserID: "target", remoteID: nil,
+            createdAt: Date(), nowMs: 1200, sdkAppID: 1_600_148_979, ownerUserID: "ios-master")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(sqlite3_exec(db, "ROLLBACK", nil, nil, nil), SQLITE_OK)
+        let result = try await received
+        XCTAssertTrue(result.inserted && result.applied)
+    }
+
     func testToolFrameUpdatesUseOneStableRowAndKeepTerminalSequenceAcrossRestart() throws {
         let root = makeTemporaryDirectoryURL()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -238,11 +304,13 @@ final class LocalChatHistoryStoreTests: XCTestCase {
                 createdAt: Date(timeIntervalSince1970: 200 + Double(index)))
         }
         try persist(newer, in: store)
+        let began = ProcessInfo.processInfo.systemUptime
         let result = try ingestOwnedTool(ownedToolFrames(kind: "tool_output_delta", sequence: 2,
             transfer: "owned-suffix", output: "suffix")[0], into: LocalChatHistoryStore(baseDirectoryURL: root))
         XCTAssertTrue(result.applied)
         XCTAssertFalse(result.inserted)
         XCTAssertEqual(result.message?.id, baseline.id)
+        print("owned 4096 tool cold delta ms", (ProcessInfo.processInfo.systemUptime - began) * 1000)
         XCTAssertEqual(result.message?.toolCard?.output, "prefixsuffix")
     }
 

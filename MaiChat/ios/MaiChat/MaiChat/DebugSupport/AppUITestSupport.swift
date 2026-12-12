@@ -1059,6 +1059,11 @@ private struct MaiChatSimulatorUITestEntry: View {
                         ProcessInfo.processInfo.arguments.contains("--im-large-history-ui-test") ||
                         ProcessInfo.processInfo.arguments.contains("--im-search-focus-ui-test") {
                 ChatLandscapeUITestRoot()
+#if targetEnvironment(simulator)
+                    // Use the same scene request as the header tests. Simulated gravity alone
+                    // does not reliably rotate an already running iOS 26 scene.
+                    .background(OwnedSceneOrientationFixture())
+#endif
             } else {
                 AIAssistantUITestRoot()
             }

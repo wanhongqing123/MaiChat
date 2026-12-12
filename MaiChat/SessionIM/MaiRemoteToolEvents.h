@@ -35,6 +35,9 @@ public:
     MaiRemoteToolEvents(const MaiRemoteToolEvents&) = delete;
     MaiRemoteToolEvents& operator=(const MaiRemoteToolEvents&) = delete;
 
+    // 只对能明确判定为其他 namespace 的合法对象返回 true。其余仍由 processFrame 校验。
+    static bool isNonToolFrame(const char* bytes, std::size_t length) noexcept;
+
     // 仅 Updated 返回规范卡片 JSON；Partial/重复/无效帧不得新增聊天行或计未读。
     // frameJson 是 Tencent custom data 的原始 UTF-8，不是普通文本/Markdown。
     Result processFrame(const std::string& scopeKey, const std::string& peerId,

@@ -491,7 +491,6 @@ struct ChatView: View {
     let showScanQRCode: () -> Void
     let bottomBar: AnyView
     @State private var searchTargetMessageID: UUID?
-    @State private var preparedContactID: String?
     @State private var isMessageActionsOpen = false
     @StateObject private var landscapeArrival = ChatNavigationArrival()
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -542,23 +541,13 @@ struct ChatView: View {
         // Keep the navigation canvas stable; only headers and composers use
         // translucent color. Message surfaces do not extend into safe areas.
         .background(AppAppearance.page, ignoresSafeAreaEdges: [.top, .bottom])
-        .task(id: activeContact?.userID) {
-            guard let contact = activeContact else {
-                preparedContactID = nil
-                return
-            }
-            // 先读取本地首屏历史，再创建并推入聊天页；
-            // 否则会先闪过摘要行，再被首屏消息替换。
-            await appState.loadInitialMessages(with: contact.userID)
-            guard !Task.isCancelled, activeContact?.userID == contact.userID else { return }
-            preparedContactID = contact.userID
-        }
         .onChange(of: appState.groups.map(\.groupID)) { joinedGroupIDs in
             guard let activeGroup,
                   !joinedGroupIDs.contains(activeGroup.groupID) else { return }
             self.activeGroup = nil
         }
         .onChange(of: appState.chatState.ownerUserID) { _ in
+            activeContact = nil
             activeGroup = nil
         }
     }
@@ -617,8 +606,8 @@ struct ChatView: View {
 
     private var canPresentContact: Bool {
         guard let contact = activeContact else { return false }
-        return preparedContactID == contact.userID &&
-            !appState.isLoadingInitialMessages(with: contact.userID)
+        // 导航只跟随当前选择。历史队列即使一直没有返回，仍能进入、返回或换人。
+        return RemoteIMPeerPolicy.isValidPeer(userID: contact.userID, ownerUserID: appState.chatState.ownerUserID)
     }
 
     private var canPresentGroup: Bool {
@@ -637,7 +626,7 @@ struct ChatView: View {
             activeContact: $activeContact,
             searchTargetMessageID: searchTargetMessageID,
             showRemoteDesktop: showRemoteDesktop
-        ).environmentObject(appState))
+        ).id(activeContact.userID).environmentObject(appState))
     }
 }
 
@@ -1156,18 +1145,20 @@ private struct ConversationListView: View {
     @State private var pendingClearHistoryContact: RemoteIMContact?
 
     var body: some View {
+        // 一次更新只排序一次，工具连续到达时不为同一组列表重复构造日期表。
+        let conversations = sortedConversations
         ZStack {
             VStack(spacing: 0) {
                 List {
                     Group {
-                        if sortedConversations.isEmpty {
+                        if conversations.isEmpty {
                             EmptyConversationListView()
                                 .padding(.top, 96)
                                 .listRowInsets(EdgeInsets())
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(RemoteIMStyle.panelBackground)
                         } else {
-                            ForEach(sortedConversations) { item in
+                            ForEach(conversations) { item in
                                 switch item {
                                 case let .contact(contact): conversationButton(contact)
                                 case let .group(group): groupConversationButton(group)
@@ -2179,6 +2170,22 @@ private struct ChatDetailView: View {
                 )
                 .id(contact.userID)
                 .safeAreaInset(edge: .top, spacing: 0) {
+                    // 在标题栏下预留重试位置，保留已有消息和输入框，不拦截返回手势。
+                    if appState.initialHistoryFailed(with: contact.userID) {
+                        Button("历史消息加载失败，点此重试") {
+                            Task { await appState.loadInitialMessages(with: contact.userID) }
+                        }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("im-history-retry")
+                    } else if appState.isLoadingInitialMessages(with: contact.userID),
+                              appState.chatState.messageCount(with: contact.userID) == 0 {
+                        ProgressView("正在加载消息")
+                            .accessibilityIdentifier("im-history-loading")
+                            .padding()
+                            .allowsHitTesting(false)
+                    }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
                     ChatDetailHeader(
                         contact: contact,
                         activeContact: $activeContact,
@@ -2315,6 +2322,7 @@ private struct ChatDetailView: View {
         .task(id: contact.userID) {
             let startedAt = ProcessInfo.processInfo.systemUptime
             await appState.loadInitialMessages(with: contact.userID)
+            guard !Task.isCancelled, !appState.initialHistoryFailed(with: contact.userID) else { return }
             let elapsed = max(ProcessInfo.processInfo.systemUptime - startedAt, 0)
             AppDiagnosticLog.shared.record(
                 level: .info,
@@ -2949,7 +2957,15 @@ private final class RemoteIMToolHeaderPosition {
     final class Snapshot {
         weak var scrollView: UIScrollView?
         let viewportTop: CGFloat
-        init(scrollView: UIScrollView, viewportTop: CGFloat) {
+        var alignment: UnitPoint {
+            guard let scrollView else { return .top }
+            let inset = scrollView.adjustedContentInset
+            let range = scrollView.bounds.height - inset.top - inset.bottom - headerHeight
+            return UnitPoint(x: 0.5, y: min(1, max(0, (viewportTop - inset.top) / max(1, range))))
+        }
+        let headerHeight: CGFloat
+        init(scrollView: UIScrollView, viewportTop: CGFloat, headerHeight: CGFloat) {
+            self.headerHeight = headerHeight
             self.scrollView = scrollView
             self.viewportTop = viewportTop
         }
@@ -2970,7 +2986,7 @@ private final class RemoteIMToolHeaderPosition {
     func capture() -> Snapshot? {
         guard let marker, let scrollView else { return nil }
         let top = marker.convert(.zero, to: scrollView).y - scrollView.contentOffset.y
-        return Snapshot(scrollView: scrollView, viewportTop: top)
+        return Snapshot(scrollView: scrollView, viewportTop: top, headerHeight: marker.bounds.height)
     }
 
     func restore(_ snapshot: Snapshot?) {
@@ -3033,6 +3049,8 @@ private struct MessageListView: View {
     @State private var expandedToolMessageIDs = Set<UUID>()
     @State private var toolCardPresentations: [UUID: RemoteIMToolCardPresentation] = [:]
     @StateObject private var toolHeaderPositions = RemoteIMToolHeaderPositions()
+    @State private var pendingToolAnchor: (position: RemoteIMToolHeaderPosition,
+        snapshot: RemoteIMToolHeaderPosition.Snapshot?, headerID: UUID, generation: Int)?
 
     @EnvironmentObject private var navigationArrival: ChatNavigationArrival
     @State private var lastLoggedHistoryCount = -1
@@ -3212,6 +3230,24 @@ private struct MessageListView: View {
                     }
                 }
             }
+            .onChange(of: expandedToolMessageIDs) { _ in
+                // 补齐历史后，组首 UUID 和位置标记都可能更换。等展开状态进入
+                // 新一轮布局才恢复，避免在旧的短列表上把偏移量截为零。
+                guard let anchor = pendingToolAnchor else { return }
+                pendingToolAnchor = nil
+                DispatchQueue.main.async {
+                    guard isVisible, scrollIntent.isCurrent(anchor.generation) else { return }
+                    // SwiftUI 也要锚定补齐后的标题。仅设置 UIKit 偏移会被短页
+                    // 首次变为可滚动时的默认底部位置覆盖。
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        proxy.scrollTo("tool-group-header-" + anchor.headerID.uuidString,
+                                       anchor: anchor.snapshot?.alignment ?? .top)
+                    }
+                    anchor.position.restore(anchor.snapshot)
+                }
+            }
             .onChange(of: messages.count) { _ in
                 recordHistoryLayout()
                 guard isVisible, !scrollIntent.userBrowsedHistory,
@@ -3319,22 +3355,16 @@ private struct MessageListView: View {
         let position = toolHeaderPositions.position(for: group)
         let snapshot = position.capture()
         if isToolGroupExpanded(group) {
+            pendingToolAnchor = (position, snapshot, group.id, generation)
             expandedToolMessageIDs.subtract(members)
-            DispatchQueue.main.async {
-                guard isVisible, scrollIntent.isCurrent(generation) else { return }
-                position.restore(snapshot)
-            }
             return
         }
         guard let first = group.messages.first else { return }
         // 已知run只开放内存窗口，展开反馈同步完成；滚动校正失效不能取消用户的展开意图。
         appState.revealToolRun(containing: first.id, with: peerUserID)
         let current = toolGroup(containing: first.id)
+        pendingToolAnchor = (position, snapshot, current?.id ?? group.id, generation)
         expandedToolMessageIDs.formUnion(current?.messages.map(\.id) ?? group.messages.map(\.id))
-        DispatchQueue.main.async {
-            guard isVisible, scrollIntent.isCurrent(generation) else { return }
-            position.restore(snapshot)
-        }
     }
 
     private func toolGroup(containing messageID: UUID) -> RemoteIMToolMessageGroup? {

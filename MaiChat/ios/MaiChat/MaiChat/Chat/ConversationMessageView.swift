@@ -126,7 +126,12 @@ struct ConversationMessageView: View {
                             ? RemoteIMStyle.outgoingBubbleBackground : .clear,
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 if value.deliveryFailed {
-                    Button { if actions.isCurrent() { actions.retry?() } } label: { StatusIcon(status: .failed) }
+                    // Keep the small status glyph, but restore the full retry touch target.
+                    Button { if actions.isCurrent() { actions.retry?() } } label: {
+                        StatusIcon(status: .failed)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
                         .buttonStyle(.plain).disabled(actions.retry == nil)
                         .accessibilityIdentifier("im-message-retry-" + value.id)
                 }

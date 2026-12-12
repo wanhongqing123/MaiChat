@@ -597,6 +597,12 @@ final class LocalChatHistoryStore {
         return String(decoding: data, as: UTF8.self)
     }
 
+    // 只跳过 Core 确认的其他自定义消息。畸形或超限输入仍走原校验和回执路径。
+    static func isNonToolFrame(_ frame: String) -> Bool {
+        let length = frame.utf8.count
+        return frame.withCString { maiRemoteToolEventsIsNonToolFrame($0, length) == 1 }
+    }
+
     /// 网络字节只交给进程内 Core；卡片和未完成分片快照在同一 SQLite 事务落库。
     func ingestToolFrame(frameJSON: String, peerUserID: String, remoteID: String?, createdAt: Date,
                          nowMs: Int64, sdkAppID: Int?, ownerUserID: String) throws -> LocalChatToolFrameResult {
@@ -606,6 +612,9 @@ final class LocalChatHistoryStore {
               nowMs <= 9_007_199_254_740_991, sdkAppID.map({ $0 > 0 }) ?? true,
               createdAt.timeIntervalSince1970.isFinite
         else { return LocalChatToolFrameResult(message: nil, inserted: false, applied: false, status: "invalid") }
+        if Self.isNonToolFrame(frameJSON) {
+            return LocalChatToolFrameResult(message: nil, inserted: false, applied: false, status: "not_tool")
+        }
         let scope = Self.toolScopeKey(sdkAppID: sdkAppID, ownerUserID: owner)
         toolReducerLock.lock()
         defer { toolReducerLock.unlock() }
@@ -740,10 +749,12 @@ final class LocalChatHistoryStore {
     private func restoreToolScope(_ database: OpaquePointer, scope: String, sdkAppID: Int?, owner: String,
                                   nowMs: Int64, priority: RemoteIMMessage? = nil) throws {
         invalidateToolScope(scope)
+        // 只预载未结束的基线。已结束卡片不可再修改，晚到帧按 cardKey 命中
+        // storedToolMessage 后优先恢复这一条并重放，保留 Core 的终态及分片判定。
         let statement = try prepare(database, sql: """
             SELECT tool_card_json FROM messages WHERE sdk_app_id=? AND owner_user_id=?
-              AND group_id IS NULL AND tool_card_json IS NOT NULL
-            ORDER BY tool_card_completed ASC,created_at DESC,id DESC LIMIT 4096
+              AND group_id IS NULL AND tool_card_json IS NOT NULL AND tool_card_completed=0
+            ORDER BY created_at DESC,id DESC LIMIT 4096
             """)
         defer { sqlite3_finalize(statement) }
         try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
@@ -1984,6 +1995,8 @@ final class LocalChatHistoryStore {
         }
         defer { sqlite3_close(database) }
 
+        // 仅后台连接短暂等待竞争中的写事务。超时仍按原错误路径回滚，不重放副作用。
+        if !Thread.isMainThread { sqlite3_busy_timeout(database, 300) }
         try migrate(database)
         return try operation(database)
     }
@@ -2083,6 +2096,12 @@ final class LocalChatHistoryStore {
             CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_tool_card
             ON messages(sdk_app_id,owner_user_id,peer_user_id,tool_card_key)
             WHERE tool_card_key IS NOT NULL
+            """)
+        // 冷恢复只扫描活跃卡，避免按时间遍历全部已完成输出。
+        try execute(database, sql: """
+            CREATE INDEX IF NOT EXISTS idx_messages_active_tool
+            ON messages(sdk_app_id,owner_user_id,created_at DESC,id DESC)
+            WHERE group_id IS NULL AND tool_card_json IS NOT NULL AND tool_card_completed=0
             """)
         try execute(database, sql: """
             CREATE TABLE IF NOT EXISTS im_tool_pending (

@@ -1,11 +1,16 @@
 #pragma once
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // 普通IM只读工具显示的进程内C ABI；不依赖Agent实例、SDK、数据库或宿主回调。
 // 同一句柄的request/destroy由宿主串行调用，销毁后不得继续使用；创建失败返回NULL。
+// 无状态预检，借用原始 UTF-8。仅在确定为非工具对象时返回 1，不产生持久化义务。
+int maiRemoteToolEventsIsNonToolFrame(const char* bytes, size_t length);
+
 void* maiRemoteToolEventsCreate(void);
 void maiRemoteToolEventsDestroy(void* handle);
 
