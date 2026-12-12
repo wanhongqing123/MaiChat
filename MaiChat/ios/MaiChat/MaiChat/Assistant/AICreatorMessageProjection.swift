@@ -134,34 +134,7 @@ enum AICreatorMessageProjection {
                 appendMedia(message.id + "-legacy-image-" + String(index), part: nil, path: url.path, type: "image")
             }
         }
-        // Group only consecutive tool records. Text, media and activity retain
-        // their original positions; expanding a run does not mount every detail.
-        var run: [Int] = []
-        func finishRun() {
-            guard let first = run.first else { return }
-            let tools = run.compactMap { index -> ConversationMessagePresentation.Tool? in
-                if case .tool(let tool) = result[index].value.content { return tool }; return nil
-            }
-            let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
-                : tools.contains { $0.failed } ? "有失败"
-                : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
-                : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
-            var names: [(String, Int)] = []
-            for tool in tools {
-                if let index = names.firstIndex(where: { $0.0 == tool.name }) { names[index].1 += 1 }
-                else { names.append((tool.name, 1)) }
-            }
-            let summary = names.map { "\($0.0) ×\($0.1)" }.joined(separator: " · ")
-            let group = AICreatorDisplayFragment.Group(id: "agent-tool-group-" + result[first].id,
-                summary: "工具调用 \(tools.count) 次，" + state + " · " + summary,
-                firstID: result[first].id)
-            for index in run { result[index].group = group }
-            run.removeAll(keepingCapacity: true)
-        }
-        for index in result.indices {
-            if case .tool = result[index].value.content { run.append(index) } else { finishRun() }
-        }
-        finishRun()
+        groupConsecutiveTools(&result)
         if message.isLastDisplayFragment && (message.role != "assistant" || (!message.active && message.completed > 0)) {
             let shown = Set(result.compactMap { fragment -> String? in
                 if case .media(let media) = fragment.value.content { return media.path }; return nil
@@ -192,6 +165,45 @@ enum AICreatorMessageProjection {
             }
         }
         return result
+    }
+
+    // One grouping policy for both native sources. Live permission cards
+    // remain visible; a different original turn or intervening text ends a run.
+    static func groupConsecutiveTools(_ result: inout [AICreatorDisplayFragment], scopes: [String: String] = [:]) {
+        // Group only consecutive tool records. Text, media and activity retain
+        // their original positions; expanding a run does not mount every detail.
+        for index in result.indices { result[index].group = nil }
+        var run: [Int] = []
+        var previousScope: String?
+        func finishRun() {
+            guard let first = run.first else { return }
+            let tools = run.compactMap { index -> ConversationMessagePresentation.Tool? in
+                if case .tool(let tool) = result[index].value.content { return tool }; return nil
+            }
+            let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
+                : tools.contains { $0.failed } ? "有失败"
+                : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
+                : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
+            var names: [(String, Int)] = []
+            for tool in tools {
+                if let index = names.firstIndex(where: { $0.0 == tool.name }) { names[index].1 += 1 }
+                else { names.append((tool.name, 1)) }
+            }
+            let summary = names.map { "\($0.0) ×\($0.1)" }.joined(separator: " · ")
+            let group = AICreatorDisplayFragment.Group(id: "agent-tool-group-" + result[first].id,
+                summary: "工具调用 \(tools.count) 次，" + state + " · " + summary,
+                firstID: result[first].id)
+            for index in run { result[index].group = group }
+            run.removeAll(keepingCapacity: true)
+        }
+        for index in result.indices {
+            if case .tool = result[index].value.content, result[index].value.permission == nil {
+                let scope = scopes[result[index].id] ?? ""
+                if previousScope != scope { finishRun() }
+                run.append(index); previousScope = scope
+            } else { finishRun(); previousScope = nil }
+        }
+        finishRun()
     }
 
     static func tool(_ part: AIPart, details: AIRemoteToolDetailsState? = nil) -> ConversationMessagePresentation.Tool {

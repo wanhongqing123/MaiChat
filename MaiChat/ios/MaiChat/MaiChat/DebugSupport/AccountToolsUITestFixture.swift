@@ -818,4 +818,77 @@ struct IMMessageRetryUITestRoot: View {
             }
     }
 }
+
+// Real native Codex UI over an owned loopback supplier and the ordinary host
+// tools. This fixture never initializes AIAssistantModel/MaiAgent or real IM.
+struct CodexMobileUITestRoot: View {
+    @StateObject private var state: RemoteIMAppState
+    @StateObject private var client: AccountTestIMClient
+    @State private var preparedFile = false
+    @State private var discardedFile = false
+    private var cancelsPreparedFile: Bool { ProcessInfo.processInfo.environment["MAICHAT_CODEX_TEST_CANCEL_PREPARED_FILE"] == "1" }
+    @State private var cloudReady = false
+    @State private var cloudError = ""
+    private var usesCloud: Bool { ProcessInfo.processInfo.arguments.contains("--owned-codex-cloud-ui-test") }
+    init() {
+        let client = AccountTestIMClient()
+        client.allowsOwnedRetrySend = true
+        client.allowsOwnedFileSend = true
+        let defaults = UserDefaults(suiteName: "codex-mobile-ui-" + UUID().uuidString)!
+        let history = FileManager.default.temporaryDirectory.appendingPathComponent("codex-mobile-history-" + UUID().uuidString)
+        let queryStore = LocalChatHistoryStore(baseDirectoryURL: history)
+        let state = RemoteIMAppState(settingsStore: LocalSettingsStore(defaults: defaults),
+            historyStore: queryStore, client: client,
+            avatarUploader: AccountTestAvatarUploader(), loadedSettings: .empty)
+        state.configureGroupUITestFixture()
+        let row = RemoteIMMessage(id: UUID(uuidString: "D6224110-0000-4000-8000-000000000009")!,
+            fromUserID: "sim-friend-a", toUserID: state.masterUserID, text: "owned Codex reply source",
+            direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 100))
+        state.chatState.mergeMessages([row])
+        _ = try? queryStore.applyMutations([.upsert([row], sdkAppID: 1, ownerUserID: state.masterUserID)])
+        state.maiChatAccountID = "owned-codex-ui-" + (ProcessInfo.processInfo.environment["MAICHAT_CODEX_TEST_RUN"] ?? UUID().uuidString)
+        _state = StateObject(wrappedValue: state)
+        _client = StateObject(wrappedValue: client)
+    }
+    var body: some View {
+        Group {
+            if usesCloud && !cloudReady {
+                VStack { ProgressView(); Text(cloudError.isEmpty ? "准备自有云盘账号" : cloudError) }
+            } else { AICodexConversationView().environmentObject(state) }
+        }.overlay(alignment: .topLeading) {
+            if cancelsPreparedFile {
+                VStack {
+                    Button("释放待发附件") { FileSendPreparedUITestGate.release() }
+                        .disabled(!preparedFile).accessibilityIdentifier("codex-release-file")
+                    Text(String(client.fileDispatches.count)).accessibilityIdentifier("codex-owned-file-dispatches")
+                    if discardedFile { Text("待发副本已移除").accessibilityIdentifier("codex-prepared-discarded") }
+                }.font(.caption).padding(4).background(.regularMaterial)
+            }
+        }.onAppear {
+            if cancelsPreparedFile { FileSendPreparedUITestGate.arm() }
+            AIMobileHostToolProvider.shared.appState = state
+            AICloudCredentialStore.shared.replaceAccountModelKeys(["openai": "owned-loopback-credential"])
+        }.task {
+            if cancelsPreparedFile {
+                while !Task.isCancelled {
+                    if let url = FileSendPreparedUITestGate.copiedURL {
+                        preparedFile = true
+                        if !FileSendPreparedUITestGate.armed, !FileManager.default.fileExists(atPath: url.path) { discardedFile = true }
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                return
+            }
+            guard usesCloud, !cloudReady else { return }
+            do {
+                let session = try await MaiChatAuthClient.shared.loginWithPassword(account: "sync-ui-test",
+                    password: "local sync UI test passphrase", ageConfirmed: true)
+                state.maiChatAccountID = session.user.id
+                AIMobileHostToolProvider.shared.appState = state
+                AICloudCredentialStore.shared.replaceAccountModelKeys(["openai": "owned-loopback-credential"])
+                cloudReady = true
+            } catch { cloudError = error.localizedDescription }
+        }
+    }
+}
 #endif

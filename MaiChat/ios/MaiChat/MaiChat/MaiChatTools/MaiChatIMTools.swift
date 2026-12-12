@@ -322,7 +322,7 @@ extension AIMobileHostToolProvider {
         guard Self.hasContact(appState, peerID: peerID), !text.isEmpty else {
             return .failure(code: "invalid_input", message: "peer_id and text are required")
         }
-        guard await appState.sendText(text, to: peerID) else {
+        guard await appState.sendText(text, to: peerID, canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false }) else {
             return .failure(code: "internal", message: "MaiChat did not send the message")
         }
         return Self.jsonSuccess([
@@ -372,7 +372,7 @@ extension AIMobileHostToolProvider {
         let requestedPath = Self.string(arguments, key: "file_path")
         let caption = Self.string(arguments, key: "caption")
         let identity = appState.remoteDiagnosticsIdentity
-        let workspace = AIAssistantModel.shared.workspacePath
+        let workspace = AIMobileInvocationContext.current?.workspace ?? AIAssistantModel.shared.workspacePath
         guard Self.hasContact(appState, peerID: peerID),
               appState.connectionState == .connected else {
             return .failure(code: "invalid_input", message: "peer_id must be a connected MaiChat contact")
@@ -395,10 +395,12 @@ extension AIMobileHostToolProvider {
             switch kind {
             case "image":
                 let image = try await Self.prepareAgentImage(source)
-                sent = await appState.sendImageFile(image, to: peerID, caption: caption)
+                sent = await appState.sendImageFile(image, to: peerID, caption: caption,
+                    canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false })
             case "video":
                 let video = try await Self.prepareAgentVideo(source)
-                sent = await appState.sendVideoFile(video, to: peerID, caption: caption)
+                sent = await appState.sendVideoFile(video, to: peerID, caption: caption,
+                    canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false })
             case "file":
                 let file = try await Self.prepareAgentFile(source)
                 #if DEBUG && targetEnvironment(simulator)
@@ -407,15 +409,18 @@ extension AIMobileHostToolProvider {
                 // 文件复制在后台完成；SDK 派发前必须仍属于原账号、工作区和好友。
                 // 已派发后的回执/失败行仍由普通 sendFile 负责，不误删其持久附件。
                 guard !Task.isCancelled, appState.remoteDiagnosticsIdentity == identity,
-                      AIAssistantModel.shared.workspacePath == workspace,
+                      (AIMobileInvocationContext.current?.workspace ?? AIAssistantModel.shared.workspacePath) == workspace,
+                      AIMobileInvocationContext.current?.canUseCurrentAccount != false,
                       Self.hasContact(appState, peerID: peerID), appState.connectionState == .connected else {
                     await Self.removeUnsubmittedAgentFile(file.fileURL)
                     return .failure(code: "canceled", message: "The file send context changed during preparation")
                 }
-                sent = await appState.sendFile(file, to: peerID, caption: caption)
+                sent = await appState.sendFile(file, to: peerID, caption: caption,
+                    canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false })
             default:
                 let audio = try await Self.prepareAgentAudio(source)
-                sent = await appState.sendFile(audio, to: peerID, caption: caption)
+                sent = await appState.sendFile(audio, to: peerID, caption: caption,
+                    canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false })
             }
             guard sent else {
                 return .failure(code: "internal",
@@ -597,7 +602,7 @@ extension AIMobileHostToolProvider {
         ), let quote = RemoteIMMessageQuotePolicy.quote(for: message) else {
             return .failure(code: "invalid_input", message: "message_id was not found for peer_id")
         }
-        guard await appState.sendText(text, quote: quote, to: peerID) else {
+        guard await appState.sendText(text, quote: quote, to: peerID, canDispatch: { AIMobileInvocationContext.current?.canUseCurrentAccount != false }) else {
             return .failure(code: "internal", message: "MaiChat did not send the reply")
         }
         return Self.jsonSuccess([

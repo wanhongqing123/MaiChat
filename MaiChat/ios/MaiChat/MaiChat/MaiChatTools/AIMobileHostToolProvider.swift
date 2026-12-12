@@ -34,7 +34,7 @@ struct AIMaiChatHostToolExecution: Sendable, Equatable {
 final class AIMobileHostToolProvider {
     static let shared = AIMobileHostToolProvider()
 
-    fileprivate nonisolated static let imQueryAdmission = AIMaiChatIMQueryAdmissionRegistry()
+    nonisolated static let imQueryAdmission = AIMaiChatIMQueryAdmissionRegistry()
     weak var appState: RemoteIMAppState? {
         didSet {
             if oldValue !== appState { oldValue?.persistedIMQueryAdmission.invalidate() }
@@ -52,6 +52,9 @@ final class AIMobileHostToolProvider {
     func execute(name: String, argumentsJSON: String,
         messageQueryDeadline: UInt64? = nil,
         messageQueryAdmission: LocalChatMessageQueryAdmission.Lease? = nil) async -> AIMaiChatHostToolExecution {
+        if let lease = AIMobileInvocationContext.current, !lease.canUseCurrentAccount {
+            return .failure(code: "canceled", message: "The original native account or invocation is no longer current.")
+        }
         if name == "maichat_search_messages" || name == "maichat_get_messages" {
             guard !Task.isCancelled else { return .failure(code: "canceled", message: "IM query was canceled before admission.") }
             if let messageQueryDeadline, DispatchTime.now().uptimeNanoseconds >= messageQueryDeadline {
@@ -500,7 +503,7 @@ final class AIMobileHostToolProvider {
                 return .failure(code: "not_configured", message: "MaiChat account login required")
             }
             let input = Self.string(arguments, key: "file_path")
-            let workspacePath = AIAssistantModel.shared.workspacePath
+            let workspacePath = AIMobileInvocationContext.current?.workspace ?? AIAssistantModel.shared.workspacePath
             let workspace = URL(fileURLWithPath: workspacePath, isDirectory: true)
                 .standardizedFileURL.resolvingSymlinksInPath()
             let fileName = URL(fileURLWithPath: input).lastPathComponent
@@ -527,6 +530,9 @@ final class AIMobileHostToolProvider {
                 return .failure(code: drive.availability == .disabled
                     ? "not_configured" : "network",
                     message: "Cloud drive is not available")
+            }
+            guard AIMobileInvocationContext.current?.canUseCurrentAccount != false else {
+                return .failure(code: "canceled", message: "The upload call was canceled before queueing.")
             }
             guard let taskID = await drive.addAgentVideo(
                 source, expectedAccountID: appState.maiChatAccountID) else {
@@ -600,20 +606,24 @@ final class AIMobileHostToolProvider {
             }
         case "maichat_cloud_drive_download_media":
             let accountID = appState.maiChatAccountID
-            let workspace = URL(fileURLWithPath: AIAssistantModel.shared.workspacePath)
+            let workspacePath = AIMobileInvocationContext.current?.workspace ?? AIAssistantModel.shared.workspacePath
+            let workspace = URL(fileURLWithPath: workspacePath)
                 .standardizedFileURL.resolvingSymlinksInPath()
             let destination = URL(fileURLWithPath: Self.string(arguments, key: "output_path"))
                 .standardizedFileURL.resolvingSymlinksInPath()
-            guard !accountID.isEmpty, !AIAssistantModel.shared.workspacePath.isEmpty,
+            guard !accountID.isEmpty, !workspacePath.isEmpty,
                   destination.path.hasPrefix(workspace.path + "/") else {
                 return .failure(code: "invalid_input", message: "download must stay inside the current workspace")
             }
             do {
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                        withIntermediateDirectories: true)
+                let lease = AIMobileInvocationContext.current
                 let data = try await MaiCloudDriveClient.shared.downloadOriginal(
-                    mediaID: Self.string(arguments, key: "media_id"), to: destination)
-                guard appState.maiChatAccountID == accountID else {
+                    mediaID: Self.string(arguments, key: "media_id"), to: destination,
+                    isCurrent: { appState.maiChatAccountID == accountID && lease?.canUseCurrentAccount != false },
+                    admission: { lease?.isCurrent != false })
+                guard appState.maiChatAccountID == accountID, AIMobileInvocationContext.current?.canUseCurrentAccount != false else {
                     try? FileManager.default.removeItem(at: destination)
                     return .failure(code: "canceled", message: "MaiChat account changed during download")
                 }
@@ -1344,7 +1354,7 @@ final class AIMobileHostToolProvider {
     }
 
     private func exportDiagnostics() async -> AIMaiChatHostToolExecution {
-        let workspacePath = AIAssistantModel.shared.workspacePath
+        let workspacePath = AIMobileInvocationContext.current?.workspace ?? AIAssistantModel.shared.workspacePath
         guard !workspacePath.isEmpty else {
             return .failure(code: "not_configured", message: "Agent workspace is unavailable")
         }
@@ -1418,7 +1428,7 @@ private final class AITextMessageDelegate: NSObject, @preconcurrency MFMessageCo
 }
 
 // registry 只持有线程安全身份盒，不延长 AppState/账号界面的生命周期。
-fileprivate final class AIMaiChatIMQueryAdmissionRegistry: @unchecked Sendable {
+final class AIMaiChatIMQueryAdmissionRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var admission: LocalChatMessageQueryAdmission?
     private var currentContextID: UUID?
@@ -1436,6 +1446,14 @@ fileprivate final class AIMaiChatIMQueryAdmissionRegistry: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if currentContextID == contextID { currentContextID = nil; admission?.advanceRevision() }
     }
+    // Shared V2 callers already carry an independently owned native binding
+    // and live ticket. They must not replace the legacy MaiAgent context slot;
+    // MainActor validates their captured account before consuming this lease.
+    func captureCurrent() throws -> LocalChatMessageQueryAdmission.Lease {
+        lock.lock(); defer { lock.unlock() }
+        guard let lease = admission?.capture() else { throw LocalChatMessageQueryError.unavailable }
+        return lease
+    }
     func capture(contextID: UUID) throws -> LocalChatMessageQueryAdmission.Lease {
         // context 检查与 lease 捕获保持同一锁序；不能解锁后再捕获新 revision。
         lock.lock(); defer { lock.unlock() }
@@ -1446,7 +1464,7 @@ fileprivate final class AIMaiChatIMQueryAdmissionRegistry: @unchecked Sendable {
 }
 
 final class AIMaiChatHostToolCallbackContext: @unchecked Sendable {
-    fileprivate let id = UUID()
+    let id = UUID()
     init() { AIMobileHostToolProvider.imQueryAdmission.register(id) }
     deinit { AIMobileHostToolProvider.imQueryAdmission.unregister(id) }
 #if DEBUG && targetEnvironment(simulator)

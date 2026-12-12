@@ -492,9 +492,12 @@ struct MaiCloudDriveClient: Sendable {
     }
 
     // 普通代码与 Agent 共用原件下载；完整长度校验和原子交付都由共享 C++ 内核完成。
-    func downloadOriginal(mediaID: String, to destination: URL) async throws -> Data {
+    func downloadOriginal(mediaID: String, to destination: URL,
+        isCurrent: (@MainActor @Sendable () -> Bool)? = nil,
+        admission: (@Sendable () -> Bool)? = nil) async throws -> Data {
         try await request(action: MAI_CLOUD_DRIVE_DOWNLOAD_MEDIA,
-                          payload: ["media_id": mediaID, "output_path": destination.path])
+                          payload: ["media_id": mediaID, "output_path": destination.path],
+                          isCurrent: isCurrent, admission: admission)
     }
 
     func downloadSessionAttachment(id: String, room: SessionRoom)
@@ -912,7 +915,8 @@ struct MaiCloudDriveClient: Sendable {
                          payload: [String: Any],
                          room: SessionRoom? = nil,
                          sessionImage: (messageID: String, partID: String)? = nil,
-                         isCurrent: (@MainActor @Sendable () -> Bool)? = nil) async throws -> Data {
+                         isCurrent: (@MainActor @Sendable () -> Bool)? = nil,
+                         admission: (@Sendable () -> Bool)? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard let access = try await MaiChatAuthClient.shared.cloudDriveAccessIfAvailable()
         else { throw MaiChatAuthError.sessionExpired }
@@ -930,6 +934,11 @@ struct MaiCloudDriveClient: Sendable {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Data, Error>) in
                 DispatchQueue.global(qos: .utility).async {
+                    // Recheck the ordinary caller's lifetime at actual worker
+                    // dispatch; account renewal and queueing both suspend.
+                    guard admission?() != false else {
+                        continuation.resume(throwing: CancellationError()); return
+                    }
                     continuation.resume(with: Self.performRequest(
                         action: action, payload: json, access: access,
                         certificate: certificate, cancel: cancel, room: room, sessionImage: sessionImage))
