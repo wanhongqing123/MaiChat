@@ -26,6 +26,10 @@ public:
     // 自研 Agent 的普通声明和执行仍使用原工具合同，代理只借用同一实例。
     // 它的原权限执行器继续准入，原 Agent 析构不销毁账号共享工具状态。
     void addProxies(MaiToolRegistry& destination);
+    // Registration selection only; the proxy's specification, approvals,
+    // cancellation and execution continue to delegate to the original tool.
+    void addProxies(MaiToolRegistry& destination,
+                    const std::function<bool(const std::string&)>& include);
     std::shared_ptr<std::atomic<bool>> createCancellation();
     // 账号退出/替换同步撤销；活调用保活本类直到工具返回，不能强杀进程内线程。
     void revoke();

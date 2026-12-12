@@ -15,3 +15,8 @@ struct MaiMobileToolHostState {
 };
 
 std::shared_ptr<MaiMobileToolHostState> maiMobileToolHostState(void* handle);
+// Preserve ordinary MaiAgent-only tools while sharing exactly the approved
+// account tools. A standalone Agent registers its original service once.
+void maiMobileAddAgentToolProxies(MaiToolRegistry& destination,
+                                 const std::shared_ptr<MaiMobileToolHostState>& ordinary,
+                                 const std::shared_ptr<MaiMobileToolHostState>& shared);

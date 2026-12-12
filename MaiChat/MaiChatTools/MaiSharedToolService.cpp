@@ -100,8 +100,13 @@ std::vector<MaiSharedToolSpec> MaiSharedToolService::codexSpecs(const std::strin
     return result;
 }
 void MaiSharedToolService::addProxies(MaiToolRegistry& destination) {
+    addProxies(destination, {});
+}
+void MaiSharedToolService::addProxies(MaiToolRegistry& destination,
+                                    const std::function<bool(const std::string&)>& include) {
     if (!mTools) return;
     for (const auto& spec : mTools->metadata())
+        if (!include || include(spec.name))
         if (auto* tool = mTools->findForModel(spec.name))
             destination.add(std::make_unique<SharedToolProxy>(shared_from_this(), tool));
 }

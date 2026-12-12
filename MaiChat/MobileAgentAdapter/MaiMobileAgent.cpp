@@ -556,8 +556,12 @@ struct MaiMobileAgent {
     std::shared_ptr<MaiMobileLocalRouteState> localRouteState;
     std::string fileAccessRoot;
     const void* ortApiBase = nullptr;
-    std::shared_ptr<MaiMobileToolHostState> sharedToolHost = std::make_shared<MaiMobileToolHostState>();
-    std::shared_ptr<MaiMobileHostDispatcher> hostTools = sharedToolHost->dispatcher;
+    // The ordinary callback also serves private model credentials, decoding and
+    // platform capabilities. Keep its owner alive when only the fourteen
+    // account-tool proxies borrow a different shared environment.
+    const std::shared_ptr<MaiMobileToolHostState> ordinaryToolHost = std::make_shared<MaiMobileToolHostState>();
+    std::shared_ptr<MaiMobileToolHostState> sharedToolHost = ordinaryToolHost;
+    std::shared_ptr<MaiMobileHostDispatcher> hostTools = ordinaryToolHost->dispatcher;
     // 工具工作线程只取 owned shared_ptr；configure/destroy 先撤授权，再等待旧 Agent 退出。
     std::shared_ptr<MaiMobileSessionIM> sessionIM;
     MaiMobileAgentChangeHandler changeHandler = nullptr;
@@ -964,7 +968,7 @@ struct MaiMobileAgent {
             [dispatcher = hostTools](const std::atomic<bool>* cancel) {
                 return requestPrivatePdfPassword(dispatcher, cancel);
             }));
-        sharedToolHost->service->addProxies(*tools);
+        maiMobileAddAgentToolProxies(*tools, ordinaryToolHost, sharedToolHost);
         tools->add(
             makeMaiMobileSessionIMBindingTool([this](const std::string& arguments, const MaiToolContext& context) {
                 const auto routing = std::atomic_load(&sessionIM);
@@ -2258,7 +2262,6 @@ extern "C" int maiMobileAgentAttachToolHost(void* handle, void* host) {
         auto* agent = static_cast<MaiMobileAgent*>(handle);
         auto shared = maiMobileToolHostState(host);
         if (!agent || !shared || !shared->service->isActive() || agent->configured || agent->agent) return 0;
-        agent->hostTools = shared->dispatcher;
         agent->sharedToolHost = std::move(shared);
         return 1;
     } catch (...) { return 0; }

@@ -391,6 +391,7 @@ public final class AIAssistantController {
         }
     }
     private final MaiChatAuthClient accountAuth;
+    private final MaiAndroidAccountTools accountToolEnvironment;
     private final long accountToolLoginGeneration;
     private final AndroidSessionSyncCoordinator sessionSync;
     private final SessionReads sessionReads;
@@ -413,10 +414,6 @@ public final class AIAssistantController {
     private volatile boolean changingModelSource, modelConfigurationAvailable;
     private final AtomicBoolean modelSettingsChange = new AtomicBoolean(true);
     private JSONObject committedModelConfiguration;
-    private volatile String deepseekApiKey = "";
-    private volatile String glmApiKey = "";
-    private volatile String openrouterApiKey = "";
-    private volatile String openaiApiKey = "";
     private volatile String arkApiKey = "";
     private volatile long arkExpiresAt;
     private long nextArkRefreshAt;
@@ -424,7 +421,6 @@ public final class AIAssistantController {
     private volatile long wanExpiresAt;
     private long nextWanRefreshAt;
     private volatile String wanWorkspaceId = "";
-    private volatile String miniMaxApiKey = "";
     private volatile JSONObject data = new JSONObject();
     private final AIAssistantMessagePages localPages = new AIAssistantMessagePages();
     private final AIAssistantMessagePages remotePages = new AIAssistantMessagePages(true);
@@ -548,6 +544,7 @@ public final class AIAssistantController {
         this.sessionReads = sessionReads;
         this.imagePublicationCommands = imageCommands;
         accountAuth = MaiChatAuthClient.shared(this.context);
+        accountToolEnvironment = testEndpoint == null ? MaiAndroidAccountTools.current() : null;
         accountToolLoginGeneration = accountAuth.accountSessionGeneration();
         remoteImageAuthAccountId = accountAuth.accountId();
         if (testEndpoint != null && !BuildConfig.DEBUG)
@@ -1122,7 +1119,7 @@ public final class AIAssistantController {
         if (tool.equals("glm_api_key")) {
             try {
                 return new JSONObject().put("ok", true)
-                    .put("output", new JSONObject().put("key", testEndpoint == null ? glmApiKey : "test-key"))
+                    .put("output", new JSONObject().put("key", testEndpoint == null ? modelProviderKey("glm") : "test-key"))
                     .toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception failure) {
                 return hostToolFailure("GLM key is unavailable", "not_configured");
@@ -1132,7 +1129,7 @@ public final class AIAssistantController {
         if (tool.equals("openai_api_key")) {
             try {
                 return new JSONObject().put("ok", true)
-                    .put("output", new JSONObject().put("key", testEndpoint == null ? openaiApiKey : "test-key"))
+                    .put("output", new JSONObject().put("key", testEndpoint == null ? modelProviderKey("openai") : "test-key"))
                     .toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception failure) {
                 return hostToolFailure("OpenAI key is unavailable", "not_configured");
@@ -1141,7 +1138,7 @@ public final class AIAssistantController {
         if (tool.equals("openrouter_api_key")) {
             try {
                 return new JSONObject().put("ok", true)
-                    .put("output", new JSONObject().put("key", testEndpoint == null ? openrouterApiKey : "test-key"))
+                    .put("output", new JSONObject().put("key", testEndpoint == null ? modelProviderKey("openrouter") : "test-key"))
                     .toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception failure) {
                 return hostToolFailure("OpenRouter key is unavailable", "not_configured");
@@ -1150,7 +1147,7 @@ public final class AIAssistantController {
         if (tool.equals("deepseek_api_key")) {
             try {
                 return new JSONObject().put("ok", true)
-                    .put("output", new JSONObject().put("key", testEndpoint == null ? deepseekApiKey : "test-key"))
+                    .put("output", new JSONObject().put("key", testEndpoint == null ? modelProviderKey("deepseek") : "test-key"))
                     .toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception failure) {
                 return hostToolFailure("DeepSeek key is unavailable", "not_configured");
@@ -1172,7 +1169,7 @@ public final class AIAssistantController {
         if (tool.equals("minimax_api_key")) {
             try {
                 return new JSONObject().put("ok", true)
-                    .put("output", new JSONObject().put("key", miniMaxApiKey))
+                    .put("output", new JSONObject().put("key", modelProviderKey("minimax")))
                     .toString().getBytes(StandardCharsets.UTF_8);
             } catch (Exception failure) {
                 return hostToolFailure("Creative model key is unavailable", "not_configured");
@@ -1379,9 +1376,7 @@ public final class AIAssistantController {
         try {
             requireModelOwner();
             System.loadLibrary("maichat_agent");
-            handle = nativeCreate();
-            if (!nativeSetHostToolHandler(handle, this))
-                throw new IllegalStateException("无法注册 MaiChat 宿主工具");
+            handle = createNativeHandle();
             root = testEndpoint == null ? accountRoot()
                 : new File(context.getNoBackupFilesDir(), "AIAssistantTest-" + UUID.randomUUID());
             if (!root.mkdirs() && !root.isDirectory())
@@ -1442,6 +1437,19 @@ public final class AIAssistantController {
             if (!closed) publishState();
         }
     }
+    private long createNativeHandle() throws Exception {
+        long created = nativeCreate();
+        try {
+            if (created == 0 || !nativeSetHostToolHandler(created, this))
+                throw new IOException("无法注册 MaiChat 宿主工具");
+            // Only the fourteen shared proxies borrow this same account host.
+            // Other existing MaiAgent capabilities keep their original handler.
+            if (accountToolEnvironment != null && !MaiMobileCodexBridge.attachMaiAgent(created,
+                    accountToolEnvironment.nativeHost()))
+                throw new IOException("无法绑定当前账号工具环境");
+            return created;
+        } catch (Exception failure) { if (created != 0) nativeDestroy(created); throw failure; }
+    }
     static String supportedModelOrDefault(String selected) {
         selected = AIAssistantModelSettings.restoredCloudModel(selected);
         return AIAssistantModelSettings.supportedCloud(selected) ? selected : DEFAULT_MODEL;
@@ -1457,6 +1465,11 @@ public final class AIAssistantController {
             Files.write(marker.toPath(), userId.getBytes(StandardCharsets.UTF_8));
     }
     private File accountRoot() throws Exception {
+        return accountDirectory(context, accountUserId);
+    }
+    // Ordinary account storage path shared with the Codex host. Resolving a
+    // directory must not initialize a MaiAgent or migrate either backend's data.
+    static File accountDirectory(Context context, String accountUserId) throws Exception {
         File base = new File(context.getNoBackupFilesDir(), "AIAssistant");
         if (!base.mkdirs() && !base.isDirectory())
             throw new IOException("无法创建 AI 工作区");
@@ -1524,6 +1537,7 @@ public final class AIAssistantController {
         requireModelOwner();
         StorageRoots storage = storageRootsForHost();
         File workspace = storage.workspace;
+        if (accountToolEnvironment != null) accountToolEnvironment.allowWorkspace(workspace);
         File runtime = new File(context.getApplicationInfo().nativeLibraryDir,
             "libonnxruntime.so");
         JSONObject request = settings.configuration(localFile, key);
@@ -1566,12 +1580,16 @@ public final class AIAssistantController {
         return cloudKey(settings.cloudModel);
     }
 
+    private String modelProviderKey(String provider) {
+        return accountAuth.cachedAccountModelKey(remoteImageAuthAccountId, accountToolLoginGeneration, provider);
+    }
+
     private String cloudKey(String model) {
         if (testEndpoint != null) return "test-key";
-        if (AIAssistantModelSettings.OPENAI_MODEL.equals(model)) return openaiApiKey;
-        if (AIAssistantModelSettings.isOpenRouterModel(model)) return openrouterApiKey;
-        if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) return deepseekApiKey;
-        if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model)) return glmApiKey;
+        if (AIAssistantModelSettings.OPENAI_MODEL.equals(model)) return modelProviderKey("openai");
+        if (AIAssistantModelSettings.isOpenRouterModel(model)) return modelProviderKey("openrouter");
+        if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) return modelProviderKey("deepseek");
+        if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model)) return modelProviderKey("glm");
         return "";
     }
 
@@ -4041,9 +4059,7 @@ public final class AIAssistantController {
                     // A failed initial restore had no valid previous core. Retire the proposed
                     // instance instead of retaining an unpersisted source behind the old label.
                     nativeDestroy(handle);
-                    handle = nativeCreate();
-                    if (handle == 0 || !nativeSetHostToolHandler(handle, this))
-                        throw new IOException("无法恢复未配置的 AI 核心");
+                    handle = createNativeHandle();
                     ready = false;
                 }
             });
@@ -4074,13 +4090,7 @@ public final class AIAssistantController {
         if (completion != null) main.post(() -> completion.accept(saved));
     }
     private void refreshAccountModelKeys() throws Exception {
-        MaiChatAuthClient.AccountModelKeys keys = accountAuth.accountModelKeys();
-        if (keys == null) return;
-        glmApiKey = keys.glm;
-        deepseekApiKey = keys.deepseek;
-        miniMaxApiKey = keys.minimax;
-        openrouterApiKey = keys.openrouter;
-        openaiApiKey = keys.openai;
+        accountAuth.sharedAccountModelKeys(remoteImageAuthAccountId, accountToolLoginGeneration, true);
     }
 
     private void refreshSeedanceCredential(boolean force) {

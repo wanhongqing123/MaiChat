@@ -33,6 +33,7 @@ void maiMobileToolHostDestroy(void* host);
 
 // 仅在 Agent configure 前绑定，失败不改变原环境。借用的环境在 Agent 销毁前保活；
 // 销毁传入的 host 句柄不提前释放正在使用的回调上下文。
+// 仅替换共同账号工具的代理服务，保留 Agent 原有模型凭据/平台能力宿主回调及其寿命。
 int maiMobileAgentAttachToolHost(void* agent, void* host);
 
 #ifdef __cplusplus

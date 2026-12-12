@@ -1,5 +1,7 @@
 #include "MaiMobileToolHostState.h"
 
+#include <algorithm>
+
 #include "MaiCloudDriveTools.h"
 #include "MaiMobileToolHost.h"
 
@@ -21,6 +23,17 @@ MaiMobileToolHostState::MaiMobileToolHostState() : dispatcher(makeMaiMobileHostD
 MaiMobileToolHostState::~MaiMobileToolHostState() {
     service->revoke();
     clearMaiMobileHostToolHandler(dispatcher);
+}
+void maiMobileAddAgentToolProxies(MaiToolRegistry& destination,
+                                 const std::shared_ptr<MaiMobileToolHostState>& ordinary,
+                                 const std::shared_ptr<MaiMobileToolHostState>& shared) {
+    if (ordinary == shared) { ordinary->service->addProxies(destination); return; }
+    const auto& names = MaiSharedToolService::codexToolNames();
+    const auto approved = [&names](const std::string& name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+    ordinary->service->addProxies(destination, [&](const std::string& name) { return !approved(name); });
+    shared->service->addProxies(destination, approved);
 }
 std::shared_ptr<MaiMobileToolHostState> maiMobileToolHostState(void* handle) {
     return handle ? static_cast<Handle*>(handle)->state : nullptr;

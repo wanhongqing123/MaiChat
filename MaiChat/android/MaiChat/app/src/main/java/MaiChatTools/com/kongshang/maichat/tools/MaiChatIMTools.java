@@ -334,7 +334,7 @@ public final class MaiChatIMTools {
     private JSONObject hostListConversations(JSONObject arguments) throws JSONException {
         List<JSONObject> rows = new ArrayList<>();
         for (RemoteIMContact contact : session.chatState().contacts()) {
-            RemoteIMMessage latest = activity.latestMessage(contact.userId());
+            RemoteIMMessage latest = session.latestMessageWith(contact.userId());
             if (latest == null) continue;
             rows.add(new JSONObject()
                 .put("peer_id", contact.userId())
@@ -463,7 +463,8 @@ public final class MaiChatIMTools {
             quote = MessageQuote.from(source);
         }
         requireCurrent();
-        RemoteIMMessage queued = session.sendTextMessageTo(peer, text, quote);
+        final RemoteIMQuote originalQuote = quote;
+        RemoteIMMessage queued = effect(() -> session.sendTextMessageTo(peer, text, originalQuote));
         return new JSONObject().put("sent", true).put("peer_id", peer)
             .put("message_id", queued.id());
     }
@@ -505,27 +506,46 @@ public final class MaiChatIMTools {
             if (options.outWidth <= 0 || options.outHeight <= 0)
                 throw new IllegalArgumentException("图片无法解码");
             requireCurrent(copied);
-            queued = session.sendImageMessageTo(peer, copied.getAbsolutePath(),
-                options.outWidth, options.outHeight, copied.length());
+            queued = mediaEffect(copied, () -> session.sendImageMessageTo(peer, copied.getAbsolutePath(),
+                options.outWidth, options.outHeight, copied.length()));
         } else if (kind.equals("video")) {
             RemoteIMVideoAttachment video = prepareAgentVideo(copied, store);
             requireCurrent(copied);
-            queued = session.sendVideoMessageTo(peer, video);
+            queued = mediaEffect(copied, () -> session.sendVideoMessageTo(peer, video));
         } else {
             // 普通附件和音频共用既有文件发送，但文档不能伪装成音频 MIME。
             requireCurrent(copied);
-            queued = session.sendFileMessageTo(peer, copied.getAbsolutePath(),
+            queued = mediaEffect(copied, () -> session.sendFileMessageTo(peer, copied.getAbsolutePath(),
                 source.getName(), kind.equals("audio") ? audioMimeType(source.getName())
-                    : fileMimeType(source.getName()), copied.length());
+                    : fileMimeType(source.getName()), copied.length()));
         }
         boolean captionQueued = true;
         if (!caption.isEmpty()) {
-            try { requireCurrent(); session.sendTextMessageTo(peer, caption, null); }
+            try { requireCurrent(); effect(() -> session.sendTextMessageTo(peer, caption, null)); }
             catch (Exception error) { captionQueued = false; }
         }
         return new JSONObject().put("queued", true).put("peer_id", peer)
             .put("type", kind).put("message_kind", kind.equals("audio") ? "file" : kind)
             .put("message_id", queued.id()).put("caption_queued", captionQueued);
+    }
+
+    private <T> T effect(java.util.concurrent.Callable<T> operation) throws Exception {
+        MaiChatToolScope scope = invocation.get();
+        return scope == null ? operation.call() : scope.effect(operation);
+    }
+
+    private RemoteIMMessage mediaEffect(File copy, java.util.concurrent.Callable<RemoteIMMessage> operation)
+            throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
+        try {
+            return effect(() -> { started.set(true); return operation.call(); });
+        } catch (Exception failure) {
+            // The UI admission fence prevents an abandoned callback from starting
+            // after this return. Retain media if the original sender did start:
+            // its write may have completed even when acknowledgement is unknown.
+            if (!started.get()) Files.deleteIfExists(copy.toPath());
+            throw failure;
+        }
     }
 
     private static RemoteIMVideoAttachment prepareAgentVideo(File file, RemoteIMMediaStore store) throws IOException {

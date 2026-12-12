@@ -1309,6 +1309,12 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         return chatState;
     }
 
+    /** Main-thread preview lookup shared by the ordinary UI and account tools. */
+    public RemoteIMMessage latestMessageWith(String peer) {
+        List<RemoteIMMessage> messages = chatState.messagesWith(peer);
+        return messages.isEmpty() ? null : messages.get(messages.size() - 1);
+    }
+
     public RemoteDesktopController remoteDesktop() {
         return remoteDesktop;
     }

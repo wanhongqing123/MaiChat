@@ -277,6 +277,7 @@ public final class MaiChatAuthClient {
     private long accessExpiresAt;
     // 刷新 access token 保持代际；退出或重新登录（包括同账号）立即使旧头像任务失效。
     private volatile long accountSessionGeneration;
+    private final MaiAccountModelKeyCache modelKeyCache = new MaiAccountModelKeyCache();
     private volatile SessionTerminationListener terminationListener;
     private final boolean tablet;
     private long asrLoginGeneration;
@@ -744,6 +745,17 @@ public final class MaiChatAuthClient {
         return parseAccountModelKeys(keys);
     }
 
+    // Worker-only acquisition shared by both in-process backends. Identity is
+    // captured by the original owner, never rebound to whichever account is new.
+    AccountModelKeys sharedAccountModelKeys(String owner, long generation, boolean force) throws Exception {
+        return modelKeyCache.acquire(owner, generation, force,
+            () -> generation == accountSessionGeneration && owner.equals(accountId()), this::accountModelKeys);
+    }
+    String cachedAccountModelKey(String owner, long generation, String provider) {
+        return modelKeyCache.peek(owner, generation, provider,
+            () -> generation == accountSessionGeneration && owner.equals(accountId()));
+    }
+
     // Missing optional providers mean unavailable. Never coerce another JSON type into
     // a credential or reject an account just because its only enabled route is OpenRouter or OpenAI.
     static AccountModelKeys parseAccountModelKeys(JSONObject keys) throws Exception {
@@ -921,6 +933,7 @@ public final class MaiChatAuthClient {
 
     private void clearLocalSession() {
         accountSessionGeneration++;
+        modelKeyCache.clear();
         asrSession = null;
         asrLoginGeneration++;
         asrCredentials.activate("");
@@ -943,7 +956,10 @@ public final class MaiChatAuthClient {
         String accountId = user.getString("id");
         if (refresh.isEmpty() || access.isEmpty() || userId.isEmpty() || accountId.isEmpty())
             throw new IOException("登录服务返回的账号数据无效");
-        if (newLogin || !accountId.equals(accountId())) accountSessionGeneration++;
+        if (newLogin || !accountId.equals(accountId())) {
+            accountSessionGeneration++;
+            modelKeyCache.clear();
+        }
         writeRefreshToken(refresh);
         accessToken = access;
         accessExpiresAt = System.currentTimeMillis()

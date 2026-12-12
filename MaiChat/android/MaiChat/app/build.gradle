@@ -178,6 +178,42 @@ tasks.register("generateMaiChatPresentation", Exec) {
 tasks.named("preBuild") { dependsOn("generateMaiChatPresentation") }
 
 android.sourceSets.main.jniLibs.srcDir(localOrtJniLibs)
+// Rust stays a separate in-process library: no duplicate SQLite static archive
+// is linked into maichat_agent. Build only pinned sources and verify each ELF.
+def codexBuilder = file("../scripts/build-codex-native.py")
+def codexSource = project.findProperty("maichatCodexSourceDirectory") ?: file("$projectDir/../../../../CodexAgent").absolutePath
+def codexTarget = project.findProperty("maichatCodexTargetDirectory") ?: file("$projectDir/.cxx/codex-native").absolutePath
+// Register source providers before AGP realizes its variants. Mutating a
+// source set from applicationVariants.all is too late for its captured inputs.
+["debug", "release"].each { buildKind ->
+    android.sourceSets.getByName(buildKind).jniLibs.srcDir(file("$buildDir/generated/codex-native/$buildKind"))
+    android.sourceSets.getByName(buildKind).assets.srcDir(file("$buildDir/generated/codex-licenses/$buildKind"))
+}
+android.applicationVariants.all { variant ->
+    def capital = variant.name.capitalize()
+    def nativeOutput = file("$buildDir/generated/codex-native/${variant.name}")
+    def licenseOutput = file("$buildDir/generated/codex-licenses/${variant.name}/ThirdPartyLicenses")
+    // Asset production is independent of native compilation: JVM tests can
+    // merge resources without building Rust, and a clean APK cannot race its notices.
+    def notices = tasks.register("stage${capital}CodexNotices", Exec) {
+        inputs.file(codexBuilder)
+        outputs.upToDateWhen { false }
+        commandLine bundledPrimaryPython.get(), codexBuilder.absolutePath,
+            "--module", codexSource, "--licenses-only", "--licenses", licenseOutput.absolutePath
+    }
+    def stage = tasks.register("stage${capital}CodexNative", Exec) {
+        dependsOn("externalNativeBuild${capital}")
+        inputs.file(codexBuilder)
+        outputs.upToDateWhen { false } // The source/artifact stamp is checked by the ordinary builder.
+        commandLine bundledPrimaryPython.get(), codexBuilder.absolutePath,
+            "--module", codexSource, "--target-dir", codexTarget,
+            "--ndk", android.ndkDirectory.absolutePath,
+            "--variant", (variant.buildType.name == "debug" ? "Debug" : "RelWithDebInfo"),
+            "--output", nativeOutput.absolutePath, "--native-only"
+    }
+    tasks.matching { it.name == "merge${capital}JniLibFolders" }.configureEach { dependsOn(stage) }
+    tasks.matching { it.name == "merge${capital}Assets" }.configureEach { dependsOn(notices) }
+}
 // Each feature is a Java source root; package names stay stable across feature directories.
 android.sourceSets.main.java.setSrcDirs([
     "src/main/java/app",

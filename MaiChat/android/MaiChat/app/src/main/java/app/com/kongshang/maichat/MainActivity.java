@@ -401,6 +401,8 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         // 两个空编辑器均使用账号签发的实时 ASR；独立语音模式直接发语音。
         speechRecognizer = null;
         session = new RemoteIMSessionController(this, this);
+        MaiAndroidAccountTools.bind(this, session);
+        AIAssistantController.configureAccount(session.requiresLogin() ? "" : session.settings().loginUserId());
         maiChatHostTools = new MaiChatHostTools(this, session);
         AIAssistantController.shared(this).setHostToolHandler(maiChatHostTools::execute);
         sessionIMBindings = new MaiSessionIMBindingService(this, session, () -> {
@@ -540,6 +542,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         if (aiAssistant != null) aiAssistant.cancelPendingAgentLocalMedia();
         if (aiAssistant != null) aiAssistant.closeLocalMusic();
         if (maiChatHostTools != null) maiChatHostTools.onDestroy();
+        MaiAndroidAccountTools.unbind(session);
         AIAssistantController.shared(this).setHostToolHandler(null);
         if (swipeBack != null) swipeBack.dispose();
         if (diagnostics != null) diagnostics.close();
@@ -1038,6 +1041,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
             && activeChatUserId == null && !showInitialLogin && !session.requiresLogin();
         if (aiAssistant != null) aiAssistant.setForeground(showingAssistant);
         String owner = session.requiresLogin() ? "" : session.settings().loginUserId();
+        MaiAndroidAccountTools.bind(this, session);
         clearInvalidAvatarSelection();
         if ((accountDeletionPanel != null || safetyReportsPanel != null || storagePanel != null)
                 && !settingsPanelIdentity.equals(session.passwordChangeIdentity())) {
@@ -7132,8 +7136,7 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     }
 
     public RemoteIMMessage latestMessage(String userId) {
-        List<RemoteIMMessage> messages = session.chatState().messagesWith(userId);
-        return messages.isEmpty() ? null : messages.get(messages.size() - 1);
+        return session.latestMessageWith(userId);
     }
 
     private String statusText(RemoteIMMessage.Status status) {
