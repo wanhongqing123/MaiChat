@@ -78,6 +78,7 @@ struct AIAssistantView: View {
     @ObservedObject private var browser = AIMobileBrowserTools.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSessions = false
+    @State private var showsCodex = false
     @State private var showActions = false
     @State private var sessionTaskOwner: AISessionTaskOwner?
     @State private var confirmClear = false
@@ -116,6 +117,7 @@ struct AIAssistantView: View {
             content(viewportSize: viewport.size, safeAreaInsets: viewport.safeAreaInsets)
         }
         .modifier(ConversationMessageMenuHost())
+        .fullScreenCover(isPresented: $showsCodex) { AICodexConversationView().environmentObject(appState) }
     }
 
     /// 根据横竖屏尺寸装配标题、消息列表、输入栏和弹层。
@@ -871,10 +873,15 @@ struct AIAssistantView: View {
                 HStack(spacing: 16) {
                     AppText("对话").font(AppTypography.title)
                     Spacer()
-                    Button {
-                        guard !sessionActionsBlocked else { return }
-                        closeSessionDrawer()
-                        Task { await model.create() }
+                    Menu {
+                        Button("MaiAgent 对话") {
+                            guard !sessionActionsBlocked else { return }
+                            closeSessionDrawer(); Task { await model.create() }
+                        }
+                        Button("Codex 对话") {
+                            guard !sessionActionsBlocked else { return }
+                            closeSessionDrawer(); showsCodex = true
+                        }
                     } label: {
                         Image(systemName: "square.and.pencil")
                             .font(AppTypography.symbol(size: 18, weight: .medium))

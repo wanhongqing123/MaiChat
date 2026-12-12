@@ -1,0 +1,165 @@
+import XCTest
+
+final class CodexMobileUITests: XCTestCase {
+    @MainActor private func launch(_ scenario: String) async throws -> XCUIApplication {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:18467/test/reset")!)
+        request.httpMethod = "POST"; request.httpBody = try JSONSerialization.data(withJSONObject: ["case": scenario])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-codex-mobile-ui-test", "--im-group-ui-test"]
+        app.launchEnvironment["MAICHAT_CODEX_TEST_PORT"] = "18467"
+        app.launchEnvironment["MAICHAT_CODEX_TEST_RUN"] = UUID().uuidString
+        if scenario == "file-cancel" { app.launchEnvironment["MAICHAT_CODEX_TEST_CANCEL_PREPARED_FILE"] = "1" }
+        if scenario == "cloud" {
+            let (certificate, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18449/test/cert")!)
+            var reset = URLRequest(url: URL(string: "http://127.0.0.1:18449/test/reset")!); reset.httpMethod = "POST"
+            _ = try await URLSession.shared.data(for: reset)
+            app.launchArguments.append("--owned-codex-cloud-ui-test")
+            app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+            app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+            app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+            app.launchEnvironment["MAICHAT_LOCAL_CLOUD_DRIVE_URL"] = "https://localhost:18448"
+            app.launchEnvironment["MAICHAT_LOCAL_CLOUD_DRIVE_CA_BASE64"] = certificate.base64EncodedString()
+        }
+        app.launch()
+        let create = app.buttons["新建 Codex 对话"]
+        XCTAssertTrue(create.waitForExistence(timeout: 20))
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: create)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 40), .completed)
+        create.tap()
+        let send = app.buttons["codex-send"]
+        let input = app.textFields["codex-composer"]
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        input.tap(); input.typeText("Owned mobile test")
+        let admitted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [admitted], timeout: 20), .completed)
+        send.tap()
+        return app
+    }
+    @MainActor func testOriginalNativeResponseAndHistoryReopen() async throws {
+        let app = try await launch("text")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 35))
+        XCTAssertFalse(app.staticTexts["codex-error"].exists, app.staticTexts["codex-error"].debugDescription)
+        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "ios-codex-original-response"; attachment.lifetime = .keepAlways; add(attachment)
+        app.buttons["新建 Codex 对话"].tap()
+        app.buttons["Codex 对话"].tap()
+        let conversations = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "codex-session-"))
+        let conversation = conversations.element(boundBy: 1)
+        XCTAssertTrue(conversation.waitForExistence(timeout: 10))
+        conversation.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 15))
+    }
+    @MainActor func testProtectedSendWaitsForLiveApproval() async throws {
+        let app = try await launch("send")
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["等待授权"].exists)
+        var (before, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        var status = try JSONSerialization.jsonObject(with: before) as! [String: Any]
+        XCTAssertEqual((status["outputs"] as? [Any])?.count, 0)
+        let approval = XCTAttachment(screenshot: app.screenshot()); approval.name = "ios-codex-live-send-approval"; approval.lifetime = .keepAlways; add(approval)
+        allow.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE TOOL RESULT")).firstMatch.waitForExistence(timeout: 30))
+        (before, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        status = try JSONSerialization.jsonObject(with: before) as! [String: Any]
+        let outputs = status["outputs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(outputs.count, 1)
+        XCTAssertTrue(String(describing: outputs.first?["output"] ?? "").contains("sent"))
+    }
+    @MainActor func testSharedOrdinaryContactToolUsesOriginalCoreResult() async throws {
+        let app = try await launch("contacts")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE TOOL RESULT")).firstMatch.waitForExistence(timeout: 35))
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        let status = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        XCTAssertEqual((status["tools"] as? [String])?.count, 14)
+        XCTAssertFalse((status["tools"] as? [String] ?? []).contains("maichat_broadcast_text"))
+        let outputs = status["outputs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(outputs.count, 1)
+        let text = outputs.first?["output"] as? String ?? ""
+        let result = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        XCTAssertEqual((result?["contacts"] as? [Any])?.count, 2)
+        let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "ios-codex-shared-tool-result"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+    @MainActor func testSixOrdinaryIMQueries() async throws {
+        let app = try await launch("queries")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE TOOL RESULT")).firstMatch.waitForExistence(timeout: 40))
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        let status = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let outputs = status["outputs"] as? [[String: Any]] ?? []
+        let unique = Dictionary(outputs.map { ($0["call_id"] as! String, $0) }, uniquingKeysWith: { _, last in last })
+        XCTAssertEqual(unique.count, 6)
+        let messages = unique["owned-mobile-call-4"]?["output"] as? String ?? ""
+        let search = unique["owned-mobile-call-5"]?["output"] as? String ?? ""
+        XCTAssertTrue(messages.contains("owned Codex reply source"), messages)
+        XCTAssertTrue(search.contains("owned Codex reply source"), search)
+        XCTAssertFalse(app.staticTexts["codex-error"].exists, app.staticTexts["codex-error"].debugDescription)
+    }
+    @MainActor func testApprovedAttachmentAndQuotedReply() async throws {
+        for scenario in ["file", "reply"] {
+            let app = try await launch(scenario)
+            let allow = app.buttons["Allow once"]
+            XCTAssertTrue(allow.waitForExistence(timeout: 30)); allow.tap()
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE TOOL RESULT")).firstMatch.waitForExistence(timeout: 30))
+            let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+            let status = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            let outputs = status["outputs"] as? [[String: Any]] ?? []
+            XCTAssertEqual(outputs.count, 1)
+            XCTAssertTrue(String(describing: outputs.first?["output"] ?? "").contains("sent"), String(describing: outputs))
+            XCTAssertFalse(app.staticTexts["codex-error"].exists, app.staticTexts["codex-error"].debugDescription)
+            app.terminate()
+        }
+    }
+    @MainActor func testStopBeforeApprovalRetiresTheOriginalCall() async throws {
+        let app = try await launch("send")
+        XCTAssertTrue(app.buttons["Allow once"].waitForExistence(timeout: 30))
+        app.buttons["停止"].tap()
+        let retired = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Allow once"])
+        XCTAssertEqual(XCTWaiter.wait(for: [retired], timeout: 15), .completed)
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        let status = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        XCTAssertEqual((status["outputs"] as? [Any])?.count, 0)
+    }
+
+    @MainActor func testStopAfterFilePreparationCannotDispatchQueuedSDKWork() async throws {
+        let app = try await launch("file-cancel")
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 30)); allow.tap()
+        let release = app.buttons["codex-release-file"]
+        let prepared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: release)
+        XCTAssertEqual(XCTWaiter.wait(for: [prepared], timeout: 20), .completed)
+        app.buttons["停止"].tap(); release.tap()
+        XCTAssertTrue(app.staticTexts["codex-prepared-discarded"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.staticTexts["codex-owned-file-dispatches"].label, "0")
+    }
+    @MainActor func testFiveOrdinaryCloudToolsUseTheSharedTLSCore() async throws {
+        let app = try await launch("cloud")
+        // Follow the original shared policy: upload requires a live approval;
+        // reads and a new download inside the authorized workspace do not.
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 50)); allow.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE TOOL RESULT")).firstMatch.waitForExistence(timeout: 30))
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18467/test/status")!)
+        let status = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let outputs = status["outputs"] as? [[String: Any]] ?? []
+        let unique = Dictionary(outputs.map { ($0["call_id"] as! String, $0) }, uniquingKeysWith: { _, last in last })
+        XCTAssertEqual(unique.count, 5)
+        XCTAssertTrue(String(describing: unique["owned-mobile-call-0"]?["output"] ?? "").contains("accepted"))
+        XCTAssertTrue(String(describing: unique["owned-mobile-call-1"]?["output"] ?? "").contains("owned-codex.png"))
+        XCTAssertTrue(String(describing: unique["owned-mobile-call-2"]?["output"] ?? "").contains("owned-codex.png"))
+        XCTAssertTrue(String(describing: unique["owned-mobile-call-3"]?["output"] ?? "").contains("folders"))
+        XCTAssertTrue(String(describing: unique["owned-mobile-call-4"]?["output"] ?? "").contains("owned-downloaded.png"))
+        XCTAssertFalse(app.staticTexts["codex-error"].exists, app.staticTexts["codex-error"].debugDescription)
+        let groups = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-tool-group-"))
+        XCTAssertEqual(groups.count, 1)
+        let group = groups.firstMatch
+        XCTAssertEqual(group.value as? String, "collapsed")
+        group.tap()
+        XCTAssertEqual(group.value as? String, "expanded")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation-tool-")).count, 5)
+        group.tap()
+        XCTAssertEqual(group.value as? String, "collapsed")
+        let proof = XCTAttachment(screenshot: app.screenshot()); proof.name = "ios-codex-cloud-five"; proof.lifetime = .keepAlways; add(proof)
+    }
+
+}

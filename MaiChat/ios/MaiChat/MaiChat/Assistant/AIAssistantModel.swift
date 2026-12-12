@@ -384,6 +384,7 @@ enum AICloudCredentialSync {
     @MainActor private static var bailianRetryAfter = Date.distantPast
 
     @MainActor static func invalidateAccountModelCredentials() {
+        AIMobileSharedToolEnvironmentRegistry.shared.revoke()
         arkRefreshTask?.cancel()
         arkRefreshTask = nil
         arkRetryAfter = .distantPast
@@ -1753,6 +1754,7 @@ actor AIAssistantBackend {
     func runtimeEpoch() -> String { agentEpoch }
     private var root: URL?
     private var initialized = false
+    private var sharedToolEnvironment: AIMobileSharedToolEnvironment?
     private var configurationInProgress = false
     // IM 绑定与创作页可能同时打开同一账号；共享一次准备，等待者不重复 configure 或误报 busy。
     private var openingTask: Task<AIAssistantOpenResult, Error>?
@@ -1945,6 +1947,19 @@ actor AIAssistantBackend {
         guard !configurationInProgress else { throw AIBackendError(message: "模型配置正在准备，请稍后重试") }
         configurationInProgress = true
         defer { configurationInProgress = false }
+        if sharedToolEnvironment == nil {
+            let environment = try await MainActor.run {
+                guard let owner = AIMobileHostToolProvider.shared.appState?.maiChatAccountID, !owner.isEmpty else { return nil as AIMobileSharedToolEnvironment? }
+                return try AIMobileSharedToolEnvironmentRegistry.shared.environment(owner: owner)
+            }
+            if let environment {
+                guard maiMobileAgentAttachToolHost(UnsafeMutableRawPointer(bitPattern: address),
+                    UnsafeMutableRawPointer(bitPattern: environment.handle)) == 1 else {
+                    throw AIBackendError(message: "账号工具环境绑定失败")
+                }
+                sharedToolEnvironment = environment
+            }
+        }
         var directory = try AIAssistantWorkspaceLocator.directory(for: accountUserID)
         #if DEBUG && targetEnvironment(simulator)
         let uiTest = ProcessInfo.processInfo.arguments.contains("--ai-ui-test") ||

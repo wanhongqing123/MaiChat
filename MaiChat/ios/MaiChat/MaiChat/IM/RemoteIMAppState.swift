@@ -2798,8 +2798,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     /// 直接发一段文本（语音识别结果走这里）。与 sendDraft 共用同一套排队/落库/回执逻辑，
     /// 避免语音输入这条路径漏掉其中任何一步。
     @discardableResult
-    func sendText(_ text: String, quote: RemoteIMQuote? = nil, to recipient: String? = nil) async -> Bool {
-        await sendQueuedText(text, quote: quote, to: recipient) { [client] userID, queuedText in
+    func sendText(_ text: String, quote: RemoteIMQuote? = nil, to recipient: String? = nil,
+                  canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
+        await sendQueuedText(text, quote: quote, to: recipient, canDispatch: canDispatch) { [client] userID, queuedText in
             try await client.sendText(
                 to: userID,
                 text: queuedText,
@@ -3082,9 +3083,11 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         quote: RemoteIMQuote? = nil,
         to recipient: String? = nil,
         sessionPermit: IMSessionDispatchPermit? = nil,
+        canDispatch: (@MainActor () -> Bool)? = nil,
         deliver: (String, String) async throws -> RemoteIMSendReceipt
     ) async -> Bool {
-        guard let peerID = outgoingRecipient(recipient) else { return false }   // 连接 + 已选联系人；正文非空由调用方保证
+        // Check the ordinary caller admission before queueing any local or SDK effect.
+        guard canDispatch?() != false, let peerID = outgoingRecipient(recipient) else { return false }   // 连接 + 已选联系人；正文非空由调用方保证
         let identity = remoteDiagnosticsIdentity
         var queuedMessageID: UUID?
         do {
@@ -3100,6 +3103,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             enqueueHistoryUpsert(message)
             try await MarkdownPreparation.prepare([message.text])
             guard remoteDiagnosticsIdentity == identity else { return false }
+            // Markdown preparation suspends; a revoked Agent call cannot send afterward.
+            if canDispatch?() == false { throw CancellationError() }
             if sessionPermit == nil { locallyQueuedMessageID = message.id }
             let receipt = try await deliver(message.toUserID, message.text)
             guard remoteDiagnosticsIdentity == identity else { return false }
@@ -3171,8 +3176,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @discardableResult
     func sendImageFile(_ image: RemoteIMImageFile, to recipient: String? = nil,
                        caption: String? = nil, captionAbove: Bool = false,
-                       sessionPermit: IMSessionDispatchPermit? = nil) async -> Bool {
-        guard let peerID = outgoingRecipient(recipient) else { return false }
+                       sessionPermit: IMSessionDispatchPermit? = nil,
+                       canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
+        // Check the ordinary caller admission before queueing any local or SDK effect.
+        guard canDispatch?() != false, let peerID = outgoingRecipient(recipient) else { return false }
 
         let identity = remoteDiagnosticsIdentity
         var queuedMessageID: UUID?
@@ -3222,8 +3229,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @discardableResult
     func sendVideoFile(_ video: RemoteIMVideoFile, to recipient: String? = nil,
                        caption: String? = nil, captionAbove: Bool = false,
-                       sessionPermit: IMSessionDispatchPermit? = nil) async -> Bool {
-        guard let peerID = outgoingRecipient(recipient) else { return false }
+                       sessionPermit: IMSessionDispatchPermit? = nil,
+                       canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
+        // Check the ordinary caller admission before queueing any local or SDK effect.
+        guard canDispatch?() != false, let peerID = outgoingRecipient(recipient) else { return false }
 
         let identity = remoteDiagnosticsIdentity
         var queuedMessageID: UUID?
@@ -3275,8 +3284,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     @discardableResult
     func sendFile(_ file: RemoteIMFile, to recipient: String? = nil,
                   caption: String? = nil, captionAbove: Bool = false,
-                       sessionPermit: IMSessionDispatchPermit? = nil) async -> Bool {
-        guard let peerID = outgoingRecipient(recipient) else { return false }
+                       sessionPermit: IMSessionDispatchPermit? = nil,
+                       canDispatch: (@MainActor () -> Bool)? = nil) async -> Bool {
+        // Check the ordinary caller admission before queueing any local or SDK effect.
+        guard canDispatch?() != false, let peerID = outgoingRecipient(recipient) else { return false }
 
         let identity = remoteDiagnosticsIdentity
         var queuedMessageID: UUID?

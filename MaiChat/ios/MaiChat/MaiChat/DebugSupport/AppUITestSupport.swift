@@ -953,6 +953,8 @@ private struct MaiChatSimulatorUITestEntry: View {
                 AgentFileArtifactUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--im-session-binding-host-ui-test") {
                 IMSessionBindingUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--owned-codex-mobile-ui-test") {
+                CodexMobileUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--ai-account-tools-ui-test") {
                 AccountToolsUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--ai-local-inference-ui-test") {
