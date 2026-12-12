@@ -1,4 +1,4 @@
-# The product consumes the flat pinned source, never the sibling fork checkout or
+# The product consumes the pinned sibling CodexAgent submodule, never a separate fork checkout or
 # a prebuilt library with an unverified source identity. Rust remains in-process;
 # no CLI/TUI/app-server executable is built or launched by this target.
 set(MAICHAT_CODEX_CARGO_PROFILE "release" CACHE STRING "Pinned Codex native Cargo profile")
@@ -6,8 +6,11 @@ set(MAICHAT_CODEX_TARGET_DIRECTORY "${CMAKE_BINARY_DIR}/codex-native" CACHE PATH
 set(MAICHAT_CODEX_BUILD_JOBS "3" CACHE STRING "Bound native compiler concurrency")
 find_program(MAICHAT_CODEX_RUSTUP NAMES rustup HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
-set(_codex_root "${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/third_party/codex")
+set(_codex_root "${CMAKE_CURRENT_SOURCE_DIR}/../../CodexAgent")
 set(_codex_workspace "${_codex_root}/codex-rs")
+if(NOT EXISTS "${_codex_workspace}/maichat-agent/Cargo.toml")
+  message(FATAL_ERROR "CodexAgent is missing. Run git submodule update --init CodexAgent at the repository root.")
+endif()
 if(WIN32)
   set(_codex_name "codex_maichat_agent.dll")
   set(_codex_helper_name "maichat-codex-helper.exe")

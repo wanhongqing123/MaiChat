@@ -1,3 +1,8 @@
+> Layout update (2026-12-12): the independent Agent now lives at repository-root
+> `CodexAgent/`, beside `MaiAgent/` and `MaiChat/`, and is pinned as a Git submodule.
+> The original flat-import evidence below is historical; current build input is
+> the exact CodexAgent gitlink. See the module-migration diagnostic.
+
 # Pinned embedded Codex source input
 
 2026-12-11, macOS arm64. Requested fork/branch: wanhongqing123/codex,

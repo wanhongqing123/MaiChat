@@ -4,10 +4,11 @@
 
 - `MaiChat/`：iOS、Android 和 Qt 桌面产品。先阅读 `MaiChat/AGENTS.md`；桌面代码风格参照 `MaiChat/desktop/src`。
 - `MaiAgent/`：跨平台 C++ 核心。先阅读 `MaiAgent/CLAUDE.md` 和 `MaiAgent/docs/CodingStyle.md`；代码中除注释外不使用中文；文件操作不使用 `std::filesystem`。
+- `CodexAgent/`：与 `MaiAgent/` 平级的独立 Codex Agent 模块，使用 Git submodule 固定到用户 fork 的 `maichat/agent` 提交；先阅读模块自己的 `AGENTS.md` 和 `CLAUDE.md`。
 - `services/`：账号、会话同步、云盘、临时凭据、法律文档和集成测试。按服务目录的 README 配置与测试。
 - `docs/`：设计、验收和排障记录。
 
-保持现有 `MaiChat/` 与 `MaiAgent/` 兄弟目录布局，除非同步修改并验证各平台构建及服务脚本。检查参考实现时，Agent 协议和词汇以项目现有实现与协议测试为准；基础组件参考 Chromium `base`；图像和视频渲染参考 `MaiAgent/Graphics/README.md`、`UPSTREAM.md` 与 obs-studio `libobs`。
+保持 `MaiChat/`、`MaiAgent/` 与 `CodexAgent/` 的兄弟目录布局，除非同步修改并验证各平台构建及服务脚本。检查参考实现时，Agent 协议和词汇以项目现有实现与协议测试为准；基础组件参考 Chromium `base`；图像和视频渲染参考 `MaiAgent/Graphics/README.md`、`UPSTREAM.md` 与 obs-studio `libobs`。
 
 ## 交付和排障
 
@@ -25,7 +26,7 @@ Mac 端协作者负责 macOS 和 iOS，Windows 端协作者负责 Windows 和 An
 - **MaiChat 的 Agent 核心保持单进程。** 各端直接调用进程内核心库和事件总线；不为核心引入 app-server、独立 Agent 服务进程或进程间 RPC。内部任务可使用同进程工作线程。
 - **自研 MaiAgent 不新增 MCP 接入；第三方 Codex Agent 保留自身 MCP 能力。** 用户已明确允许嵌入的 Codex 后端保留其原有 MCP 客户端、服务端、工具与资源能力，不因裁剪 TUI、CLI 或 app-server 而删除这些依赖。该例外限于第三方 Codex 后端，不要求自研 MaiAgent 实现 MCP，也不让共用 UI 或统一会话协议依赖 MCP；Codex Agent 核心仍采用进程内接入。 Codex 后端统一使用 MaiChat 的账号、模型配置和宿主凭据提供器，不接入 Codex/ChatGPT 自有登录验证流程，模型凭据也不从 Codex 登录文件、其账号钥匙串或登录环境变量回退获取。
 - **新增第三方库必须由用户明确指定，或在接入前取得用户明确确认。** 不得自行把新的第三方库加入产品或测试构建，也不得借替代实现、兼容层或测试用途绕过确认。
-- 获准的第三方库源码放入 `MaiAgent/third_party/<library>/`，由当前主仓库直接跟踪；不新增 Git 子模块、嵌套 Git 仓库或要求额外 Git 检出的依赖。固定来源、版本、许可、校验值和必要补丁，并遵守 `MaiAgent/docs/EmbeddedCommandLineTools.md` 的 CLI 优先、进程内接入及验收要求。
+- 自研 MaiAgent 获准使用的第三方库源码放入 `MaiAgent/third_party/<library>/`，由当前主仓库直接跟踪；这些库不新增 Git 子模块、嵌套 Git 仓库或要求额外 Git 检出的依赖。用户明确指定的独立 `CodexAgent/` 模块使用 Git submodule，归属与 `MaiAgent/` 平级；此例外仅适用于该 Agent 模块。固定来源、版本、许可、校验值和必要补丁，并遵守 `MaiAgent/docs/EmbeddedCommandLineTools.md` 的 CLI 优先、进程内接入及验收要求。
 - 接入前核对现有实现与依赖的职责；同一能力必须共用一套执行核心和状态，不能靠两套实现之间的状态桥接长期维持重复路径。
 - 每次修改代码同步维护注释，说明作用、设计原因和关键边界；更新相关旧注释，遵守子项目语言与格式。
 - 主聊天和媒体模型请求由客户端直连供应商；服务端只做账号鉴权、配置和 API Key 或临时凭据下发等控制面工作，不转发模型请求、流式响应或媒体字节。

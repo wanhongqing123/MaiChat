@@ -6,3 +6,7 @@
 	path = MaiChat/desktop/qt/qtsvg
 	url = https://github.com/qt/qtsvg.git
 	shallow = true
+[submodule "CodexAgent"]
+	path = CodexAgent
+	url = https://github.com/wanhongqing123/codex.git
+	branch = maichat/agent
