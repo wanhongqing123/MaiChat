@@ -2797,10 +2797,11 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     });
     RemoteIMApplication app(owner,std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app,0,{},{},nullptr,nullptr,makeMaiMemoryStore());
-    auto* create = window.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+    QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
+    auto* create = window.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
     QVERIFY(create);
     bool inspected = false;
-    QTimer::singleShot(0,&window,[&] {
+    auto inspectModels = [&] {
         auto* popup = QApplication::activePopupWidget();
         if (!popup) return;
         const auto dismiss = qScopeGuard([popup] { popup->close(); });
@@ -2812,6 +2813,17 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
         }
         QCOMPARE(offered,DesktopAccountModelClient::supportedModels());
         inspected = true;
+    };
+    QTimer::singleShot(0, &window, [&] {
+        auto* menu = QApplication::activePopupWidget();
+        QVERIFY(menu);
+        const auto close = qScopeGuard([menu] { menu->close(); });
+        auto items = menu->findChildren<QToolButton*>(QStringLiteral("messageActionPopupItem"));
+        QCOMPARE(items.size(), 2);
+        QCOMPARE(items[0]->text(), QStringLiteral("MaiAgent 对话"));
+        QCOMPARE(items[1]->text(), QStringLiteral("Codex 对话"));
+        QTimer::singleShot(0, &window, inspectModels);
+        items[1]->click();
     });
     create->click();
     QTRY_VERIFY(inspected);
@@ -3025,9 +3037,11 @@ void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader() {
     auto* create = sidebar.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
     QVERIFY(rows && create);
     // There is one list, with no detached full-width new-conversation row above it.
-    QCOMPARE(sidebar.layout()->count(), 1);
+    QVERIFY(!sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
     QCOMPARE(create->parentWidget(), rows->viewport());
-    QCOMPARE(rows->geometry().top(), 0);
+    auto* divider = sidebar.findChild<QWidget*>(QStringLiteral("agentSessionHeaderDivider"));
+    QVERIFY(divider);
+    QCOMPARE(rows->geometry().top(), divider->geometry().bottom() + 1);
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 3).toString(), QStringLiteral("local"));
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 5).toInt(), 0);
     QCOMPARE(create->text(), QStringLiteral("+"));

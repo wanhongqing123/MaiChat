@@ -7,6 +7,7 @@
 #include "ui/ComposerTextEdit.h"
 #include "markdown/MarkdownLabel.h"
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QComboBox>
 #include <QPlainTextEdit>
 #include <condition_variable>
@@ -525,23 +526,25 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         modelUi->show();
         modelUi->setSource(std::make_shared<DesktopCodexConversationSource>(*runtime, "owned", nativeThread),
                            {"codex", "owned", nativeThread});
-        auto* picker = modelUi->findChild<QComboBox*>("conversationModelPicker");
-        auto* effort = modelUi->findChild<QComboBox*>("conversationEffortPicker");
+        auto* picker = modelUi->findChild<QPushButton*>("conversationModelPicker");
+        auto* effort = modelUi->findChild<QPushButton*>("conversationEffortPicker");
         auto* editor = modelUi->findChild<ComposerTextEdit*>("conversationSourceComposer");
         QVERIFY(picker && effort && editor);
-        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && picker->count() == 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && modelUi->findChildren<QPushButton*>(QRegularExpression("^conversationModelOption-")).size() == 2, 5000);
         editor->setPlainText("Owned draft survives model selection");
-        const auto target = picker->findData("owned-qt-model-second");
-        QVERIFY(target >= 0);
-        picker->setCurrentIndex(target);
-        QVERIFY(QMetaObject::invokeMethod(picker, "activated", Qt::DirectConnection, Q_ARG(int, target)));
-        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && picker->currentData().toString() == "owned-qt-model-second",
+        modelUi->findChild<QPushButton*>("conversationSourceMore")->click();
+        picker->click();
+        auto* pickerOption = modelUi->findChild<QPushButton*>("conversationModelOption-owned-qt-model-second");
+        QVERIFY(pickerOption && pickerOption->isVisible());
+        pickerOption->click();
+        QTRY_VERIFY_WITH_TIMEOUT(picker->isEnabled() && picker->property("selectedValue").toString() == "owned-qt-model-second",
                                  5000);
-        const auto low = effort->findData("low");
-        QVERIFY(low >= 0);
-        effort->setCurrentIndex(low);
-        QVERIFY(QMetaObject::invokeMethod(effort, "activated", Qt::DirectConnection, Q_ARG(int, low)));
-        QTRY_VERIFY_WITH_TIMEOUT(effort->isEnabled() && effort->currentData().toString() == "low", 5000);
+        modelUi->findChild<QPushButton*>("conversationSourceMore")->click();
+        effort->click();
+        auto* effortOption = modelUi->findChild<QPushButton*>("conversationEffortOption-low");
+        QVERIFY(effortOption && effortOption->isVisible());
+        effortOption->click();
+        QTRY_VERIFY_WITH_TIMEOUT(effort->isEnabled() && effort->property("selectedValue").toString() == "low", 5000);
         QCOMPARE(editor->toPlainText(), QString("Owned draft survives model selection"));
         editor->setPlainText("Owned Qt prompt");
         auto* send = modelUi->findChild<QPushButton*>("conversationSourceSend");
@@ -741,11 +744,11 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     };
     QTRY_VERIFY_WITH_TIMEOUT(hasOriginalAnswer(), 10000);
     if (routedModels) {
-        auto* model = sharedView.findChild<QComboBox*>("conversationModelPicker");
-        auto* effort = sharedView.findChild<QComboBox*>("conversationEffortPicker");
+        auto* model = sharedView.findChild<QPushButton*>("conversationModelPicker");
+        auto* effort = sharedView.findChild<QPushButton*>("conversationEffortPicker");
         QVERIFY(model && effort);
-        QTRY_COMPARE_WITH_TIMEOUT(model->currentData().toString(), QString("owned-qt-model-second"), 5000);
-        QTRY_COMPARE_WITH_TIMEOUT(effort->currentData().toString(), QString("low"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->property("selectedValue").toString(), QString("owned-qt-model-second"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(effort->property("selectedValue").toString(), QString("low"), 5000);
     }
     QCOMPARE(backendErrors.size(), 0);
     QCOMPARE(modelRequests.load(),

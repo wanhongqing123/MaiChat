@@ -5623,10 +5623,33 @@ void MainWindow::rebuildAgentPage() {
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
+  // A native text prompt can name files already in its own workspace.
+  // Never grant a new root or silently copy an arbitrary local path.
+  codexPanel_->enableFileReferences();
+  connect(codexPanel_, &ConversationSourceView::attachRequested, this, [this] {
+    const auto owner = app_.chatState().ownerUserId();
+    const auto generation = agentControllerGeneration_;
+    const QPointer<ConversationSourceView> panel(codexPanel_);
+    const QPointer<MainWindow> guard(this);
+    const auto source = panel->identity();
+    if (owner.isEmpty() || source.accountId != owner.toStdString() || source.conversationId.empty()) return;
+    const auto root = QFileInfo(QDir(accountAgentDirectory(owner)).filePath("Workspace")).canonicalFilePath();
+    if (root.isEmpty()) return;
+    const auto path = QFileDialog::getOpenFileName(this, tr("选择工作区文件"), root);
+    if (!guard || !panel || path.isEmpty() || accountDisconnectPending_ || generation != agentControllerGeneration_ ||
+        app_.chatState().ownerUserId() != owner || panel->identity().conversationId != source.conversationId ||
+        agentPanelStack_->currentWidget() != panel.data()) return;
+    const auto file = QFileInfo(path).canonicalFilePath();
+    const auto relative = QDir(root).relativeFilePath(file);
+    if (!QFileInfo(file).isFile() || QDir::isAbsolutePath(relative) || relative.startsWith("../") ||
+        relative.contains('\n') || relative.contains('\r')) {
+      showToast(tr("请选择当前工作目录内的文件"), 13, 2500);
+      return;
+    }
+    panel->appendDraft(tr("工作区附件：") + relative);
+  });
   codexPanel_->setConversationHostBinder(bindMessageHost);
   agentPanelStack_->addWidget(codexPanel_);
-  connect(agentSessions_, &AgentSessionList::newCodexSessionRequested, this,
-          [this] { chooseNewCodexModel(); });
   connect(agentSessions_, &AgentSessionList::moreCodexSessionsRequested, this,
           [this] { if (codexBackend_) codexBackend_->loadMoreSessions(); });
   connect(agentSessions_, &AgentSessionList::codexSelected, this, [this](const QString& thread) {
@@ -5703,6 +5726,22 @@ void MainWindow::rebuildAgentPage() {
           });
   connect(agentSessions_, &AgentSessionList::newSessionRequested, agentPanel_,
           [this] {
+            if (!agentSessions_ || accountDisconnectPending_) return;
+            const auto owner = app_.chatState().ownerUserId();
+            const auto generation = agentControllerGeneration_;
+            QPointer<MainWindow> guard(this);
+            auto* anchor = agentSessions_->findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
+            if (!anchor) return;
+            ActionPopup popup(anchor);
+            MessageContextMenu::applyStyle(popup);
+            auto* local = popup.addAction(QStringLiteral("MaiAgent 对话"));
+            auto* codex = popup.addAction(QStringLiteral("Codex 对话"));
+            auto* chosen = popup.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
+            // Both the window and the active account can change inside exec.
+            if (!guard || !chosen || accountDisconnectPending_ || owner != app_.chatState().ownerUserId() ||
+                generation != agentControllerGeneration_) return;
+            if (chosen == codex) { chooseNewCodexModel(); return; }
+            if (chosen != local) return;
             codexOpenPending_ = false;
             if (agentPanel_->chooseDirectoryAndCreateSession()) {
               if (codexPanel_) codexPanel_->detachSource();
@@ -5857,7 +5896,7 @@ void MainWindow::chooseNewCodexModel() {
     auto* action = popup.addAction(DesktopAccountModelClient::displayName(model));
     action->setData(model);
   }
-  auto* anchor = agentSessions_->findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+  auto* anchor = agentSessions_->findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
   const auto point = anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : agentSessions_->mapToGlobal(QPoint(0, 54));
   auto* chosen = popup.exec(point);
   if (!guard || !chosen || accountDisconnectPending_ || owner != app_.chatState().ownerUserId() ||
@@ -6034,6 +6073,14 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     codexOpenPending_ = false;
     // The source's original settings observation owns the model picker.
     codexPanel_->setTitle(QStringLiteral("Codex"));
+    if (const auto service = sharedToolService()) {
+      std::vector<MaiToolSpec> tools;
+      for (const auto& spec : service->codexSpecs()) tools.push_back(spec.tool);
+      const QPointer<ConversationSourceView> panel(codexPanel_);
+      codexPanel_->setWelcome(AgentChatPanel::createWelcome(codexPanel_, tools, [panel](const QString& example) {
+        if (panel) panel->appendDraft(example);
+      }));
+    }
     codexPanel_->setSource(codexBackend_->source(thread), {"codex", owner.toStdString(), thread.toStdString()});
     agentSessions_->setCurrentCodex(thread);
     agentPanelStack_->setCurrentWidget(codexPanel_);

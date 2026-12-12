@@ -77,7 +77,7 @@ QString agentToolStateText(const QString& state) {
     if (value == QStringLiteral("pending")) return QStringLiteral("等待授权");
     if (value == QStringLiteral("running")) return QStringLiteral("运行中");
     if (value == QStringLiteral("completed")) return QStringLiteral("已完成");
-    if (value == QStringLiteral("error")) return QStringLiteral("失败");
+    if (value == QStringLiteral("error") || value == QStringLiteral("failed")) return QStringLiteral("失败");
     if (value == QStringLiteral("canceled")) return QStringLiteral("已取消");
     return QStringLiteral("状态未知");
 }
@@ -120,6 +120,30 @@ QString agentToolGroupTitle(const QStringList& states, const QStringList& tools)
     return QStringLiteral("内置工具调用 %1 次 · Shell 执行 %2 次 · %3").arg(builtin).arg(shell).arg(state);
 }
 
+AgentToolDisclosure::AgentToolDisclosure(QWidget* parent) : QPushButton(parent) {
+    setCursor(Qt::PointingHandCursor);
+    // This style belongs to the button itself. Remote panels may give it a
+    // different object name without losing the shared metadata typography.
+    // QPushButton's own text size hint excludes its child chevron. Reserve
+    // 28px + 2px layout margin + 4px gap so the two cannot cover each other.
+    UiZoom::setStyle(this, QStringLiteral("QPushButton{background:transparent;border:none;"
+                                              "color:#737373;font-size: @metadata;text-align:left;"
+                                              "min-height:26px;padding:3px 34px 3px 0;}"
+                                              "QPushButton:hover{color:#171717;}"));
+    // 箭头只绘制，不截获原按钮的点击；两态共用同一个几何中心。
+    auto* summaryRow = new QHBoxLayout(this);
+    summaryRow->setContentsMargins(0, 0, UiZoom::s(2), 0);
+    summaryRow->addStretch(1);
+    arrow_ = new AgentToolGroupChevron(this);
+    arrow_->setObjectName(QStringLiteral("agentToolGroupChevron"));
+    summaryRow->addWidget(arrow_);
+}
+
+void AgentToolDisclosure::present(const QString& title, bool expanded) {
+    setText(QStringLiteral("⌘  %1").arg(title));
+    arrow_->setExpanded(expanded);
+}
+
 AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) : QFrame(parent), id_(id) {
     setObjectName(QStringLiteral("agentToolGroup"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -128,24 +152,8 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     column->setSpacing(UiZoom::s(4));
     // Extra height must not move the disclosure when its details open/close.
     column->setAlignment(Qt::AlignTop);
-    summary_ = new QPushButton(this);
+    summary_ = new AgentToolDisclosure(this);
     summary_->setObjectName(QStringLiteral("agentToolGroupDisclosure"));
-    summary_->setCursor(Qt::PointingHandCursor);
-    // This style belongs to the button itself. Remote panels may give it a
-    // different object name without losing the shared metadata typography.
-    // QPushButton's own text size hint excludes its child chevron. Reserve
-    // 28px + 2px layout margin + 4px gap so the two cannot cover each other.
-    UiZoom::setStyle(summary_, QStringLiteral("QPushButton{background:transparent;border:none;"
-                                              "color:#737373;font-size: @metadata;text-align:left;"
-                                              "min-height:26px;padding:3px 34px 3px 0;}"
-                                              "QPushButton:hover{color:#171717;}"));
-    // 箭头只绘制，不截获原按钮的点击；两态共用同一个几何中心。
-    auto* summaryRow = new QHBoxLayout(summary_);
-    summaryRow->setContentsMargins(0, 0, UiZoom::s(2), 0);
-    summaryRow->addStretch(1);
-    arrow_ = new AgentToolGroupChevron(summary_);
-    arrow_->setObjectName(QStringLiteral("agentToolGroupChevron"));
-    summaryRow->addWidget(arrow_);
     // 详情可能很宽；摘要按钮按自身内容布局，避免把箭头推到整张卡片的右边。
     column->addWidget(summary_, 0, Qt::AlignLeft);
     details_ = new QWidget(this);
@@ -202,6 +210,5 @@ QPushButton* AgentToolGroupWidget::disclosureButton() const {
 void AgentToolGroupWidget::disclosureClicked() {}
 
 void AgentToolGroupWidget::refreshTitle() {
-    summary_->setText(QStringLiteral("⌘  %1").arg(title_));
-    arrow_->setExpanded(expanded_);
+    summary_->present(title_, expanded_);
 }

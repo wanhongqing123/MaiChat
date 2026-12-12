@@ -4,12 +4,15 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include <QScrollBar>
+#include <QSplitter>
+#include "ui/UiZoom.h"
 #include <QApplication>
 #include <QPointer>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QComboBox>
 #include <QGroupBox>
+#include <QLabel>
 #include <QSignalSpy>
 #include <QPlainTextEdit>
 #include <QInputMethodEvent>
@@ -70,6 +73,7 @@ class ConversationSourceViewTest final : public QObject {
     Q_OBJECT
 private slots:
     void selectedPageSurvivesFourInactivePageAdmission();
+    void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -84,6 +88,81 @@ private slots:
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
+void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclosure() {
+    auto source = std::make_shared<OwnedSource>();
+    source->toolDetails = true;
+    source->approvals = true;
+    ConversationSourceView view;
+    view.resize(900, 850);
+    view.show();
+    view.setSource(source, {"owned", "account", "thread"});
+    for (int i = 0; i < 7; ++i) {
+        MaiConversationMessage m;
+        m.id = "command-" + std::to_string(i);
+        m.turnId = i < 6 ? "turn-A" : "turn-B";
+        MaiConversationPart part;
+        part.id = m.id;
+        part.kind = MaiConversationPartKind::Tool;
+        part.toolName = i == 4 ? "write_stdin" : "exec_command";
+        part.durationMillis = 125;
+        part.exitCode = 0;
+        part.toolState = MaiConversationToolState::Completed;
+        m.parts.push_back(part);
+        source->emitEvent(m);
+    }
+    QTRY_COMPARE(sourceRows(view).size(), 7);
+    auto* header = view.findChild<QFrame*>("conversationToolRun");
+    QVERIFY(header);
+    auto* toggle = header->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(toggle);
+    QCOMPARE(toggle->text(), QStringLiteral("⌘  Shell 执行 6 次 · 已完成"));
+    auto rows = sourceRows(view);
+    QVERIFY(rows[2]->isHidden());
+    QVERIFY(!rows[6]->isHidden());
+    toggle->click();
+    QTRY_VERIFY(!rows[2]->isHidden());
+    auto* card = rows[2]->findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    QCOMPARE(card->disclosureButton()->text(), QStringLiteral("⌘  Shell · 已完成"));
+    QVERIFY(source->commands.empty());
+    card->disclosureButton()->click();
+    QCOMPARE(source->commands.size(), std::size_t(4));
+    QSet<int> fields;
+    for (const auto& command : source->commands) {
+        const auto read = std::get<MaiConversationToolRead>(command.body);
+        QCOMPARE(read.messageId, std::string("command-2"));
+        QCOMPARE(read.turnId, std::string("turn-A"));
+        fields.insert(int(read.field));
+        const auto content = read.field == MaiConversationToolField::Input ? "printf owned" :
+            read.field == MaiConversationToolField::WorkingDirectory ? "/owned/workspace" :
+            read.field == MaiConversationToolField::Output ? "owned result" : "";
+        source->emitEvent(MaiConversationToolPage{command.requestId, read.messageId, read.partId, read.field, content, {}, false});
+    }
+    QCOMPARE(fields.size(), 4);
+    QTRY_COMPARE(card->presentation().fields.value(ConversationToolField::Output).text, QString("owned result"));
+    QCOMPARE(card->presentation().fields.value(ConversationToolField::WorkingDirectory).text, QString("/owned/workspace"));
+    QVERIFY(!card->presentation().fields.value(ConversationToolField::Error).visible);
+    auto* metadata = card->findChild<QLabel*>("remoteAgentToolDetail");
+    QVERIFY(metadata && metadata->isVisibleTo(card));
+    QCOMPARE(metadata->text(), QStringLiteral("0.13 秒 · 退出码 0"));
+    if (const auto path = qEnvironmentVariable("MAICHAT_SOURCE_TOOL_CAPTURE"); !path.isEmpty()) {
+        QCoreApplication::processEvents();
+        QVERIFY(view.grab().save(path));
+    }
+    toggle->click();
+    QTRY_VERIFY(rows[2]->isHidden());
+    MaiConversationApproval approval;
+    approval.permissionId = "live-original";
+    approval.messageId = approval.partId = "command-2";
+    approval.choices.push_back({"one", "Allow", MaiConversationPermissionChoiceKind::Approve});
+    source->emitEvent(approval);
+    QTRY_VERIFY(!rows[2]->isHidden());
+    QVERIFY(rows[2]->findChild<QPushButton*>("approvalApproveOnceButton"));
+    source->emitEvent(MaiConversationApprovalRemoved{approval.permissionId});
+    QTRY_VERIFY(rows[2]->isHidden());
+    QCOMPARE(source->commands.size(), std::size_t(4));
+}
+
 void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody() {
     auto source = std::make_shared<OwnedSource>();
     source->models = true;
@@ -91,8 +170,8 @@ void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheD
     view.resize(900, 700);
     view.show();
     view.setSource(source, {"owned", "account", "thread"});
-    auto* model = view.findChild<QComboBox*>("conversationModelPicker");
-    auto* effort = view.findChild<QComboBox*>("conversationEffortPicker");
+    auto* model = view.findChild<QPushButton*>("conversationModelPicker");
+    auto* effort = view.findChild<QPushButton*>("conversationEffortPicker");
     auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
     auto* send = view.findChild<QPushButton*>("conversationSourceSend");
     QVERIFY(model && effort && editor && send);
@@ -109,32 +188,41 @@ void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheD
     source->emitEvent(state);
     QTRY_VERIFY(model->isEnabled());
     editor->setPlainText("Owned draft survives selection");
+    auto* head = view.findChild<QWidget*>("conversationSourceHeader");
+    QVERIFY(head);
+    QCOMPARE(head->height(), UiZoom::s(54));
+    QVERIFY(!send->icon().isNull());
+    QVERIFY(view.findChild<QSplitter*>("conversationSourceSplitter"));
     const auto choose = [&] {
-        const auto index = model->findData("owned-model-two");
-        model->setCurrentIndex(index);
-        QVERIFY(QMetaObject::invokeMethod(model, "activated", Qt::DirectConnection, Q_ARG(int, index)));
+        auto* more = view.findChild<QPushButton*>("conversationSourceMore");
+        QVERIFY(more && more->isVisible());
+        more->click();
+        model->click();
+        auto* target = view.findChild<QPushButton*>("conversationModelOption-owned-model-two");
+        QVERIFY(target && target->isVisible());
+        target->click();
     };
     choose();
     QCOMPARE(source->commands.size(), std::size_t(1));
     const auto first = source->commands.back().requestId;
     QCOMPARE(std::get<MaiConversationModelSelect>(source->commands.back().body).modelId,
              std::string("owned-model-two"));
-    QCOMPARE(model->currentData().toString(), QString("owned-model-one"));
+    QCOMPARE(model->property("selectedValue").toString(), QString("owned-model-one"));
     QVERIFY(!model->isEnabled() && !send->isEnabled());
     source->emitEvent(state);  // Earlier observation cannot complete this action.
     QCoreApplication::processEvents();
     QVERIFY(!model->isEnabled());
     source->emitEvent(MaiConversationFailure{first, "owned-selection-rejected", "Owned rejection"});
     QTRY_VERIFY(model->isEnabled());
-    QCOMPARE(model->currentData().toString(), QString("owned-model-one"));
+    QCOMPARE(model->property("selectedValue").toString(), QString("owned-model-one"));
     choose();
     state.requestId = source->commands.back().requestId;
     state.modelId = "owned-model-two";
     state.effort = "low";
     source->emitEvent(state);
     QTRY_VERIFY(model->isEnabled());
-    QCOMPARE(model->currentData().toString(), QString("owned-model-two"));
-    QCOMPARE(effort->currentData().toString(), QString("low"));
+    QCOMPARE(model->property("selectedValue").toString(), QString("owned-model-two"));
+    QCOMPARE(effort->property("selectedValue").toString(), QString("low"));
     QCOMPARE(editor->toPlainText(), QString("Owned draft survives selection"));
     QCOMPARE(sourceRows(view).front(), row.data());
     source->emitEvent(MaiConversationActivity{"owned-turn", true});

@@ -38,6 +38,11 @@ public:
     explicit AgentChatPanel(AgentController& controller, QWidget* parent = nullptr);
     ~AgentChatPanel() override;
 
+    // The same welcome cards can fill another engine's draft. Visibility is
+    // limited to the host tool declarations actually supplied by that source.
+    static QWidget* createWelcome(QWidget* parent, const std::vector<MaiToolSpec>& tools,
+                                  std::function<void(const QString&)> fillDraft);
+
     // The window supplies ordinary IM forward/preview/save actions. Source
     // ownership, preparation and reply/tool/permission callbacks stay here.
     void setConversationHostBinder(ConversationMessageView::HostBinder binder);

@@ -1425,7 +1425,20 @@ void ConversationMessageViewTest::toolRunKeepsRealPartRoutingAndLazyDetails() {
     QVERIFY(third);
     auto* member = third->findChild<QPushButton*>("remoteAgentToolDisclosure");
     QVERIFY(member);
-    member->click();
+    QCoreApplication::processEvents();
+    // Reproduce the six-Shell screenshot. A member uses the IM title and a
+    // compact geometric chevron, even when the card has a wide detail body.
+    QCOMPARE(member->text(), QStringLiteral("⌘  Shell · 已完成"));
+    auto* arrow = member->findChild<QWidget*>("agentToolGroupChevron");
+    QVERIFY(arrow);
+    QCOMPARE(member->font().pixelSize(), card->disclosureButton()->font().pixelSize());
+    QVERIFY(member->width() < third->width() / 2);
+    const auto center = arrow->mapTo(member, arrow->rect().center());
+    QVERIFY(center.x() <= member->fontMetrics().horizontalAdvance(member->text()) + UiZoom::s(34));
+    QTest::mouseClick(member, Qt::LeftButton, Qt::NoModifier, center);
+    QCoreApplication::processEvents();
+    QCOMPARE(arrow->mapTo(member, arrow->rect().center()), center);
+    QVERIFY(!third->findChild<QWidget*>("remoteAgentToolFields")->isHidden());
     for (auto* button : third->findChildren<QPushButton*>("remoteAgentToolFieldMore"))
         if (button->property("detailField") == "input") button->click();
     QCOMPARE(requests.size(), 1);

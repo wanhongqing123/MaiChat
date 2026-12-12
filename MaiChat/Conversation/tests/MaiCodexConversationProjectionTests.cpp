@@ -128,6 +128,9 @@ int main(int argc, char** argv) {
         if (part.kind != MaiConversationPartKind::Tool || part.toolName != "exec_command" || !part.text.empty() ||
             !part.attachmentId.empty())
             return 24;
+        if (part.toolState == MaiConversationToolState::Running && (part.exitCode || part.durationMillis)) return 52;
+        if (part.toolState == MaiConversationToolState::Completed &&
+            (part.exitCode != 0 || !part.durationMillis || *part.durationMillis != 0.022875)) return 53;
         runningTools += part.toolState == MaiConversationToolState::Running;
         completedTools += part.toolState == MaiConversationToolState::Completed;
     }

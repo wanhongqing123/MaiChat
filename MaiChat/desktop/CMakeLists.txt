@@ -909,8 +909,6 @@ target_include_directories(maichat_shared_tool_service PUBLIC ../MaiChatTools)
 target_link_libraries(maichat_shared_tool_service PUBLIC maiagent)
 # 只做一件事：把 MaiAgent 的事件搬到 Qt 主线程。界面代码不直接碰 MaiAgent 的事件总线。
 add_library(maichat_agent
-  src/ui/ComposerResizeSplitter.h
-  src/ui/ComposerResizeSplitter.cpp
   src/agent/AgentController.h
   src/agent/AgentController.cpp
   src/agent/AgentContextUsagePresentation.h

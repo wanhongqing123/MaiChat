@@ -11,6 +11,7 @@
 #include "ui/ConversationMessageActions.h"
 
 class QLabel;
+class AgentToolDisclosure;
 class QPushButton;
 
 class AgentToolDetailRow final : public QWidget {
@@ -51,7 +52,8 @@ private:
     QJsonObject tool_;
     QLabel* metadata_ = nullptr;
     bool metadataShowsIdentity_ = true;
-    QPushButton* disclosure_ = nullptr;
+    AgentToolDisclosure* disclosure_ = nullptr;
+    bool expanded_ = false;
     QWidget* body_ = nullptr;
     QLabel* note_ = nullptr;
     QHash<QString, QLabel*> texts_;

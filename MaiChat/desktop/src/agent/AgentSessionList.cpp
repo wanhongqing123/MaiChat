@@ -240,12 +240,13 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     toolbar->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
     auto* tools = new QHBoxLayout(toolbar);
     tools->setContentsMargins(UiZoom::s(8), 0, UiZoom::s(8), 0);
+    // Both local engines start at the device header. Keep this title aligned
+    // with the conversation header and leave remote device buttons scoped.
+    auto* title = new QLabel(QStringLiteral("对话"), toolbar);
+    UiZoom::setFont(title, UiZoom::TextRole::Title, title->font());
+    tools->addSpacing(UiZoom::s(8));
+    tools->addWidget(title);
     tools->addStretch();
-    auto* codexCreate = new QPushButton(QStringLiteral("Codex +"), toolbar);
-    codexCreate->setObjectName(QStringLiteral("agentCodexCreateSessionButton"));
-    codexCreate->setAccessibleName(QStringLiteral("新建 Codex 对话"));
-    tools->addWidget(codexCreate);
-    connect(codexCreate, &QPushButton::clicked, this, &AgentSessionList::newCodexSessionRequested);
     column->addWidget(toolbar);
     auto* divider = new QFrame(this);
     divider->setObjectName(QStringLiteral("agentSessionHeaderDivider"));

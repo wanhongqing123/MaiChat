@@ -3,6 +3,7 @@
 // 对外边界：本文件给出 MarkdownView 的类型和函数声明；参数、返回值和对象生命周期以此为准。
 // 直接依赖：markdown/MarkdownTheme.h；实现与这些接口协作。
 #pragma once
+#include <QSet>
 
 #include <QAbstractScrollArea>
 #include <QRectF>
@@ -101,6 +102,9 @@ public:
     // Active-page widgets in item order, including offscreen ones. Borrowed;
     // retained pages are excluded. No message/source semantics live here.
     QList<QWidget*> orderedWidgets() const;
+    // Temporarily exclude embedded rows from layout without destroying their
+    // selection, field cursors or ownership. Applies only to the active page.
+    void setCollapsedWidgets(const QSet<QString>& ids);
 
     // 恢复历史消息时合并排版；endBatchUpdates 后几何与滚动范围才更新。
     void beginBatchUpdates();

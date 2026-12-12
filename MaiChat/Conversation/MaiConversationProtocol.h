@@ -51,6 +51,9 @@ struct MaiConversationPart {
     MaiConversationToolState toolState = MaiConversationToolState::Unknown;
     // 媒体引用由来源适配器按当前权限解析；统一协议不向 UI 下发可直接访问的私有路径。
     std::string attachmentId;
+    // Original execution facts only. Missing values must never imply success.
+    std::optional<double> durationMillis;
+    std::optional<int> exitCode;
 };
 
 struct MaiConversationQuote {

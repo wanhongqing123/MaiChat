@@ -930,7 +930,7 @@ void RemoteToolDetailTest::busyRefreshLocksCurrentStateBeforeTheNextSnapshot() {
     completed.insert(QStringLiteral("detailRevision"), kNewRevision);
     deliver(f.panel, output, completed);
     QCOMPARE(f.text(QStringLiteral("output"))->text(), QStringLiteral("COMPLETED_BEFORE_SNAPSHOT"));
-    auto* metadata = f.panel.findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+    auto* metadata = f.panel.findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolDisclosure"));
     QVERIFY(metadata && metadata->text().contains(QStringLiteral("已完成")));
     QVERIFY(f.groupButton()->text().contains(QStringLiteral("已完成")));
     QVERIFY(f.groupButton()->text().contains(QStringLiteral("内置工具调用")));
@@ -994,7 +994,7 @@ void RemoteToolDetailTest::historyStartedBeforeLiveUpdateCannotRollToolDetailsBa
     snapshot(f.panel, historyOwner, running);
     QCOMPARE(f.text(QStringLiteral("output"))->text(), QStringLiteral("LIVE_COMPLETED_RESULT"));
     QCOMPARE(f.reads.size(), commands);
-    auto* metadata = f.panel.findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+    auto* metadata = f.panel.findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolDisclosure"));
     QVERIFY(metadata && metadata->text().contains(QStringLiteral("已完成")));
 
     // Another explicit reconnect starts a fresh request. That newer snapshot
