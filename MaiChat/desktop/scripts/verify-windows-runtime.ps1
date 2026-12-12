@@ -2,7 +2,8 @@
 # A missing import fails before main() and can leave a system error dialog open.
 param(
     [Parameter(Mandatory = $true)][string]$AppDir,
-    [Parameter(Mandatory = $true)][string]$DumpbinPath
+    [Parameter(Mandatory = $true)][string]$DumpbinPath,
+    [switch]$RequireCodex
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,23 @@ if (-not (Test-Path -LiteralPath $DumpbinPath)) { throw "Missing dumpbin: $Dumpb
 # ORT is loaded dynamically and is absent from maichat.exe's PE import graph.
 # Validate its own direct/delay imports before shipping a package that can load Portrait.
 $binaries = @($exe)
+# Current packaging requires both dynamically loaded Codex artifacts. Keep
+# standalone validation usable for older packages, but never accept a partial
+# pair and inspect their imports whenever either artifact is present.
+$nativeNames = @('codex_maichat_agent.dll', 'maichat-codex-helper.exe')
+$hasNative = $RequireCodex
+foreach ($name in $nativeNames) {
+    if (Test-Path -LiteralPath (Join-Path $AppDir $name) -PathType Leaf) { $hasNative = $true }
+}
+if ($hasNative) {
+    foreach ($name in $nativeNames) {
+        $native = Join-Path $AppDir $name
+        if (-not (Test-Path -LiteralPath $native -PathType Leaf)) {
+            throw "Missing Codex runtime dependency: $native"
+        }
+        $binaries += $native
+    }
+}
 foreach ($runtimeName in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') {
     $runtime = Join-Path $AppDir $runtimeName
     if (Test-Path -LiteralPath $runtime -PathType Leaf) { $binaries += $runtime }
