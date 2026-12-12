@@ -62,7 +62,6 @@ signals:
     // 用户按了本机设备标题中的 +。**这里不建会话**——建在哪个目录是面板的事，
     // 列表只负责说"用户想开一个新的"。
     void newSessionRequested();
-    void newCodexSessionRequested();
     void codexSelected(const QString& originalThreadId);
     void moreCodexSessionsRequested();
 

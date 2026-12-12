@@ -599,9 +599,9 @@ void CreatorSharedMessageRowTest::toolCardMatchesImPresentation() {
           QStringLiteral(
               "printf OWNED_COMMAND\n\n{\n    \"yield_time_ms\": 15000\n}"));
     } else {
-      auto *label = selected->findChild<QLabel *>("remoteAgentToolDetail");
+      auto *label = selected->findChild<QPushButton *>("remoteAgentToolDisclosure");
       QVERIFY(label);
-      QVERIFY2(label->text().startsWith("Shell"), qPrintable(label->text()));
+      QVERIFY2(label->text().startsWith(QStringLiteral("⌘  Shell")), qPrintable(label->text()));
     }
     const QString capture =
         qEnvironmentVariable("MAICHAT_COMMAND_PARITY_CAPTURE_DIR");

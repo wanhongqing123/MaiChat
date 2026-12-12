@@ -61,6 +61,7 @@ struct MarkdownViewItem {
     // 上次给它留的高度。部件自己变高时要认出来，但 setGeometry 又会回弹
     // 一个 Resize 事件——比高度才能分清「真变了」和「我自己刚摆的」。
     int widgetHeight = 0;
+    bool collapsed = false;
 
     int textLength() const {
         return widget != nullptr ? 0 : layout.textLength();
@@ -366,6 +367,18 @@ QList<QWidget*> MarkdownView::orderedWidgets() const {
     return widgets;
 }
 
+void MarkdownView::setCollapsedWidgets(const QSet<QString>& ids) {
+    bool changed = false;
+    for (const auto& item : runtime_->items) {
+        if (!item->widget) continue;
+        const bool collapsed = ids.contains(item->id);
+        if (item->collapsed == collapsed) continue;
+        item->collapsed = collapsed;
+        changed = true;
+    }
+    if (changed) relayoutAll();
+}
+
 void MarkdownView::notifyItemsChanged() {
     runtime_->itemsDirty = true;
     if (runtime_->batchDepth > 0) return;
@@ -635,6 +648,11 @@ void MarkdownView::relayoutAll() {
     int textStart = 0;
     bool first = true;
     for (const std::unique_ptr<Item>& item : runtime_->items) {
+        if (item->collapsed) {
+            item->frame = {};
+            item->textStart = textStart;
+            continue;
+        }
         if (!first) y += theme.itemSpacing;
         first = false;
         item->textStart = textStart;
@@ -728,7 +746,7 @@ void MarkdownView::positionWidgets() {
         }
         const QRectF frame = item->frame.translated(0, -offset);
         // 滚出可见区就藏起来：Qt 不会自己裁部件，留着会盖在别的东西上面。
-        const bool visible = frame.bottom() >= 0 && frame.top() <= viewport()->height();
+        const bool visible = !item->collapsed && frame.bottom() >= 0 && frame.top() <= viewport()->height();
         item->widget->setVisible(visible);
         if (!visible) continue;
         item->widget->setGeometry(frame.toRect());

@@ -3,10 +3,10 @@
 #pragma once
 
 #include <QFrame>
+#include <QPushButton>
 #include <QString>
 #include <QStringList>
 
-class QPushButton;
 class QVBoxLayout;
 class AgentToolGroupChevron;
 
@@ -16,6 +16,16 @@ QString agentToolDisplayName(const QString& tool);
 // Names correspond to the same group as states. Older snapshots without names
 // keep their status-only summary rather than guessing an execution category.
 QString agentToolGroupTitle(const QStringList& states, const QStringList& tools = {});
+
+// Captured IM cards and every Creator run member share exactly one hit
+// target, label and geometric chevron. Source callbacks own expansion.
+class AgentToolDisclosure final : public QPushButton {
+public:
+    explicit AgentToolDisclosure(QWidget* parent);
+    void present(const QString& title, bool expanded);
+private:
+    AgentToolGroupChevron* arrow_ = nullptr;
+};
 
 class AgentToolGroupWidget : public QFrame {
 public:
@@ -42,8 +52,7 @@ private:
 
     QString id_;
     QString title_;
-    QPushButton* summary_ = nullptr;
-    AgentToolGroupChevron* arrow_ = nullptr;
+    AgentToolDisclosure* summary_ = nullptr;
     QWidget* details_ = nullptr;
     QVBoxLayout* detailsLayout_ = nullptr;
     bool expanded_ = false;

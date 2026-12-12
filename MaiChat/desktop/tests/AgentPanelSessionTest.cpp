@@ -580,7 +580,7 @@ QWidget* progressToolGroup(AgentChatPanel& panel, const QString& tool) {
     if (!view) return nullptr;
     for (auto* row : CreatorMessageRowTestHelpers::rows(*view))
         if (auto* card = row->findChild<RemoteIMToolCardWidget*>();
-            card && card->presentation().toolName == tool)
+            card && card->containsTool(tool))
             return row;
     return nullptr;
 }
@@ -6327,8 +6327,10 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
         panel.resize(width, 820);
         QCoreApplication::processEvents();
         QTRY_VERIFY(cards.first()->width() > panel.width() / 2);
-        const int cardWidth = cards.first()->width();
-        const int left = cards.first()->mapTo(&panel, QPoint()).x();
+        // The first member may be virtualized when expanding a run adds a
+        // scrollbar. Establish the reference width after it is exposed.
+        int cardWidth = 0;
+        int left = 0;
         for (auto* card : cards) {
             // The shared detail renderer opens fields directly. Seven field
             // trees need not fit one viewport; expose each before checking its
@@ -6343,10 +6345,15 @@ void AgentPanelSessionTest::toolGroupCategoriesStayWithinTheirOwnGroup() {
             const int top = qRound(view->itemRect(item).top()) + card->mapTo(root, QPoint()).y();
             bar->setValue(top - UiZoom::s(48));
             QCoreApplication::processEvents();
+            QTRY_VERIFY(card->isVisible());
+            if (card == cards.first()) {
+                cardWidth = card->width();
+                left = card->mapTo(&panel, QPoint()).x();
+            }
             QCOMPARE(card->width(), cardWidth);
             QCOMPARE(card->mapTo(&panel, QPoint()).x(), left);
             QVERIFY(left + cardWidth <= panel.width());
-            auto* title = card->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+            auto* title = card->findChild<QPushButton*>(QStringLiteral("remoteAgentToolDisclosure"));
             QVERIFY(title && !title->text().isEmpty());
             QVERIFY(title->isVisible());
             QVERIFY(title->width() > UiZoom::s(100));

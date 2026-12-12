@@ -6,6 +6,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSet>
+#include <algorithm>
 
 RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* parent)
     : AgentToolGroupWidget(id, parent) {
@@ -51,7 +52,10 @@ void RemoteIMToolCardWidget::configureDetail(AgentToolDetailRow* detail) {
             return;
         }
         const auto kind = conversationToolField(field);
-        if (!kind || !AgentToolDetailRow::fields().contains(field)) return;
+        // The captured IM path pages its own fields above. Native sources
+        // can also offer a separately paged working directory. A derived
+        // directory has no canLoad flag and therefore never issues a read.
+        if (!kind) return;
         const auto value = source->fields.value(*kind);
         if (value.canLoad && value.enabled && fieldRequested)
             fieldRequested({source->messageId, source->partId, *kind});
@@ -60,6 +64,8 @@ void RemoteIMToolCardWidget::configureDetail(AgentToolDetailRow* detail) {
 
 void RemoteIMToolCardWidget::applyDetail(AgentToolDetailRow* detail,
                                         const ConversationToolPresentation& value) {
+    // IM and standalone native tools already have a header. Only a run
+    // needs another disclosure for the individual original invocation.
     detail->setMetadataShowsIdentity(!run_.isEmpty());
     detail->setDisclosureVisible(!run_.isEmpty());
     detail->setProperty("sourceToolPartId", value.partId);
@@ -190,6 +196,10 @@ void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentatio
     refreshSummary();
     applyDetail(detail_, value);
     updateGeometry();
+}
+bool RemoteIMToolCardWidget::containsTool(const QString& name) const {
+    if (run_.isEmpty()) return presentation_.toolName == name;
+    return std::any_of(run_.cbegin(), run_.cend(), [&](const auto& item) { return item.toolName == name; });
 }
 void RemoteIMToolCardWidget::setInteractionGuard(std::function<bool()> current) {
     isCurrent_ = std::move(current);

@@ -22,7 +22,31 @@ import SwiftUI
     @Published private(set) var hasMore = false
     @Published private(set) var loadingHistory = false
     private let backend = AICodexBackend()
-    private var owner = "", workspace = "", cursor = ""
+    private var owner = "", cursor = ""
+    private(set) var workspace = ""
+    @Published private(set) var attachments: [String: [AIImportedFile]] = [:]
+    private var emptyThreads: Set<String> = []
+    private var opening = false
+    var canConfigure: Bool { ready && !busy && !creating && !sending }
+    var modelTitle: String {
+        var settings = AIModelSettings()
+        settings.selectModel(model)
+        return settings.displayName
+    }
+    func resetForAccountChange() async {
+        await open(owner: "")
+    }
+    func current(owner: String) -> Bool { !owner.isEmpty && owner == self.owner }
+    func stage(_ files: [AIImportedFile], binding: UUID) -> Int {
+        guard selectionRevision == binding, !selected.isEmpty, ready else { return 0 }
+        let accepted = Array(files.prefix(max(0, 10 - (attachments[selected]?.count ?? 0))))
+        attachments[selected, default: []].append(contentsOf: accepted)
+        return accepted.count
+    }
+    func remove(_ file: AIImportedFile) {
+        guard !sending else { return }
+        attachments[selected]?.removeAll { $0 == file }
+    }
     private var selectionRevision = UUID()
     var presentationBinding: UUID { selectionRevision }
     private var createRequest: String?
@@ -45,7 +69,7 @@ import SwiftUI
     private var partTurns: [String: String] = [:]
     private var drafts: [String: String] = [:]
     private var loaded: Set<String> = []
-    private var pendingSend: (id: String, thread: String, text: String)?
+    private var pendingSend: (id: String, thread: String, text: String, files: [AIImportedFile])?
     private struct PendingAction {
         let thread: String, expected: String
         let continuation: CheckedContinuation<Bool, Never>
@@ -86,6 +110,12 @@ import SwiftUI
     private var details: [String: [String: FieldPage]] = [:]
 
     func open(owner: String) async {
+        if self.owner != owner {
+            generation = UUID(); selectionRevision = UUID(); preparation = UUID()
+            sessions = []; messages = []; selected = ""; draft = ""; drafts = [:]
+            fragments = []; questions = []; approvals = [:]; attachments = [:]; emptyThreads = []
+            workspace = ""; ready = false; opening = false
+        }
         guard !owner.isEmpty else {
             revokeActions()
             generation = UUID(); preparation = UUID(); pollTask?.cancel(); pollTask = nil; await backend.close()
@@ -93,15 +123,18 @@ import SwiftUI
             approvals = [:]; questions = []; draft = ""; drafts = [:]; prepared = [:]
             error = "请先登录 MaiChat 账号"; return
         }
-        if self.owner == owner, pollTask != nil { return }
+        if self.owner == owner, pollTask != nil || opening { return }
         let recovering = self.owner == owner
         if recovering { drafts[selected] = draft; pendingReopen = selected.isEmpty ? nil : selected }
         else { drafts = [:]; pendingReopen = nil }
         revokeActions()
         generation = UUID(); preparation = UUID(); let epoch = generation
         pollTask?.cancel(); pollTask = nil
+        opening = true; self.owner = owner
+        defer { if generation == epoch { opening = false } }
         await backend.close()
-        self.owner = owner; selected = ""; sessions = []; messages = []; fragments = []
+        guard generation == epoch else { return }
+        selected = ""; sessions = []; messages = []; fragments = []
         ready = false; busy = false; sending = false; creating = false; createRequest = nil; approvals = [:]; questions = []
         prepared = [:]; olderRequests = []
         loaded = []; pendingSend = nil; pendingDetails = [:]; details = [:]; error = nil
@@ -189,7 +222,7 @@ import SwiftUI
         messages = []; fragments = []; approvals = [:]; questions = []; partTurns = [:]; details = [:]
         busy = sessions.first(where: { $0.id == id })?.busy ?? false
         cursor = ""; hasMore = false; loadingHistory = true; preparation = UUID()
-        if loaded.contains(id) { await refresh(id) }
+        if loaded.contains(id) { await refresh(id, includesHistory: !emptyThreads.contains(id)) }
         else { _ = await command("resume", thread: id) }
     }
     private func refresh(_ id: String, includesHistory: Bool = true) async {
@@ -213,11 +246,17 @@ import SwiftUI
         }
     }
     func reloadLatest() async { guard !selected.isEmpty else { return }; loadingHistory = true; await refresh(selected) }
-    func send() async {
-        guard ready, !selected.isEmpty, !sending, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let pending = (id: UUID().uuidString, thread: selected, text: draft)
+    func send(binding: UUID) async {
+        guard binding == selectionRevision, ready, !selected.isEmpty, !sending, !creating else { return }
+        let files = attachments[selected] ?? []
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else { return }
+        let pending = (id: UUID().uuidString, thread: selected, text: draft, files: files)
+        // Native Send accepts text. Pass imported workspace references to the
+        // approved file/IM tools. Do not claim raw media was sent to the model.
+        let references = files.map { "工作区附件：" + $0.relativePath }
+        let text = ([draft] + references).filter { !$0.isEmpty }.joined(separator: "\n")
         sending = true; pendingSend = pending
-        if !(await command("send", fields: ["text": pending.text], thread: pending.thread, requestID: pending.id)) {
+        if !(await command("send", fields: ["text": text], thread: pending.thread, requestID: pending.id)) {
             if pendingSend?.id == pending.id { sending = false; pendingSend = nil }
         }
         // Only an original Core receipt clears this draft. A queued C ABI call
@@ -292,7 +331,7 @@ import SwiftUI
                 let fresh = createRequest == request
                 let initialEffort = fresh ? createEffort : nil
                 let initialModel = createRoute ?? model
-                if fresh { createEffort = nil; createRoute = nil }
+                if fresh { createEffort = nil; createRoute = nil; emptyThreads.insert(thread) }
                 loaded.insert(thread)
                 if !sessions.contains(where: { $0.id == thread }) { sessions.insert(.init(id: thread, title: "Codex 对话"), at: 0) }
                 if createRequest == request || selected.isEmpty {
@@ -325,6 +364,7 @@ import SwiftUI
                 if pendingSend?.id == request { sending = false; pendingSend = nil }
                 olderRequests.remove(request)
                 if createRequest == request { createRequest = nil; creating = false }
+                if thread == selected { loadingHistory = false }
             }
             for display in event["display"] as? [[String: Any]] ?? [] {
                 if display["type"] as? String == "activity", let i = sessions.firstIndex(where: { $0.id == thread }) {
@@ -388,6 +428,12 @@ import SwiftUI
         case "activity": busy = event["busy"] as? Bool ?? false
         case "receipt":
             if let pending = pendingSend, pending.id == event["requestId"] as? String {
+                emptyThreads.remove(pending.thread)
+                if let index = sessions.firstIndex(where: { $0.id == pending.thread }),
+                   sessions[index].title == "Codex 对话", !pending.text.isEmpty {
+                    sessions[index].title = String(pending.text.prefix(48))
+                }
+                attachments[pending.thread]?.removeAll { pending.files.contains($0) }
                 if pending.thread == selected, draft == pending.text { draft = "" }
                 if drafts[pending.thread] == pending.text { drafts[pending.thread] = "" }
                 pendingSend = nil; sending = false

@@ -163,6 +163,7 @@ struct AIModelSettings: Codable, Sendable, Equatable {
         case "deepseek-v4-pro": return "DeepSeek V4 Pro"
         case Self.fableModel: return "Claude Fable 5.2"
         case Self.opusModel: return "Claude Opus 5.5"
+        case Self.solModel: return "GPT-6.1 Sol"
         case Self.particleFreeModel: return "Particle-1（免费）"
         default: return "DeepSeek Flash"
         }
@@ -2313,6 +2314,12 @@ actor AIAssistantBackend {
 
     func importDocument(_ source: URL) throws -> AIImportedFile {
         guard let root else { throw AIBackendError(message: "创作中心尚未准备好") }
+        return try Self.importDocument(source, into: root.appendingPathComponent("Workspace"))
+    }
+
+    // Both engines use the same validation, conversion and file naming. The
+    // caller supplies only its own captured workspace, never the other engine's.
+    nonisolated static func importDocument(_ source: URL, into workspace: URL) throws -> AIImportedFile {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
@@ -2345,7 +2352,7 @@ actor AIAssistantBackend {
             throw AIBackendError(message: "转换后的图片超过 20 MB")
         }
         let name = UUID().uuidString.prefix(8) + "-" + storedName
-        let target = root.appendingPathComponent("Workspace").appendingPathComponent(String(name))
+        let target = workspace.appendingPathComponent(String(name))
         try data.write(to: target, options: .atomic)
         return AIImportedFile(
             relativePath: String(name),
@@ -2356,6 +2363,12 @@ actor AIAssistantBackend {
 
     func importVideo(_ source: URL) throws -> AIImportedFile {
         guard let root else { throw AIBackendError(message: "创作中心尚未准备好") }
+        return try Self.importVideo(source, into: root.appendingPathComponent("Workspace"))
+    }
+
+    // Both engines use the same validation, conversion and file naming. The
+    // caller supplies only its own captured workspace, never the other engine's.
+    nonisolated static func importVideo(_ source: URL, into workspace: URL) throws -> AIImportedFile {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let values = try source.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
@@ -2368,7 +2381,7 @@ actor AIAssistantBackend {
             throw AIBackendError(message: "请选择不超过 1 GB 的视频")
         }
         let name = UUID().uuidString.prefix(8) + "-" + source.lastPathComponent
-        let target = root.appendingPathComponent("Workspace").appendingPathComponent(String(name))
+        let target = workspace.appendingPathComponent(String(name))
         do {
             try FileManager.default.copyItem(at: source, to: target)
         } catch {

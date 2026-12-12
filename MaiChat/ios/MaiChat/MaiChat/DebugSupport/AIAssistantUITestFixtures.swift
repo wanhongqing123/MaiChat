@@ -1100,7 +1100,7 @@ struct OwnedCreatorStatusUITestRoot: View {
 enum AIAssistantUITestRouting {
     static var usesStandaloneFixture: Bool {
         let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains("--owned-creator-retry-ui-test") ||
+        return arguments.contains("--owned-codex-mobile-ui-test") || arguments.contains("--owned-creator-retry-ui-test") ||
             arguments.contains("--owned-creator-delivery-ui-test") || arguments.contains("--common-message-audio-ui-test") ||
             arguments.contains("--ai-remote-tool-details-ui-test") ||
             arguments.contains("--ai-file-artifact-ui-test") ||

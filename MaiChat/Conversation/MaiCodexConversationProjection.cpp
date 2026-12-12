@@ -62,6 +62,20 @@ Snapshot projectSnapshot(const Json& msg) {
         part.kind = MaiConversationPartKind::Tool;
         part.toolName = itemType == "CommandExecution" ? "exec_command" : string(item, "tool");
         part.toolState = state(string(item, "status"));
+        // Live and stored native commands carry seconds/nanoseconds. Keep
+        // status metadata separate from the lazy command and output pages.
+        if (itemType == "CommandExecution") {
+            if (const auto duration = item.find("duration"); duration != item.end() && duration->is_object() &&
+                duration->contains("secs") && duration->at("secs").is_number_unsigned() &&
+                duration->contains("nanos") && duration->at("nanos").is_number_unsigned() &&
+                duration->at("nanos") < 1000000000)
+                part.durationMillis = duration->at("secs").get<double>() * 1000 +
+                                      duration->at("nanos").get<double>() / 1000000;
+            if (const auto code = item.find("exit_code"); code != item.end() && code->is_number_integer() &&
+                code->get<double>() >= std::numeric_limits<int>::min() &&
+                code->get<double>() <= std::numeric_limits<int>::max())
+                part.exitCode = code->get<int>();
+        }
     } else {
         return snapshot;  // Source-specific/opaque items are not generic text.
     }

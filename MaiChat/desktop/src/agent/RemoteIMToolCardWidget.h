@@ -30,6 +30,9 @@ public:
     const ConversationToolPresentation& presentation() const {
         return presentation_;
     }
+    // Membership is available even when the group has never materialized
+    // its child rows. Do not force an expansion just to inspect the run.
+    bool containsTool(const QString& name) const;
     void setInteractionGuard(std::function<bool()> current);
     void setMessageActions(const ConversationMessageActions::Callbacks& actions);
     std::function<void(const ConversationToolFieldRequest&)> fieldRequested;

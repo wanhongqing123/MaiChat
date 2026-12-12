@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <memory>
+#include <optional>
 
 // Transient ordinary display values, never persisted or serialized to the SDK.
 // Prepare on source I/O with the canonical row; widgets only page these strings.
@@ -18,6 +19,16 @@ struct RemoteIMToolCardPresentation {
     QString note;
     QHash<QString, QString> fields;
 };
+
+// Missing facts stay absent. A zero duration or a successful exit is real
+// data, so use the same optional-aware formatting for all Creator sources.
+inline QString conversationExecutionSummary(std::optional<double> millis, std::optional<int> exitCode) {
+    QStringList metadata;
+    if (millis && *millis >= 0)
+        metadata << QStringLiteral("%1 秒").arg(*millis / 1000.0, 0, 'f', 2);
+    if (exitCode) metadata << QStringLiteral("退出码 %1").arg(*exitCode);
+    return metadata.join(QStringLiteral(" · "));
+}
 
 inline std::shared_ptr<const RemoteIMToolCardPresentation> prepareRemoteIMToolCardPresentation(const QString& json) {
     const auto document = QJsonDocument::fromJson(json.toUtf8());
@@ -45,12 +56,11 @@ inline std::shared_ptr<const RemoteIMToolCardPresentation> prepareRemoteIMToolCa
     if (result->toolName.isEmpty()) result->toolName = QStringLiteral("工具调用");
     const QString phase = card.value(QStringLiteral("phase")).toString();
     result->state = phase == QStringLiteral("failed") ? QStringLiteral("error") : phase;
-    QStringList metadata;
-    if (item.value(QStringLiteral("durationMs")).isDouble())
-        metadata << QStringLiteral("%1 秒").arg(item.value(QStringLiteral("durationMs")).toDouble() / 1000.0, 0, 'f', 2);
-    if (item.value(QStringLiteral("exitCode")).isDouble())
-        metadata << QStringLiteral("退出码 %1").arg(item.value(QStringLiteral("exitCode")).toInt());
-    result->detailSummary = metadata.join(QStringLiteral(" · "));
+    const auto duration = item.value(QStringLiteral("durationMs"));
+    const auto exitCode = item.value(QStringLiteral("exitCode"));
+    result->detailSummary = conversationExecutionSummary(
+        duration.isDouble() ? std::optional<double>(duration.toDouble()) : std::nullopt,
+        exitCode.isDouble() ? std::optional<int>(exitCode.toInt()) : std::nullopt);
     QString input;
     if (item.value(QStringLiteral("command")).isString()) input = item.value(QStringLiteral("command")).toString();
     else {

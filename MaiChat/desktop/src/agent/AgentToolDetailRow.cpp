@@ -100,7 +100,9 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
     column->setSpacing(UiZoom::s(5));
-    auto* head = new QHBoxLayout;
+    disclosure_ = new AgentToolDisclosure(this);
+    disclosure_->setObjectName(QStringLiteral("remoteAgentToolDisclosure"));
+    column->addWidget(disclosure_, 0, Qt::AlignLeft);
     metadata_ = new SourceToolLabel(this);
     metadata_->setObjectName(QStringLiteral("remoteAgentToolDetail"));
     metadata_->setTextFormat(Qt::PlainText);
@@ -108,15 +110,8 @@ AgentToolDetailRow::AgentToolDetailRow(QWidget* parent) : QWidget(parent) {
     metadata_->setWordWrap(true);
     UiZoom::setFont(metadata_, UiZoom::TextRole::Detail, metadata_->font());
     UiZoom::setStyle(metadata_, QStringLiteral("QLabel{background:transparent;color:#737373;font-size:@detail;}"));
-    head->addWidget(metadata_, 1);
-    disclosure_ = new QPushButton(QStringLiteral("›"), this);
-    disclosure_->setObjectName(QStringLiteral("remoteAgentToolDisclosure"));
-    disclosure_->setAccessibleName(QStringLiteral("展开工具参数、输出与错误"));
-    disclosure_->setCursor(Qt::PointingHandCursor);
-    disclosure_->setFixedSize(UiZoom::s(22), UiZoom::s(22));
-    UiPalette::setStyleSheet(disclosure_, QStringLiteral("QPushButton{background:transparent;border:none;color:#a3a3a3;padding:0;}"));
-    head->addWidget(disclosure_);
-    column->addLayout(head);
+    // Duration/exit code remains selectable below the title, as in IM.
+    column->addWidget(metadata_);
     QObject::connect(disclosure_, &QPushButton::clicked, this, [this] {
         if (activated) activated(tool_, {});
     });
@@ -250,8 +245,8 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
     metadata.insert(QStringLiteral("tool"), presentation.toolName);
     metadata.insert(QStringLiteral("state"), presentation.state);
     metadata.insert(QStringLiteral("detailSummary"), presentation.detailSummary);
+    expanded_ = expanded;
     refreshMetadata(metadata);
-    disclosure_->setText(expanded ? QStringLiteral("⌄") : QStringLiteral("›"));
     if (expanded) ensureFields();
     if (!body_) {
         updateGeometry();
@@ -288,8 +283,12 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
 void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
     QString name = agentToolDisplayName(tool.value(QStringLiteral("tool")).toString().trimmed());
     if (name.isEmpty()) name = QStringLiteral("工具");
-    QString detail = metadataShowsIdentity_ ? name + QStringLiteral(" · ") +
-        agentToolStateText(tool.value(QStringLiteral("state")).toString()) : QString{};
+    if (metadataShowsIdentity_) {
+        const QString title = name + QStringLiteral(" · ") + agentToolStateText(tool.value("state").toString());
+        disclosure_->present(QString(title).replace('&', "&&"), expanded_);
+        disclosure_->setAccessibleName(title);
+    }
+    QString detail;
     const QString detailSummary = tool.value(QStringLiteral("detailSummary")).toString().trimmed();
     if (!detailSummary.isEmpty()) detail += (detail.isEmpty() ? QString{} : QStringLiteral(" · ")) + detailSummary;
     if (name == QStringLiteral("curl") && tool.value(QStringLiteral("state")) == QStringLiteral("error")) {
@@ -297,7 +296,7 @@ void AgentToolDetailRow::refreshMetadata(const QJsonObject& tool) {
         if (!summary.isEmpty()) detail += QLatin1Char('\n') + summary;
     }
     if (metadata_->text() != detail) metadata_->setText(detail);
-    metadata_->setVisible(!detail.isEmpty());
+    metadata_->setVisible(!detail.isEmpty() && (!metadataShowsIdentity_ || expanded_));
 }
 
 void AgentToolDetailRow::setInteractionGuard(std::function<bool()> current) {

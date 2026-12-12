@@ -17,10 +17,16 @@ public:
     void setSource(std::shared_ptr<MaiConversationSource> source, MaiConversationIdentity identity);
     void detachSource();
     void setConversationHostBinder(ConversationMessageView::HostBinder binder);
+    // The application supplies the same welcome surface and actual workspace
+    // chooser as the local source. This layer never opens an Agent store.
+    void setWelcome(QWidget* welcome);
+    void enableFileReferences();
+    void appendDraft(const QString& value);
     void setTitle(const QString& title);
     MaiConversationIdentity identity() const;
 
 signals:
+    void attachRequested();
     void sourceError(const QString& code);
     void turnFinished();
 
@@ -36,6 +42,7 @@ private:
     void upsert(const MaiConversationMessage& message, bool fromHistory = false);
     void showQuestion(const MaiConversationQuestion& question);
     void refreshComposer();
+    void refreshToolGroups();
     void removeMessage(const std::string& id);
     void applyActivity(const MaiConversationActivity& activity);
     void showApproval(const MaiConversationApproval& approval);

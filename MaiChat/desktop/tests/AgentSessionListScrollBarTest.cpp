@@ -89,13 +89,14 @@ private slots:
         fixture.sidebar.show();
         fixture.sidebar.setCodexSessions({{"original-thread", "Owned Codex thread", "owned-model"}});
         auto* entries = fixture.sidebar.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
-        auto* create = fixture.sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton"));
+        QVERIFY(!fixture.sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
+        auto* create = fixture.sidebar.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
         QVERIFY(entries && create);
         QSignalSpy local(&fixture.sidebar, &AgentSessionList::selected);
         QSignalSpy codex(&fixture.sidebar, &AgentSessionList::codexSelected);
-        QSignalSpy newCodex(&fixture.sidebar, &AgentSessionList::newCodexSessionRequested);
+        QSignalSpy createRequests(&fixture.sidebar, &AgentSessionList::newSessionRequested);
         create->click();
-        QCOMPARE(newCodex.size(), 1);
+        QCOMPARE(createRequests.size(), 1);
         const auto clickCodex = [&] {
             for (int row = 0; row < entries->count(); ++row) {
                 auto* item = entries->item(row);
