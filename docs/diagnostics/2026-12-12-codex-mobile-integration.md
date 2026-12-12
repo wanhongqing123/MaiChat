@@ -144,3 +144,50 @@ birth17:32:14，仅清理这个本任务新建目录的编译中间文件，逐�
 未来再次构建该Rust simulator依赖会离线重新生成。设备target与共享host缓存保留。
 
 正式iOS提交与其后 Release重建、设备保数据安装/普通启动回执在下续记录。
+
+### 实际设备交付回执
+
+最终 iOS 产品提交 `8800c5873ac45dcc1e3362e9268d162921f536b1`，
+其真实 SDK `caf201ef353e5af62e97dfcffb0ddc5e1f9a9415`。
+按此冻结提交重建正常 Release0／deep+strict0，App EXE
+`506f34a19c7153f7e6d5da2c5d241d3c9012a19fe672b435c375f1b5be463430`；
+内嵌已签 Codex dylib
+`9cc41ca2c5610740163460f0359a1b428d676da12fc464f74eceebcb71b77e04`。
+
+原开发身份／bundle `com.kongshang.maichat` 保数据 install0，普通 launch0，
+无测试参数。独立 apps 读回4.0.4-259，新 bundle容器84D6F99E…；
+PID38040相隔3秒两次读取完全一致，executable URL与本次安装 bundle严格匹配。
+未卸载、未清用户数据；没有读取真实聊天或操作当前Mac桌面App。
+设备门禁只记安装、正常启动及身份稳定，14工具/审批/界面场景来自自有模拟器，
+不冒称已在真实账号上完成全部工具体验。
+首次 processes URL CONTAINS 过滤被 CoreDevice拒绝，原失败JSON/日志保留；
+后续以真实launch返回的PID精确过滤，两次成功，不把最初过滤失败记作App崩溃。
+
+云盘5项另取到最后下载回执后，仅在自有Simulator目录读取源/目标：均70字节，
+SHA256同为 `4ff6ab670a58c14270e034e2090d9a432caa263a14e0a25785386b0c12f880b5`。
+已逐图复核最终折叠组、等待授权卡及结果；录屏阶段抽帧检查也保留。
+原始安装/启动/apps/process双读与候选清单在同任务缓存的 `ios-259-*`；
+冻结9/0为155.991秒，起止产品/构建文件SHA无漂移。
+
+Windows的新SDK `02eee6f1e` 随其 Android补丁/证据进入main，
+随后与本iOS提交合并为 `db71867ca`；当前本机子模块已FF到该正式pin，普通CPP接口
+相对caf逐字节无差异。本次已安装259仍保真实 buildCommit880/SDKcaf，
+不因main/文档/pin推进重贴该二进制。另对新pin中受影响Rust包做iOS编译兼容核对，
+其结果另记，不能把它代称259已运行新SDK或Android整App已交付。
+
+新SDK02的普通C++目录与caf无差异；其中新增通用Unix no-follow改用既有
+rustix FileType分类，Android ARM32精确10-word断言仍是平台限定。单独构建实际
+`codex-exec-server` iOS arm64 release取得0，2m59，保offline/locked/min16，
+不改259 App或其Rust最终库。首次附带 `-p pagable` 的包选择命令失败101，
+原因是该包不在这次可选workspace目标，原日志保留；后续只核实际受影响包，
+不把定点包0代称新SDK整Core/整App已验。
+
+本轮三个本机自有fixture服务已保存最后的模型/OSS状态后停止，不碰用户IM、
+桌面程序或手机259。iOS结果/截图/回执可供Windows消费；Android仍以其独立
+JNI/工具/页面门禁为准，不能把此iOS完成记录扩写成Android已经交付。
+
+交付后设备Rust deps也按birth17:05:03与首编日志17:05:00核齐，仅清本任务新建目录，
+共9,318,846,421字节；首轮发现自有中断rustc/rmeta临时目录而在删除前停止，
+重试递归逐文件SHA库存、拒绝符号链接后完成。两平台编译中间文件合计
+16,282,785,950字节，最终各自dylib哈希前后不变，App/DMG/证据保留；
+设备/模拟器未来Rust构建将离线重建依赖。清理后本机可用约13GiB。
