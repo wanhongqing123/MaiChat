@@ -1,6 +1,8 @@
 // 文件作用：移动端 C++ Agent 适配层；MaiMobileAgent 负责移动 Agent 生命周期、工具注册和宿主回调，本文件给出其实现。
 // 直接依赖：MaiMobileHostTools.h、MaiAgent.h、MaiAgentSendMediaTool.h、MaiAppStorageTool.h；实现与这些接口协作。
 #include "MaiMobileAgent.h"
+#include "MaiMobileToolHostState.h"
+#include "MaiMobileToolHost.h"
 #include "MaiMobileModelRetryState.h"
 #include "MaiMobileSessionIM.h"
 #include "MaiMobileSessionIMBindingTool.h"
@@ -554,7 +556,8 @@ struct MaiMobileAgent {
     std::shared_ptr<MaiMobileLocalRouteState> localRouteState;
     std::string fileAccessRoot;
     const void* ortApiBase = nullptr;
-    std::shared_ptr<MaiMobileHostDispatcher> hostTools = makeMaiMobileHostDispatcher();
+    std::shared_ptr<MaiMobileToolHostState> sharedToolHost = std::make_shared<MaiMobileToolHostState>();
+    std::shared_ptr<MaiMobileHostDispatcher> hostTools = sharedToolHost->dispatcher;
     // 工具工作线程只取 owned shared_ptr；configure/destroy 先撤授权，再等待旧 Agent 退出。
     std::shared_ptr<MaiMobileSessionIM> sessionIM;
     MaiMobileAgentChangeHandler changeHandler = nullptr;
@@ -578,7 +581,6 @@ struct MaiMobileAgent {
         auto previous = std::atomic_exchange(&sessionIM, std::shared_ptr<MaiMobileSessionIM>{});
         if (previous) previous->invalidate();
         agent.reset();
-        clearMaiMobileHostToolHandler(hostTools);
     }
 
     static std::string result(MaiResult<std::string> value) {
@@ -962,7 +964,7 @@ struct MaiMobileAgent {
             [dispatcher = hostTools](const std::atomic<bool>* cancel) {
                 return requestPrivatePdfPassword(dispatcher, cancel);
             }));
-        registerMaiChatHostTools(*tools, hostTools);
+        sharedToolHost->service->addProxies(*tools);
         tools->add(
             makeMaiMobileSessionIMBindingTool([this](const std::string& arguments, const MaiToolContext& context) {
                 const auto routing = std::atomic_load(&sessionIM);
@@ -993,11 +995,6 @@ struct MaiMobileAgent {
                                    {"starts_at_utc_ms", event.startsAtUtcMs},
                                    {"ends_at_utc_ms", event.endsAtUtcMs}};
                 return callMaiMobileHostTool(dispatcher, "maichat_calendar_create_event", request.dump());
-            });
-        registerMaiCloudDriveTools(
-            *tools,
-            [dispatcher = hostTools](const std::string& name, const std::string& argumentsJson, const MaiToolContext&) {
-                return callMaiMobileHostTool(dispatcher, name, argumentsJson);
             });
         registerMobileBrowserTools(*tools, hostTools);
 #if defined(__ANDROID__)
@@ -2254,4 +2251,15 @@ char* maiMobileIMHistorySnapshot(const char* request) {
     } catch (...) {
         return ownedResponse(R"({"ok":false,"errorCode":"internal","error":"History snapshot operation failed."})");
     }
+}
+
+extern "C" int maiMobileAgentAttachToolHost(void* handle, void* host) {
+    try {
+        auto* agent = static_cast<MaiMobileAgent*>(handle);
+        auto shared = maiMobileToolHostState(host);
+        if (!agent || !shared || !shared->service->isActive() || agent->configured || agent->agent) return 0;
+        agent->hostTools = shared->dispatcher;
+        agent->sharedToolHost = std::move(shared);
+        return 1;
+    } catch (...) { return 0; }
 }

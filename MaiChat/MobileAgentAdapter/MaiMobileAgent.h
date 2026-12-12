@@ -2,6 +2,7 @@
 // 对外边界：本文件给出 MaiMobileAgent 的类型和函数声明；参数、返回值和对象生命周期以此为准。
 #pragma once
 #include <stddef.h>
+#include "MaiMobileToolHost.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -116,9 +117,6 @@ char* maiMobileMatteVideo(const char* argumentsJson, const char* workspace, cons
 //   {"ok":false,"error":"actionable failure"}
 // responseFree 必须用宿主分配器释放响应。处理器被替换或桥接销毁且全部 Agent 工作结束后，
 // contextRelease 只调用一次。
-typedef const char* (*MaiMobileHostToolHandler)(void* context, const char* toolName, const char* argumentsJson);
-typedef void (*MaiMobileHostToolResponseFree)(void* context, const char* response);
-typedef void (*MaiMobileHostToolContextRelease)(void* context);
 
 // 成功返回 1；句柄或回调组合无效，以及工具回调正在执行时返回 0。
 // 传空 handler 会清除注册；否则三个回调指针都必须非空。
