@@ -7,6 +7,7 @@ import android.content.Context;
 import android.os.Looper;
 import android.os.Handler;
 import android.os.SystemClock;
+import com.kongshang.maichat.tools.MaiChatToolScope;
 import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
@@ -53,6 +54,7 @@ public final class MaiCloudDriveAgentTools {
 
     private static final Map<String, ActiveUpload> active = new ConcurrentHashMap<>();
     private static final Object taskLock = new Object();
+    private static final ThreadLocal<MaiChatToolScope> invocation = new ThreadLocal<>();
     private static final Set<String> aborting = new HashSet<>();
     private static final Pattern TASK_ID = Pattern.compile(
         "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
@@ -106,6 +108,35 @@ public final class MaiCloudDriveAgentTools {
 
     public static JSONObject execute(MainActivity activity, String tool, JSONObject arguments)
         throws Exception {
+        return executeInternal(activity, tool, arguments);
+    }
+
+    /** Reuse the account client/task registry without constructing a MaiAgent owner. */
+    public static JSONObject executeScoped(Context context, String tool, JSONObject arguments,
+                                           MaiChatToolScope scope) throws Exception {
+        if (scope == null) throw new Failure("canceled", "missing original invocation scope");
+        switch (tool) {
+        case "maichat_cloud_drive_list_media":
+        case "maichat_cloud_drive_search_media":
+        case "maichat_cloud_drive_list_folders":
+        case "maichat_cloud_drive_download_media":
+        case "maichat_cloud_drive_upload_media": break;
+        default: throw new Failure("invalid_input", "tool is not enabled for this backend");
+        }
+        MaiChatToolScope previous = invocation.get();
+        invocation.set(scope);
+        try { requireCurrent(); return executeInternal(context, tool, arguments); }
+        finally { if (previous == null) invocation.remove(); else invocation.set(previous); }
+    }
+
+    private static void requireCurrent() throws Failure {
+        MaiChatToolScope scope = invocation.get();
+        if (scope != null && !scope.isCurrent())
+            throw new Failure("canceled", "original invocation or account was revoked");
+    }
+
+    private static JSONObject executeInternal(Context activity, String tool, JSONObject arguments)
+        throws Exception {
         if (Looper.myLooper() == Looper.getMainLooper())
             throw new Failure("internal", "cloud drive Agent tools require a worker thread");
         final String account = MaiChatAuthClient.shared(activity).accountId();
@@ -148,8 +179,19 @@ public final class MaiCloudDriveAgentTools {
             return abort(activity, client, account, arguments.optString("task_id", ""));
         case "maichat_cloud_drive_download_media": {
             gate(activity, client, account);
-            File target = AIAssistantController.shared(activity)
+            MaiChatToolScope scope = invocation.get();
+            File target;
+            if (scope == null) target = AIAssistantController.shared(activity)
                 .workspaceOutputForHost(arguments.optString("output_path", ""));
+            else {
+                target = scope.workspaceFile(arguments.optString("output_path", ""));
+                requireCurrent();
+                if (target == null || target.exists())
+                    throw new Failure("invalid_input", "download destination already exists or is unavailable");
+                File parent = target.getParentFile();
+                if (parent == null || (!parent.isDirectory() && !parent.mkdirs()))
+                    throw new Failure("invalid_input", "download directory is unavailable");
+            }
             JSONObject payload = new JSONObject().put("media_id", arguments.optString("media_id", ""))
                 .put("output_path", target.getAbsolutePath());
             // 普通 JNI request 调用共享下载内核；等待期间沿用账号切换与取消检查。
@@ -160,7 +202,9 @@ public final class MaiCloudDriveAgentTools {
         }
         case "maichat_cloud_drive_open_media":
             gate(activity, client, account);
-            return play(activity, client, account, arguments.optString("media_id", ""));
+            if (!(activity instanceof MainActivity))
+                throw new Failure("not_configured", "media view is unavailable");
+            return play((MainActivity) activity, client, account, arguments.optString("media_id", ""));
         case "maichat_cloud_drive_delete_media":
             gate(activity, client, account);
             return delete(activity, client, account, arguments.optString("media_id", ""));
@@ -173,16 +217,19 @@ public final class MaiCloudDriveAgentTools {
         void start(Consumer<MaiCloudDrive.Result> completion);
     }
 
-    private static MaiCloudDrive.Result await(MainActivity activity, MaiCloudDrive client,
+    private static MaiCloudDrive.Result await(Context activity, MaiCloudDrive client,
                                                String account, StartRequest request,
                                                int timeoutSeconds) throws Failure {
         CompletableFuture<MaiCloudDrive.Result> completed = new CompletableFuture<>();
+        requireCurrent();
         try { request.start(completed::complete); }
         catch (RuntimeException failure) {
             throw new Failure("network", "cloud drive operation could not start");
         }
         long deadline = SystemClock.elapsedRealtime() + timeoutSeconds * 1000L;
         while (true) {
+            try { requireCurrent(); }
+            catch (Failure revoked) { client.cancel(); throw revoked; }
             if (!account.equals(MaiChatAuthClient.shared(activity).accountId())) {
                 client.cancel();
                 throw new Failure("not_configured", "MaiChat account changed");
@@ -192,7 +239,11 @@ public final class MaiCloudDriveAgentTools {
                 client.cancel();
                 throw new Failure("network", "cloud drive operation timed out");
             }
-            try { return completed.get(Math.min(remaining, 200), TimeUnit.MILLISECONDS); }
+            try {
+                MaiCloudDrive.Result result = completed.get(Math.min(remaining, 200), TimeUnit.MILLISECONDS);
+                requireCurrent();
+                return result;
+            }
             catch (TimeoutException retry) { /* Check account and cancellation again. */ }
             catch (InterruptedException stopped) {
                 client.cancel();
@@ -223,7 +274,7 @@ public final class MaiCloudDriveAgentTools {
         return new Failure("network", "cloud drive operation failed");
     }
 
-    private static JSONObject list(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject list(Context activity, MaiCloudDrive client,
                                    String account, JSONObject arguments)
         throws Failure {
         MaiCloudDrive.Result result = awaitClient(activity, client, account,
@@ -273,7 +324,7 @@ public final class MaiCloudDriveAgentTools {
             .put("updated_at", folder.getLong("updated_at"));
     }
 
-    private static JSONObject folders(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject folders(Context activity, MaiCloudDrive client,
                                        String account, String tool, JSONObject arguments)
         throws Exception {
         for (String key : new String[]{"folder_id", "parent_id", "name", "media_id"})
@@ -337,20 +388,20 @@ public final class MaiCloudDriveAgentTools {
         }
     }
 
-    private static MaiCloudDrive.Result awaitClient(MainActivity activity,
+    private static MaiCloudDrive.Result awaitClient(Context activity,
                                                      MaiCloudDrive client, String account,
                                                      StartRequest request) throws Failure {
         return await(activity, client, account, request, 45);
     }
 
-    private static void gate(MainActivity activity, MaiCloudDrive client,
+    private static void gate(Context activity, MaiCloudDrive client,
                              String account) throws Failure {
         MaiCloudDrive.Result result = awaitClient(activity, client, account,
             callback -> client.request(MaiCloudDrive.LIST, new JSONObject(), callback));
         if (!result.ok()) throw error(result, true);
     }
 
-    private static JSONObject pending(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject pending(Context activity, MaiCloudDrive client,
                                       String account) throws Failure {
         MaiCloudDrive.Result result = awaitClient(activity, client, account,
             client::checkpoints);
@@ -390,8 +441,17 @@ public final class MaiCloudDriveAgentTools {
         catch (Exception impossible) { throw new Failure("internal", "could not encode upload list"); }
     }
 
-    private static File workspaceMedia(MainActivity activity, String path) throws Failure {
-        try { return AIAssistantController.shared(activity).workspaceMediaForHost(path); }
+    private static File workspaceMedia(Context activity, String path) throws Failure {
+        try {
+            MaiChatToolScope scope = invocation.get();
+            File file = scope == null ? AIAssistantController.shared(activity).workspaceMediaForHost(path)
+                : scope.workspaceFile(path);
+            requireCurrent();
+            if (file == null || !file.isFile() || !file.canRead())
+                throw new Failure("invalid_input", "media must be a readable workspace file");
+            return file;
+        }
+        catch (Failure failure) { throw failure; }
         catch (Exception invalid) {
             throw new Failure("invalid_input", "media must be inside the Agent workspace");
         }
@@ -433,6 +493,7 @@ public final class MaiCloudDriveAgentTools {
             // acknowledged and its failed asynchronous task would just vanish.
             prepared = client.prepareImageForUploadBlocking(source, checkpoint);
             synchronized (taskLock) {
+                requireCurrent();
                 if (task.pausing) throw new Failure("canceled", "upload preparation was paused");
                 client.upload(prepared, checkpoint, (done, total, preparing) -> { },
                     result -> { }, () -> {
@@ -460,7 +521,7 @@ public final class MaiCloudDriveAgentTools {
         }
     }
 
-    private static JSONObject resume(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject resume(Context activity, MaiCloudDrive client,
                                      String account, String id)
         throws Exception {
         CheckpointTask task = findCheckpoint(activity, client, account, id);
@@ -494,7 +555,7 @@ public final class MaiCloudDriveAgentTools {
         return id.toLowerCase(Locale.ROOT);
     }
 
-    private static CheckpointTask findCheckpoint(MainActivity activity,
+    private static CheckpointTask findCheckpoint(Context activity,
                                                  MaiCloudDrive client,
                                                  String account, String id)
         throws Exception {
@@ -516,7 +577,7 @@ public final class MaiCloudDriveAgentTools {
         throw new Failure("not_found", "paused upload task was not found");
     }
 
-    private static JSONObject pause(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject pause(Context activity, MaiCloudDrive client,
                                     String account, String id) throws Exception {
         id = taskId(id);
         String key = account + ":" + id;
@@ -537,7 +598,7 @@ public final class MaiCloudDriveAgentTools {
             .put("state", "paused");
     }
 
-    private static JSONObject abort(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject abort(Context activity, MaiCloudDrive client,
                                     String account, String id) throws Exception {
         id = taskId(id);
         String key = account + ":" + id;
@@ -695,7 +756,7 @@ public final class MaiCloudDriveAgentTools {
         }
     }
 
-    private static JSONObject delete(MainActivity activity, MaiCloudDrive client,
+    private static JSONObject delete(Context activity, MaiCloudDrive client,
                                      String account, String id)
         throws Exception {
         if (id.isEmpty()) throw new Failure("invalid_input", "media_id is required");

@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.json.JSONObject;
 import org.junit.After;
@@ -62,6 +63,7 @@ public class MaiChatSendMediaToolsTest {
             ClassParameter.from(String.class, null));
         LocalMediaRoot.directory = directory.resolve("media").toFile();
         tools = new MaiChatIMTools(null, session);
+        WorkspaceOwner.calls = 0;
     }
 
     @After public void tearDown() throws Exception {
@@ -157,15 +159,52 @@ public class MaiChatSendMediaToolsTest {
             .put("type", "file").put("caption", "Owned attachment");
     }
 
+    @Test public void liveNativeScopeSendsUsingOriginalToolWithoutCreatingMaiAgent() throws Exception {
+        File file = Files.write(directory.resolve("native-owned.bin"), new byte[]{3, 4, 5}).toFile();
+        AtomicBoolean current = new AtomicBoolean(true);
+        JSONObject result = (JSONObject) tools.executeScoped("maichat_send_media", fileArguments(),
+            nativeScope(file, current, false));
+        assertTrue(result.getBoolean("queued"));
+        assertEquals(0, WorkspaceOwner.calls);
+        assertEquals(2, session.chatState().messagesWith("owned-file-peer").size());
+        assertEquals("Owned attachment", session.chatState().messagesWith("owned-file-peer").get(1).text());
+        RemoteIMFileAttachment attachment = session.chatState().messagesWith("owned-file-peer").get(0).fileAttachment();
+        assertArrayEquals(new byte[]{3, 4, 5}, Files.readAllBytes(new File(attachment.localPath()).toPath()));
+    }
+
+    @Test public void nativeScopeRevokedDuringResolutionCannotReachTheSender() throws Exception {
+        File file = Files.write(directory.resolve("revoked-owned.bin"), new byte[]{6}).toFile();
+        AtomicBoolean current = new AtomicBoolean(true);
+        assertThrows(Exception.class, () -> tools.executeScoped("maichat_send_media", fileArguments(),
+            nativeScope(file, current, true)));
+        assertEquals(0, WorkspaceOwner.calls);
+        assertTrue(session.chatState().messagesWith("owned-file-peer").isEmpty());
+    }
+
+    private MaiChatToolScope nativeScope(File source, AtomicBoolean current, boolean revokeOnResolve) {
+        return new MaiChatToolScope() {
+            public String userId() { return "owned-file-owner"; }
+            public long authGeneration() { return 23; }
+            public String sessionId() { return "owned-codex-session"; }
+            public File workspace() { return directory.toFile(); }
+            public boolean isCurrent() { return current.get(); }
+            public File workspaceFile(String path) {
+                if (revokeOnResolve) current.set(false);
+                return source;
+            }
+        };
+    }
+
     @Implements(value = AIAssistantController.class, isInAndroidSdk = false)
     public static class WorkspaceOwner {
         static AIAssistantController owner;
         static File source;
+        static int calls;
 
         @Implementation protected void __constructor__(Context ignored, String endpoint) {
             // No constructor body: no authentication, native runtime, model, or SDK.
         }
-        @Implementation public static AIAssistantController shared(Context ignored) { return owner; }
+        @Implementation public static AIAssistantController shared(Context ignored) { ++calls; return owner; }
         @Implementation public File workspaceFile(String ignored) { return source; }
     }
 

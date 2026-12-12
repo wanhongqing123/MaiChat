@@ -5,6 +5,7 @@
 package com.kongshang.maichat.tools;
 
 import android.graphics.Bitmap;
+import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
@@ -40,14 +41,40 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-final class MaiChatIMTools {
+public final class MaiChatIMTools {
     private final MainActivity activity;
+    private final Context context;
     private final RemoteIMSessionController session;
     private final AvatarRequests avatarRequests = new AvatarRequests();
+    private final ThreadLocal<MaiChatToolScope> invocation = new ThreadLocal<>();
 
     MaiChatIMTools(MainActivity activity, RemoteIMSessionController session) {
+        this(activity, activity, session);
+    }
+
+    public MaiChatIMTools(Context context, MainActivity activity, RemoteIMSessionController session) {
         this.activity = activity;
+        this.context = context == null ? null : context.getApplicationContext();
         this.session = session;
+    }
+
+    /** The same executor accepts a captured host scope without initializing an Agent. */
+    public Object executeScoped(String tool, JSONObject arguments, MaiChatToolScope scope) throws Exception {
+        if (scope == null) throw new IOException("工具调用缺少原始作用域");
+        MaiChatToolScope previous = invocation.get();
+        invocation.set(scope);
+        try { requireCurrent(); return execute(tool, arguments); }
+        finally { if (previous == null) invocation.remove(); else invocation.set(previous); }
+    }
+
+    private void requireCurrent() throws IOException {
+        MaiChatToolScope scope = invocation.get();
+        if (scope != null && !scope.isCurrent()) throw new IOException("原工具调用或账号已取消");
+    }
+
+    private void requireCurrent(File unqueuedCopy) throws IOException {
+        try { requireCurrent(); }
+        catch (IOException canceled) { Files.deleteIfExists(unqueuedCopy.toPath()); throw canceled; }
     }
 
     Object execute(String tool, JSONObject arguments) throws Exception {
@@ -168,11 +195,14 @@ final class MaiChatIMTools {
     }
 
     private java.util.function.BooleanSupplier accountScope(JSONObject arguments) {
-        AIAssistantController controller = AIAssistantController.initializedAccountToolOwner();
         String owner = arguments.optString("_account_im_user_id");
         long generation = arguments.optLong("_account_auth_generation", -1);
         String workspace = arguments.optString("workspace_path");
         String sessionId = arguments.optString("session_id");
+        MaiChatToolScope scope = invocation.get();
+        if (scope != null) return () -> scope.matches(owner, generation, workspace, sessionId)
+            && session != null && owner.equals(session.settings().loginUserId());
+        AIAssistantController controller = AIAssistantController.initializedAccountToolOwner();
         return () -> controller != null &&
             controller.accountToolScopeMatches(owner, generation, workspace, sessionId) &&
             session != null && owner.equals(session.settings().loginUserId());
@@ -180,6 +210,9 @@ final class MaiChatIMTools {
 
     private boolean accountIdentityMatches(JSONObject arguments) {
         String owner = arguments.optString("_account_im_user_id");
+        MaiChatToolScope scope = invocation.get();
+        if (scope != null) return scope.identityMatches(owner, arguments.optLong("_account_auth_generation", -1))
+            && session != null && owner.equals(session.settings().loginUserId());
         AIAssistantController controller = AIAssistantController.initializedAccountToolOwner();
         return controller != null && controller.accountToolIdentityMatches(owner,
             arguments.optLong("_account_auth_generation", -1)) && session != null &&
@@ -429,6 +462,7 @@ final class MaiChatIMTools {
             if (source == null) throw new IllegalArgumentException("找不到要回复的消息");
             quote = MessageQuote.from(source);
         }
+        requireCurrent();
         RemoteIMMessage queued = session.sendTextMessageTo(peer, text, quote);
         return new JSONObject().put("sent", true).put("peer_id", peer)
             .put("message_id", queued.id());
@@ -438,8 +472,10 @@ final class MaiChatIMTools {
         String peer = arguments.optString("peer_id", "").trim();
         String kind = arguments.optString("type", "").trim();
         String caption = arguments.optString("caption", "").trim();
-        File source = AIAssistantController.shared(activity)
-            .workspaceFile(arguments.optString("file_path", ""));
+        MaiChatToolScope scope = invocation.get();
+        File source = scope != null ? scope.workspaceFile(arguments.optString("file_path", ""))
+            : AIAssistantController.shared(activity).workspaceFile(arguments.optString("file_path", ""));
+        requireCurrent();
         boolean contactExists = false;
         for (RemoteIMContact contact : session.chatState().contacts())
             if (peer.equals(contact.userId())) contactExists = true;
@@ -451,7 +487,7 @@ final class MaiChatIMTools {
         if (source.length() <= 0 || source.length() > (kind.equals("image")
             ? 20L * 1024 * 1024 : 1024L * 1024 * 1024))
             throw new IllegalArgumentException("媒体文件为空或超出大小限制");
-        RemoteIMMediaStore store = new RemoteIMMediaStore(RemoteIMMediaPaths.forApp(activity));
+        RemoteIMMediaStore store = new RemoteIMMediaStore(RemoteIMMediaPaths.forApp(context));
         File copied = store.createOutgoingFile("agent-" + java.util.UUID.randomUUID()
             + source.getName());
         try {
@@ -461,25 +497,30 @@ final class MaiChatIMTools {
             throw error;
         }
         RemoteIMMessage queued;
+        requireCurrent(copied);
         if (kind.equals("image")) {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(copied.getAbsolutePath(), options);
             if (options.outWidth <= 0 || options.outHeight <= 0)
                 throw new IllegalArgumentException("图片无法解码");
+            requireCurrent(copied);
             queued = session.sendImageMessageTo(peer, copied.getAbsolutePath(),
                 options.outWidth, options.outHeight, copied.length());
         } else if (kind.equals("video")) {
-            queued = session.sendVideoMessageTo(peer, prepareAgentVideo(copied, store));
+            RemoteIMVideoAttachment video = prepareAgentVideo(copied, store);
+            requireCurrent(copied);
+            queued = session.sendVideoMessageTo(peer, video);
         } else {
             // 普通附件和音频共用既有文件发送，但文档不能伪装成音频 MIME。
+            requireCurrent(copied);
             queued = session.sendFileMessageTo(peer, copied.getAbsolutePath(),
                 source.getName(), kind.equals("audio") ? audioMimeType(source.getName())
                     : fileMimeType(source.getName()), copied.length());
         }
         boolean captionQueued = true;
         if (!caption.isEmpty()) {
-            try { session.sendTextMessageTo(peer, caption, null); }
+            try { requireCurrent(); session.sendTextMessageTo(peer, caption, null); }
             catch (Exception error) { captionQueued = false; }
         }
         return new JSONObject().put("queued", true).put("peer_id", peer)
