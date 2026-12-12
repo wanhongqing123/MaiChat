@@ -2545,6 +2545,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     }
 
     private void connect() {
+        // Dedicated owned UI acceptance uses the real account/IM state APIs,
+        // but its clearly fake UserSig must never be sent to Tencent services.
+        if (MaiCodexOwnedUiConfig.enabled()) return;
         if (requiresLogin() || !productionMode) return;
         String expectedUser = settings.loginUserId();
         int generation = accountGeneration;

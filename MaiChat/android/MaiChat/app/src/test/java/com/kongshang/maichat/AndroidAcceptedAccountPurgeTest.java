@@ -34,7 +34,9 @@ public class AndroidAcceptedAccountPurgeTest {
 
     @Test public void purgesOnlyOwnerRowsAndMediaNotReferencedByAnotherAccount() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
-        String name = "accepted-purge-fixture-" + UUID.randomUUID() + ".db";
+        // Robolectric embeds the long test name in its Windows temp path;
+        // leave room for SQLite's WAL/SHM suffix while keeping a unique DB.
+        String name = "purge-" + UUID.randomUUID() + ".db";
         AndroidChatHistoryStore store = new AndroidChatHistoryStore(context, name);
         File own = media(context, "a.jpg"), shared = media(context, "shared.jpg"), other = media(context, "b.jpg");
         try {
@@ -51,7 +53,7 @@ public class AndroidAcceptedAccountPurgeTest {
     }
 
     @Test public void absoluteAndParentPathsCannotDeleteUnmanagedFiles() throws Exception {
-        Context context = RuntimeEnvironment.getApplication(); String name = "accepted-purge-fixture-" + UUID.randomUUID() + ".db";
+        Context context = RuntimeEnvironment.getApplication(); String name = "purge-" + UUID.randomUUID() + ".db";
         AndroidChatHistoryStore store = new AndroidChatHistoryStore(context, name);
         File outside = File.createTempFile("unmanaged-project-fixture-", ".txt");
         try {

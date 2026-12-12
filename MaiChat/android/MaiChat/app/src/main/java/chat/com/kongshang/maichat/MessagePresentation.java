@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 
 final class MessagePresentation {
-    enum Channel { PRIVATE_IM, GROUP_IM, LOCAL_AGENT, REMOTE_AGENT }
+    enum Channel { PRIVATE_IM, GROUP_IM, LOCAL_AGENT, REMOTE_AGENT, CODEX_AGENT }
     enum Direction { INCOMING, OUTGOING }
     enum Delivery { NONE, PENDING, FAILED }
     enum Action { QUOTE, FORWARD, COPY_BODY, COPY_INFO, SAVE_MEDIA, SHARE_MEDIA }

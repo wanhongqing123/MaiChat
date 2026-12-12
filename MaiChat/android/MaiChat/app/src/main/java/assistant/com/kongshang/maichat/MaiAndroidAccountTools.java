@@ -81,6 +81,12 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
         if (canceledTurns.size() >= 1024) { turnFenceFull.set(true); return; }
         canceledTurns.add(turnKey(session, turn));
     }
+    // Only after the original runtime returned destroy0: its old callbacks can
+    // no longer arrive, while a cold Core may reuse that thread's turn counter.
+    void retiredThreads(Collection<String> threads) {
+        for(String thread:threads){String prefix=thread.length()+":"+thread;canceledTurns.removeIf(key->key.startsWith(prefix));}
+        if(canceledTurns.size()<1024)turnFenceFull.set(false);
+    }
     MaiAndroidCodexCredentials credentials() {
         return credentials(() -> true);
     }

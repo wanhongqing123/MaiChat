@@ -28,7 +28,8 @@ final class AIAssistantMessagePresentation {
     static MessagePresentation.Scope scope(AIAssistantController.State state) {
         JSONObject remote = state.remoteSession;
         return new MessagePresentation.Scope(state.data.optString("remoteImageAccountId"),
-            state.data.optLong("remoteImageAccountGeneration"), remote == null ? MessagePresentation.Channel.LOCAL_AGENT
+            state.data.optLong("remoteImageAccountGeneration"), state.data.optString("sourceBackend").equals("codex")
+                ? MessagePresentation.Channel.CODEX_AGENT : remote == null ? MessagePresentation.Channel.LOCAL_AGENT
                 : MessagePresentation.Channel.REMOTE_AGENT, state.selected,
             remote == null ? "" : remote.optString("device_slot"), remote == null ? "" : remote.optString("login_session_id"));
     }

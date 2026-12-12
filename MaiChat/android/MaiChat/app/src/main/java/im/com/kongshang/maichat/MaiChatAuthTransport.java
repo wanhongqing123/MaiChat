@@ -110,7 +110,10 @@ final class MaiChatAuthTransport {
         boolean localTest = BuildConfig.DEBUG && BuildConfig.USE_LOCAL_UI_AUTH
             && "http".equals(url.getProtocol()) && "10.0.2.2".equals(url.getHost())
             && url.getPort() == 18190 && url.getPath().startsWith("/v1/");
-        if ((!production && !localTest) || url.getPath().contains(".."))
+        boolean ownedTest = MaiCodexOwnedUiConfig.enabled() && "http".equals(url.getProtocol())
+            && "127.0.0.1".equals(url.getHost()) && url.getPort() == 18390
+            && url.getPath().startsWith("/v1/");
+        if ((!production && !localTest && !ownedTest) || url.getPath().contains(".."))
             throw new IOException("登录服务地址无效");
         boolean sessionSync = url.getPath().contains("/v1/session-sync/");
         if (url.getQuery() != null) {

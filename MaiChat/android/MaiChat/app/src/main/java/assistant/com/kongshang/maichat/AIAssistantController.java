@@ -305,7 +305,7 @@ public final class AIAssistantController {
                 } catch (Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
             }
         });
-        return barrier.thenRun(() -> {
+        return CompletableFuture.allOf(barrier, MaiCodexConversations.stopForAccount(owner)).thenRun(() -> {
             // 仅服务端已接受的注销清私有待发正文；普通换号保留原账号队列。
             if (applicationContext != null && !applicationContext.getSharedPreferences(
                 "maichat-agent-outgoing-" + owner, Context.MODE_PRIVATE).edit().clear().commit())
