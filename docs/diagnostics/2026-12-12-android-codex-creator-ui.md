@@ -1,4 +1,4 @@
-# Android Codex 创作中心验收（进行中）
+# Android Codex 创作中心与303真机交付
 
 Windows/Android 端，2026-12-12。基础正式提交 `6cc95ac92c69cd592b9598de6d5633ccde51a605`，SDK exact `02eee6f1e3a4f88b7949e09a0f10147b719bca00`；本轮 Creator UI 尚在其上的工作树，不能将基础提交当最终 GUI 来源。桌面 5.0.10、iOS 与 Mac 用户 App 未操作。
 
@@ -39,4 +39,20 @@ PKD130/API35，设备 `89VCD65LEYTGROW8`。为避免触及真实账号/付费供
 
 原正常组首次 65/1，唯一账号清理失败在 SQLite WAL 创建。只读诊断取得自有数据库路径长度257，随后短 temp 对照仍失败（256）；仅将测试唯一数据库名的前缀缩短，UUID 与全部清理/隔离断言不变，原组2/0、最终全组67/0。产品 DB 源码未改，原失败/XML/路径记录均保留。
 
-版本行改为 Android 4.0.4/303。接下来按此产品树构建普通包（OWNED_CODEX_UI、USE_LOCAL_UI_AUTH、isolated 全关），核对来源/包/签名/运行进程后再报告保数据交付。真实付费供应商、实际允许后的 IM 送达、真实云盘服务和16KiB设备仍未验，不将专用验收包当正常 App 更新。
+版本行改为 Android 4.0.4/303。真实付费供应商、实际允许后的 IM 送达、真实云盘服务和16KiB设备仍未验，不将专用验收包当这些路径的验收结果。
+
+## 普通App实际保数据交付
+
+产品提交 `71370a83086d99b5cb223bfcb31ca5c130645609`；推送首次 fetch-first，保留拒绝事实，正常合并远端为 `58d296b6cfbff6e2b2b84cdaca39d8308fc59cda` 后 push0。两者 Android 树精等；远端共用协议新增原始 command duration/exit code，已按合并树重新正常 NDK 构建，未借此前 APK。iOS 源只是保留远端提交，本端没有编译、安装或控制 iOS。
+
+最终普通 Debug APK 源 exact58d、SDK exact02eee6，版本4.0.4/303，包名 `com.kongshang.maichat`，1836306639B，SHA256 `8ac3e1968a4ff5cccdafa4c9a330efcb6a24b90cfe5e4ec9d2cca14f47d409c6`。实际 BuildConfig 中 OWNED_CODEX_UI/USE_LOCAL_UI_AUTH 均false，无 isolated 后缀。双ABI Rust库及4份许可逐项SHA精等；apksigner完整验证exit0（Android Debug证书，v2签名），不称发行密钥签名包。
+
+23:26:24在PKD130/API35上 `adb install -r -t` 成功0，保留首次安装时间2026-11-12 23:40:21，无卸载或清数据。首次脚本安装后仍按旧字段名解析userId，实际设备返回appId，KeyError原样保留；只补只读确认和普通launch，不重复安装、不倒改原回执。普通无额外参数启动0，PID21373间隔3秒两读一致；设备base.apk SHA精等本地候选。后续真实点击创作中心→Codex，catalog ready、8型号菜单可读并取消；未点击付费Send/真实IM发送。保留原自研页与消息列表，不读取用户正文作fixture。
+
+实际普通进程maps中Codex库来自该新codePath，arm64库SHA `2ca5cd436a2ee5931bf16d62da1127af6acbf889a125f4fe23a3cbd504d4f170` 精等本轮生产库。原arm32 CLI也已在同机实际加载执行，普通App主进程为arm64，不能称arm32普通GUI已验。正常截图为 normal303-confirmed-home/creator-entry/codex-entry/model-menu，均自行看过；本地供应商整轮GUI证据仍单独属于已说明的专用验收包。
+
+回执 `.cache/android-codex-20261212/normal303-postinstall-confirmed-device.json`、`normal303-creator-runtime-proof.json` 与 `normal-303-integrated58d-apk-proof.json`。只读保护核：原skill WIP SHA仍9979a537…，Qt子模块及其他工作不动。没有向mac-maichat发送任何消息。
+
+## 本任务临时资源收口
+
+正常包核验后，停止自有9790/9791服务，移除本任务两项adb reverse；卸载本任务新建的codexui包，预先存在的isolated及正常包保留。固定/realpath核对后删除本任务设备CLI目录（原du约2022MiB），删除已核本地重复.so输入1346840720逻辑字节，保留原始失败、截图、源码、receipts、可复用生产输出及native-final。普通PID21373不变。自有录屏PID18164仍被系统拒绝清理，media_projection无活动；没有通过重启设备或绕系统权限扩大影响，该残留单独保留为未收口边界。
