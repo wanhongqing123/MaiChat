@@ -133,26 +133,29 @@ ShutdownQueue* queue() {
 }  // namespace
 
 struct DesktopCodexRuntime::State {
+    // Only delivery scheduling touches Qt. Engine ownership, credentials and
+    // queue budgets are shared with non-Qt hosts in CodexAgent/cpp.
     struct Context {
         std::mutex mutex;
         DesktopCodexRuntime* owner = nullptr;
-        std::weak_ptr<State> lifetime;
-        std::size_t queuedBytes = 0;
-        unsigned queuedCount = 0;
-        bool overloaded = false;
-    } context;
-    std::shared_ptr<DesktopCodexModule> module;
-    std::shared_ptr<MaiCodexCredentialBridge> credentials;
-    CredentialRoutes credentialRoutes;  // Immutable after create, retained through successful destroy.
-    std::uint64_t handle = 0;
+    };
+    std::shared_ptr<Context> context = std::make_shared<Context>();
+    std::shared_ptr<codex_agent::Runtime> runtime;
 };
 
 DesktopCodexRuntime::DesktopCodexRuntime(std::shared_ptr<DesktopCodexModule> module, QObject* parent)
     : QObject(parent), state_(std::make_shared<State>()) {
     Q_ASSERT(QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread());
-    state_->module = std::move(module);
-    state_->context.owner = this;
-    state_->context.lifetime = state_;
+    state_->context->owner = this;
+    if (module) {
+        const auto context = state_->context;
+        state_->runtime =
+            std::make_shared<codex_agent::Runtime>(module->api(), module, module->capabilities(), [context] {
+                std::lock_guard<std::mutex> lock(context->mutex);
+                if (auto* owner = context->owner)
+                    QMetaObject::invokeMethod(owner, [owner] { owner->receive(); }, Qt::QueuedConnection);
+            });
+    }
 }
 DesktopCodexRuntime::~DesktopCodexRuntime() {
     retire(false);
@@ -160,13 +163,10 @@ DesktopCodexRuntime::~DesktopCodexRuntime() {
 
 bool DesktopCodexRuntime::start(QJsonObject options, std::shared_ptr<MaiCodexCredentialBridge> credentials) {
     Q_ASSERT(thread() == QThread::currentThread());
-    if (!state_ || !state_->module || !credentials || state_->handle || closing_) return false;
-    state_->credentials = std::move(credentials);
+    if (!state_ || !state_->runtime || closing_) return false;
     const auto bytes = QJsonDocument(options).toJson(QJsonDocument::Compact);
-    const auto status = state_->module->api().create(
-        reinterpret_cast<const std::uint8_t*>(bytes.constData()), std::size_t(bytes.size()), nativeEvent,
-        &state_->context, MaiCodexCredentialBridge::nativeCallback(), state_->credentials.get(), &state_->handle);
-    if (status != 0) {
+    if (!state_->runtime->start(std::string_view(bytes.constData(), std::size_t(bytes.size())),
+                                std::move(credentials))) {
         emit errorCode(QStringLiteral("codex_engine_create_rejected"));
         return false;
     }
@@ -175,130 +175,57 @@ bool DesktopCodexRuntime::start(QJsonObject options, std::shared_ptr<MaiCodexCre
 
 bool DesktopCodexRuntime::startRouted(QJsonObject options, CredentialRoutes credentials) {
     Q_ASSERT(thread() == QThread::currentThread());
-    if (!state_ || !state_->module || state_->handle || closing_ || credentials.empty() ||
-        !state_->module->api().createRouted || !(state_->module->capabilities() & 128))
-        return false;
-    for (const auto& route : credentials)
-        if (route.first.empty() || !route.second) return false;
-    state_->credentialRoutes = std::move(credentials);
+    if (!state_ || !state_->runtime || closing_) return false;
     const auto bytes = QJsonDocument(options).toJson(QJsonDocument::Compact);
-    const auto result = state_->module->api().createRouted(reinterpret_cast<const std::uint8_t*>(bytes.constData()),
-                                                           std::size_t(bytes.size()), nativeEvent, &state_->context,
-                                                           routedCredential, state_.get(), &state_->handle);
-    if (result != 0) {
+    if (!state_->runtime->startRouted(std::string_view(bytes.constData(), std::size_t(bytes.size())),
+                                      std::move(credentials))) {
         emit errorCode(QStringLiteral("codex_routed_create_rejected"));
         return false;
     }
     return true;
 }
 bool DesktopCodexRuntime::supportsModelConfiguration() const {
-    return state_ && !closing_ && !state_->credentialRoutes.empty() && state_->module &&
-           (state_->module->capabilities() & 128) && state_->module->api().createRouted;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supportsModelConfiguration();
 }
-std::int32_t DesktopCodexRuntime::routedCredential(std::uint64_t generation, const std::uint8_t* name,
-                                                   std::size_t length, std::uint32_t refresh, std::uint8_t* output,
-                                                   std::size_t capacity, std::size_t* written, void* context) noexcept {
-    try {
-        if (!context || !name || !length || length > 128 || !output || !written) return 2;
-        const auto* state = static_cast<const State*>(context);
-        const std::string binding(reinterpret_cast<const char*>(name), length);
-        const auto route = state->credentialRoutes.find(binding);
-        if (route == state->credentialRoutes.end() || !route->second) return 2;
-        return route->second->provide(generation, refresh, output, capacity, written);
-    } catch (...) {
-        return 2;
-    }
-}
-
 bool DesktopCodexRuntime::supportsHistory() const {
-    return state_ && state_->module && (state_->module->capabilities() & 4) != 0 && !closing_;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(4);
 }
-
 bool DesktopCodexRuntime::supportsQuestions() const {
-    return state_ && state_->module && (state_->module->capabilities() & 16) != 0 && !closing_;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(16);
 }
 bool DesktopCodexRuntime::supportsLiveSnapshot() const {
-    return state_ && state_->module && (state_->module->capabilities() & 64) != 0 && !closing_;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(64);
 }
 bool DesktopCodexRuntime::supportsToolFields() const {
-    return state_ && state_->module && (state_->module->capabilities() & 32) != 0 && !closing_;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(32);
 }
 bool DesktopCodexRuntime::supportsApprovals() const {
-    return state_ && state_->module && (state_->module->capabilities() & 8) != 0 && !closing_;
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(8);
 }
 
 bool DesktopCodexRuntime::dispatch(const QJsonObject& command) {
     Q_ASSERT(thread() == QThread::currentThread());
-    if (!state_ || !state_->handle || closing_) return false;
-    {
-        std::lock_guard<std::mutex> lock(state_->context.mutex);
-        // Cancellation cannot depend on transcript delivery keeping up. Native
-        // still validates the owned thread; all new work remains blocked.
-        if (state_->context.overloaded && command.value("command").toString() != "interrupt") return false;
-    }
+    if (!state_ || !state_->runtime || closing_) return false;
     const auto bytes = QJsonDocument(command).toJson(QJsonDocument::Compact);
-    return state_->module->api().dispatch(state_->handle, reinterpret_cast<const std::uint8_t*>(bytes.constData()),
-                                          std::size_t(bytes.size())) == 0;
+    const auto kind = command.value("command").toString() == "interrupt" ? codex_agent::Runtime::DispatchKind::Interrupt
+                                                                         : codex_agent::Runtime::DispatchKind::Command;
+    return state_->runtime->dispatchJson(std::string_view(bytes.constData(), std::size_t(bytes.size())), kind);
 }
 
-void DesktopCodexRuntime::nativeEvent(const std::uint8_t* bytes, std::size_t length, void* context) noexcept {
-    if (!context || !bytes || length > 8 * 1024 * 1024) return;
-    try {
-        auto& target = *static_cast<State::Context*>(context);
-        auto state = target.lifetime.lock();
-        if (!state) return;
-        struct Delivery {
-            std::shared_ptr<State> state;
-            std::size_t length = 0;
-            bool reserved = false;
-            ~Delivery() {
-                if (!reserved) return;
-                std::lock_guard<std::mutex> lock(state->context.mutex);
-                state->context.queuedBytes -= length;
-                --state->context.queuedCount;
-            }
-        };
-        auto delivery = std::make_shared<Delivery>();
-        delivery->state = state;
-        delivery->length = length;
-        {
-            std::lock_guard<std::mutex> lock(target.mutex);
-            if (!target.owner || target.overloaded) return;
-            if (target.queuedCount >= 128 || length > 8 * 1024 * 1024 - target.queuedBytes) {
-                // A dropped delta requires resynchronization. Do not keep an
-                // unbounded Qt event queue or continue a corrupted transcript.
-                target.overloaded = true;
-                auto* owner = target.owner;
-                QMetaObject::invokeMethod(
-                    owner, [owner] { emit owner->errorCode(QStringLiteral("codex_delivery_budget_exceeded")); },
-                    Qt::QueuedConnection);
-                return;
-            }
-            target.queuedBytes += length;
-            ++target.queuedCount;
-            delivery->reserved = true;
-        }
-        QByteArray copy(reinterpret_cast<const char*>(bytes), qsizetype(length));
-        std::lock_guard<std::mutex> lock(target.mutex);
-        auto* owner = target.owner;
-        if (!owner || target.overloaded) return;
-        QMetaObject::invokeMethod(
-            owner,
-            [owner, copy = std::move(copy), delivery]() mutable {
-                bool overloaded;
-                {
-                    std::lock_guard<std::mutex> lock(delivery->state->context.mutex);
-                    overloaded = delivery->state->context.overloaded;
-                }
-                if (!overloaded) owner->receive(std::move(copy));
-            },
-            Qt::QueuedConnection);
-    } catch (...) {
-        // No exception may cross the native callback ABI. No payload is logged.
+void DesktopCodexRuntime::receive() {
+    if (closing_ || !state_ || !state_->runtime) return;
+    const auto batch = state_->runtime->takeEvents();
+    if (batch.overflow) {
+        emit errorCode(QStringLiteral("codex_delivery_budget_exceeded"));
+        return;
     }
-}
-void DesktopCodexRuntime::receive(QByteArray bytes) {
-    if (!closing_) emit eventReady(bytes);
+    const QPointer<DesktopCodexRuntime> owner(this);
+    for (const auto& bytes : batch.json) {
+        emit eventReady(QByteArray::fromStdString(bytes));
+        // A consumer may close or delete the runtime inside its signal handler.
+        // Do not continue a copied batch into another owner or activation.
+        if (!owner || owner->closing_) return;
+    }
 }
 void DesktopCodexRuntime::close() {
     retire(true);
@@ -310,25 +237,17 @@ void DesktopCodexRuntime::retire(bool notify) {
     const auto state = std::exchange(state_, {});
     if (!state) return;
     {
-        std::lock_guard<std::mutex> lock(state->context.mutex);
-        state->context.owner = nullptr;
+        std::lock_guard<std::mutex> lock(state->context->mutex);
+        state->context->owner = nullptr;
     }
-    if (state->credentials) state->credentials->cancel();
-    for (const auto& route : state->credentialRoutes)
-        if (route.second) route.second->cancel();
-    if (!state->handle) {
+    if (!state->runtime) return;
+    state->runtime->beginShutdown();
+    if (state->runtime->pollShutdown()) {
         if (notify) QTimer::singleShot(0, this, [this] { emit closed(); });
         return;
     }
     const QPointer<DesktopCodexRuntime> owner(this);
-    ShutdownQueue::Pending pending{[state] {
-                                       const auto result = state->module->api().destroy(state->handle, 0);
-                                       if (result == 0 || result == 1) {
-                                           state->handle = 0;
-                                           return true;
-                                       }
-                                       return false;
-                                   },
+    ShutdownQueue::Pending pending{[runtime = state->runtime] { return runtime->pollShutdown(); },
                                    [owner, notify] {
                                        if (owner && notify) emit owner->closed();
                                    }};

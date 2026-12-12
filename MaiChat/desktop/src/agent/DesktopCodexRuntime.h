@@ -10,22 +10,13 @@
 #include <string>
 
 #include "MaiCodexCredentialBridge.h"
+#include <CodexAgent/Runtime.h>
 
 // Desktop module loading belongs on an existing I/O worker. The loaded module
 // keeps the native code resident until all borrowed callback contexts retire.
 class DesktopCodexModule {
 public:
-    using Event = void (*)(const std::uint8_t*, std::size_t, void*);
-    using RoutedCredential = std::int32_t (*)(std::uint64_t, const std::uint8_t*, std::size_t, std::uint32_t,
-                                              std::uint8_t*, std::size_t, std::size_t*, void*);
-    struct Api {
-        std::int32_t (*create)(const std::uint8_t*, std::size_t, Event, void*, MaiCodexCredentialBridge::Callback,
-                               void*, std::uint64_t*) = nullptr;
-        std::int32_t (*dispatch)(std::uint64_t, const std::uint8_t*, std::size_t) = nullptr;
-        std::int32_t (*destroy)(std::uint64_t, std::uint32_t) = nullptr;
-        std::int32_t (*createRouted)(const std::uint8_t*, std::size_t, Event, void*, RoutedCredential, void*,
-                                     std::uint64_t*) = nullptr;
-    };
+    using Api = codex_agent::NativeApi;
     static std::shared_ptr<DesktopCodexModule> load(const QString& path, QString* error);
     ~DesktopCodexModule();
     const Api& api() const;
@@ -46,7 +37,7 @@ public:
     explicit DesktopCodexRuntime(std::shared_ptr<DesktopCodexModule> module, QObject* parent = nullptr);
     ~DesktopCodexRuntime() override;
     bool start(QJsonObject options, std::shared_ptr<MaiCodexCredentialBridge> credentials);
-    using CredentialRoutes = std::map<std::string, std::shared_ptr<MaiCodexCredentialBridge>>;
+    using CredentialRoutes = codex_agent::Runtime::CredentialRoutes;
     bool startRouted(QJsonObject options, CredentialRoutes credentials);
     bool supportsModelConfiguration() const;
     bool dispatch(const QJsonObject& command);
@@ -70,8 +61,5 @@ private:
     std::shared_ptr<State> state_;
     bool closing_ = false;
     void retire(bool notify);
-    void receive(QByteArray bytes);
-    static void nativeEvent(const std::uint8_t*, std::size_t, void*) noexcept;
-    static std::int32_t routedCredential(std::uint64_t, const std::uint8_t*, std::size_t, std::uint32_t, std::uint8_t*,
-                                         std::size_t, std::size_t*, void*) noexcept;
+    void receive();
 };
