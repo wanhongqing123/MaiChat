@@ -78,7 +78,30 @@ struct AIAssistantView: View {
     @ObservedObject private var browser = AIMobileBrowserTools.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showSessions = false
+    // Selection is local to this Creator. A saved backend ID alone never
+    // grants access to a different account's sessions or tool actions.
+    @ObservedObject private var codex = AICodexConversationModel.shared
     @State private var showsCodex = false
+    @State private var pendingCodexCreate = false
+    @State private var newProvider: String?
+    private var currentError: String {
+        showsCodex ? (codex.error ?? "") : model.error
+    }
+    private func selectSource(codex useCodex: Bool) {
+        composerFocusController.dismiss()
+        isAttachmentPanelPresented = false
+        showActions = false
+        sessionTaskOwner = nil
+        pendingCodexCreate = false
+        transcriptionPresentation.onCancel?()
+        showsCodex = useCodex
+        closeSessionDrawer()
+    }
+    private func startCodex() {
+        selectSource(codex: true)
+        if codex.ready { Task { await codex.create() } }
+        else { pendingCodexCreate = true }
+    }
     @State private var showActions = false
     @State private var sessionTaskOwner: AISessionTaskOwner?
     @State private var confirmClear = false
@@ -117,7 +140,20 @@ struct AIAssistantView: View {
             content(viewportSize: viewport.size, safeAreaInsets: viewport.safeAreaInsets)
         }
         .modifier(ConversationMessageMenuHost())
-        .fullScreenCover(isPresented: $showsCodex) { AICodexConversationView().environmentObject(appState) }
+        .task(id: pendingCodexCreate) {
+            guard pendingCodexCreate else { return }
+            await codex.open(owner: appState.maiChatAccountID)
+            if pendingCodexCreate && codex.ready { pendingCodexCreate = false; await codex.create() }
+        }
+        .onChange(of: codex.ready) { ready in
+            if ready && pendingCodexCreate { pendingCodexCreate = false; Task { await codex.create() } }
+        }
+        .confirmationDialog("切换供应商会新建 Codex 对话", isPresented: Binding(
+            get: { newProvider != nil }, set: { if !$0 { newProvider = nil } })) {
+            if let route = newProvider {
+                Button("新建对话") { Task { await codex.create(modelRoute: route, initialEffort: "") } }
+            }
+        }
     }
 
     /// 根据横竖屏尺寸装配标题、消息列表、输入栏和弹层。
@@ -167,11 +203,11 @@ struct AIAssistantView: View {
                 VStack(spacing: 0) {
                     // 首次准备期间显示明确进度；已有会话的刷新继续展示旧消息，
                     // 待读取完成后才在相同容器内更新可见页。
-                    if !model.ready {
+                    if showsCodex ? !codex.ready : !model.ready {
                         ProgressView("正在打开创作中心")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        if let pending = model.pendingRemoteSelection {
+                        if !showsCodex, let pending = model.pendingRemoteSelection {
                             HStack(spacing: 8) {
                                 ProgressView()
                                 Text("正在读取 \(pending.deviceName) 的对话…")
@@ -183,7 +219,7 @@ struct AIAssistantView: View {
                             .accessibilityIdentifier("ai-remote-session-loading")
                         }
                         AIAssistantMessageList(
-                            model: model,
+                            model: model, codex: showsCodex ? codex : nil,
                             focusController: composerFocusController,
                             isAttachmentPanelPresented: $isAttachmentPanelPresented,
                             isActive: isActive,
@@ -206,9 +242,10 @@ struct AIAssistantView: View {
                             showActions = false
                             openSessionDrawer(wideLayout: wideLayout)
                         },
-                        openTasks: model.sessionTaskOwner.map { owner in
+                        openTasks: showsCodex ? nil : model.sessionTaskOwner.map { owner in
                             { sessionTaskOwner = owner }
                         },
+                        stop: showsCodex && codex.busy ? { Task { await codex.stop() } } : nil,
                         openActions: {
                             #if DEBUG
                             AISessionDrawerDiagnostics.menuTap(blocked: conversationActionsBlocked,
@@ -228,19 +265,22 @@ struct AIAssistantView: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
-                    if !model.error.isEmpty {
+                    if !currentError.isEmpty {
                         HStack(alignment: .top) {
                             Image(systemName: "exclamationmark.circle")
-                            Text(model.error).font(AppTypography.metadata).textSelection(.enabled)
+                            Text(currentError).font(AppTypography.metadata).textSelection(.enabled)
+                                .accessibilityIdentifier(showsCodex ? "codex-error" : "ai-error")
                             Spacer(minLength: 0)
-                            Button { model.error = "" } label: { Image(systemName: "xmark") }
+                            Button {
+                                if showsCodex { codex.error = nil } else { model.error = "" }
+                            } label: { Image(systemName: "xmark") }
                         }.foregroundStyle(AppAppearance.danger).padding(12).background(AppAppearance.danger.opacity(0.05))
                     }
                     // 输入栏使用独立草稿和焦点状态；转写悬浮层由窗口顶层呈现，
                     // 不把转写卡片高度写回消息滚动视口。
                     AIComposer(
                         model: model,
-                        snapshot: AIComposerSnapshot(
+                        snapshot: showsCodex ? codex.composerSnapshot(panel: isAttachmentPanelPresented) : AIComposerSnapshot(
                             ready: model.ready,
                             busy: model.busy,
                             isSubmitting: model.isSubmitting,
@@ -262,6 +302,7 @@ struct AIAssistantView: View {
                         isAttachmentPanelPresented: $isAttachmentPanelPresented
                     )
                     .equatable()
+                    .id(showsCodex ? "codex-" + codex.presentationBinding.uuidString : "maiagent")
                     .frame(maxWidth: 900)
                     .frame(maxWidth: .infinity)
                     }
@@ -282,6 +323,22 @@ struct AIAssistantView: View {
                     ZStack(alignment: .topTrailing) {
                         Color.black.opacity(0.001).ignoresSafeArea().contentShape(Rectangle())
                             .onTapGesture { showActions = false }
+                        Group {
+                            if showsCodex {
+                                AIActionPanel(
+                                    maximumHeight: max(100, viewportSize.height - safeAreaInsets.top - safeAreaInsets.bottom - 68),
+                                    selectedModel: codex.modelTitle, selectedModelID: codex.model,
+                                    isLocalModel: false, allowLocalModel: false, changingModelSource: codex.creating,
+                                    selectedEffort: codex.effort,
+                                    supportedReasoningEfforts: codex.choices.first { $0.id == codex.model }?.efforts ?? [],
+                                    selectedPolicy: "on-request", canChangeModel: codex.canConfigure,
+                                    canChangeEffort: codex.canConfigure, canChangeSettings: false, canClear: false,
+                                    selectEffort: { value in Task { await codex.selectModel(codex.model, effort: value) } },
+                                    selectPolicy: { _ in }, selectModel: { id in
+                                        if codex.requiresNewConversation(id) { showActions = false; newProvider = id }
+                                        else { Task { await codex.selectModel(id, effort: "") } }
+                                    }, clear: {}, nativeCodex: true)
+                            } else {
                         AIActionPanel(
                             maximumHeight: max(100, viewportSize.height - safeAreaInsets.top - safeAreaInsets.bottom - 68),
                             selectedModel: model.selectedRemote != nil && model.selectedRemote?.model == nil
@@ -315,6 +372,8 @@ struct AIAssistantView: View {
                             },
                             clear: { showActions = false; confirmClear = true }
                         )
+                            }
+                        }
                         .padding(.top, 54).padding(.trailing, 14)
                         .transition(.scale(scale: 0.96, anchor: .topTrailing).combined(with: .opacity))
                     }
@@ -476,6 +535,8 @@ struct AIAssistantView: View {
         }
         .onChange(of: appState.maiChatAccountID) { _ in
             browser.close()
+            if showsCodex { selectSource(codex: false) }
+            Task { await codex.resetForAccountChange() }
         }
     }
 
@@ -660,7 +721,7 @@ struct AIAssistantView: View {
                     guard !sessionActionsBlocked else { return }
                     Task {
                         if await model.createRemoteSession(on: device) != nil {
-                            closeSessionDrawer()
+                            selectSource(codex: false)
                         }
                     }
                 } label: {
@@ -681,7 +742,7 @@ struct AIAssistantView: View {
     private func emptyDraftRow() -> some View {
         Button {
             guard !sessionActionsBlocked else { return }
-            closeSessionDrawer()
+            selectSource(codex: false)
             Task { await model.selectConversation("") }
         } label: {
             HStack(spacing: 10) {
@@ -689,13 +750,13 @@ struct AIAssistantView: View {
                     .font(AppTypography.symbol(size: 14)).foregroundStyle(AppAppearance.accent)
                 AppText("未发送草稿").font(AppTypography.body)
                 Spacer(minLength: 8)
-                if model.selected.isEmpty && model.selectedRemote == nil {
+                if !showsCodex && model.selected.isEmpty && model.selectedRemote == nil {
                     Image(systemName: "checkmark").foregroundStyle(AppAppearance.accent)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .padding(.leading, 34).padding(.trailing, 12)
-            .background(model.selected.isEmpty && model.selectedRemote == nil
+            .background(!showsCodex && model.selected.isEmpty && model.selectedRemote == nil
                         ? AppAppearance.accentSoft : Color.clear,
                         in: RoundedRectangle(cornerRadius: 10))
         }
@@ -705,11 +766,11 @@ struct AIAssistantView: View {
     }
 
     private func localSessionRow(_ session: AISession) -> some View {
-        let selected = model.selectedRemote == nil && session.id == model.selected
+        let selected = !showsCodex && model.selectedRemote == nil && session.id == model.selected
         return HStack(spacing: 4) {
             Button {
                 guard !sessionActionsBlocked else { return }
-                closeSessionDrawer()
+                selectSource(codex: false)
                 Task { await model.selectConversation(session.id) }
             } label: {
                 HStack(spacing: 8) {
@@ -755,11 +816,11 @@ struct AIAssistantView: View {
     }
 
     private func remoteSessionRow(_ session: AIRemoteSession) -> some View {
-        let selected = model.selectedRemote?.id == session.id
+        let selected = !showsCodex && model.selectedRemote?.id == session.id
         return HStack(spacing: 4) {
             Button {
                 guard !sessionActionsBlocked else { return }
-                closeSessionDrawer()
+                selectSource(codex: false)
                 Task { await model.selectRemoteConversation(session) }
             } label: {
                 HStack(spacing: 8) {
@@ -842,6 +903,34 @@ struct AIAssistantView: View {
                                 .padding(.leading, 34)
                         }
                     }
+                    if !codex.sessions.isEmpty {
+                        VStack(spacing: 2) {
+                            sessionDeviceHeader("Codex", id: "codex", count: codex.sessions.count)
+                            if !collapsedSessionDevices.contains("codex") {
+                                ForEach(codex.sessions) { session in
+                                    let current = showsCodex && codex.selected == session.id
+                                    Button {
+                                        guard !sessionActionsBlocked else { return }
+                                        selectSource(codex: true)
+                                        Task { await codex.select(session.id) }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            AppText(session.title.isEmpty ? "Codex 对话" : session.title)
+                                                .font(AppTypography.conversationTitle).lineLimit(1)
+                                            Spacer(minLength: 8)
+                                            if session.busy { ProgressView().controlSize(.small) }
+                                            else if current { Image(systemName: "checkmark").foregroundStyle(AppAppearance.accent) }
+                                        }
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.leading, 34).padding(.trailing, 12).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain).foregroundStyle(AppAppearance.text)
+                                    .background(current ? AppAppearance.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                                    .accessibilityIdentifier("codex-session-" + session.id)
+                                }
+                            }
+                        }
+                    }
                     ForEach(remoteDeviceGroups) { group in
                         VStack(spacing: 2) {
                             sessionDeviceHeader(group.name, id: group.id,
@@ -876,11 +965,11 @@ struct AIAssistantView: View {
                     Menu {
                         Button("MaiAgent 对话") {
                             guard !sessionActionsBlocked else { return }
-                            closeSessionDrawer(); Task { await model.create() }
+                            selectSource(codex: false); Task { await model.create() }
                         }
                         Button("Codex 对话") {
                             guard !sessionActionsBlocked else { return }
-                            closeSessionDrawer(); showsCodex = true
+                            startCodex()
                         }
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -909,6 +998,11 @@ struct AIAssistantView: View {
             }
         .background(AppAppearance.page, ignoresSafeAreaEdges: [])
         .accessibilityIdentifier("ai-session-drawer")
+        .task(id: showSessions || wideLayout) {
+            guard (showSessions || wideLayout), isActive, !appState.maiChatAccountID.isEmpty,
+                  !usesStandaloneUITestFixture || ProcessInfo.processInfo.arguments.contains("--owned-codex-mobile-ui-test") else { return }
+            await codex.open(owner: appState.maiChatAccountID)
+        }
     }
 }
 
@@ -956,6 +1050,15 @@ private final class AIMessageViewportLog {
 // 键盘尺寸变化和流式片段都不替换用户当前的阅读位置意图。
 private struct AIAssistantMessageList: View {
     @ObservedObject var model: AIAssistantModel
+    let codex: AICodexConversationModel?
+    private var sourceID: String {
+        if let codex { return "codex:" + codex.presentationBinding.uuidString }
+        return model.messagePresentationBindingID
+    }
+    private var lastVisibleID: String? {
+        if let codex { return codex.fragments.last.map { $0.group?.id ?? $0.id } }
+        return model.visibleMessages.last?.displayIdentity
+    }
     @ObservedObject private var videoCircle = MaiVideoCircleModel.shared
     @ObservedObject private var browser = AIMobileBrowserTools.shared
     let focusController: AIComposerFocusController
@@ -978,14 +1081,22 @@ private struct AIAssistantMessageList: View {
         #endif
         // Pending/child question projections are real transcript rows even when
         // the current root history page has not arrived yet.
-        let displayedMessages = model.visibleMessages
+        let displayedMessages = codex == nil ? model.visibleMessages : []
+        let hasRows = codex.map { !$0.fragments.isEmpty || !$0.questions.isEmpty } ?? !displayedMessages.isEmpty
+        let showWelcome = codex.map { !hasRows && !$0.loadingHistory && !$0.creating }
+            ?? (displayedMessages.isEmpty && model.visibleOutgoingRows.isEmpty && model.historyLoaded)
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if displayedMessages.isEmpty && model.visibleOutgoingRows.isEmpty && model.historyLoaded {
-                            welcome
-                        }
+                        if showWelcome { welcome }
+                        if let codex {
+                            if !hasRows && (codex.loadingHistory || codex.creating) {
+                                ProgressView("正在打开对话…").frame(maxWidth: .infinity)
+                            }
+                            AICodexConversationRows(model: codex, followsLatest: $followsLatest, historyAnchors: historyAnchors)
+                                .id(codex.presentationBinding)
+                        } else {
                         if hasBrowserEntryInCurrentSession && browser.sourceMessageID.isEmpty {
                             // 没有前置消息的普通 App 调用留在时间线起点，不随后来消息移动。
                             browserEntry
@@ -1039,32 +1150,30 @@ private struct AIAssistantMessageList: View {
                             AIPermissionCard(permission: permission, model: model)
                                 .id(permission.id)
                         }
+                        }
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 18)
                     .padding(.bottom, 24)
                     .frame(
                         minHeight: geometry.size.height,
-                        alignment: displayedMessages.isEmpty && model.historyLoaded &&
-                            model.permissions.isEmpty && model.questions.isEmpty ? .center : .bottom
+                        alignment: showWelcome ? .center : .bottom
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(alignment: .bottom) {
                         MessageScrollPositionReader(
-                            restoreInitialScrollableHistory: isActive && followsLatest &&
-                                !model.visibleMessages.isEmpty,
-                            allowsBottomFollowing: isActive && followsLatest &&
-                                !displayedMessages.isEmpty,
+                            restoreInitialScrollableHistory: isActive && followsLatest && hasRows,
+                            allowsBottomFollowing: isActive && followsLatest && hasRows,
                             bottomCorrectionRequest: bottomCorrectionRequest,
                             userScrollAwayThreshold: 60,
                             minimumOlderDragDistance: 24,
                             olderPrefetchDistance: 1,
                             historyPrefetchScreens: 1.5,
                             historyAnchors: historyAnchors,
-                            historyScope: model.messagePresentationBindingID,
-                            historyHead: displayedMessages.first?.displayIdentity ?? "",
-                            historyIsLoading: loadingEarlier,
-                            canLoadEarlier: isActive && model.hasOlderVisibleMessages && !loadingEarlier,
+                            historyScope: sourceID,
+                            historyHead: codex?.fragments.first?.id ?? displayedMessages.first?.displayIdentity ?? "",
+                            historyIsLoading: codex?.loadingHistory ?? loadingEarlier,
+                            canLoadEarlier: isActive && (codex?.hasMore ?? model.hasOlderVisibleMessages) && !(codex?.loadingHistory ?? loadingEarlier),
                             onUserScroll: {
                                 logAIHistoryEvent("user-scroll session=\(model.selected)")
                                 followsLatest = false
@@ -1086,7 +1195,7 @@ private struct AIAssistantMessageList: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if isActive, let retry = model.modelRetry {
+                    if codex == nil, isActive, let retry = model.modelRetry {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text(retry.waitingForConnection
@@ -1106,14 +1215,14 @@ private struct AIAssistantMessageList: View {
                 .accessibilityIdentifier("ai-message-timeline")
                 .scrollDisabled(blocksVerticalScrolling)
                 .modifier(MessageInitialScrollAnchor(
-                    startsAtLatest: !displayedMessages.isEmpty))
+                    startsAtLatest: hasRows))
                 .contentShape(Rectangle())
                 .onTapGesture {
                     focusController.dismiss()
                     isAttachmentPanelPresented = false
                 }
                 .onAppear {
-                    if followsLatest && browser.isOpen && browser.ownerSessionID == model.selected {
+                    if codex == nil && followsLatest && browser.isOpen && browser.ownerSessionID == model.selected {
                         bottomCorrectionRequest += 1
                     }
                     logAIHistoryEvent(
@@ -1125,36 +1234,37 @@ private struct AIAssistantMessageList: View {
                     )
                 }
                 .onChange(of: browser.isPresented) { presented in
-                    guard !presented, followsLatest, browser.isOpen,
+                    guard codex == nil, !presented, followsLatest, browser.isOpen,
                           browser.ownerSessionID == model.selected else { return }
                     // 全屏页返回后，按包含工具入口的完整消息高度重新布局。
                     // 只在跟随最新时校正底部；阅读历史中的入口不改变原来的滚动意图。
                     bottomCorrectionRequest += 1
                 }
-                .onChange(of: model.visibleMessages.last?.displayIdentity) { latestID in
+                .onChange(of: lastVisibleID) { latestID in
                     guard isActive, followsLatest, !loadingEarlier,
                           let latestID else { return }
                     // 新的用户或助手消息在当前页完成布局后再定位；
                     // 不能沿用发消息前的像素偏移，否则小视口可能停在空白区域。
                     DispatchQueue.main.async {
                         guard isActive, followsLatest,
-                              model.visibleMessages.last?.displayIdentity == latestID else { return }
+                              lastVisibleID == latestID else { return }
                         position(at: latestID, proxy: proxy, anchor: .bottom)
                         bottomCorrectionRequest += 1
                     }
                 }
                 .onChange(of: model.scrollRequest) { _ in
+                    guard codex == nil else { return }
                     historyAnchors.cancelPendingPrepend()
                     followsLatest = true
                     // 会话切换先拿最新一条、再补前面的历史；这里显式定位最新消息，
                     // 之后的布局修正继续跟随底部，不能继承上一个会话的阅读位置。
-                    if let latestID = model.visibleMessages.last?.displayIdentity {
+                    if let latestID = lastVisibleID {
                         position(at: latestID, proxy: proxy, anchor: .bottom)
                     }
                     bottomCorrectionRequest += 1
                     logAIHistoryEvent("follow-latest session=\(model.selected)")
                 }
-                .onChange(of: model.selected) { _ in
+                .onChange(of: sourceID) { _ in
                     historyRequestID = nil
                     loadingEarlier = false
                     followsLatest = true
@@ -1178,12 +1288,12 @@ private struct AIAssistantMessageList: View {
                         ]
                     )
                     guard isActive, followsLatest,
-                          let latestID = model.visibleMessages.last?.displayIdentity else { return }
+                          let latestID = lastVisibleID else { return }
                     // 视口收缩或恢复后定位真实消息行；不能只按旧的像素偏移
                     // 推算底部，否则播放器与键盘改变高度时可能落进空白。
                     DispatchQueue.main.async {
                         guard isActive, followsLatest,
-                              model.visibleMessages.last?.displayIdentity == latestID else { return }
+                              lastVisibleID == latestID else { return }
                         position(at: latestID, proxy: proxy, anchor: .bottom)
                         bottomCorrectionRequest += 1
                     }
@@ -1249,6 +1359,12 @@ private struct AIAssistantMessageList: View {
     }
 
     private func requestOlderMessages() -> Bool {
+        if let codex {
+            guard codex.hasMore, !codex.loadingHistory else { return false }
+            let binding = codex.presentationBinding
+            Task { if codex.presentationBinding == binding { await codex.older() } }
+            return true
+        }
         guard !loadingEarlier, model.hasOlderVisibleMessages else { return false }
         let requestID = UUID()
         historyRequestID = requestID
@@ -1287,6 +1403,8 @@ private struct AIAssistantMessageList: View {
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                 GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                // Same grid, limited to capabilities actually supplied by the selected host.
+                if codex == nil {
                 // 空态不列出基础聊天或已禁用的图片、视频创作入口。
                 welcomeFeature("文件处理", icon: "doc.text")
                 if aiSupportsWholeDeviceScreenCapture() {
@@ -1305,15 +1423,23 @@ private struct AIAssistantMessageList: View {
                 welcomeFeature("拍照", icon: "camera")
                 welcomeFeature("音乐播放", icon: "music.note")
                 welcomeFeature("相册管理", icon: "photo.on.rectangle")
+                }
                 welcomeFeature("我的云盘", icon: "icloud")
                 welcomeFeature("MaiChat 消息", icon: "bubble.left.and.bubble.right")
+                if codex == nil {
                 welcomeFeature("账号资料与头像", icon: "person.crop.circle")
                 welcomeFeature("手机通讯录", icon: "person.2")
                 welcomeFeature("拨号与发短信", icon: "phone.arrow.up.right")
                 welcomeFeature("跨设备会话", icon: "iphone.and.arrow.forward")
+                } else {
+                    welcomeFeature("联系人查询", icon: "person.2")
+                    welcomeFeature("搜索消息", icon: "magnifyingglass")
+                    welcomeFeature("未读汇总", icon: "envelope.badge")
+                    welcomeFeature("素材搜索", icon: "photo.on.rectangle")
+                }
             }
             .padding(.top, 28)
-            if !model.configured {
+            if codex == nil && !model.configured {
                 Text(model.settings.isLocalModel
                     ? "内置本地模型暂时不可用，请重试；若仍失败，请更新 App"
                     : "登录后可使用云端主模型，也可在“更多→主模型”中选择本地 GGUF")
@@ -1360,6 +1486,7 @@ private struct AIAssistantMessageList: View {
 private struct AIHeader: View {
     let openSessions: () -> Void
     let openTasks: (() -> Void)?
+    let stop: (() -> Void)?
     let openActions: () -> Void
     let openVideoCircle: (() -> Void)?
 
@@ -1376,6 +1503,7 @@ private struct AIHeader: View {
                                label: "视频圈", action: openVideoCircle)
                     .accessibilityIdentifier("ai-video-circle-entry")
             }
+            if let stop { AIHeaderButton(systemImage: "stop.fill", label: "停止", action: stop) }
             AIHeaderButton(systemImage: "ellipsis", label: "更多", action: openActions)
         }
         // Static title removed; keep session/task/more actions and their labels.
@@ -1425,6 +1553,7 @@ private struct AIActionPanel: View {
     let selectPolicy: (String) -> Void
     let selectModel: (String) -> Void
     let clear: () -> Void
+    var nativeCodex = false
     @State private var expandedSection: Section?
     @State private var contentHeight: CGFloat = 208
 
@@ -1492,13 +1621,15 @@ private struct AIActionPanel: View {
                 )
                 if expandedSection == .effort {
                     optionGroup(identifier: "ai-effort-menu") {
-                        // Inheritance remains stored state, not an extra selectable effort.
+                        if nativeCodex { effortOption("默认", value: "") }
+                        // MaiAgent inheritance remains stored state.
                         ForEach(supportedReasoningEfforts.filter { !$0.isEmpty }, id: \.self) { effort in
                             effortOption(effortTitle(effort), value: effort)
                         }
                     }
                     .disabled(!canChangeEffort)
                 }
+                if !nativeCodex {
                 Divider().padding(.leading, 42)
                 expandableAction(
                     title: "操作权限",
@@ -1522,6 +1653,7 @@ private struct AIActionPanel: View {
                 Divider().padding(.leading, 42)
                 action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
                     .disabled(!canClear)
+                }
             }
             .background(GeometryReader { geometry in
                 Color.clear.preference(key: AIActionPanelHeightKey.self, value: geometry.size.height)
@@ -1593,6 +1725,7 @@ private struct AIActionPanel: View {
     }
 
     private func effortTitle(_ value: String) -> String {
+        if nativeCodex && value.isEmpty { return "默认" }
         if value == "unavailable" { return "未提供" }
         // A stale/unsupported explicit value must not be presented as the standard effort.
         guard !value.isEmpty, supportedReasoningEfforts.contains(value) else { return "不可用" }
@@ -2407,6 +2540,19 @@ private struct AIComposerSnapshot: Equatable {
     let screenFrameImportRevision: Int
     let screenFrameAccountID: String
     let screenFrameOwnerID: String
+    var codexBinding: UUID? = nil
+    var codexDraft: String? = nil
+}
+
+private extension AICodexConversationModel {
+    func composerSnapshot(panel: Bool) -> AIComposerSnapshot {
+        AIComposerSnapshot(ready: ready && !creating && !selected.isEmpty, busy: busy,
+            isSubmitting: sending, uploadStatus: "", isCreatingConversation: creating,
+            selected: selected, quotedMessage: nil, attachmentPanelPresented: panel,
+            attachments: attachments[selected] ?? [], workspacePath: workspace,
+            remoteRestoreText: "", remoteRestoreGeneration: 0, screenFrameImportRevision: 0,
+            screenFrameAccountID: "", screenFrameOwnerID: "", codexBinding: presentationBinding, codexDraft: draft)
+    }
 }
 
 /// 模式和所有者随同一次 presentation 提交，避免首帧用尚未刷新的可选 target 推断模式。
@@ -2436,6 +2582,42 @@ private struct AIComposer: View, Equatable {
     // 保留 model 用于用户动作，但不订阅它的每一次消息变更。
     let model: AIAssistantModel
     let snapshot: AIComposerSnapshot
+    private var isCodex: Bool { snapshot.codexBinding != nil }
+    private var codex: AICodexConversationModel { .shared }
+    private var currentCodex: Bool {
+        snapshot.codexBinding == codex.presentationBinding && snapshot.selected == codex.selected &&
+            codex.current(owner: appState.maiChatAccountID)
+    }
+    private var importDestination: AIAttachmentImportTarget {
+        if isCodex {
+            return .init(sessionID: snapshot.selected, emptyDraftToken: snapshot.codexBinding, remoteRoomKey: nil)
+        }
+        return model.importTarget()
+    }
+    private func importMedia(_ url: URL, movie: Bool = false) async -> AIImportedFile? {
+        guard isCodex else {
+            if movie { return model.selectedRemote == nil ? await model.importVideoFile(url) : await model.importSessionFile(url) }
+            return await model.importFile(url)
+        }
+        guard currentCodex, !snapshot.workspacePath.isEmpty else { return nil }
+        let root = URL(fileURLWithPath: snapshot.workspacePath, isDirectory: true)
+        do {
+            return try await RemoteIMBackgroundWork.file {
+                if movie { return try AIAssistantBackend.importVideo(url, into: root) }
+                return try AIAssistantBackend.importDocument(url, into: root)
+            }
+        } catch { report(error.localizedDescription); return nil }
+    }
+    @discardableResult private func stage(_ files: [AIImportedFile], to target: AIAttachmentImportTarget) -> Int {
+        guard isCodex else { return model.addAttachments(files, to: target) }
+        guard currentCodex, let binding = target.emptyDraftToken else { return 0 }
+        return codex.stage(files, binding: binding)
+    }
+    private func report(_ text: String) {
+        if isCodex { if currentCodex { codex.error = text } }
+        else { model.showTransientError(text) }
+    }
+
     let focusController: AIComposerFocusController
     let transcriptionPresentation: VoiceTranscriptionPresentation
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -2554,7 +2736,8 @@ private struct AIComposer: View, Equatable {
                                         workspacePath: snapshot.workspacePath,
                                         open: { previewAttachment(file) },
                                         remove: {
-                                            model.removeAttachment(file, from: snapshot.selected)
+                                            if isCodex { if currentCodex { codex.remove(file) } }
+                                            else { model.removeAttachment(file, from: snapshot.selected) }
                                         },
                                         canRemove: !snapshot.isSubmitting
                                     )
@@ -2590,8 +2773,7 @@ private struct AIComposer: View, Equatable {
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("ai-music-mini-player")
             }
-            screenFramesStrip
-            cameraFramesStrip
+            if !isCodex { screenFramesStrip; cameraFramesStrip }
             #if DEBUG && targetEnvironment(simulator)
             if AICameraUITestSupport.isManualToolRequested {
                 AICameraManualToolUITestControls()
@@ -2601,7 +2783,7 @@ private struct AIComposer: View, Equatable {
                     do {
                         _ = try localMediaRequests.openCamera(in: model.selected,
                                                              workspacePath: model.workspacePath)
-                    } catch { model.showTransientError(error.localizedDescription) }
+                    } catch { report(error.localizedDescription) }
                 }
             }
             #endif
@@ -2657,7 +2839,7 @@ private struct AIComposer: View, Equatable {
                                 }
                             },
                             onTypingActivityChanged: { active in
-                                model.setComposerTyping(active)
+                                if !isCodex { model.setComposerTyping(active) }
                             },
                             voiceTranscriptionEnabled: canStartVoiceTranscription,
                             onVoiceLongPressChanged: { translation, location in
@@ -2759,7 +2941,7 @@ private struct AIComposer: View, Equatable {
                     },
                     openFile: {
                         isAttachmentPanelPresented = false
-                        fileTarget = model.importTarget()
+                        fileTarget = importDestination
                         importing = true
                     },
                     openVoiceInput: {},
@@ -2770,7 +2952,7 @@ private struct AIComposer: View, Equatable {
                         musicPickerAgentRequestID = nil
                         showingMusicSource = true
                     },
-                    openScreenShare: screenShareAction,
+                    openScreenShare: isCodex ? nil : screenShareAction,
                     screenShareTitle: screenCapture.isSharing ? "停止共享" : "共享屏幕",
                     showsVoiceInput: false,
                     // Use IM's tile surface while keeping AI actions and capabilities.
@@ -2874,6 +3056,7 @@ private struct AIComposer: View, Equatable {
                 }
             }
             .task(id: "\(snapshot.screenFrameAccountID)|\(snapshot.workspacePath)|\(snapshot.screenFrameOwnerID)") {
+                guard !isCodex else { return }
                 await model.restoreScreenFrameArchivesForCurrentDraft()
                 await model.restoreCameraFrameArchivesForCurrentDraft()
                 adoptScreenArchive()
@@ -2898,7 +3081,7 @@ private struct AIComposer: View, Equatable {
             }
             .onChange(of: agentCamera.error) { error in
                 guard !error.isEmpty, let id = toolCameraRequestID else { return }
-                model.showTransientError(error)
+                report(error)
                 Task { await finishToolCamera(reason: "camera_error", requestID: id) }
             }
             .onChange(of: scenePhase) { phase in
@@ -2934,13 +3117,13 @@ private struct AIComposer: View, Equatable {
                             localMediaRequests.finishMusic(fileName: url.lastPathComponent)
                         } catch {
                             localMediaRequests.failMusic(.failed)
-                            model.showTransientError(error.localizedDescription)
+                            report(error.localizedDescription)
                         }
                     }
                 case .failure(let error):
                     musicSelectionReceived = true
                     localMediaRequests.failMusic(.canceled)
-                    model.showTransientError(error.localizedDescription)
+                    report(error.localizedDescription)
                 }
             }
             .confirmationDialog("选择音乐来源", isPresented: $showingMusicSource) {
@@ -2992,7 +3175,7 @@ private struct AIComposer: View, Equatable {
                         } catch {
                             if showingMusic { music.reportError(error.localizedDescription) }
                             localMediaRequests.failMusic(.failed)
-                            model.showTransientError(error.localizedDescription)
+                            report(error.localizedDescription)
                         }
                     }
                 }, onCancel: {
@@ -3071,10 +3254,10 @@ private struct AIComposer: View, Equatable {
                 #if DEBUG && targetEnvironment(simulator)
                 AICameraUITestSupport.prepareMusicMini(music)
                 #endif
-                localMediaRequests.presenterActive = true
+                if !isCodex { localMediaRequests.presenterActive = true }
                 draftSession = snapshot.selected
-                draftImportTarget = draftSession.isEmpty ? model.importTarget() : nil
-                draft = model.drafts[draftSession] ?? ""
+                draftImportTarget = !isCodex && draftSession.isEmpty ? model.importTarget() : nil
+                draft = snapshot.codexDraft ?? model.drafts[draftSession] ?? ""
                 transcriptionPresentation.onCancel = {
                     cancelVoiceTranscription(restoresDraft: true)
                 }
@@ -3095,7 +3278,7 @@ private struct AIComposer: View, Equatable {
                     // 服务端可在松手前报错，立即恢复输入栏，不把中间态当作消息提交。
                     isPressingVoice = false
                     transcriptionPresentation.reset()
-                    model.error = "语音转文字失败：\(error.localizedDescription)"
+                    report("语音转文字失败：\(error.localizedDescription)")
                 }
             }
             .onChange(of: appState.remoteDiagnosticsIdentity) { _ in
@@ -3118,7 +3301,7 @@ private struct AIComposer: View, Equatable {
                 } else {
                     localMediaRequests.deactivate()
                 }
-                if let session = draftStorageSession { model.drafts[session] = draft }
+                if !isCodex, let session = draftStorageSession { model.drafts[session] = draft }
                 voiceStartTask?.cancel()
                 voiceStartTask = nil
                 speechRecognizer.onLiveTextUpdate = nil
@@ -3131,7 +3314,11 @@ private struct AIComposer: View, Equatable {
                 composerEditMenuState = nil
                 selectedMediaItems = []
             }
+            .onChange(of: snapshot.codexDraft) { value in
+                if let value, currentCodex, value == codex.draft, draft != value { draft = value }
+            }
             .onChange(of: snapshot.selected) { selected in
+                guard !isCodex else { return }
                 cancelVoiceTranscription(restoresDraft: true)
                 localMediaRequests.invalidateManualPhoto()
                 if let id = toolCameraRequestID {
@@ -3159,6 +3346,10 @@ private struct AIComposer: View, Equatable {
                 draft = model.remoteRestoreText
             }
             .onChange(of: draft) { value in
+                if isCodex {
+                    if currentCodex, codex.draft != value { codex.draft = value }
+                    return
+                }
                 if let session = draftStorageSession { model.drafts[session] = value }
                 if !value.isEmpty { model.clearOutgoingFailureNotice() }
             }
@@ -3276,21 +3467,21 @@ private struct AIComposer: View, Equatable {
                             do { _ = try model.registerScreenFrameArchive(context: context, snapshot: original) }
                             catch { await screenCapture.stop() }
                         }
-                        model.showTransientError(error.localizedDescription)
+                        report(error.localizedDescription)
                     }
                 }
-            } catch { model.showTransientError(error.localizedDescription) }
+            } catch { report(error.localizedDescription) }
         }
     }
 
     private func openPhotoPicker() async {
         guard snapshot.attachments.count < 10 else {
-            model.showTransientError("每条消息最多添加 10 项图片或视频")
+            report("每条消息最多添加 10 项图片或视频")
             return
         }
-        let target = model.importTarget()
+        let target = importDestination
         guard await requestPhotoLibraryPermission() else {
-            model.showTransientError("没有相册权限，请在系统设置中允许访问照片")
+            report("没有相册权限，请在系统设置中允许访问照片")
             return
         }
         libraryTarget = target
@@ -3301,14 +3492,14 @@ private struct AIComposer: View, Equatable {
         guard cameraPresentation == nil, !manualCameraOpening, !cameraFinishing,
               toolCameraRequestID == nil, localMediaRequests.cameraRequestID == nil,
               localMediaRequests.manualPhotoRequestID == nil else {
-            model.showTransientError("相机正在使用中，请先结束当前拍摄")
+            report("相机正在使用中，请先结束当前拍摄")
             return
         }
         guard snapshot.attachments.count < 10 else {
-            model.showTransientError("每条消息最多添加 10 项图片或视频")
+            report("每条消息最多添加 10 项图片或视频")
             return
         }
-        let target = model.importTarget()
+        let target = importDestination
         manualCameraOpening = true
         defer { manualCameraOpening = false }
         #if DEBUG && targetEnvironment(simulator)
@@ -3317,16 +3508,16 @@ private struct AIComposer: View, Equatable {
         let simulated = false
         #endif
         guard simulated || UIImagePickerController.isSourceTypeAvailable(.camera) else {
-            model.showTransientError("当前设备不支持拍照")
+            report("当前设备不支持拍照")
             return
         }
         if !simulated {
             guard await requestCameraPermission() else {
-                model.showTransientError("没有相机权限，请在系统设置中允许 MaiChat 使用相机")
+                report("没有相机权限，请在系统设置中允许 MaiChat 使用相机")
                 return
             }
         }
-        guard model.importTarget() == target,
+        guard importDestination == target,
               UIApplication.shared.applicationState == .active else { return }
         cameraPresentation = AICameraPresentation(mode: .manual(target))
     }
@@ -3462,7 +3653,7 @@ private struct AIComposer: View, Equatable {
             if let batchID = pendingContext?.batchID {
                 localMediaRequests.failFinishedCameraArchive(batchID: batchID)
             }
-            model.showTransientError(error.localizedDescription)
+            report(error.localizedDescription)
             if cameraBinding?.id == ownedBinding?.id { cameraBinding = nil }
             localMediaRequests.failCamera(.failed, requestID: requestID)
             toolCameraRequestID = nil
@@ -3497,7 +3688,7 @@ private struct AIComposer: View, Equatable {
         } catch {
             guard toolCameraRequestID == requestID, cameraBinding?.id == binding.id else { return }
             localMediaRequests.failFinishedCameraArchive(batchID: binding.id)
-            model.showTransientError("相机图片封存失败：\(error.localizedDescription)")
+            report("相机图片封存失败：\(error.localizedDescription)")
         }
         cameraBinding = nil
         toolCameraRequestID = nil
@@ -3521,7 +3712,7 @@ private struct AIComposer: View, Equatable {
         }
         guard access == .authorized || access == .restricted else {
             localMediaRequests.failMusic(.musicLibraryDenied)
-            model.showTransientError("请在系统设置中允许访问媒体与 Apple Music")
+            report("请在系统设置中允许访问媒体与 Apple Music")
             return
         }
         musicLibrarySelectionReceived = false
@@ -3579,9 +3770,7 @@ private struct AIComposer: View, Equatable {
                     else { failedCount += 1; continue }
                     let temporaryURL = picked.fileURL
                     defer { Task { await Self.removeTemporaryFile(temporaryURL) } }
-                    guard let file = model.selectedRemote == nil
-                        ? await model.importVideoFile(temporaryURL)
-                        : await model.importSessionFile(temporaryURL) else {
+                    guard let file = await importMedia(temporaryURL, movie: true) else {
                         failedCount += 1
                         continue
                     }
@@ -3600,7 +3789,7 @@ private struct AIComposer: View, Equatable {
                     pathExtension: type?.preferredFilenameExtension ?? "jpg"
                 )
                 defer { Task { await Self.removeTemporaryFile(temporaryURL) } }
-                guard let file = await model.importFile(temporaryURL) else {
+                guard let file = await importMedia(temporaryURL) else {
                     failedCount += 1
                     continue
                 }
@@ -3609,9 +3798,9 @@ private struct AIComposer: View, Equatable {
                 failedCount += 1
             }
         }
-        let acceptedCount = model.addAttachments(imported, to: target)
+        let acceptedCount = stage(imported, to: target)
         if failedCount > 0, acceptedCount == imported.count {
-            model.showTransientError(
+            report(
                 acceptedCount > 0
                     ? "已导入\(acceptedCount)项，另有\(failedCount)项读取失败"
                     : "所选照片或视频读取失败"
@@ -3624,36 +3813,42 @@ private struct AIComposer: View, Equatable {
         beginImport(to: target)
         defer { finishImport(to: target) }
         guard let data = image.jpegData(compressionQuality: 0.9) else {
-            model.showTransientError("拍摄图片处理失败")
+            report("拍摄图片处理失败")
             return
         }
         do {
             let temporaryURL = try await Self.writeTemporaryImage(data, pathExtension: "jpg")
             defer { Task { await Self.removeTemporaryFile(temporaryURL) } }
-            if let file = await model.importFile(temporaryURL) {
-                model.addAttachments([file], to: target)
+            if let file = await importMedia(temporaryURL) {
+                stage([file], to: target)
             }
         } catch {
-            model.showTransientError("拍摄图片导入失败")
+            report("拍摄图片导入失败")
         }
     }
 
     private func importSelectedFile(_ url: URL, to target: AIAttachmentImportTarget) async {
         beginImport(to: target)
         defer { finishImport(to: target) }
+        if isCodex {
+            if let file = await importMedia(url, movie: UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true) {
+                stage([file], to: target)
+            }
+            return
+        }
         if target.remoteRoomKey != nil {
             if let file = await model.importSessionFile(url) {
-                model.addAttachments([file], to: target)
+                stage([file], to: target)
             }
             return
         }
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .movie) == true {
             if let file = await model.importVideoFile(url) {
-                model.addAttachments([file], to: target)
+                stage([file], to: target)
             }
         } else if let file = await model.importFile(url) {
-            if file.isImage { model.addAttachments([file], to: target) }
+            if file.isImage { stage([file], to: target) }
             else { appendImportedDocument(file, to: target) }
         }
     }
@@ -3669,6 +3864,7 @@ private struct AIComposer: View, Equatable {
     }
 
     private var isImportingCurrentSession: Bool {
+        if isCodex { return importingTargets[importDestination, default: 0] > 0 }
         let remoteKey = model.selectedRemote.map {
             "remote:\($0.deviceSlot):\($0.loginSessionID):\($0.sessionID)"
         }
@@ -3682,7 +3878,7 @@ private struct AIComposer: View, Equatable {
         guard let url = AIAssistantPathPolicy.resolve(
             file.relativePath, workspacePath: snapshot.workspacePath
         ), FileManager.default.fileExists(atPath: url.path) else {
-            model.showTransientError("附件文件已丢失，请移除后重新选择")
+            report("附件文件已丢失，请移除后重新选择")
             return
         }
         if file.isImage { model.previewImage = AIImagePreview(filePath: url.path) }
@@ -3695,7 +3891,7 @@ private struct AIComposer: View, Equatable {
                                         to target: AIAttachmentImportTarget) {
         guard let targetSession = model.attachmentSession(for: target) else {
             model.discardImportedFile(file)
-            model.showTransientError("原会话已关闭，请重新选择文件")
+            report("原会话已关闭，请重新选择文件")
             return
         }
         let reference = "请查看工作区文件：\(file.relativePath)"
@@ -3767,6 +3963,12 @@ private struct AIComposer: View, Equatable {
     private func submitDraft(_ submittedText: String? = nil) {
         guard canSubmitDraft else { return }
         let sent = submittedText ?? draft
+        if let binding = snapshot.codexBinding {
+            guard currentCodex, !codex.sending else { return }
+            codex.draft = sent
+            Task { await codex.send(binding: binding) }
+            return
+        }
         let sourceSession = draftSession
         let sourceTarget = draftImportTarget
         let restorationGeneration = model.remoteRestoreGeneration
@@ -3819,7 +4021,7 @@ private struct AIComposer: View, Equatable {
         voiceBaseDraft = draft
         transcriptionPresentation.prepareForNewSession(
             account: "ai-assistant",
-            peer: model.selected,
+            peer: snapshot.selected,
             gestureOrigin: gestureOrigin
         )
         transcriptionPresentation.target = .send
@@ -3845,7 +4047,7 @@ private struct AIComposer: View, Equatable {
                 guard !Task.isCancelled else { return false }
                 isPressingVoice = false
                 transcriptionPresentation.reset()
-                model.error = "语音转文字失败：\(error.localizedDescription)"
+                report("语音转文字失败：\(error.localizedDescription)")
                 return false
             }
         }
@@ -3902,20 +4104,24 @@ private struct AIComposer: View, Equatable {
             }
             transcriptionPresentation.reset()
             guard !text.isEmpty else {
-                model.showTransientError("没有识别到文字")
+                report("没有识别到文字")
                 return
             }
             if shouldEdit {
                 draft = voiceText(base: voiceBaseDraft, transcript: text)
                 focusController.focus()
             } else {
-                _ = await model.sendMessage(text)
+                if let binding = snapshot.codexBinding {
+                    guard currentCodex else { return }
+                    draft = text; codex.draft = text
+                    await codex.send(binding: binding)
+                } else { _ = await model.sendMessage(text) }
             }
         } catch is CancellationError {
             transcriptionPresentation.reset()
         } catch {
             transcriptionPresentation.reset()
-            model.error = "语音转文字失败：\(error.localizedDescription)"
+            report("语音转文字失败：\(error.localizedDescription)")
         }
     }
 

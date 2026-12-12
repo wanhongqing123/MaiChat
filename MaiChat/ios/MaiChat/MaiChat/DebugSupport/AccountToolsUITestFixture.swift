@@ -820,7 +820,8 @@ struct IMMessageRetryUITestRoot: View {
 }
 
 // Real native Codex UI over an owned loopback supplier and the ordinary host
-// tools. This fixture never initializes AIAssistantModel/MaiAgent or real IM.
+// tools. Exercise the same Creator tab and drawer as the ordinary App with
+// owned local sessions and no production SDK or provider traffic.
 struct CodexMobileUITestRoot: View {
     @StateObject private var state: RemoteIMAppState
     @StateObject private var client: AccountTestIMClient
@@ -854,8 +855,11 @@ struct CodexMobileUITestRoot: View {
         Group {
             if usesCloud && !cloudReady {
                 VStack { ProgressView(); Text(cloudError.isEmpty ? "准备自有云盘账号" : cloudError) }
-            } else { AICodexConversationView().environmentObject(state) }
-        }.overlay(alignment: .topLeading) {
+            } else {
+                RootView().environmentObject(state)
+                    .onAppear { AIAssistantModel.shared.installSessionSwitchUITestFixture() }
+            }
+        }.overlay(alignment: .center) {
             if cancelsPreparedFile {
                 VStack {
                     Button("释放待发附件") { FileSendPreparedUITestGate.release() }

@@ -23,33 +23,82 @@ final class CodexMobileUITests: XCTestCase {
             app.launchEnvironment["MAICHAT_LOCAL_CLOUD_DRIVE_CA_BASE64"] = certificate.base64EncodedString()
         }
         app.launch()
-        let create = app.buttons["新建 Codex 对话"]
-        XCTAssertTrue(create.waitForExistence(timeout: 20))
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: create)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 40), .completed)
-        create.tap()
-        let send = app.buttons["codex-send"]
-        let input = app.textFields["codex-composer"]
+        continueAfterFailure = false
+        let creator = app.buttons["创作中心"]
+        XCTAssertTrue(creator.waitForExistence(timeout: 20))
+        creator.tap()
+        let input = app.textViews["ai-composer"]
         XCTAssertTrue(input.waitForExistence(timeout: 15))
-        input.tap(); input.typeText("Owned mobile test")
-        let admitted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
-        XCTAssertEqual(XCTWaiter.wait(for: [admitted], timeout: 20), .completed)
-        send.tap()
+        let original = input.frame
+        try newCodex(app)
+        XCTAssertTrue(app.staticTexts["从这里开始创作"].waitForExistence(timeout: 35))
+        XCTAssertTrue(creator.exists)
+        XCTAssertTrue(app.buttons["展开更多功能"].exists)
+        XCTAssertTrue(app.buttons["切换到按住转文字"].exists)
+        XCTAssertFalse(app.textFields["codex-composer"].exists)
+        XCTAssertEqual(input.frame.width, original.width, accuracy: 1)
+        XCTAssertEqual(input.frame.minY, original.minY, accuracy: 2)
+        if scenario == "text" {
+            let proof = XCTAttachment(screenshot: app.screenshot())
+            proof.name = "shared-creator-welcome"; proof.lifetime = .keepAlways; add(proof)
+            app.buttons["展开更多功能"].tap()
+            XCTAssertTrue(app.buttons["相册"].waitForExistence(timeout: 4))
+            app.buttons["收起更多功能"].tap()
+        }
+        input.tap(); input.typeText("Owned mobile test\n")
         return app
+    }
+    @MainActor private func openDrawer(_ app: XCUIApplication) {
+        app.buttons["对话列表"].tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: app.buttons["新对话"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+    }
+    @MainActor private func newCodex(_ app: XCUIApplication) throws {
+        openDrawer(app)
+        app.buttons["新对话"].tap()
+        XCTAssertTrue(app.buttons["Codex 对话"].waitForExistence(timeout: 5))
+        app.buttons["Codex 对话"].tap()
     }
     @MainActor func testOriginalNativeResponseAndHistoryReopen() async throws {
         let app = try await launch("text")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 35))
         XCTAssertFalse(app.staticTexts["codex-error"].exists, app.staticTexts["codex-error"].debugDescription)
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "ios-codex-original-response"; attachment.lifetime = .keepAlways; add(attachment)
-        app.buttons["新建 Codex 对话"].tap()
-        app.buttons["Codex 对话"].tap()
+        try newCodex(app)
+        XCTAssertTrue(app.staticTexts["从这里开始创作"].waitForExistence(timeout: 10))
+        openDrawer(app)
         let conversations = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "codex-session-"))
         let conversation = conversations.element(boundBy: 1)
         XCTAssertTrue(conversation.waitForExistence(timeout: 10))
         conversation.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 15))
     }
+    @MainActor func testBothEnginesShareTheSameDrawerComposerAndDraftBoundary() async throws {
+        let app = try await launch("text")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 35))
+        let input = app.textViews["ai-composer"]
+        input.tap()
+        input.typeText("Codex-only draft")
+        openDrawer(app)
+        let local = app.buttons["ai-conversation-switch-A"]
+        XCTAssertTrue(local.waitForExistence(timeout: 5))
+        local.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertNotEqual(input.value as? String, "Codex-only draft")
+        input.tap()
+        input.typeText("Mai-only draft")
+        openDrawer(app)
+        let native = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "codex-session-")).firstMatch
+        XCTAssertTrue(native.waitForExistence(timeout: 5))
+        native.tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Codex-only draft"), object: input)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+        XCTAssertEqual(app.textViews.matching(identifier: "ai-composer").count, 1)
+        app.buttons["更多"].tap()
+        XCTAssertTrue(app.buttons["ai-primary-model-settings"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["返回"].exists)
+    }
+
     @MainActor func testProtectedSendWaitsForLiveApproval() async throws {
         let app = try await launch("send")
         let allow = app.buttons["Allow once"]
