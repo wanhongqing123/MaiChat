@@ -128,3 +128,16 @@ Codex 原始动态工具回调 ─┘
 本轮交付为源码与自建环境验证，未安装、停止或替换用户当前 App；没有改版本、tag、
 发布资产或 5.0.9 发行包。Windows / Android 待对应端独立消费，iOS 这里只做了
 共享 C++ 编译检查，未完成移动端 Codex 链接、实机或用户账号验收。
+
+## 并发 main 集成复核
+
+功能提交 `f49f3a0bfed37929447895f3bd600959d92dd0cc` 首次推送遇 fetch-first 拒绝，
+没有强推。核对远端 `2ac90f65d` 的 Windows 打包/smoke 隔离、SourceView 缓存恢复
+修复及文档后，三方合并为 `d93a23d50c98f0fefd259b268739fa00050d3288`，无冲突，
+模块仍为 `ef8e9266a6f3aa1a9aec98bea436a08d31b85531`。
+
+合并树重新正常 build 0，并实际重跑：工具链 **24/0/0，16,971 ms**；原生库/真实
+helper **17/0/0，10,390 ms**；含远端新缓存控制的 SourceView **16/0/0，294 ms**；
+MainWindow 定点 **5/0/0，1,120 ms**。未借功能提交的结果代报合并树通过。
+记录为 `host-tools-integrated-{build,24-controls,native-17,source-view,mainwindow}.log`；
+合并产物/源码身份另存 `host-tools-integrated-receipt.json`。本节所在后续提交仅补文档。
