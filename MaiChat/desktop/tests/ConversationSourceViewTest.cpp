@@ -5,6 +5,7 @@
 #include "markdown/MarkdownView.h"
 #include <QScrollBar>
 #include <QApplication>
+#include <QPointer>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QComboBox>
@@ -68,6 +69,7 @@ public:
 class ConversationSourceViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void selectedPageSurvivesFourInactivePageAdmission();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -140,6 +142,45 @@ void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheD
     source->emitEvent(MaiConversationActivity{"owned-turn", false});
     QTRY_VERIFY(model->isEnabled());
 }
+void ConversationSourceViewTest::selectedPageSurvivesFourInactivePageAdmission() {
+    ConversationSourceView view;
+    view.resize(800, 600);
+    view.show();
+    std::vector<std::shared_ptr<OwnedSource>> sources;
+    QList<QPointer<ConversationMessageView>> rows;
+    for (int index = 0; index < 5; ++index) {
+        auto source = std::make_shared<OwnedSource>();
+        sources.push_back(source);
+        const auto id = QString("owned-page-%1").arg(index).toStdString();
+        view.setSource(source, {"owned", "one-account", id});
+        MaiConversationMessage message;
+        message.id = id;
+        message.parts.push_back({"original-part", MaiConversationPartKind::Text, "Owned small cached context"});
+        source->emitEvent(message);
+        QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+        rows.append(sourceRows(view).front());
+    }
+    // E plus four tiny inactive pages A..D fit the budget. A must be taken
+    // out of the inactive set before admitting E, preserving its exact widget.
+    QVERIFY(rows.front());
+    const auto oldLease = rows.front()->actionLease();
+    QVERIFY(!oldLease());
+    view.setSource(sources.front(), {"owned", "one-account", "owned-page-0"});
+    QVERIFY2(rows.front(), "Requested page was evicted just before its restoration");
+    QCOMPARE(sourceRows(view).size(), qsizetype(1));
+    QCOMPARE(sourceRows(view).front(), rows.front().data());
+    QVERIFY(!oldLease());
+    QVERIFY(rows.front()->actionLease()());
+
+    // A sixth conversation must still evict the oldest inactive page B,
+    // rather than widening the four-page count limit to hide the regression.
+    auto sixth = std::make_shared<OwnedSource>();
+    view.setSource(sixth, {"owned", "one-account", "owned-page-5"});
+    QVERIFY(rows.front());
+    QVERIFY(!rows[1]);
+    for (int index = 2; index < rows.size(); ++index) QVERIFY(rows[index]);
+}
+
 void ConversationSourceViewTest::retainedPageKeepsBodyAndScrollButExpiresOldActionLeases() {
     auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
     ConversationSourceView view;
