@@ -273,6 +273,11 @@ public:
     if (mKind == HostToolKind::ReadDiagnostics) return readDiagnostics(arguments, context);
     const quint64 generation = mQueryGeneration->load();
     return onApplicationThread(mApp, [&](RemoteIMApplication &app) {
+      // 工作线程的准入检查可能早于排队期间的 Stop 或账号撤销；
+      // 在 UI 线程真正读取状态或发送消息之前重新检查，不能只丢弃返回结果。
+      if (context.isCanceled() || mQueryGeneration->load() != generation)
+        return MaiToolResult::failure(MaiErrorCode::Canceled,
+                                      "MaiChat tool was canceled or its account changed before dispatch");
       switch (mKind) {
       case HostToolKind::ListContacts:
         return listContacts(app, arguments);

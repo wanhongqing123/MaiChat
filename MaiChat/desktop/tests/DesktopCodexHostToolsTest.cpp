@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QImage>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -23,6 +24,8 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <future>
+#include <functional>
 
 namespace {
 QByteArray sse(const QJsonArray& events) {
@@ -99,9 +102,79 @@ private slots:
         QStandardPaths::setTestModeEnabled(true);
     }
     void sharedDirectoryAndAdmission();
+    void queuedWriteChecksCancellationOnApplicationThread_data();
+    void queuedWriteChecksCancellationOnApplicationThread();
     void originalDynamicCallThroughSharedTools_data();
     void originalDynamicCallThroughSharedTools();
 };
+
+void DesktopCodexHostToolsTest::queuedWriteChecksCancellationOnApplicationThread_data() {
+    QTest::addColumn<QString>("tool");
+    QTest::addColumn<QString>("decision");
+    for (const auto& name : {QString("maichat_send_text"), QString("maichat_reply_message")})
+        for (const auto& action : {QString("allow"), QString("stop"), QString("revoke")})
+            QTest::newRow(qPrintable(name + "-" + action)) << name << action;
+}
+
+void DesktopCodexHostToolsTest::queuedWriteChecksCancellationOnApplicationThread() {
+    QFETCH(QString, tool);
+    QFETCH(QString, decision);
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* fake = client.get();
+    RemoteIMApplication app("owned-owner", std::move(client));
+    app.addContact("owned-peer", "Owned peer");
+    fake->emitIncomingText("owned-peer", "owned-before-reply");
+    const auto messageId = app.chatState().messagesWith("owned-peer").back().id;
+    auto registry = std::make_unique<MaiToolRegistry>();
+    registerMaiChatHostTools(*registry, app);
+    auto service = std::make_shared<MaiSharedToolService>(std::move(registry));
+    auto canceled = service->createCancellation();
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    MaiToolContext context;
+    context.sessionId = "owned-thread";
+    context.turnId = "owned-turn";
+    context.callId = "owned-call";
+    context.root = workspace.path().toStdString();
+    context.cancel = canceled.get();
+    QJsonObject values{{"peer_id", "owned-peer"}, {"text", "owned-write"}};
+    if (tool == "maichat_reply_message") values.insert("message_id", messageId);
+    const auto arguments = QJsonDocument(values).toJson(QJsonDocument::Compact).toStdString();
+    // Inject Stop/revoke at the actual queued UI invocation, after the worker
+    // has passed service admission. No timing sleeps or native model are needed.
+    struct DispatchGate final : QObject {
+        std::function<void()> beforeDispatch;
+        bool entered = false;
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (!entered && event->type() == QEvent::MetaCall) {
+                entered = true;
+                beforeDispatch();
+            }
+            return false;
+        }
+    } gate;
+    gate.beforeDispatch = [&] {
+        if (decision == "stop") canceled->store(true);
+        if (decision == "revoke") service->revoke();
+    };
+    QCoreApplication::sendPostedEvents(&app, QEvent::MetaCall);
+    app.installEventFilter(&gate);
+    auto result = std::async(std::launch::async, [service, context, tool, arguments] {
+        return service->executeCodex(tool.toStdString(), arguments, context, [] { return true; });
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(result.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready, 5000);
+    app.removeEventFilter(&gate);
+    const auto completed = result.get();
+    QVERIFY(gate.entered);
+    if (decision == "allow") {
+        QVERIFY(!completed.hasError());
+        QCOMPARE(fake->lastText(), QString("owned-write"));
+    } else {
+        QVERIFY2(fake->lastText().isEmpty(), "A canceled queued write reached the original IM sender");
+        QVERIFY(completed.hasError());
+        QCOMPARE(completed.error().code(), MaiErrorCode::Canceled);
+    }
+}
 
 void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
     Fixture fixture;
