@@ -40,3 +40,13 @@ stdout logs. These candidate runs include the uncommitted smoke-path overlay;
 final committed-source build/package receipts are recorded separately. Smoke
 checks startup dependencies and safe initialization, not full user GUI, paid
 provider behavior, mobile acceptance or closure of all performance issues.
+
+Final committed-source runs used parent `cc1c01becce312bafc961477110e2062831a9d4e`
+and module2e90. The final staging and real ZIP extraction each passed with bare
+Windows PATH/windows QPA, exit0 and zero visible owned windows (about1.26/1.57s).
+Reported log paths stayed inside each task profile's qttest smoke namespace;
+no production log lookup was needed. Raw receipts are `smoke-final-stage.json`
+and `smoke-final-zip.json`; `package-final.json` records an empty tracked source
+diff, exact source/module, ZIP hash and native/App/notice identities. The verified
+duplicate extraction was inventoried and removed after acceptance; the final
+ZIP/staging and the small profile logs are retained.

@@ -34,3 +34,9 @@ The first normal Windows Rust/App build was interrupted after 1088.5s with
 exit1073807364 and no completed native-artifact receipt. Its log remains intact.
 Rust release resumed offline/locked in the same Cargo target cache with direct
 logging; that ongoing integration work is separate from this cache fix.
+
+Final current-source validation used parent `cc1c01becce312bafc961477110e2062831a9d4e`
+and tracked CodexAgent `2e90c3a7af9e4a0f7381d48ca8139559bba34028`. The rebuilt
+SourceView suite passed16/0/0, and current native host17/0/0/protocol3/0 were
+separate successful runs. The five-conversation RED and sixth-page eviction
+control remain in the records. No private test overlay remains in the consumer.
