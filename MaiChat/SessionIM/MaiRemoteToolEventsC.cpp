@@ -151,3 +151,7 @@ extern "C" char* maiRemoteToolEventsRequest(void* handle, const char* raw) {
 extern "C" void maiRemoteToolEventsFree(char* response) {
     std::free(response);
 }
+
+extern "C" int maiRemoteToolEventsIsNonToolFrame(const char* bytes, std::size_t length) {
+    return MaiRemoteToolEvents::isNonToolFrame(bytes, length) ? 1 : 0;
+}

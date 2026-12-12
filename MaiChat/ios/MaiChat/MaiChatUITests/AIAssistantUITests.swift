@@ -247,6 +247,61 @@ final class AIAssistantUITests: XCTestCase {
         shot.name = "retained-main-tab-manual-audio-resume"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    @MainActor func testConversationSwitchDoesNotWaitForLocalHistory() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test",
+                               "--owned-hold-local-page", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let title = app.staticTexts["im-conversation-title"]
+        let committed = app.staticTexts["owned-committed"]
+        let started = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '1'"), object: committed)
+        XCTAssertEqual(XCTWaiter.wait(for: [started], timeout: 8), .completed)
+        for peer in ["a", "b", "a"] {
+            let row = app.buttons["im-conversation-sim-friend-" + peer]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 1), "Navigation waited for a held local read")
+            XCTAssertEqual(title.label, peer == "a" ? "Owned local conversation" : "Owned second conversation")
+            let body = peer == "a" ? "OWNED LOCAL HISTORY 19" : "OWNED OTHER HISTORY"
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch.exists)
+            XCTAssertEqual(app.staticTexts["owned-local-reads"].value as? String, "1")
+            app.buttons["返回会话列表"].tap()
+        }
+        app.buttons["owned-history-release"].tap()
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '150'"), object: committed)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 20), .completed)
+        XCTAssertFalse(title.exists)
+        XCTAssertTrue(app.buttons["im-conversation-sim-tool"].exists)
+    }
+
+    @MainActor func testEmptyHistoryAllowsBackAndFailedPageCanRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-local-history-navigation-ui-test",
+                               "--owned-fail-first-read", "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let row = app.buttons["im-conversation-sim-friend-a"]
+        let loading = app.descendants(matching: .any)["im-history-loading"]
+        let retry = app.buttons["im-history-retry"]
+        for visit in 0...1 {
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            row.tap()
+            XCTAssertTrue(loading.waitForExistence(timeout: 1))
+            if visit == 0 { app.buttons["返回会话列表"].tap() }
+        }
+        app.buttons["owned-history-release"].tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 3))
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(loading.exists)
+        app.buttons["返回会话列表"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+    }
+
     @MainActor func testLocalConversationOpensWithoutAnySDKHistoryRead() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -5061,8 +5116,14 @@ final class AIAssistantUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ai-ui-test", "--im-landscape-ui-test"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
-        app.launch()
+        app.launchEnvironment["MAICHAT_FIXTURE_ORIENTATION"] = "right"
         XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { app.terminate() }
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width > app.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 8), .completed)
         let conversation = app.buttons["im-conversation-im-test-peer"]
         let placeholder = app.descendants(matching: .any)
             .matching(identifier: "im-landscape-placeholder").firstMatch
@@ -5073,6 +5134,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(remoteDesktop.waitForExistence(timeout: 15))
         XCTAssertTrue(conversation.isHittable)
         XCTAssertLessThan(conversation.frame.maxX, remoteDesktop.frame.minX)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "im-landscape-chat"; shot.lifetime = .keepAlways; add(shot)
     }
 
     @MainActor func testIMGroupReadingKeepsPositionAcrossAppendAndReturn() throws {

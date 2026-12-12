@@ -61,6 +61,12 @@ Json parseJson(const std::string& raw) {
     }, false);
 }
 
+// Keep the fast routing decision identical to processFrame, including JSON
+// escaping, duplicate fields and the parser's depth limit.
+bool otherNamespace(const Json& frame) {
+    return frame.is_object() && field(frame, "namespace") != "multi-ai-code-tool";
+}
+
 bool toolType(const std::string& type) {
     static const std::vector<std::string> types{
         "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch",
@@ -407,13 +413,22 @@ MaiRemoteToolEvents::~MaiRemoteToolEvents() = default;
 MaiRemoteToolEvents::MaiRemoteToolEvents(MaiRemoteToolEvents&&) noexcept = default;
 MaiRemoteToolEvents& MaiRemoteToolEvents::operator=(MaiRemoteToolEvents&&) noexcept = default;
 
+bool MaiRemoteToolEvents::isNonToolFrame(const char* bytes, std::size_t length) noexcept {
+    if (!bytes || length > kFrameBytes) return false;
+    try {
+        return otherNamespace(parseJson(std::string(bytes, length)));
+    } catch (...) {
+        return false;
+    }
+}
+
 MaiRemoteToolEvents::Result MaiRemoteToolEvents::processFrame(
     const std::string& scope, const std::string& peer, const std::string& raw, std::int64_t now) {
     try {
         if (!validScope(scope, peer) || now < 0 || raw.size() > kFrameBytes) return result(Status::Invalid);
         const Json frame = parseJson(raw);
         if (!frame.is_object()) return result(Status::Invalid);
-        if (field(frame, "namespace") != "multi-ai-code-tool") return result(Status::NotTool);
+        if (otherNamespace(frame)) return result(Status::NotTool);
         std::uint64_t version = 0, index = 0, count = 0;
         if (!integer(frame, "version", &version) || version != 1 ||
             !integer(frame, "partIndex", &index) || !integer(frame, "partCount", &count) ||

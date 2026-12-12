@@ -85,12 +85,13 @@ final class MySettingsUITests: XCTestCase {
         defer { app.terminate() }
         let firstID = "6D672901-0000-4000-8000-000000000101"
         let quotedID = "6D672901-0000-4000-8000-000000000105"
-        let firstCard = app.buttons["im-tool-card-" + firstID]
+        // Shared conversation rows use the same button ID in IM and Creator.
+        let firstCard = app.buttons["conversation-tool-" + firstID]
         let partialGroup = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "im-tool-group-")).firstMatch
         XCTAssertTrue(partialGroup.waitForExistence(timeout: 10))
         XCTAssertEqual(partialGroup.value as? String, "collapsed")
-        XCTAssertFalse(firstCard.exists, "普通 36 条窗口之外的原始记录尚未进入行投影")
+        XCTAssertFalse(firstCard.exists, "普通首屏窗口之外的原始记录尚未进入行投影")
         XCTAssertNotEqual(partialGroup.identifier, "im-tool-group-" + firstID)
         XCTAssertTrue(partialGroup.isHittable)
         let previousFrame = partialGroup.frame
@@ -109,6 +110,8 @@ final class MySettingsUITests: XCTestCase {
             predicate: NSPredicate(format: "hittable == true"), object: completeGroup)
         XCTAssertEqual(XCTWaiter.wait(for: [headerVisible], timeout: 5), .completed,
                        "展开 40 条记录后应保持摘要阅读位置，不能自动跳到列表底部")
+        XCTAssertEqual(previousFrame.minY, completeGroup.frame.minY, accuracy: 1,
+                       "展开跨页工具组后，原来的标题应留在点击位置")
         let metrics = XCTAttachment(string: "before=\(previousFrame); after=\(completeGroup.frame); first=\(firstCard.frame)")
         metrics.name = "im-tools-forty-records-expansion-anchor"
         metrics.lifetime = .keepAlways
@@ -120,7 +123,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(quote.waitForExistence(timeout: 5))
         bringIMToolElementIntoView(quote, app: app, towardTop: false)
         quote.tap()
-        let target = app.buttons["im-tool-card-" + quotedID]
+        let target = app.buttons["conversation-tool-" + quotedID]
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         let positioned = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "hittable == true"), object: target)

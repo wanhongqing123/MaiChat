@@ -56,6 +56,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var isLoading = false
         var hasEarlierMessages = false
         var oldestLoadedCursor: LocalChatHistoryCursor?
+        var initialRead: Task<Void, Never>?
+        var initialFailed = false
     }
 
     enum ConnectionState: String {
@@ -513,16 +515,22 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             return groupMessages(groupID: group).count == 40 && groupMessages(groupID: group).first?.text == "OWNED GROUP 0" ? "true" : "expanded-count=\(groupMessages(groupID: group).count)"
         } catch { return "fixture-persistence-error" }
     }
+    var beforeOwnedInitialPage: ((String) async throws -> Void)?
     func configureOwnedLocalHistoryNavigationForUITest() {
         guard ProcessInfo.processInfo.arguments.contains("--owned-local-history-navigation-ui-test") else { return }
         let owner = GroupChatUITestData.ownerID, peer = "sim-friend-a"
         masterUserID = owner; chatHistorySDKAppID = 1; connectionState = .connected
         chatState = MasterChatState(ownerUserID: owner,
-            contacts: [.init(userID: peer, displayName: "Owned local conversation")],
+            contacts: [.init(userID: peer, displayName: "Owned local conversation"),
+                       .init(userID: "sim-friend-b", displayName: "Owned second conversation")],
             messages: (0..<20).map { index in
                 RemoteIMMessage(fromUserID: peer, toUserID: owner, text: "OWNED LOCAL HISTORY \(index)",
                     direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: Double(index + 1)))
-            })
+            } + [RemoteIMMessage(fromUserID: "sim-friend-b", toUserID: owner, text: "OWNED OTHER HISTORY",
+                                 direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 1))])
+        if ProcessInfo.processInfo.arguments.contains("--owned-fail-first-read") {
+            chatState.removeMessages(with: peer)
+        }
         hasCompletedInitialLogin = true
     }
     // 正常好友页复用本地账号样本，覆盖列表、账号复制与资料字体；不依赖线上好友数据。
@@ -2524,6 +2532,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         return contact
     }
 
+    func initialHistoryFailed(with userID: String) -> Bool {
+        conversationHistoryStateByUserID[userID]?.initialFailed == true
+    }
+
     func isLoadingInitialMessages(with userID: String) -> Bool {
         guard let state = conversationHistoryStateByUserID[userID] else { return false }
         return state.isLoading && !state.hasLoadedInitialPage
@@ -2537,7 +2549,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             (conversationHistoryStateByUserID[userID]?.hasEarlierMessages ?? false)
     }
 
-    /// 为指定联系人读取首批已持久化和远端消息。
+    /// 为指定联系人读取本地首屏。读取属于会话，同代际的 A → B → A 复用一次请求。
     /// 首屏完成前保留原会话内容，读取成功后按稳定标识合并。
     func loadInitialMessages(with userID: String) async {
         let cleanUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2554,17 +2566,36 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             // Reopening a locally prepared conversation does not query SDK history.
             return
         }
+        if let read = current.initialRead {
+            await read.value
+            return
+        }
         guard !current.isLoading else { return }
-        conversationHistoryStateByUserID[cleanUserID] = ConversationHistoryState(
-            hasLoadedInitialPage: false,
-            isLoading: true,
-            hasEarlierMessages: current.hasEarlierMessages,
-            oldestLoadedCursor: current.oldestLoadedCursor
-        )
+        // SwiftUI 会在返回或旋转时取消详情页任务。已提交的首读不继承页面取消，
+        // 否则快速重入撞到旧 isLoading 后就没有人再完成首屏。
+        let read = Task { [weak self] in
+            guard let self, self.isCurrentHistoryLoad(account: account, accountGeneration: accountGeneration,
+                peerUserID: cleanUserID, loadGeneration: loadGeneration) else { return }
+            await self.readInitialPage(with: cleanUserID, account: account, accountGeneration: accountGeneration,
+                                       loadGeneration: loadGeneration, previous: current)
+        }
+        var loading = current
+        loading.isLoading = true
+        loading.initialFailed = false
+        loading.initialRead = read
+        conversationHistoryStateByUserID[cleanUserID] = loading
         objectWillChange.send()
+        await read.value
+    }
 
+    private func readInitialPage(with cleanUserID: String, account: LocalChatHistoryAccount,
+                                 accountGeneration: UInt64, loadGeneration: UInt64,
+                                 previous current: ConversationHistoryState) async {
         do {
             let historyReadStart = ProcessInfo.processInfo.systemUptime
+#if DEBUG && targetEnvironment(simulator)
+            try await beforeOwnedInitialPage?(cleanUserID)
+#endif
             let page = try await historyPersistence.loadConversationPage(
                 sdkAppID: account.sdkAppID,
                 ownerUserID: account.ownerUserID,
@@ -2603,10 +2634,13 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 peerUserID: cleanUserID,
                 loadGeneration: loadGeneration
             ) else { return }
-            conversationHistoryStateByUserID[cleanUserID] = current
+            var failed = current
+            failed.initialFailed = !(error is CancellationError)
+            conversationHistoryStateByUserID[cleanUserID] = failed
             objectWillChange.send()
             if error is CancellationError { return }
-            recordHistoryLoadFailure(error, operation: "initial-page")
+            // 详情页提供局部重试，不让全局提示盖住按钮或出现在下一位联系人上。
+            recordHistoryLoadFailure(error, operation: "initial-page", presentError: false)
         }
     }
 
@@ -4177,9 +4211,9 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
     }
 
-    private func recordHistoryLoadFailure(_ error: Error, operation: String) {
+    private func recordHistoryLoadFailure(_ error: Error, operation: String, presentError: Bool = true) {
         let errorValue = error as NSError
-        errorMessage = error.localizedDescription
+        if presentError { errorMessage = error.localizedDescription }
         logIM(
             level: .error,
             event: "history-load-failed",
@@ -4509,14 +4543,23 @@ extension RemoteIMAppState {
         }
         let identity = remoteDiagnosticsIdentity, owner = chatState.ownerUserID
         let peerEpoch = toolPeerEpochs[peer, default: 0]
+        let requiredSequence = historyEnqueuedSequence
+        var stage = "history-commit"
         do {
+            // 仅在有前序写入时提前分流。无积压时由持久化 actor 在获取写锁前分流。
+            // 不把活动信号排在五秒提交等待之后，也不在主线程解析 custom JSON。
+            if historyCommittedSequence < requiredSequence,
+               try await RemoteIMBackgroundWork.parse({ LocalChatHistoryStore.isNonToolFrame(event.frameJSON) }) {
+                return RemoteIMToolFrameReceipt(recognized: false, persisted: false)
+            }
             let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
-            try await awaitHistoryCommit(through: historyEnqueuedSequence, identity: identity, deadline: deadline)
+            try await awaitHistoryCommit(through: requiredSequence, identity: identity, deadline: deadline)
             guard remoteDiagnosticsIdentity == identity, chatHistorySDKAppID == sdk,
                   toolPeerEpochs[peer, default: 0] == peerEpoch,
                   !clearingToolPeers.contains(peer) else {
                 return RemoteIMToolFrameReceipt(recognized: true, persisted: false)
             }
+            stage = "tool-transaction"
             let result = try await historyPersistence.ingestToolFrame(frameJSON: event.frameJSON,
                 peerUserID: peer, remoteID: event.remoteID, createdAt: event.createdAt,
                 nowMs: Int64(Date().timeIntervalSince1970 * 1000), sdkAppID: sdk, ownerUserID: owner)
@@ -4531,13 +4574,17 @@ extension RemoteIMAppState {
                     updateUnreadAfterReceiving(from: peer, wasInserted: true)
                     settingsStore.save(currentStoredSettings())
                 }
+                // chatState 已按提交结果发布，不额外重复刷新全部会话视图。
                 persistedIMQueryAdmission.advanceRevision()
-                objectWillChange.send()
             }
             if result.status == "limit_exceeded" { errorMessage = "远程工具记录超过显示预算，请稍后重试" }
             return RemoteIMToolFrameReceipt(recognized: result.status != "not_tool", persisted: true)
         } catch {
             if remoteDiagnosticsIdentity == identity && toolPeerEpochs[peer, default: 0] == peerEpoch {
+                // 只记录阶段和错误码，不记录消息、工具输入或路径。
+                logIM(level: .error, event: "tool-frame-save-failed", fields: [
+                    "stage": stage, "error_code": String((error as NSError).code)
+                ])
                 errorMessage = "远程工具记录保存失败，请重试"
             }
             return RemoteIMToolFrameReceipt(recognized: true, persisted: false)
