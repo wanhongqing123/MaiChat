@@ -58,6 +58,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var oldestLoadedCursor: LocalChatHistoryCursor?
         var initialRead: Task<Void, Never>?
         var initialFailed = false
+        var groupRequestID: UUID?
     }
 
     enum ConnectionState: String {
@@ -247,11 +248,11 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private var conversationHistoryLoadGenerationByUserID: [String: UInt64] = [:]
     nonisolated let persistedIMQueryAdmission = LocalChatMessageQueryAdmission()
     private var historyAccountGeneration: UInt64 = 0 {
-        didSet { invalidateIMSessionBinding(); refreshPersistedIMQueryAdmission() }
+        didSet { stopHistoryReserve(); invalidateIMSessionBinding(); refreshPersistedIMQueryAdmission() }
     }
     private var accountRebuildRequestGeneration: UInt64 = 0
     private var chatHistorySDKAppID: Int? {
-        didSet { if oldValue != chatHistorySDKAppID { refreshPersistedIMQueryAdmission() } }
+        didSet { if oldValue != chatHistorySDKAppID { stopHistoryReserve(); refreshPersistedIMQueryAdmission() } }
     }
     private var pendingHistoryMutations: [LocalChatHistoryMutation] = []
     private var historyEnqueuedSequence: UInt64 = 0
@@ -278,6 +279,74 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private let acceptedFriendsLoader: (@Sendable () async throws -> [MaiChatFriend])?
     private var avatarMutations: [UUID: MaiAvatarMutationRequest] = [:]
     private let messagePageSize = 20
+    // Not published. Refilling must not rebuild the current SwiftUI timeline.
+    private var historyReserve: LocalChatHistoryReserve?
+    private var reserveTask: Task<Void, Never>?
+    private var reserveTarget: LocalHistoryTarget?
+    private var reserveGeneration: UInt64 = 0
+
+    private func stopHistoryReserve(_ target: LocalHistoryTarget? = nil) {
+        if let target, target != reserveTarget { return }
+        reserveGeneration &+= 1
+        reserveTask?.cancel()
+        reserveTask = nil
+        reserveTarget = nil
+        if let reader = historyReserve { Task { await reader.close() } }
+        historyReserve = nil
+    }
+
+    private func startHistoryReserve(_ target: LocalHistoryTarget) {
+        if reserveTarget != target {
+            stopHistoryReserve()
+            reserveTarget = target
+        }
+        refillHistoryReserve(target)
+    }
+
+    private func refillHistoryReserve(_ target: LocalHistoryTarget) {
+        guard reserveTarget == target else { return }
+        let state: ConversationHistoryState?
+        switch target {
+        case .peer(let peer):
+            guard focusedMessageIDByUserID[peer] == nil, focusedToolRuns[peer] == nil else { return }
+            state = conversationHistoryStateByUserID[peer]
+        case .group(let group): state = groupHistoryStateByID[group]
+        }
+        guard let state, state.hasLoadedInitialPage, !state.isLoading,
+              state.hasEarlierMessages, let cursor = state.oldestLoadedCursor else { return }
+        let account = LocalChatHistoryAccount(sdkAppID: chatHistorySDKAppID, ownerUserID: chatState.ownerUserID)
+        guard !account.ownerUserID.isEmpty else { return }
+        let reader = historyReserve ?? LocalChatHistoryReserve(databasePath: historyDatabasePath,
+                                                              account: account, target: target)
+        historyReserve = reader
+        reserveTask?.cancel()
+        reserveTask = Task(priority: .utility) {
+            let texts = await reader.refill(before: cursor)
+            // Yield between small batches so incoming text can use the shared parser.
+            for start in stride(from: 0, to: texts.count, by: 8) {
+                guard !Task.isCancelled else { return }
+                do { try await MarkdownPreparation.prepare(Array(texts[start..<min(start + 8, texts.count)])) }
+                catch { return }
+            }
+        }
+    }
+
+    private func earlierPage(_ target: LocalHistoryTarget, account: LocalChatHistoryAccount,
+                             before cursor: LocalChatHistoryCursor) async throws -> LocalChatHistoryPage {
+        if let reader = historyReserve, reader.target == target, reader.account == account,
+           let page = await reader.take(before: cursor, limit: messagePageSize) {
+            return page
+        }
+        // A cold, changed or oversized reserve cannot advance the durable cursor.
+        switch target {
+        case .peer(let peer):
+            return try await historyPersistence.loadConversationPage(sdkAppID: account.sdkAppID,
+                ownerUserID: account.ownerUserID, peerUserID: peer, before: cursor, limit: messagePageSize)
+        case .group(let group):
+            return try await historyPersistence.loadGroupConversationPage(sdkAppID: account.sdkAppID,
+                ownerUserID: account.ownerUserID, groupID: group, before: cursor, limit: messagePageSize)
+        }
+    }
 
     init(
         settingsStore: LocalSettingsStore = LocalSettingsStore(),
@@ -603,6 +672,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         if groupCreationRecovery?.groupID == groupID { groupCreationRecovery = nil }
         if visibleGroupID == groupID { visibleGroupID = nil }
         unreadCountByGroupID[groupID] = nil
+        stopHistoryReserve(.group(groupID))
         groupHistoryStateByID[groupID] = nil
         visibleGroupMessageLimitByID[groupID] = nil
     }
@@ -1966,6 +2036,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             guard remoteDiagnosticsIdentity == identity,
                   groupRecoveryGeneration == appliedRecoveryGeneration else { return }
             let joinedIDs = Set(merged.map(\.groupID))
+            if case let .group(active) = reserveTarget, !joinedIDs.contains(active) {
+                stopHistoryReserve(.group(active))
+            }
+            groupHistoryStateByID = groupHistoryStateByID.filter { joinedIDs.contains($0.key) }
             if let selectedGroupID, !joinedIDs.contains(selectedGroupID) {
                 chatState.clearSelectedGroup()
                 visibleGroupID = nil
@@ -2001,8 +2075,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func setGroupConversationVisible(groupID: String, visible: Bool) {
         if visible {
             visibleGroupID = groupID
+            startHistoryReserve(.group(groupID))
             unreadCountByGroupID[groupID] = nil
         } else if visibleGroupID == groupID {
+            stopHistoryReserve(.group(groupID))
             visibleGroupID = nil
         }
     }
@@ -2145,6 +2221,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         guard groupHistoryStateByID[groupID]?.hasLoadedInitialPage != true,
               groupHistoryStateByID[groupID]?.isLoading != true else { return }
         var state = ConversationHistoryState()
+        let requestID = UUID()
+        state.groupRequestID = requestID
         state.isLoading = true
         groupHistoryStateByID[groupID] = state
         let identity = remoteDiagnosticsIdentity
@@ -2156,20 +2234,24 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 before: nil,
                 limit: messagePageSize
             )
-            guard remoteDiagnosticsIdentity == identity,
+            guard remoteDiagnosticsIdentity == identity, groupHistoryStateByID[groupID]?.groupRequestID == requestID,
                   groups.contains(where: { $0.groupID == groupID }) else { return }
             chatState.mergeMessages(page.messages)
             state.hasLoadedInitialPage = true
             state.isLoading = false
+            state.groupRequestID = nil
             state.hasEarlierMessages = page.hasEarlierMessages
             state.oldestLoadedCursor = page.messages.first.map {
                 LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id)
             }
             groupHistoryStateByID[groupID] = state
+            refillHistoryReserve(.group(groupID))
             objectWillChange.send()
         } catch {
-            guard remoteDiagnosticsIdentity == identity else { return }
+            guard remoteDiagnosticsIdentity == identity,
+                  groupHistoryStateByID[groupID]?.groupRequestID == requestID else { return }
             state.isLoading = false
+            state.groupRequestID = nil
             groupHistoryStateByID[groupID] = state
             showTransientError(error.localizedDescription)
         }
@@ -2185,25 +2267,28 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             return
         }
         let identity = remoteDiagnosticsIdentity
+        let activation = reserveGeneration
         var state = groupHistoryStateByID[groupID] ?? ConversationHistoryState()
+        let requestID = UUID()
+        state.groupRequestID = requestID
         state.isLoading = true
         groupHistoryStateByID[groupID] = state
         defer {
-            if remoteDiagnosticsIdentity == identity {
+            if remoteDiagnosticsIdentity == identity, groups.contains(where: { $0.groupID == groupID }),
+               groupHistoryStateByID[groupID]?.groupRequestID == requestID {
                 state.isLoading = false
+                state.groupRequestID = nil
                 groupHistoryStateByID[groupID] = state
+                refillHistoryReserve(.group(groupID))
             }
         }
         do {
             if state.hasEarlierMessages, let cursor = state.oldestLoadedCursor {
-                let page = try await historyPersistence.loadGroupConversationPage(
-                    sdkAppID: chatHistorySDKAppID,
-                    ownerUserID: chatState.ownerUserID,
-                    groupID: groupID,
-                    before: cursor,
-                    limit: messagePageSize
-                )
-                guard remoteDiagnosticsIdentity == identity else { return }
+                let account = LocalChatHistoryAccount(sdkAppID: chatHistorySDKAppID, ownerUserID: chatState.ownerUserID)
+                let page = try await earlierPage(.group(groupID), account: account, before: cursor)
+                guard remoteDiagnosticsIdentity == identity, reserveGeneration == activation,
+                      groupHistoryStateByID[groupID]?.groupRequestID == requestID,
+                      groups.contains(where: { $0.groupID == groupID }) else { return }
                 chatState.mergeMessages(page.messages)
                 state.hasEarlierMessages = page.hasEarlierMessages
                 state.oldestLoadedCursor = page.messages.first.map {
@@ -2214,7 +2299,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 return
             }
         } catch {
-            guard remoteDiagnosticsIdentity == identity else { return }
+            guard remoteDiagnosticsIdentity == identity, reserveGeneration == activation,
+                  groupHistoryStateByID[groupID]?.groupRequestID == requestID else { return }
             showTransientError(error.localizedDescription)
         }
     }
@@ -2241,8 +2327,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         var shouldPersistSettings = false
         if visible {
             visibleConversationUserID = cleanUserID
+            startHistoryReserve(.peer(cleanUserID))
             shouldPersistSettings = unreadCountByUserID.removeValue(forKey: cleanUserID) != nil
         } else if visibleConversationUserID == cleanUserID {
+            stopHistoryReserve(.peer(cleanUserID))
             visibleConversationUserID = nil
         }
         if shouldPersistSettings {
@@ -2626,6 +2714,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                     LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id)
                 }
             )
+            refillHistoryReserve(.peer(cleanUserID))
             objectWillChange.send()
         } catch {
             guard isCurrentHistoryLoad(
@@ -2675,19 +2764,14 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
               !state.isLoading,
               let oldestLoadedCursor = state.oldestLoadedCursor
         else { return }
+        let activation = reserveGeneration
         state.isLoading = true
         conversationHistoryStateByUserID[cleanUserID] = state
-        objectWillChange.send()
-
+        // Loading state lives in the gesture coordinator. Publishing it here
+        // would lay out the complete visible history again before the append.
         do {
             let historyReadStart = ProcessInfo.processInfo.systemUptime
-            let page = try await historyPersistence.loadConversationPage(
-                sdkAppID: account.sdkAppID,
-                ownerUserID: account.ownerUserID,
-                peerUserID: cleanUserID,
-                before: oldestLoadedCursor,
-                limit: messagePageSize
-            )
+            let page = try await earlierPage(.peer(cleanUserID), account: account, before: oldestLoadedCursor)
             let historyReadDuration = elapsedMilliseconds(since: historyReadStart)
 #if DEBUG && targetEnvironment(simulator)
             let ownedPrepareStart = ProcessInfo.processInfo.systemUptime
@@ -2703,6 +2787,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 loadGeneration: loadGeneration
             )
             else { return }
+            guard reserveGeneration == activation else {
+                state.isLoading = false
+                conversationHistoryStateByUserID[cleanUserID] = state
+                refillHistoryReserve(.peer(cleanUserID))
+                return
+            }
             logIM(level: .info, event: "history-load-completed", fields: [
                 "peer": DiagnosticLogPrivacy.stableTag(cleanUserID, prefix: "u"),
                 "duration_ms": historyReadDuration,
@@ -2722,6 +2812,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 )
             }
             conversationHistoryStateByUserID[cleanUserID] = state
+            refillHistoryReserve(.peer(cleanUserID))
             objectWillChange.send()
 #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_PROFILE"] == "1" {
@@ -2740,7 +2831,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             ) else { return }
             state.isLoading = false
             conversationHistoryStateByUserID[cleanUserID] = state
-            if error is CancellationError { return }
+            if error is CancellationError || reserveGeneration != activation { return }
             recordHistoryLoadFailure(error, operation: "earlier-page")
         }
     }
@@ -4077,6 +4168,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     }
 
     private func invalidateConversationHistoryLoad(for userID: String) {
+        stopHistoryReserve(.peer(userID))
         conversationHistoryLoadGenerationByUserID[userID] =
             conversationHistoryLoadGeneration(for: userID) &+ 1
         conversationHistoryStateByUserID[userID] = nil

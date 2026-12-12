@@ -59,6 +59,59 @@ final class CodexMobileUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Codex 对话"].waitForExistence(timeout: 5))
         app.buttons["Codex 对话"].tap()
     }
+    @MainActor func testCreatorMenusHaveTheSameRowsAndFitContent() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--owned-codex-mobile-ui-test", "--im-group-ui-test"]
+        app.launchEnvironment["MAICHAT_CODEX_TEST_PORT"] = "18467"
+        app.launchEnvironment["MAICHAT_CODEX_TEST_RUN"] = UUID().uuidString
+        continueAfterFailure = false
+        app.launch()
+        defer { app.terminate() }
+        let creator = app.buttons["创作中心"]
+        XCTAssertTrue(creator.waitForExistence(timeout: 12))
+        creator.tap()
+        let panel = app.descendants(matching: .any).matching(identifier: "ai-action-panel").firstMatch
+        var firstFrame: CGRect?
+        for engine in ["Mai", "Codex"] {
+            if engine == "Codex" {
+                try newCodex(app)
+                XCTAssertTrue(app.staticTexts["从这里开始创作"].waitForExistence(timeout: 15))
+            }
+            let more = app.buttons["更多"]
+            XCTAssertTrue(more.waitForExistence(timeout: 6))
+            more.tap()
+            XCTAssertTrue(panel.waitForExistence(timeout: 4))
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = engine + "-actions"; shot.lifetime = .keepAlways; add(shot)
+            let primary = app.buttons["ai-primary-model-settings"]
+            let effort = app.buttons["思考强度"]
+            let policy = app.buttons["操作权限"]
+            let clear = app.buttons["清空当前对话"]
+            XCTAssertTrue(primary.exists && effort.exists && policy.exists && clear.exists)
+            XCTAssertLessThan(primary.frame.minY, effort.frame.minY)
+            XCTAssertLessThan(effort.frame.minY, policy.frame.minY)
+            XCTAssertLessThan(policy.frame.minY, clear.frame.minY)
+            if let firstFrame {
+                XCTAssertEqual(firstFrame.height, panel.frame.height, accuracy: 1)
+                XCTAssertEqual(firstFrame.maxX, panel.frame.maxX, accuracy: 1)
+                XCTAssertFalse(policy.isEnabled)
+                XCTAssertFalse(clear.isEnabled)
+            } else { firstFrame = panel.frame }
+            XCTAssertEqual(panel.frame.maxY, clear.frame.maxY, accuracy: 2)
+            if engine == "Codex" {
+                primary.tap()
+                XCTAssertTrue(app.buttons["ai-primary-model-gpt-6.1-sol"].waitForExistence(timeout: 4))
+                XCTAssertFalse(app.buttons["ai-primary-model-local"].exists)
+                XCTAssertFalse(app.buttons["ai-primary-model-deepseek-flash"].exists)
+                primary.tap()
+                XCTAssertTrue(app.buttons["ai-primary-model-gpt-6.1-sol"].waitForNonExistence(timeout: 4))
+                XCTAssertEqual(panel.frame.height, firstFrame!.height, accuracy: 1)
+            }
+            app.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: panel.frame.midX, dy: panel.frame.maxY + 22)).tap()
+            XCTAssertTrue(panel.waitForNonExistence(timeout: 4))
+        }
+    }
+
     @MainActor func testOriginalNativeResponseAndHistoryReopen() async throws {
         let app = try await launch("text")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "OWNED CODEX MOBILE RESPONSE")).firstMatch.waitForExistence(timeout: 35))

@@ -337,7 +337,7 @@ struct AIAssistantView: View {
                                     selectPolicy: { _ in }, selectModel: { id in
                                         if codex.requiresNewConversation(id) { showActions = false; newProvider = id }
                                         else { Task { await codex.selectModel(id, effort: "") } }
-                                    }, clear: {}, nativeCodex: true)
+                                    }, clear: {}, codexModels: codex.choices.map(\.id))
                             } else {
                         AIActionPanel(
                             maximumHeight: max(100, viewportSize.height - safeAreaInsets.top - safeAreaInsets.bottom - 68),
@@ -1403,39 +1403,36 @@ private struct AIAssistantMessageList: View {
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                 GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                // Same grid, limited to capabilities actually supplied by the selected host.
-                if codex == nil {
-                // 空态不列出基础聊天或已禁用的图片、视频创作入口。
-                welcomeFeature("文件处理", icon: "doc.text")
-                if aiSupportsWholeDeviceScreenCapture() {
-                    welcomeFeature("整屏截屏", icon: "rectangle.on.rectangle")
-                }
-                welcomeFeature("浏览器操作", icon: "globe")
-                welcomeFeature("会话定时任务", icon: "clock")
-                welcomeFeature("系统日历", icon: "calendar")
-                welcomeFeature("二维码生成", icon: "qrcode")
-                welcomeFeature("当前位置", icon: "location")
-                welcomeFeature("本地媒体处理", icon: "slider.horizontal.3")
-                // 空态只说明能力；实际处理和训练由用户在会话中提出需求。
-                welcomeFeature("人像美颜", icon: "face.smiling")
-                welcomeFeature("美体塑形", icon: "figure.stand")
-                welcomeFeature("个人模型训练", icon: "sparkles")
-                welcomeFeature("拍照", icon: "camera")
-                welcomeFeature("音乐播放", icon: "music.note")
-                welcomeFeature("相册管理", icon: "photo.on.rectangle")
-                }
+                // 两个来源共用同一组常用入口和顺序。仅 MaiAgent 有的能力
+                // 放在公共入口之后，避免把设备权限当作 Codex 已注册工具。
                 welcomeFeature("我的云盘", icon: "icloud")
                 welcomeFeature("MaiChat 消息", icon: "bubble.left.and.bubble.right")
+                welcomeFeature("联系人查询", icon: "person.2")
+                welcomeFeature("搜索消息", icon: "magnifyingglass")
+                welcomeFeature("未读汇总", icon: "envelope.badge")
+                welcomeFeature("素材搜索", icon: "photo.on.rectangle")
                 if codex == nil {
-                welcomeFeature("账号资料与头像", icon: "person.crop.circle")
-                welcomeFeature("手机通讯录", icon: "person.2")
-                welcomeFeature("拨号与发短信", icon: "phone.arrow.up.right")
-                welcomeFeature("跨设备会话", icon: "iphone.and.arrow.forward")
-                } else {
-                    welcomeFeature("联系人查询", icon: "person.2")
-                    welcomeFeature("搜索消息", icon: "magnifyingglass")
-                    welcomeFeature("未读汇总", icon: "envelope.badge")
-                    welcomeFeature("素材搜索", icon: "photo.on.rectangle")
+                    welcomeFeature("文件处理", icon: "doc.text")
+                    if aiSupportsWholeDeviceScreenCapture() {
+                        welcomeFeature("整屏截屏", icon: "rectangle.on.rectangle")
+                    }
+                    welcomeFeature("浏览器操作", icon: "globe")
+                    welcomeFeature("会话定时任务", icon: "clock")
+                    welcomeFeature("系统日历", icon: "calendar")
+                    welcomeFeature("二维码生成", icon: "qrcode")
+                    welcomeFeature("当前位置", icon: "location")
+                    welcomeFeature("本地媒体处理", icon: "slider.horizontal.3")
+                    // 空态只说明能力；实际处理和训练由用户在会话中提出需求。
+                    welcomeFeature("人像美颜", icon: "face.smiling")
+                    welcomeFeature("美体塑形", icon: "figure.stand")
+                    welcomeFeature("个人模型训练", icon: "sparkles")
+                    welcomeFeature("拍照", icon: "camera")
+                    welcomeFeature("音乐播放", icon: "music.note")
+                    welcomeFeature("相册管理", icon: "photo.on.rectangle")
+                    welcomeFeature("账号资料与头像", icon: "person.crop.circle")
+                    welcomeFeature("手机通讯录", icon: "person.2")
+                    welcomeFeature("拨号与发短信", icon: "phone.arrow.up.right")
+                    welcomeFeature("跨设备会话", icon: "iphone.and.arrow.forward")
                 }
             }
             .padding(.top, 28)
@@ -1530,11 +1527,6 @@ private struct AIHeaderButton: View {
     }
 }
 
-private struct AIActionPanelHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 private struct AIActionPanel: View {
     let maximumHeight: CGFloat
     let selectedModel: String
@@ -1553,9 +1545,18 @@ private struct AIActionPanel: View {
     let selectPolicy: (String) -> Void
     let selectModel: (String) -> Void
     let clear: () -> Void
-    var nativeCodex = false
+    var codexModels: [String]?
+    private var nativeCodex: Bool { codexModels != nil }
+    private var modelIDs: [String] {
+        guard let codexModels else { return AIModelSettings.cloudModels }
+        return AIModelSettings.cloudModels.filter { codexModels.contains($0) }
+    }
+    private func modelTitle(_ id: String) -> String {
+        var settings = AIModelSettings()
+        settings.selectModel(id)
+        return settings.displayName
+    }
     @State private var expandedSection: Section?
-    @State private var contentHeight: CGFloat = 208
 
     private enum Section: Equatable {
         case model
@@ -1563,114 +1564,96 @@ private struct AIActionPanel: View {
         case policy
     }
 
-    var body: some View {
-        ScrollView(.vertical) {
-            VStack(spacing: 0) {
-                // 模型来源与思考强度使用同一内联展开交互，点选后直接保存。
-                // 本地权重随包提供；此入口不再创建设置 sheet、文件管理或应用确认页。
-                expandableAction(title: "主模型", value: changingModelSource ? "正在切换…" : selectedModel,
-                                 image: "cpu", section: .model, enabled: canChangeModel)
-                .accessibilityIdentifier("ai-primary-model-settings")
-                if expandedSection == .model {
-                    optionGroup(identifier: "ai-primary-model-menu") {
-                        option("DeepSeek Flash", selected: selectedModelID == "deepseek-flash") { selectModel("deepseek-flash") }
-                            .accessibilityIdentifier("ai-primary-model-deepseek-flash")
-                        option("DeepSeek V4 Pro", selected: selectedModelID == "deepseek-v4-pro") { selectModel("deepseek-v4-pro") }
-                            .accessibilityIdentifier("ai-primary-model-deepseek-v4-pro")
-                        option("GLM-5.4", selected: selectedModelID == "glm-5.4") { selectModel("glm-5.4") }
-                            .accessibilityIdentifier("ai-primary-model-glm-5.4")
-                        option("GLM-5.3-Flash", selected: selectedModelID == "glm-5.3-flash") { selectModel("glm-5.3-flash") }
-                            .accessibilityIdentifier("ai-primary-model-glm-5.3-flash")
-                        option("Claude Fable 5.2", selected: selectedModelID == AIModelSettings.fableModel) {
-                            selectModel(AIModelSettings.fableModel)
-                        }
-                        .accessibilityIdentifier("ai-primary-model-" + AIModelSettings.fableModel)
-                        option("Claude Opus 5.5", selected: selectedModelID == AIModelSettings.opusModel) {
-                            selectModel(AIModelSettings.opusModel)
-                        }
-                        .accessibilityIdentifier("ai-primary-model-" + AIModelSettings.opusModel)
-                        option("GPT-6.1 Sol", selected: selectedModelID == AIModelSettings.solModel) {
-                            selectModel(AIModelSettings.solModel)
-                        }
-                        .accessibilityIdentifier("ai-primary-model-" + AIModelSettings.solModel)
-                        // Keep free-tier limits beside the explicit free model choice.
-                        option("Particle-1（免费）", selected: selectedModelID == AIModelSettings.particleFreeModel) {
-                            selectModel(AIModelSettings.particleFreeModel)
-                        }
-                        .accessibilityIdentifier("ai-primary-model-" + AIModelSettings.particleFreeModel)
+    private var rows: some View {
+        VStack(spacing: 0) {
+            // 模型来源与思考强度使用同一内联展开交互，点选后直接保存。
+            // 本地权重随包提供；此入口不再创建设置 sheet、文件管理或应用确认页。
+            expandableAction(title: "主模型", value: changingModelSource ? "正在切换…" : selectedModel,
+                             image: "cpu", section: .model, enabled: canChangeModel)
+            .accessibilityIdentifier("ai-primary-model-settings")
+            if expandedSection == .model {
+                optionGroup(identifier: "ai-primary-model-menu") {
+                    // The row is shared; only offer routes supported by the current backend.
+                    ForEach(modelIDs, id: \.self) { id in
+                        option(modelTitle(id), selected: selectedModelID == id) { selectModel(id) }
+                            .accessibilityIdentifier("ai-primary-model-" + id)
+                    }
+                    if modelIDs.contains(AIModelSettings.particleFreeModel) {
                         Text("免费额度有限，可能限流；不会自动改用付费线路。")
                             .font(AppTypography.metadata)
                             .foregroundStyle(AppAppearance.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 14)
                             .padding(.bottom, 6)
-                        if allowLocalModel {
-                            option("本地模型", selected: isLocalModel) { selectModel("local:" + AILocalModelStore.bundledPrimaryID) }
-                                .accessibilityIdentifier("ai-primary-model-local")
-                        }
                     }
-                    .disabled(!canChangeModel)
-                }
-                Divider().padding(.leading, 42)
-                expandableAction(
-                    title: "思考强度",
-                    value: effortTitle(selectedEffort),
-                    image: "sparkles",
-                    section: .effort,
-                    enabled: canChangeEffort
-                )
-                if expandedSection == .effort {
-                    optionGroup(identifier: "ai-effort-menu") {
-                        if nativeCodex { effortOption("默认", value: "") }
-                        // MaiAgent inheritance remains stored state.
-                        ForEach(supportedReasoningEfforts.filter { !$0.isEmpty }, id: \.self) { effort in
-                            effortOption(effortTitle(effort), value: effort)
-                        }
-                    }
-                    .disabled(!canChangeEffort)
-                }
-                if !nativeCodex {
-                Divider().padding(.leading, 42)
-                expandableAction(
-                    title: "操作权限",
-                    value: policyTitle(selectedPolicy),
-                    image: "shield",
-                    section: .policy
-                )
-                if expandedSection == .policy {
-                    optionGroup(identifier: "ai-policy-menu") {
-                        policyOption("请求批准", value: "on-request")
-                        policyOption("帮我批准", value: "unless-trusted")
-                        policyOption("完全访问", value: "never")
-                        Text("完全访问免除一般操作确认；付费任务仍需批准。")
-                            .font(AppTypography.metadata)
-                            .foregroundStyle(AppAppearance.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 6)
+                    if allowLocalModel {
+                        option("本地模型", selected: isLocalModel) { selectModel("local:" + AILocalModelStore.bundledPrimaryID) }
+                            .accessibilityIdentifier("ai-primary-model-local")
                     }
                 }
-                Divider().padding(.leading, 42)
-                action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
-                    .disabled(!canClear)
+                .disabled(!canChangeModel)
+            }
+            Divider().padding(.leading, 42)
+            expandableAction(
+                title: "思考强度",
+                value: effortTitle(selectedEffort),
+                image: "sparkles",
+                section: .effort,
+                enabled: canChangeEffort
+            )
+            if expandedSection == .effort {
+                optionGroup(identifier: "ai-effort-menu") {
+                    if nativeCodex { effortOption("默认", value: "") }
+                    // MaiAgent inheritance remains stored state.
+                    ForEach(supportedReasoningEfforts.filter { !$0.isEmpty }, id: \.self) { effort in
+                        effortOption(effortTitle(effort), value: effort)
+                    }
+                }
+                .disabled(!canChangeEffort)
+            }
+            // Keep identical rows and hit targets. A fixed policy is
+            // informational only, and can never mutate the other engine.
+            Divider().padding(.leading, 42)
+            expandableAction(
+                title: "操作权限",
+                value: policyTitle(selectedPolicy),
+                image: "shield",
+                section: .policy
+            )
+            if expandedSection == .policy {
+                optionGroup(identifier: "ai-policy-menu") {
+                    policyOption("请求批准", value: "on-request")
+                    policyOption("帮我批准", value: "unless-trusted")
+                    policyOption("完全访问", value: "never")
+                    Text("完全访问免除一般操作确认；付费任务仍需批准。")
+                        .font(AppTypography.metadata)
+                        .foregroundStyle(AppAppearance.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 6)
                 }
             }
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: AIActionPanelHeightKey.self, value: geometry.size.height)
-            })
+            Divider().padding(.leading, 42)
+            action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
+                .disabled(!canClear)
         }
-            // Measure the unbounded content, then size the scroll viewport itself.
-            // fixedSize on a ScrollView would let its content draw outside the panel.
-            .frame(width: 264, height: min(maximumHeight, contentHeight))
-            .onPreferenceChange(AIActionPanelHeightKey.self) { height in
-                if height.isFinite && height > 0 { contentHeight = height }
-            }
+    }
+
+    var body: some View {
+        // SwiftUI measures the actual rows. Only an expanded menu taller than
+        // the available page needs a scroll container; no estimated first frame.
+        ViewThatFits(in: .vertical) {
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical) { rows }.frame(height: maximumHeight)
+        }
+            .frame(width: 264)
             .background(AppAppearance.panel, in: RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
             .clipShape(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)))
             .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
             .shadow(color: AppAppearance.popupShadow, radius: 16, y: 6)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("ai-action-panel")
+            .frame(maxHeight: maximumHeight, alignment: .top)
     }
 
     private func expandableAction(
@@ -1770,7 +1753,7 @@ private struct AIActionPanel: View {
                 Image(systemName: image).frame(width: 18)
                 Text(title).font(AppTypography.detail.weight(.medium))
                 Spacer()
-            }.foregroundStyle(color).padding(.horizontal, 14).frame(height: 44)
+            }.foregroundStyle(color).padding(.horizontal, 14).frame(height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

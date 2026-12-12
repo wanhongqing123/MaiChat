@@ -110,6 +110,7 @@ struct ChatLandscapeUITestRoot: View {
     @State private var installedLargeHistory = false
     @State private var expandedHistoryReady = false
     @State private var databaseHistoryReady = false
+    @State private var olderPageReads: [Int] = []
     @StateObject private var appState = RemoteIMAppState(
         loadedSettings: StoredRemoteIMSettings(
             sdkAppID: nil, masterUserID: "im-layout-test",
@@ -125,6 +126,17 @@ struct ChatLandscapeUITestRoot: View {
                  showScanQRCode: {},
                  bottomBar: AnyView(Text("消息页签").frame(height: 48)))
             .environmentObject(appState)
+            .onReceive(NotificationCenter.default.publisher(for: .init("OwnedHistorySQLLimit"))
+                .receive(on: DispatchQueue.main)) { note in
+                if let limit = note.object as? Int { olderPageReads.append(limit) }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if ProcessInfo.processInfo.environment["MAICHAT_OWNED_HISTORY_RESERVE"] == "1" {
+                    Text("Reads").font(.caption2).allowsHitTesting(false)
+                        .accessibilityIdentifier("owned-history-read-limits")
+                        .accessibilityValue(olderPageReads.map(String.init).joined(separator: ","))
+                }
+            }
             .overlay(alignment: .topLeading) {
                 if expandedHistoryReady {
                     Text("IM 历史已就绪")

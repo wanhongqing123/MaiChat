@@ -1130,55 +1130,74 @@ final class LocalChatHistoryStore {
         )
 
         return try withDatabase { database in
-            let cursorClause = cursor == nil
-                ? ""
-                : "AND (created_at < ? OR (created_at = ? AND id < ?))"
-            let statement = try prepare(
-                database,
-                sql: """
-                SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
-                       voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
-                FROM messages
-                WHERE sdk_app_id = ? AND owner_user_id = ?
-                  AND peer_user_id = ? AND group_id IS NULL
-                  \(cursorClause)
-                ORDER BY created_at DESC, id DESC
-                LIMIT ?
-                """
-            )
-            defer { sqlite3_finalize(statement) }
-            try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
-            try bindText(cleanOwnerUserID, to: statement, at: 2, database: database)
-            try bindText(cleanPeerUserID, to: statement, at: 3, database: database)
+            try readHistoryPage(database, account: .init(sdkAppID: sdkAppID, ownerUserID: cleanOwnerUserID),
+                                target: .peer(cleanPeerUserID), before: cursor, limit: limit)
+        }
+    }
 
-            var limitIndex: Int32 = 4
-            if let cursor {
-                sqlite3_bind_double(statement, 4, cursor.createdAt.timeIntervalSince1970)
-                sqlite3_bind_double(statement, 5, cursor.createdAt.timeIntervalSince1970)
-                try bindText(cursor.messageID.uuidString, to: statement, at: 6, database: database)
-                limitIndex = 7
-            }
-            sqlite3_bind_int64(statement, limitIndex, Int64(limit + 1))
-
-            var descendingMessages: [RemoteIMMessage] = []
-            descendingMessages.reserveCapacity(limit + 1)
-            while true {
-                switch sqlite3_step(statement) {
-                case SQLITE_ROW:
-                    if let message = decodeMessage(from: statement) {
-                        descendingMessages.append(message)
+    // 普通分页和后台储备使用同一排序、过滤、附件解码及多读一条的边界判断。
+    // 储备超出内存预算就放弃，前台仍按原始游标读取正常一页。
+    fileprivate func readHistoryPage(_ database: OpaquePointer, account: LocalChatHistoryAccount,
+                                     target: LocalHistoryTarget, before cursor: LocalChatHistoryCursor?,
+                                     limit: Int, byteLimit: Int? = nil) throws -> LocalChatHistoryPage {
+        var remainingBytes = byteLimit
+        let filter: String
+        let id: String
+        switch target {
+        case .peer(let peer):
+            id = peer
+            filter = "peer_user_id = ? AND group_id IS NULL"
+        case .group(let group):
+            id = group
+            filter = "group_id = ?"
+        }
+        let earlier = cursor == nil ? "" : "AND (created_at < ? OR (created_at = ? AND id < ?))"
+        let statement = try prepare(database, sql: """
+            SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
+                   voice_attachment, image_attachment, file_attachment, video_attachment,
+                   approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
+            FROM messages
+            WHERE sdk_app_id = ? AND owner_user_id = ? AND \(filter)
+              \(earlier)
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """)
+        defer { sqlite3_finalize(statement) }
+        try bindText(accountKey(for: account.sdkAppID), to: statement, at: 1, database: database)
+        try bindText(account.ownerUserID, to: statement, at: 2, database: database)
+        try bindText(id, to: statement, at: 3, database: database)
+        if let cursor {
+            sqlite3_bind_double(statement, 4, cursor.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 5, cursor.createdAt.timeIntervalSince1970)
+            try bindText(cursor.messageID.uuidString, to: statement, at: 6, database: database)
+        }
+        sqlite3_bind_int64(statement, cursor == nil ? 4 : 7, Int64(limit + 1))
+#if DEBUG && targetEnvironment(simulator)
+        // The isolated fixture observes limits only, never identifiers or message contents.
+        if cursor != nil, ProcessInfo.processInfo.environment["MAICHAT_OWNED_HISTORY_RESERVE"] == "1" {
+            NotificationCenter.default.post(name: .init("OwnedHistorySQLLimit"), object: limit)
+        }
+#endif
+        var descending: [RemoteIMMessage] = []
+        descending.reserveCapacity(min(limit, 100))
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                if let budget = remainingBytes {
+                    try Task.checkCancellation()
+                    var cost = MemoryLayout<RemoteIMMessage>.stride
+                    for column in 0..<sqlite3_column_count(statement) {
+                        cost += Int(sqlite3_column_bytes(statement, column)) * 4
                     }
-                case SQLITE_DONE:
-                    let hasEarlierMessages = descendingMessages.count > limit
-                    let messages = Array(descendingMessages.prefix(limit).reversed())
-                    return LocalChatHistoryPage(
-                        messages: messages,
-                        hasEarlierMessages: hasEarlierMessages
-                    )
-                default:
-                    throw databaseError(database)
+                    guard cost <= budget else { throw LocalChatMessageQueryError.unavailable }
+                    remainingBytes = budget - cost
                 }
+                if let message = decodeMessage(from: statement) { descending.append(message) }
+            case SQLITE_DONE:
+                return LocalChatHistoryPage(messages: Array(descending.prefix(limit).reversed()),
+                                            hasEarlierMessages: descending.count > limit)
+            default:
+                throw databaseError(database)
             }
         }
     }
@@ -1254,45 +1273,8 @@ final class LocalChatHistoryStore {
             return LocalChatHistoryPage(messages: [], hasEarlierMessages: false)
         }
         return try withDatabase { database in
-            let cursorClause = cursor == nil
-                ? ""
-                : "AND (created_at < ? OR (created_at = ? AND id < ?))"
-            let statement = try prepare(database, sql: """
-                SELECT id, remote_id, from_user, to_user, text, direction, status, created_at,
-                       voice_attachment, image_attachment, file_attachment, video_attachment,
-                       approval_request, approval_decision, caption_above, quote, media_caption, group_id, tool_card_json
-                FROM messages
-                WHERE sdk_app_id = ? AND owner_user_id = ? AND group_id = ?
-                  \(cursorClause)
-                ORDER BY created_at DESC, id DESC
-                LIMIT ?
-                """)
-            defer { sqlite3_finalize(statement) }
-            try bindText(accountKey(for: sdkAppID), to: statement, at: 1, database: database)
-            try bindText(owner, to: statement, at: 2, database: database)
-            try bindText(group, to: statement, at: 3, database: database)
-            var limitIndex: Int32 = 4
-            if let cursor {
-                sqlite3_bind_double(statement, 4, cursor.createdAt.timeIntervalSince1970)
-                sqlite3_bind_double(statement, 5, cursor.createdAt.timeIntervalSince1970)
-                try bindText(cursor.messageID.uuidString, to: statement, at: 6, database: database)
-                limitIndex = 7
-            }
-            sqlite3_bind_int64(statement, limitIndex, Int64(limit + 1))
-            var descending: [RemoteIMMessage] = []
-            while true {
-                switch sqlite3_step(statement) {
-                case SQLITE_ROW:
-                    if let message = decodeMessage(from: statement) { descending.append(message) }
-                case SQLITE_DONE:
-                    return LocalChatHistoryPage(
-                        messages: Array(descending.prefix(limit).reversed()),
-                        hasEarlierMessages: descending.count > limit
-                    )
-                default:
-                    throw databaseError(database)
-                }
-            }
+            try readHistoryPage(database, account: .init(sdkAppID: sdkAppID, ownerUserID: owner),
+                                target: .group(group), before: cursor, limit: limit)
         }
     }
 
@@ -2378,6 +2360,115 @@ final class LocalChatHistoryStore {
         return fileManager.temporaryDirectory
             .appendingPathComponent("MaiChat", isDirectory: true)
             .appendingPathComponent("ChatHistory", isDirectory: true)
+    }
+}
+
+enum LocalHistoryTarget: Equatable, Sendable {
+    case peer(String)
+    case group(String)
+}
+
+// One reserve per visible conversation. The read-only WAL connection has no
+// persistent transaction and is independent of SDK writes and the UI actor.
+// Pages stay in database order until consumed. They never enter ChatState early.
+actor LocalChatHistoryReserve {
+    nonisolated let account: LocalChatHistoryAccount
+    nonisolated let target: LocalHistoryTarget
+    private let url: URL
+    private let store: LocalChatHistoryStore
+    private var reader: Reader?
+    private var version: Int64?
+    private var cursor: LocalChatHistoryCursor?
+    private var rows: [RemoteIMMessage] = []
+    private var more = true
+    private var closed = false
+    private static let targetCount = 80
+    private static let lowWater = 40
+
+    init(databasePath: String, account: LocalChatHistoryAccount, target: LocalHistoryTarget) {
+        let url = URL(fileURLWithPath: databasePath)
+        self.url = url
+        self.store = LocalChatHistoryStore(baseDirectoryURL: url.deletingLastPathComponent())
+        self.account = account
+        self.target = target
+    }
+
+    private final class Reader {
+        let db: OpaquePointer
+        init?(_ path: String) {
+            var handle: OpaquePointer?
+            guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+                  let handle else {
+                if let handle { sqlite3_close(handle) }
+                return nil
+            }
+            db = handle
+            sqlite3_busy_timeout(db, 50)
+        }
+        deinit { sqlite3_close_v2(db) }
+
+        // data_version is meaningful only for the same open connection. Check
+        // path replacement too, and fall back to the ordinary page on errors.
+        func revision() -> Int64? {
+            var moved: Int32 = -1
+            guard sqlite3_file_control(db, "main", SQLITE_FCNTL_HAS_MOVED, &moved) == SQLITE_OK,
+                  moved == 0, sqlite3_get_autocommit(db) != 0 else { return nil }
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "PRAGMA main.data_version", -1, &statement, nil) == SQLITE_OK else { return nil }
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            let value = sqlite3_column_int64(statement, 0)
+            return sqlite3_step(statement) == SQLITE_DONE ? value : nil
+        }
+    }
+
+    private func discard() {
+        reader = nil
+        version = nil
+        cursor = nil
+        rows.removeAll()
+        more = true
+    }
+
+    func close() {
+        closed = true
+        discard()
+    }
+
+    // Refill just the missing tail. Return only new source text for background
+    // Markdown preparation, nearest page first. Each fetch is capped at 4 MiB
+    // estimated decoded payload. At most two batches are resident.
+    func refill(before requested: LocalChatHistoryCursor) -> [String] {
+        guard !closed, !Task.isCancelled else { return [] }
+        if cursor != requested { discard() }
+        guard more, rows.count <= Self.lowWater else { return [] }
+        if reader == nil { reader = Reader(url.path) }
+        guard let reader, let before = reader.revision() else { discard(); return [] }
+        if let version, before != version {
+            rows.removeAll()
+            more = true
+        }
+        let oldest = rows.first.map { LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id) } ?? requested
+        guard let page = try? store.readHistoryPage(reader.db, account: account, target: target, before: oldest,
+                                                    limit: Self.targetCount - rows.count, byteLimit: 4 * 1024 * 1024),
+              !Task.isCancelled, reader.revision() == before else { discard(); return [] }
+        cursor = requested
+        version = before
+        rows.insert(contentsOf: page.messages, at: 0)
+        more = page.hasEarlierMessages
+        return page.messages.reversed().map(\.text)
+    }
+
+    func take(before requested: LocalChatHistoryCursor, limit: Int) -> LocalChatHistoryPage? {
+        guard !closed, !Task.isCancelled, limit > 0, requested == cursor,
+              let version, reader?.revision() == version, rows.count >= limit || !more else {
+            discard()
+            return nil
+        }
+        let page = Array(rows.suffix(limit))
+        rows.removeLast(page.count)
+        cursor = page.first.map { LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id) }
+        return LocalChatHistoryPage(messages: page, hasEarlierMessages: more || !rows.isEmpty)
     }
 }
 

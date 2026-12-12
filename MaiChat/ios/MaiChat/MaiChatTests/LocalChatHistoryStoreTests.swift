@@ -933,6 +933,76 @@ final class LocalChatHistoryStoreTests: XCTestCase {
         )])
     }
 
+    private func reserveRows(_ count: Int, group: Bool = false) -> [RemoteIMMessage] {
+        (1...count).map { index in
+            RemoteIMMessage(id: UUID(uuidString: String(format: "90000000-0000-4000-8000-%012d", index))!,
+                fromUserID: "owned-peer", toUserID: group ? "owned-group" : "ios-master",
+                groupID: group ? "owned-group" : nil, text: "Owned \(index)",
+                direction: .incoming, status: .received, createdAt: Date(timeIntervalSince1970: 200))
+        }
+    }
+
+    func testRollingReserveRefillsAndExhaustsEqualTimestampPages() async throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let account = LocalChatHistoryAccount(sdkAppID: 1_600_148_979, ownerUserID: "ios-master")
+        for group in [false, true] {
+            let messages = reserveRows(173, group: group)
+            try persist(messages, in: store)
+            let reader = LocalChatHistoryReserve(databasePath: store.persistentDatabasePath,
+                account: account, target: group ? .group("owned-group") : .peer("owned-peer"))
+            var seen = Array(messages.suffix(20))
+            var reads: [Int] = []
+            while let oldest = seen.first {
+                let cursor = LocalChatHistoryCursor(createdAt: oldest.createdAt, messageID: oldest.id)
+                let extra = await reader.refill(before: cursor)
+                if !extra.isEmpty { reads.append(extra.count) }
+                let duplicate = await reader.refill(before: cursor)
+                XCTAssertTrue(duplicate.isEmpty)
+                let pulled = await reader.take(before: cursor, limit: 20)
+                let page = try XCTUnwrap(pulled)
+                XCTAssertFalse(page.messages.isEmpty)
+                XCTAssertLessThanOrEqual(page.messages.count, 20)
+                seen.insert(contentsOf: page.messages, at: 0)
+                if !page.hasEarlierMessages { break }
+                guard seen.count <= messages.count else { return XCTFail("Cursor did not advance") }
+            }
+            XCTAssertEqual(seen.map(\.id), messages.map(\.id))
+            XCTAssertEqual(reads, [80, 40, 33])
+            await reader.close()
+            try store.purgeAccount(ownerUserID: account.ownerUserID)
+        }
+    }
+
+    func testReserveRejectsChangedDatabaseWrongCursorAndClosedReader() async throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let rows = reserveRows(115)
+        try persist(rows, in: store)
+        let reader = LocalChatHistoryReserve(databasePath: store.persistentDatabasePath,
+            account: .init(sdkAppID: 1_600_148_979, ownerUserID: "ios-master"), target: .peer("owned-peer"))
+        let cursor = LocalChatHistoryCursor(createdAt: rows[95].createdAt, messageID: rows[95].id)
+        let prepared = await reader.refill(before: cursor)
+        XCTAssertEqual(prepared.count, 80)
+        var revised = rows[90]
+        revised.text = "revised in another connection"
+        try persist([revised], in: LocalChatHistoryStore(baseDirectoryURL: root))
+        let stale = await reader.take(before: cursor, limit: 20)
+        XCTAssertNil(stale)
+        let updated = await reader.refill(before: cursor)
+        XCTAssertTrue(updated.contains(revised.text))
+        let wrong = await reader.take(before: .init(createdAt: rows[96].createdAt, messageID: rows[96].id), limit: 20)
+        XCTAssertNil(wrong)
+        _ = await reader.refill(before: cursor)
+        await reader.close()
+        let late = await reader.take(before: cursor, limit: 20)
+        let afterClose = await reader.refill(before: cursor)
+        XCTAssertNil(late)
+        XCTAssertTrue(afterClose.isEmpty)
+    }
+
     func testGroupHistoryPagesByGroupIDAndStableCursor() throws {
         let directoryURL = makeTemporaryDirectoryURL()
         defer { try? FileManager.default.removeItem(at: directoryURL) }

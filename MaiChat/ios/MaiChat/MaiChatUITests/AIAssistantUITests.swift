@@ -427,6 +427,40 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(a.frame.minY, beforePage, accuracy: 1, "The late prepend compensates layout only, retaining the user's final pixel")
     }
 
+    @MainActor func testPrivateHistoryReservesEightyAndRefillsAtForty() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_OWNED_HISTORY_RESERVE"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        let reads = app.staticTexts["owned-history-read-limits"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        func expectReads(_ expected: String) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: reads)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 4), .completed,
+                           "Expected SQL limits \(expected), observed \(reads.value ?? "none")")
+        }
+        expectReads("80")
+        XCTAssertEqual(count.label, "IM 已加载 20 条")
+        for page in 2...4 {
+            for _ in 0..<8 where count.label == "IM 已加载 \((page - 1) * 20) 条" {
+                timeline.swipeDown(velocity: .fast)
+            }
+            XCTAssertEqual(count.label, "IM 已加载 \(page * 20) 条")
+            expectReads(page == 2 ? "80" : "80,40")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "rolling-page-\(page)"; shot.lifetime = .keepAlways; add(shot)
+        }
+    }
+
     @MainActor func testPrivateHistoryPrefetchLoadsBeforeTheVisibleBoundaryAndKeepsThePanMoving() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
