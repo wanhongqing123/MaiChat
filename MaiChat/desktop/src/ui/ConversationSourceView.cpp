@@ -400,7 +400,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
         }
     }
     // The requested page becomes active, so remove it from the inactive budget
-    // before admitting/pruning the outgoing page. Otherwise a five-page rotation
+    // before pruning the enlarged inactive set. Otherwise a five-page rotation
     // evicts the very page selected for restoration. Account/age checks above
     // still apply, and a null source must not consume a cached page.
     std::optional<State::RetainedPage> requested;
