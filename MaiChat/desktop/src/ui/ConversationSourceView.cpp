@@ -612,7 +612,9 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                 if (owner && owner->state_->binding.accepts(scope))
                     owner->state_->tools[key].presentation.expanded = expanded;
             };
-            row = new ConversationMessageView(std::move(presentation), actions);
+            // Use the final parent from construction. Reparenting a completed
+            // row makes Qt propagate styles through its entire subtree again.
+            row = new ConversationMessageView(std::move(presentation), actions, state_->timeline->viewport());
             bindRowActions(row, message.id, part.id);
             state_->rows.insert(key, row);
             state_->order.push_back(key);
