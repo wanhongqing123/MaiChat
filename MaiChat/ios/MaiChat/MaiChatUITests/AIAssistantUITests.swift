@@ -621,6 +621,44 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed);XCTAssertTrue(success)
     }
 
+    @MainActor func testContinuousPanInstallsHistoryWithoutStoppingMovement() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_IM_PAN_SAMPLE"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let timeline = app.scrollViews["im-message-timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        let newest = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2543\n")).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 8))
+        let y = newest.frame.minY
+        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.15))
+        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.80))
+        let target = end.screenPoint.y - start.screenPoint.y
+        // Hold the finger before release to prevent deceleration contaminating
+        // the position check. Do not issue AX queries during the gesture.
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.8)
+        XCTAssertEqual(count.label, "IM 已加载 40 条")
+        let delta = newest.frame.minY - y
+        let measurement = app.staticTexts["owned-pan-metrics"]
+        XCTAssertTrue(measurement.waitForExistence(timeout: 3))
+        let metrics = measurement.label
+        print("Owned pan metrics", metrics, "delta", delta, "target", target)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "continuous-pan-history"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertEqual(delta, target, accuracy: 28)
+        XCTAssertTrue(metrics.contains("movingCommits=0"), metrics)
+        XCTAssertTrue(metrics.contains("pages=1"), metrics)
+    }
+
     @MainActor func testSamePanReverseToLatestStillFollowsRealIncoming() {
         continueAfterFailure = false
         let app = XCUIApplication();app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]

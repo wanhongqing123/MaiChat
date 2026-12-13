@@ -5965,6 +5965,7 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   const int oldValue = bar->value();
   const bool followBottom = followingMessageBottom_;
   const quint64 anchorGeneration = ++earlierAnchorGeneration_;
+  const quint64 userRevision = historyTrigger_ ? historyTrigger_->userRevision() : 0;
   QObject::disconnect(earlierAnchorConnection_);
   QPointer<QWidget> anchor;
   int anchorY = 0;
@@ -6015,8 +6016,10 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   if (!keepViewport) return;
   // 锚定实际可见部件；滚动条最大值会先后经历多个布局值，不能只补偿首次范围变化。
   const QString peerId = app_.chatState().selectedPeerId();
-  const auto restore = [this, peerId, bar, oldMax, oldValue, anchor, anchorY, anchorGeneration] {
-    if (anchorGeneration != earlierAnchorGeneration_ || renderedPeerId_ != peerId ||
+  const auto restore = [this, peerId, bar, oldMax, oldValue, anchor, anchorY, anchorGeneration, userRevision] {
+    // 一次补页可能触发多次布局。用户已经继续滚动时，旧锚点不能抵消新的位移。
+    if ((historyTrigger_ && historyTrigger_->userRevision() != userRevision) ||
+        anchorGeneration != earlierAnchorGeneration_ || renderedPeerId_ != peerId ||
         app_.chatState().selectedPeerId() != peerId) return;
     if (anchor && anchor->isVisible()) {
       const int moved = anchor->mapTo(messageScroll_->viewport(), QPoint()).y() - anchorY;

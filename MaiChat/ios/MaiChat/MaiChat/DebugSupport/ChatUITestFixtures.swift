@@ -150,6 +150,9 @@ struct ChatLandscapeUITestRoot: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
+                if ProcessInfo.processInfo.environment["MAICHAT_IM_PAN_SAMPLE"] == "1" {
+                    OwnedPanLabel().allowsHitTesting(false)
+                }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
                     Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
                         .accessibilityIdentifier("owned-history-incoming").padding(.top, 4)
@@ -419,4 +422,58 @@ struct VoiceTranscriptionDockUITestRoot: View {
     }
 }
 #endif
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+/// Measure only the simulator's synthetic drag. Publish once after release so
+/// profiling itself does not invalidate the timeline on every display tick.
+@MainActor final class OwnedPanSample: NSObject, ObservableObject {
+    static let shared = OwnedPanSample()
+    @Published var summary = ""
+    private var link: CADisplayLink?
+    private weak var scroll: UIScrollView?
+    private var last: Double = 0
+    private var lastY: CGFloat = 0
+    private var lastChange: Double = 0
+    private var height: CGFloat = 0
+    private var intervals: [Double] = []
+    private var pages = 0, moving = 0
+    private var startedAt = 0.0
+    func begin(_ view: UIScrollView) {
+        guard link == nil, summary.isEmpty else { return }
+        scroll = view
+        last = CACurrentMediaTime()
+        lastChange = last
+        lastY = view.panGestureRecognizer.translation(in: view).y
+        height = view.contentSize.height
+        startedAt = last
+        let timer = CADisplayLink(target: self, selector: #selector(tick))
+        link = timer
+        timer.add(to: .main, forMode: .common)
+    }
+    @objc private func tick() {
+        guard let scroll else { link?.invalidate(); link = nil; return }
+        let now = CACurrentMediaTime()
+        let y = scroll.panGestureRecognizer.translation(in: scroll).y
+        if abs(y - lastY) > 0.5 { lastChange = now; lastY = y }
+        let inMotion = now - lastChange < 0.05
+        if inMotion { intervals.append((now - last) * 1000) }
+        if scroll.contentSize.height > height + 100 {
+            pages += 1
+            if inMotion { moving += 1 }
+            height = scroll.contentSize.height
+        }
+        last = now
+        guard (!scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating) || now - startedAt > 5 else { return }
+        link?.invalidate()
+        link = nil
+        summary = "movingCommits=\(moving) pages=\(pages) frames=\(intervals.count) over33=\(intervals.filter { $0 > 33 }.count) maxMs=\(Int(intervals.max() ?? 0))"
+    }
+}
+private struct OwnedPanLabel: View {
+    @ObservedObject var sample = OwnedPanSample.shared
+    var body: some View {
+        Text(sample.summary.isEmpty ? "idle" : sample.summary).font(.caption2).accessibilityIdentifier("owned-pan-metrics")
+    }
+}
 #endif

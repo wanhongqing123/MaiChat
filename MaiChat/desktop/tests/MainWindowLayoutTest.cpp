@@ -318,6 +318,7 @@ private slots:
     void ordinaryImDividersUseTheCommonRowPolicy();
     void sparseConversationOpensAtTheLatestEdge();
     void scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch();
+    void continuousScrollPreservesWheelStepsAcrossPrepend();
     void foldedToolHistoryPrefetchesEarlierContext();
     void foldedTailEntryReadsWithoutWheel_data();
     void foldedTailEntryReadsWithoutWheel();
@@ -7852,7 +7853,17 @@ void MainWindowLayoutTest::clickingQuoteExpandsAndFindsAHiddenToolGroupMember() 
 }
 
 // 实际标题栏取证与正常 App 使用相同 DPI 配置，避免默认 QtTest 的 96 DPI/1x 图标路径。
+static void verifyHistoryScroll(bool continueScrolling);
+
+void MainWindowLayoutTest::continuousScrollPreservesWheelStepsAcrossPrepend() {
+    verifyHistoryScroll(true);
+}
+
 void MainWindowLayoutTest::scrollingNearHistoryPrefetchesWithoutMovingTheReadingAnchorAndCancelsOnSwitch() {
+    verifyHistoryScroll(false);
+}
+
+static void verifyHistoryScroll(bool continueScrolling) {
     ScopedNotificationSettings settings;
     auto client = std::make_unique<FakeRemoteIMClient>();
     RemoteIMApplication app("owner", std::move(client));
@@ -7888,6 +7899,37 @@ void MainWindowLayoutTest::scrollingNearHistoryPrefetchesWithoutMovingTheReading
         }
     }
     QVERIFY(anchor);
+    if (continueScrolling) {
+        // A second trackpad step can arrive between the synchronous prepend and
+        // its delayed range corrections. Every accepted step must remain visible.
+        const QPointF point(scroll->viewport()->rect().center());
+        const auto wheel = [&] {
+            const int before = bar->value();
+            QWheelEvent event(point, scroll->viewport()->mapToGlobal(point.toPoint()), QPoint(0, 24), QPoint(0, 24),
+                              Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+            QApplication::sendEvent(scroll->viewport(), &event);
+            return before - bar->value();
+        };
+        const int original = anchor->mapTo(scroll->viewport(), QPoint()).y();
+        int moved = wheel();
+        QVERIFY(moved > 0);
+        int steps = 0;
+        QTimer input;
+        input.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&input, &QTimer::timeout, &window, [&] {
+            if (rows() <= 30) return;
+            moved += wheel();
+            if (++steps == 5) input.stop();
+        });
+        input.start(2);
+        QTRY_COMPARE(steps, 5);
+        QTRY_COMPARE(rows(), 60);
+        QTest::qWait(40);
+        QVERIFY(anchor);
+        const int actual = anchor->mapTo(scroll->viewport(), QPoint()).y() - original;
+        QVERIFY2(qAbs(actual - moved) <= 2, qPrintable(QString("wheel=%1 actual=%2").arg(moved).arg(actual)));
+        return;
+    }
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("history-before-prefetch")));
     const QPointF point(scroll->viewport()->rect().center());
     QWheelEvent event(point, scroll->viewport()->mapToGlobal(point.toPoint()), {}, QPoint(0, 120), Qt::NoButton,

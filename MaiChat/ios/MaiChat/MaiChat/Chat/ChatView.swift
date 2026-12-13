@@ -3121,6 +3121,7 @@ private struct MessageListView: View {
                             canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
                             fillsFoldedHistory: !hasNewerMessages && searchTargetMessageID == nil &&
                                 pendingToolAnchor == nil && timeline.count < messages.count + (activity == nil ? 0 : 1),
+                            deferOffscreenPrepend: true,
                             onUserInteractionBegan: { scrollIntent.userInteractionBegan(account: appState.remoteDiagnosticsAccountTag) },
                             onUserScroll: { scrollIntent.userDidScroll() },
                             onUserReachedTop: { loadEarlierMessagesIfNeeded() },
