@@ -54,8 +54,31 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     static let fableModel = "anthropic/claude-fable-5.2"
     static let opusModel = "anthropic/claude-opus-5.5"
     static let particleFreeModel = "particle-ai/particle-1:free"
-    static let cloudModels = ["deepseek-flash", "deepseek-v4-pro", "glm-5.4", "glm-5.3-flash",
-                              fableModel, opusModel, particleFreeModel, solModel]
+    // Display brands and credential routes serve different purposes. In
+    // particular Claude and Particle share OpenRouter but never share a menu.
+    struct ModelProvider: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: String
+        let models: [String]
+        let route: String?
+    }
+
+    static let cloudProviders: [ModelProvider] = [
+        .init(id: "deepseek", title: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], route: "deepseek"),
+        .init(id: "glm", title: "智谱 GLM", models: ["glm-5.4", "glm-5.3-flash"], route: "glm"),
+        .init(id: "claude", title: "Claude", models: [fableModel, opusModel], route: "openrouter"),
+        .init(id: "particle", title: "Particle", models: [particleFreeModel], route: "openrouter"),
+        .init(id: "openai", title: "OpenAI", models: [solModel], route: "openai")
+    ]
+    static let localProvider = ModelProvider(id: "local", title: "本机",
+        models: ["local:" + AILocalModelStore.bundledPrimaryID], route: nil)
+    static let cloudModels = cloudProviders.flatMap(\.models)
+
+    static func provider(for model: String) -> ModelProvider? {
+        if model.hasPrefix("local:") { return localProvider }
+        return cloudProviders.first { $0.models.contains(model) }
+    }
+
     static let deepSeekUrl = "https://api.deepseek.com"
     static let ordinaryReasoningEfforts = ["low", "high", "max"]
     static let fableReasoningEfforts = ["low", "medium", "high", "xhigh", "max"]
@@ -126,13 +149,7 @@ struct AIModelSettings: Codable, Sendable, Equatable {
 
     // Exact catalog membership prevents unknown/remote IDs from taking a GLM key.
     static func cloudProvider(for model: String) -> String? {
-        switch model {
-        case "deepseek-flash", "deepseek-v4-pro": return "deepseek"
-        case "glm-5.4", "glm-5.3-flash": return "glm"
-        case fableModel, opusModel, particleFreeModel: return "openrouter"
-        case solModel: return "openai"
-        default: return nil
-        }
+        provider(for: model)?.route
     }
 
     var baseUrl = AIModelSettings.deepSeekUrl
@@ -218,15 +235,16 @@ struct AIModelSettings: Codable, Sendable, Equatable {
             inheritedReasoningEffort = Self.normalizedDefaultReasoningEffort(inheritedReasoningEffort, for: selected)
         }
         model = selected
-        if ["deepseek-flash", "deepseek-v4-pro"].contains(selected) {
-            cloudModel = selected; modelProvider = "remote"; baseUrl = Self.deepSeekUrl
-        } else if ["glm-5.4", "glm-5.3-flash"].contains(selected) {
-            cloudModel = selected; modelProvider = "remote"; baseUrl = Self.glmResponsesUrl
-        } else if selected == Self.solModel {
-            cloudModel = selected; modelProvider = "remote"; baseUrl = Self.openAiUrl
-        } else if [Self.fableModel, Self.opusModel, Self.particleFreeModel].contains(selected) {
-            cloudModel = selected; modelProvider = "remote"; baseUrl = Self.openRouterUrl
+        // The picker and the model-key resolver use the same exact catalog.
+        switch Self.cloudProvider(for: selected) {
+        case "deepseek": baseUrl = Self.deepSeekUrl
+        case "glm": baseUrl = Self.glmResponsesUrl
+        case "openai": baseUrl = Self.openAiUrl
+        case "openrouter": baseUrl = Self.openRouterUrl
+        default: return
         }
+        cloudModel = selected
+        modelProvider = "remote"
     }
 
 }

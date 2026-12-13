@@ -780,6 +780,10 @@ struct AISessionRevealUITestRoot: View {
             } else { RootView() }
         }
             .environmentObject(appState)
+            #if targetEnvironment(simulator)
+            // Use the same scene-level rotation fixture as the app bar tests.
+            .background(OwnedSceneOrientationFixture())
+            #endif
             .safeAreaInset(edge: .top, spacing: 0) {
                 if AIPrimaryModelUITestSupport.isRequested { AIPrimaryModelUITestStatus() }
             }

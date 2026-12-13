@@ -19,8 +19,9 @@ final class PrimaryModelsUITests: XCTestCase {
         let settings = app.buttons["ai-primary-model-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 4))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "enabled == true"), object: settings)], timeout: 20), .completed)
-        settings.tap()
+            predicate: NSPredicate(format: "enabled == true"), object: app.buttons["ai-provider-settings"])], timeout: 20), .completed)
+        app.buttons["ai-provider-settings"].tap()
+        app.buttons["ai-provider-local"].tap()
         let panel = app.descendants(matching: .any).matching(identifier: "ai-action-panel").firstMatch
         let menu = panel.descendants(matching: .any).matching(identifier: "ai-primary-model-menu").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))

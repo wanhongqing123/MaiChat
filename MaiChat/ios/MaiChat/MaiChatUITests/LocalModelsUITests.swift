@@ -6,8 +6,14 @@ final class LocalModelsUITests: XCTestCase {
     func testPrimaryModelSwitchesInlineToBundledLocalAndBackToCloud() throws {
         #if DEBUG && targetEnvironment(simulator)
         continueAfterFailure = false
+        let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
+        let glm = try SessionModelHTTPFixture(provider: .glm)
+        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
         let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-primary-model-ui-test",
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test", "--ai-primary-model-ui-test",
             "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
@@ -24,15 +30,15 @@ final class LocalModelsUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [configured], timeout: 30), .completed,
                            "主模型切换必须等待真实 native 配置完成；实际状态：\(state.value ?? "missing")")
         }
-        // 现有独立 QA 账号的云端指向本机 test-model；这里只配置，不提交任何模型请求。
-        waitForConfiguration(provider: "remote", wire: "responses", model: "test-model")
+        // 现有独立 QA 账号的云端指向本机 DeepSeek 测试服务；这里只配置，不提交任何模型请求。
+        waitForConfiguration(provider: "remote", wire: "responses", model: "deepseek-flash")
         app.buttons["更多"].tap()
         let panel = app.descendants(matching: .any).matching(identifier: "ai-action-panel").firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
         let settings = panel.buttons["ai-primary-model-settings"]
         XCTAssertTrue(settings.isHittable)
         XCTAssertEqual(settings.label, "主模型")
-        XCTAssertEqual(settings.value as? String, "云端模型")
+        XCTAssertEqual(settings.value as? String, "DeepSeek Flash")
 
         let effort = panel.buttons["思考强度"]
         effort.tap()
@@ -42,12 +48,12 @@ final class LocalModelsUITests: XCTestCase {
         let menu = panel.descendants(matching: .any).matching(identifier: "ai-primary-model-menu").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 4))
         XCTAssertFalse(effortMenu.exists, "主模型应复用思考强度的同一个展开层级")
-        let cloud = menu.buttons["ai-primary-model-cloud"]
+        let provider = panel.buttons["ai-provider-settings"]
+        let cloud = menu.buttons["ai-primary-model-deepseek-flash"]
         let local = menu.buttons["ai-primary-model-local"]
-        XCTAssertEqual(cloud.label, "云端模型")
-        XCTAssertEqual(local.label, "本地模型")
+        XCTAssertEqual(cloud.label, "DeepSeek Flash")
+        XCTAssertFalse(local.exists)
         XCTAssertTrue(cloud.isHittable)
-        XCTAssertTrue(local.isHittable)
 
         func assertInlineSelection(_ expected: String, capture name: String) {
             XCTAssertTrue(panel.exists)
@@ -71,21 +77,27 @@ final class LocalModelsUITests: XCTestCase {
             capture.lifetime = .keepAlways
             add(capture)
         }
-        assertInlineSelection("云端模型", capture: "primary-model-inline-cloud-options")
+        assertInlineSelection("DeepSeek Flash", capture: "primary-model-inline-cloud-options")
 
+        provider.tap()
+        app.buttons["ai-provider-local"].tap()
+        XCTAssertEqual(local.label, "本地模型")
+        XCTAssertTrue(local.isHittable)
         local.tap()
         // 随包真实权重由普通 Store 解析；configured/native-wire 成功后才能继续切回云端。
         waitForConfiguration(provider: "llama", wire: "local",
                              model: "local:builtin-qwen3.5-2b-q4_k_m")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "enabled == true"), object: cloud)], timeout: 5), .completed)
+            predicate: NSPredicate(format: "enabled == true"), object: provider)], timeout: 5), .completed)
         assertInlineSelection("本地模型", capture: "primary-model-inline-bundled-local-selected")
 
+        provider.tap()
+        app.buttons["ai-provider-deepseek"].tap()
         cloud.tap()
-        waitForConfiguration(provider: "remote", wire: "responses", model: "test-model")
+        waitForConfiguration(provider: "remote", wire: "responses", model: "deepseek-flash")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "enabled == true"), object: local)], timeout: 5), .completed)
-        assertInlineSelection("云端模型", capture: "primary-model-inline-cloud-restored")
+            predicate: NSPredicate(format: "enabled == true"), object: provider)], timeout: 5), .completed)
+        assertInlineSelection("DeepSeek Flash", capture: "primary-model-inline-cloud-restored")
         #else
         throw XCTSkip("仅在 Debug 模拟器使用随包 Qwen、独立账号和真实配置链")
         #endif

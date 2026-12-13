@@ -288,9 +288,9 @@ struct AIAssistantView: View {
                             maximumHeight: max(100, viewportSize.height - safeAreaInsets.top - safeAreaInsets.bottom - 68),
                             selectedModel: model.selectedRemote != nil && model.selectedRemote?.model == nil
                                 ? "所属设备未提供配置" : model.settings.displayName,
-                            selectedModelID: model.settings.model,
-                            isLocalModel: model.settings.isLocalModel,
+                            selectedModelID: model.selectedRemote.map { $0.model ?? "" } ?? model.settings.model,
                             allowLocalModel: model.selectedRemote == nil,
+                            desktopSession: ["mac", "windows"].contains(model.selectedRemote?.deviceSlot ?? ""),
                             changingModelSource: model.changingModelSource,
                             selectedEffort: model.selectedRemote != nil && model.selectedRemote?.model == nil
                                 ? "unavailable" : model.settings.effectiveReasoningEffort,
@@ -323,6 +323,7 @@ struct AIAssistantView: View {
                             },
                             clear: { showActions = false; confirmClear = true }
                         )
+                        .id(model.selectedRemote?.id ?? model.selected)
                         .padding(.top, 54).padding(.trailing, 14)
                         .transition(.scale(scale: 0.96, anchor: .topTrailing).combined(with: .opacity))
                     }
@@ -1452,8 +1453,8 @@ private struct AIActionPanel: View {
     let maximumHeight: CGFloat
     let selectedModel: String
     let selectedModelID: String
-    let isLocalModel: Bool
     let allowLocalModel: Bool
+    let desktopSession: Bool
     let changingModelSource: Bool
     let selectedEffort: String
     let supportedReasoningEfforts: [String]
@@ -1467,7 +1468,20 @@ private struct AIActionPanel: View {
     let selectPolicy: (String) -> Void
     let selectModel: (String) -> Void
     let clear: () -> Void
-    private var modelIDs: [String] { AIModelSettings.cloudModels }
+    // Browsing is local to this popup. Only a model tap can change the
+    // session, and the active checkmark always follows its confirmed model.
+    @State private var browsing: AIModelSettings.ModelProvider?
+    private var active: AIModelSettings.ModelProvider? { AIModelSettings.provider(for: selectedModelID) }
+    private var provider: AIModelSettings.ModelProvider? { browsing ?? active }
+    private var providers: [AIModelSettings.ModelProvider] {
+        if desktopSession {
+            // A desktop Codex thread retains its original credential binding.
+            return AIModelSettings.cloudProviders.filter { $0.route == active?.route }
+        }
+        return AIModelSettings.cloudProviders + (allowLocalModel ? [AIModelSettings.localProvider] : [])
+    }
+    private var choosingAnotherProvider: Bool { browsing != nil && browsing != active }
+    private var modelIDs: [String] { provider?.models ?? [] }
     private func modelTitle(_ id: String) -> String {
         var settings = AIModelSettings()
         settings.selectModel(id)
@@ -1476,6 +1490,7 @@ private struct AIActionPanel: View {
     @State private var expandedSection: Section?
 
     private enum Section: Equatable {
+        case provider
         case model
         case effort
         case policy
@@ -1483,17 +1498,42 @@ private struct AIActionPanel: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
-            // 模型来源与思考强度使用同一内联展开交互，点选后直接保存。
-            // 本地权重随包提供；此入口不再创建设置 sheet、文件管理或应用确认页。
-            expandableAction(title: "主模型", value: changingModelSource ? "正在切换…" : selectedModel,
-                             image: "cpu", section: .model, enabled: canChangeModel)
+            expandableAction(title: "模型提供商", value: provider?.title ?? "未提供",
+                             image: "building.2", section: .provider, enabled: canChangeModel && !providers.isEmpty)
+                .accessibilityIdentifier("ai-provider-settings")
+            if expandedSection == .provider {
+                optionGroup(identifier: "ai-provider-menu") {
+                    ForEach(providers) { group in
+                        option(group.title, selected: active == group) {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                browsing = group
+                                expandedSection = .model
+                            }
+                        }
+                        .accessibilityIdentifier("ai-provider-" + group.id)
+                    }
+                    if desktopSession {
+                        Text("切换到其他模型线路需在电脑上新建对话。")
+                            .font(AppTypography.metadata)
+                            .foregroundStyle(AppAppearance.secondary)
+                            .padding(.horizontal, 14)
+                    }
+                }
+                .disabled(!canChangeModel)
+            }
+            Divider().padding(.leading, 42)
+            expandableAction(title: "主模型",
+                             value: changingModelSource ? "正在切换…" : (choosingAnotherProvider ? "请选择型号" : selectedModel),
+                             image: "cpu", section: .model, enabled: canChangeModel && provider != nil)
             .accessibilityIdentifier("ai-primary-model-settings")
             if expandedSection == .model {
                 optionGroup(identifier: "ai-primary-model-menu") {
-                    // The row is shared; only offer routes supported by the current backend.
                     ForEach(modelIDs, id: \.self) { id in
-                        option(modelTitle(id), selected: selectedModelID == id) { selectModel(id) }
-                            .accessibilityIdentifier("ai-primary-model-" + id)
+                        let local = id.hasPrefix("local:")
+                        option(local ? "本地模型" : modelTitle(id), selected: selectedModelID == id) {
+                            if selectedModelID != id { selectModel(id) }
+                        }
+                        .accessibilityIdentifier("ai-primary-model-" + (local ? "local" : id))
                     }
                     if modelIDs.contains(AIModelSettings.particleFreeModel) {
                         Text("免费额度有限，可能限流；不会自动改用付费线路。")
@@ -1503,20 +1543,16 @@ private struct AIActionPanel: View {
                             .padding(.horizontal, 14)
                             .padding(.bottom, 6)
                     }
-                    if allowLocalModel {
-                        option("本地模型", selected: isLocalModel) { selectModel("local:" + AILocalModelStore.bundledPrimaryID) }
-                            .accessibilityIdentifier("ai-primary-model-local")
-                    }
                 }
                 .disabled(!canChangeModel)
             }
             Divider().padding(.leading, 42)
             expandableAction(
                 title: "思考强度",
-                value: effortTitle(selectedEffort),
+                value: choosingAnotherProvider ? "选择型号后设置" : effortTitle(selectedEffort),
                 image: "sparkles",
                 section: .effort,
-                enabled: canChangeEffort
+                enabled: canChangeEffort && !choosingAnotherProvider
             )
             if expandedSection == .effort {
                 optionGroup(identifier: "ai-effort-menu") {
@@ -1571,6 +1607,10 @@ private struct AIActionPanel: View {
             .overlay(RoundedRectangle(cornerRadius: AppAppearance.popupCornerRadius(14)).strokeBorder(AppAppearance.popupBorder, lineWidth: AppAppearance.popupBorderWidth))
             .shadow(color: AppAppearance.popupShadow, radius: 16, y: 6)
             .accessibilityElement(children: .contain)
+            .onChange(of: selectedModelID) { _ in browsing = nil }
+            .onChange(of: changingModelSource) { changing in
+                if !changing && choosingAnotherProvider { browsing = nil; expandedSection = nil }
+            }
             .accessibilityIdentifier("ai-action-panel")
             .frame(maxHeight: maximumHeight, alignment: .top)
     }
@@ -1584,6 +1624,7 @@ private struct AIActionPanel: View {
     ) -> some View {
         Button {
             withAnimation(.easeOut(duration: 0.14)) {
+                browsing = nil
                 expandedSection = expandedSection == section ? nil : section
             }
         } label: {

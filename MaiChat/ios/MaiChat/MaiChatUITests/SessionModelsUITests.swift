@@ -4,7 +4,7 @@ import Foundation
 
 /// Owned HTTP/1.1 fixtures use the native Responses wire for every cloud provider.
 /// Provider-specific synthetic keys catch accidental route/key fallback without a real account.
-private final class SessionModelHTTPFixture: @unchecked Sendable {
+final class SessionModelHTTPFixture: @unchecked Sendable {
     enum Provider: String {
         case glm, deepseek, openrouter
 
@@ -103,6 +103,108 @@ private final class SessionModelHTTPFixture: @unchecked Sendable {
 }
 
 final class SessionModelsUITests: XCTestCase {
+    @MainActor private func openProvider(_ group: String, in app: XCUIApplication) {
+        let provider = app.buttons["ai-provider-settings"]
+        let panel = app.descendants(matching: .any)["ai-action-panel"]
+        if !provider.isHittable { panel.swipeDown() }
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        let row = app.buttons["ai-provider-" + group]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        // SwiftUI can expose a partially clipped option as hittable even
+        // when its center lands outside the menu on a landscape phone.
+        for _ in 0..<4 where !panel.frame.contains(row.frame.insetBy(dx: 1, dy: 1)) {
+            if row.frame.minY < panel.frame.minY { panel.swipeDown() }
+            else { panel.swipeUp() }
+        }
+        XCTAssertTrue(panel.frame.contains(row.frame.insetBy(dx: 1, dy: 1)))
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+    }
+
+    @MainActor private func revealModel(_ model: String, in app: XCUIApplication) {
+        if app.buttons["ai-primary-model-" + model].exists { return }
+        let group: String
+        switch model {
+        case "deepseek-flash", "deepseek-v4-pro": group = "deepseek"
+        case "glm-5.4", "glm-5.3-flash": group = "glm"
+        case "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5": group = "claude"
+        case "particle-ai/particle-1:free": group = "particle"
+        default: return XCTFail("Unknown test model")
+        }
+        openProvider(group, in: app)
+    }
+
+    @MainActor
+    func testProviderFiltersModelsBeforeCommittingSelection() throws {
+        continueAfterFailure = false
+        let glm = try SessionModelHTTPFixture(provider: .glm)
+        let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
+        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
+            "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launch(); defer { app.terminate() }
+        let config = app.staticTexts["primary-ui-session-configuration"]
+        XCTAssertTrue(config.waitForExistence(timeout: 30))
+        XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"))
+        let provider = app.buttons["ai-provider-settings"]
+        let model = app.buttons["ai-primary-model-settings"]
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        app.buttons["更多"].tap()
+        XCTAssertTrue(provider.waitForExistence(timeout: 4))
+        XCTAssertEqual(provider.value as? String, "DeepSeek")
+        XCTAssertLessThan(provider.frame.minY, model.frame.minY)
+        capture("provider-summary")
+        model.tap()
+        XCTAssertTrue(app.buttons["ai-primary-model-deepseek-flash"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["ai-primary-model-deepseek-v4-pro"].exists)
+        XCTAssertFalse(app.buttons["ai-primary-model-anthropic/claude-opus-5.5"].exists)
+        provider.tap()
+        let claude = app.buttons["ai-provider-claude"]
+        XCTAssertTrue(claude.waitForExistence(timeout: 4))
+        for name in ["openai", "glm", "deepseek", "particle", "local"] {
+            XCTAssertTrue(app.buttons["ai-provider-" + name].exists)
+        }
+        capture("provider-list")
+        claude.tap()
+        let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
+        XCTAssertTrue(fable.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["ai-primary-model-anthropic/claude-opus-5.5"].exists)
+        XCTAssertFalse(app.buttons["ai-primary-model-deepseek-flash"].exists)
+        XCTAssertFalse(app.buttons["ai-primary-model-particle-ai/particle-1:free"].exists)
+        XCTAssertEqual(model.value as? String, "请选择型号")
+        capture("provider-claude")
+        XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.55)).tap()
+        XCTAssertTrue(provider.waitForNonExistence(timeout: 4))
+        app.buttons["更多"].tap()
+        XCTAssertEqual(provider.value as? String, "DeepSeek")
+        provider.tap()
+        app.buttons["ai-provider-openai"].tap()
+        XCTAssertTrue(app.buttons["ai-primary-model-gpt-6.1-sol"].waitForExistence(timeout: 4))
+        XCTAssertFalse(fable.exists)
+        provider.tap()
+        app.buttons["ai-provider-claude"].tap()
+        fable.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Claude Fable 5.2"), object: model)],
+            timeout: 12), .completed)
+        XCTAssertEqual(provider.value as? String, "Claude")
+        XCTAssertTrue((config.value as? String ?? "").contains("model:anthropic/claude-fable-5.2;"))
+        capture("provider-confirmed")
+        XCTAssertTrue(openrouter.requests().isEmpty && glm.requests().isEmpty && deepseek.requests().isEmpty)
+    }
+
     @MainActor
     func testRemoteOwnerConfigurationAndScopedReceipts() throws {
         continueAfterFailure = false
@@ -146,7 +248,7 @@ final class SessionModelsUITests: XCTestCase {
         let config = app.staticTexts["primary-ui-session-configuration"]
         XCTAssertTrue(config.waitForExistence(timeout: 30))
         XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"))
-        app.buttons["更多"].tap(); app.buttons["ai-primary-model-settings"].tap()
+        app.buttons["更多"].tap(); openProvider("particle", in: app)
         let menu = app.descendants(matching: .any)["ai-action-panel"]
         let entry = app.buttons["ai-primary-model-particle-ai/particle-1:free"]
         if entry.exists && !entry.isHittable { menu.swipeUp() }
@@ -208,7 +310,7 @@ final class SessionModelsUITests: XCTestCase {
         func chooseModel(_ model: String) {
             if !app.descendants(matching: .any)["ai-action-panel"].exists { app.buttons["更多"].tap() }
             let item = app.buttons["ai-primary-model-" + model]
-            if !item.exists { app.buttons["ai-primary-model-settings"].tap() }
+            revealModel(model, in: app)
             let panel = app.descendants(matching: .any)["ai-action-panel"]
             // SwiftUI may report an offscreen row's frame as zero. Start at
             // the visible top and use short, low-velocity drags without inertia.
@@ -343,7 +445,7 @@ final class SessionModelsUITests: XCTestCase {
                 predicate: NSPredicate(format: "enabled == true"), object: control)], timeout: 10), .completed)
             control.tap()
         }
-        app.buttons["更多"].tap(); tapPanel(app.buttons["ai-primary-model-settings"])
+        app.buttons["更多"].tap(); openProvider("claude", in: app)
         let choice = app.buttons["ai-primary-model-" + model]
         XCTAssertTrue(choice.waitForExistence(timeout: 5)); tapPanel(choice)
         let config = app.staticTexts["primary-ui-session-configuration"]
@@ -379,7 +481,7 @@ final class SessionModelsUITests: XCTestCase {
             app.buttons["更多"].tap()
         }
         // The same ordinary panel must still offer the original three choices for DeepSeek.
-        tapPanel(app.buttons["ai-primary-model-settings"])
+        openProvider("deepseek", in: app)
         tapPanel(app.buttons["ai-primary-model-deepseek-flash"])
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:
             NSPredicate(format: "value CONTAINS %@", "model:deepseek-flash;"), object: config)],
@@ -404,6 +506,7 @@ final class SessionModelsUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
+        app.launchEnvironment["MAICHAT_FIXTURE_ORIENTATION"] = "left"
         app.launch(); defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 30))
         let configured = app.staticTexts["primary-ui-session-configuration"]
@@ -413,7 +516,7 @@ final class SessionModelsUITests: XCTestCase {
         let more = app.buttons["更多"]
         XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
         let settings = app.buttons["ai-primary-model-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5)); settings.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5)); openProvider("claude", in: app)
         let panel = app.descendants(matching: .any)["ai-action-panel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(panel.frame.maxY, app.frame.maxY + 1)
@@ -421,12 +524,13 @@ final class SessionModelsUITests: XCTestCase {
         let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
         if !fable.isHittable { panel.swipeUp() }
         XCTAssertTrue(fable.isHittable, "Fable must be reachable in the cloud-model menu")
+        openProvider("local", in: app)
         let local = app.buttons["ai-primary-model-local"]
         if !local.isHittable { panel.swipeUp() }
         XCTAssertTrue(local.isHittable, "Last model must be reachable by scrolling inside the viewport")
         let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); capture.name = "landscape-model-menu-scroll-last-option"; capture.lifetime = .keepAlways; add(capture)
         let clear = app.buttons["清空当前对话"]
-        if !clear.isHittable { panel.swipeUp() }
+        if !clear.isHittable || clear.frame.midY > panel.frame.maxY { panel.swipeUp() }
         XCTAssertTrue(clear.isHittable, "Bottom action must be reachable inside the panel")
         XCTAssertLessThanOrEqual(clear.frame.maxY, app.frame.maxY + 1)
         let bottom = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); bottom.name = "landscape-model-menu-bottom"; bottom.lifetime = .keepAlways; add(bottom)
@@ -481,7 +585,7 @@ final class SessionModelsUITests: XCTestCase {
         func chooseModel(_ model: String) {
             openPanel()
             let item = app.buttons["ai-primary-model-" + model]
-            if !item.exists { app.buttons["ai-primary-model-settings"].tap() }
+            revealModel(model, in: app)
             if !item.isHittable { app.descendants(matching: .any)["ai-action-panel"].swipeUp() }
             XCTAssertTrue(item.waitForExistence(timeout: 5)); XCTAssertTrue(item.isHittable); item.tap()
         }

@@ -452,7 +452,7 @@ private enum IMToolTimelineUITestFixture {
 
 #if targetEnvironment(simulator)
 // 只在自有UI夹具显式请求时用公开scene API切换方向；不依赖模拟器重力传感器。
-private struct OwnedSceneOrientationFixture: UIViewRepresentable {
+struct OwnedSceneOrientationFixture: UIViewRepresentable {
     final class Marker: UIView {
         private var requested = false
         override func didMoveToWindow() {
