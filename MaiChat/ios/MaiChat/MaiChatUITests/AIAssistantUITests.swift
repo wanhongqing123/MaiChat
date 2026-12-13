@@ -6870,6 +6870,25 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(app.buttons["完成"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
         XCTAssertEqual(waitUntilNotHittable(app.buttons["新对话"]), .completed)
+
+        // New conversation opens the device's native MaiAgent composer directly.
+        app.buttons["对话列表"].tap()
+        XCTAssertTrue(app.buttons["新对话"].waitForExistence(timeout: 3))
+        let create = app.buttons.matching(NSPredicate(
+            format: "label == '新对话' AND NOT (identifier BEGINSWITH 'ai-conversation-')"
+        )).firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 3))
+        // SwiftUI exposes the entire inset as the button's accessibility frame.
+        // Touch the visible pencil at the trailing edge of the header.
+        let title = app.staticTexts["对话"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: drawer.frame.maxX - 36, dy: title.frame.midY)
+        ).tap()
+        XCTAssertEqual(waitUntilNotHittable(create), .completed)
+        XCTAssertFalse(app.buttons["Codex 对话"].exists)
+        XCTAssertFalse(app.buttons["MaiAgent 对话"].exists)
+        XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout: 3))
     }
 
     func testPermissionUsesCompactMenuWithoutModelSettingsEntry() throws {

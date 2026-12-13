@@ -1,3 +1,4 @@
+#include "storage/LocalMessageDatabase.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopSessionDatabaseUseCheck.h"
 #include "ui/UiPalette.h"
@@ -157,21 +158,10 @@ QString agentDatabasePath(const QString& ownerUserId) {
     return root.isEmpty() ? QString() : QDir(root).filePath(QStringLiteral("agent.db"));
 }
 
-DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
-    const QString& databasePath, QWidget* parent, DesktopAgentStorageOpener opener, int progressDelayMs) {
+// Both storage callers use the same cancellable worker and delayed dialog.
+template <typename Result, typename Opener>
+static Result prepareStorage(const QString& databasePath, QWidget* parent, Opener opener, int progressDelayMs) {
     if (databasePath.isEmpty()) return {nullptr, QStringLiteral("无法确定本地会话保存位置。"), false};
-    if (!opener)
-        opener = [](const QString& path, const MaiSqliteStoreOpenOptions& options)
-            -> MaiResult<std::unique_ptr<MaiSessionStore>> {
-            const auto selected = maiCurrentSessionDatabasePath(path.toStdString());
-            if (!selected) return selected.error();
-            // Only the current store participates in ownership checks. A legacy App may keep
-            // its separate old database open; it is not a source for this startup.
-            const auto inUse = checkDesktopSessionDatabaseUse(MaiFilePath::fromUtf8(selected.value()));
-            if (inUse) return inUse;
-            return makeMaiCurrentSessionStore(path.toStdString(), options);
-        };
-
     StoragePreparationDialog progress(parent);
     auto canceled = std::make_shared<std::atomic_bool>(false);
     progress.setCancelHandler([&] {
@@ -193,7 +183,7 @@ DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
                 : QStringLiteral("正在准备本地会话…"));
         }, Qt::QueuedConnection);
     };
-    QFutureWatcher<std::shared_ptr<DesktopAgentStoragePreparationResult>> watcher;
+    QFutureWatcher<std::shared_ptr<Result>> watcher;
     QEventLoop loop;
     QObject::connect(&watcher, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
     QTimer delay;
@@ -202,7 +192,7 @@ DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
         if (!watcher.isFinished()) progress.show();
     });
     watcher.setFuture(QtConcurrent::run([databasePath, opener = std::move(opener), options, canceled] {
-        auto result = std::make_shared<DesktopAgentStoragePreparationResult>();
+        auto result = std::make_shared<Result>();
         auto opened = opener(databasePath, options);
         if (!opened) {
             result->error = opened.error().code() == MaiErrorCode::Busy
@@ -229,4 +219,33 @@ DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
     delay.stop();
     progress.hide();
     return std::move(*watcher.result());
+}
+
+DesktopMessageStorageResult prepareDesktopMessageStorage(const QString& path, QWidget* parent) {
+    return prepareStorage<DesktopMessageStorageResult>(path, parent,
+        [](const QString& file, const MaiSqliteStoreOpenOptions& options)
+            -> MaiResult<std::unique_ptr<LocalMessageDatabase>> {
+            if (options.isCanceled())
+                return MaiError::make(MaiErrorCode::Canceled, "Startup storage preparation was canceled");
+            auto messages = std::make_unique<LocalMessageDatabase>(file);
+            if (!messages->isOpen())
+                return MaiError::make(MaiErrorCode::Internal, "Local IM history could not be opened or migrated");
+            return messages;
+        }, 200);
+}
+
+DesktopAgentStoragePreparationResult prepareDesktopAgentStorage(
+    const QString& databasePath, QWidget* parent, DesktopAgentStorageOpener opener, int progressDelayMs) {
+    if (!opener)
+        opener = [](const QString& path, const MaiSqliteStoreOpenOptions& options)
+            -> MaiResult<std::unique_ptr<MaiSessionStore>> {
+            const auto selected = maiCurrentSessionDatabasePath(path.toStdString());
+            if (!selected) return selected.error();
+            // Only the current store participates in ownership checks. A legacy App may keep
+            // its separate old database open; it is not a source for this startup.
+            const auto inUse = checkDesktopSessionDatabaseUse(MaiFilePath::fromUtf8(selected.value()));
+            if (inUse) return inUse;
+            return makeMaiCurrentSessionStore(path.toStdString(), options);
+        };
+    return prepareStorage<DesktopAgentStoragePreparationResult>(databasePath, parent, std::move(opener), progressDelayMs);
 }

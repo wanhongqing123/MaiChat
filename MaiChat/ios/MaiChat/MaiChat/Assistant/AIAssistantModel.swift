@@ -2317,8 +2317,7 @@ actor AIAssistantBackend {
         return try Self.importDocument(source, into: root.appendingPathComponent("Workspace"))
     }
 
-    // Both engines use the same validation, conversion and file naming. The
-    // caller supplies only its own captured workspace, never the other engine's.
+    // Import into the captured account workspace, independent of a later selection.
     nonisolated static func importDocument(_ source: URL, into workspace: URL) throws -> AIImportedFile {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -2366,8 +2365,7 @@ actor AIAssistantBackend {
         return try Self.importVideo(source, into: root.appendingPathComponent("Workspace"))
     }
 
-    // Both engines use the same validation, conversion and file naming. The
-    // caller supplies only its own captured workspace, never the other engine's.
+    // Import into the captured account workspace, independent of a later selection.
     nonisolated static func importVideo(_ source: URL, into workspace: URL) throws -> AIImportedFile {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }

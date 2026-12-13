@@ -1550,7 +1550,7 @@ void LoginDialogTest::windowCodexBridgeCannotAdoptReplacementLoginAcquirer() {
     auth.adoptApprovedSession(server.approvedSession(), [&](bool ok, const QString&) { adopted = ok; });
     QTRY_VERIFY_WITH_TIMEOUT(adopted, 5000);
     RemoteIMApplication remote(auth.authenticatedUserId(), std::make_unique<FakeRemoteIMClient>());
-    MainWindow window(remote, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    MainWindow window(remote);
     QVERIFY(!window.createCodexCredentialBridge("deepseek", 17));
     const auto publish = [&](const DesktopAuthClient::AccountModelKeysResult& result) {
         if (result.sessionIdentity == auth.authenticatedSessionIdentity()) window.setAccountModelKeysResult(result);

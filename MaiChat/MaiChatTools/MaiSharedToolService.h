@@ -21,7 +21,7 @@ class MaiSharedToolService : public std::enable_shared_from_this<MaiSharedToolSe
 public:
     MaiSharedToolService(std::unique_ptr<MaiToolRegistry> tools, std::shared_ptr<void> hostLifetime = {});
     ~MaiSharedToolService();
-    static const std::vector<std::string>& codexToolNames();
+    static const std::vector<std::string>& accountToolNames();
     std::vector<MaiSharedToolSpec> codexSpecs(const std::string& model = {}) const;
     // 自研 Agent 的普通声明和执行仍使用原工具合同，代理只借用同一实例。
     // 它的原权限执行器继续准入，原 Agent 析构不销毁账号共享工具状态。

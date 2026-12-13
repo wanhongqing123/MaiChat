@@ -74,7 +74,6 @@
 		4C86EAFE404AF67E31CE9CBB /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91FF912AF9143D67795C97B /* DiagnosticLog.swift */; };
 		4D5C692662551DEA7F8CE433 /* MaiVideoCircleModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEC5B18391DFD3ED641C749A /* MaiVideoCircleModel.swift */; };
 		4EC464B3132940FDA0A9151C /* MaiCloudDriveImageThumbnail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30F17AFF99114AFE91C59540 /* MaiCloudDriveImageThumbnail.swift */; };
-		4F6A05DD74AAAE38BAF8A795 /* AICodexBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35532396D7B70F81185918A /* AICodexBackend.swift */; };
 		523851CFD4281968BC40232D /* CloudImagePagerUITestFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE680399025BF6064EE4D1F6 /* CloudImagePagerUITestFixtures.swift */; };
 		53565B38F2B1AFED1003A884 /* MaiPortraitPhotoProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 245C057A28FAF775D0A497E4 /* MaiPortraitPhotoProcessor.swift */; };
 		53B9770E67E991F4040855DA /* AICreatorMessageProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BF36240DD67CACE7D7D315 /* AICreatorMessageProjection.swift */; };
@@ -116,7 +115,6 @@
 		8E3D3EFEF9D6534F7FC3EE79 /* ConversationMessageMenuHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1B5BC313F5831BB4CD86EF /* ConversationMessageMenuHost.swift */; };
 		9032311C79468BE8D517F4ED /* MaiCloudDriveModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41EEBD50557FEDE54CCA64F9 /* MaiCloudDriveModel.swift */; };
 		91722667D29CD5A82A3A2E00 /* AIAssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C319AE871235F0F7386CF383 /* AIAssistantView.swift */; };
-		92BBC43AE1AA69BC8D38F019 /* AICodexConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 585A12BEB20C16401AD4B2E0 /* AICodexConversationView.swift */; };
 		93BBAAF780BEE3360548B277 /* MaiLocalMediaPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D8AD58B83B7A86314F546A /* MaiLocalMediaPager.swift */; };
 		93E798F4D764E580785DAD8C /* browser_server.cpython-314.pyc in Resources */ = {isa = PBXBuildFile; fileRef = 52E444CA42F7D206AD959C8E /* browser_server.cpython-314.pyc */; };
 		9647FC458C5CF43214B64E71 /* LocalChatHistoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */; };
@@ -125,7 +123,7 @@
 		9CEE6443CEA6DFF1F20AAF48 /* RemoteIMAppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F4570F9254D92809B25F35 /* RemoteIMAppState.swift */; };
 		9D0563575F319BE5C4DEBEB6 /* TencentIMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74D63C0AABABA134584A252 /* TencentIMClient.swift */; };
 		9DDF6058569A37168A92CE16 /* MarkdownInlinePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E44FB9662BBDE70CAC7DDA /* MarkdownInlinePresentation.swift */; };
-		9E06DA3BFEB3857DCD5B2191 /* CodexMobileUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94878FEE8FF3121148C36776 /* CodexMobileUITests.swift */; };
+		9E06DA3BFEB3857DCD5B2191 /* CreatorMessageBoundaryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */; };
 		9EF853C23CC0121860279D06 /* SocialLoginUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAB7CB3554291BE63987EC07 /* SocialLoginUITests.swift */; };
 		9FD29D53802DE5CBE1EE82D0 /* browser_server.py in Resources */ = {isa = PBXBuildFile; fileRef = 31ADCC02AABA0DDD6C858475 /* browser_server.py */; };
 		A0787EEE0051E9674B39C7C0 /* PhoneAccountLoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9289D6B36E7E744EA1D6D196 /* PhoneAccountLoginView.swift */; };
@@ -198,7 +196,6 @@
 		EDA65553ACBB02C464075669 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1435B66AEF9C0CE769E12FE7 /* AppAppearance.swift */; };
 		F0D9326831C7925F6C4FC5D6 /* DiagnosticLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E85A5C5C020900B2D0178B0A /* DiagnosticLogTests.swift */; };
 		F2DBC42A698B4D28950F6DA3 /* SessionModelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2CFE217EEE7E7CF0CC8DDF /* SessionModelsUITests.swift */; };
-		F3C9F15C908D8240433D7F9B /* AICodexConversationModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91E442B1E8B6A74F1825F4DC /* AICodexConversationModel.swift */; };
 		F5418DE3092242A1E77BD638 /* MaiCloudDriveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F2675F0F73004CB0E64EF24 /* MaiCloudDriveClient.swift */; };
 		F6872878C23C1B83C4CDFC28 /* MaiAccountProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96C8AF4A3B38EE7F6C29E03 /* MaiAccountProfile.swift */; };
 		FAD12F3B075B482C9B841D13 /* AIOutgoingMessagePump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */; };
@@ -325,7 +322,6 @@
 		52E444CA42F7D206AD959C8E /* browser_server.cpython-314.pyc */ = {isa = PBXFileReference; path = "browser_server.cpython-314.pyc"; sourceTree = "<group>"; };
 		54414E908C459EF659BD48AD /* MobilePhotoTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePhotoTools.swift; sourceTree = "<group>"; };
 		5581AF6F742B813887C927BF /* AIAssistantModel+UITesting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AIAssistantModel+UITesting.swift"; sourceTree = "<group>"; };
-		585A12BEB20C16401AD4B2E0 /* AICodexConversationView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AICodexConversationView.swift; sourceTree = "<group>"; };
 		5897033F54602274C5F58A4A /* RemoteDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnosticsView.swift; sourceTree = "<group>"; };
 		58C5F7FC7D5E65C5F1F3D849 /* AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPreferences.swift; sourceTree = "<group>"; };
 		59C1F4DABEBD721F3CB32385 /* LocalChatHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalChatHistoryStoreTests.swift; sourceTree = "<group>"; };
@@ -371,9 +367,8 @@
 		8F61CFA51E87A9791A0ECB26 /* MarkdownInlineStyling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownInlineStyling.swift; sourceTree = "<group>"; };
 		91C089D3C5D222B69986D04F /* RemoteDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDiagnostics.swift; sourceTree = "<group>"; };
 		91C18CACCCB44B8CA9D004A9 /* AliyunRealtimeSpeechRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AliyunRealtimeSpeechRecognizer.swift; sourceTree = "<group>"; };
-		91E442B1E8B6A74F1825F4DC /* AICodexConversationModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AICodexConversationModel.swift; sourceTree = "<group>"; };
 		9289D6B36E7E744EA1D6D196 /* PhoneAccountLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAccountLoginView.swift; sourceTree = "<group>"; };
-		94878FEE8FF3121148C36776 /* CodexMobileUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CodexMobileUITests.swift; sourceTree = "<group>"; };
+		94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CreatorMessageBoundaryUITests.swift; sourceTree = "<group>"; };
 		94C41D820ED78119CDF742EC /* AIMobileSMSInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMobileSMSInbox.swift; sourceTree = "<group>"; };
 		96C6084AAC26D9F252151972 /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
 		975D1B034E3ED14E787A9284 /* MasterChatStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasterChatStateTests.swift; sourceTree = "<group>"; };
@@ -396,7 +391,6 @@
 		B01DEFD318C6FB127528D6F0 /* AIAssistantTextDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAssistantTextDecoder.swift; sourceTree = "<group>"; };
 		B09E1DD2B5884DA6AA947C4D /* SarasaFixedSC-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SarasaFixedSC-Regular.ttf"; sourceTree = "<group>"; };
 		B3430B039E16E694276340FC /* AccountCodeCooldownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountCodeCooldownTests.swift; sourceTree = "<group>"; };
-		B35532396D7B70F81185918A /* AICodexBackend.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AICodexBackend.swift; sourceTree = "<group>"; };
 		B46FF11070D2B398B608D67B /* BrowserUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserUITestFixture.swift; sourceTree = "<group>"; };
 		B50DFFBE34DBDEC32CFF76D2 /* MaiChat-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MaiChat-Bridging-Header.h"; sourceTree = "<group>"; };
 		B5711C22CDFDA05345598D84 /* MaiChatHttpTransport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = MaiChatHttpTransport.cpp; sourceTree = "<group>"; };
@@ -558,7 +552,7 @@
 				7B3BB5B39FF593766914E334 /* ScreenFrameArchiveUITests.swift */,
 				DAB7CB3554291BE63987EC07 /* SocialLoginUITests.swift */,
 				660A8D8471A610ABC4AB7BB5 /* Fixtures */,
-				94878FEE8FF3121148C36776 /* CodexMobileUITests.swift */,
+				94878FEE8FF3121148C36776 /* CreatorMessageBoundaryUITests.swift */,
 			);
 			path = MaiChatUITests;
 			sourceTree = "<group>";
@@ -776,9 +770,6 @@
 				CE8BB3C88041916FBCDAFDD7 /* AIOutgoingMessagePayload.swift */,
 				FA14CC3E1AF3D98A3EE97569 /* AIOutgoingMessagePump.swift */,
 				5C07C2B302990738D962237F /* Views */,
-				B35532396D7B70F81185918A /* AICodexBackend.swift */,
-				91E442B1E8B6A74F1825F4DC /* AICodexConversationModel.swift */,
-				585A12BEB20C16401AD4B2E0 /* AICodexConversationView.swift */,
 			);
 			path = Assistant;
 			sourceTree = "<group>";
@@ -1003,7 +994,6 @@
 			buildPhases = (
 				5620A17D1585B6F7E5231221 /* [CP] Check Pods Manifest.lock */,
 				FF8236E8DE97989BDFBD9493 /* Build MaiAgent */,
-				41FCC78C697F94FDA3308E89 /* Build CodexAgent */,
 				AC6ECB119E2A73D2BBDAE0EC /* Sources */,
 				3D122CAA634FBFB42F650CDF /* Resources */,
 				8E103EF7F186558DF147E3F6 /* Frameworks */,
@@ -1115,25 +1105,6 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-resources.sh\"\n";
 			showEnvVarsInLog = 0;
-		};
-		41FCC78C697F94FDA3308E89 /* Build CodexAgent */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-			);
-			name = "Build CodexAgent";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "bash \"$PROJECT_DIR/scripts/build-mobile-codex.sh\"";
 		};
 		5620A17D1585B6F7E5231221 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1422,9 +1393,6 @@
 				19E85AD53A94BD7E9DF9A1B5 /* SpeechRecognizing.swift in Sources */,
 				9D0563575F319BE5C4DEBEB6 /* TencentIMClient.swift in Sources */,
 				865303D314A23F16D52058CE /* TencentSpeechRecognizer.swift in Sources */,
-				4F6A05DD74AAAE38BAF8A795 /* AICodexBackend.swift in Sources */,
-				F3C9F15C908D8240433D7F9B /* AICodexConversationModel.swift in Sources */,
-				92BBC43AE1AA69BC8D38F019 /* AICodexConversationView.swift in Sources */,
 				24BE0D4C1D14C75F7E264734 /* AIMobileSharedToolEnvironment.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1449,7 +1417,7 @@
 				F2DBC42A698B4D28950F6DA3 /* SessionModelsUITests.swift in Sources */,
 				2BB7EC458B8370713722836F /* ScreenFrameArchiveUITests.swift in Sources */,
 				9EF853C23CC0121860279D06 /* SocialLoginUITests.swift in Sources */,
-				9E06DA3BFEB3857DCD5B2191 /* CodexMobileUITests.swift in Sources */,
+				9E06DA3BFEB3857DCD5B2191 /* CreatorMessageBoundaryUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1486,7 +1454,6 @@
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
 					"$(SRCROOT)/../../Presentation/Markdown",
 					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-					"$(SRCROOT)/../../../CodexAgent/codex-rs/maichat-agent/include",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1558,7 +1525,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 262;
+				CURRENT_PROJECT_VERSION = 263;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1784,7 +1751,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 262;
+				CURRENT_PROJECT_VERSION = 263;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1825,7 +1792,6 @@
 					"$(SRCROOT)/../../../MaiAgent/third_party/curl/include",
 					"$(SRCROOT)/../../Presentation/Markdown",
 					"$(SRCROOT)/../../../MaiAgent/third_party/md4c",
-					"$(SRCROOT)/../../../CodexAgent/codex-rs/maichat-agent/include",
 				);
 				INFOPLIST_FILE = MaiChat/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

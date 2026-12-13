@@ -31,6 +31,7 @@ class AgentSessionList final : public QWidget {
     Q_OBJECT
 
 public:
+    explicit AgentSessionList(QWidget* parent = nullptr);
     explicit AgentSessionList(AgentController& controller, QWidget* parent = nullptr);
     ~AgentSessionList() override;
 

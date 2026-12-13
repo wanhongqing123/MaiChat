@@ -141,33 +141,3 @@ final class AIMobileSharedToolEnvironment: @unchecked Sendable {
     }
     func revoke() { current?.revoke(); current = nil }
 }
-
-// Supplier credentials use the installed MaiChat account cache/service. No
-// login token, Codex auth.json or environment-variable fallback is consulted.
-let aiMobileCodexCredentialResolver: maichat_codex_routed_credential_callback = {
-    generation, bindingBytes, bindingCount, refresh, output, capacity, written, rawContext in
-    written?.pointee = 0
-    guard let rawContext, let bindingBytes, let output, let written,
-          bindingCount > 0, bindingCount <= 128, refresh <= 1, !Thread.isMainThread else { return 2 }
-    let context = Unmanaged<AIMobileSharedCallbackContext>.fromOpaque(rawContext).takeUnretainedValue()
-    guard context.isCurrent, generation == context.generation else { return 2 }
-    let provider = String(decoding: UnsafeBufferPointer(start: bindingBytes, count: bindingCount), as: UTF8.self)
-    guard ["glm", "deepseek", "openrouter", "openai"].contains(provider) else { return 2 }
-    if refresh == 1 || AICloudCredentialStore.shared.apiKey(provider).isEmpty {
-        let result = AIMobileSharedResponse(), finished = DispatchSemaphore(value: 0)
-        let task = Task.detached {
-            let refreshed = (try? await AICloudCredentialSync.refreshAccountModelKeysIfAvailable()) == true
-            if result.put(refreshed ? "yes" : "no") { finished.signal() }
-        }
-        guard finished.wait(timeout: .now() + .seconds(20)) == .success,
-              result.take() == "yes" else { result.abandon(); task.cancel(); return 1 }
-    }
-    let key = AICloudCredentialStore.shared.apiKey(provider)
-    let data = Array(key.utf8)
-    guard context.isCurrent, generation == context.generation else { return 2 }
-    guard !data.isEmpty, data.count <= capacity, data.count <= 4096,
-          !data.contains(where: { $0 < 32 || $0 == 127 }) else { return 1 }
-    data.withUnsafeBufferPointer { if let base = $0.baseAddress { output.update(from: base, count: $0.count) } }
-    written.pointee = data.count
-    return 0
-}

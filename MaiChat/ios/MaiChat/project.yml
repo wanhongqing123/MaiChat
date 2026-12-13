@@ -7,9 +7,9 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../Presentation/Markdown $(SRCROOT)/../../../MaiAgent/third_party/md4c
-    # Match the checked-in Xcode settings; build260 shares the Creator surface across both local sources.
+    # Match the checked-in Xcode settings; the mobile application embeds only MaiAgent.
     MARKETING_VERSION: "4.0.4"
-    CURRENT_PROJECT_VERSION: "262"
+    CURRENT_PROJECT_VERSION: "263"
 targets:
   MaiChat:
     type: application
@@ -30,9 +30,6 @@ targets:
     preBuildScripts:
       - name: Build MaiAgent
         script: bash "$PROJECT_DIR/scripts/build-mobile-agent.sh"
-        basedOnDependencyAnalysis: false
-      - name: Build CodexAgent
-        script: bash "$PROJECT_DIR/scripts/build-mobile-codex.sh"
         basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Bundle Primary Model
@@ -57,7 +54,7 @@ targets:
         INFOPLIST_FILE: MaiChat/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: MaiChat/MaiChat-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../../MaiAgent/third_party/curl/include $(SRCROOT)/../../../CodexAgent/codex-rs/maichat-agent/include
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../../MaiAgent/third_party/curl/include
         OTHER_LDFLAGS: >-
           $(inherited) $(DERIVED_FILE_DIR)/libMaiMobileAgent.a
           $(DERIVED_FILE_DIR)/MobileAgentAdapter-$(PLATFORM_NAME)-graphics/libmaichat_ffplay_hosted.dylib

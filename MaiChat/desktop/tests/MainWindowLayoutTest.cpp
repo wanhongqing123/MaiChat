@@ -1,3 +1,5 @@
+#include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopAccountModelClient.h"
 #include <QToolButton>
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
@@ -328,7 +330,8 @@ private slots:
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
-    void agentSessionSwitchReusesTheExistingPage();
+    void desktopOnlyOpensNativeThreads();
+    void accountKeysStayInMemoryAndRespectRevocation();
     void codexCreationMenuUsesTheSharedCatalogAndCanCancel();
     void sourcePageSurvivesUnrelatedRegistrarRefresh();
     void registrarRefreshDiscardsADifferentAccountSourcePage();
@@ -357,13 +360,11 @@ private slots:
     void conversationPreviewUsesPlainMarkdown_data();
     void conversationPreviewUsesPlainMarkdown();
     void composerUsesEmbeddedIconSendAction();
-    void sessionBindingReplacesIndependentReplySuggestions();
+    void commandButtonStaysAvailableWithoutLegacyBinding();
     void exposesResizableSplitters();
     void agentConversationListUsesResizableSplitter();
     void localSessionCreationLivesInTheDeviceHeader_data();
     void localSessionCreationLivesInTheDeviceHeader();
-    void agentAccountsUseDistinctDefaultStorage();
-    void agentSessionDeletionUsesChineseProductDialog();
     void remoteSessionLifecycleUsesProductDialogsAndOwnerRoute();
     void compactSplittersKeepDragTargets_data();
     void compactSplittersKeepDragTargets();
@@ -403,16 +404,6 @@ private slots:
     void settingsAvatarSurvivesNetworkLossAfterRestart();
     void settingsAvatarLoadsRealProfileUrl();
     void settingsLogoutRequiresConfirmationAndCallsHandler();
-    void agentSettingsUseInlineActionsWithoutModelDialog();
-    void agentReasoningEffortKeepsConversation();
-    void agentReasoningEffortBeforeFirstSessionKeepsDeepSeek();
-    void agentAccountKeysUpdateModelWithoutSavingSecrets();
-    void transientModelKeyFailurePreservesConfiguredSession();
-    void agentDeepSeekKeyAloneConfiguresMainModel();
-    void fableEffortMenuUpdatesTheRealSession_data();
-    void fableEffortMenuUpdatesTheRealSession();
-    void agentModelFailureRefreshesWithoutDialog();
-    void delayedModelCredentialsApplyOnlyToTheRequestedSession();
     void leftNavigationRailIsResizableAndWider();
     void navigationIconsSitNearTopEdge();
     void cloudDriveNavigationUsesMainPageInRequestedOrder();
@@ -2260,7 +2251,7 @@ void MainWindowLayoutTest::composerUsesEmbeddedIconSendAction() {
 
 // Session binding is the sole assistant entry; selecting it never invokes the
 // retired independent suggestion model or submits the current IM draft.
-void MainWindowLayoutTest::sessionBindingReplacesIndependentReplySuggestions() {
+void MainWindowLayoutTest::commandButtonStaysAvailableWithoutLegacyBinding() {
     ScopedNotificationSettings settings;
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* fake = client.get();
@@ -2278,36 +2269,15 @@ void MainWindowLayoutTest::sessionBindingReplacesIndependentReplySuggestions() {
     auto* binding = window.findChild<QPushButton*>(QStringLiteral("composerSessionBindingButton"));
     auto* command = window.findChild<QPushButton*>(QStringLiteral("composerCommandButton"));
     QVERIFY(editor != nullptr);
-    QVERIFY(binding && command);
+    QVERIFY(!binding && command);
     for (const auto& retired : {"aiReplyButton", "aiReplyHint", "replySuggestionBar", "replySuggestionController",
                                 "naturalReplySuggestion", "casualReplySuggestion", "professionalReplySuggestion"})
         QVERIFY(window.findChild<QObject*>(QString::fromLatin1(retired)) == nullptr);
-    QCOMPARE(binding->parentWidget(), editor);
-    QTRY_VERIFY(binding->x() + binding->width() <= command->x());
-    QVERIFY(!binding->icon().isNull());
-    // Inspect the actual resource-backed glyph, including SVG rasterization;
-    // a stylesheet palette cannot neutralize colors embedded in an SVG.
-    const QImage bindingIcon = binding->icon().pixmap(binding->iconSize()).toImage();
-    bool hasBindingInk = false;
-    for (int y = 0; y < bindingIcon.height(); ++y) {
-        for (int x = 0; x < bindingIcon.width(); ++x) {
-            const QColor pixel = bindingIcon.pixelColor(x, y);
-            if (pixel.alpha() < 32) continue;
-            hasBindingInk = true;
-            QVERIFY2(qAbs(pixel.red() - pixel.green()) <= 2 &&
-                     qAbs(pixel.green() - pixel.blue()) <= 2,
-                     "Session binding SVG must use neutral ink");
-        }
-    }
-    QVERIFY(hasBindingInk);
+    QCOMPARE(command->parentWidget(), editor);
+    QVERIFY(command->isVisible());
+    QVERIFY(editor->rect().contains(command->geometry()));
     const QString draft = QStringLiteral("Owned draft stays in this conversation.");
     editor->setPlainText(draft);
-    QTimer::singleShot(0, &window, [&] {
-        auto* picker = window.findChild<QDialog*>(QStringLiteral("imSessionBindingDialog"));
-        QVERIFY(picker);
-        picker->reject();
-    });
-    binding->click();
     QCOMPARE(editor->toPlainText(), draft);
     QVERIFY(fake->lastText().isEmpty());
     app.selectPeer(QStringLiteral("other-user"));
@@ -2441,7 +2411,7 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
     QVERIFY(handle != nullptr);
     if (name == QStringLiteral("agentContentSplitter")) {
         auto* leftDivider = window.findChild<QWidget*>(QStringLiteral("agentSessionHeaderDivider"));
-        auto* localHeader = window.findChild<QWidget*>(QStringLiteral("agentHeader"));
+        auto* localHeader = window.findChild<QWidget*>(QStringLiteral("conversationSourceHeader"));
         auto* entries = window.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
         auto* remoteHeader = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeader"));
         auto* remoteDivider = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeaderDivider"));
@@ -2536,10 +2506,41 @@ void MainWindowLayoutTest::agentConversationListUsesResizableSplitter() {
     QVERIFY(splitter->sizes().at(0) != before);
 }
 
+namespace {
+class OwnedProtocolPageSource final : public MaiConversationSource {
+public:
+    EventHandler handler;
+    MaiConversationScope scope;
+    std::uint64_t sequence = 0;
+    int closes = 0;
+    MaiConversationCapabilities capabilities() const override {
+        MaiConversationCapabilities value;
+        value.send = true;
+        return value;
+    }
+    void open(const MaiConversationScope& value, EventHandler receive) override {
+        scope = value;
+        handler = std::move(receive);
+        sequence = 0;
+        handler({scope, ++sequence, capabilities()});
+    }
+    void dispatch(MaiConversationCommand) override {}
+    void close() override {
+        ++closes;
+        handler = {};
+    }
+    void body(const std::string& value) {
+        MaiConversationMessage message;
+        message.id = "owned-original-message";
+        message.parts.push_back({"owned-original-part", MaiConversationPartKind::Text, value});
+        if (handler) handler({scope, ++sequence, std::move(message)});
+    }
+};
+}  // namespace
 void MainWindowLayoutTest::agentCaptureStopEntryLivesAboveBothConversationPanes() {
     RemoteIMApplication app("creation-public-capture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
-    auto* panel = window.findChild<AgentChatPanel*>();
+    auto* panel = window.findChild<ConversationSourceView*>();
     auto* splitter = window.findChild<QSplitter*>(QStringLiteral("agentContentSplitter"));
     auto* bar = window.findChild<QWidget*>(QStringLiteral("agentScreenCaptureStatus"));
     QVERIFY(panel && splitter);
@@ -2598,33 +2599,22 @@ void MainWindowLayoutTest::agentCommonCaptureStopSurvivesSessionAndOwnerPageChan
     QVERIFY(label->text().contains(QStringLiteral("本机")));
     QCOMPARE(control.parent(), nullptr);
 
-    auto* controller = window.activeAgentController();
     auto* list = window.findChild<AgentSessionList*>();
-    auto* panel = window.findChild<AgentChatPanel*>();
-    QVERIFY(controller && list && panel);
-    const QString first = controller->createSession(workspace.path());
-    const QString second = controller->createSession(workspace.path());
-    QVERIFY(!first.isEmpty() && !second.isEmpty());
-    list->refresh();
-    auto* rows = list->findChild<QListWidget*>();
-    QVERIFY(rows);
-    const auto clickLocal = [&](const QString& id) {
-        for (int row = 0; row < rows->count(); ++row) {
-            auto* item = rows->item(row);
-            if (item->data(Qt::UserRole).toString() != id) continue;
-            rows->scrollToItem(item);
-            QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, rows->visualItemRect(item).center());
-            return true;
-        }
-        return false;
-    };
-    QVERIFY(clickLocal(first));
-    auto* editor = panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
+    auto* panel = window.findChild<ConversationSourceView*>();
+    QVERIFY(list && panel);
+    auto* stack = qobject_cast<QStackedWidget*>(panel->parentWidget());
+    QVERIFY(stack);
+    auto* editor = panel->findChild<QTextEdit*>(QStringLiteral("conversationSourceComposer"));
     QVERIFY(editor);
+    const auto select = [&](const char* id) {
+        panel->setSource(std::make_shared<OwnedProtocolPageSource>(), {"codex", owner.toStdString(), id});
+        stack->setCurrentWidget(panel);
+    };
+    select("first");
     editor->setPlainText(QStringLiteral("first local draft remains private"));
-    QVERIFY(clickLocal(second));
+    select("second");
     editor->setPlainText(QStringLiteral("second local draft remains private"));
-    QVERIFY(clickLocal(first));
+    select("first");
     QCOMPARE(editor->toPlainText(), QStringLiteral("first local draft remains private"));
     QCOMPARE(window.findChild<QWidget*>(QStringLiteral("agentScreenCaptureStatus")), bar.data());
     QVERIFY(bar->isVisible());
@@ -2636,7 +2626,7 @@ void MainWindowLayoutTest::agentCommonCaptureStopSurvivesSessionAndOwnerPageChan
         [](const QString&, const QByteArray&, const QJsonObject&,
            DesktopSessionSyncCoordinator::Completion completion) {
             QTimer::singleShot(0, [completion = std::move(completion)] { completion({}, {}); });
-        }, [&] { return window.activeAgentController(); });
+        }, []() -> AgentController* { return nullptr; });
     window.setSessionSyncCoordinator(&coordinator);
     const QJsonObject remote{{QStringLiteral("id"), QStringLiteral("owned-remote-fixture")},
                             {QStringLiteral("title"), QStringLiteral("Owned remote fixture")},
@@ -2659,9 +2649,9 @@ void MainWindowLayoutTest::agentCommonCaptureStopSurvivesSessionAndOwnerPageChan
     QTest::mouseClick(stop, Qt::LeftButton);
     QTRY_COMPARE(probe->stops.load(), 1);
     QTRY_VERIFY(!control.isStopping() && !control.captureState().capturing && !control.captureState().workerRunning);
-    QVERIFY(clickLocal(first));
+    select("first");
     QCOMPARE(editor->toPlainText(), QStringLiteral("first local draft remains private"));
-    QVERIFY(clickLocal(second));
+    select("second");
     QCOMPARE(editor->toPlainText(), QStringLiteral("second local draft remains private"));
     {
         std::lock_guard<std::mutex> lock(probe->mutex);
@@ -2671,13 +2661,10 @@ void MainWindowLayoutTest::agentCommonCaptureStopSurvivesSessionAndOwnerPageChan
     control.refresh();
     QTRY_VERIFY(bar->isVisible() && stop->isEnabled());
 
-    // This existing setter really rebuilds the local/remote owner pages. Draft
-    // retention across that older destructive API is not changed here; the new
-    // process-level control and public bar must remain the same live objects.
-    QPointer<AgentChatPanel> oldPanel = panel;
+    // Registrar refresh keeps the same native source and process-level stop control.
+    QPointer<ConversationSourceView> oldPanel = panel;
     window.setMediaServiceAccessProvider({});
-    QVERIFY(oldPanel.isNull());
-    QVERIFY(window.findChild<AgentChatPanel*>());
+    QCOMPARE(window.findChild<ConversationSourceView*>(), oldPanel.data());
     QVERIFY(bar);
     QCOMPARE(window.findChild<QWidget*>(QStringLiteral("agentScreenCaptureStatus")), bar.data());
     QCOMPARE(window.findChildren<QWidget*>(QStringLiteral("agentScreenCaptureStatus")).size(), 1);
@@ -2752,37 +2739,85 @@ void MainWindowLayoutTest::ordinaryImSwitchMeasuresItsOwnRenderingPath() {
     }
 }
 
-namespace {
-class OwnedProtocolPageSource final : public MaiConversationSource {
-public:
-    EventHandler handler;
-    MaiConversationScope scope;
-    std::uint64_t sequence = 0;
-    int closes = 0;
-    MaiConversationCapabilities capabilities() const override {
-        MaiConversationCapabilities value;
-        value.send = true;
-        return value;
+void MainWindowLayoutTest::accountKeysStayInMemoryAndRespectRevocation() {
+    RemoteIMApplication app("credential-fixture", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    const auto provider = window.accountModelKeyProvider();
+    const QString value = QUuid::createUuid().toString();
+    window.setAccountModelKeys({{"deepseek", value}});
+    QCOMPARE(provider("deepseek"), value);
+    DesktopAuthClient::AccountModelKeysResult update;
+    update.status = DesktopAuthClient::AccountModelKeysStatus::Transient;
+    window.setAccountModelKeysResult(update);
+    QCOMPARE(provider("deepseek"), value);
+    update.status = DesktopAuthClient::AccountModelKeysStatus::Denied;
+    window.setAccountModelKeysResult(update);
+    QVERIFY(provider("deepseek").isEmpty());
+    QSettings settings;
+    for (const auto& key : settings.allKeys()) QVERIFY(settings.value(key).toString() != value);
+}
+
+void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
+    // Exercise the production loader with the actual packaged library and helper.
+    // The owned account never submits a turn or obtains a supplier credential.
+    if (!qEnvironmentVariableIsSet("MAICHAT_TEST_PACKAGED_CREATOR")) QSKIP("Requires packaged layout");
+    const auto owner = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto root = accountAgentDirectory(owner);
+    QVERIFY(!root.isEmpty() && !QFileInfo::exists(root));
+    const auto cleanup = qScopeGuard([root] {
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(root) || QDir(root).removeRecursively(), 5000);
+    });
+    RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    window.setAccountModelCredentialAcquirer([](const QString&, const std::atomic<bool>&) { return false; });
+    window.resize(1160, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.findChild<QPushButton*>("agentNavButton")->click();
+    auto* backend = window.findChild<DesktopCodexBackend*>();
+    auto* source = window.findChild<ConversationSourceView*>();
+    QVERIFY(backend && source);
+    QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
+    QVERIFY(source->identity().conversationId.empty());
+    auto* create = window.findChild<QPushButton*>("agentLocalCreateSessionButton");
+    QVERIFY(create && create->isVisible());
+    const auto newSession = [&] {
+        QTimer::singleShot(0, &window, [] {
+            auto* popup = QApplication::activePopupWidget();
+            QVERIFY(popup);
+            auto* item = popup->findChild<QToolButton*>("messageActionPopupItem");
+            if (!item) popup->close();
+            QVERIFY(item);
+            item->click();
+        });
+        create->click();
+    };
+    newSession();
+    QTRY_VERIFY_WITH_TIMEOUT(!source->identity().conversationId.empty(), 15000);
+    const auto first = source->identity();
+    QCOMPARE(first.backendId, std::string("codex"));
+    QCOMPARE(first.accountId, owner.toStdString());
+    auto* editor = source->findChild<QTextEdit*>("conversationSourceComposer");
+    QVERIFY(editor);
+    editor->setPlainText("owned draft");
+    newSession();
+    QTRY_VERIFY_WITH_TIMEOUT(source->identity().conversationId != first.conversationId, 15000);
+    QVERIFY(editor->toPlainText().isEmpty());
+    auto* rows = window.findChild<QListWidget*>("agentSessionEntries");
+    QVERIFY(rows);
+    QTRY_COMPARE_WITH_TIMEOUT(rows->count(), 3, 10000);
+    for (int index = 1; index < rows->count(); ++index) {
+        if (rows->item(index)->data(Qt::UserRole + 10).toString().toStdString() == first.conversationId)
+            QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, rows->visualItemRect(rows->item(index)).center());
     }
-    void open(const MaiConversationScope& value, EventHandler receive) override {
-        scope = value;
-        handler = std::move(receive);
-        sequence = 0;
-        handler({scope, ++sequence, capabilities()});
-    }
-    void dispatch(MaiConversationCommand) override {}
-    void close() override {
-        ++closes;
-        handler = {};
-    }
-    void body(const std::string& value) {
-        MaiConversationMessage message;
-        message.id = "owned-original-message";
-        message.parts.push_back({"owned-original-part", MaiConversationPartKind::Text, value});
-        if (handler) handler({scope, ++sequence, std::move(message)});
-    }
-};
-}  // namespace
+    QTRY_COMPARE_WITH_TIMEOUT(source->identity().conversationId, first.conversationId, 15000);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("owned draft"));
+    QVERIFY(!window.findChild<AgentController*>());
+    QVERIFY(!QFileInfo::exists(agentDatabasePath(owner)));
+    const auto capture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR");
+    QVERIFY(window.grab().save(capture));
+}
+
 void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     const QString owner = QStringLiteral("codex-menu-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -2796,7 +2831,7 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
         QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(),3000);
     });
     RemoteIMApplication app(owner,std::make_unique<FakeRemoteIMClient>());
-    MainWindow window(app,0,{},{},nullptr,nullptr,makeMaiMemoryStore());
+    MainWindow window(app);
     QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
     auto* create = window.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
     QVERIFY(create);
@@ -2814,17 +2849,18 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
         QCOMPARE(offered,DesktopAccountModelClient::supportedModels());
         inspected = true;
     };
-    QTimer::singleShot(0, &window, [&] {
-        auto* menu = QApplication::activePopupWidget();
-        QVERIFY(menu);
-        const auto close = qScopeGuard([menu] { menu->close(); });
-        auto items = menu->findChildren<QToolButton*>(QStringLiteral("messageActionPopupItem"));
-        QCOMPARE(items.size(), 2);
-        QCOMPARE(items[0]->text(), QStringLiteral("MaiAgent 对话"));
-        QCOMPARE(items[1]->text(), QStringLiteral("Codex 对话"));
-        QTimer::singleShot(0, &window, inspectModels);
-        items[1]->click();
-    });
+    QVERIFY(!window.findChild<AgentController*>());
+    QVERIFY(!window.findChild<AgentChatPanel*>());
+    auto* list = window.findChild<AgentSessionList*>();
+    QVERIFY(list);
+    list->setCodexSessions({{"thread-one", "first", "model"}, {"thread-two", "second", "model"}});
+    auto* rows = list->findChild<QListWidget*>();
+    QVERIFY(rows);
+    QCOMPARE(rows->count(), 3);
+    QCOMPARE(rows->item(0)->data(Qt::UserRole + 3).toString(), QStringLiteral("local"));
+    QCOMPARE(rows->item(0)->data(Qt::UserRole + 5).toInt(), 2);
+    QCOMPARE(rows->item(1)->data(Qt::UserRole + 10).toString(), QStringLiteral("thread-one"));
+    QTimer::singleShot(0, &window, inspectModels);
     create->click();
     QTRY_VERIFY(inspected);
     auto* source = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
@@ -2845,7 +2881,7 @@ void MainWindowLayoutTest::sourcePageSurvivesUnrelatedRegistrarRefresh() {
         QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(), 3000);
     });
     RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
-    MainWindow window(app, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    MainWindow window(app);
     auto* view = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
     QVERIFY(view);
     auto source = std::make_shared<OwnedProtocolPageSource>();
@@ -2881,7 +2917,7 @@ void MainWindowLayoutTest::registrarRefreshDiscardsADifferentAccountSourcePage()
         QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(canonical) || QDir(canonical).removeRecursively(), 3000);
     });
     RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
-    MainWindow window(app, 0, {}, {}, nullptr, nullptr, makeMaiMemoryStore());
+    MainWindow window(app);
     QPointer<ConversationSourceView> old =
         window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
     QVERIFY(old);
@@ -2894,122 +2930,6 @@ void MainWindowLayoutTest::registrarRefreshDiscardsADifferentAccountSourcePage()
     QVERIFY(current);
     QVERIFY(current->identity().accountId.empty());
     QVERIFY(!current->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView")));
-}
-
-void MainWindowLayoutTest::agentSessionSwitchReusesTheExistingPage() {
-    ScopedMessageHeaderFont productFonts;
-    QTemporaryDir workspace;
-    QVERIFY(workspace.isValid());
-    const QString owner = QStringLiteral("switch-fixture-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    const QString accountHash =
-        QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
-    const QString accountRoot = QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(accountHash));
-    QVERIFY(QDir().mkpath(accountRoot));
-    const QStringList ids{QStringLiteral("ses_window_switch_a"), QStringLiteral("ses_window_switch_b"),
-                          QStringLiteral("ses_window_switch_c")};
-    {
-        auto opened = makeMaiSqliteStore(QDir(accountRoot).filePath(QStringLiteral("agent.db")).toStdString());
-        QVERIFY(opened);
-        auto store = std::move(opened.value());
-        for (int sessionIndex = 0; sessionIndex < ids.size(); ++sessionIndex) {
-            MaiSession session;
-            session.id = ids[sessionIndex].toStdString();
-            session.title = QStringLiteral("本地回归会话 %1").arg(sessionIndex + 1).toStdString();
-            session.directory = workspace.path().toStdString();
-            session.created = session.updated = 100 + sessionIndex;
-            store->putSession(session);
-            for (int index = 0; index < 40; ++index) {
-                MaiMessage message;
-                message.id = QStringLiteral("msg_%1_%2")
-                                 .arg(ids[sessionIndex])
-                                 .arg(index, 4, 10, QLatin1Char('0'))
-                                 .toStdString();
-                message.role = index % 2 ? MaiRole::Assistant : MaiRole::User;
-                message.created = message.completed = index + 1;
-                const QString body =
-                    message.role == MaiRole::User
-                        ? QStringLiteral("请查看这个本地回归结果 %1").arg(index)
-                        : QStringLiteral("## 已完成检查 %1\n\n").arg(index) +
-                              QStringLiteral("这段长正文用于检查会话切换，包含 **格式化文字** 与 `code`。\n\n")
-                                  .repeated(8) +
-                              QStringLiteral(
-                                  "| 检查项 | 结果 |\n| --- | --- |\n| 消息隔离 | 通过 |\n| 历史内容 | 保留 |\n");
-                message.parts.push_back({"prt_" + message.id, MaiTextPart{body.toStdString()}, index + 1});
-                if (message.role == MaiRole::Assistant)
-                    for (int toolIndex = 0; toolIndex < 12; ++toolIndex) {
-                        MaiToolPart tool;
-                        tool.callId = "call_" + message.id + "_" + std::to_string(toolIndex);
-                        tool.tool = "shell";
-                        tool.input = R"({"command":"local fixture"})";
-                        tool.output = std::string(4096, 'x');
-                        tool.state = MaiToolState::Completed;
-                        message.parts.push_back({tool.callId, std::move(tool), index + 1});
-                    }
-                store->putMessage(session.id, message);
-            }
-        }
-        QVERIFY(!store->lastWriteError().hasError());
-    }
-    {
-        RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
-        MainWindow window(app);
-        window.resize(1300, 850);
-        window.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&window));
-        auto* navigation = window.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
-        auto* panel = window.findChild<AgentChatPanel*>();
-        auto* sessionList = window.findChild<AgentSessionList*>();
-        auto* rows = sessionList ? sessionList->findChild<QListWidget*>() : nullptr;
-        QVERIFY(navigation && panel && rows);
-        navigation->click();
-        const auto clickSession = [&](const QString& id) {
-            for (int row = 0; row < rows->count(); ++row) {
-                auto* item = rows->item(row);
-                if (item->data(Qt::UserRole).toString() != id) continue;
-                rows->scrollToItem(item);
-                QTest::mouseClick(rows->viewport(), Qt::LeftButton, Qt::NoModifier, rows->visualItemRect(item).center(),
-                                  0);
-                return true;
-            }
-            return false;
-        };
-        QVERIFY(clickSession(ids[0]));
-        QCoreApplication::processEvents();
-        QPointer<ConversationMessageView> original;
-        const QString lastId = QStringLiteral("msg_%1_0039").arg(ids[0]);
-        // Common rows expose actions through their leased host menu, not the
-        // removed agentQuoteAction button. Observe the actual retained body.
-        const auto findOriginal = [&] {
-            for (auto* widget : panel->findChildren<QWidget*>())
-                if (auto* row = dynamic_cast<ConversationMessageView*>(widget))
-                    if (row->isVisible() && row->logicalMessageId() == lastId) original = row;
-            return !original.isNull();
-        };
-        QTRY_VERIFY_WITH_TIMEOUT(findOriginal(), 5000);
-        QVERIFY(clickSession(ids[1]));
-        QCoreApplication::processEvents();
-        QVERIFY(clickSession(ids[2]));
-        QCoreApplication::processEvents();
-        QElapsedTimer timer;
-        timer.start();
-        QVERIFY(clickSession(ids[0]));
-        const qint64 clickUs = timer.nsecsElapsed() / 1000;
-        QCoreApplication::processEvents();
-        qInfo("main_window_switch_fixture click_us=%lld first_paint_us=%lld", clickUs, timer.nsecsElapsed() / 1000);
-        QCOMPARE(panel->sessionId(), ids[0]);
-        QVERIFY(original && original->isVisible());
-        const QString output = qEnvironmentVariable("MAICHAT_SESSION_SWITCH_CAPTURE_DIR");
-        if (!output.isEmpty()) {
-            QVERIFY(QDir().mkpath(output));
-            QVERIFY(window.grab().save(QDir(output).filePath(QStringLiteral("session-switch-main-window.png"))));
-        }
-    }
-    // Delete only this freshly generated, canonical fixture account directory.
-    const QString canonical = QFileInfo(accountRoot).canonicalFilePath();
-    const QString allowed = QDir(dataRoot).canonicalPath() + QStringLiteral("/Agent/Accounts/");
-    QVERIFY(!canonical.isEmpty() && canonical.startsWith(allowed) && QFileInfo(canonical).fileName() == accountHash);
-    QVERIFY(QDir(canonical).removeRecursively());
 }
 
 void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader_data() {
@@ -3120,153 +3040,6 @@ void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader() {
     }
 }
 
-void MainWindowLayoutTest::agentAccountsUseDistinctDefaultStorage() {
-    const QString suffix = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString ownerA = QStringLiteral("storage-a-%1").arg(suffix);
-    const QString ownerB = QStringLiteral("storage-b-%1").arg(suffix);
-    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    QVERIFY(!dataRoot.isEmpty());
-    const auto accountRoot = [&dataRoot](const QString& owner) {
-        const QString hash =
-            QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
-        return QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(hash));
-    };
-    const QString rootA = accountRoot(ownerA);
-    const QString rootB = accountRoot(ownerB);
-    QString sessionA;
-    QString sessionB;
-    {
-        RemoteIMApplication app(ownerA, std::make_unique<FakeRemoteIMClient>());
-        MainWindow window(app);
-        auto* panel = window.findChild<AgentChatPanel*>();
-        QVERIFY(panel);
-        panel->openSession();
-        sessionA = panel->sessionId();
-        QVERIFY(!sessionA.isEmpty());
-        auto* controller = window.findChild<AgentController*>();
-        QVERIFY(controller);
-        MaiSession session;
-        QVERIFY(controller->agent().getSession(sessionA.toStdString(), session));
-        QCOMPARE(QString::fromStdString(session.directory),
-                 QDir(QDir(rootA).filePath(QStringLiteral("Workspace"))).canonicalPath());
-        const auto selectedStoreA = maiCurrentSessionDatabasePath(QDir(rootA).filePath(QStringLiteral("agent.db")).toUtf8().toStdString());
-    QVERIFY(selectedStoreA);
-    QVERIFY(QFileInfo(QString::fromStdString(selectedStoreA.value())).isFile());
-    }
-    {
-        RemoteIMApplication app(ownerB, std::make_unique<FakeRemoteIMClient>());
-        MainWindow window(app);
-        auto* panel = window.findChild<AgentChatPanel*>();
-        QVERIFY(panel);
-        panel->openSession();
-        sessionB = panel->sessionId();
-        QVERIFY(!sessionB.isEmpty());
-        auto* controller = window.findChild<AgentController*>();
-        QVERIFY(controller);
-        MaiSession session;
-        QVERIFY(controller->agent().getSession(sessionB.toStdString(), session));
-        QCOMPARE(QString::fromStdString(session.directory),
-                 QDir(QDir(rootB).filePath(QStringLiteral("Workspace"))).canonicalPath());
-        const auto selectedStoreB = maiCurrentSessionDatabasePath(QDir(rootB).filePath(QStringLiteral("agent.db")).toUtf8().toStdString());
-    QVERIFY(selectedStoreB);
-    QVERIFY(QFileInfo(QString::fromStdString(selectedStoreB.value())).isFile());
-        QVERIFY(!controller->agent().getSession(sessionA.toStdString(), session));
-    }
-    QVERIFY(sessionA != sessionB);
-    QDir(rootA).removeRecursively();
-    QDir(rootB).removeRecursively();
-}
-
-void MainWindowLayoutTest::agentSessionDeletionUsesChineseProductDialog() {
-    const QString owner = QStringLiteral("delete-dialog-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    const QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    const QString accountHash =
-        QString::fromLatin1(QCryptographicHash::hash(owner.toUtf8(), QCryptographicHash::Sha256).toHex());
-    const QString accountRoot = QDir(dataRoot).filePath(QStringLiteral("Agent/Accounts/%1").arg(accountHash));
-
-    {
-        RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
-        MainWindow window(app);
-        window.resize(1200, 800);
-        window.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&window));
-        auto* navigation = window.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
-        auto* panel = window.findChild<AgentChatPanel*>();
-        auto* list = window.findChild<AgentSessionList*>();
-        auto* controller = window.findChild<AgentController*>();
-        QVERIFY(navigation != nullptr);
-        QVERIFY(panel != nullptr);
-        QVERIFY(list != nullptr);
-        QVERIFY(controller != nullptr);
-        navigation->click();
-        panel->openSession();
-        const QString sessionId = panel->sessionId();
-        QVERIFY(!sessionId.isEmpty());
-        MaiSession session;
-        QVERIFY(controller->agent().getSession(sessionId.toStdString(), session));
-        QVERIFY(session.isUntitled());
-
-        struct DialogState {
-            bool shown = false;
-            QString title;
-            QString body;
-            QString cancel;
-            QString deleteText;
-            bool cancelDefault = false;
-            bool nativeQuestionBox = false;
-            int buttonGap = -1;
-        } state;
-        const auto requestDelete = [&](bool confirm) {
-            state = {};
-            QTimer::singleShot(80, &window, [&] {
-                QWidget* modal = QApplication::activeModalWidget();
-                state.nativeQuestionBox = qobject_cast<QMessageBox*>(modal) != nullptr;
-                auto* dialog = qobject_cast<AppMessageDialog*>(modal);
-                if (dialog == nullptr) return;
-                state.shown = true;
-                auto* title = dialog->findChild<QLabel*>(QStringLiteral("appMessageTitle"));
-                auto* body = dialog->findChild<QLabel*>(QStringLiteral("appMessageBody"));
-                auto* cancel = dialog->findChild<QPushButton*>(QStringLiteral("appMessageCancel"));
-                auto* remove = dialog->findChild<QPushButton*>(QStringLiteral("appMessageDanger"));
-                state.title = title ? title->text() : QString();
-                state.body = body ? body->text() : QString();
-                state.cancel = cancel ? cancel->text() : QString();
-                state.deleteText = remove ? remove->text() : QString();
-                state.cancelDefault = cancel != nullptr && cancel->isDefault();
-                if (cancel != nullptr && remove != nullptr)
-                    state.buttonGap = remove->geometry().left() - cancel->geometry().right() - 1;
-                const QString screenshot = qEnvironmentVariable("MAICHAT_DELETE_DIALOG_SCREENSHOT");
-                if (!confirm && !screenshot.isEmpty()) dialog->grab().save(screenshot);
-                if (confirm && remove)
-                    remove->click();
-                else if (cancel)
-                    cancel->click();
-                else
-                    dialog->reject();
-            });
-            return QMetaObject::invokeMethod(list, "deleteSessionRequested", Qt::DirectConnection,
-                                             Q_ARG(QString, sessionId));
-        };
-
-        QVERIFY(requestDelete(false));
-        QVERIFY(state.shown);
-        QVERIFY(!state.nativeQuestionBox);
-        QCOMPARE(state.title, QStringLiteral("删除对话"));
-        QVERIFY(state.body.contains(QStringLiteral("新对话")));
-        QVERIFY(!state.body.contains(QStringLiteral("New session")));
-        QCOMPARE(state.cancel, QStringLiteral("取消"));
-        QCOMPARE(state.deleteText, QStringLiteral("删除"));
-        QVERIFY(state.cancelDefault);
-        QVERIFY(state.buttonGap >= UiZoom::s(8));
-        QVERIFY(controller->agent().getSession(sessionId.toStdString(), session));
-
-        QVERIFY(requestDelete(true));
-        QVERIFY(state.shown);
-        QTRY_VERIFY(!controller->agent().getSession(sessionId.toStdString(), session));
-    }
-    QDir(accountRoot).removeRecursively();
-}
-
 void MainWindowLayoutTest::remoteSessionLifecycleUsesProductDialogsAndOwnerRoute() {
     const QString owner = QStringLiteral("remote-lifecycle-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
@@ -3286,7 +3059,7 @@ void MainWindowLayoutTest::remoteSessionLifecycleUsesProductDialogsAndOwnerRoute
             if (path == QStringLiteral("session-sync/send")) sent.append(body);
             QTimer::singleShot(0, [completion = std::move(completion)] { completion({}, {}); });
         },
-        [&] { return window.activeAgentController(); }, nullptr, QStringLiteral("mac-install"), QStringLiteral("Mac"));
+        []() -> AgentController* { return nullptr; }, nullptr, QStringLiteral("mac-install"), QStringLiteral("Mac"));
     window.setSessionSyncCoordinator(&coordinator);
     const QJsonObject device{{QStringLiteral("device_slot"), QStringLiteral("ios_phone")},
                              {QStringLiteral("device_name"), QStringLiteral("iPhone")},
@@ -3938,7 +3711,7 @@ void MainWindowLayoutTest::composerResizeCursorClearsAfterPointerLeaves() {
     auto* agentButton = window.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
     QVERIFY(agentButton != nullptr);
     agentButton->click();
-    auto* agentSplitter = window.findChild<QSplitter*>(QStringLiteral("agentMessageComposerSplitter"));
+    auto* agentSplitter = window.findChild<QSplitter*>(QStringLiteral("conversationSourceSplitter"));
     QVERIFY(agentSplitter != nullptr);
     QSplitterHandle* agentHandle = agentSplitter->handle(1);
     QVERIFY(agentHandle != nullptr);
@@ -4797,424 +4570,6 @@ void MainWindowLayoutTest::settingsLogoutRequiresConfirmationAndCallsHandler() {
     QVERIFY(sawConfirm);
     QVERIFY(loggedOut);
     QVERIFY(!button->isEnabled());
-}
-
-void MainWindowLayoutTest::agentSettingsUseInlineActionsWithoutModelDialog() {
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    QVERIFY(window.findChild<QPushButton*>(QStringLiteral("settingsAgentModelButton")) == nullptr);
-    QVERIFY(window.findChild<QDialog*>(QStringLiteral("agentModelDialog")) == nullptr);
-    auto* more = window.findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
-    QVERIFY(more);
-    QTest::mouseClick(more, Qt::LeftButton);
-    auto* actions = window.findChild<QWidget*>(QStringLiteral("agentActionPanel"));
-    QVERIFY(actions && actions->isVisible());
-    QVERIFY(actions->findChild<QPushButton*>(QStringLiteral("agentEffortSection")));
-    QVERIFY(actions->findChild<QPushButton*>(QStringLiteral("agentPolicySection")));
-}
-
-void MainWindowLayoutTest::agentReasoningEffortKeepsConversation() {
-    const QString oldOrganization = QCoreApplication::organizationName();
-    const QString oldApplication = QCoreApplication::applicationName();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatTests"));
-    QCoreApplication::setApplicationName(QStringLiteral("InlineReasoningEffort"));
-    QSettings settings;
-    settings.clear();
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    const QHash<QString, QString> keys = {{QStringLiteral("glm"), QString(40, QLatin1Char('G'))},
-                                          {QStringLiteral("deepseek"), QString(40, QLatin1Char('D'))}};
-    window.setAccountModelKeys(keys);
-    int refreshed = 0;
-    window.setModelKeyRefreshHandler([&] {
-        ++refreshed;
-        QTimer::singleShot(0, &window, [&] { window.setAccountModelKeys(keys); });
-    });
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto* panel = window.findChild<AgentChatPanel*>();
-    QVERIFY(panel != nullptr);
-    panel->openSession();
-    const QString session = panel->sessionId();
-    QVERIFY(!session.isEmpty());
-    auto* draft = panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    auto* view = panel->findChild<MarkdownView*>();
-    QVERIFY(draft && view);
-    draft->setPlainText(QStringLiteral("未发送的草稿"));
-    QTest::qWait(100);
-    view->verticalScrollBar()->setRange(0, 100);
-    view->verticalScrollBar()->setValue(37);
-    QCOMPARE(view->verticalScrollBar()->value(), 37);
-    auto* more = panel->findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
-    QVERIFY(more);
-    QTest::mouseClick(more, Qt::LeftButton);
-    auto* section = panel->findChild<QPushButton*>(QStringLiteral("agentEffortSection"));
-    QVERIFY(section);
-    QTest::mouseClick(section, Qt::LeftButton);
-    auto* option = panel->findChild<QPushButton*>(QStringLiteral("agentEffortOption-max"));
-    QVERIFY(option);
-    QTest::mouseClick(option, Qt::LeftButton);
-    // 强度保存到本会话；账号默认、消息页、草稿和阅读位置都不随之改变。
-    MaiSession configured;
-    auto* controller = window.findChild<AgentController*>();
-    QVERIFY(controller && controller->agent().getSession(session.toStdString(), configured));
-    QCOMPARE(QString::fromStdString(configured.reasoningEffort), QStringLiteral("max"));
-    QVERIFY(!settings.contains(QStringLiteral("agent/reasoningEffort")));
-    QCOMPARE(refreshed, 0);
-    QCOMPARE(window.findChild<AgentChatPanel*>(), panel);
-    QCOMPARE(panel->sessionId(), session);
-    QCOMPARE(draft->toPlainText(), QStringLiteral("未发送的草稿"));
-    QCOMPARE(view->verticalScrollBar()->value(), 37);
-    QVERIFY(window.findChild<QDialog*>(QStringLiteral("agentModelDialog")) == nullptr);
-    QVERIFY(panel->findChild<QPushButton*>(QStringLiteral("agentModelOption-glm-5.4")) != nullptr);
-    QVERIFY(window.findChild<AgentChatPanel*>() == panel);
-    QCOMPARE(panel->sessionId(), session);
-    QCOMPARE(draft->toPlainText(), QStringLiteral("未发送的草稿"));
-    QCOMPARE(view->verticalScrollBar()->value(), 37);
-    settings.clear();
-    QCoreApplication::setOrganizationName(oldOrganization);
-    QCoreApplication::setApplicationName(oldApplication);
-}
-
-void MainWindowLayoutTest::agentReasoningEffortBeforeFirstSessionKeepsDeepSeek() {
-    const QString oldOrganization = QCoreApplication::organizationName();
-    const QString oldApplication = QCoreApplication::applicationName();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatTests"));
-    QCoreApplication::setApplicationName(QStringLiteral("InlineEffortBeforeSession"));
-    QSettings settings;
-    settings.clear();
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    const QHash<QString, QString> keys = {{QStringLiteral("glm"), QString(40, QLatin1Char('G'))},
-                                          {QStringLiteral("deepseek"), QString(40, QLatin1Char('D'))}};
-    window.setAccountModelKeys(keys);
-    window.setModelKeyRefreshHandler([&] { window.setAccountModelKeys(keys); });
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto* panel = window.findChild<AgentChatPanel*>();
-    QVERIFY(panel);
-    QVERIFY(panel->sessionId().isEmpty());
-    auto* editor = panel->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    QVERIFY(editor);
-    const QString draft = QStringLiteral("Unsent first-page draft before selecting effort");
-    editor->setPlainText(draft);
-    QTest::mouseClick(panel->findChild<QPushButton*>(QStringLiteral("agentMoreActions")), Qt::LeftButton);
-    QTest::mouseClick(panel->findChild<QPushButton*>(QStringLiteral("agentEffortSection")), Qt::LeftButton);
-    QTest::mouseClick(panel->findChild<QPushButton*>(QStringLiteral("agentEffortOption-low")), Qt::LeftButton);
-    // 空白页第一次选择即建立自己的会话，不再更改所有会话的全局默认。
-    QVERIFY(!settings.contains(QStringLiteral("agent/reasoningEffort")));
-    QVERIFY(!panel->sessionId().isEmpty());
-    QCOMPARE(editor->toPlainText(), draft);
-    MaiSession session;
-    QVERIFY(window.findChild<AgentController*>()->agent().getSession(panel->sessionId().toStdString(), session));
-    QCOMPARE(QString::fromStdString(session.model), QStringLiteral("deepseek-flash"));
-    QCOMPARE(QString::fromStdString(session.reasoningEffort), QStringLiteral("low"));
-    settings.clear();
-    QCoreApplication::setOrganizationName(oldOrganization);
-    QCoreApplication::setApplicationName(oldApplication);
-}
-
-void MainWindowLayoutTest::agentAccountKeysUpdateModelWithoutSavingSecrets() {
-    const QString originalOrganization = QCoreApplication::organizationName();
-    const QString originalApplication = QCoreApplication::applicationName();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatTests"));
-    QCoreApplication::setApplicationName(QStringLiteral("AccountModelKeys"));
-    QSettings settings;
-    settings.clear();
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-
-    const QHash<QString, QString> accountKeys = {{QStringLiteral("glm"), QString(40, QLatin1Char('G'))},
-                                                 {QStringLiteral("deepseek"), QString(40, QLatin1Char('D'))}};
-    window.setAccountModelKeys(accountKeys);
-    auto* chip = window.findChild<QPushButton*>(QStringLiteral("agentModelChip"));
-    QVERIFY(chip != nullptr);
-    QCOMPARE(chip->text(), QStringLiteral("deepseek-flash"));
-    auto* draft = window.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    QVERIFY(draft != nullptr);
-    draft->setPlainText(QStringLiteral("正在编辑的草稿"));
-    window.setAccountModelKeys(accountKeys);
-    draft = window.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    QVERIFY(draft != nullptr);
-    QCOMPARE(draft->toPlainText(), QStringLiteral("正在编辑的草稿"));
-    settings.sync();
-    QVERIFY(!settings.contains(QStringLiteral("agent/apiKey")));
-    QVERIFY(!settings.contains(QStringLiteral("agent/deepseekApiKey")));
-    QVERIFY(!settings.contains(QStringLiteral("agent/cloudServiceToken")));
-
-    window.setAccountModelKeys({}, QStringLiteral("连接暂时失败"));
-    chip = window.findChild<QPushButton*>(QStringLiteral("agentModelChip"));
-    QVERIFY(chip != nullptr);
-    QCOMPARE(chip->text(), QStringLiteral("deepseek-flash"));
-    QVERIFY(chip->isEnabled());
-    // Revocation is authoritative and must still remove the usable route.
-    window.setAccountModelKeysResult({DesktopAuthClient::AccountModelKeysStatus::Denied, {},
-                                     QStringLiteral("连接暂时失败"), {}});
-    QCOMPARE(chip->text(), QStringLiteral("模型连接失败"));
-    QVERIFY(!chip->isEnabled());
-    settings.clear();
-    QCoreApplication::setOrganizationName(originalOrganization);
-    QCoreApplication::setApplicationName(originalApplication);
-}
-
-void MainWindowLayoutTest::transientModelKeyFailurePreservesConfiguredSession() {
-    const QString previousOrganization = QCoreApplication::organizationName();
-    const QString previousApplication = QCoreApplication::applicationName();
-    const bool previousTestMode = QStandardPaths::isTestModeEnabled();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatCredentialTests"));
-    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    QStandardPaths::setTestModeEnabled(true);
-    const auto restore = qScopeGuard([=] {
-        QSettings ownSettings;
-        ownSettings.clear();
-        QCoreApplication::setOrganizationName(previousOrganization);
-        QCoreApplication::setApplicationName(previousApplication);
-        QStandardPaths::setTestModeEnabled(previousTestMode);
-    });
-    QTemporaryDir workspace;
-    QVERIFY(workspace.isValid());
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("credential-fixture-") +
-                               QUuid::createUuid().toString(QUuid::WithoutBraces), std::move(client));
-    MainWindow window(app);
-    window.setAccountModelKeys({{QStringLiteral("deepseek"), QStringLiteral("synthetic-owned-key")}});
-    auto* controller = window.findChild<AgentController*>();
-    auto* panel = window.findChild<AgentChatPanel*>();
-    QVERIFY(controller && panel);
-    const QString session = controller->createSession(workspace.path());
-    QVERIFY(!session.isEmpty());
-    QVERIFY(controller->setModel(session, QStringLiteral("deepseek-flash")));
-    panel->openSession(session);
-    AgentController::SessionModelConfiguration before;
-    QVERIFY(controller->sessionModelConfiguration(session, before));
-    QVERIFY(before.configured);
-    // A control-plane connection failure says nothing about revocation of an
-    // already usable long-term provider credential. No provider request is sent.
-    window.setAccountModelKeys({}, QStringLiteral("网络连接失败：owned temporary outage"));
-    AgentController::SessionModelConfiguration after;
-    QVERIFY(controller->sessionModelConfiguration(session, after));
-    QCOMPARE(after.model, before.model);
-    QVERIFY2(after.configured, "A temporary refresh failure must retain the working route");
-}
-
-void MainWindowLayoutTest::agentDeepSeekKeyAloneConfiguresMainModel() {
-    const QString originalOrganization = QCoreApplication::organizationName();
-    const QString originalApplication = QCoreApplication::applicationName();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatTests"));
-    QCoreApplication::setApplicationName(QStringLiteral("PartialModelKeys"));
-    QSettings settings;
-    settings.clear();
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    window.setAccountModelKeys({{QStringLiteral("deepseek"), QString(40, QLatin1Char('D'))}});
-    auto* chip = window.findChild<QPushButton*>(QStringLiteral("agentModelChip"));
-    QVERIFY(chip);
-    QCOMPARE(chip->text(), QStringLiteral("deepseek-flash"));
-    QVERIFY(chip->isEnabled());
-    auto* panel = window.findChild<AgentChatPanel*>();
-    QVERIFY(panel);
-    panel->openSession();
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto* more = panel->findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
-    QVERIFY(more);
-    QTest::mouseClick(more, Qt::LeftButton);
-    auto* section = panel->findChild<QPushButton*>(QStringLiteral("agentEffortSection"));
-    QVERIFY(section);
-    QTest::mouseClick(section, Qt::LeftButton);
-    auto* option = panel->findChild<QPushButton*>(QStringLiteral("agentEffortOption-max"));
-    QVERIFY(option);
-    QTest::mouseClick(option, Qt::LeftButton);
-    QCOMPARE(chip->text(), QStringLiteral("deepseek-flash"));
-    QVERIFY(chip->isEnabled());
-    QCOMPARE(window.findChild<AgentChatPanel*>(), panel);
-    QVERIFY(window.findChild<QDialog*>(QStringLiteral("agentModelDialog")) == nullptr);
-    settings.sync();
-    MaiSession configured;
-    QVERIFY(window.findChild<AgentController*>()->agent().getSession(
-        panel->sessionId().toStdString(), configured));
-    QCOMPARE(QString::fromStdString(configured.reasoningEffort), QStringLiteral("max"));
-    QVERIFY(!settings.contains(QStringLiteral("agent/reasoningEffort")));
-    settings.clear();
-    QCoreApplication::setOrganizationName(originalOrganization);
-    QCoreApplication::setApplicationName(originalApplication);
-}
-
-void MainWindowLayoutTest::fableEffortMenuUpdatesTheRealSession_data() {
-    QTest::addColumn<QString>("effort");
-    QTest::newRow("medium") << QStringLiteral("medium");
-    QTest::newRow("xhigh") << QStringLiteral("xhigh");
-}
-
-void MainWindowLayoutTest::fableEffortMenuUpdatesTheRealSession() {
-    QFETCH(QString, effort);
-    const auto previousOrganization = QCoreApplication::organizationName();
-    const auto previousApplication = QCoreApplication::applicationName();
-    const bool previousTestMode = QStandardPaths::isTestModeEnabled();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatFableEffortTests"));
-    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    QStandardPaths::setTestModeEnabled(true);
-    const auto restore = qScopeGuard([previousOrganization, previousApplication, previousTestMode] {
-        QSettings ownSettings;
-        ownSettings.clear();
-        QCoreApplication::setOrganizationName(previousOrganization);
-        QCoreApplication::setApplicationName(previousApplication);
-        QStandardPaths::setTestModeEnabled(previousTestMode);
-    });
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    window.setAccountModelKeys({{QStringLiteral("deepseek"), QString(40, QLatin1Char('D'))},
-                                {QStringLiteral("openrouter"), QString(40, QLatin1Char('O'))}});
-    auto* panel = window.findChild<AgentChatPanel*>();
-    auto* controller = window.findChild<AgentController*>();
-    QVERIFY(panel && controller);
-    panel->openSession();
-    QVERIFY(!panel->sessionId().isEmpty());
-    QVERIFY(controller->setSessionModelConfiguration(panel->sessionId(), QStringLiteral("anthropic/claude-fable-5.2")));
-    panel->refreshModelConfiguration();
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto* agentNavigation = window.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
-    QVERIFY(agentNavigation);
-    QTest::mouseClick(agentNavigation, Qt::LeftButton);
-    QTRY_VERIFY(panel->isVisible());
-    auto* more = panel->findChild<QPushButton*>(QStringLiteral("agentMoreActions"));
-    auto* section = panel->findChild<QPushButton*>(QStringLiteral("agentEffortSection"));
-    QVERIFY(more && section);
-    QTest::mouseClick(more, Qt::LeftButton);
-    QTest::mouseClick(section, Qt::LeftButton);
-    auto* option = panel->findChild<QPushButton*>(QStringLiteral("agentEffortOption-") + effort);
-    QVERIFY(option && option->isVisible());
-    const auto capturePrefix = qEnvironmentVariable("MAICHAT_FABLE_EFFORT_CAPTURE");
-    if (!capturePrefix.isEmpty()) {
-        auto* actions = panel->findChild<QWidget*>(QStringLiteral("agentActionPanel"));
-        QVERIFY(actions && actions->isVisible());
-        for (const auto& value : {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high"),
-                                  QStringLiteral("xhigh"), QStringLiteral("max")}) {
-            auto* visible = panel->findChild<QPushButton*>(QStringLiteral("agentEffortOption-") + value);
-            QVERIFY(visible && visible->isVisible());
-        }
-        QCoreApplication::processEvents();
-        const auto capture = capturePrefix + QLatin1Char('-') + effort;
-        QVERIFY(QDir().mkpath(QFileInfo(capture).absolutePath()));
-        QVERIFY(window.grab().save(capture + QStringLiteral("-window.png")));
-        QVERIFY(actions->grab().save(capture + QStringLiteral("-menu.png")));
-    }
-    QTest::mouseClick(option, Qt::LeftButton);
-    MaiSession configured;
-    QVERIFY(controller->agent().getSession(panel->sessionId().toStdString(), configured));
-    QCOMPARE(QString::fromStdString(configured.model), QStringLiteral("anthropic/claude-fable-5.2"));
-    QCOMPARE(QString::fromStdString(configured.reasoningEffort), effort);
-    QCOMPARE(window.findChild<AgentChatPanel*>(), panel);
-    QCOMPARE(window.findChild<AgentController*>(), controller);
-    QSettings ownSettings;
-    QVERIFY(!ownSettings.contains(QStringLiteral("agent/reasoningEffort")));
-}
-
-void MainWindowLayoutTest::delayedModelCredentialsApplyOnlyToTheRequestedSession() {
-    const QString previousOrganization = QCoreApplication::organizationName();
-    const QString previousApplication = QCoreApplication::applicationName();
-    const bool previousTestMode = QStandardPaths::isTestModeEnabled();
-    QCoreApplication::setOrganizationName(QStringLiteral("MaiChatSessionModelTests"));
-    QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    QStandardPaths::setTestModeEnabled(true);
-    const auto restore = qScopeGuard([previousOrganization, previousApplication, previousTestMode] {
-        QSettings ownSettings;
-        ownSettings.clear();
-        QCoreApplication::setOrganizationName(previousOrganization);
-        QCoreApplication::setApplicationName(previousApplication);
-        QStandardPaths::setTestModeEnabled(previousTestMode);
-    });
-    QSettings settings;
-    settings.setValue(QStringLiteral("agent/model"), QStringLiteral("legacy-model-choice"));
-    settings.sync();
-    QTemporaryDir workspace;
-    QVERIFY(workspace.isValid());
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(
-        QStringLiteral("model-fixture-") + QUuid::createUuid().toString(QUuid::WithoutBraces),
-        std::move(client));
-    MainWindow window(app);
-    window.setAccountModelKeys(
-        {{QStringLiteral("deepseek"), QStringLiteral("fixture-deepseek-key")}});
-    int refreshes = 0;
-    window.setModelKeyRefreshHandler([&] { ++refreshes; });
-    window.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&window));
-    auto* panel = window.findChild<AgentChatPanel*>();
-    auto* controller = window.findChild<AgentController*>();
-    QVERIFY(panel && controller);
-    const QString requestedSession = controller->createSession(workspace.path());
-    const QString subsequentlyVisibleSession = controller->createSession(workspace.path());
-    QVERIFY(!requestedSession.isEmpty() && !subsequentlyVisibleSession.isEmpty());
-    QVERIFY(controller->setModel(requestedSession, QStringLiteral("deepseek-flash")));
-    QVERIFY(controller->setModel(subsequentlyVisibleSession, QStringLiteral("deepseek-flash")));
-    panel->openSession(requestedSession);
-    QVERIFY(QMetaObject::invokeMethod(panel, "modelChangeRequested", Qt::DirectConnection,
-                                      Q_ARG(QString, QStringLiteral("glm-5.3-flash"))));
-    QCOMPARE(refreshes, 1);
-    panel->openSession(subsequentlyVisibleSession);
-    window.setAccountModelKeys(
-        {{QStringLiteral("deepseek"), QStringLiteral("fixture-deepseek-key")},
-         {QStringLiteral("glm"), QStringLiteral("fixture-glm-key")}});
-    MaiSession requested, visible;
-    QVERIFY(controller->agent().getSession(requestedSession.toStdString(), requested));
-    QVERIFY(controller->agent().getSession(subsequentlyVisibleSession.toStdString(), visible));
-    QVERIFY2(requested.model == "glm-5.3-flash" && visible.model == "deepseek-flash",
-             qPrintable(QStringLiteral("Requested session=%1; subsequently visible session=%2")
-                            .arg(QString::fromStdString(requested.model),
-                                 QString::fromStdString(visible.model))));
-    QCOMPARE(panel->sessionId(), subsequentlyVisibleSession);
-    auto* displayed = panel->findChild<QLabel*>(QStringLiteral("agentModelValue"));
-    QVERIFY(displayed);
-    QCOMPARE(displayed->text(), QStringLiteral("deepseek-flash"));
-
-    // A later explicit choice of the current model cancels the pending change.
-    window.setAccountModelKeys(
-        {{QStringLiteral("deepseek"), QStringLiteral("fixture-deepseek-key")}});
-    QVERIFY(QMetaObject::invokeMethod(panel, "modelChangeRequested", Qt::DirectConnection,
-                                      Q_ARG(QString, QStringLiteral("glm-5.3-flash"))));
-    QCOMPARE(refreshes, 2);
-    QVERIFY(QMetaObject::invokeMethod(panel, "modelChangeRequested", Qt::DirectConnection,
-                                      Q_ARG(QString, QStringLiteral("deepseek-flash"))));
-    window.setAccountModelKeys(
-        {{QStringLiteral("deepseek"), QStringLiteral("fixture-deepseek-key")},
-         {QStringLiteral("glm"), QStringLiteral("fixture-glm-key")}});
-    QVERIFY(controller->agent().getSession(subsequentlyVisibleSession.toStdString(), visible));
-    QCOMPARE(QString::fromStdString(visible.model), QStringLiteral("deepseek-flash"));
-    QCOMPARE(displayed->text(), QStringLiteral("deepseek-flash"));
-    settings.sync();
-    QCOMPARE(settings.value(QStringLiteral("agent/model")).toString(),
-             QStringLiteral("legacy-model-choice"));
-}
-
-void MainWindowLayoutTest::agentModelFailureRefreshesWithoutDialog() {
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    RemoteIMApplication app(QStringLiteral("desktop-user"), std::move(client));
-    MainWindow window(app);
-    int retries = 0;
-    window.setModelKeyRefreshHandler([&] { ++retries; });
-    auto* draft = window.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    QVERIFY(draft != nullptr);
-    draft->setPlainText(QStringLiteral("尚未发送的草稿"));
-    window.setAccountModelKeys({}, QStringLiteral("连接暂时失败"));
-    draft = window.findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-    QVERIFY(draft != nullptr);
-    QCOMPARE(draft->toPlainText(), QStringLiteral("尚未发送的草稿"));
-    auto* send = window.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
-    QVERIFY(send);
-    send->click();
-    QCOMPARE(retries, 1);
-    QCOMPARE(draft->toPlainText(), QStringLiteral("尚未发送的草稿"));
-    QVERIFY(window.findChild<QDialog*>(QStringLiteral("agentModelDialog")) == nullptr);
 }
 
 void MainWindowLayoutTest::leftNavigationRailIsResizableAndWider() {

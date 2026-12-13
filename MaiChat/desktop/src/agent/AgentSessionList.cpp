@@ -222,8 +222,14 @@ struct AgentSessionList::Runtime {
 };
 
 AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
-    : QWidget(parent), runtime_(std::make_unique<Runtime>()) {
+    : AgentSessionList(parent) {
     runtime_->controller = &controller;
+}
+
+// The desktop device owns one catalog. The standalone MaiAgent panel can
+// still supply its controller without constructing one for a Codex window.
+AgentSessionList::AgentSessionList(QWidget* parent)
+    : QWidget(parent), runtime_(std::make_unique<Runtime>()) {
     setObjectName(QStringLiteral("agentSessionList"));
     setMinimumWidth(UiZoom::s(210));
     UiZoom::setStyle(this,
@@ -240,7 +246,7 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
     toolbar->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
     auto* tools = new QHBoxLayout(toolbar);
     tools->setContentsMargins(UiZoom::s(8), 0, UiZoom::s(8), 0);
-    // Both local engines start at the device header. Keep this title aligned
+    // Local creation starts at the device header. Keep this title aligned
     // with the conversation header and leave remote device buttons scoped.
     auto* title = new QLabel(QStringLiteral("对话"), toolbar);
     UiZoom::setFont(title, UiZoom::TextRole::Title, title->font());
@@ -327,9 +333,7 @@ AgentSessionList::AgentSessionList(AgentController& controller, QWidget* parent)
         const QString codex = item->data(Qt::UserRole + 10).toString();
         if (!codex.isEmpty()) {
             if (runtime_->currentCodex == codex) return;
-            runtime_->currentCodex = codex;
-            runtime_->current.clear();
-            runtime_->currentRemote.clear();
+            // Commit selection only on sessionReady so a failed open can be retried.
             emit codexSelected(codex);
             return;
         }
@@ -490,7 +494,9 @@ void AgentSessionList::refresh() {
         runtime_->list->addItem(item);
     };
     // listSessions 已经按 updated 倒序，最近动过的在最上面——和 IM 那边的会话列表一致。
-    const auto localSessions = runtime_->controller->agent().listSessions();
+    const auto localSessions = runtime_->controller ? runtime_->controller->agent().listSessions()
+                                                    : std::vector<MaiSession>{};
+    const int localCount = int(localSessions.size() + runtime_->codexSessions.size());
     const auto previousRoots = runtime_->projectedLocalRoots;
     runtime_->projectedLocalRoots.clear();
     for (const auto& session : localSessions)
@@ -499,9 +505,9 @@ void AgentSessionList::refresh() {
     const QString localGroup = QStringLiteral("local");
     // 空账户也保留本机标题和 +，首次新建与已有会话使用同一个入口。
 #ifdef Q_OS_WIN
-    addHeader(localGroup, QStringLiteral("这台 Windows 电脑"), int(localSessions.size()), false);
+    addHeader(localGroup, QStringLiteral("这台 Windows 电脑"), localCount, false);
 #else
-    addHeader(localGroup, QStringLiteral("这台 Mac"), int(localSessions.size()), false);
+    addHeader(localGroup, QStringLiteral("这台 Mac"), localCount, false);
 #endif
     if (!runtime_->collapsedDevices.contains(localGroup)) {
         for (const MaiSession& session : localSessions) {
@@ -523,8 +529,7 @@ void AgentSessionList::refresh() {
         }
     }
     if (!runtime_->codexSessions.empty()) {
-        addHeader(QStringLiteral("codex"), QStringLiteral("Codex · 此电脑"), int(runtime_->codexSessions.size()), false);
-        if (!runtime_->collapsedDevices.contains(QStringLiteral("codex"))) {
+        if (!runtime_->collapsedDevices.contains(localGroup)) {
             for (const auto& session : runtime_->codexSessions) {
                 const auto id = fromUtf8(session.id);
                 auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
@@ -621,7 +626,7 @@ void AgentSessionList::setCurrentCodex(const QString& thread) {
     runtime_->current.clear();
     runtime_->currentRemote.clear();
     runtime_->currentCodex = thread;
-    runtime_->collapsedDevices.remove(QStringLiteral("codex"));
+    runtime_->collapsedDevices.remove(QStringLiteral("local"));
     refresh();
 }
 void AgentSessionList::setCurrent(const QString& sessionId) {

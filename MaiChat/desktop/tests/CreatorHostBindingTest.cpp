@@ -59,12 +59,8 @@ struct Fixture {
     app = std::make_unique<RemoteIMApplication>(
         QStringLiteral("owned-host-account"), std::move(client));
     app->addContact(kTarget, QStringLiteral("Owned receiver"));
-    // Explicitly prepared memory authority prevents this host fixture from
-    // opening a normal Creator database or obtaining any account credentials.
-    host =
-        std::make_unique<MainWindow>(*app, 0, std::function<QString()>{},
-                                     std::function<QPair<QString, QString>()>{},
-                                     nullptr, nullptr, makeMaiMemoryStore());
+    // The desktop host stays offline until the Creator page is opened.
+    host = std::make_unique<MainWindow>(*app);
     host->resize(1000, 800);
     host->show();
     ConversationMessageView::Presentation display;

@@ -32,6 +32,7 @@ public:
     explicit DesktopCodexBackend(Configuration configuration, QObject* parent = nullptr);
     ~DesktopCodexBackend() override;
     void start();
+    bool openingSession() const { return !pendingSessionRequest_.isEmpty(); }
     bool createSession(const QString& model = {});
     bool resumeSession(const QString& originalThreadId);
     void refreshCatalog();

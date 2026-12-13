@@ -3,7 +3,6 @@
 // 原生实现和资源所有权仍由对应 C++／Objective-C 文件管理。
 #include "../../../MobileAgentAdapter/MaiMobileAgent.h"
 #include "../../../MobileAgentAdapter/MaiMobileToolHost.h"
-#include "../../../MobileAgentAdapter/MaiMobileCodex.h"
 #include "../../../MobileAgentAdapter/MaiAppStorageBridge.h"
 #include "../../../MobileAgentAdapter/MaiLocalInference.h"
 #include <onnxruntime_c_api.h>

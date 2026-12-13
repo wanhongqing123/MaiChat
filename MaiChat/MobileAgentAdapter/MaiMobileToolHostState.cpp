@@ -28,7 +28,7 @@ void maiMobileAddAgentToolProxies(MaiToolRegistry& destination,
                                  const std::shared_ptr<MaiMobileToolHostState>& ordinary,
                                  const std::shared_ptr<MaiMobileToolHostState>& shared) {
     if (ordinary == shared) { ordinary->service->addProxies(destination); return; }
-    const auto& names = MaiSharedToolService::codexToolNames();
+    const auto& names = MaiSharedToolService::accountToolNames();
     const auto approved = [&names](const std::string& name) {
         return std::find(names.begin(), names.end(), name) != names.end();
     };

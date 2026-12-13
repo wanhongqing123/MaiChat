@@ -29,8 +29,6 @@
 #include "MaiImageDecode.h"
 #endif
 #if defined(MAICHAT_HAS_FFPLAY)
-#include "MaiChatTools/DesktopMediaTools.h"
-#include "MaiChatTools/DesktopRemoteSessionTools.h"
 #include "ui/MaiFfplayVideoDialog.h"
 #endif
 
@@ -167,12 +165,9 @@
 
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "MaiChatTools/DesktopCloudDriveTools.h"
-#include "MaiChatTools/DesktopSessionImBindingTools.h"
-#include "MaiSshTool.h"
 #include "agent/AgentChatPanel.h"
 #include "agent/AgentToolGroupWidget.h"
 #include "agent/RemoteIMToolCardWidget.h"
-#include "agent/AgentController.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopCodexBackend.h"
 #include "MaiSharedToolService.h"
@@ -180,7 +175,6 @@
 #include "widgets/ActionPopup.h"
 #include "ui/ConversationSourceView.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
-#include "agent/DesktopSessionImBridge.h"
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/DesktopScreenCaptureBar.h"
 #include "agent/DesktopScreenCaptureControl.h"
@@ -1406,36 +1400,15 @@ namespace {
 
 // 此处只给新会话和旧空值会话提供初始化默认；会话选择由核心持久化。
 // 模型凭据领取后仅驻留当前进程内存，实际协议按请求的型号选路。
-AgentController::ModelConfig loadAgentModelConfig(
-    const QHash<QString, QString>& modelKeys) {
-  AgentController::ModelConfig config;
-
-  QSettings settings;
-  config.modelName = QStringLiteral("deepseek-flash");
-  config.reasoningEffort = settings.value(
-      QStringLiteral("agent/reasoningEffort"), QStringLiteral("high")).toString();
-  if (config.reasoningEffort != QStringLiteral("low") &&
-      config.reasoningEffort != QStringLiteral("max"))
-    config.reasoningEffort = QStringLiteral("high");
-  config.wire = MaiWireApi::Responses;
-  config.baseUrl = QStringLiteral("https://api.deepseek.com");
-  config.glmBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/v1");
-  config.deepseekBaseUrl = config.baseUrl;
-  config.openrouterBaseUrl = QStringLiteral("https://openrouter.ai/api/v1");
-  config.openaiBaseUrl = QStringLiteral("https://api.openai.com/v1");
-  config.apiKey = modelKeys.value(QStringLiteral("deepseek"));
-  config.glmApiKey = modelKeys.value(QStringLiteral("glm"));
-  config.miniMaxApiKey = modelKeys.value(QStringLiteral("minimax"));
-  const QString policy = settings
-                             .value(QStringLiteral("agent/approvalPolicy"),
-                                    QStringLiteral("on_request"))
-                             .toString();
-  config.approvalPolicy = policy == QStringLiteral("never")
-                              ? MaiApprovalPolicy::Never
-                          : policy == QStringLiteral("unless_trusted")
-                              ? MaiApprovalPolicy::UnlessTrusted
-                              : MaiApprovalPolicy::OnRequest;
-  return config;
+// Model routes are shared by catalog restoration and explicit creation.
+// Credentials are resolved by the host binding for the selected provider.
+DesktopAccountModelClient::Config desktopModelEndpoints() {
+  DesktopAccountModelClient::Config endpoints;
+  endpoints.glmBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/v1");
+  endpoints.deepseekBaseUrl = QStringLiteral("https://api.deepseek.com");
+  endpoints.openrouterBaseUrl = QStringLiteral("https://openrouter.ai/api/v1");
+  endpoints.openaiBaseUrl = QStringLiteral("https://api.openai.com/v1");
+  return endpoints;
 }
 
 #ifdef Q_OS_WIN
@@ -1566,29 +1539,19 @@ void configureWindowsTitleBar(QWidget* window) {
 } // namespace
 
 MainWindow::MainWindow(RemoteIMApplication &app, QWidget *parent)
-    : MainWindow(app, 0, {}, {}, parent) {}
+    : MainWindow(app, 0, parent) {}
 
 MainWindow::MainWindow(RemoteIMApplication& app, DesktopScreenCaptureControl& captureControl,
                        QWidget* parent)
-    : MainWindow(app, 0, {}, {}, parent, &captureControl) {}
-
-MainWindow::MainWindow(RemoteIMApplication &app, int imSdkAppId,
-                       QWidget *parent)
-    : MainWindow(app, imSdkAppId, {}, {}, parent) {}
+    : MainWindow(app, 0, parent, &captureControl) {}
 
 MainWindow::MainWindow(
     RemoteIMApplication &app, int imSdkAppId,
-    std::function<QString()> arkApiKeyProvider,
-    std::function<QPair<QString, QString>()> wanCredentialsProvider,
     QWidget *parent, DesktopScreenCaptureControl* captureControl,
-    std::unique_ptr<MaiSessionStore> preparedStore,
     std::function<QPair<QString, QString>()> initialMediaAccess,
     std::function<DesktopVideoCircleAccess()> initialVideoAccess)
     : QMainWindow(parent), app_(app), imSdkAppId_(imSdkAppId),
-      arkApiKeyProvider_(std::move(arkApiKeyProvider)),
-      wanCredentialsProvider_(std::move(wanCredentialsProvider)),
       notificationTracker_(QDateTime::currentMSecsSinceEpoch()) {
-  preparedAgentStore_ = std::move(preparedStore);
   mediaServiceAccessProvider_ = std::move(initialMediaAccess);
   videoCircleAccessProvider_ = std::move(initialVideoAccess);
   Q_INIT_RESOURCE(resources);
@@ -1872,12 +1835,9 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
 MainWindow::~MainWindow() {
   if (sharedTools_) sharedTools_->revoke();
+  if (codexPanel_) codexPanel_->detachSource();
   delete codexBackend_;
   codexBackend_ = nullptr;
-  // QObject destroys children after this body. The bridge must release its
-  // controller subscriptions while that borrowed controller is still alive.
-  delete sessionImBridge_;
-  sessionImBridge_ = nullptr;
 }
 
 void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
@@ -1888,13 +1848,11 @@ void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
   codexBackend_ = nullptr;
   codexCreatePending_ = false;
   codexOpenPending_ = false;
-  if (sessionImBridge_) sessionImBridge_->suspend();
   if (passwordChangeRequests_) passwordChangeRequests_->cancelForAccountChange();
   ++videoCircleProbeGeneration_;
   videoCircleAvailable_ = false;
   ++cloudDriveProbeGeneration_;
   cloudDriveAvailable_ = false;
-  if (agentPanel_) agentPanel_->setCloudDriveAvailable(false);
   if (videoCircleDialog_) videoCircleDialog_->close();
   if (cloudDriveDialog_) cloudDriveDialog_->close();
   if (videoDialog_) videoDialog_->close();
@@ -1922,12 +1880,10 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
   if ((watched == messageEditor_ || watched == commandButton_) &&
       (event->type() == QEvent::Resize || event->type() == QEvent::Move ||
        event->type() == QEvent::Show)) {
-    // Refresh the shared binding and console slots after the ordinary composer
-    // layout pass; neither action maintains a separate manual position.
-    QTimer::singleShot(0, this, [this] { positionSessionBindingEntry(); });
+    QTimer::singleShot(0, this, [this] {
+      if (messageEditor_) static_cast<ComposerTextEdit*>(messageEditor_)->positionCornerAction();
+    });
   }
-  // Local Send/Return uses the ordinary controller. The persistent Session
-  // binding remains active; the bridge tracks typed Core commits and Stop.
   if (watched == videoDockSlot_ &&
       (event->type() == QEvent::Resize || event->type() == QEvent::Move))
     QTimer::singleShot(0, this, [this] { syncVideoDock(); });
@@ -2415,7 +2371,7 @@ void MainWindow::buildUi() {
       "font-size: @title;padding:0;}QPushButton:hover{background:#f0f0f0;}"
       "QPushButton:pressed{background:#dedede;}"));
   static_cast<ComposerTextEdit *>(messageEditor_)
-      ->setSecondaryLeadingAction(commandButton_);
+      ->setLeadingAction(commandButton_);
   commandMenu_ = new QMenu(commandButton_);
   commandMenu_->setObjectName(QStringLiteral("composerCommandMenu"));
   applyMessageContextMenuStyle(*commandMenu_);
@@ -2428,52 +2384,6 @@ void MainWindow::buildUi() {
         action, &QAction::triggered, this,
         [this, command = definition.command] { sendSlashCommand(command); });
   }
-
-  sessionBindingButton_ = new QPushButton(messageEditor_);
-  sessionBindingButton_->setObjectName(QStringLiteral("composerSessionBindingButton"));
-  sessionBindingButton_->setAccessibleName(QStringLiteral("绑定创作中心会话"));
-  sessionBindingButton_->setToolTip(QStringLiteral("绑定创作中心会话"));
-  // The sole assistant entry reuses iOS's three-sparkles identity. Binding
-  // selects an existing Session; it does not start a separate suggestion model.
-  sessionBindingButton_->setIcon(QIcon(QStringLiteral(":/maichat/icons/ai-sparkles.svg")));
-  sessionBindingButton_->setIconSize(QSize(UiZoom::s(21), UiZoom::s(21)));
-  sessionBindingButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
-  sessionBindingButton_->setCursor(Qt::PointingHandCursor);
-  sessionBindingButton_->setCheckable(true);
-  UiZoom::setStyle(sessionBindingButton_, QStringLiteral(
-      "QPushButton{background:rgba(23,23,23,23);border:0;border-radius:10px;padding:0;}"
-      "QPushButton:hover{background:rgba(23,23,23,38);}"
-      "QPushButton:checked{background:rgba(23,23,23,51);}"));
-  connect(sessionBindingButton_, &QPushButton::clicked, this, &MainWindow::openSessionBindingDialog);
-  static_cast<ComposerTextEdit *>(messageEditor_)->setLeadingAction(sessionBindingButton_);
-  positionSessionBindingEntry();
-
-  sessionBindingBar_ = new QWidget(composer);
-  sessionBindingBar_->setObjectName(QStringLiteral("imSessionBindingBar"));
-  auto* bindingRow = new QHBoxLayout(sessionBindingBar_);
-  bindingRow->setContentsMargins(UiZoom::s(10), UiZoom::s(5), UiZoom::s(6), UiZoom::s(5));
-  bindingRow->setSpacing(UiZoom::s(8));
-  sessionBindingName_ = new QLabel(sessionBindingBar_);
-  sessionBindingName_->setObjectName(QStringLiteral("imSessionBindingName"));
-  sessionBindingName_->setTextFormat(Qt::PlainText);
-  sessionBindingName_->setWordWrap(true);
-  sessionBindingName_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  sessionBindingUnbind_ = new QPushButton(QStringLiteral("解除绑定"), sessionBindingBar_);
-  sessionBindingUnbind_->setObjectName(QStringLiteral("imSessionBindingUnbind"));
-  sessionBindingUnbind_->setCursor(Qt::PointingHandCursor);
-  bindingRow->addWidget(sessionBindingName_, 1);
-  bindingRow->addWidget(sessionBindingUnbind_);
-  UiZoom::setStyle(sessionBindingBar_, QStringLiteral(
-      "QWidget#imSessionBindingBar{background:#f5f5f5;border:1px solid #ededed;border-radius:8px;}"
-      "QLabel#imSessionBindingName{background:transparent;color:#171717;font-size:@metadata;}"
-      "QPushButton#imSessionBindingUnbind{background:transparent;border:0;color:#171717;"
-      "font-size:@metadata;padding:4px 6px;}"
-      "QPushButton#imSessionBindingUnbind:hover{background:#ededed;border-radius:5px;}"));
-  connect(sessionBindingUnbind_, &QPushButton::clicked, this, [this] {
-    if (sessionImBridge_) sessionImBridge_->unbind(app_.chatState().selectedPeerId());
-  });
-  sessionBindingBar_->hide();
-  composerLayout->addWidget(sessionBindingBar_);
 
   pendingReplyBar_ = new QWidget(composer);
   pendingReplyBar_->setObjectName(QStringLiteral("pendingReplyBar"));
@@ -3672,14 +3582,8 @@ void MainWindow::bindSignals() {
         updateAvatarConnection(connected);
         updateConnectionIndicator();
         refreshSettings();
-        if (connected) restoreSessionBindings();
-        refreshSessionBinding();
       });
   updateAvatarConnection(app_.isConnected());
-  connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] {
-    restoreSessionBindings();
-    refreshSessionBinding();
-  });
   connect(
       &app_, &RemoteIMApplication::errorMessage, this,
       [this](const QString &message) {
@@ -3883,7 +3787,6 @@ void MainWindow::refresh() {
   refreshSettings();
   refreshMessages();
   updateRemoteDesktopButton();
-  refreshSessionBinding();
 }
 
 void MainWindow::refreshSelectedConversation() {
@@ -4717,53 +4620,11 @@ void MainWindow::setAccountModelKeysResult(const DesktopAuthClient::AccountModel
   using Status = DesktopAuthClient::AccountModelKeysStatus;
   if (result.status == Status::Success) modelApiKeys_ = result.keys;
   else if (result.status == Status::Denied || result.status == Status::SessionInvalid) modelApiKeys_.clear();
-  modelKeyError_ = result.error;
   {
     QMutexLocker lock(&modelKeyState_->mutex);
     modelKeyState_->keys = modelApiKeys_;
   }
-  const auto pending = std::exchange(pendingModelSelections_, {});
-  for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
-    const auto &request = it.value();
-    if (!agentController_ || request.owner != app_.chatState().ownerUserId() ||
-        request.controllerGeneration != agentControllerGeneration_)
-      continue;
-    const auto info = maiCloudModelInfo(request.model.toStdString());
-    if (!info || modelApiKeys_.value(QString::fromStdString(info->provider)).isEmpty()) {
-      showToast(modelKeyError_.isEmpty() ?
-          QStringLiteral("当前账号暂不可用所选模型") : modelKeyError_, 13, 2500);
-      continue;
-    }
-    // 空白页的选择只在仍为空白时创建首个会话；不可借用稍后打开的另一个会话。
-    const bool applied = it.key().isEmpty() ? agentPanel_ && agentPanel_->sessionId().isEmpty() &&
-                                                  agentPanel_->applySelectedModel(request.model)
-                                            : agentController_->setSessionModelConfiguration(
-                                                  it.key(), request.model);
-    if (!applied) {
-      showToast(QStringLiteral("模型切换失败，已保留原模型"), 13, 2500);
-    }
-  }
-  if (agentPanel_) {
-    if (!agentPanel_->sessionId().isEmpty()) {
-      agentPanel_->refreshModelConfiguration();
-    } else {
-      const AgentController::ModelConfig selected = loadAgentModelConfig(modelApiKeys_);
-      const bool ready = !selected.apiKey.isEmpty();
-      const QString label =
-          ready ? selected.modelName
-          : !modelKeyError_.isEmpty()
-              ? (modelKeyError_.contains(QStringLiteral("未开通")) ? QStringLiteral("模型未开通")
-                                                                   : QStringLiteral("模型连接失败"))
-          : !modelApiKeys_.isEmpty() ? QStringLiteral("模型未开通")
-                                     : QStringLiteral("正在连接模型");
-      agentPanel_->setModelLabel(label, ready);
-    }
-  }
   refreshSettings();
-}
-
-void MainWindow::setModelKeyRefreshHandler(std::function<void()> handler) {
-  modelKeyRefreshHandler_ = std::move(handler);
 }
 
 DesktopAuthClient::AccountModelKeyProvider MainWindow::accountModelKeyProvider() const {
@@ -4786,9 +4647,6 @@ void MainWindow::setAccountModelCredentialAcquirer(DesktopAuthClient::AccountMod
     modelKeyState_->acquire = std::move(acquirer);
     modelKeyState_->refresh = std::move(refresh);
   }
-  // The existing Controller captures this shared state, so installing access
-  // does not rebuild it or reopen its prepared session backend.
-  if (agentPanel_) agentPanel_->refreshModelConfiguration();
 }
 
 std::shared_ptr<MaiCodexCredentialBridge> MainWindow::createCodexCredentialBridge(const QString& provider,
@@ -4849,7 +4707,6 @@ void MainWindow::setVideoCircleAccessProvider(
 void MainWindow::probeCloudDriveAvailability() {
   const unsigned generation = ++cloudDriveProbeGeneration_;
   cloudDriveAvailable_ = false;
-  if (agentPanel_) agentPanel_->setCloudDriveAvailable(false);
   if (!videoCircleAccessProvider_ || !maiChatAccountIdProvider_) return;
   const DesktopVideoCircleAccess access = videoCircleAccessProvider_();
   const QString account = maiChatAccountIdProvider_();
@@ -4864,7 +4721,6 @@ void MainWindow::probeCloudDriveAvailability() {
         !videoCircleAccessProvider_ || videoCircleAccessProvider_().accountId != account)
       return;
     cloudDriveAvailable_ = available == 1;
-    if (agentPanel_) agentPanel_->setCloudDriveAvailable(cloudDriveAvailable_);
     if (cloudNavButton_) cloudNavButton_->setToolTip(
         available == 1 ? QStringLiteral("云盘") :
         QStringLiteral("云盘暂不可用，点击重试"));
@@ -4877,7 +4733,6 @@ void MainWindow::probeCloudDriveAvailability() {
 void MainWindow::probeVideoCircleAvailability() {
   const unsigned generation = ++videoCircleProbeGeneration_;
   videoCircleAvailable_ = false;
-  if (agentPanel_) agentPanel_->setVideoCircleAvailable(false);
   if (!videoCircleAccessProvider_ || !maiChatAccountIdProvider_) return;
   const DesktopVideoCircleAccess access = videoCircleAccessProvider_();
   const QString account = maiChatAccountIdProvider_();
@@ -4892,7 +4747,6 @@ void MainWindow::probeVideoCircleAvailability() {
         !videoCircleAccessProvider_ || !videoCircleAccessProvider_().isValid() ||
         videoCircleAccessProvider_().accountId != account) return;
     videoCircleAvailable_ = available;
-    if (agentPanel_) agentPanel_->setVideoCircleAvailable(available);
   });
   watcher->setFuture(QtConcurrent::run([access] { return VideoCircleDialog::isAvailable(access); }));
 }
@@ -5095,325 +4949,6 @@ void MainWindow::wireRemoteAgentPanel() {
   });
 }
 
-void MainWindow::positionSessionBindingEntry() {
-  // Binding and console use the shared composer's two leading slots. There is
-  // no separate suggestion action or manually positioned third action.
-  if (messageEditor_)
-    static_cast<ComposerTextEdit *>(messageEditor_)->positionCornerAction();
-}
-
-QString MainWindow::sessionBindingSettingsKey() {
-  if (accountDisconnectPending_) return {};
-  const auto account = app_.client().currentAccount();
-  if (account.isValid() && account.ownerUserId != app_.chatState().ownerUserId()) return {};
-  if (account.isValid() && account.ownerUserId == app_.chatState().ownerUserId()) {
-    const QString identity = QString::number(account.sdkAppId) + QLatin1Char(':') + account.ownerUserId;
-    sessionBindingSettingsScope_ = QStringLiteral("imSessionBindings/") + QString::fromLatin1(
-        QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
-  }
-  // Keep the already established account scope during a temporary disconnect,
-  // so an explicit offline unbind is saved instead of returning on reconnect.
-  return sessionBindingSettingsScope_;
-}
-
-void MainWindow::saveSessionBindings() {
-  if (!sessionImBridge_ || restoringSessionBindings_) return;
-  const QString key = sessionBindingSettingsKey();
-  if (key.isEmpty()) return;
-  QVariantMap stored;
-  const auto bindings = sessionImBridge_->readyBindings();
-  for (auto it = bindings.constBegin(); it != bindings.constEnd(); ++it)
-    stored.insert(it.key(), it.value());
-  QSettings settings;
-  settings.setValue(key, stored);
-}
-
-void MainWindow::restoreSessionBindings() {
-  if (!sessionImBridge_ || accountDisconnectPending_ || !app_.connectionReady() || !app_.acceptedFriendsReady()) return;
-  const auto account = app_.client().currentAccount();
-  if (!account.isValid() || account.ownerUserId != app_.chatState().ownerUserId()) return;
-  const QString key = sessionBindingSettingsKey();
-  if (key.isEmpty()) return;
-  const QVariantMap stored = QSettings().value(key).toMap();
-  restoringSessionBindings_ = true;
-  for (auto it = stored.constBegin(); it != stored.constEnd(); ++it) {
-    QString ignored;
-    sessionImBridge_->bind(it.key(), it.value().toString(), &ignored);
-  }
-  restoringSessionBindings_ = false;
-  // Remove stale/deleted/non-local Session choices with the same validator used
-  // by an explicit selection. Restoration does not replay any IM history.
-  saveSessionBindings();
-  refreshSessionBinding();
-}
-
-void MainWindow::refreshSessionBinding() {
-  if (!sessionBindingButton_ || !sessionBindingBar_) return;
-  const QString peer = app_.chatState().selectedPeerId();
-  const auto account = app_.client().currentAccount();
-  const bool eligible = activeGroupId_.isEmpty() && !peer.isEmpty() &&
-      peer != app_.chatState().ownerUserId() && app_.isAcceptedFriend(peer);
-  sessionBindingButton_->setEnabled(eligible && sessionImBridge_ && app_.connectionReady() &&
-                                    app_.acceptedFriendsReady() &&
-                                    account.isValid() && account.ownerUserId == app_.chatState().ownerUserId() &&
-                                    !accountDisconnectPending_);
-  const QString sessionId = eligible && sessionImBridge_ ? sessionImBridge_->boundSession(peer) : QString();
-  MaiSession session;
-  const bool hasBinding = !sessionId.isEmpty() && agentController_ &&
-      agentController_->agent().getSession(sessionId.toStdString(), session) && session.isRoot();
-  const QSignalBlocker blocked(sessionBindingButton_);
-  sessionBindingButton_->setChecked(hasBinding);
-  sessionBindingBar_->setVisible(hasBinding);
-  if (!hasBinding) {
-    sessionBindingName_->clear();
-    sessionBindingButton_->setToolTip(QStringLiteral("绑定创作中心会话"));
-    return;
-  }
-  const QString title = session.isUntitled() ? QStringLiteral("新对话") : QString::fromStdString(session.title);
-  sessionBindingName_->setText((sessionImBridge_->historyPending(peer)
-      ? QStringLiteral("正在导入聊天历史：%1") : QStringLiteral("已绑定创作中心：%1")).arg(title));
-  sessionBindingButton_->setToolTip(QStringLiteral("已绑定：%1\n点击更换创作中心会话").arg(title));
-}
-
-void MainWindow::openSessionBindingDialog() {
-  if (sessionBindingDialog_) {
-    sessionBindingDialog_->raise();
-    sessionBindingDialog_->activateWindow();
-    return;
-  }
-  if (!sessionImBridge_ || !agentController_ || !sessionBindingButton_->isEnabled()) {
-    refreshSessionBinding();
-    return;
-  }
-  const QString peer = app_.chatState().selectedPeerId();
-  const auto account = app_.client().currentAccount();
-  const QString selected = sessionImBridge_->boundSession(peer);
-  const auto connectionGeneration = app_.connectionGeneration();
-  const auto controllerGeneration = agentControllerGeneration_;
-  const QPointer<AgentController> controller(agentController_);
-  auto* dialog = new QDialog(this);
-  sessionBindingDialog_ = dialog;
-  dialog->setObjectName(QStringLiteral("imSessionBindingDialog"));
-  dialog->setWindowTitle(QStringLiteral("绑定创作中心会话"));
-  // 沿用 App 输入/消息弹窗的白色圆角面板，避免系统列表和按钮与主界面割裂。
-  // 只调整呈现层；选择身份、工作目录 pin 与下面的刷新/确认守卫保持同一条路径。
-  dialog->setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
-  dialog->setAttribute(Qt::WA_TranslucentBackground, true);
-  dialog->setMinimumWidth(UiZoom::s(420));
-  dialog->resize(UiZoom::s(520), UiZoom::s(480));
-  auto* rootLayout = new QVBoxLayout(dialog);
-  rootLayout->setContentsMargins(UiZoom::s(18), UiZoom::s(18), UiZoom::s(18), UiZoom::s(18));
-  rootLayout->setSpacing(0);
-  auto* panel = new QFrame(dialog);
-  panel->setObjectName(QStringLiteral("imSessionBindingPanel"));
-  panel->setProperty("maichatPopupSurface", true);
-  panel->setProperty("maichatPopupRole", QStringLiteral("message"));
-  rootLayout->addWidget(panel);
-  auto* layout = new QVBoxLayout(panel);
-  layout->setContentsMargins(UiZoom::s(28), UiZoom::s(24), UiZoom::s(28), UiZoom::s(22));
-  layout->setSpacing(UiZoom::s(12));
-  auto* heading = new QHBoxLayout;
-  auto* title = new QLabel(QStringLiteral("绑定会话"), panel);
-  title->setObjectName(QStringLiteral("imSessionBindingTitle"));
-  heading->addWidget(title);
-  heading->addStretch(1);
-  auto* close = new QPushButton(QStringLiteral("×"), panel);
-  close->setObjectName(QStringLiteral("imSessionBindingClose"));
-  close->setAccessibleName(QStringLiteral("关闭绑定会话"));
-  close->setToolTip(QStringLiteral("关闭"));
-  close->setFixedSize(UiZoom::s(30), UiZoom::s(30));
-  close->setAutoDefault(false);
-  close->setFocusPolicy(Qt::NoFocus);
-  close->setCursor(Qt::PointingHandCursor);
-  connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
-  heading->addWidget(close);
-  layout->addLayout(heading);
-  auto* introduction = new QLabel(
-      QStringLiteral("先导入本机聊天记录，再由此会话处理新消息并回复好友。"), panel);
-  introduction->setObjectName(QStringLiteral("imSessionBindingIntroduction"));
-  introduction->setWordWrap(true);
-  introduction->setTextFormat(Qt::PlainText);
-  layout->addWidget(introduction);
-  auto* section = new QLabel(QStringLiteral("选择创作中心会话"), panel);
-  section->setObjectName(QStringLiteral("imSessionBindingSection"));
-  layout->addWidget(section);
-  auto* list = new QListWidget(panel);
-  list->setObjectName(QStringLiteral("imSessionBindingSessions"));
-  list->setSelectionMode(QAbstractItemView::SingleSelection);
-  list->setUniformItemSizes(true);
-  list->setSpacing(UiZoom::s(4));
-  list->setTextElideMode(Qt::ElideRight);
-  list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  layout->addWidget(list, 1);
-  auto* note = new QLabel(QStringLiteral("旧消息仅作上下文，不触发任务。"), panel);
-  note->setObjectName(QStringLiteral("imSessionBindingNote"));
-  note->setWordWrap(true);
-  layout->addWidget(note);
-  auto* error = new QLabel(panel);
-  error->setObjectName(QStringLiteral("imSessionBindingError"));
-  error->setTextFormat(Qt::PlainText);
-  error->setWordWrap(true);
-  UiZoom::setStyle(error, QStringLiteral("color:#c62828;font-size:@metadata;"));
-  error->hide();
-  layout->addWidget(error);
-  auto* buttons = new QHBoxLayout;
-  buttons->setContentsMargins(0, UiZoom::s(6), 0, 0);
-  buttons->setSpacing(UiZoom::s(12));
-  buttons->addStretch(1);
-  auto* cancel = new QPushButton(QStringLiteral("取消"), panel);
-  cancel->setObjectName(QStringLiteral("imSessionBindingCancel"));
-  auto* confirm = new QPushButton(QStringLiteral("导入历史并绑定"), panel);
-  confirm->setObjectName(QStringLiteral("imSessionBindingConfirm"));
-  for (auto* button : {cancel, confirm}) {
-    button->setMinimumSize(UiZoom::s(104), UiZoom::s(40));
-    button->setCursor(Qt::PointingHandCursor);
-  }
-  confirm->setEnabled(list->currentItem() != nullptr);
-  buttons->addWidget(cancel);
-  buttons->addWidget(confirm);
-  layout->addLayout(buttons);
-  UiZoom::setStyle(dialog, QStringLiteral(
-      "QDialog#imSessionBindingDialog{background:transparent;}"
-      "QFrame#imSessionBindingPanel{background:#ffffff;border:1px solid #dedede;border-radius:16px;}"
-      "QLabel#imSessionBindingTitle{color:#171717;font-size:@heading3;font-weight:700;}"
-      "QLabel#imSessionBindingIntroduction{background:#f5f5f5;border:1px solid #ededed;"
-      "border-radius:10px;color:#171717;font-size:@detail;padding:12px 14px;}"
-      "QLabel#imSessionBindingSection{color:#525252;font-size:@metadata;font-weight:600;}"
-      "QLabel#imSessionBindingNote{color:#737373;font-size:@metadata;}"
-      "QListWidget#imSessionBindingSessions{background:#fafafa;border:1px solid #dedede;"
-      "border-radius:10px;padding:6px;color:#171717;font-size:@detail;outline:0;}"
-      "QListWidget#imSessionBindingSessions::item{background:#ffffff;border:1px solid transparent;"
-      "border-radius:8px;min-height:24px;padding:10px 12px;}"
-      "QListWidget#imSessionBindingSessions::item:hover{background:#f5f5f5;}"
-      "QListWidget#imSessionBindingSessions::item:selected{background:#f0f0f0;"
-      "border-color:#d4d4d4;color:#171717;}"
-      "QListWidget#imSessionBindingSessions::item:disabled{background:transparent;color:#a3a3a3;}"
-      "QPushButton#imSessionBindingClose{background:transparent;border:0;border-radius:8px;"
-      "color:#737373;font-size:@heading2;}"
-      "QPushButton#imSessionBindingClose:hover{background:#f0f0f0;color:#404040;}"
-      "QPushButton#imSessionBindingCancel,QPushButton#imSessionBindingConfirm{"
-      "border-radius:10px;font-size:@detail;font-weight:700;padding:10px 22px;}"
-      "QPushButton#imSessionBindingCancel{color:#737373;background:#fafafa;border:1px solid #dedede;}"
-      "QPushButton#imSessionBindingCancel:hover{background:#f5f5f5;}"
-      "QPushButton#imSessionBindingConfirm{background:#171717;color:#ffffff;border:0;}"
-      "QPushButton#imSessionBindingConfirm:hover{background:#171717;}"
-      "QPushButton#imSessionBindingConfirm:disabled{background:#d4d4d4;color:#f0f0f0;}"));
-  connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
-  connect(list, &QListWidget::currentItemChanged, dialog, [confirm](QListWidgetItem* item) {
-    confirm->setEnabled(item && (item->flags() & Qt::ItemIsEnabled));
-  });
-  const QPointer<MainWindow> window(this);
-  const auto current = [window, controller, controllerGeneration, connectionGeneration, account, peer] {
-    return window && controller && window->agentController_ == controller && window->sessionImBridge_ &&
-        window->agentControllerGeneration_ == controllerGeneration &&
-        window->app_.connectionGeneration() == connectionGeneration &&
-        !window->accountDisconnectPending_ && window->app_.connectionReady() &&
-        window->app_.acceptedFriendsReady() && window->app_.isAcceptedFriend(peer) &&
-        window->app_.client().currentAccount() == account && window->app_.chatState().selectedPeerId() == peer;
-  };
-  const auto initialized = std::make_shared<bool>(false);
-  const auto refresh = [window, controller, dialog, list, confirm, error, selected, initialized, peer, current] {
-    if (!current()) { dialog->reject(); return; }
-    const bool first = !*initialized;
-    *initialized = true;
-    const QString chosen = first ? selected : list->currentItem() ? list->currentItem()->data(Qt::UserRole).toString() : QString();
-    const QString previousWorkspace = first || !list->currentItem() ? QString() : list->currentItem()->data(Qt::UserRole + 1).toString();
-    const int scroll = list->verticalScrollBar()->value();
-    const QSignalBlocker block(list);
-    list->clear();
-    QListWidgetItem* restored = nullptr;
-    bool workspaceChanged = false;
-    const auto bindings = window->sessionImBridge_->bindings();
-    for (const auto& session : controller->agent().listSessions()) {
-      if (!session.isRoot()) continue;
-      const QString id = QString::fromStdString(session.id);
-      const QString workspace = QFileInfo(QString::fromStdString(session.directory)).canonicalFilePath();
-      const QString title = session.isUntitled() ? QStringLiteral("新对话") : QString::fromStdString(session.title);
-      QString otherPeer;
-      for (auto it = bindings.constBegin(); it != bindings.constEnd(); ++it)
-        if (it.key() != peer && it.value() == id) { otherPeer = it.key(); break; }
-      auto* item = new QListWidgetItem(otherPeer.isEmpty() ? title : title + QStringLiteral("（已绑定其他好友）"), list);
-      item->setData(Qt::UserRole, id);
-      item->setData(Qt::UserRole + 1, workspace);
-      if (!otherPeer.isEmpty() || workspace.isEmpty()) item->setFlags(item->flags() & ~Qt::ItemIsEnabled & ~Qt::ItemIsSelectable);
-      if (id == chosen && otherPeer.isEmpty() && !workspace.isEmpty()) {
-        workspaceChanged = !previousWorkspace.isEmpty() && previousWorkspace != workspace;
-        if (!workspaceChanged) restored = item;
-      }
-    }
-    list->setCurrentItem(restored);
-    list->verticalScrollBar()->setValue(scroll);
-    confirm->setEnabled(restored != nullptr);
-    if (workspaceChanged || (!first && !chosen.isEmpty() && !restored)) {
-      error->setText(workspaceChanged ? QStringLiteral("所选会话的工作目录已变化，请重新选择。") : QStringLiteral("所选会话已不可用，请重新选择。"));
-      error->show();
-    } else if (list->count() == 0) {
-      error->setText(QStringLiteral("还没有本机会话，请先到创作中心新建会话。"));
-      error->show();
-    }
-  };
-  connect(controller, &AgentController::sessionStructureChanged, dialog, refresh);
-  connect(controller, &AgentController::sessionTitleChanged, dialog, [refresh](const QString&, const QString&) { refresh(); });
-  connect(sessionImBridge_, &DesktopSessionImBridge::bindingChanged, dialog, [refresh](const QString&) { refresh(); });
-  connect(controller, &QObject::destroyed, dialog, &QDialog::reject);
-  connect(&app_, &RemoteIMApplication::selectionChanged, dialog, [dialog, current](const QString&) { if (!current()) dialog->reject(); });
-  connect(&app_, &RemoteIMApplication::connectionChanged, dialog, [dialog, current](bool) { if (!current()) dialog->reject(); });
-  refresh();
-  connect(confirm, &QPushButton::clicked, dialog, [window, controller, dialog, list, error, peer, current] {
-    if (!window || !window->sessionImBridge_ || !list->currentItem()) return;
-    if (!current()) {
-      error->setText(QStringLiteral("账号或好友会话已改变，请重新选择。"));
-      error->show();
-      return;
-    }
-    MaiSession chosen;
-    const QString id = list->currentItem()->data(Qt::UserRole).toString();
-    if (!controller->agent().getSession(id.toStdString(), chosen) || !chosen.isRoot() ||
-        QFileInfo(QString::fromStdString(chosen.directory)).canonicalFilePath() != list->currentItem()->data(Qt::UserRole + 1).toString()) {
-      list->setCurrentItem(nullptr);
-      error->setText(QStringLiteral("所选会话或工作目录已变化，请重新选择。"));
-      error->show();
-      return;
-    }
-    QString failure;
-    if (!window->sessionImBridge_->bind(peer, id, &failure)) {
-      error->setText(failure);
-      error->show();
-      return;
-    }
-    dialog->accept();
-  });
-  const QPointer<QDialog> guard(dialog);
-  dialog->exec();
-  if (!window) return;
-  sessionBindingDialog_.clear();
-  if (guard) delete guard.data();
-  refreshSessionBinding();
-}
-
-void MainWindow::registerSessionImBindingTool(MaiToolRegistry& registry) {
-  if (QThread::currentThread() != thread()) return;
-  auto registrationAccount = app_.client().currentAccount();
-  // Real startup constructs the window before IM login. Only the trusted
-  // configured SDK app and owner may fill that initially absent identity; a
-  // later arbitrary connection must never become an old tool's registration.
-  if (!registrationAccount.isValid() && imSdkAppId_ > 0 && !app_.chatState().ownerUserId().isEmpty())
-    registrationAccount = {quint64(imSdkAppId_), app_.chatState().ownerUserId()};
-  const auto registrationGeneration = agentControllerGeneration_;
-  const QPointer<MainWindow> window(this);
-  registerDesktopSessionImBindingTools(registry, this,
-      [window, registrationAccount, registrationGeneration]() -> DesktopSessionImBridge* {
-        if (!window || window->thread() != QThread::currentThread() || !registrationAccount.isValid() ||
-            window->accountDisconnectPending_ || !window->app_.connectionReady() ||
-            window->agentControllerGeneration_ != registrationGeneration)
-          return nullptr;
-        const auto account = window->app_.client().currentAccount();
-        if (account != registrationAccount || account.ownerUserId != window->app_.chatState().ownerUserId())
-          return nullptr;
-        return window->sessionImBridge_;
-      });
-}
-
 void MainWindow::rebuildAgentPage() {
   if (agentPage_ == nullptr)
     return;
@@ -5423,14 +4958,6 @@ void MainWindow::rebuildAgentPage() {
     return;
 
   ++agentControllerGeneration_;
-  pendingModelSelections_.clear();
-  delete sessionImBridge_;
-  sessionImBridge_ = nullptr;
-  sessionBindingAgentSend_.clear();
-  sessionBindingAgentEditor_.clear();
-
-  const QString sessionToRestore =
-      agentPanel_ == nullptr ? QString() : agentPanel_->sessionId();
   const QJsonObject remoteToRestore =
       agentPanelStack_ && agentRemotePanel_ && agentPanelStack_->currentWidget() == agentRemotePanel_
           ? agentRemotePanel_->session() : QJsonObject();
@@ -5444,8 +4971,7 @@ void MainWindow::rebuildAgentPage() {
   const bool restoreCodex = preserveCodex && agentPanelStack_ &&
       agentPanelStack_->currentWidget() == codexPanel_;
   if (preserveCodex) {
-    // A self-Agent registrar refresh is not Codex/account shutdown. Keep its
-    // actual engine, pending prompts, row objects, selection and drafts intact.
+    // A same-account service refresh keeps the source, pending prompts and drafts.
     codexPanel_->setParent(agentPage_);
     codexPanel_->hide();
   } else {
@@ -5454,157 +4980,26 @@ void MainWindow::rebuildAgentPage() {
     codexPanel_ = nullptr;
     delete codexBackend_;
     codexBackend_ = nullptr;
+    codexRestorePending_ = false;
     codexCreatePending_ = false;
     codexOpenPending_ = false;
   }
   if (agentPanelStack_) delete agentPanelStack_;
-  else delete agentPanel_;
   agentPanelStack_ = nullptr;
-  agentPanel_ = nullptr;
   agentRemotePanel_ = nullptr;
   delete agentSessions_;
   agentSessions_ = nullptr;
-  delete agentController_;
-  agentController_ = nullptr;
 
-  AgentController::ModelConfig modelConfig = loadAgentModelConfig(modelApiKeys_);
-  const auto keyState = modelKeyState_;
-  modelConfig.accountModelKeyProvider = [keyState](const QString& provider) {
-    QMutexLocker lock(&keyState->mutex);
-    return keyState->keys.value(provider);
-  };
-  modelConfig.accountModelCredentialAcquisitionAvailable = [keyState] {
-    QMutexLocker lock(&keyState->mutex);
-    return bool(keyState->acquire);
-  };
-  modelConfig.accountModelCredentialAcquirer = [keyState](const QString& provider, const std::atomic<bool>& cancel) {
-    DesktopAuthClient::AccountModelCredentialAcquirer acquire;
-    {
-      QMutexLocker lock(&keyState->mutex);
-      acquire = keyState->acquire;
-    }
-    return acquire && acquire(provider, cancel);
-  };
-  modelConfig.glmApiKeyProvider = [keyState] {
-    QMutexLocker lock(&keyState->mutex);
-    return keyState->keys.value(QStringLiteral("glm"));
-  };
-  modelConfig.miniMaxApiKeyProvider = [keyState] {
-    QMutexLocker lock(&keyState->mutex);
-    return keyState->keys.value(QStringLiteral("minimax"));
-  };
-  modelConfig.arkApiKeyProvider = arkApiKeyProvider_;
-  modelConfig.wanCredentialsProvider = wanCredentialsProvider_;
-  modelConfig.mediaServiceAccessProvider = mediaServiceAccessProvider_;
-  agentController_ = new AgentController(
-      modelConfig, agentDatabasePath(app_.chatState().ownerUserId()),
-      std::move(preparedAgentStore_),
-      [this](MaiToolRegistry &registry) {
-        registerSessionImBindingTool(registry);
-        if (auto tools = sharedToolService()) tools->addProxies(registry);
-        registerDesktopRemoteSessionTools(
-            registry, this, [this] { return sessionSync_; });
-        const auto sshPassword =
-            [this](const std::string &host, int port,
-                   const std::string &username) -> MaiResult<std::string> {
-          QString password;
-          bool accepted = false;
-          const auto prompt = [&] {
-            password = QInputDialog::getText(
-                this, QStringLiteral("SSH 登录"),
-                QStringLiteral("%1@%2:%3 的密码：")
-                    .arg(QString::fromUtf8(username.c_str()),
-                         QString::fromUtf8(host.c_str()))
-                    .arg(port),
-                QLineEdit::Password, QString(), &accepted);
-          };
-          if (QThread::currentThread() == thread())
-            prompt();
-          else
-            QMetaObject::invokeMethod(this, prompt,
-                                      Qt::BlockingQueuedConnection);
-          if (!accepted)
-            return {MaiErrorCode::Canceled, "SSH password entry was canceled"};
-          const QByteArray utf8 = password.toUtf8();
-          return std::string(utf8.constData(),
-                             static_cast<std::size_t>(utf8.size()));
-        };
-        const auto sshTrust =
-            [this](const std::string &host, int port,
-                   const std::string &fingerprint) -> MaiResult<bool> {
-          bool trusted = false;
-          const auto verify = [&] {
-            const QString key = QStringLiteral("ssh/known-hosts/%1:%2")
-                                    .arg(QString::fromUtf8(host.c_str()))
-                                    .arg(port);
-            QSettings settings;
-            if (settings.contains(key)) {
-              trusted = settings.value(key).toString() ==
-                        QString::fromUtf8(fingerprint.c_str());
-              if (!trusted)
-                QMessageBox::warning(
-                    this, QStringLiteral("SSH 服务器身份变化"),
-                    QStringLiteral("%1:%2 的主机指纹与以前不同，连接已拒绝。")
-                        .arg(QString::fromUtf8(host.c_str()))
-                        .arg(port));
-              return;
-            }
-            trusted =
-                QMessageBox::question(
-                    this, QStringLiteral("确认 SSH 服务器身份"),
-                    QStringLiteral("%1:%2\n%3\n请先与云主机控制台核对指纹。")
-                        .arg(QString::fromUtf8(host.c_str()))
-                        .arg(port)
-                        .arg(QString::fromUtf8(fingerprint.c_str())),
-                    QMessageBox::Yes | QMessageBox::No,
-                    QMessageBox::No) == QMessageBox::Yes;
-            if (trusted)
-              settings.setValue(key, QString::fromUtf8(fingerprint.c_str()));
-          };
-          if (QThread::currentThread() == thread())
-            verify();
-          else
-            QMetaObject::invokeMethod(this, verify,
-                                      Qt::BlockingQueuedConnection);
-          return trusted;
-        };
-        registry.add(makeMaiSshTool(sshPassword, sshTrust));
-#if defined(MAICHAT_HAS_FFPLAY)
-        registerDesktopMediaTools(registry, this);
-#endif
-      },
-      this);
-  sessionImBridge_ = new DesktopSessionImBridge(app_, *agentController_, this);
-  connect(sessionImBridge_, &DesktopSessionImBridge::bindingChanged, this, [this](const QString&) {
-    saveSessionBindings();
-    refreshSessionBinding();
-  });
-  connect(sessionImBridge_, &DesktopSessionImBridge::relayError, this,
-          [this](const QString& peer, const QString& message) {
-            showToast(QStringLiteral("%1：%2").arg(contactName(peer), message), 13, 3500);
-          });
-  connect(agentController_, &AgentController::sessionTitleChanged, this,
-          [this](const QString&, const QString&) { refreshSessionBinding(); });
-  connect(agentController_, &AgentController::sessionStructureChanged, this,
-          [this] { refreshSessionBinding(); });
-  agentSessions_ = new AgentSessionList(*agentController_, agentSplitter);
-  connect(agentSessions_, &AgentSessionList::localRootIdsProjected, sessionImBridge_,
-          &DesktopSessionImBridge::scheduleHistoryMaintenance);
-  sessionImBridge_->scheduleHistoryMaintenance(agentSessions_->projectedLocalRootIds());
+  // Only the native Codex catalog is local. Remote sessions stay owned by
+  // their originating device, even when they use a different engine.
+  agentSessions_ = new AgentSessionList(agentSplitter);
   agentPanelStack_ = new QStackedWidget(agentSplitter);
-  agentPanel_ = new AgentChatPanel(*agentController_, agentPanelStack_);
-  connect(agentSessions_, &AgentSessionList::localRootIdsProjected, agentPanel_,
-          &AgentChatPanel::prepareRecentHistory);
-  agentPanel_->prepareRecentHistory(agentSessions_->projectedLocalRootIds());
-  sessionBindingAgentSend_ = agentPanel_->findChild<QPushButton*>(QStringLiteral("agentSendButton"));
-  sessionBindingAgentEditor_ = agentPanel_->findChild<QTextEdit*>(QStringLiteral("agentPromptEditor"));
-  connect(agentController_, &AgentController::contextImported, this, [this](const QString& session) {
-    // Refresh through the ordinary page path; imported context is never
-    // announced as a submitted user message or an assistant/turn receipt.
-    if (agentPanel_ && agentPanel_->sessionId() == session) agentPanel_->openSession(session);
-  });
-  if (sessionBindingAgentSend_) sessionBindingAgentSend_->installEventFilter(this);
-  if (sessionBindingAgentEditor_) sessionBindingAgentEditor_->installEventFilter(this);
+  // One local creation entry lives beside the device name, also on an empty account.
+  auto* start = new QLabel(QStringLiteral("点击左侧设备旁的 ＋ 新建对话"), agentPanelStack_);
+  start->setAlignment(Qt::AlignCenter);
+  UiZoom::setStyle(start, QStringLiteral("QLabel{color:#737373;font-size:@body;}"));
+  codexStartPage_ = start;
+  agentPanelStack_->addWidget(codexStartPage_);
   // 远端待发内容与本地 Agent 使用同一账号私有目录，避免账号切换共享出站记录。
   agentRemotePanel_ = new RemoteAgentPanel(agentPanelStack_,
       QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
@@ -5617,16 +5012,14 @@ void MainWindow::rebuildAgentPage() {
     if (messageHost)
       messageHost->bindConversationHostActions(row, std::move(actions), std::move(prepare));
   };
-  agentPanel_->setConversationHostBinder(bindMessageHost);
   agentRemotePanel_->setConversationHostBinder(bindMessageHost);
-  agentPanelStack_->addWidget(agentPanel_);
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
   // A native text prompt can name files already in its own workspace.
   // Never grant a new root or silently copy an arbitrary local path.
   codexPanel_->enableFileReferences();
-  connect(codexPanel_, &ConversationSourceView::attachRequested, this, [this] {
+  connect(codexPanel_, &ConversationSourceView::attachRequested, agentPanelStack_, [this] {
     const auto owner = app_.chatState().ownerUserId();
     const auto generation = agentControllerGeneration_;
     const QPointer<ConversationSourceView> panel(codexPanel_);
@@ -5669,32 +5062,8 @@ void MainWindow::rebuildAgentPage() {
   const QString accountRoot = accountAgentDirectory(app_.chatState().ownerUserId());
   const QString defaultWorkspace = accountRoot.isEmpty() ? QString() :
       QDir(accountRoot).filePath(QStringLiteral("Workspace"));
-  agentPanel_->setDefaultWorkspaceDirectory(defaultWorkspace);
   if (sessionSync_) sessionSync_->setDefaultWorkspaceDirectory(defaultWorkspace);
-#if defined(MAICHAT_HAS_FFPLAY)
-  // Draft-tray preview is independent of shared message-row Host actions.
-  agentPanel_->setOpenVideoCallback([this](const QString& path,const QStringList& paths) {
-    openVideoWindow(path,paths);
-  });
-#endif
-  connect(agentPanel_, &AgentChatPanel::videoCircleRequested, this,
-          [this] { openVideoCircle(); });
-  connect(agentPanel_, &AgentChatPanel::videoCirclePublishRequested, this,
-          [this](const QString& card, const QString& source) { openVideoCircle(card, source); });
-  connect(agentPanel_, &AgentChatPanel::cloudDriveSaveRequested, this,
-          [this](const QString& source) { openCloudDrive(source); });
-  agentPanel_->setCloudDriveAvailable(cloudDriveAvailable_);
   probeVideoCircleAvailability();
-  const bool modelReady = !modelConfig.baseUrl.isEmpty() &&
-                          !modelConfig.apiKey.isEmpty();
-  const QString modelLabel = modelReady ? modelConfig.modelName :
-      !modelKeyError_.isEmpty() ?
-          (modelKeyError_.contains(QStringLiteral("未开通")) ?
-              QStringLiteral("模型未开通") : QStringLiteral("模型连接失败")) :
-      !modelApiKeys_.isEmpty() ? QStringLiteral("模型未开通") :
-                                 QStringLiteral("正在连接模型");
-  agentPanel_->setModelLabel(modelLabel, modelReady);
-  agentPanel_->setReasoningEffortLabel(modelConfig.reasoningEffort);
   agentSplitter->addWidget(agentSessions_);
   agentSplitter->addWidget(agentPanelStack_);
   agentSplitter->setStretchFactor(0, 0);
@@ -5706,73 +5075,20 @@ void MainWindow::rebuildAgentPage() {
     agentSplitter->setSizes(QList<int>() << UiZoom::s(300) << UiZoom::s(980));
   }
 
-  connect(agentSessions_, &AgentSessionList::selected, agentPanel_,
-          [this](const QString &sessionId) {
-            codexOpenPending_ = false;
-            if (codexPanel_) codexPanel_->detachSource();
-            agentPanelStack_->setCurrentWidget(agentPanel_);
-            agentPanel_->openSession(sessionId);
-          });
   connect(agentSessions_, &AgentSessionList::remoteSelected, agentRemotePanel_,
           [this](const QJsonObject& session) {
             if (!sessionSync_) {
               showToast(QStringLiteral("设备同步服务尚未连接"), 13, 2500);
               return;
             }
+            codexRestorePending_ = false;
+            codexCreatePending_ = false;
             codexOpenPending_ = false;
             if (codexPanel_) codexPanel_->detachSource();
             agentPanelStack_->setCurrentWidget(agentRemotePanel_);
             agentRemotePanel_->openSession(session);
           });
-  connect(agentSessions_, &AgentSessionList::newSessionRequested, agentPanel_,
-          [this] {
-            if (!agentSessions_ || accountDisconnectPending_) return;
-            const auto owner = app_.chatState().ownerUserId();
-            const auto generation = agentControllerGeneration_;
-            QPointer<MainWindow> guard(this);
-            auto* anchor = agentSessions_->findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
-            if (!anchor) return;
-            ActionPopup popup(anchor);
-            MessageContextMenu::applyStyle(popup);
-            auto* local = popup.addAction(QStringLiteral("MaiAgent 对话"));
-            auto* codex = popup.addAction(QStringLiteral("Codex 对话"));
-            auto* chosen = popup.exec(anchor->mapToGlobal(QPoint(0, anchor->height())));
-            // Both the window and the active account can change inside exec.
-            if (!guard || !chosen || accountDisconnectPending_ || owner != app_.chatState().ownerUserId() ||
-                generation != agentControllerGeneration_) return;
-            if (chosen == codex) { chooseNewCodexModel(); return; }
-            if (chosen != local) return;
-            codexOpenPending_ = false;
-            if (agentPanel_->chooseDirectoryAndCreateSession()) {
-              if (codexPanel_) codexPanel_->detachSource();
-              agentPanelStack_->setCurrentWidget(agentPanel_);
-            }
-          });
-  connect(agentSessions_, &AgentSessionList::deleteSessionRequested, this,
-          [this](const QString& sessionId) {
-            MaiSession session;
-            if (!agentController_->agent().getSession(sessionId.toStdString(), session)) {
-              agentSessions_->refresh();
-              return;
-            }
-            const QString title = session.isUntitled()
-                                      ? QStringLiteral("新对话")
-                                      : QString::fromUtf8(session.title.c_str());
-            if (!AppMessageDialog::confirm(
-                    this, QStringLiteral("删除对话"),
-                    QStringLiteral("删除“%1”及其中的聊天记录？\n删除后无法恢复。")
-                        .arg(title),
-                    QStringLiteral("删除"), /*destructive=*/true))
-              return;
-            const auto result = agentController_->agent().submit(
-                MaiDeleteSession{sessionId.toStdString()});
-            if (!result) {
-              showToast(result.error().code() == MaiErrorCode::Busy
-                            ? QStringLiteral("对话仍在执行，请先停止后再删除")
-                            : QString::fromUtf8(result.error().message().c_str()),
-                        13, 3500);
-            }
-          });
+  connect(agentSessions_, &AgentSessionList::newSessionRequested, this, &MainWindow::chooseNewCodexModel);
   connect(agentSessions_, &AgentSessionList::remoteCreateRequested, this,
           [this](const QJsonObject& device) {
             if (!sessionSync_) {
@@ -5827,46 +5143,12 @@ void MainWindow::rebuildAgentPage() {
                       guard->agentPanelStack_->currentWidget() == guard->agentRemotePanel_ &&
                       guard->agentRemotePanel_->session().value(QStringLiteral("id")) ==
                           session.value(QStringLiteral("id"))) {
-                    guard->agentPanelStack_->setCurrentWidget(guard->agentPanel_);
-                    guard->agentSessions_->setCurrent(guard->agentPanel_->sessionId());
+                    guard->agentPanelStack_->setCurrentWidget(guard->codexStartPage_);
+                    guard->agentSessions_->setCurrent({});
                   }
                 });
           });
-  connect(agentPanel_, &AgentChatPanel::sessionListChanged, agentSessions_,
-          [this] {
-            agentSessions_->refresh();
-            if (agentPanelStack_->currentWidget() == agentRemotePanel_)
-              agentSessions_->setCurrentRemote(agentRemotePanel_->session());
-            else
-              agentSessions_->setCurrent(agentPanel_->sessionId());
-          });
-  connect(agentPanel_, &AgentChatPanel::modelConfigurationRequested, this,
-          [this] {
-            if (modelKeyRefreshHandler_) modelKeyRefreshHandler_();
-            showToast(QStringLiteral("正在从账号服务更新模型凭据"), 13, 2500);
-          });
-  connect(agentPanel_, &AgentChatPanel::modelChangeRequested, this,
-          &MainWindow::requestAgentModelChange);
-  connect(agentPanel_, &AgentChatPanel::reasoningEffortChangeRequested, this,
-          [this](const QString& effort) {
-            // Controller 按目标模型统一校验，宿主不能用固定三档挡掉 Fable 的合法强度。
-            if (agentPanel_->sessionId().isEmpty()) agentPanel_->openSession();
-            AgentController::SessionModelConfiguration configuration;
-            if (!agentController_->sessionModelConfiguration(agentPanel_->sessionId(),
-                                                             configuration) ||
-                !agentController_->setSessionModelConfiguration(agentPanel_->sessionId(),
-                                                                configuration.model, effort)) {
-              showToast(QStringLiteral("思考强度保存失败"), 13, 2500);
-            }
-            agentPanel_->refreshModelConfiguration();
-          });
-  if (!sessionToRestore.isEmpty())
-    agentPanel_->openSession(sessionToRestore);
-  // Opening a retained page only changes selection; it no longer rebuilds the
-  // directory. Populate it once at initialization, including persisted sessions
-  // which emit no new-session event during this process.
   agentSessions_->refresh();
-  agentSessions_->setCurrent(agentPanel_->sessionId());
   if (!remoteToRestore.isEmpty()) {
     agentPanelStack_->setCurrentWidget(agentRemotePanel_);
     agentRemotePanel_->openSession(remoteToRestore);
@@ -5878,8 +5160,6 @@ void MainWindow::rebuildAgentPage() {
     agentPanelStack_->setCurrentWidget(codexPanel_);
     agentSessions_->setCurrentCodex(QString::fromStdString(codexIdentity.conversationId));
   }
-  restoreSessionBindings();
-  refreshSessionBinding();
 }
 
 // Codex uses the same account model service and common transcript host. The
@@ -5960,6 +5240,7 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
       showToast(QStringLiteral("正在打开 Codex 对话，请稍后重试"), 13, 2500);
       return;
     }
+    codexRestorePending_ = false;
     codexCreatePending_ = true;
     codexOpenPending_ = true;
     codexRequestedModel_ = requestedModel;
@@ -5986,18 +5267,20 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     return;
   }
   const auto owner = app_.chatState().ownerUserId();
-  if (owner.isEmpty()) return;
-  const auto model = loadAgentModelConfig(modelApiKeys_);
-  const auto info = maiCloudModelInfo(model.modelName.toStdString());
-  if (!info || info->wire != MaiWireApi::Responses) return;
-  DesktopAccountModelClient::Config endpoints;
-  endpoints.glmBaseUrl = model.glmBaseUrl; endpoints.deepseekBaseUrl = model.deepseekBaseUrl;
-  endpoints.openrouterBaseUrl = model.openrouterBaseUrl; endpoints.openaiBaseUrl = model.openaiBaseUrl;
+  const auto info = maiCloudModelInfo("deepseek-flash");
+  const auto accountRoot = accountAgentDirectory(owner);
+  if (owner.isEmpty() || accountRoot.isEmpty() || !info || info->wire != MaiWireApi::Responses) {
+    codexCreatePending_ = codexOpenPending_ = false;
+    showToast(QStringLiteral("无法打开当前账号的创作中心"), 13, 2500);
+    return;
+  }
+  const auto effortPreference = QSettings().value(QStringLiteral("agent/reasoningEffort"), QStringLiteral("high")).toString();
+  const auto endpoints = desktopModelEndpoints();
   const auto modelValue = [&](const MaiCloudModelInfo& selected) {
     QJsonArray efforts;
     if (selected.supportsReasoningEffort)
       for (const auto& effort : maiReasoningEffortsForModel(selected.model)) efforts.append(QString::fromStdString(effort));
-    const auto selectedEffort = maiNormalizeReasoningEffortForModel(selected.model, model.reasoningEffort.toStdString());
+    const auto selectedEffort = maiNormalizeReasoningEffortForModel(selected.model, effortPreference.toStdString());
     return QJsonObject{{"id", QString::fromStdString(selected.model)},
       {"base_url", DesktopAccountModelClient::baseUrlForProvider(endpoints, QString::fromStdString(selected.provider))},
       {"wire_api", "responses"}, {"reasoning_effort", selected.supportsReasoningEffort ? QJsonValue(QString::fromStdString(selectedEffort)) : QJsonValue(QJsonValue::Null)},
@@ -6022,8 +5305,6 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
   config.libraryPath = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
       QStringLiteral("libcodex_maichat_agent.so"));
 #endif
-  const auto accountRoot = accountAgentDirectory(owner);
-  if (accountRoot.isEmpty()) return;
 #ifdef Q_OS_MACOS
   const QString helper = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
       QStringLiteral("../Helpers/maichat-codex-helper"));
@@ -6055,9 +5336,11 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
                     {"helper_executable", helper}, {"account_generation", qint64(agentControllerGeneration_)},
                     {"credential_binding", QString::fromStdString(info->provider)},
                     {"model", modelValue(*info)}, {"model_routes", additional}};
+  codexRestorePending_ = !createSession && agentPanelStack_->currentWidget() == codexStartPage_;
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);
   connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
-    if (ready && codexCreatePending_) {
+    if (ready && codexCreatePending_ && !accountDisconnectPending_ &&
+        codexBackend_->account() == app_.chatState().ownerUserId()) {
       codexCreatePending_ = false;
       if (!codexBackend_->createSession(codexRequestedModel_)) {
         codexOpenPending_ = false;
@@ -6065,8 +5348,16 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
       }
     }
   });
-  connect(codexBackend_, &DesktopCodexBackend::sessionsChanged, this, [this] {
-    agentSessions_->setCodexSessions(codexBackend_->sessions(), codexBackend_->hasMoreSessions());
+  connect(codexBackend_, &DesktopCodexBackend::sessionsChanged, this, [this, owner] {
+    if (accountDisconnectPending_ || owner != app_.chatState().ownerUserId()) return;
+    const auto& sessions = codexBackend_->sessions();
+    agentSessions_->setCodexSessions(sessions, codexBackend_->hasMoreSessions());
+    // Only the initial catalog may restore the latest thread. A later catalog
+    // refresh must never steal focus from a remote selection or a new thread.
+    if (!std::exchange(codexRestorePending_, false) || sessions.empty() ||
+        agentPanelStack_->currentWidget() != codexStartPage_ || codexOpenPending_) return;
+    codexOpenPending_ = codexBackend_->resumeSession(QString::fromStdString(sessions.front().id));
+    if (!codexOpenPending_) showToast(QStringLiteral("最近对话暂不可用，请重试"), 13, 2500);
   });
   connect(codexBackend_, &DesktopCodexBackend::sessionReady, this, [this, owner](const QString& thread) {
     if (!codexOpenPending_ || app_.chatState().ownerUserId() != owner) return;
@@ -6086,36 +5377,15 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     agentPanelStack_->setCurrentWidget(codexPanel_);
   });
   connect(codexBackend_, &DesktopCodexBackend::failed, this, [this](const QString&) {
-    if (codexCreatePending_ || codexOpenPending_)
+    // A catalog refresh can fail while a separate open is still in flight.
+    if (codexBackend_->openingSession() && !codexBackend_->hasFailed()) return;
+    if (codexRestorePending_ || codexCreatePending_ || codexOpenPending_)
       showToast(QStringLiteral("Codex 暂不可用，已保留当前对话"), 13, 3500);
     codexCreatePending_ = false;
     codexOpenPending_ = false;
+    codexRestorePending_ = false;
   });
   codexBackend_->start();
-}
-
-void MainWindow::requestAgentModelChange(const QString& model) {
-  const QString selected = model.trimmed();
-  const auto info = maiCloudModelInfo(selected.toStdString());
-  if (!info || !agentController_ || !agentPanel_) return;
-  const QString target = agentPanel_->sessionId();
-  // 用户再次选择原模型也会取消此前等待 Key 的切换意图。
-  pendingModelSelections_.remove(target);
-  AgentController::SessionModelConfiguration current;
-  if (agentController_->sessionModelConfiguration(target, current) && current.model == selected)
-    return;
-  if (!modelApiKeys_.value(QString::fromStdString(info->provider)).isEmpty()) {
-    const bool applied = target.isEmpty()
-                             ? agentPanel_->applySelectedModel(selected)
-                             : agentController_->setSessionModelConfiguration(target, selected);
-    if (!applied) showToast(QStringLiteral("模型切换失败，已保留原模型"), 13, 2500);
-    agentPanel_->refreshModelConfiguration();
-    return;
-  }
-  pendingModelSelections_.insert(
-      target, {selected, app_.chatState().ownerUserId(), agentControllerGeneration_});
-  if (modelKeyRefreshHandler_) modelKeyRefreshHandler_();
-  else setAccountModelKeys(modelApiKeys_, modelKeyError_);
 }
 
 void MainWindow::setUpMessageNotifications() {
@@ -6281,19 +5551,6 @@ void MainWindow::showRemotePage() {
 
 void MainWindow::showAgentPage() {
   ensureCodexBackend(false);
-  // 第一次进来才建会话：不进这一页的用户不该在库里留下一个空会话。
-  // 已经有历史的话挑最近动过的那个接着用（listSessions 按 updated 倒序）。
-  if (agentPanel_->sessionId().isEmpty()) {
-    const std::vector<MaiSession> existing =
-        agentController_->agent().listSessions();
-    if (existing.empty()) {
-      agentPanel_->openSession();
-    } else {
-      agentPanel_->openSession(
-          QString::fromUtf8(existing.front().id.data(),
-                            static_cast<int>(existing.front().id.size())));
-    }
-  }
   contentStack_->setCurrentWidget(agentPage_);
   syncNavigationSelection();
 }
@@ -8529,7 +7786,6 @@ void MainWindow::updateComposerState() {
   messageEditor_->setEnabled(hasPeer);
   if (commandButton_)
     commandButton_->setEnabled(hasPeer);
-  refreshSessionBinding();
   sendButton_->setEnabled(hasPeer && (hasText || hasAttachments));
 }
 
@@ -8661,10 +7917,6 @@ void MainWindow::applyScaledFixedGeometry() {
   if (commandButton_) {
     commandButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
     commandButton_->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
-  }
-  if (sessionBindingButton_) {
-    sessionBindingButton_->setFixedSize(UiZoom::s(30), UiZoom::s(30));
-    sessionBindingButton_->setIconSize(QSize(UiZoom::s(21), UiZoom::s(21)));
   }
   if (sendButton_) {
     sendButton_->setFixedSize(UiZoom::s(36), UiZoom::s(36));

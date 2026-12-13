@@ -56,6 +56,8 @@ while IFS= read -r archive; do archive_list+=("$archive"); done < <(
         if [[ "$has_opencv_jpeg" == true && "$archive" == */libmai_pdf_jpeg_fallback.a ]]; then continue; fi
         # md4c由MaiChatCore统一提供给UI与Agent文档工具，避免同进程重复引擎。
         if [[ "$archive" == */libmai_md4c.a ]]; then continue; fi
+        # Ignore stale desktop-only archives in an incremental mobile build.
+        if [[ "$archive" == */codex_agent_cpp_build/* || "$archive" == */conversation_protocol_build/* ]]; then continue; fi
         printf '%s\n' "$archive"
       done
 )

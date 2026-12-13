@@ -1681,16 +1681,19 @@ void AgentPanelSessionTest::videoArtifactUsesCompactPlayBadge() {
     prepared->putMessage(sourceSession.id, source);
     RemoteIMApplication app(QStringLiteral("owned-common-video-account"),
                             std::make_unique<FakeRemoteIMClient>());
-    MainWindow host(app, 0, std::function<QString()>{}, std::function<QPair<QString, QString>()>{},
-                    nullptr, nullptr, std::move(prepared));
-    host.resize(1100, 850);
-    host.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&host));
-    auto* navigation = host.findChild<QPushButton*>(QStringLiteral("agentNavButton"));
-    QVERIFY(navigation);
-    QTest::mouseClick(navigation, Qt::LeftButton);
-    auto* panel = host.findChild<AgentChatPanel*>();
-    QVERIFY(panel && host.activeAgentController());
+    MainWindow host(app);
+    // Standalone SDK panel exercises the real host media binder without
+    // requiring the desktop product to launch a second engine.
+    AgentController controller(AgentController::ModelConfig{}, {}, std::move(prepared), {});
+    AgentChatPanel local(controller);
+    local.setConversationHostBinder([&host](auto* row, auto actions, auto prepare) {
+        host.bindConversationHostActions(row, std::move(actions), std::move(prepare));
+    });
+    auto* panel = &local;
+    panel->resize(1100, 850);
+    panel->show();
+    QVERIFY(QTest::qWaitForWindowExposed(panel));
+    panel->openSession(QString::fromStdString(sourceSession.id));
     QTRY_COMPARE(panel->sessionId(), QString::fromStdString(sourceSession.id));
     QTRY_COMPARE_WITH_TIMEOUT(
         panel->findChildren<QPushButton*>(QStringLiteral("messageVideoButton")).size(), 2, 5000);
@@ -1720,7 +1723,7 @@ void AgentPanelSessionTest::videoArtifactUsesCompactPlayBadge() {
     QVERIFY(player->navigateVideo(-1));
     MaiMessage unchanged;
     QVERIFY(
-        host.activeAgentController()->agent().getMessage(sourceSession.id, source.id, unchanged));
+        controller.agent().getMessage(sourceSession.id, source.id, unchanged));
     QCOMPARE(unchanged.parts.size(), std::size_t(2));
     for (std::size_t index = 0; index < source.parts.size(); ++index) {
         QCOMPARE(unchanged.parts[index].id, source.parts[index].id);

@@ -40,19 +40,14 @@
 #include "remote/RemoteDesktopController.h"
 #include "remote/RemoteDesktopSettings.h"
 #include "ui/RemoteInputCapture.h"
-#include "MaiSessionStore.h"
 
 class SharingIndicatorBar;
-class AgentController;
-class MaiToolRegistry;
-class AgentChatPanel;
 class AgentToolGroupWidget;
 class AgentSessionList;
 class DesktopCodexBackend;
 class MaiSharedToolService;
 class ConversationSourceView;
 class DesktopSessionSyncCoordinator;
-class DesktopSessionImBridge;
 class DesktopScreenCaptureControl;
 class RemoteAgentPanel;
 class RemoteDesktopViewPanel;
@@ -89,13 +84,8 @@ public:
     MainWindow(RemoteIMApplication& app, DesktopScreenCaptureControl& captureControl,
                QWidget* parent = nullptr);
     MainWindow(RemoteIMApplication& app, int imSdkAppId,
-               QWidget* parent = nullptr);
-    MainWindow(RemoteIMApplication& app, int imSdkAppId,
-               std::function<QString()> arkApiKeyProvider,
-               std::function<QPair<QString, QString>()> wanCredentialsProvider,
                QWidget* parent = nullptr,
                DesktopScreenCaptureControl* captureControl = nullptr,
-               std::unique_ptr<MaiSessionStore> preparedStore = nullptr,
                std::function<QPair<QString, QString>()> initialMediaAccess = {},
                std::function<DesktopVideoCircleAccess()> initialVideoAccess = {});
     ~MainWindow() override;
@@ -139,7 +129,6 @@ public:
     // Caller retains it through native shutdown; construction performs no I/O.
     std::shared_ptr<MaiCodexCredentialBridge> createCodexCredentialBridge(
         const QString& provider, quint64 generation) const;
-    void setModelKeyRefreshHandler(std::function<void()> handler);
     void setMediaServiceAccessProvider(std::function<QPair<QString, QString>()> provider);
     void setVideoCircleAccessProvider(std::function<DesktopVideoCircleAccess()> provider);
     void setFriendQrProvider(std::function<void(FriendQrCompletion)> provider);
@@ -151,10 +140,6 @@ public:
     void setMaiChatPasswordSetter(
         std::function<void(const QString&, std::function<void(const QString&)>)> setter,
         std::function<QString()> sessionIdentity);
-    AgentController* activeAgentController() const { return agentController_; }
-    // Main-thread setup for both the production registrar and ordinary hosts.
-    // Pins the configured/current account and this controller generation.
-    void registerSessionImBindingTool(MaiToolRegistry& registry);
     void setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordinator);
     // IM、创作中心和视频圈共用独立顶层窗口，不改变原页面布局与会话状态。
     bool openVideoWindow(const QString& path, const QStringList& playlist = {},
@@ -258,17 +243,10 @@ private:
     void rebuildAgentPage();
     void ensureCodexBackend(bool createSession, const QString& model = {});
     void chooseNewCodexModel();
-    void positionSessionBindingEntry();
-    void openSessionBindingDialog();
-    void refreshSessionBinding();
-    void saveSessionBindings();
-    void restoreSessionBindings();
-    QString sessionBindingSettingsKey();
     void probeVideoCircleAvailability();
     void probeCloudDriveAvailability();
     void openVideoCircle(const QString& completedCardJson = {}, const QString& sourcePath = {});
     void openCloudDrive(const QString& suggestedVideo = {});
-    void requestAgentModelChange(const QString& model);
     void syncNavigationSelection();
     void updateNavigationSelection(QPushButton* selectedButton);
     void openAddContactDialog();
@@ -394,8 +372,6 @@ private:
 
     RemoteIMApplication& app_;
     int imSdkAppId_ = 0;
-    std::function<QString()> arkApiKeyProvider_;
-    std::function<QPair<QString, QString>()> wanCredentialsProvider_;
     std::function<QPair<QString, QString>()> mediaServiceAccessProvider_;
     std::function<DesktopVideoCircleAccess()> videoCircleAccessProvider_;
     VideoCircleDialog* videoCircleDialog_ = nullptr;
@@ -420,16 +396,7 @@ private:
         DesktopAuthClient::AccountModelCredentialAcquirer refresh;
     };
     std::shared_ptr<ModelKeyState> modelKeyState_ = std::make_shared<ModelKeyState>();
-    QString modelKeyError_;
-    struct PendingModelSelection {
-        QString model;
-        QString owner;
-        quint64 controllerGeneration = 0;
-    };
-    // Key 请求可跨过会话切换；按发起会话保存，不借用回调时当前页的 id。
-    QHash<QString, PendingModelSelection> pendingModelSelections_;
     quint64 agentControllerGeneration_ = 0;
-    std::function<void()> modelKeyRefreshHandler_;
     std::function<void()> logoutHandler_;
     RemoteDiagnosticsController* diagnostics_ = nullptr;
     QLabel* diagnosticsStatusLabel_ = nullptr;
@@ -523,25 +490,11 @@ private:
     QWidget* remotePage_ = nullptr;
 
     // ---- AI 助手 ----
-    // 创作中心使用独立的 Agent 核心；只有用户显式选择的好友绑定，
-    // 才由 Session IM bridge 在普通消息与该核心之间传递输入和回复。
+    // The local Codex source and remote viewer share one Creator page.
     QWidget* agentPage_ = nullptr;
     // 进程本机采集状态不归属于任何本地或远端会话；重建会话面板时保留。
     DesktopScreenCaptureControl* screenCaptureControl_ = nullptr;
     QPushButton* agentNavButton_ = nullptr;
-    AgentController* agentController_ = nullptr;
-    // Consumed exactly once by the initial controller; no temporary store copy.
-    std::unique_ptr<MaiSessionStore> preparedAgentStore_;
-    // The bridge borrows the controller and is explicitly destroyed first.
-    // Settings keep only account-scoped peer/Session choices; live work stays
-    // in the adapter and is revoked on controller rebuild or account logout.
-    DesktopSessionImBridge* sessionImBridge_ = nullptr;
-    QPointer<QPushButton> sessionBindingAgentSend_;
-    QPointer<QTextEdit> sessionBindingAgentEditor_;
-    QPointer<QDialog> sessionBindingDialog_;
-    bool restoringSessionBindings_ = false;
-    QString sessionBindingSettingsScope_;
-    AgentChatPanel* agentPanel_ = nullptr;
     RemoteAgentPanel* agentRemotePanel_ = nullptr;
     QStackedWidget* agentPanelStack_ = nullptr;
     AgentSessionList* agentSessions_ = nullptr;
@@ -550,6 +503,8 @@ private:
     QString sharedToolsOwner_;
     std::shared_ptr<MaiSharedToolService> sharedToolService();
     ConversationSourceView* codexPanel_ = nullptr;
+    QWidget* codexStartPage_ = nullptr;
+    bool codexRestorePending_ = false;
     bool codexCreatePending_ = false;
     QString codexRequestedModel_;
     bool codexOpenPending_ = false;
@@ -655,10 +610,6 @@ private:
     QTextEdit* messageEditor_ = nullptr;
     QPushButton* commandButton_ = nullptr;
     QMenu* commandMenu_ = nullptr;
-    QPushButton* sessionBindingButton_ = nullptr;
-    QWidget* sessionBindingBar_ = nullptr;
-    QLabel* sessionBindingName_ = nullptr;
-    QPushButton* sessionBindingUnbind_ = nullptr;
     // 「保存到本地」上次使用的目录：同一会话内多次保存不必每次从下载目录重新翻。
     QString lastAttachmentSaveDir_;
     // 图片预览只允许存在一个实例，避免重复点击或平台窗口事件重入后叠出多个预览。

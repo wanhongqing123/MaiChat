@@ -24,33 +24,8 @@
 #include "agent/DesktopSessionImBridge.h"
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
-#include "ui/MainWindow.h"
 
 namespace {
-
-class OwnedHostSettings {
-public:
-    OwnedHostSettings()
-        : organization_(QCoreApplication::organizationName()), application_(QCoreApplication::applicationName()),
-          format_(QSettings::defaultFormat()), testMode_(QStandardPaths::isTestModeEnabled()) {
-        QCoreApplication::setOrganizationName(QStringLiteral("MaiChatBindingToolHostTests"));
-        QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory_.path());
-        QStandardPaths::setTestModeEnabled(true);
-    }
-    ~OwnedHostSettings() {
-        QSettings::setDefaultFormat(format_);
-        QStandardPaths::setTestModeEnabled(testMode_);
-        QCoreApplication::setOrganizationName(organization_);
-        QCoreApplication::setApplicationName(application_);
-    }
-private:
-    QString organization_, application_;
-    QSettings::Format format_;
-    bool testMode_;
-    QTemporaryDir directory_;
-};
 
 class OwnedModel final : public MaiModelClient {
 public:
@@ -71,6 +46,9 @@ struct Fixture {
         std::make_unique<LocalMessageDatabase>(historyDirectory.filePath(QStringLiteral("owned-tool-history.db")))};
     AgentController controller{std::unique_ptr<MaiModelClient>(model), QString()};
     DesktopSessionImBridge bridge{app, controller};
+    // The client can report connected before the asynchronous tool history
+    // restore finishes and the bridge receives the ready notification.
+    QSignalSpy connections{&app, &RemoteIMApplication::connectionChanged};
     DesktopSessionImBridge* currentBridge = &bridge;
     MaiToolRegistry registry;
     QString session;
@@ -121,7 +99,6 @@ class DesktopSessionImBindingToolsTest final : public QObject {
     Q_OBJECT
 private slots:
     void listBindUnbindUseTheSameOrdinaryBridgeAndApprovalPolicy();
-    void actualHostRegistrarPinsConfiguredStartupIdentityAndRejectsOldGenerations();
     void strictArgumentsAreRejectedWithoutCallingTheProvider_data();
     void strictArgumentsAreRejectedWithoutCallingTheProvider();
     void staleRegistrationCannotAdoptAnotherControllerOrSdkAccount();
@@ -135,6 +112,7 @@ private slots:
 void DesktopSessionImBindingToolsTest::listBindUnbindUseTheSameOrdinaryBridgeAndApprovalPolicy() {
     Fixture f;
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     QVERIFY(f.tool());
     const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(f.tool()->parametersSchema())).object();
     QCOMPARE(schema.value(QStringLiteral("type")).toString(), QStringLiteral("object"));
@@ -162,7 +140,7 @@ void DesktopSessionImBindingToolsTest::listBindUnbindUseTheSameOrdinaryBridgeAnd
     QVERIFY(!listed.hasError());
     QCOMPARE(output(listed).value(QStringLiteral("bindings")).toArray().size(), 0);
     const auto bound = f.tool()->execute(f.args("bind", true), context);
-    QVERIFY(!bound.hasError());
+    QVERIFY2(!bound.hasError(), bound.error().message().c_str());
     QVERIFY(output(bound).value(QStringLiteral("changed")).toBool());
     QVERIFY(output(bound).value(QStringLiteral("bound")).toBool());
     QCOMPARE(output(bound).value(QStringLiteral("session_id")).toString(), f.session);
@@ -185,60 +163,6 @@ void DesktopSessionImBindingToolsTest::listBindUnbindUseTheSameOrdinaryBridgeAnd
     QVERIFY(f.im->lastText().isEmpty());
 }
 
-void DesktopSessionImBindingToolsTest::actualHostRegistrarPinsConfiguredStartupIdentityAndRejectsOldGenerations() {
-    OwnedHostSettings settings;
-    QTemporaryDir workspace;
-    auto client = std::make_unique<FakeRemoteIMClient>();
-    auto* im = client.get();
-    RemoteIMApplication app(QStringLiteral("owned-startup-owner"), std::move(client),
-        std::make_unique<LocalMessageDatabase>(workspace.filePath(QStringLiteral("owned-startup-history.db"))));
-    app.addContact(QStringLiteral("owned-startup-friend"), QStringLiteral("Owned Startup Friend"));
-    // Match main.cpp: construct the real host with trusted SDK configuration
-    // before its ordinary IM connection establishes currentAccount().
-    MainWindow window(app, 123);
-    MaiToolRegistry originalRegistry;
-    window.registerSessionImBindingTool(originalRegistry);
-    auto* original = originalRegistry.find("maichat_session_im_binding");
-    QVERIFY(original);
-    MaiToolContext context;
-    const std::string list = R"({"action":"list"})";
-    verifyNotStarted(original->execute(list, context));
-
-    app.connectToService(123, QStringLiteral("owned-unused-signature"));
-    QTRY_VERIFY(app.connectionReady());
-    const auto listed = original->execute(list, context);
-    QVERIFY(!listed.hasError());
-    const QString session = window.activeAgentController()->createSession(workspace.path(), QStringLiteral("Owned Startup Session"));
-    const auto bind = QJsonDocument(QJsonObject{
-        {QStringLiteral("action"), QStringLiteral("bind")},
-        {QStringLiteral("peer_id"), QStringLiteral("owned-startup-friend")},
-        {QStringLiteral("session_id"), session}}).toJson(QJsonDocument::Compact).toStdString();
-    const auto bound = original->execute(bind, context);
-    QVERIFY(!bound.hasError());
-    QVERIFY(output(bound).value(QStringLiteral("bound")).toBool());
-    QCOMPARE(output(original->execute(list, context)).value(QStringLiteral("bindings")).toArray().size(), 1);
-    QVERIFY(window.activeAgentController()->agent().listMessages(session.toStdString()).empty());
-    QVERIFY(im->lastText().isEmpty());
-
-    // The ordinary configuration setter rebuilds the actual controller/bridge
-    // with the same SDK identity. A retained old registry cannot adopt it.
-    window.setMediaServiceAccessProvider([] { return QPair<QString, QString>{}; });
-    verifyNotStarted(original->execute(list, context));
-    MaiToolRegistry rebuiltRegistry;
-    window.registerSessionImBindingTool(rebuiltRegistry);
-    auto* rebuilt = rebuiltRegistry.find("maichat_session_im_binding");
-    QVERIFY(rebuilt);
-    QVERIFY(!rebuilt->execute(list, context).hasError());
-
-    app.disconnectFromService();
-    QTRY_VERIFY(!app.connectionReady());
-    app.connectToService(456, QStringLiteral("owned-unused-signature"));
-    QTRY_VERIFY(app.connectionReady());
-    verifyNotStarted(rebuilt->execute(list, context));
-    QVERIFY(window.activeAgentController()->agent().listMessages(session.toStdString()).empty());
-    QVERIFY(im->lastText().isEmpty());
-}
-
 void DesktopSessionImBindingToolsTest::strictArgumentsAreRejectedWithoutCallingTheProvider_data() {
     QTest::addColumn<QByteArray>("arguments");
     for (const auto& value : {
@@ -258,6 +182,7 @@ void DesktopSessionImBindingToolsTest::strictArgumentsAreRejectedWithoutCallingT
     QFETCH(QByteArray, arguments);
     Fixture f;
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     MaiToolContext context;
     QVERIFY(!f.tool()->requiresApproval(arguments.toStdString()));
     QVERIFY(!f.tool()->requiresPerCallApproval(arguments.toStdString()));
@@ -271,6 +196,7 @@ void DesktopSessionImBindingToolsTest::strictArgumentsAreRejectedWithoutCallingT
 void DesktopSessionImBindingToolsTest::staleRegistrationCannotAdoptAnotherControllerOrSdkAccount() {
     Fixture f;
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     MaiToolContext context;
     AgentController replacement(std::make_unique<OwnedModel>(), QString());
     DesktopSessionImBridge replacementBridge(f.app, replacement);
@@ -294,6 +220,7 @@ void DesktopSessionImBindingToolsTest::staleRegistrationCannotAdoptAnotherContro
 void DesktopSessionImBindingToolsTest::blockedMainCancellationRevokesTheNativeCancelLease() {
     Fixture f(1000);
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     auto nativeCancel = std::make_unique<std::atomic_bool>(false);
     MaiToolContext context;
     context.cancel = nativeCancel.get();
@@ -318,6 +245,7 @@ void DesktopSessionImBindingToolsTest::blockedMainCancellationRevokesTheNativeCa
 void DesktopSessionImBindingToolsTest::blockedMainDeadlineLeavesNoLateMutation() {
     Fixture f(40);
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     MaiToolContext context;
     auto pending = std::async(std::launch::async, [&] { return f.tool()->execute(f.args("bind", true), context); });
     QVERIFY(pending.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
@@ -332,6 +260,7 @@ void DesktopSessionImBindingToolsTest::blockedMainDeadlineLeavesNoLateMutation()
 void DesktopSessionImBindingToolsTest::finalProviderCancellationIsCheckedBeforeMutation() {
     Fixture f;
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     std::atomic_bool nativeCancel{false};
     f.cancelDuringProvider = &nativeCancel;
     MaiToolContext context;
@@ -352,6 +281,7 @@ void DesktopSessionImBindingToolsTest::timeoutOrCancellationAfterMutationStartsR
     QFETCH(bool, cancelAfterStart);
     Fixture f(cancelAfterStart ? 1000 : 40);
     QTRY_VERIFY(f.app.connectionReady());
+    QTRY_VERIFY(!f.connections.isEmpty() && f.connections.last().first().toBool());
     QSemaphore mutationEntered;
     QSemaphore release;
     QObject::connect(&f.bridge, &DesktopSessionImBridge::bindingChanged, &f.app, [&] {

@@ -63,7 +63,7 @@ MaiSharedToolService::MaiSharedToolService(std::unique_ptr<MaiToolRegistry> tool
 MaiSharedToolService::~MaiSharedToolService() {
     revoke();
 }
-const std::vector<std::string>& MaiSharedToolService::codexToolNames() {
+const std::vector<std::string>& MaiSharedToolService::accountToolNames() {
     static const std::vector<std::string> names = {"maichat_get_current_account",
                                                    "maichat_list_contacts",
                                                    "maichat_list_conversations",
@@ -83,7 +83,7 @@ const std::vector<std::string>& MaiSharedToolService::codexToolNames() {
 std::vector<MaiSharedToolSpec> MaiSharedToolService::codexSpecs(const std::string& model) const {
     std::vector<MaiSharedToolSpec> result;
     if (!isActive() || !mTools) return result;
-    for (const auto& name : codexToolNames()) {
+    for (const auto& name : accountToolNames()) {
         auto* tool = mTools->findForModel(name, model);
         if (!tool) continue;
         auto spec = tool->specForModel(model);
@@ -137,7 +137,7 @@ MaiToolResult MaiSharedToolService::executeCodex(const std::string& name, const 
                                                  const std::function<bool()>& authorize) {
     if (!isActive() || context.isCanceled())
         return MaiToolResult::failure(MaiErrorCode::Canceled, "Shared tool account or call was canceled.");
-    if (!mTools || std::find(codexToolNames().begin(), codexToolNames().end(), name) == codexToolNames().end())
+    if (!mTools || std::find(accountToolNames().begin(), accountToolNames().end(), name) == accountToolNames().end())
         return MaiToolResult::failure(MaiErrorCode::NotSupported, "This host tool was not enabled.");
     auto* tool = mTools->findForModel(name, context.model);
     if (!tool) return MaiToolResult::failure(MaiErrorCode::NotSupported, "This host tool is unavailable.");

@@ -24,7 +24,6 @@
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopSessionSyncChannel.h"
 #include "agent/DesktopAgentStoragePreparation.h"
-#include "agent/DesktopSessionDatabaseUseCheck.h"
 #include "logging/AppLog.h"
 #include "platform/DesktopRemoteIMClientFactory.h"
 #include "storage/LocalMessageDatabase.h"
@@ -201,33 +200,9 @@ int main(int argc, char* argv[]) {
         qCritical("[auth] invalid IM credential after desktop login");
         return 1;
     }
-    // Migration and journal replay can take time. Prepare the real backend on
-    // the worker while Qt paints progress and processes cancellation, before a
-    // window can imply that failed storage means an empty conversation list.
-    // The same preparation worker also owns IM creation/migration. The original
-    // IM handle is handed to the application only after both backends succeed;
-    // no QWidget thread opens a database or waits on a native storage operation.
-    auto preparedIm = std::make_shared<std::unique_ptr<LocalMessageDatabase>>();
-    const QString imPath = messageDatabasePath(credential.userId);
-    auto preparedStorage = prepareDesktopAgentStorage(agentDatabasePath(credential.userId), nullptr,
-        [preparedIm, imPath](const QString& path, const MaiSqliteStoreOpenOptions& options)
-            -> MaiResult<std::unique_ptr<MaiSessionStore>> {
-            const auto selected = maiCurrentSessionDatabasePath(path.toStdString());
-            if (!selected) return selected.error();
-            const auto inUse = checkDesktopSessionDatabaseUse(MaiFilePath::fromUtf8(selected.value()));
-            if (inUse) return inUse;
-            auto store = makeMaiCurrentSessionStore(path.toStdString(), options);
-            if (!store) return store.error();
-            if (options.isCanceled && options.isCanceled())
-                return MaiError::make(MaiErrorCode::Canceled, "Startup storage preparation was canceled");
-            auto messages = std::make_unique<LocalMessageDatabase>(imPath);
-            if (!messages->isOpen())
-                return MaiError::make(MaiErrorCode::Internal, "Local IM history could not be opened or migrated");
-            if (options.isCanceled && options.isCanceled())
-                return MaiError::make(MaiErrorCode::Canceled, "Startup storage preparation was canceled");
-            *preparedIm = std::move(messages);
-            return std::move(store.value());
-        });
+    // Codex opens lazily on its own worker. Never touch or migrate the old
+    // local MaiAgent database when opening the desktop IM account.
+    auto preparedStorage = prepareDesktopMessageStorage(messageDatabasePath(credential.userId));
     if (!preparedStorage.store) {
         if (preparedStorage.canceled) {
             AppMessageDialog::show(nullptr, AppMessageDialog::Kind::Warning,
@@ -242,7 +217,7 @@ int main(int argc, char* argv[]) {
     }
     RemoteIMApplication remoteIM(credential.userId,
                                  createDesktopRemoteIMClient(),
-                                 std::move(*preparedIm));
+                                 std::move(preparedStorage.store));
     remoteIM.setAccountProfileProvider([&auth] {
         RemoteIMApplication::AccountProfile profile;
         profile.accountId = auth.maiChatAccountId();
@@ -259,8 +234,7 @@ int main(int argc, char* argv[]) {
             auth.authenticatedSessionIdentity(), media.first, media.second};
     });
     MainWindow window(remoteIM, credential.sdkAppId,
-                      auth.arkApiKeyProvider(), auth.bailianCredentialProvider(), nullptr, nullptr,
-                      std::move(preparedStorage.store), auth.mediaServiceAccessProvider(),
+                      nullptr, nullptr, auth.mediaServiceAccessProvider(),
                       auth.videoCircleAccessProvider());
     window.setRemoteDesktopCredentialProvider(
         [&auth](const QString &deviceId, MainWindow::RemoteDesktopCredentialCompletion completion) {
@@ -389,7 +363,6 @@ int main(int argc, char* argv[]) {
     const auto refreshAccountModelKeys = [&] {
         if (!invalidatingSession) auth.fetchAccountModelKeysResult(publishAccountModelKeys);
     };
-    window.setModelKeyRefreshHandler(refreshAccountModelKeys);
     window.show();
     DesktopSessionSyncChannel sessionChannel(auth.sessionSyncSocketUrl(),
                                              auth.sessionSyncAccessTokenProvider());
@@ -398,7 +371,8 @@ int main(int argc, char* argv[]) {
                 DesktopSessionSyncCoordinator::Completion completion) {
             sessionChannel.request(path, method, body, std::move(completion));
         },
-        [&window] { return window.activeAgentController(); });
+        // This desktop consumes remote catalogs without hosting old MaiAgent IDs.
+        []() -> AgentController* { return nullptr; });
     sessionChannel.setCatalogHandler([&sessionSync](const QJsonArray& sessions) {
         sessionSync.acceptCatalog(sessions);
     });

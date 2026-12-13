@@ -217,7 +217,7 @@ void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
 void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     QTest::addColumn<QString>("tool");
     QTest::addColumn<QString>("mode");
-    for (const auto& tool : MaiSharedToolService::codexToolNames())
+    for (const auto& tool : MaiSharedToolService::accountToolNames())
         QTest::newRow(tool.c_str()) << QString::fromStdString(tool) << "allow";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
     QTest::newRow("stop-before-approval") << "maichat_send_text" << "stop";
