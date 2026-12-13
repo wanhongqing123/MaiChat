@@ -6,6 +6,7 @@
 
 #include "model/ContactGroups.h"
 #include "model/MessageSearch.h"
+#include "model/RemoteIMTimeline.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -464,12 +465,43 @@ LocalMessageStartupRows LocalMessageSearchReader::startupRows(
     });
 }
 
-LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& peer, const QString& scope,
+LocalHistoryRows LocalMessageSearchReader::historyPage(const QString& owner, const QString& peer, const QString& scope,
                                                        const std::optional<QPair<qint64, QString>>& before, int limit,
                                                        const std::shared_ptr<std::atomic_bool>& canceled,
-                                                       QDeadlineTimer deadline) const {
-    return controlledHistoryRead(db_, canceled, deadline,
-                                 [&] { return readHistoryRows(db_, scope, peer, before, limit); });
+                                                       QDeadlineTimer deadline, quint64 preparationBytes) const {
+    return controlledHistoryRead(db_, canceled, deadline, [&]() -> LocalHistoryRows {
+        // One read snapshot, including any additional windows needed to find
+        // the end of a folded run. Keep raw readers and their LIMIT unchanged.
+        if (owner.isEmpty() || limit <= 0 || limit > 150)
+            return {{}, QStringLiteral("invalid_history_request")};
+        if (sqlite3_exec(db_, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK)
+            return {{}, QStringLiteral("history_read_failed")};
+        const auto finish = qScopeGuard([&] { sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr); });
+        LocalHistoryRows result;
+        auto cursor = before;
+        MaiTimelinePage<QString> page(limit);
+        quint64 bytes = 0;
+        for (;;) {
+            auto batch = readHistoryRows(db_, scope, peer, cursor, limit + 1);
+            if (!batch.errorCode.isEmpty()) return batch;
+            for (auto it = batch.messages.crbegin(); it != batch.messages.crend(); ++it) {
+                if (!page.include(imTimelineGroup(*it, peer, owner))) {
+                    result.hasEarlier = true;
+                    return result;
+                }
+                if (preparationBytes) {
+                    bytes += sizeof(RemoteIMMessage) + 8 * quint64(it->text.size() + it->toolCardJson.size() +
+                                                                  it->toolFrameJson.size() + it->quote.digest.size());
+                    if (bytes > preparationBytes)
+                        return {{}, QStringLiteral("history_preparation_budget")};
+                }
+                result.messages.prepend(*it);
+            }
+            if (batch.messages.size() <= limit) return result;
+            const auto& oldest = batch.messages.first();
+            cursor = QPair<qint64, QString>{oldest.createdAtMillis, oldest.id};
+        }
+    });
 }
 std::optional<qint64> LocalMessageSearchReader::groupReadVersion() const {
     if (!db_ || sqlite3_db_readonly(db_, "main") != 1 || !sqlite3_get_autocommit(db_)) return {};

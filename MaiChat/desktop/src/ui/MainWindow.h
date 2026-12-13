@@ -203,6 +203,9 @@ private:
     void scheduleMessageWindowFill(int delayMs = 0);
     bool ensureMessageRendered(const QString& messageId);
     QJsonObject cachedImToolCardData(const RemoteIMMessage& message);
+    int imWindowHead(const QList<RemoteIMMessage>& messages) const;
+    int imPageStart(const QList<RemoteIMMessage>& messages, int end, int budget) const;
+    bool deferredToolMember(const QString& id) const;
     void reconcileImToolGroups(const QList<RemoteIMMessage>& messages);
     void applyImToolGroupVisibility();
     void setImToolGroupExpanded(const QString& key, bool expanded);
@@ -326,6 +329,8 @@ private:
     void applyMessageBubbleWidth(QWidget* bubble, bool expanded) const;
     void settleMessageLayout();
     void updateMessageBubbleWidths();
+    void scheduleTextWindow();
+    void updateTextWindow();
     QWidget* createSettingsRow(const QString& title, QLabel* valueLabel, const QString& helperText);
     void sendCurrentText();
     void updateComposerState();
@@ -535,6 +540,10 @@ private:
     bool composerResizeStartedAtBottom_ = false;
     QString composerResizePeerId_;
     QWidget* messageContainer_ = nullptr;
+    QWidget* textPool_ = nullptr;
+    bool textWindowScheduled_ = false;
+    int textWindowTop_ = -1;
+    int textWindowHeight_ = 0;
     QVBoxLayout* messageLayout_ = nullptr;
     QWidget* activityBubble_ = nullptr;
     // 跟随最新期间覆盖分批排版的所有范围变化；用户离开底部即停止。
@@ -561,7 +570,6 @@ private:
         std::shared_ptr<const RemoteIMToolCardPresentation> prepared;
         QJsonObject card;
         QString identity;
-        QString taskId;
     };
     // Output deltas supply worker-prepared snapshots. Retain only the current
     // owner/peer's grouping cache; never decode a canonical card on this thread.

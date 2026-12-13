@@ -20,6 +20,7 @@
 #include "model/MessageNotification.h"
 #include "model/MessageQuote.h"
 #include "model/MessageSearch.h"
+#include "model/RemoteIMTimeline.h"
 #include "ui/MessageImageLoader.h"
 #include "ui/VideoCircleDialog.h"
 #include "ui/CloudDriveDialog.h"
@@ -1991,6 +1992,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     // 校准实际视口宽度后再让子控件绘制。延后到零时定时器会让首帧仍使用
     // 构造时的窄上限，附件即使有最小尺寸也会被气泡裁成细条。
     updateMessageBubbleWidths();
+    scheduleTextWindow();
   }
   return QMainWindow::eventFilter(watched, event);
 }
@@ -2316,7 +2318,13 @@ void MainWindow::buildUi() {
   messageLayout_->setContentsMargins(messageInset, 22, messageInset, 22);
   messageLayout_->setSpacing(14);
   messageScroll_->setWidget(messageContainer_);
+  textPool_ = new QWidget(messageScroll_);
+  textPool_->hide();
+  connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::rangeChanged, this,
+          [this] { textWindowTop_ = -1; scheduleTextWindow(); });
   connect(messageScroll_->verticalScrollBar(), &QAbstractSlider::valueChanged, this, [this](int value) {
+    if (textWindowTop_ < 0 || qAbs(value - textWindowTop_) >= textWindowHeight_ / 3)
+      scheduleTextWindow();
     if (!adjustingMessageBottom_ && value < messageScroll_->verticalScrollBar()->maximum())
       followingMessageBottom_ = false;
   });
@@ -5781,6 +5789,11 @@ void MainWindow::rebuildMessageList(const QString &peerId,
     delete item;
   }
   renderedPeerId_ = peerId;
+  textWindowTop_ = -1;
+  textWindowHeight_ = 0;
+  // A different peer or zoom generation never inherits old text state.
+  for (auto* child : textPool_->findChildren<MarkdownLabel*>(QString(), Qt::FindDirectChildrenOnly))
+    delete child;
   renderedMessageIds_.clear();
   messageRowById_.clear();
   renderedStatusById_.clear();
@@ -5906,40 +5919,54 @@ void MainWindow::scheduleMessageWindowFill(int delayMs) {
     if (generation != messageRenderGeneration_ || peer != renderedPeerId_ ||
         peer != app_.chatState().selectedPeerId()) return;
     messageWindowFillScheduled_ = false;
+    scheduleTextWindow();
     if ((historyTrigger_ && historyTrigger_->userRevision() != userRevision) || earlierMessagesPending_) return;
     const auto messages = app_.chatState().messagesWith(peer);
-    int head = messages.size();
-    for (int i = 0; i < messages.size(); ++i) {
-      if (messageRowById_.contains(messages.at(i).id)) { head = i; break; }
-    }
+    const int head = imWindowHead(messages);
     if (head <= 0 || head == messages.size()) return;
-    const int target = qMin(int(messages.size()), qMax(kMessageRenderWindow, renderedWindowByPeer_.value(peer)));
-    const bool initialWindowPending = renderedMessageIds_.size() < target;
+    const int target = imPageStart(messages, int(messages.size()),
+                                   qMax(kMessageRenderWindow, renderedWindowByPeer_.value(peer)));
+    const bool initialWindowPending = head > target;
     updateMessageBubbleWidths();
     settleMessageLayout();
     const int contentHeight = messageLayout_->totalHeightForWidth(messageScroll_->viewport()->width());
     const bool viewportUnderfilled = followingMessageBottom_ &&
         contentHeight < messageScroll_->viewport()->height();
     if (!initialWindowPending && !viewportUnderfilled) return;
-    if (!initialWindowPending) {
-      // A purely collapsed run with no earlier visible context is already a
-      // complete screen. Do not instantiate its entire hidden durable history.
-      bool contributesContent = false;
-      for (int i = head - 1; i >= 0; --i) {
-        const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(messages.at(i).id));
-        if (group == imToolGroups_.cend() || group->renderedMembers.isEmpty() ||
-            imToolGroupDisclosureByKey_.value(group->key).expanded) {
-          contributesContent = true;
-          break;
-        }
-      }
-      if (!contributesContent) return;
-    }
-    // Keep the six-row synchronous entry budget and at most six new widgets
-    // per subsequent frame. The same anchor path preserves reading/selection.
-    prependRenderWindow(messages, qMax(0, head - 6), true);
+    // Six visible slots, independent of the number of hidden tool records.
+    const int start = imPageStart(messages, head, 6);
+    prependRenderWindow(messages, initialWindowPending ? qMax(target, start) : start, true);
     scheduleMessageWindowFill(16);
   });
+}
+
+
+// Stored IDs still own their receipts and actions. A folded header covers its
+// entire run, including members that have never needed a QWidget.
+int MainWindow::imWindowHead(const QList<RemoteIMMessage>& messages) const {
+  for (int index = 0; index < messages.size(); ++index) {
+    const auto& id = messages.at(index).id;
+    if (messageRowById_.contains(id)) return index;
+    const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(id));
+    if (group != imToolGroups_.cend() && !group->renderedMembers.isEmpty()) return index;
+  }
+  return int(messages.size());
+}
+
+int MainWindow::imPageStart(const QList<RemoteIMMessage>& messages, int end, int budget) const {
+  MaiTimelinePage<QString> page(budget);
+  while (end > 0) {
+    const auto key = imToolGroupByMessageId_.constFind(messages.at(end - 1).id);
+    if (!page.include(key == imToolGroupByMessageId_.cend() ? std::nullopt : std::optional<QString>(*key))) break;
+    --end;
+  }
+  return end;
+}
+
+bool MainWindow::deferredToolMember(const QString& id) const {
+  const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(id));
+  if (group == imToolGroups_.cend() || imToolGroupDisclosureByKey_.value(group->key).expanded) return false;
+  return !group->renderedMembers.isEmpty() || group->members.first() != id;
 }
 
 // 把渲染窗口向上扩：给 [newHeadIndex, 当前窗口头) 的消息补建气泡行。
@@ -5988,9 +6015,10 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
   QStringList newIds;
   for (int i = newHeadIndex; i < currentHead; ++i) {
     const RemoteIMMessage &message = messages.at(i);
+    if (message.hasToolCard && deferredToolMember(message.id)) continue;
     QWidget *row = createMessageBubble(message);
     setMessageRowDivider(row, i > 0);
-    messageLayout_->insertWidget(kLayoutBase + (i - newHeadIndex), row);
+    messageLayout_->insertWidget(kLayoutBase + newIds.size(), row);
     row->show();
     newIds.append(message.id);
     messageRowById_.insert(message.id, row);
@@ -5999,8 +6027,16 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
                                       approvalDisplayState(message));
   }
   renderedMessageIds_ = newIds + renderedMessageIds_;
-  renderedWindowByPeer_.insert(app_.chatState().selectedPeerId(),
-                               renderedMessageIds_.size());
+  // Remember logical depth; disclosure and deferred physical rows cannot change it.
+  const auto peer = app_.chatState().selectedPeerId();
+  QSet<QString> groups;
+  int visible = 0;
+  for (const auto& id : renderedMessageIds_) {
+    const auto key = imToolGroupByMessageId_.constFind(id);
+    if (key == imToolGroupByMessageId_.cend()) ++visible;
+    else groups.insert(*key);
+  }
+  renderedWindowByPeer_[peer] = qMax(renderedWindowByPeer_.value(peer), visible + int(groups.size()));
   reconcileImToolGroups(messages);
 
   settleMessageLayout();
@@ -6042,8 +6078,10 @@ void MainWindow::prependRenderWindow(const QList<RemoteIMMessage> &messages,
 // 目标消息在渲染窗口之外（更早的）时，把窗口扩到覆盖它。引用跳转/搜索定位用：
 // 定位的前提是那一行真的存在。
 bool MainWindow::ensureMessageRendered(const QString &messageId) {
-  if (messageRowById_.contains(messageId))
+  if (auto* existing = messageRowById_.value(messageId)) {
+    if (auto* row = dynamic_cast<ConversationMessageView*>(existing)) row->restoreTextBody(textPool_);
     return true;
+  }
   const QString peer = app_.chatState().selectedPeerId();
   if (peer.isEmpty())
     return false;
@@ -6072,27 +6110,7 @@ QJsonObject MainWindow::cachedImToolCardData(const RemoteIMMessage &message) {
   ImToolCardPresentation presentation;
   presentation.prepared = message.toolCardPresentation;
   presentation.card = message.toolCardPresentation ? message.toolCardPresentation->card : QJsonObject{};
-  const auto &card = presentation.card;
-  const QStringList fields{QStringLiteral("scopeKey"), QStringLiteral("peerId"),
-                           QStringLiteral("sourceSessionId"), QStringLiteral("threadId"),
-                           QStringLiteral("turnId")};
-  QJsonArray identity;
-  bool canonical = card.value(QStringLiteral("schema")).toString() ==
-                       QStringLiteral("multi-ai-code-tool-card") &&
-                   card.value(QStringLiteral("version")).toInt() == 1 &&
-                   card.value(QStringLiteral("cardKey")).toString() == message.id &&
-                   card.value(QStringLiteral("peerId")).toString() == peer;
-  for (const QString &field : fields) {
-    const QString value = card.value(field).toString();
-    canonical &= !value.trimmed().isEmpty();
-    identity.append(value);
-  }
-  // Legacy or incomplete identity remains a standalone card. Command text and
-  // timestamps cannot establish ownership or the boundary of a tool run.
-  if (canonical) {
-    presentation.identity = QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
-    presentation.taskId = card.value(QStringLiteral("taskId")).toString();
-  }
+  presentation.identity = imTimelineGroup(message, peer, owner).value_or(QString());
   imToolCardPresentationById_.insert(message.id, presentation);
   return presentation.card;
 }
@@ -6108,7 +6126,6 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
   }
   struct Run {
     QString identity;
-    QString taskId;
     QStringList members;
     QStringList states;
     QStringList tools;
@@ -6123,13 +6140,7 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
   QSet<QString> presentCards;
   for (const RemoteIMMessage &message : messages) {
     if (message.hasToolCard) presentCards.insert(message.id);
-    const bool owned = message.direction == RemoteIMMessageDirection::Incoming
-        ? message.fromUserId == peer && message.toUserId == owner
-        : message.fromUserId == owner && message.toUserId == peer;
-    if (!owned || !message.hasToolCard || message.hasToolFrame ||
-        message.origin != RemoteIMMessageOrigin::Machine || message.hasImage ||
-        message.hasFile || message.hasVoice || message.hasVideo || message.hasQuote ||
-        message.hasApprovalRequest || message.hasApprovalDecision) {
+    if (!message.hasToolCard) {
       finishRun();
       continue;
     }
@@ -6139,17 +6150,8 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
       finishRun();
       continue;
     }
-    const QString identity = QString::fromUtf8(QJsonDocument(QJsonArray{
-        found->identity, QString::number(static_cast<int>(message.direction)),
-        message.fromUserId, message.toUserId}).toJson(QJsonDocument::Compact));
-    // Remember the known task for the whole run: A, missing, B must not bridge
-    // two explicit tasks. Missing taskId alone does not reject older cards.
-    if (!run.members.isEmpty() &&
-        (run.identity != identity || (!run.taskId.isEmpty() &&
-         !found->taskId.isEmpty() && run.taskId != found->taskId)))
-      finishRun();
-    if (run.members.isEmpty()) run.identity = identity;
-    if (run.taskId.isEmpty()) run.taskId = found->taskId;
+    if (!run.members.isEmpty() && run.identity != found->identity) finishRun();
+    if (run.members.isEmpty()) run.identity = found->identity;
     run.members.append(message.id);
     run.deliveryFailed |= message.direction == RemoteIMMessageDirection::Outgoing &&
                           message.status == RemoteIMMessageStatus::Failed;
@@ -6176,7 +6178,7 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
   for (const Run &value : runs) {
     ImToolGroup group;
     group.key = QString::fromUtf8(QJsonDocument(QJsonArray{
-        owner, peer, value.identity, value.taskId, value.members.first()})
+        owner, peer, value.identity, value.members.first()})
         .toJson(QJsonDocument::Compact));
     group.members = value.members;
     ImToolGroupDisclosure disclosure = imToolGroupDisclosureByKey_.value(group.key);
@@ -6305,9 +6307,13 @@ void MainWindow::setImToolGroupExpanded(const QString &key, bool expanded) {
   QWidget *viewport = messageScroll_ ? messageScroll_->viewport() : nullptr;
   const int headerY = header && viewport ? header->mapTo(viewport, QPoint()).y() : 0;
   imToolGroupDisclosureByKey_[key] = {expanded, ++imToolGroupDisclosureRevision_};
-  // Expanding materializes only this already-loaded run, through the normal
-  // render-window helper. It never requests a database page or wire history.
-  if (expanded && !members.isEmpty()) ensureMessageRendered(members.first());
+  // Expansion uses original in-memory IDs without advancing the history cursor.
+  if (expanded && !members.isEmpty() && found->renderedMembers.size() != members.size()) {
+    ensureMessageRendered(members.first());
+    // A group in the middle of the window can have holes as well. Populate
+    // those IDs through the normal ordered insert so existing rows survive.
+    applyIncrementalMessageUpdate(app_.chatState().messagesWith(peer));
+  }
   applyImToolGroupVisibility();
   updateMessageBubbleWidths();
   if (header && viewport) QTimer::singleShot(0, this, [this, owner, peer, header, headerY] {
@@ -6370,9 +6376,27 @@ void MainWindow::applyIncrementalMessageUpdate(
   constexpr int kLayoutBase = 0;
   QStringList resultIds;
   resultIds.reserve(messages.size());
+  QString activeRun;
+  bool expandedRun = false;
+  int mounted = 0;
   for (int i = 0; i < messages.size(); ++i) {
     const RemoteIMMessage &message = messages.at(i);
+    QString identity;
+    if (message.hasToolCard) {
+      cachedImToolCardData(message);
+      identity = imToolCardPresentationById_.value(message.id).identity;
+    }
+    if (identity != activeRun) {
+      activeRun = identity;
+      mounted = 0;
+      expandedRun = false;
+    }
+    if (!identity.isEmpty()) {
+      const auto previous = imToolGroupByMessageId_.value(message.id);
+      expandedRun |= imToolGroupDisclosureByKey_.value(previous).expanded;
+    }
     if (QWidget *existing = messageRowById_.value(message.id)) {
+      if (!identity.isEmpty()) ++mounted;
       resultIds.append(message.id);
       setMessageRowDivider(existing, i > 0);
       // 工具增量只更新原卡片；保留展开状态、选择和滚动，不重建消息行。
@@ -6405,6 +6429,12 @@ void MainWindow::applyIncrementalMessageUpdate(
     // 否则消息列表会被清空。
     if (firstKeptIndex < messages.size() && i < firstKeptIndex)
       continue;
+    if (!identity.isEmpty()) {
+      // A streaming run reuses its mounted header. Keep the same six-card
+      // warm budget as initial entry and retain already opened detail widgets.
+      if (!expandedRun && mounted && (mounted >= 6 || deferredToolMember(message.id))) continue;
+      ++mounted;
+    }
     // i 是完整历史中的下标，不能直接当布局下标。长会话只渲染尾部窗口，
     // 此时 i 可能远大于当前布局数量，QBoxLayout 会把控件追加到末尾弹簧后面。
     // 使用已经确认保留/新增的渲染行数，始终把新消息插在活动状态与弹簧之前。
@@ -6522,7 +6552,7 @@ void MainWindow::requestEarlierMessages() {
         return;
     const auto* bar = messageScroll_->verticalScrollBar();
     if (bar->isSliderDown() || bar->value() > qMax(UiZoom::s(160), bar->pageStep())) return;
-    const bool hasMemory = app_.chatState().messageCountWith(renderedPeerId_) > renderedMessageIds_.size();
+    const bool hasMemory = imWindowHead(app_.chatState().messagesWith(renderedPeerId_)) > 0;
     if (!hasMemory && !app_.hasEarlierMessages(renderedPeerId_)) return;
     earlierMessagesPending_ = true;
     earlierMessagesCanceled_ = std::make_shared<std::atomic_bool>(false);
@@ -6537,12 +6567,7 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
         return;
     const auto finish = [this] { earlierMessagesPending_ = false; };
     auto messages = app_.chatState().messagesWith(peer);
-    auto headIndex = [this](const QList<RemoteIMMessage>& list) -> int {
-        for (int i = 0; i < list.size(); ++i)
-            if (messageRowById_.contains(list.at(i).id)) return i;
-        return int(list.size());
-    };
-    int head = headIndex(messages);
+    const int head = imWindowHead(messages);
     QString target = targetId;
     if (target.isEmpty()) {
         if (pages >= 3) {
@@ -6571,7 +6596,7 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
             finish();
             return;
         }
-        target = messages.at(qMax(0, head - kMessageRenderWindow)).id;
+        target = messages.at(imPageStart(messages, head, kMessageRenderWindow)).id;
         ++pages;
     }
     int wanted = -1;
@@ -6585,7 +6610,7 @@ void MainWindow::continueEarlierMessages(const QString& peer, quint64 generation
         return;
     }  // 历史已清空/移除，不回灌旧快照。
     if (head > wanted) {
-        prependRenderWindow(messages, qMax(wanted, head - 6), true);
+        prependRenderWindow(messages, qMax(wanted, imPageStart(messages, head, 6)), true);
         QTimer::singleShot(16, this, [this, peer, generation, pages, target] {
             continueEarlierMessages(peer, generation, pages, target);
         });
@@ -7683,6 +7708,43 @@ void MainWindow::settleMessageLayout() {
     messageContainer_->resize(size);
     if (!changed) break;
   }
+}
+
+// Keep the scroll geometry and stable row IDs, but only mount heavy text
+// bodies near the viewport. One extra screen of hysteresis avoids churn.
+void MainWindow::scheduleTextWindow() {
+  if (textWindowScheduled_ || (textWindowHeight_ == 0 && renderedMessageIds_.size() <= 2 * kMessageRenderWindow)) return;
+  textWindowScheduled_ = true;
+  QTimer::singleShot(0, this, [this] {
+    textWindowScheduled_ = false;
+    updateTextWindow();
+  });
+}
+
+void MainWindow::updateTextWindow() {
+  if (!messageScroll_ || !messageContainer_ || !messageScroll_->isVisible() ||
+      renderedPeerId_ != app_.chatState().selectedPeerId()) return;
+  const int height = messageScroll_->viewport()->height();
+  const int top = messageScroll_->verticalScrollBar()->value();
+  if (height < 1) return;
+  const bool compact = renderedMessageIds_.size() > 2 * kMessageRenderWindow;
+  textWindowTop_ = top;
+  textWindowHeight_ = compact ? height : 0;
+  int retired = 0;
+  bool more = false;
+  for (const auto& id : renderedMessageIds_) {
+    auto* row = dynamic_cast<ConversationMessageView*>(messageRowById_.value(id));
+    if (!row || row->isHidden()) continue;
+    const auto rect = row->geometry();
+    if (!compact || (rect.bottom() >= top - height && rect.top() <= top + 2 * height)) {
+      row->restoreTextBody(textPool_);
+    } else if (rect.bottom() < top - 2 * height || rect.top() > top + 3 * height) {
+      if (row->hasParkedText()) continue;
+      if (retired == 8) { more = true; continue; }
+      if (row->parkTextBody(textPool_)) ++retired;
+    }
+  }
+  if (more) scheduleTextWindow();
 }
 
 void MainWindow::updateMessageBubbleWidths() {

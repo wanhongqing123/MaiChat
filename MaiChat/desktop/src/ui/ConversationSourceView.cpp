@@ -1,4 +1,6 @@
 #include "ui/ConversationSourceView.h"
+#include "ui/ConversationHistoryTrigger.h"
+#include "MaiTimelinePage.h"
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ComposerResizeSplitter.h"
@@ -37,6 +39,26 @@
 #include <optional>
 
 namespace {
+constexpr unsigned kHistorySlots = 40;
+
+// Only contiguous tool-only messages with a real turn share a slot. Mixed
+// text/tool messages keep their own logical message boundary.
+std::optional<std::string> historyGroup(const MaiConversationMessage& message) {
+    if (message.turnId.empty() || message.parts.empty() || message.quote ||
+        !std::all_of(message.parts.begin(), message.parts.end(), [](const auto& part) {
+            return part.kind == MaiConversationPartKind::Tool;
+        })) return {};
+    return message.turnId;
+}
+
+struct HistoryBatch {
+    MaiTimelinePage<std::string> counter{kHistorySlots};
+    std::vector<MaiConversationMessage> newestFirst;
+    std::unordered_set<std::string> cursors;
+    std::unordered_set<std::string> ids;
+    void reset() { *this = HistoryBatch{}; }
+};
+
 QString text(const std::string& value) {
     return QString::fromUtf8(value.data(), qsizetype(value.size()));
 }
@@ -100,6 +122,8 @@ struct ConversationSourceView::State {
     QPushButton* send = nullptr;
     QPushButton* stop = nullptr;
     QPushButton* older = nullptr;
+    ConversationHistoryTrigger* historyTrigger = nullptr;
+    bool hasMore = false;
     QVBoxLayout* questions = nullptr;
     QScrollArea* controls = nullptr;
     QHash<QString, QPointer<QWidget>> questionRows;
@@ -130,6 +154,7 @@ struct ConversationSourceView::State {
         std::unordered_map<std::string, MaiConversationMessage> messages;
         QHash<QString, ToolState> tools;
         std::string cursor;
+        std::vector<MaiConversationMessage> remainder;
         bool hasMore = false;
         qint64 retainedMillis = 0;
         quint64 serial = 0;
@@ -142,6 +167,8 @@ struct ConversationSourceView::State {
     std::unordered_map<std::string, MaiConversationMessage> messages;
     std::unordered_set<std::string> liveMessages;
     std::string cursor, pendingInput, pendingHistory;
+    HistoryBatch history;
+    std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
     bool composing = false;
     bool running = false;
@@ -218,7 +245,8 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
     state_->layers->addWidget(transcript);
-    state_->older = new QPushButton(tr("加载更早消息"), this);
+    state_->older = new QPushButton(tr("历史消息加载失败，点击重试"), this);
+    state_->older->setObjectName("conversationLoadEarlier");
     state_->older->hide();
     column->addWidget(state_->older);
     state_->timeline = new MarkdownView(this);
@@ -229,6 +257,13 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->timeline->viewport()->installEventFilter(this);
     column->addWidget(state_->timeline, 1);
     ConversationMessageView::bindTimelineDividers(*state_->timeline);
+    // The same scroll intent as IM drives earlier pages. Layout changes alone
+    // cannot fetch history. The explicit button is reserved for retry.
+    state_->historyTrigger = new ConversationHistoryTrigger(state_->timeline, this,
+        [this] {
+            return state_->source && state_->hasMore && state_->capabilities.history &&
+                   state_->pendingHistory.empty() && state_->older->isHidden();
+        }, [this] { readOlder(); });
     state_->controls = new QScrollArea(this);
     state_->controls->setWidgetResizable(true);
     state_->controls->setFrameShape(QFrame::NoFrame);
@@ -280,7 +315,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     connect(state_->send, &QPushButton::clicked, this, &ConversationSourceView::sendText);
     connect(state_->stop, &QPushButton::clicked, this, [this] { dispatch(MaiConversationInterrupt{}); });
     connect(state_->older, &QPushButton::clicked, this,
-            [this] { dispatch(MaiConversationHistoryRead{state_->cursor, 40}); });
+            [this] { readOlder(); });
 }
 ConversationSourceView::~ConversationSourceView() {
     {
@@ -394,6 +429,8 @@ void ConversationSourceView::closeBinding() {
             state_->editor->toPlainText();
         while (state_->drafts.size() > 8) state_->drafts.erase(state_->drafts.begin());
     }
+    state_->historyTrigger->reset();
+    state_->history.reset();
     state_->binding.invalidate();
     if (state_->source) state_->source->close();
     state_->source.reset();
@@ -425,10 +462,13 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
         saved.tools = std::move(state_->tools);
         saved.groups = std::move(state_->groups);
         saved.cursor = state_->cursor;
-        saved.hasMore = !state_->older->isHidden();
+        saved.remainder = std::move(state_->remainder);
+        saved.hasMore = state_->hasMore;
         saved.retainedMillis = QDateTime::currentMSecsSinceEpoch();
         saved.serial = ++state_->pageSerial;
         saved.cost = MarkdownView::estimatedRetainedBytes(saved.page);
+        for (const auto& message : saved.remainder)
+            for (const auto& part : message.parts) saved.cost += part.text.size() * 2;
         for (const auto& message : saved.messages)
             for (const auto& part : message.second.parts) saved.cost += part.text.size() * 2;
         for (const auto& tool : saved.tools)
@@ -478,6 +518,9 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->questionRows.clear();
     state_->pendingQuestions.clear();
     state_->cursor.clear();
+    state_->hasMore = false;
+    state_->remainder.clear();
+    state_->history.reset();
     state_->older->hide();
     state_->status->clear();
     state_->status->hide();
@@ -510,7 +553,8 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
         state_->tools = std::move(saved.tools);
         state_->groups = std::move(saved.groups);
         state_->cursor = std::move(saved.cursor);
-        state_->older->setVisible(saved.hasMore);
+        state_->remainder = std::move(saved.remainder);
+        state_->hasMore = saved.hasMore;
         for (auto& tool : state_->tools) {
             tool.pending.clear();
             tool.cursors.clear();
@@ -569,7 +613,7 @@ void ConversationSourceView::sendText() {
     refreshComposer();
     state_->source->dispatch({state_->scope, state_->pendingInput, MaiConversationSend{bytes(value), {}, {}}});
 }
-void ConversationSourceView::upsert(const MaiConversationMessage& message, bool fromHistory) {
+void ConversationSourceView::upsert(const MaiConversationMessage& message, bool fromHistory, bool deferTool) {
     // A store read can finish after a newer live event. History fills missing
     // rows; it cannot rewind the current scope's already observed live body.
     if (fromHistory && state_->liveMessages.count(message.id)) return;
@@ -579,6 +623,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
         const auto key = rowKey(message.id, part.id);
         auto row = state_->rows.value(key);
+        const bool deferred = !row && state_->rows.contains(key);
         const auto timestamp = message.createdMillis > 0
                                    ? QDateTime::fromMSecsSinceEpoch(message.createdMillis).toString("HH:mm")
                                    : QString();
@@ -600,6 +645,15 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                 }
                 state_->tools.insert(key, {tool, {}, {}, part.toolState});
                 presentation.tool = std::move(tool);
+                if (deferTool) {
+                    // A folded history member keeps its original key and tool
+                    // data. Its actual widget is needed only on disclosure.
+                    if (!deferred) {
+                        state_->rows.insert(key, nullptr);
+                        state_->order.push_back(key);
+                    }
+                    continue;
+                }
             }
             ConversationMessageView::Actions actions;
             const auto scope = state_->scope;
@@ -617,8 +671,17 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             row = new ConversationMessageView(std::move(presentation), actions, state_->timeline->viewport());
             bindRowActions(row, message.id, part.id);
             state_->rows.insert(key, row);
-            state_->order.push_back(key);
+            if (!deferred) state_->order.push_back(key);
             state_->timeline->addWidget(key, row);
+            if (deferred) {
+                for (auto index = state_->order.indexOf(key) + 1; index < state_->order.size(); ++index) {
+                    const auto& next = state_->order.at(index);
+                    if (!state_->rows.value(next)) continue;
+                    const auto header = QStringLiteral("tool-run:") + next;
+                    state_->timeline->moveItemBefore(key, state_->groups.contains(header) ? header : next);
+                    break;
+                }
+            }
         } else if (part.kind == MaiConversationPartKind::Text) {
             row->updateText(text(part.text));
             row->setTimestamp(timestamp);
@@ -752,6 +815,14 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
 }
 // A native tool is a separate backend message. Project only its visibility
 // into a run so that real message/turn/part keys continue to own all actions.
+void ConversationSourceView::materializeTool(const QString& key) {
+    if (state_->rows.value(key) || !state_->tools.contains(key)) return;
+    const auto id = bytes(state_->tools.constFind(key)->presentation.messageId);
+    const auto message = state_->messages.find(id);
+    if (message == state_->messages.end()) return;
+    upsert(message->second, true);
+}
+
 void ConversationSourceView::refreshToolGroups() {
     if (state_->tools.isEmpty() && state_->groups.isEmpty()) return;
     auto* timeline = state_->timeline;
@@ -768,6 +839,7 @@ void ConversationSourceView::refreshToolGroups() {
     QStringList members, tools, states;
     std::string turn;
     const auto flush = [&] {
+        if (!members.isEmpty()) materializeTool(members.front());
         if (members.size() > 1) {
             const auto key = QStringLiteral("tool-run:") + members.front();
             auto group = previous.take(key);
@@ -787,9 +859,13 @@ void ConversationSourceView::refreshToolGroups() {
             group.header->setTitle(agentToolGroupTitle(states, tools));
             group.header->setExpanded(std::any_of(members.cbegin(), members.cend(),
                 [&](const QString& member) { return expanded.contains(member); }));
-            if (!group.header->isExpanded())
-                for (const auto& member : members) collapsed.insert(member);
             state_->groups.insert(key, group);
+            if (!group.header->isExpanded()) {
+                for (const auto& member : members) collapsed.insert(member);
+            } else {
+                for (auto member = members.crbegin(); member != members.crend(); ++member)
+                    materializeTool(*member);
+            }
         }
         members.clear(); tools.clear(); states.clear(); turn.clear();
     };
@@ -799,14 +875,16 @@ void ConversationSourceView::refreshToolGroups() {
             flush();
             continue;
         }
-        const auto& item = tool->presentation;
-        const auto message = state_->messages.find(bytes(item.messageId));
-        if (message == state_->messages.end() || message->second.turnId.empty()) { flush(); continue; }
-        if (turn != message->second.turnId) flush();
-        turn = message->second.turnId;
+        const auto message = state_->messages.find(bytes(tool->presentation.messageId));
+        const auto group = message == state_->messages.end() ? std::nullopt : historyGroup(message->second);
+        if (!group) { flush(); continue; }
+        const auto name = tool->presentation.toolName;
+        const auto status = tool->presentation.state;
+        if (turn != *group) flush();
+        turn = *group;
         members.append(key);
-        tools.append(item.toolName);
-        states.append(item.state);
+        tools.append(name);
+        states.append(status);
     }
     flush();
     for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
@@ -902,6 +980,7 @@ void ConversationSourceView::showApproval(const MaiConversationApproval& approva
         else
             owner->state_->pendingApprovals.insert(text(request), id);
     };
+    materializeTool(rowKey(approval.messageId, approval.partId));
     auto row = state_->rows.value(rowKey(approval.messageId, approval.partId));
     if (row && !row->toolPartIds().contains(text(approval.partId))) row = nullptr;
     if (row) {
@@ -995,13 +1074,94 @@ void ConversationSourceView::showQuestion(const MaiConversationQuestion& questio
     state_->questions->addWidget(box);
     refreshLiveControls();
 }
+void ConversationSourceView::readOlder() {
+    if (!state_->source || !state_->pendingHistory.empty() || !state_->capabilities.history) return;
+    if (state_->remainder.empty()) {
+        dispatch(MaiConversationHistoryRead{state_->cursor, kHistorySlots});
+        return;
+    }
+    // Keep the previous cursor and spill until the whole request succeeds,
+    // so a failed continuation can be retried without skipping records.
+    acceptHistory({{}, state_->remainder, state_->cursor, !state_->cursor.empty()});
+}
+
+bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
+    auto& batch = state_->history;
+    bool lastWasTool = false;
+    while (!page.messages.empty()) {
+        auto& message = page.messages.back();
+        if (state_->liveMessages.count(message.id) || !batch.ids.insert(message.id).second) {
+            page.messages.pop_back();
+            continue;
+        }
+        const auto key = historyGroup(message);
+        if (!batch.counter.include(key)) break;
+        lastWasTool = key.has_value();
+        batch.newestFirst.push_back(std::move(message));
+        page.messages.pop_back();
+    }
+    // A raw page can stop inside the last run. Read ahead through the
+    // original opaque cursor and keep only the unused prefix for next time.
+    if (!state_->restoringHistory && page.messages.empty() && page.hasMore &&
+        (batch.counter.count() < kHistorySlots || lastWasTool)) {
+        if (page.nextCursor.empty() || !batch.cursors.insert(page.nextCursor).second ||
+            batch.cursors.size() > 64) {
+            batch.reset();
+            state_->older->setEnabled(true);
+            state_->older->show();
+            emit sourceError("history_cursor_invalid");
+            return false;
+        }
+        dispatch(MaiConversationHistoryRead{page.nextCursor, kHistorySlots});
+        return false;
+    }
+
+    state_->older->setEnabled(true);
+    state_->older->hide();
+    auto* bar = state_->timeline->verticalScrollBar();
+    const int before = bar->maximum();
+    const int offset = bar->value();
+    const bool keepReading = !state_->order.isEmpty() && offset < before - 2;
+    auto anchor = state_->order.isEmpty() ? QString() : state_->order.front();
+    const auto firstHeader = QStringLiteral("tool-run:") + anchor;
+    if (state_->groups.contains(firstHeader)) anchor = firstHeader;
+    state_->timeline->beginBatchUpdates();
+    const auto previousSize = state_->order.size();
+    std::optional<std::string> previousGroup;
+    for (auto it = batch.newestFirst.crbegin(); it != batch.newestFirst.crend(); ++it) {
+        const auto group = historyGroup(*it);
+        upsert(*it, true, group && group == previousGroup && it->parts.size() == 1);
+        previousGroup = group;
+    }
+    if (previousSize) {
+        for (auto index = previousSize; index < state_->order.size(); ++index) {
+            const auto& key = state_->order.at(index);
+            if (state_->rows.value(key)) state_->timeline->moveItemBefore(key, anchor);
+        }
+        std::rotate(state_->order.begin(), state_->order.begin() + previousSize, state_->order.end());
+    }
+    // Commit group headers, row visibility and dividers in the same layout.
+    // Use the position at delivery time, after any intervening wheel steps.
+    refreshToolGroups();
+    state_->timeline->endBatchUpdates();
+    if (keepReading) bar->setValue(offset + bar->maximum() - before);
+    if (!state_->restoringHistory) {
+        state_->remainder = std::move(page.messages);
+        state_->cursor = page.hasMore ? std::move(page.nextCursor) : std::string{};
+        state_->hasMore = !state_->remainder.empty() || !state_->cursor.empty();
+    }
+    batch.reset();
+    state_->restoringHistory = false;
+    return true;
+}
+
 void ConversationSourceView::receive(MaiConversationEvent event) {
     if (!state_->binding.deliver(event)) return;
     if (const auto* caps = std::get_if<MaiConversationCapabilities>(&event.body)) {
         const bool first = !state_->capabilities.history && caps->history;
         state_->capabilities = *caps;
         refreshComposer();
-        if (first) dispatch(MaiConversationHistoryRead{{}, 40});
+        if (first) dispatch(MaiConversationHistoryRead{{}, kHistorySlots});
     } else if (const auto* model = std::get_if<MaiConversationModelState>(&event.body)) {
         showModelState(*model);
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
@@ -1026,30 +1186,9 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             }
         upsert(found->second);
     } else if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) {
-        if (page->requestId != state_->pendingHistory) return;
+        if (state_->pendingHistory.empty() || page->requestId != state_->pendingHistory) return;
         state_->pendingHistory.clear();
-        state_->older->setEnabled(true);
-        const auto anchor = state_->order.isEmpty() ? QString() : state_->order.front();
-        const auto previous = state_->order;
-        state_->timeline->beginBatchUpdates();
-        QStringList older;
-        for (const auto& message : page->messages) {
-            upsert(message, true);
-            for (const auto& part : message.parts) {
-                const auto key = rowKey(message.id, part.id);
-                if (state_->rows.value(key) && !previous.contains(key)) older.push_back(key);
-            }
-        }
-        if (!anchor.isEmpty())
-            for (const auto& key : older) state_->timeline->moveItemBefore(key, anchor);
-        for (const auto& key : older) state_->order.removeAll(key);
-        state_->order = older + state_->order;
-        state_->timeline->endBatchUpdates();
-        if (!state_->restoringHistory) {
-            state_->cursor = page->nextCursor;
-            state_->older->setVisible(page->hasMore);
-        }
-        state_->restoringHistory = false;
+        if (!acceptHistory(std::move(std::get<MaiConversationHistoryResult>(event.body)))) return;
     } else if (const auto* page = std::get_if<MaiConversationToolPage>(&event.body)) {
         const auto request = state_->toolRequests.find(text(page->requestId));
         if (request == state_->toolRequests.end()) return;
@@ -1141,6 +1280,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             row->setPermissionState(ConversationMessageView::ApprovalState::Available);
         if (!state_->pendingHistory.empty() && failure->requestId == state_->pendingHistory) {
             state_->pendingHistory.clear();
+            state_->history.reset();
             state_->restoringHistory = false;
             state_->older->setEnabled(true);
             state_->older->show();
@@ -1169,7 +1309,6 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
     // Pure text deltas and detail pages cannot change tool membership.
     if (std::holds_alternative<MaiConversationMessage>(event.body) ||
         std::holds_alternative<MaiConversationMessageRemoved>(event.body) ||
-        std::holds_alternative<MaiConversationHistoryResult>(event.body) ||
         std::holds_alternative<MaiConversationLiveSnapshot>(event.body) ||
         std::holds_alternative<MaiConversationApproval>(event.body) ||
         std::holds_alternative<MaiConversationApprovalRemoved>(event.body))

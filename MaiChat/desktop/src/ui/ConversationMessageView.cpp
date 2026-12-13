@@ -762,6 +762,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         contentRow->addWidget(fileButton);
     } else {
         // 纯文本由 Markdown 视图统一排版；回复和转发仍引用这条消息的稳定标识。
+        if (!outgoing && !hasQuote && !hasPermission && inlineDate && !message.hasApprovalDecision &&
+            !message.hasToolFrame && !message.text.contains(QStringLiteral("```")))
+            plainTextLayout_ = contentRow;
         auto* markdownView = new ConversationMarkdownText(bubble);
         markdownView->setInteractionGuard(actionLease());
         text_ = markdownView;
@@ -959,6 +962,49 @@ QStringList ConversationMessageView::toolPartIds() const {
         if (presentation_.tool) ids.append(presentation_.tool->partId);
     } else for (const auto& value : presentation_.toolRun) ids.append(value.partId);
     return ids;
+}
+
+bool ConversationMessageView::parkTextBody(QWidget* pool) {
+    if (!plainTextLayout_ || !text_ || text_->height() <= 0 || text_->hasSelection() ||
+        text_->hasFocus() || property("searchHit").toBool() || QApplication::activePopupWidget() ||
+        QWidget::mouseGrabber() == text_) return false;
+    auto* body = static_cast<ConversationMarkdownText*>(text_);
+    const auto measured = body->height();
+    plainTextLayout_->removeWidget(body);
+    plainTextLayout_->addSpacerItem(new QSpacerItem(1, measured, QSizePolicy::Expanding, QSizePolicy::Fixed));
+    text_ = nullptr;
+    // Copied menu callbacks must expire before this object can represent a
+    // different message. Pooled labels retain neither text nor host closures.
+    ++actionsEpoch_;
+    body->setInteractionGuard([] { return false; });
+    body->setReplyHandler({});
+    body->setForwardHandler({});
+    body->hide();
+    if (pool->children().size() >= 16) {
+        body->deleteLater();
+    } else {
+        body->setMarkdown({});
+        body->setParent(pool);
+    }
+    return true;
+}
+
+void ConversationMessageView::restoreTextBody(QWidget* pool) {
+    if (!hasParkedText()) return;
+    auto* body = dynamic_cast<ConversationMarkdownText*>(
+        pool->findChild<MarkdownLabel*>(QStringLiteral("messageMarkdownView"), Qt::FindDirectChildrenOnly));
+    if (body) body->setParent(bubble_);
+    else body = new ConversationMarkdownText(bubble_);
+    text_ = body;
+    body->setInteractionGuard(actionLease());
+    if (actions_.reply) body->setReplyHandler([this] { beginReplyTo(presentation_.message); });
+    if (actions_.forward) body->setForwardHandler([this] { openForwardDialog(presentation_.message); });
+    const auto margins = bubble_->layout()->contentsMargins();
+    const int width = qMax(1, bubble_->width() - margins.left() - margins.right());
+    body->setMessageMarkdown(presentation_.message.text, presentation_.timestamp, width);
+    delete plainTextLayout_->takeAt(0);
+    plainTextLayout_->addWidget(body, 1);
+    body->show();
 }
 
 void ConversationMessageView::setAvailableWidth(int width) {

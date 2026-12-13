@@ -39,7 +39,10 @@ private:
     void receive(MaiConversationEvent event);
     void sendText();
     std::string dispatch(MaiConversationCommandBody body);
-    void upsert(const MaiConversationMessage& message, bool fromHistory = false);
+    void upsert(const MaiConversationMessage& message, bool fromHistory = false, bool deferTool = false);
+    void materializeTool(const QString& key);
+    void readOlder();
+    bool acceptHistory(MaiConversationHistoryResult page);
     void showQuestion(const MaiConversationQuestion& question);
     void refreshComposer();
     void refreshToolGroups();

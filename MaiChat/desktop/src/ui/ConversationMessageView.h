@@ -9,6 +9,7 @@
 #include "model/RemoteIMMessage.h"
 #include "ui/ConversationToolPresentation.h"
 
+class QHBoxLayout;
 class MarkdownLabel;
 class MarkdownView;
 class QLabel;
@@ -111,6 +112,11 @@ public:
     bool updateToolRun(const QVector<ConversationToolPresentation>& tools);
     QStringList toolPartIds() const;
     void setAvailableWidth(int width);
+    // Only plain incoming IM text is eligible. The stable outer row keeps
+    // its measured slot, message ID, divider, and source-owned actions.
+    bool parkTextBody(QWidget* pool);
+    void restoreTextBody(QWidget* pool);
+    bool hasParkedText() const { return plainTextLayout_ && !text_; }
     // Rebind retained A→B→A pages without rebuilding content. Leases previously
     // copied by menus/deferred work permanently expire, even if the same source
     // identity becomes current again. New interactions use the new binding.
@@ -159,6 +165,7 @@ private:
     Actions actions_;
     QWidget* bubble_ = nullptr;
     MarkdownLabel* text_ = nullptr;
+    QHBoxLayout* plainTextLayout_ = nullptr;
     QWidget* permissionHost_ = nullptr;
     QLabel* time_ = nullptr;
     bool inlineTimestamp_ = false;

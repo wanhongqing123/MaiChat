@@ -59,6 +59,7 @@ struct LocalMessageSearchResult {
 struct LocalHistoryRows {
     QList<RemoteIMMessage> messages;
     QString errorCode;
+    bool hasEarlier = false;
 };
 struct LocalGroupHistoryRows {
     QList<RemoteIMGroupMessage> messages;
@@ -93,11 +94,13 @@ public:
     LocalMessageStartupRows startupRows(const QString& toolScope, int perPeerLimit,
                                        const std::shared_ptr<std::atomic_bool>& canceled,
                                        QDeadlineTimer deadline) const;
-    // Full presentation DTOs use the same indexed query/decoder as ordinary
-    // history loading. Invoke on preparation I/O, not on a QWidget thread.
-    LocalHistoryRows historyPage(const QString& peer, const QString& toolScope,
+    // limit counts visible timeline slots. hasEarlier is computed by probing
+    // the next distinct row. Optional preparation budgets apply to all raw
+    // records in a folded group. Invoke only on the history worker.
+    LocalHistoryRows historyPage(const QString& owner, const QString& peer, const QString& toolScope,
                                  const std::optional<QPair<qint64, QString>>& before, int limit,
-                                 const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline) const;
+                                 const std::shared_ptr<std::atomic_bool>& canceled, QDeadlineTimer deadline,
+                                 quint64 preparationBytes = 0) const;
     // Only compare on this same, read-only worker connection. Unknown file
     // identity or a failed version read disables prepared group pages.
     std::optional<qint64> groupReadVersion() const;

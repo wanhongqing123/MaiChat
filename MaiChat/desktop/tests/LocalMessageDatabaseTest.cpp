@@ -106,6 +106,7 @@ private slots:
     void cascadesContactDeletion();
     void adoptsMessageIdAndResolvesConflict();
     void loadsRecentPagePerPeerAndPagesBackward();
+    void timelinePageCountsFoldedToolsOnce();
     void roundTripsVideoAttachment();
     void roundTripsApprovalRequest();
     void upgradesPreVideoDatabaseWithoutLosingOldMessages();
@@ -620,6 +621,49 @@ void LocalMessageDatabaseTest::adoptsMessageIdAndResolvesConflict() {
     ChatState reloaded("me");
     db.loadInto(reloaded);
     QCOMPARE(reloaded.messages().size(), 2);
+}
+
+// The fortieth logical row is an entire tool run. The raw query still
+// returns individual receipts, and the next page starts before the whole run.
+void LocalMessageDatabaseTest::timelinePageCountsFoldedToolsOnce() {
+    QTemporaryDir directory;
+    LocalMessageDatabase db(directory.filePath("timeline.sqlite"));
+    QVERIFY(db.isOpen());
+    const QString scope = "owned";
+    db.setToolScope(scope);
+    for (int i = 0; i < 107; ++i) {
+        const auto id = QString("m-%1").arg(i, 3, 10, QLatin1Char('0'));
+        if (i > 0 && i <= 67) {
+            auto m = remoteToolCard(scope, id, 1, true);
+            auto card = m.toolCardPresentation->card;
+            card["turnId"] = "turn";
+            card["threadId"] = "thread";
+            m.toolCardJson = QString::fromUtf8(QJsonDocument(card).toJson(QJsonDocument::Compact));
+            m.toolCardPresentation = prepareRemoteIMToolCardPresentation(m.toolCardJson);
+            QVERIFY(db.upsertToolCard(scope, "peer", {}, m).ok);
+        } else {
+            RemoteIMMessage m;
+            m.id = id; m.text = id; m.fromUserId = "peer"; m.toUserId = "owner"; m.createdAtMillis = 1000;
+            QVERIFY(db.insertMessageIfAbsent(m, "peer"));
+        }
+    }
+    auto reader = db.createSearchReader();
+    QVERIFY(reader);
+    const auto cancel = std::make_shared<std::atomic_bool>(false);
+    auto page = reader->historyPage("owner", "peer", scope, std::nullopt, 40, cancel, QDeadlineTimer(5000));
+    QVERIFY(page.errorCode.isEmpty());
+    const auto small = reader->historyPage("owner", "peer", scope, std::nullopt, 40, cancel, QDeadlineTimer(5000),
+                                           50 * sizeof(RemoteIMMessage));
+    QCOMPARE(small.errorCode, QString("history_preparation_budget"));
+    QVERIFY(small.messages.isEmpty());
+    QCOMPARE(page.messages.size(), 106);
+    QVERIFY(page.hasEarlier);
+    QCOMPARE(page.messages.first().id, QString("m-001"));
+    const auto next = reader->historyPage("owner", "peer", scope, QPair<qint64, QString>{1000, "m-001"}, 40, cancel, QDeadlineTimer(5000));
+    QCOMPARE(next.messages.size(), 1);
+    QCOMPARE(next.messages.first().id, QString("m-000"));
+    QVERIFY(!next.hasEarlier);
+    QCOMPARE(db.loadRecentMessages("peer", 40).size(), 40);
 }
 
 void LocalMessageDatabaseTest::loadsRecentPagePerPeerAndPagesBackward() {

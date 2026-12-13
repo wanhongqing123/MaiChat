@@ -60,6 +60,7 @@ class ConversationMessageViewTest : public QObject {
 private slots:
     void protocolPreservesIncomingHumanAndDeliveryWithoutBodyMerging();
     void textKeepsItsIdentityRawSourceAndInlineTime();
+    void recycledBodyExpiresOldLeaseAndUsesCurrentActions();
     void timelineDividersFollowRealMessageBoundaries();
     void toolRunKeepsRealPartRoutingAndLazyDetails();
     void toolMemberCallbackKeepsItsIdAfterReplacingTheRun();
@@ -1117,6 +1118,64 @@ static ConversationMessageView::Presentation textPresentation() {
     value.timestamp = QStringLiteral("12:34");
     value.availableWidth = 720;
     return value;
+}
+
+void ConversationMessageViewTest::recycledBodyExpiresOldLeaseAndUsesCurrentActions() {
+    QWidget pool;
+    auto a = textPresentation();
+    a.message.direction = RemoteIMMessageDirection::Incoming;
+    auto b = a;
+    b.message.id = b.logicalMessageId = "second-id";
+    b.message.text = "second body";
+    b.timestamp = "15:40";
+    int firstCalls = 0, replies = 0, forwards = 0;
+    ConversationMessageView::Actions first, second;
+    first.isCurrent = second.isCurrent = [] { return true; };
+    first.reply = first.forward = [&] { ++firstCalls; };
+    second.reply = [&] { ++replies; };
+    second.forward = [&] { ++forwards; };
+    ConversationMessageView rowA(a, first), rowB(b, second);
+    rowA.resize(760, 120);
+    rowB.resize(760, 120);
+    rowA.show();
+    rowB.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&rowB));
+    auto* oldBody = rowA.findChild<MarkdownLabel*>();
+    QVERIFY(oldBody);
+    const auto expired = rowA.actionLease();
+    oldBody->selectAll();
+    QVERIFY(!rowA.parkTextBody(&pool));
+    oldBody->clearSelection();
+    rowA.clearFocus();
+    QVERIFY(rowA.parkTextBody(&pool));
+    QVERIFY(!expired());
+    QWidget other;
+    rowB.findChild<MarkdownLabel*>()->clearFocus();
+    QVERIFY(rowB.parkTextBody(&other));
+    rowB.restoreTextBody(&pool);
+    QCOMPARE(rowB.findChild<MarkdownLabel*>(), oldBody);
+    QCOMPARE(oldBody->markdown(), b.message.text);
+    QCOMPARE(oldBody->property("messageTimestamp").toString(), b.timestamp);
+    QVERIFY(!oldBody->hasSelection());
+    QVERIFY(!expired());
+    for (const char* name : {"messageReplyAction", "messageForwardAction"}) {
+        bool found = false;
+        QTimer::singleShot(0, &rowB, [&] {
+            auto* popup = QApplication::activePopupWidget();
+            if (!popup) return;
+            if (auto* action = popup->findChild<QAction*>(name)) {
+                found = true;
+                action->trigger();
+            }
+            popup->close();
+        });
+        QContextMenuEvent menu(QContextMenuEvent::Mouse, QPoint(4, 4), oldBody->mapToGlobal(QPoint(4, 4)));
+        QApplication::sendEvent(oldBody, &menu);
+        QVERIFY(found);
+    }
+    QCOMPARE(firstCalls, 0);
+    QCOMPARE(replies, 1);
+    QCOMPARE(forwards, 1);
 }
 
 void ConversationMessageViewTest::textKeepsItsIdentityRawSourceAndInlineTime() {

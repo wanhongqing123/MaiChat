@@ -1750,8 +1750,7 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
                 page.errorCode = QStringLiteral("identity_changed");
             int added = 0;
             if (page.errorCode.isEmpty()) {
-                const bool more = page.messages.size() > pageSize;
-                if (more) page.messages.removeFirst();
+                const bool more = page.hasEarlier;
                 state_.appendDatabaseHistoryPage(page.messages);
                 // Report cursor progress even when a roaming row was already in memory.
                 added = page.messages.size();
@@ -1800,26 +1799,14 @@ void RemoteIMApplication::readPeerHistory(const QString& peerId, HistoryPageComp
             if (self) prepareNextHistory();
         });
     watcher->setFuture(QtConcurrent::run(
-        messageQueryPool_, [source = std::move(source), peer, scope, initial, cursor, canceled, deadline, pageSize]() mutable {
+        messageQueryPool_, [source = std::move(source), owner = state_.ownerUserId(), peer, scope, initial, cursor, canceled, deadline, pageSize]() mutable {
             if (canceled->load()) return LocalHistoryRows{{}, QStringLiteral("canceled")};
             if (deadline.hasExpired()) return LocalHistoryRows{{}, QStringLiteral("history_timeout")};
             auto reader = source->createSearchReader();
             if (!reader) return LocalHistoryRows{{}, QStringLiteral("history_unavailable")};
-            auto page =
-                reader->historyPage(peer, scope, initial ? std::nullopt : std::optional<QPair<qint64, QString>>(cursor),
-                                    pageSize + 1, canceled, deadline);
-            if (pageSize > kMessagesPageSize && page.errorCode.isEmpty()) {
-                quint64 bytes = 0;
-                for (const auto& message : page.messages) {
-                    bytes += sizeof(RemoteIMMessage) + 8 * quint64(message.text.size() +
-                        message.toolCardJson.size() + message.toolFrameJson.size() + message.quote.digest.size());
-                    if (bytes > kPreparationBytes) {
-                        page.messages.clear();
-                        page.errorCode = QStringLiteral("history_preparation_budget");
-                        break;
-                    }
-                }
-            }
+            const auto before = initial ? std::nullopt : std::optional<QPair<qint64, QString>>(cursor);
+            auto page = reader->historyPage(owner, peer, scope, before, pageSize, canceled, deadline,
+                                            pageSize > kMessagesPageSize ? kPreparationBytes : 0);
             reader.reset();  // release the independent read handle on I/O
             source.reset();
             return page;

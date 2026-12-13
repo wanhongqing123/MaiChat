@@ -4,6 +4,7 @@
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include <QScrollBar>
+#include <QWheelEvent>
 #include <QSplitter>
 #include "ui/UiZoom.h"
 #include <QApplication>
@@ -74,6 +75,8 @@ class ConversationSourceViewTest final : public QObject {
 private slots:
     void selectedPageSurvivesFourInactivePageAdmission();
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
+    void foldedHistoryConsumesOneSlotAcrossSourceCursors();
+    void historyContinuationRejectsCyclesAndOldSources();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -88,6 +91,109 @@ private slots:
     void approvalControlUsesTheOriginalTargetAndDoesNotCreateAMessage();
     void switchingSourcesPermanentlyExpiresTheOldApprovalLease();
 };
+void ConversationSourceViewTest::historyContinuationRejectsCyclesAndOldSources() {
+    auto source = std::make_shared<OwnedSource>();
+    source->history = true;
+    ConversationSourceView view;
+    view.setSource(source, {"codex", "owned", "a"});
+    QSignalSpy errors(&view, &ConversationSourceView::sourceError);
+    QTRY_COMPARE(source->commands.size(), size_t(1));
+    MaiConversationMessage m;
+    m.id = "old";
+    m.parts.push_back({"part", MaiConversationPartKind::Text, "old"});
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId, {m}, "repeat", true});
+    QTRY_COMPARE(source->commands.size(), size_t(2));
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId, {}, "repeat", true});
+    QTRY_COMPARE(errors.size(), 1);
+    QCOMPARE(source->commands.size(), size_t(2));
+    auto* retry = view.findChild<QPushButton*>("conversationLoadEarlier");
+    QVERIFY(retry && !retry->isHidden() && retry->isEnabled());
+    retry->click();
+    QCOMPARE(source->commands.size(), size_t(3));
+    QCOMPARE(std::get<MaiConversationHistoryRead>(source->commands.back().body).cursor, std::string{});
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId, {m}, "more", true});
+    QTRY_COMPARE(source->commands.size(), size_t(4));
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId, {m}, {}, false});
+    auto next = std::make_shared<OwnedSource>();
+    view.setSource(next, {"codex", "owned", "b"});
+    QCoreApplication::processEvents();
+    QVERIFY(sourceRows(view).isEmpty());
+    QVERIFY(next->commands.empty());
+}
+
+void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors() {
+    auto source = std::make_shared<OwnedSource>();
+    source->history = true;
+    ConversationSourceView view;
+    view.resize(880, 780);
+    view.show();
+    view.setSource(source, {"codex", "owned", "thread"});
+    QTRY_COMPARE(source->commands.size(), size_t(1));
+    const auto deliver = [&](int first, int last, std::string next) {
+        MaiConversationHistoryResult result{source->commands.back().requestId, {}, next, !next.empty()};
+        for (int i = first; i <= last; ++i) {
+            MaiConversationMessage m;
+            m.id = "history-" + std::to_string(i);
+            m.turnId = "turn";
+            const bool tool = i >= 4 && i <= 70;
+            MaiConversationPart part;
+            part.id = m.id;
+            part.kind = tool ? MaiConversationPartKind::Tool : MaiConversationPartKind::Text;
+            if (tool) {
+                part.toolName = i == 5 ? "write_stdin" : "exec_command";
+                part.toolState = MaiConversationToolState::Completed;
+            } else part.text = m.id;
+            m.parts.push_back(part);
+            result.messages.push_back(std::move(m));
+        }
+        source->emitEvent(std::move(result));
+    };
+    // 39 plain messages + the last member of a run. Its remaining 66
+    // members must be available without an extra click or a synthetic cursor.
+    deliver(70, 109, "native-A");
+    QTRY_COMPARE(source->commands.size(), size_t(2));
+    QCOMPARE(std::get<MaiConversationHistoryRead>(source->commands.back().body).cursor, std::string("native-A"));
+    deliver(30, 69, "native-B");
+    QTRY_COMPARE(source->commands.size(), size_t(3));
+    QCOMPARE(std::get<MaiConversationHistoryRead>(source->commands.back().body).cursor, std::string("native-B"));
+    deliver(0, 29, {});
+    QTRY_VERIFY(view.findChild<QFrame*>("conversationToolRun"));
+    auto* toggle = view.findChild<QFrame*>("conversationToolRun")->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(toggle);
+    QVERIFY(toggle->text().contains("67"));
+    QCOMPARE(sourceRows(view).size(), 40);
+    if (const auto path = qEnvironmentVariable("MAICHAT_FOLDED_CREATOR_CAPTURE"); !path.isEmpty()) {
+        auto* timeline = view.findChild<MarkdownView*>();
+        timeline->verticalScrollBar()->setValue(0);
+        QTest::qWait(60);
+        QVERIFY(view.grab().save(path));
+    }
+    toggle->click();
+    QTRY_COMPARE(sourceRows(view).size(), 106);
+    const auto rows = sourceRows(view);
+    QCOMPARE(rows.front()->logicalMessageId(), QString("history-4"));
+    QCOMPARE(rows.back()->logicalMessageId(), QString("history-109"));
+    toggle->click();
+    auto* more = view.findChild<QPushButton*>("conversationLoadEarlier");
+    QVERIFY(more && more->isHidden());
+    auto* timeline = view.findChild<MarkdownView*>();
+    auto* bar = timeline->verticalScrollBar();
+    bar->setValue(100);
+    QTest::qWait(40);
+    QCOMPARE(sourceRows(view).size(), 106);
+    const QPointF point(timeline->viewport()->rect().center());
+    QWheelEvent wheel(point, timeline->viewport()->mapToGlobal(point.toPoint()), QPoint(0, 24), QPoint(0, 24),
+                      Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+    QApplication::sendEvent(timeline->viewport(), &wheel);
+    const auto before = bar->maximum() - bar->value();
+    QTRY_COMPARE(sourceRows(view).size(), 110);
+    QTRY_VERIFY(qAbs(bar->maximum() - bar->value() - before) <= 2);
+    QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("history-0"));
+    QCOMPARE(timeline->orderedWidgets().at(4)->objectName(), QString("conversationToolRun"));
+    QCOMPARE(source->commands.size(), size_t(3));
+    QVERIFY(more->isHidden());
+}
+
 void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclosure() {
     auto source = std::make_shared<OwnedSource>();
     source->toolDetails = true;
