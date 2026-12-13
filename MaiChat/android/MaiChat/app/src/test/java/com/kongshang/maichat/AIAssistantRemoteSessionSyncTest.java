@@ -496,6 +496,35 @@ public final class AIAssistantRemoteSessionSyncTest {
         assertEquals("completed", visibleToolState());
     }
 
+    @Test public void desktopNextApprovalSurvivesReopenedHistoryAndStaleCatalog() throws Exception {
+        Reads reads = new Reads();
+        controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
+        String first = "019a0000-0000-7000-8000-000000000000";
+        String second = "019a0000-0000-7000-8000-000000000001";
+        JSONObject idle = owner("owned-login").put("busy", false).put("turnId", "");
+        controller.selectRemote(idle, accepted -> {});
+        assertTrue(reads.started.await(3, TimeUnit.SECONDS));
+        JSONObject history = page(false, true);
+        history.getJSONArray("messages").getJSONObject(0)
+            .put("id", "cx0001797173155000_1_" + "a".repeat(64)).put("turnId", first);
+        reads.complete.accept(history, "");
+        drainWorker(); drainWorker();
+        assertFalse(controller.state.busy());
+
+        JSONObject next = page(true, true).put("turnId", second)
+            .put("permissions", new JSONArray().put(new JSONObject().put("id", "second-approval")));
+        next.getJSONArray("messages").getJSONObject(0)
+            .put("id", "cx0001797173156000_1_" + "b".repeat(64)).put("turnId", second);
+        controller.acceptRemotePayload(envelope("owned-login").put("id", 20), next);
+        drainWorker();
+        assertTrue("The second turn must reach the approval and Stop controls", controller.state.busy());
+        controller.acceptRemoteCatalog(new JSONArray().put(owner("owned-login").put("turnId", first)),
+            new JSONArray(), "android_phone");
+        drainWorker();
+        assertEquals(second, controller.state.remoteSession.getString("turnId"));
+        assertEquals("second-approval", controller.state.data.getJSONArray("permissions").getJSONObject(0).getString("id"));
+    }
+
     @Test public void delayedCatalogCannotReopenConfirmedEndedTurn() throws Exception {
         Reads reads = new Reads();
         controller = new AIAssistantController(ApplicationProvider.getApplicationContext(), "http://owned.invalid", reads);
