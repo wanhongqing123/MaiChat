@@ -2,12 +2,16 @@
 
 #include "MaiConversationProtocol.h"
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QPointer>
 #include <QQueue>
 #include <QSet>
 #include <QTimer>
+#include <QThreadPool>
+#include <QCache>
+#include "MaiSessionSchedule.h"
 
 class DesktopCodexBackend;
 class DesktopSessionSyncCoordinator;
@@ -40,17 +44,39 @@ private:
         QString room, key, login;
         QByteArray fingerprint;
         bool resuming = false;
+        QString createdThread;
+        QString task;
+        QJsonArray attachments;
+        QString quote;
+        QString preview;
+        QString cursor;
     };
     struct Result {
         QByteArray fingerprint;
         QJsonObject value;
     };
     bool valid() const;
+    bool ownerActive() const;
+    void dispatchCommand(const QString& id);
+    void resolveFiles(const QString& id, const QString& workspace);
+    void manageTasks(const QString& id);
+    void pollTasks();
+    void deleted(const QString& thread);
+    struct ScheduledRun { QString task, turn; };
+    QHash<QString, ScheduledRun> scheduled_;
+    QThreadPool taskWorker_;
+    std::shared_ptr<MaiSessionScheduleStore> store_;
+    QTimer poll_;
+    bool polling_ = false;
+    // Presentation references are populated only from confirmed host input,
+    // never from model text. They cannot be used to resolve an attachment.
+    QCache<QString, QJsonArray> inputParts_{4 * 1024 * 1024};
+    QCache<QString, QString> previews_{4 * 1024 * 1024};
     void readNext();
     void flush();
     void finish(const QString& id, const QJsonObject& result);
     void observe(const QString& thread, const QString& kind, const QString& request,
-                 const std::vector<MaiConversationEvent>& events);
+                 const std::vector<MaiConversationEvent>& events, const QString& detail);
     DesktopSessionSyncCoordinator& sync_;
     QPointer<DesktopCodexBackend> backend_;
     QHash<QString, Room> rooms_;

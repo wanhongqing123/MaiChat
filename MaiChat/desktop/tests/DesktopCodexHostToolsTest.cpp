@@ -224,6 +224,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow(tool.c_str()) << QString::fromStdString(tool) << "allow";
     if (qEnvironmentVariableIsSet("MAICHAT_OWNED_SYNC_UI"))
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
+    QTest::newRow("sync-actions") << "maichat_send_text" << "sync-actions";
     QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
     QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
@@ -280,7 +281,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (mode == "deny") expected = "denied";
     if (mode == "revoke" || mode == "owner-change") expected = "unavailable";
     std::atomic<int> requests{0};
-    std::atomic<bool> correct{true}, sawResult{false};
+    std::atomic<bool> correct{true}, sawResult{false}, sawQuote{false}, sawScheduled{false}, sawAttachment{false};
     httplib::Server server;
     server.Post("/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
@@ -292,7 +293,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         }
         if (hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
-        if (index == 0 || (mode == "phone-ui" && index == 2)) {
+        if (mode == "sync-actions") {
+            if (request.body.find(".maichat/session-attachments/") != std::string::npos) sawAttachment.store(true);
+            if (request.body.find("> perform the owned tool") != std::string::npos) sawQuote.store(true);
+            if (request.body.find("owned timed execution") != std::string::npos) sawScheduled.store(true);
+        }
+        if ((index == 0 && mode != "sync-actions") || (mode == "phone-ui" && index == 2)) {
             const QJsonObject item{
                 {"type", "function_call"},
                 {"id", index == 0 ? "owned-host-item" : "owned-second-item"},
@@ -378,6 +384,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             [&](const auto& path, const auto& method, const auto& body, auto completion) {
                 channel.request(path, method, body, std::move(completion));
             }, [] { return nullptr; }, nullptr, "localmacfixture", "测试 Mac");
+        bool changedWorkspace = false;
+        connect(backend.get(), &DesktopCodexBackend::syncEvent, &sync,
+                [&](const QString&, const QString& kind, const QString&, const auto&, const QString& detail) {
+                    if (kind == "session_settings" && detail == "/private/tmp") changedWorkspace = true;
+                });
         sync.setCodexBackend(backend.get());
         channel.setConnectedHandler([&] { sync.connectionReady(); });
         channel.setDisconnectedHandler([&] { sync.connectionLost(); });
@@ -391,7 +402,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         while (!sawResult.load() && timeout.elapsed() < 180000) QTest::qWait(50);
         QVERIFY(sawResult.load());
         QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 30000);
-        QTest::qWait(8000);
+        // The paired UI changes the title and working directory, then
+        // explicitly deletes the disposable thread through its drawer.
+        QTRY_VERIFY_WITH_TIMEOUT(backend->sessions().empty(), 60000);
+        QTest::qWait(2000);
+        QVERIFY(changedWorkspace);
         QVERIFY(!fixture.fake->lastText().isEmpty());
         QCOMPARE(requests.load(), 3);  // Stopped before the second protected call.
         QVERIFY(sessions.isEmpty());
@@ -402,6 +417,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         // account transport, local model and the recipient are owned fixtures.
         QHash<QString, QJsonObject> results, rooms, messages;
         QSet<QString> listed;
+        DesktopSessionSyncCoordinator::Completion firstDirectory;
+        bool holdDirectory = true;
         int deleted = 0;
         DesktopSessionSyncCoordinator sync(
             [&](const QString& path, const QByteArray&, const QJsonObject& body,
@@ -410,6 +427,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                     listed.clear();
                     for (const auto& row : body.value("sessions").toArray())
                         listed.insert(row.toObject().value("id").toString());
+                    if (holdDirectory && !listed.isEmpty()) {
+                        holdDirectory = false;
+                        firstDirectory = std::move(completion);
+                        return;
+                    }
                     return completion({{"login_session_id", "owned-login"}}, {});
                 }
                 if (path == "session-sync/room-delete") ++deleted;
@@ -442,7 +464,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         sync.start();
         sync.connectionReady();
         QTRY_COMPARE_WITH_TIMEOUT(sync.localRoom("test").login, QString("owned-login"), 5000);
-        const auto creation = start();
+        const auto creation = mode == "sync-actions"
+            ? issue("session_lifecycle", {{"action", "session_create"}, {"workspace_path", fixture.workspace.path()}})
+            : start();
+        QTRY_VERIFY_WITH_TIMEOUT(bool(firstDirectory), 10000);
+        QVERIFY2(!results.contains(creation), "create replied before the directory was committed");
+        firstDirectory({{"login_session_id", "owned-login"}}, {});
         QTRY_VERIFY_WITH_TIMEOUT(results.value(creation).value("ok").toBool(), 10000);
         const QString id = results.value(creation).value("session_id").toString();
         QTRY_VERIFY(listed.contains(id));
@@ -452,6 +479,102 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         const QJsonObject prompt{{"action", "prompt"}, {"requestId", "owned-phone-input"},
                                  {"text", "perform the owned tool"}, {"quoteMessageId", ""}};
         const auto send = issue(id, prompt);
+        if (mode == "sync-actions") {
+            QTRY_VERIFY_WITH_TIMEOUT(results.value(send).value("ok").toBool() && !rooms.value(id).value("busy").toBool(), 10000);
+            const auto original = results.value(send).value("user_message_id").toString();
+            QTRY_VERIFY(messages.contains(original));
+            const auto rename = issue(id, {{"action", "rename"}, {"title", "Renamed test root"}});
+            QTRY_VERIFY(results.value(rename).value("ok").toBool());
+            QTRY_VERIFY(!backend->sessions().empty() && backend->sessions().front().title == "Renamed test root");
+            QTemporaryDir next;
+            QVERIFY(next.isValid());
+            const auto directory = issue("session_lifecycle", {{"action", "session_set_workspace"},
+                {"target_session_id", id}, {"workspace_path", next.path()}});
+            QTRY_VERIFY(results.value(directory).value("ok").toBool());
+            QCOMPARE(QFileInfo(results.value(directory).value("workspace_path").toString()).canonicalFilePath(),
+                     QFileInfo(next.path()).canonicalFilePath());
+            const auto wrong = issue(id, {{"action", "prompt"}, {"text", "not sent"}, {"requestId", "badpath"},
+                {"attachments", QJsonArray{QJsonObject{{"path", "untrusted"}}}}});
+            QVERIFY(results.contains(wrong) && !results.value(wrong).value("ok").toBool());
+            const auto missing = issue(id, {{"action", "prompt"}, {"text", "not sent"}, {"requestId", "badquote"},
+                {"quoteMessageId", "not_this_thread"}});
+            QTRY_VERIFY(results.contains(missing));
+            QVERIFY(!results.value(missing).value("ok").toBool());
+            QCOMPARE(requests.load(), 1);
+            QJsonObject follow{{"action", "prompt"}, {"text", "repeat"}, {"requestId", "quote"},
+                               {"quoteMessageId", original}};
+            const auto endpoint = qEnvironmentVariable("MAICHAT_IMAGE_TEST_ENDPOINT");
+            if (!endpoint.isEmpty()) {
+                QVERIFY(endpoint.startsWith("https://localhost:"));
+                QFile ca(qEnvironmentVariable("MAICHAT_IMAGE_TEST_CA"));
+                QVERIFY(ca.open(QIODevice::ReadOnly));
+                DesktopVideoCircleAccess access;
+                access.authBaseUrl = endpoint + "/auth";
+                access.mediaBaseUrl = endpoint;
+                access.accountId = "owned-owner";
+                access.accountToken = "author-token";
+                access.caPem = ca.readAll();
+                access.proxyUrl = QStringLiteral("");
+                access.signedUploadHostSuffix = "localhost";
+                sync.setAttachmentAccessProvider([access] { return access; });
+                const auto uploaded = DesktopSessionAttachments::upload(access, sync.localRoom(id),
+                    fixture.workspace.filePath("owned.txt"));
+                QVERIFY2(uploaded.ok(), qPrintable(uploaded.error));
+                const auto attachment = uploaded.metadata.value("attachment_id").toString(
+                    uploaded.metadata.value("video_id").toString());
+                QVERIFY(!attachment.isEmpty());
+                follow.insert("attachments", QJsonArray{QJsonObject{{"attachment_id", attachment}}});
+            }
+            const auto quote = issue(id, follow);
+            QTRY_VERIFY(results.value(quote).value("ok").toBool());
+            QTRY_VERIFY(sawQuote.load());
+            const auto replyId = results.value(quote).value("user_message_id").toString();
+            QTRY_VERIFY(messages.contains(replyId));
+            const auto parts = messages.value(replyId).value("parts").toArray();
+            QCOMPARE(parts.first().toObject().value("messageId").toString(), original);
+            if (!endpoint.isEmpty()) {
+                QVERIFY(sawAttachment.load());
+                QVERIFY(!parts.last().toObject().value("attachment_id").toString().isEmpty());
+                const QDir files(next.filePath(".maichat/session-attachments"));
+                const auto names = files.entryList(QDir::Files);
+                QCOMPARE(names.size(), 1);
+                QFile saved(files.filePath(names.first()));
+                QVERIFY(saved.open(QIODevice::ReadOnly));
+                QCOMPARE(saved.readAll(), QByteArray("owned-file"));
+                sync.setAttachmentAccessProvider({});
+            }
+            const auto create = issue(id, {{"action", "session_task_create"}, {"requestId", "create-task"},
+                {"title", "Owned schedule"}, {"instruction", "owned timed execution"},
+                {"execute_at_utc_ms", QDateTime::currentMSecsSinceEpoch() + 3600000}, {"repeat_interval_seconds", 60}});
+            QTRY_VERIFY(results.value(create).value("ok").toBool());
+            const auto task = results.value(create).value("task").toObject();
+            const auto taskId = task.value("task_id").toString();
+            QVERIFY(!taskId.isEmpty());
+            const auto change = issue(id, {{"action", "session_task_update"}, {"requestId", "update-task"},
+                {"task_id", taskId}, {"expected_revision", task.value("revision")},
+                {"execute_at_utc_ms", QDateTime::currentMSecsSinceEpoch() + 1200}});
+            QTRY_VERIFY(results.value(change).value("ok").toBool());
+            sync.connectionLost();
+            QTRY_VERIFY_WITH_TIMEOUT(sawScheduled.load(), 10000);
+            sync.connectionReady();
+            QTRY_VERIFY(!sync.localRoom(id).login.isEmpty());
+            const auto check = [&] {
+                const auto list = issue(id, {{"action", "session_task_list"}, {"requestId", QString("read-%1").arg(serial)}});
+                for (int n = 0; n < 100 && !results.contains(list); ++n) QTest::qWait(10);
+                const auto rows = results.value(list).value("tasks").toArray();
+                return !rows.isEmpty() && rows.first().toObject().value("last_outcome").toString() == "completed";
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(check(), 5000);
+            const auto cancel = issue(id, {{"action", "session_task_cancel"}, {"requestId", "cancel-task"}, {"task_id", taskId}});
+            QTRY_VERIFY(results.value(cancel).value("ok").toBool());
+            const auto remove = issue("session_lifecycle", {{"action", "session_delete"}, {"target_session_id", id}});
+            QTRY_VERIFY_WITH_TIMEOUT(results.value(remove).value("ok").toBool(), 10000);
+            QTRY_VERIFY(!listed.contains(id));
+            QCOMPARE(deleted, 1);
+            QCOMPARE(requests.load(), 3);
+            QVERIFY(QFileInfo(next.path()).isDir());
+            return;
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(id).value("permissions").toArray().isEmpty(), 15000);
         const auto turn = rooms.value(id).value("turnId").toString();
         QVERIFY(!turn.isEmpty());

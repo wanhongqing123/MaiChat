@@ -451,3 +451,57 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::cleanupRoom(
                             "{}", nullptr, &raw);
     return parse(&raw);
 }
+
+QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideoCircleAccess& access,
+    const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
+    const QString& retryNamespace) {
+    QJsonArray resolved;
+    const QString directory = QDir(workspace).filePath(QStringLiteral(".maichat/session-attachments"));
+    const auto root = QFileInfo(workspace).canonicalFilePath();
+    if (root.isEmpty() || references.isEmpty() || references.size() > 10 ||
+        QFileInfo(QDir(workspace).filePath(".maichat")).isSymLink() || QFileInfo(directory).isSymLink() ||
+        !QDir().mkpath(directory) ||
+        QFileInfo(directory).canonicalFilePath() != QDir(root).filePath(".maichat/session-attachments"))
+        return QPair<QJsonArray, QString>{{}, QStringLiteral("工作目录无法保存会话附件")};
+    for (const QJsonValue& value : references) {
+        const QString id = value.toObject().value(QStringLiteral("attachment_id")).toString();
+        const auto downloaded = DesktopSessionAttachments::download(access, room, id);
+        if (!downloaded.ok()) return QPair<QJsonArray, QString>{{}, downloaded.error};
+        const QString name = downloaded.metadata.value(QStringLiteral("name")).toString();
+        if (name.isEmpty() || QFileInfo(name).fileName() != name || name.contains(QLatin1Char('\\')) ||
+            name.contains(QLatin1Char(':')) || QFileInfo(directory).canonicalFilePath() !=
+                QDir(root).filePath(".maichat/session-attachments")) {
+            QFile::remove(downloaded.path);
+            return {{}, QStringLiteral("会话附件路径无效")};
+        }
+        const QString prefix =
+            retryNamespace.isEmpty()
+                ? QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)
+                : QString::fromLatin1(QCryptographicHash::hash((retryNamespace + QLatin1Char(':') + id).toUtf8(),
+                                                               QCryptographicHash::Sha256)
+                                          .toHex()
+                                          .left(24));
+        const QString target = QDir(directory).filePath(prefix + QLatin1Char('-') + name);
+        bool copied = false;
+        if (!retryNamespace.isEmpty() && QFileInfo::exists(target)) {
+            QFile original(target);
+            QFile retry(downloaded.path);
+            QCryptographicHash originalHash(QCryptographicHash::Sha256);
+            QCryptographicHash retryHash(QCryptographicHash::Sha256);
+            copied = !QFileInfo(target).isSymLink() && original.open(QIODevice::ReadOnly) &&
+                     retry.open(QIODevice::ReadOnly) && originalHash.addData(&original) &&
+                     retryHash.addData(&retry) && originalHash.result() == retryHash.result();
+        } else {
+            copied = QFile::copy(downloaded.path, target);
+        }
+        QFile::remove(downloaded.path);
+        if (!copied) return QPair<QJsonArray, QString>{{}, QStringLiteral("无法将会话附件保存到工作目录")};
+        resolved.append(QJsonObject{
+            {QStringLiteral("attachment_id"), id},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("path"), target},
+            {QStringLiteral("kind"), downloaded.metadata.value(QStringLiteral("media_type"))},
+            {QStringLiteral("content_type"), downloaded.metadata.value(QStringLiteral("content_type"))}});
+    }
+    return QPair<QJsonArray, QString>{resolved, {}};
+}

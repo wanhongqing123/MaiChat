@@ -84,6 +84,10 @@ struct AIAssistantView: View {
     @State private var imageSources = AIImageSourceFrameStore()
     @State private var confirmRemoteDelete = false
     @State private var remoteDeleteTarget: AIRemoteSession?
+    @State private var editRemoteTarget: AIRemoteSession?
+    @State private var remoteEditText = ""
+    @State private var editingWorkspace = false
+    @State private var showRemoteEdit = false
     // GestureState 会在 onEnded 前清零，不能用它保存待提交的方向/位移。
     // 仅用它通知中断；拖动数据保留到显式提交，取消时再归还稳定端点。
     @State private var sessionDrawerDrag = AISessionDrawerDrag()
@@ -418,6 +422,24 @@ struct AIAssistantView: View {
         }
         .confirmationDialog("清空当前对话的所有消息？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空消息", role: .destructive) { Task { await model.action("clear") } }
+        }
+        .alert(editingWorkspace ? "更换工作目录" : "重命名对话", isPresented: $showRemoteEdit) {
+            TextField(editingWorkspace ? "电脑上的绝对路径" : "对话名称", text: $remoteEditText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("取消", role: .cancel) { editRemoteTarget = nil }
+            Button("保存") {
+                guard let target = editRemoteTarget else { return }
+                let value = remoteEditText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let directory = editingWorkspace
+                editRemoteTarget = nil
+                Task {
+                    if directory { _ = await model.setRemoteSessionWorkspace(target, workspacePath: value) }
+                    else { await model.renameRemoteSession(target, title: value) }
+                }
+            }.disabled(remoteEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            if editingWorkspace { Text("请输入所属电脑上的现有目录。之后的对话和定时任务将在新目录执行。") }
         }
         .alert("删除远端对话", isPresented: $confirmRemoteDelete) {
             Button("取消", role: .cancel) { remoteDeleteTarget = nil }
@@ -787,6 +809,22 @@ struct AIAssistantView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("ai-remote-conversation-\(session.id)")
             Menu {
+                if ["mac", "windows"].contains(session.deviceSlot) {
+                    Button {
+                        guard !sessionActionsBlocked else { return }
+                        editRemoteTarget = session
+                        editingWorkspace = false
+                        remoteEditText = session.title
+                        showRemoteEdit = true
+                    } label: { Label("重命名对话", systemImage: "pencil") }
+                    Button {
+                        guard !sessionActionsBlocked else { return }
+                        editRemoteTarget = session
+                        editingWorkspace = true
+                        remoteEditText = ""
+                        showRemoteEdit = true
+                    } label: { Label("更换工作目录", systemImage: "folder") }
+                }
                 Button(role: .destructive) {
                     guard !sessionActionsBlocked else { return }
                     remoteDeleteTarget = session

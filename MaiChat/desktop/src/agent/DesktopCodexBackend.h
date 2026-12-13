@@ -50,9 +50,10 @@ signals:
     // A single ordered projection for the authenticated owner. Passive reads
     // never activate a local view or change its selected thread.
     void syncEvent(const QString& thread, const QString& kind, const QString& request,
-                   const std::vector<MaiConversationEvent>& events);
+                   const std::vector<MaiConversationEvent>& events, const QString& detail);
     void readyChanged(bool ready);
     void sessionsChanged();
+    void sessionDeleted(const QString& thread);
     void sessionReady(const QString& originalThreadId);
     void failed(const QString& code);
 

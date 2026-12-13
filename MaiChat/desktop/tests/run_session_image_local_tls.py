@@ -38,7 +38,10 @@ def main():
             environment["MAICHAT_IMAGE_TEST_CA"] = str(certificate)
             if len(sys.argv) == 3:
                 environment["MAICHAT_IMAGE_TEST_SCREENSHOT"] = str(Path(sys.argv[2]).resolve())
-            function = "temporaryImageLocalTlsCachesAcrossExpiryAndOwnerOffline"
+            codex = Path(sys.argv[1]).stem == "desktop_codex_host_tools_test"
+            target = "desktop_codex_host_tools_test" if codex else "desktop_session_sync_host_test"
+            function = ("originalDynamicCallThroughSharedTools:sync-actions" if codex else
+                        "temporaryImageLocalTlsCachesAcrossExpiryAndOwnerOffline")
             if os.name == "nt":
                 # The repository wrapper supplies Qt's DLL directory and the
                 # nonmodal Windows error mode. Keep fixture credentials only
@@ -50,7 +53,7 @@ def main():
                 quote = lambda value: "'" + str(value).replace("'", "''") + "'"
                 command = ("& " + quote(desktop / "scripts/run-tests-windows.ps1") +
                            " -BuildDirectory " + quote(os.path.relpath(build, desktop)) +
-                           " -TestRegex '^desktop_session_sync_host_test$' -TestFunction @(" +
+                           f" -TestRegex '^{target}$' -TestFunction @(" +
                            ",".join(quote(value) for value in (function, "-o", str(log) + ",txt")) + ")")
                 environment["QT_QPA_PLATFORM"] = "windows"
                 arguments = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
@@ -64,6 +67,9 @@ def main():
                 return result.returncode
             if server.sessions != 1 or server.read_requests != 1:
                 raise AssertionError(f"unexpected object/read requests: {server.sessions}/{server.read_requests}")
+            if codex:
+                print("Codex remote attachment: one room upload, one signed read and verified workspace bytes")
+                return 0
             print("Desktop temporary image: original owner offline/relogged, cached after expiry, "
                   "other account uncached expired; exactly one init and one signed read")
             return 0

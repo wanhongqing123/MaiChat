@@ -5123,6 +5123,26 @@ void MainWindow::rebuildAgentPage() {
                                    13, 3500);
                 });
           });
+  connect(agentSessions_, &AgentSessionList::remoteEditRequested, this,
+          [this](const QJsonObject& session, bool workspace) {
+            AppTextInputDialog::Options options;
+            options.title = workspace ? tr("更换工作目录") : tr("重命名对话");
+            options.placeholder = workspace ? tr("所属电脑上的现有绝对路径") : tr("对话名称");
+            if (!workspace) options.initialText = session.value("title").toString();
+            bool accepted = false;
+            const auto value = AppTextInputDialog::getText(this, options, &accepted).trimmed();
+            if (!accepted || value.isEmpty() || !sessionSync_) return;
+            const QPointer<MainWindow> owner(this);
+            const auto report = [owner](const QJsonObject&, const QString& error) {
+              if (owner && !error.isEmpty()) owner->showToast(error, 13, 3500);
+            };
+            // Routing revalidates the captured device login after the editor closes.
+            if (workspace)
+              sessionSync_->sendRemoteLifecycle(session, {{"action", "session_set_workspace"},
+                  {"target_session_id", session.value("id")}, {"workspace_path", value}}, report);
+            else
+              sessionSync_->sendRemoteCommand(session, {{"action", "rename"}, {"title", value}}, report);
+          });
   connect(agentSessions_, &AgentSessionList::remoteDeleteRequested, this,
           [this](const QJsonObject& session) {
             if (!sessionSync_) {
@@ -5375,6 +5395,12 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
         agentPanelStack_->currentWidget() != codexStartPage_ || codexOpenPending_) return;
     codexOpenPending_ = codexBackend_->resumeSession(QString::fromStdString(sessions.front().id));
     if (!codexOpenPending_) showToast(QStringLiteral("最近对话暂不可用，请重试"), 13, 2500);
+  });
+  connect(codexBackend_, &DesktopCodexBackend::sessionDeleted, this, [this](const QString& thread) {
+    if (!codexPanel_ || codexPanel_->identity().conversationId != thread.toStdString()) return;
+    codexPanel_->detachSource();
+    agentSessions_->setCurrentCodex({});
+    if (agentPanelStack_->currentWidget() == codexPanel_) agentPanelStack_->setCurrentWidget(codexStartPage_);
   });
   connect(codexBackend_, &DesktopCodexBackend::sessionReady, this, [this, owner](const QString& thread) {
     if (!codexOpenPending_ || app_.chatState().ownerUserId() != owner) return;

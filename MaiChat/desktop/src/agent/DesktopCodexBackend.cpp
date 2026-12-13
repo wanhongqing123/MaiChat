@@ -15,7 +15,7 @@ struct DesktopCodexBackend::Metadata {
     QString kind, request, thread, error, cursor, eventType, model, title;
     std::vector<MaiConversationSessionInfo> sessions;
     QJsonObject tool;
-    QString toolId;
+    QString toolId, workspace;
     std::vector<MaiConversationEvent> events;
 };
 namespace {
@@ -203,6 +203,8 @@ void DesktopCodexBackend::parseNext() {
             MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
             result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
         }
+        if (result.kind == "session_settings")
+            result.workspace = value.value("payload").toObject().value("workspace").toString();
         if (result.kind == "session_started") {
             const auto payload = value.value("payload").toObject();
             result.model = payload.value("model").toString();
@@ -230,8 +232,24 @@ void DesktopCodexBackend::parseNext() {
 void DesktopCodexBackend::apply(Metadata value) {
     if (observingSync_) {
         QPointer<DesktopCodexBackend> guard(this);
-        emit syncEvent(value.thread, value.kind, value.request, value.events);
+        emit syncEvent(value.thread, value.kind, value.request, value.events,
+                       value.kind == "error" ? value.error : value.workspace);
         if (!guard) return;
+    }
+    if (value.kind == "session_deleted" || value.error == "delete_failed_after_close") {
+        // Both paths have retired the original writer. A rejected deletion
+        // must be reopened from the durable catalog before any further input.
+        const auto remove = [&](auto& rows) {
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const auto& row) {
+                return row.id == value.thread.toStdString();
+            }), rows.end());
+        };
+        remove(liveSessions_);
+        remove(sessions_);
+        catalogRequest_.clear();
+        emit sessionDeleted(value.thread);
+        refreshCatalog();
+        return;
     }
     if (value.kind == "host_tool_request") {
         startHostTool(value.thread, value.tool);

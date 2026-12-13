@@ -4,6 +4,12 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+#include "agent/DesktopSessionAttachments.h"
+#include "MaiSessionTaskManagement.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -49,7 +55,8 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
         parts.append(entry);
     }
     if (parts.isEmpty()) return {};
-    return {{"id", id}, {"sessionId", thread}, {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},
+    // Session viewers must compare the real turn, not the sortable row ID.
+    return {{"id", id}, {"sessionId", thread}, {"turnId", text(message.turnId)}, {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},
             {"created", qint64(message.createdMillis)}, {"completed", qint64(message.completedMillis)},
             {"active", message.role != MaiConversationRole::User && message.completedMillis == 0}, {"parts", parts}};
 }
@@ -58,6 +65,11 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
 DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync, DesktopCodexBackend& backend)
     : sync_(sync), backend_(&backend) {
     backend.observingSync_ = true;
+    // The Codex account owns its own schedule namespace. A serialized worker
+    // shares the existing durable task state machine without opening MaiAgent.
+    taskWorker_.setMaxThreadCount(1);
+    connect(&poll_, &QTimer::timeout, this, &DesktopCodexSyncHost::pollTasks);
+    poll_.start(1000);
     connect(&backend, &DesktopCodexBackend::syncEvent, this, &DesktopCodexSyncHost::observe);
     connect(&backend, &DesktopCodexBackend::sessionsChanged, this, &DesktopCodexSyncHost::publishPresence);
     for (auto* timer : {&historyTimer_, &flushTimer_}) timer->setSingleShot(true);
@@ -69,7 +81,10 @@ DesktopCodexSyncHost::~DesktopCodexSyncHost() {
 }
 DesktopCodexBackend* DesktopCodexSyncHost::backend() const { return backend_; }
 bool DesktopCodexSyncHost::valid() const {
-    return sync_.connected_ && sync_.started_ && backend_ && backend_->isReady() &&
+    return sync_.connected_ && sync_.started_ && ownerActive();
+}
+bool DesktopCodexSyncHost::ownerActive() const {
+    return backend_ && backend_->isReady() &&
         backend_->runtime_->supportsSessionSync() && backend_->configuration_.hostToolsOwnerValid &&
         backend_->configuration_.hostToolsOwnerValid();
 }
@@ -142,6 +157,16 @@ void DesktopCodexSyncHost::publishPresence() {
                     self.sync_.initiallyPublishedSessions_.remove(old);
                 if (!self.flushTimer_.isActive()) self.flushTimer_.start(0);
                 if (!self.historyTimer_.isActive()) self.historyTimer_.start(0);
+                // Other devices can immediately read the new thread only
+                // after the service has committed its presence. finish() may
+                // synchronously publish another catalog or retire this owner.
+                const auto requests = self.pending_.keys();
+                for (const auto& request : requests) {
+                    const auto thread = self.pending_.value(request).createdThread;
+                    if (!ids.contains(thread)) continue;
+                    self.finish(request, {{"ok", true}, {"session_id", thread}});
+                    if (!guard || self.sync_.publishEpoch_ != epoch) return;
+                }
             }
             if (std::exchange(self.refresh_, false)) self.publishPresence();
         });
@@ -213,9 +238,14 @@ void DesktopCodexSyncHost::flush() {
 
 void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
     if (!valid() || sync_.localLoginSession_.isEmpty()) return;
-    const auto thread = envelope.value("session_id").toString();
+    const auto channel = envelope.value("session_id").toString();
     const auto payload = envelope.value("payload").toObject();
     const auto action = payload.value("action").toString();
+    const bool lifecycle = channel == "session_lifecycle";
+    const bool target = action == "session_delete" || action == "session_set_workspace";
+    const auto thread = target ? payload.value("target_session_id").toString() : channel;
+    if (lifecycle != (target || action == "session_create") || thread.isEmpty())
+        return sync_.respondToCommand(envelope, failure(tr("会话操作目标无效")));
     const auto sender = envelope.value("from_slot").toString();
     const auto login = envelope.value("from_login_session_id").toString();
     const auto client = envelope.value("client_message_id").toString();
@@ -249,20 +279,57 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
     }
     if (pending_.size() >= 64) return reject(tr("设备繁忙，请稍后重试"));
     const bool create = thread == "session_lifecycle" && action == "session_create";
-    if (!create && !listed_.contains(thread)) return reject(tr("此设备上没有该对话"));
+    if (!create && (!listed_.contains(thread) || !rooms_.contains(thread))) return reject(tr("此设备上没有该对话"));
     const auto id = nextRequest();
     QJsonObject operation{{"request_id", id}, {"thread_id", thread}};
+    const auto path = payload.value("workspace_path").toString();
+    if (payload.contains("workspace_path") && (!QDir::isAbsolutePath(path) || path.size() > 4096))
+        return reject(tr("工作目录必须是所属电脑上的绝对路径"));
+    if (target || input || action == "rename") {
+        for (const auto& pending : std::as_const(pending_)) {
+            if (pending.room != thread) continue;
+            const auto command = pending.operation.value("action").toString();
+            if (target || command == "delete" || command == "set_workspace")
+                return reject(tr("请等待当前会话操作完成"));
+        }
+    }
     if (create) {
-        if (payload.contains("workspace_path")) return reject(tr("请使用电脑的默认工作区"));
         operation = {{"command", "start"}, {"request_id", id}};
+        if (!path.isEmpty()) operation.insert("workspace", path);
+    } else if (target || action == "rename") {
+        if (target && (!rooms_[thread].turn.isEmpty() || scheduled_.contains(thread)))
+            return reject(tr("任务运行中，请先停止"));
+        operation.insert("command", "manage_session");
+        if (action == "session_delete") operation.insert("action", "delete");
+        else if (action == "session_set_workspace") {
+            if (path.isEmpty()) return reject(tr("请选择工作目录"));
+            operation.insert("action", "set_workspace");
+            operation.insert("value", path);
+        } else {
+            const auto title = payload.value("title").toString().trimmed();
+            if (title.isEmpty() || title.size() > 120) return reject(tr("会话标题无效"));
+            operation.insert("action", "rename");
+            operation.insert("value", title);
+        }
+    } else if (maiIsSessionTaskManagementOperation(action.toStdString())) {
+        if (!maiIsSessionTaskManagementIdentity(original.toStdString()))
+            return reject(tr("定时任务请求编号无效"));
+        operation.insert("command", "manage_session");
+        operation.insert("action", "persist");
     } else if (input) {
         const auto body = payload.value("text").toString();
-        if (body.trimmed().isEmpty() || body.toUtf8().size() > 16 * 1024)
-            return reject(tr("请输入有效文字"));
-        if (!payload.value("quoteMessageId").toString().isEmpty() || payload.contains("attachments") ||
+        const auto references = payload.value("attachments").toArray();
+        if ((body.trimmed().isEmpty() && references.isEmpty()) || body.toUtf8().size() > 16 * 1024)
+            return reject(tr("请输入文字或选择附件"));
+        if ((payload.contains("attachments") && !payload.value("attachments").isArray()) || references.size() > 10 ||
             payload.contains("images") || payload.contains("videos") || payload.contains("local_files") ||
             payload.contains("resolved_attachments"))
-            return reject(tr("此电脑暂不支持远程附件或引用，请保留草稿"));
+            return reject(tr("远程附件引用无效"));
+        for (const auto& ref : references)
+            if (ref.toObject().size() != 1 || !validId(ref.toObject().value("attachment_id").toString()))
+                return reject(tr("远程附件编号无效"));
+        const auto quote = payload.value("quoteMessageId").toString();
+        if (!quote.isEmpty() && !validId(quote)) return reject(tr("引用消息编号无效"));
         operation.insert("command", "send");
         operation.insert("text", body);
         if (action == "steer") {
@@ -314,9 +381,8 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
 
     const bool resume = !create && !rooms_[thread].opened;
     pending_.insert(id, {envelope, operation, thread, key, sync_.localLoginSession_, fingerprint, resume});
-    const QJsonObject open{{"command", "resume"}, {"request_id", id}, {"thread_id", thread}};
-    if (!backend_->runtime_->dispatch(resume ? open : operation))
-        return finish(id, failure(tr("电脑未能受理请求")));
+    if (input) pending_[id].quote = payload.value("quoteMessageId").toString();
+    dispatchCommand(id);
     QTimer::singleShot(30000, this, [this, id] {
         if (pending_.contains(id)) finish(id, failure(tr("未收到执行回执，请检查会话后再试")));
     });
@@ -324,6 +390,19 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
 
 void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) {
     const auto command = pending_.take(id);
+    if (!command.task.isEmpty()) {
+        const auto task = command.task.toStdString();
+        const auto message = result.value("user_message_id").toString().toStdString();
+        const auto turn = result.value("turnId").toString();
+        if (!turn.isEmpty() && !message.empty()) scheduled_[command.room].turn = turn;
+        else scheduled_.remove(command.room);
+        taskWorker_.start([store = store_, task, message, busy = result.value("busy").toBool()] {
+            if (busy) store->releaseBusy(task);
+            else if (message.empty()) store->markFinished(task, false, "Codex did not confirm the scheduled input");
+            else store->markSubmitted(task, message);
+        });
+        return;
+    }
     if (command.key.isEmpty()) return;
     results_.insert(command.key, {command.fingerprint, result});
     resultOrder_.enqueue(command.key);
@@ -333,7 +412,7 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
 }
 
 void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, const QString& request,
-                                   const std::vector<MaiConversationEvent>& events) {
+                                   const std::vector<MaiConversationEvent>& events, const QString& detail) {
     if (!backend_ || !backend_->isReady()) return;
     if (!reading_.isEmpty() && reading_ == request && thread == readingRoom_) {
         reading_.clear();
@@ -346,19 +425,56 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
     }
     if (pending_.contains(request)) {
         const auto command = pending_.value(request);
-        if (kind == "error") return finish(request, failure(tr("电脑未能执行此请求，请检查原会话")));
+        const auto action = command.operation.value("action").toString();
+        if (kind == "error") {
+            if (detail == "delete_failed_after_close") rooms_[thread].opened = false;
+            auto error = failure(tr("电脑未能执行此请求，请检查原会话或工作目录"));
+            if (detail == "thread_busy") error.insert("busy", true);
+            return finish(request, error);
+        }
         if (kind == "session_started" && command.room == "session_lifecycle" && validId(thread)) {
             rooms_[thread].opened = true;
-            return finish(request, {{"ok", true}, {"session_id", thread}});
+            pending_[request].createdThread = thread;
+            return;
         }
         if (thread != command.room) return;
         if (kind == "session_started" && command.resuming) {
             rooms_[thread].opened = true;
             pending_[request].resuming = false;
-            if (!valid() || command.login != sync_.localLoginSession_ || !listed_.contains(thread) ||
-                !backend_->runtime_->dispatch(command.operation))
-                finish(request, failure(tr("原设备连接已失效")));
-            return;
+            return dispatchCommand(request);
+        }
+        if (kind == "session_deleted" && action == "delete") {
+            deleted(thread);
+            return finish(request, {{"ok", true}, {"session_id", thread}});
+        }
+        if (kind == "session_settings") {
+            if (action == "persist") return manageTasks(request);
+            if (action == "rename") {
+                // Core omits uncommitted empty threads from its disk catalog.
+                for (auto& entry : backend_->liveSessions_)
+                    if (entry.id == thread.toStdString())
+                        entry.title = command.operation.value("value").toString().toStdString();
+                backend_->refreshCatalog();
+                return finish(request, {{"ok", true}});
+            }
+            if (action == "set_workspace")
+                return finish(request, {{"ok", true}, {"session_id", thread}, {"workspace_path", detail}});
+            if (command.operation.value("command") == "send") return resolveFiles(request, detail);
+        }
+        if (kind == "history_page" && !command.quote.isEmpty()) {
+            for (const auto& event : events) {
+                const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body);
+                if (!page) continue;
+                for (const auto& message : page->messages)
+                    if (displayId(message) == command.quote)
+                        for (const auto& part : message.parts)
+                            if (part.kind == MaiConversationPartKind::Text)
+                                pending_[request].preview = text(part.text).left(2000);
+                if (pending_[request].preview.isEmpty() && (!page->hasMore || command.cursor == text(page->nextCursor)))
+                    return finish(request, failure(tr("原会话中未找到可引用的消息")));
+                pending_[request].cursor = text(page->nextCursor);
+                return dispatchCommand(request);
+            }
         }
         if (kind == "accepted" || kind == "approval_queued") {
             QJsonObject result{{"ok", true}, {"requestId", command.envelope.value("payload").toObject().value("requestId")}};
@@ -376,7 +492,14 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
         auto row = messageJson(thread, message);
         if (row.isEmpty()) return;
         const auto key = row.value("id").toString();
+        if (const auto* original = inputParts_.object(thread + ":" + key))
+            row.insert("parts", *original);
         if (history && room.liveIds.contains(key)) return;
+        for (const auto& part : message.parts) {
+            if (part.kind != MaiConversationPartKind::Text || part.text.empty()) continue;
+            auto* preview = new QString(text(part.text).left(2000));
+            previews_.insert(thread + ":" + key, preview, 128 + int(preview->size()) * 2);
+        }
         if (!sync_.connected_) return;  // Reconnect reads the canonical store.
         if (!history) {
             if (room.liveIds.size() >= 256) room.liveIds.clear();
@@ -432,10 +555,38 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
             for (const auto& sibling : events) {
                 const auto* message = std::get_if<MaiConversationMessage>(&sibling.body);
                 if (message && message->id == receipt->messageId) {
+                    const auto& command = pending_[id];
+                    if (!command.attachments.isEmpty() || !command.quote.isEmpty()) {
+                        const auto key = displayId(*message);
+                        QJsonArray parts;
+                        if (!command.quote.isEmpty())
+                            parts.append(QJsonObject{{"id", key + "_quote"}, {"kind", "quote"},
+                                {"messageId", command.quote}, {"preview", command.preview}});
+                        const auto prompt = command.operation.value("text").toString();
+                        if (!prompt.isEmpty()) parts.append(QJsonObject{{"id", key}, {"kind", "text"}, {"text", prompt}});
+                        for (const auto& file : command.attachments) {
+                            const auto ref = file.toObject();
+                            parts.append(QJsonObject{{"id", key + "_" + QString::number(parts.size())},
+                                {"kind", ref.value("kind")}, {"attachment_id", ref.value("attachment_id")},
+                                {"filename", ref.value("name")}, {"name", ref.value("name")},
+                                {"mimeType", ref.value("content_type")}});
+                        }
+                        inputParts_.insert(thread + ":" + key, new QJsonArray(parts),
+                                           int(QJsonDocument(parts).toJson(QJsonDocument::Compact).size()) + 128);
+                    }
                     finish(id, {{"ok", true}, {"accepted", true}, {"user_message_id", displayId(*message)},
                                 {"turnId", text(message->turnId)}});
                     break;
                 }
+            }
+        } else if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&body)) {
+            const auto run = scheduled_.value(thread);
+            if (!run.turn.isEmpty() && run.turn == text(outcome->turnId)) {
+                scheduled_.remove(thread);
+                const bool success = outcome->state == MaiConversationTurnState::Completed;
+                taskWorker_.start([store = store_, task = run.task.toStdString(), success] {
+                    store->markFinished(task, success, success ? "" : "Codex turn stopped or failed");
+                });
             }
         } else if (const auto* activity = std::get_if<MaiConversationActivity>(&body)) {
             if (activity->running) room.turn = text(activity->turnId);
@@ -470,4 +621,166 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
     if (!changed) return;
     dirtyRooms_.insert(thread);
     if (valid() && !flushTimer_.isActive()) flushTimer_.start(100);
+}
+
+void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
+    auto found = pending_.find(id);
+    if (found == pending_.end()) return;
+    auto& command = *found;
+    const auto thread = command.room;
+    if (!ownerActive() || (command.task.isEmpty() && (!valid() || command.login.isEmpty() ||
+        sync_.localLoginSession_ != command.login ||
+        (thread != "session_lifecycle" && !listed_.contains(thread)))))
+        return finish(id, failure(tr("设备连接已变化")));
+    auto operation = command.operation;
+    if (command.resuming) {
+        operation = {{"command", "resume"}, {"request_id", id}, {"thread_id", thread}};
+    } else if (operation.value("command") == "send") {
+        // Never accept a viewer-supplied quote body or file path. Resolve
+        // the displayed ID in this thread and import only its room objects.
+        if (!command.quote.isEmpty() && command.preview.isEmpty()) {
+            const auto* preview = previews_.object(thread + ":" + command.quote);
+            if (preview) command.preview = *preview;
+        }
+        const auto references = command.envelope.value("payload").toObject().value("attachments").toArray();
+        if (!command.quote.isEmpty() && command.preview.isEmpty()) {
+            operation = {{"command", "sync_history"}, {"request_id", id}, {"thread_id", thread},
+                         {"cursor", command.cursor.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(command.cursor)},
+                         {"limit", 50}};
+        } else if (!references.isEmpty() && command.attachments.isEmpty()) {
+            operation = {{"command", "manage_session"}, {"request_id", id}, {"thread_id", thread}, {"action", "workspace"}};
+        } else {
+            QString body = operation.value("text").toString();
+            if (!command.preview.isEmpty())
+                body.prepend("> " + QString(command.preview).replace("\n", "\n> ") + "\n\n");
+            QJsonArray images;
+            for (const auto& value : std::as_const(command.attachments)) {
+                const auto file = value.toObject();
+                const auto path = file.value("path").toString();
+                const auto ref = ".maichat/session-attachments/" + QFileInfo(path).fileName();
+                body += "\n[" + tr("附件") + "] " + ref;
+                if (file.value("kind") == "image") images.append(path);
+            }
+            operation.insert("text", body);
+            if (!images.isEmpty()) operation.insert("images", images);
+        }
+    }
+    if (!backend_->runtime_->dispatch(operation))
+        finish(id, failure(tr("电脑未能受理请求")));
+}
+
+void DesktopCodexSyncHost::resolveFiles(const QString& id, const QString& workspace) {
+    const auto command = pending_.value(id);
+    if (!valid() || command.login.isEmpty() || command.login != sync_.localLoginSession_ ||
+        !sync_.attachmentAccessProvider_ || workspace.isEmpty())
+        return finish(id, failure(tr("附件空间不可用")));
+    const auto access = sync_.attachmentAccessProvider_();
+    if (access.accountId != backend_->account()) return finish(id, failure(tr("附件账号已变化")));
+    const auto room = sync_.localRoom(command.room);
+    const auto refs = command.envelope.value("payload").toObject().value("attachments").toArray();
+    auto* watcher = new QFutureWatcher<QPair<QJsonArray, QString>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        if (!pending_.contains(id)) return;
+        if (!result.second.isEmpty() || result.first.isEmpty())
+            return finish(id, failure(tr("附件下载或校验失败，请重试")));
+        pending_[id].attachments = result.first;
+        dispatchCommand(id);
+    });
+    watcher->setFuture(QtConcurrent::run([access, room, refs, workspace, key = command.key] {
+        return DesktopSessionAttachments::resolve(access, room, workspace, refs, key);
+    }));
+}
+
+void DesktopCodexSyncHost::deleted(const QString& thread) {
+    rooms_.remove(thread);
+    listed_.remove(thread);
+    dirtyRooms_.remove(thread);
+    sync_.finishDeletedRoom(thread);
+    if (store_) taskWorker_.start([store = store_, thread] { store->cancelSession(thread.toStdString()); });
+    if (!valid()) return;
+    // Delete only after an explicit native deletion receipt. A catalog
+    // omission or an interrupted refresh is never evidence of deletion.
+    const auto room = sync_.localRoom(thread);
+    QPointer<DesktopCodexSyncHost> guard(this);
+    sync_.requester_("session-sync/room-delete", "POST", {{"session_id", thread}},
+        [guard, room](const QJsonObject&, const QString& error) {
+            if (!error.isEmpty() || !guard || !guard->valid() ||
+                guard->sync_.localLoginSession_ != room.login || !guard->sync_.attachmentAccessProvider_) return;
+            const auto access = guard->sync_.attachmentAccessProvider_();
+            if (!access.accountId.isEmpty() && access.accountId == guard->backend_->account())
+                QThreadPool::globalInstance()->start([access, room] { DesktopSessionAttachments::cleanupRoom(access, room); });
+        });
+}
+
+void DesktopCodexSyncHost::manageTasks(const QString& id) {
+    if (!pending_.contains(id)) return;
+    const auto command = pending_.value(id);
+    if (!valid() || command.login != sync_.localLoginSession_ || !listed_.contains(command.room))
+        return finish(id, failure(tr("会话已失效")));
+    if (!store_) {
+        pollTasks();
+        QTimer::singleShot(100, this, [this, id] { manageTasks(id); });
+        return;
+    }
+    const auto payload = command.envelope.value("payload").toObject();
+    auto* watcher = new QFutureWatcher<QJsonObject>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        finish(id, result);
+    });
+    watcher->setFuture(QtConcurrent::run(&taskWorker_, [store = store_, room = command.room, payload] {
+        const auto result = maiManageSessionTasks(store, room.toStdString(),
+            QJsonDocument(payload).toJson(QJsonDocument::Compact).toStdString(), QDateTime::currentMSecsSinceEpoch());
+        return QJsonDocument::fromJson(QByteArray::fromStdString(result)).object();
+    }));
+}
+
+void DesktopCodexSyncHost::pollTasks() {
+    if (!ownerActive() || polling_) return;
+    polling_ = true;
+    const auto root = backend_->configuration_.options.value("storage_directory").toString();
+    using Batch = std::pair<std::shared_ptr<MaiSessionScheduleStore>, std::vector<MaiScheduledAgentTask>>;
+    auto* watcher = new QFutureWatcher<Batch>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+        polling_ = false;
+        const auto batch = watcher->result();
+        watcher->deleteLater();
+        store_ = batch.first;
+        for (const auto& task : batch.second) {
+            const auto thread = text(task.sessionId);
+            bool busy = !ownerActive() || scheduled_.contains(thread) || !rooms_.value(thread).turn.isEmpty();
+            for (const auto& command : std::as_const(pending_)) busy |= command.room == thread;
+            if (busy) {
+                taskWorker_.start([store = store_, id = task.id] { store->releaseBusy(id); });
+                continue;
+            }
+            // The runner here is asynchronous. Only Core's original user
+            // receipt claims the input, and only that same turn can finish it.
+            const auto id = nextRequest();
+            Command command;
+            command.room = thread;
+            command.task = text(task.id);
+            command.resuming = !rooms_.value(thread).opened;
+            command.operation = {{"command", "send"}, {"request_id", id}, {"thread_id", thread},
+                                 {"text", text(task.instruction)}, {"idle_only", true}};
+            scheduled_.insert(thread, {command.task, {}});
+            pending_.insert(id, command);
+            dispatchCommand(id);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run(&taskWorker_, [root, store = store_]() mutable -> Batch {
+        if (!store) {
+            if (!QDir::isAbsolutePath(root)) return {};
+            auto opened = MaiSessionScheduleStore::open(QDir(root).filePath("session-tasks.sqlite").toStdString());
+            if (!opened) return {};
+            store = opened.value();
+            if (store->markInterruptedUncertain().hasError()) return {};
+        }
+        auto due = store->claimDue(QDateTime::currentMSecsSinceEpoch());
+        if (!due) return {store, {}};
+        return {store, std::move(due.value())};
+    }));
 }

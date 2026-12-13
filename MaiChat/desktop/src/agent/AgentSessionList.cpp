@@ -417,8 +417,19 @@ void AgentSessionList::showRemoteSessionMenu(const QJsonObject& session, const Q
     menu->setAttribute(Qt::WA_TranslucentBackground);
     UiZoom::setStyle(menu, QStringLiteral(
         "QMenu{background:#ffffff;border:1px solid #dedede;border-radius:16px;padding:4px;}"
-        "QMenu::item{color:#c62828;padding:8px 16px;border-radius:5px;}"
+        "QMenu::item{color:#171717;padding:8px 16px;border-radius:5px;}"
         "QMenu::item:selected{background:#f5f5f5;}"));
+    const auto slot = session.value("device_slot").toString();
+    if (slot == "mac" || slot == "windows") {
+        auto* rename = menu->addAction(tr("重命名对话"));
+        auto* change = menu->addAction(tr("更换工作目录"));
+        for (auto* action : {rename, change}) {
+            action->setEnabled(!session.value("busy").toBool());
+            connect(action, &QAction::triggered, this, [this, session, workspace = action == change] {
+                emit remoteEditRequested(session, workspace);
+            });
+        }
+    }
     QAction* remove = menu->addAction(QStringLiteral("删除对话"));
     remove->setObjectName(QStringLiteral("agentRemoteDeleteSessionAction"));
     connect(remove, &QAction::triggered, this,

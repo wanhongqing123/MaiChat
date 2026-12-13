@@ -3736,6 +3736,36 @@ final class AIAssistantUITests: XCTestCase {
         stop.tap()
         XCTAssertTrue(approve.waitForNonExistence(timeout: 10))
         XCTAssertTrue(answer.exists)
+        app.buttons["对话列表"].tap()
+        let menuButton = app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@", "ai-remote-delete-mac:localmacfixture:")).firstMatch
+        XCTAssertTrue(menuButton.waitForExistence(timeout: 10))
+        menuButton.tap()
+        app.buttons["重命名对话"].tap()
+        let edit = app.alerts.firstMatch.textFields.firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        edit.typeText(" edited")
+        app.alerts.buttons["保存"].tap()
+        let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "edited")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 10))
+        menuButton.tap()
+        app.buttons["更换工作目录"].tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        // The simulator and paired owner run on this same Mac. Use an
+        // existing disposable path, never an actual user's project.
+        edit.typeText("/private/tmp")
+        app.alerts.buttons["保存"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 5))
+        let drawerProof = XCTAttachment(screenshot: app.screenshot())
+        drawerProof.name = "remote-codex-renamed"
+        drawerProof.lifetime = .keepAlways
+        add(drawerProof)
+        menuButton.tap()
+        app.buttons["删除对话"].tap()
+        app.alerts.buttons["删除"].tap()
+        XCTAssertTrue(menuButton.waitForNonExistence(timeout: 12))
     }
 
     @MainActor func testRemoteSessionCanBeCreatedAndDeletedOnFakeMac() async throws {

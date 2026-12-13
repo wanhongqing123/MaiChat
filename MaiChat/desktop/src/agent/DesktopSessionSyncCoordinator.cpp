@@ -882,45 +882,7 @@ void DesktopSessionSyncCoordinator::startAttachmentCommand(const QJsonObject& en
             guard->respondToCommand(envelope, result);
         });
     watcher->setFuture(QtConcurrent::run([access, room, workspace, references, retryNamespace] {
-        QJsonArray resolved;
-        const QString directory = QDir(workspace).filePath(QStringLiteral(".maichat/session-attachments"));
-        if (!QDir().mkpath(directory))
-            return QPair<QJsonArray, QString>{{}, QStringLiteral("工作目录无法保存会话附件")};
-        for (const QJsonValue& value : references) {
-            const QString id = value.toObject().value(QStringLiteral("attachment_id")).toString();
-            const auto downloaded = DesktopSessionAttachments::download(access, room, id);
-            if (!downloaded.ok()) return QPair<QJsonArray, QString>{{}, downloaded.error};
-            const QString name = downloaded.metadata.value(QStringLiteral("name")).toString();
-            const QString prefix =
-                retryNamespace.isEmpty()
-                    ? QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)
-                    : QString::fromLatin1(QCryptographicHash::hash((retryNamespace + QLatin1Char(':') + id).toUtf8(),
-                                                                   QCryptographicHash::Sha256)
-                                              .toHex()
-                                              .left(24));
-            const QString target = QDir(directory).filePath(prefix + QLatin1Char('-') + name);
-            bool copied = false;
-            if (!retryNamespace.isEmpty() && QFileInfo::exists(target)) {
-                QFile original(target);
-                QFile retry(downloaded.path);
-                QCryptographicHash originalHash(QCryptographicHash::Sha256);
-                QCryptographicHash retryHash(QCryptographicHash::Sha256);
-                copied = !QFileInfo(target).isSymLink() && original.open(QIODevice::ReadOnly) &&
-                         retry.open(QIODevice::ReadOnly) && originalHash.addData(&original) &&
-                         retryHash.addData(&retry) && originalHash.result() == retryHash.result();
-            } else {
-                copied = QFile::copy(downloaded.path, target);
-            }
-            QFile::remove(downloaded.path);
-            if (!copied) return QPair<QJsonArray, QString>{{}, QStringLiteral("无法将会话附件保存到工作目录")};
-            resolved.append(QJsonObject{
-                {QStringLiteral("attachment_id"), id},
-                {QStringLiteral("name"), name},
-                {QStringLiteral("path"), target},
-                {QStringLiteral("kind"), downloaded.metadata.value(QStringLiteral("media_type"))},
-                {QStringLiteral("content_type"), downloaded.metadata.value(QStringLiteral("content_type"))}});
-        }
-        return QPair<QJsonArray, QString>{resolved, {}};
+        return DesktopSessionAttachments::resolve(access, room, workspace, references, retryNamespace);
     }));
 }
 

@@ -2609,6 +2609,7 @@ final class AIAssistantModel: ObservableObject {
         let generation: Int
         let account: String
     }
+    private var pendingRenameOwners: [String: AIRemoteSession] = [:]
     private var pendingModelOwners: [String: PendingModelChoice] = [:]
     @Published private(set) var remoteToolDetails: [String: AIRemoteToolDetailsState] = [:]
     private struct PendingToolDetail {
@@ -3132,6 +3133,7 @@ final class AIAssistantModel: ObservableObject {
         cancelAllToolDetailRequests()
         remoteToolDetails.removeAll()
         latestModelCommandByRemote.removeAll()
+        pendingRenameOwners.removeAll()
         pendingModelOwners.removeAll()
         remoteImageFiles.removeAll()
         remotePoll?.cancel()
@@ -3421,6 +3423,7 @@ final class AIAssistantModel: ObservableObject {
                 remoteRetryIDByFingerprint.removeValue(forKey: fingerprint)
             }
         }
+        pendingRenameOwners.removeAll()
         pendingModelOwners.removeAll()
         latestModelCommandByRemote.removeAll()
         for index in remoteSessions.indices {
@@ -3539,6 +3542,7 @@ final class AIAssistantModel: ObservableObject {
             var notifyCurrentRoom = false
             for id in timedOut.keys {
                 pendingRemoteCommands.removeValue(forKey: id)
+                pendingRenameOwners.removeValue(forKey: id)
                 if let pending = pendingModelOwners.removeValue(forKey: id) {
                     if latestModelCommandByRemote[pending.owner.id] == id {
                         latestModelCommandByRemote.removeValue(forKey: pending.owner.id)
@@ -3741,6 +3745,22 @@ final class AIAssistantModel: ObservableObject {
                         "所属设备未确认补充内容；请更新所属设备后重试",
                     definitive: result?["ok"] as? Bool == false && !unknownDelivery)))
             }
+            return
+        }
+        // Drawer actions can target a different room than the one on screen.
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["type"] as? String == "command_result",
+           let id = object["command_id"] as? String, let owner = pendingRenameOwners[id] {
+            guard owner.sessionID == envelope.sessionID, owner.deviceSlot == envelope.fromSlot,
+                  owner.loginSessionID == envelope.fromLoginSessionID,
+                  let result = object["result"] as? [String: Any], let ok = result["ok"] as? Bool else { return }
+            pendingRenameOwners.removeValue(forKey: id)
+            pendingRemoteCommands.removeValue(forKey: id)
+            if remoteDeliveryPendingIDs.contains(id) { remoteResultByCommandID[id] = ok }
+            if let fingerprint = remoteFingerprintByCommandID.removeValue(forKey: id) {
+                remoteRetryIDByFingerprint.removeValue(forKey: fingerprint)
+            }
+            if !ok { showTransientError(result["error"] as? String ?? "所属电脑未能重命名对话") }
             return
         }
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -5608,6 +5628,20 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
+    func renameRemoteSession(_ session: AIRemoteSession, title: String) async {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf16.count <= 120, remoteIsOnline(session) else {
+            showTransientError("请检查对话名称和设备连接")
+            return
+        }
+        do {
+            let id = try await enqueueRemoteCommand(to: session, payload: ["action": "rename", "title": clean])
+            remoteResultByCommandID.removeValue(forKey: id)
+        } catch {
+            showTransientError("未确认重命名，请检查设备目录后重试")
+        }
+    }
+
     func setRemoteSessionWorkspace(_ session: AIRemoteSession,
                                    workspacePath: String) async -> Bool {
         guard !workspacePath.isEmpty, !remoteSessionMutationInProgress,
@@ -5644,6 +5678,7 @@ final class AIAssistantModel: ObservableObject {
             UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         remoteRetryIDByFingerprint[fingerprint] = id
         pendingRemoteCommands[id] = Date()
+        if payload["action"] as? String == "rename" { pendingRenameOwners[id] = remote }
         if let action = payload["action"] as? String, ["set_model", "get_session"].contains(action) {
             latestModelCommandByRemote[remote.id] = id
             pendingModelOwners[id] = PendingModelChoice(owner: remote, action: action, model: payload["model"] as? String,

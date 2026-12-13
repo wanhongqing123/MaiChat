@@ -3,6 +3,7 @@
 #include "auth/DesktopVideoCircleAccess.h"
 
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QString>
 #include <functional>
 struct MaiCloudDriveCancel;
@@ -29,6 +30,10 @@ struct DesktopSessionAttachmentResult {
 // Synchronous adapter; callers run upload/download on a worker thread.
 class DesktopSessionAttachments final {
 public:
+    // Both desktop owners resolve opaque room references on a worker.
+    static QPair<QJsonArray, QString> resolve(const DesktopVideoCircleAccess& access,
+        const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
+        const QString& retryNamespace);
     static DesktopSessionAttachmentResult upload(const DesktopVideoCircleAccess& access,
         const DesktopSessionRoom& room, const QString& source);
     static DesktopSessionAttachmentResult download(const DesktopVideoCircleAccess& access,

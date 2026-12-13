@@ -390,6 +390,8 @@ int main(int argc, char* argv[]) {
     window.setSessionSyncCoordinator(&sessionSync);
     if (!smokeMode) {
         sessionSync.start();
+        // Previously accepted timers continue independently of WSS reconnects.
+        window.prepareDesktopSessionSync();
         sessionChannel.start();
     }
     if (!smokeMode) refreshAccountModelKeys();
