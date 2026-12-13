@@ -942,6 +942,42 @@ final class LocalChatHistoryStoreTests: XCTestCase {
         }
     }
 
+    func testTimelineKeepsEntireToolRunInTwentiethSlotAndUsesRawCursor() async throws {
+        let root = makeTemporaryDirectoryURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalChatHistoryStore(baseDirectoryURL: root)
+        let account = LocalChatHistoryAccount(sdkAppID: 1_600_148_979, ownerUserID: "ios-master")
+        var rows = reserveRows(231)
+        let scope = LocalChatHistoryStore.toolScopeKey(sdkAppID: account.sdkAppID, ownerUserID: account.ownerUserID)
+        for index in 144..<211 {
+            let card: [String: Any] = ["schema": "multi-ai-code-tool-card", "version": 1,
+                "cardKey": "owned-tool-\(index)", "scopeKey": scope, "peerId": "owned-peer",
+                "sourceSessionId": "owned-session", "threadId": "owned-thread", "turnId": "owned-turn",
+                "toolType": "commandExecution", "title": "Owned tool", "phase": "completed", "output": "",
+                "running": false, "failed": false, "completed": true, "incomplete": false, "sequence": index]
+            rows[index].toolCard = try XCTUnwrap(RemoteIMToolCard(canonicalJSON: String(
+                decoding: JSONSerialization.data(withJSONObject: card), as: UTF8.self)))
+        }
+        try persist(rows, in: store)
+        let cursor = LocalChatHistoryCursor(createdAt: rows[230].createdAt, messageID: rows[230].id)
+        let raw = try store.loadConversationPage(sdkAppID: account.sdkAppID, ownerUserID: account.ownerUserID,
+            peerUserID: "owned-peer", before: cursor, limit: 20)
+        XCTAssertEqual(raw.messages.count, 20)
+        let page = try store.loadConversationPage(sdkAppID: account.sdkAppID, ownerUserID: account.ownerUserID,
+            peerUserID: "owned-peer", before: cursor, limit: 20, timeline: true)
+        XCTAssertEqual(page.messages.map(\.id), rows[144..<230].map(\.id))
+        XCTAssertEqual(RemoteIMToolTimelineProjection.items(page.messages).count, 20)
+        let reader = LocalChatHistoryReserve(databasePath: store.persistentDatabasePath,
+            account: account, target: .peer("owned-peer"))
+        let prepared = await reader.refill(before: cursor)
+        XCTAssertEqual(prepared.count, 146)
+        let cached = await reader.take(before: cursor, limit: 20)
+        XCTAssertEqual(cached, page)
+        let next = await reader.take(before: .init(createdAt: rows[144].createdAt, messageID: rows[144].id), limit: 20)
+        XCTAssertEqual(next?.messages.map(\.id), rows[124..<144].map(\.id))
+        await reader.close()
+    }
+
     func testRollingReserveRefillsAndExhaustsEqualTimestampPages() async throws {
         let root = makeTemporaryDirectoryURL()
         defer { try? FileManager.default.removeItem(at: root) }

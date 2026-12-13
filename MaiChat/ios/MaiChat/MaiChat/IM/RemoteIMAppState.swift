@@ -238,7 +238,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     private var visibleGroupMessageLimitByID: [String: Int] = [:]
     private var conversationHistoryStateByUserID: [String: ConversationHistoryState] = [:]
     // 内存中的完整历史供搜索和引用使用；界面只接收已开放的最近消息页。
-    private var visibleMessageLimitByUserID: [String: Int] = [:]
+    // 单聊窗口仅记录逻辑行数。数据库游标和每条工具记录仍使用原 ID。
+    private var visibleTimelineLimitByUserID: [String: Int] = [:]
     private var toolPeerEpochs: [String: UInt64] = [:]
     private var clearingToolPeers = Set<String>()
     private var focusedToolRuns: [String: (UUID, UUID)] = [:]
@@ -341,7 +342,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         switch target {
         case .peer(let peer):
             return try await historyPersistence.loadConversationPage(sdkAppID: account.sdkAppID,
-                ownerUserID: account.ownerUserID, peerUserID: peer, before: cursor, limit: messagePageSize)
+                ownerUserID: account.ownerUserID, peerUserID: peer, before: cursor, limit: messagePageSize, timeline: true)
         case .group(let group):
             return try await historyPersistence.loadGroupConversationPage(sdkAppID: account.sdkAppID,
                 ownerUserID: account.ownerUserID, groupID: group, before: cursor, limit: messagePageSize)
@@ -704,7 +705,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         visibleGroupID = nil
         conversationHistoryStateByUserID = [:]
         focusedToolRuns = [:]
-        visibleMessageLimitByUserID = [:]
+        visibleTimelineLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
         pendingIncomingRemoteIDs = []
@@ -1321,7 +1322,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         chatHistorySDKAppID = nil
         conversationHistoryStateByUserID = [:]
         focusedToolRuns = [:]
-        visibleMessageLimitByUserID = [:]
+        visibleTimelineLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
         pendingIncomingRemoteIDs = []
@@ -1870,7 +1871,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         do {
             try await client.clearHistory(userID: cleanUserID)
             chatState.removeMessages(with: cleanUserID)
-            visibleMessageLimitByUserID[cleanUserID] = nil
+            visibleTimelineLimitByUserID[cleanUserID] = nil
             focusedMessageIDByUserID[cleanUserID] = nil
             invalidateConversationHistoryLoad(for: cleanUserID)
             unreadCountByUserID[cleanUserID] = nil
@@ -1903,7 +1904,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         // 普通进入恢复最近一页；搜索结果进入详情时保留已经设置的目标窗口。
         if !preservingMessageFocus {
             focusedMessageIDByUserID[contact.userID] = nil
-            visibleMessageLimitByUserID[contact.userID] = messagePageSize
+            visibleTimelineLimitByUserID[contact.userID] = messagePageSize
         }
         if chatState.selectedPeerID != contact.userID || chatState.selectedGroupID != nil {
             replyPreparationTask?.cancel()
@@ -2363,12 +2364,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
         if let focusedID = focusedMessageIDByUserID[userID],
            let index = messages.firstIndex(where: { $0.id == focusedID }) {
-            // 命中项及其前面至多九条已经在内存中的消息组成一个连续窗口。
-            // 缺失的中间历史不占高度，也不会把数千条后续消息一起排版。
-            return Array(messages[max(0, index - 9)...index])
+            // 命中项及其前面的可见行组成连续窗口；同一工具组只扣一个名额。
+            let prefix = messages[...index]
+            return Array(prefix.suffix(RemoteIMToolTimelineProjection.suffixSize(prefix, limit: 10)))
         }
-        let limit = visibleMessageLimitByUserID[userID] ?? messagePageSize
-        return Array(messages.suffix(limit))
+        let limit = visibleTimelineLimitByUserID[userID] ?? messagePageSize
+        return Array(messages.suffix(RemoteIMToolTimelineProjection.suffixSize(messages, limit: limit)))
     }
 
     /// 搜索或引用定位旧消息时建立有界窗口，不展开目标之后的全部历史。
@@ -2376,8 +2377,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         focusedToolRuns[userID] = nil
         let messages = chatState.messages(with: userID)
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        let recentLimit = visibleMessageLimitByUserID[userID] ?? messagePageSize
-        focusedMessageIDByUserID[userID] = index >= messages.count - recentLimit ? nil : id
+        let recentLimit = visibleTimelineLimitByUserID[userID] ?? messagePageSize
+        focusedMessageIDByUserID[userID] = index >= messages.count - RemoteIMToolTimelineProjection.suffixSize(messages, limit: recentLimit) ? nil : id
         objectWillChange.send()
     }
 
@@ -2389,7 +2390,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         focusedToolRuns[userID] = nil
         guard focusedMessageIDByUserID[userID] != nil else { return }
         focusedMessageIDByUserID[userID] = nil
-        visibleMessageLimitByUserID[userID] = messagePageSize
+        visibleTimelineLimitByUserID[userID] = messagePageSize
         objectWillChange.send()
     }
 
@@ -2637,10 +2638,10 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
 
     func hasEarlierMessages(with userID: String) -> Bool {
         if focusedMessageIDByUserID[userID] != nil || focusedToolRuns[userID] != nil { return false }
-        let cachedCount = chatState.messages(with: userID).count
-        let visibleLimit = visibleMessageLimitByUserID[userID] ?? messagePageSize
-        return cachedCount > visibleLimit ||
-            (conversationHistoryStateByUserID[userID]?.hasEarlierMessages ?? false)
+        if conversationHistoryStateByUserID[userID]?.hasEarlierMessages == true { return true }
+        let cached = chatState.messages(with: userID)
+        let visibleLimit = visibleTimelineLimitByUserID[userID] ?? messagePageSize
+        return cached.count > RemoteIMToolTimelineProjection.suffixSize(cached, limit: visibleLimit)
     }
 
     /// 为指定联系人读取本地首屏。读取属于会话，同代际的 A → B → A 复用一次请求。
@@ -2695,7 +2696,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 ownerUserID: account.ownerUserID,
                 peerUserID: cleanUserID,
                 before: nil,
-                limit: messagePageSize
+                limit: messagePageSize, timeline: true
             )
             let historyReadDuration = elapsedMilliseconds(since: historyReadStart)
             try await MarkdownPreparation.prepare(page.messages.map(\.text))
@@ -2744,12 +2745,11 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     func loadEarlierMessages(with userID: String) async {
         let cleanUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUserID.isEmpty else { return }
-        let cachedCount = chatState.messages(with: cleanUserID).count
-        let visibleLimit = visibleMessageLimitByUserID[cleanUserID] ?? messagePageSize
-        if cachedCount > visibleLimit {
+        let cached = chatState.messages(with: cleanUserID)
+        let visibleLimit = visibleTimelineLimitByUserID[cleanUserID] ?? messagePageSize
+        if cached.count > RemoteIMToolTimelineProjection.suffixSize(cached, limit: visibleLimit) {
             // 先开放已在内存中的上一页；无需再次请求数据库或预留空白高度。
-            visibleMessageLimitByUserID[cleanUserID] = min(cachedCount,
-                visibleLimit + messagePageSize)
+            visibleTimelineLimitByUserID[cleanUserID] = visibleLimit + messagePageSize
             objectWillChange.send()
             return
         }
@@ -2808,7 +2808,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
             let ownedMergeStart = ProcessInfo.processInfo.systemUptime
 #endif
             chatState.mergeMessages(page.messages)
-            visibleMessageLimitByUserID[cleanUserID] = visibleLimit + page.messages.count
+            let nextLimit = visibleLimit + RemoteIMToolTimelineProjection.rowCount(page.messages[...])
+            visibleTimelineLimitByUserID[cleanUserID] = nextLimit
             state.isLoading = false
             state.hasEarlierMessages = page.hasEarlierMessages
             if let oldestMessage = page.messages.first {
@@ -2825,7 +2826,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
                 AppDiagnosticLog.shared.record(level: .info, category: "owned-history-performance", event: "page-stages",
                     fields: ["read_ms": historyReadDuration, "prepare_ms": ownedPrepareDuration,
                              "merge_publish_ms": elapsedMilliseconds(since: ownedMergeStart),
-                             "page_rows": String(page.messages.count), "visible_rows": String(visibleLimit + page.messages.count)])
+                             "page_rows": String(page.messages.count), "visible_rows": String(nextLimit)])
             }
 #endif
         } catch {
@@ -4050,7 +4051,7 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         chatHistorySDKAppID = nextSDKAppID
         conversationHistoryStateByUserID = [:]
         focusedToolRuns = [:]
-        visibleMessageLimitByUserID = [:]
+        visibleTimelineLimitByUserID = [:]
         focusedMessageIDByUserID = [:]
         conversationHistoryLoadGenerationByUserID = [:]
         pendingIncomingRemoteIDs = []
@@ -4706,8 +4707,8 @@ extension RemoteIMAppState {
             focusedToolRuns[peerUserID] = (first.id, last.id)
             focusedMessageIDByUserID[peerUserID] = nil
         } else {
-            visibleMessageLimitByUserID[peerUserID] = max(
-                visibleMessageLimitByUserID[peerUserID] ?? messagePageSize, values.count - start)
+            visibleTimelineLimitByUserID[peerUserID] = max(
+                visibleTimelineLimitByUserID[peerUserID] ?? messagePageSize, RemoteIMToolTimelineProjection.rowCount(values[start...]))
         }
         objectWillChange.send()
     }

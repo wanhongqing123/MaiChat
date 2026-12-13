@@ -1117,7 +1117,8 @@ final class LocalChatHistoryStore {
         ownerUserID: String,
         peerUserID: String,
         before cursor: LocalChatHistoryCursor?,
-        limit: Int
+        limit: Int,
+        timeline: Bool = false
     ) throws -> LocalChatHistoryPage {
         let cleanOwnerUserID = ownerUserID.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanPeerUserID = peerUserID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1131,7 +1132,7 @@ final class LocalChatHistoryStore {
 
         return try withDatabase { database in
             try readHistoryPage(database, account: .init(sdkAppID: sdkAppID, ownerUserID: cleanOwnerUserID),
-                                target: .peer(cleanPeerUserID), before: cursor, limit: limit)
+                                target: .peer(cleanPeerUserID), before: cursor, limit: limit, timeline: timeline)
         }
     }
 
@@ -1139,7 +1140,7 @@ final class LocalChatHistoryStore {
     // 储备超出内存预算就放弃，前台仍按原始游标读取正常一页。
     fileprivate func readHistoryPage(_ database: OpaquePointer, account: LocalChatHistoryAccount,
                                      target: LocalHistoryTarget, before cursor: LocalChatHistoryCursor?,
-                                     limit: Int, byteLimit: Int? = nil) throws -> LocalChatHistoryPage {
+                                     limit: Int, byteLimit: Int? = nil, timeline: Bool = false) throws -> LocalChatHistoryPage {
         var remainingBytes = byteLimit
         let filter: String
         let id: String
@@ -1171,7 +1172,11 @@ final class LocalChatHistoryStore {
             sqlite3_bind_double(statement, 5, cursor.createdAt.timeIntervalSince1970)
             try bindText(cursor.messageID.uuidString, to: statement, at: 6, database: database)
         }
-        sqlite3_bind_int64(statement, cursor == nil ? 4 : 7, Int64(limit + 1))
+        // The indexed cursor streams newest first. A physical LIMIT would split
+        // the last group, so timeline reads stop at the next distinct row below.
+        // Raw queries keep their original LIMIT + 1, including search and exports.
+        var counter = RemoteIMToolTimelineProjection.PageCounter(limit: limit)
+        sqlite3_bind_int64(statement, cursor == nil ? 4 : 7, timeline ? -1 : Int64(limit + 1))
 #if DEBUG && targetEnvironment(simulator)
         // The isolated fixture observes limits only, never identifiers or message contents.
         if cursor != nil, ProcessInfo.processInfo.environment["MAICHAT_OWNED_HISTORY_RESERVE"] == "1" {
@@ -1183,8 +1188,8 @@ final class LocalChatHistoryStore {
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
+                if timeline || remainingBytes != nil { try Task.checkCancellation() }
                 if let budget = remainingBytes {
-                    try Task.checkCancellation()
                     var cost = MemoryLayout<RemoteIMMessage>.stride
                     for column in 0..<sqlite3_column_count(statement) {
                         cost += Int(sqlite3_column_bytes(statement, column)) * 4
@@ -1192,10 +1197,13 @@ final class LocalChatHistoryStore {
                     guard cost <= budget else { throw LocalChatMessageQueryError.unavailable }
                     remainingBytes = budget - cost
                 }
-                if let message = decodeMessage(from: statement) { descending.append(message) }
+                guard let message = decodeMessage(from: statement) else { continue }
+                if timeline ? !counter.includeOlder(message) : descending.count == limit {
+                    return LocalChatHistoryPage(messages: descending.reversed(), hasEarlierMessages: true)
+                }
+                descending.append(message)
             case SQLITE_DONE:
-                return LocalChatHistoryPage(messages: Array(descending.prefix(limit).reversed()),
-                                            hasEarlierMessages: descending.count > limit)
+                return LocalChatHistoryPage(messages: descending.reversed(), hasEarlierMessages: false)
             default:
                 throw databaseError(database)
             }
@@ -2384,6 +2392,13 @@ actor LocalChatHistoryReserve {
     private var closed = false
     private static let targetCount = 80
     private static let lowWater = 40
+    private var isTimeline: Bool {
+        if case .peer = target { return true }
+        return false
+    }
+    private var availableRows: Int {
+        isTimeline ? RemoteIMToolTimelineProjection.rowCount(rows[...]) : rows.count
+    }
 
     init(databasePath: String, account: LocalChatHistoryAccount, target: LocalHistoryTarget) {
         let url = URL(fileURLWithPath: databasePath)
@@ -2441,7 +2456,7 @@ actor LocalChatHistoryReserve {
     func refill(before requested: LocalChatHistoryCursor) -> [String] {
         guard !closed, !Task.isCancelled else { return [] }
         if cursor != requested { discard() }
-        guard more, rows.count <= Self.lowWater else { return [] }
+        guard more, availableRows <= Self.lowWater else { return [] }
         if reader == nil { reader = Reader(url.path) }
         guard let reader, let before = reader.revision() else { discard(); return [] }
         if let version, before != version {
@@ -2450,7 +2465,7 @@ actor LocalChatHistoryReserve {
         }
         let oldest = rows.first.map { LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id) } ?? requested
         guard let page = try? store.readHistoryPage(reader.db, account: account, target: target, before: oldest,
-                                                    limit: Self.targetCount - rows.count, byteLimit: 4 * 1024 * 1024),
+                                                    limit: Self.targetCount - availableRows, byteLimit: 4 * 1024 * 1024, timeline: isTimeline),
               !Task.isCancelled, reader.revision() == before else { discard(); return [] }
         cursor = requested
         version = before
@@ -2461,11 +2476,12 @@ actor LocalChatHistoryReserve {
 
     func take(before requested: LocalChatHistoryCursor, limit: Int) -> LocalChatHistoryPage? {
         guard !closed, !Task.isCancelled, limit > 0, requested == cursor,
-              let version, reader?.revision() == version, rows.count >= limit || !more else {
+              let version, reader?.revision() == version, availableRows >= limit || !more else {
             discard()
             return nil
         }
-        let page = Array(rows.suffix(limit))
+        let size = isTimeline ? RemoteIMToolTimelineProjection.suffixSize(rows, limit: limit) : limit
+        let page = Array(rows.suffix(size))
         rows.removeLast(page.count)
         cursor = page.first.map { LocalChatHistoryCursor(createdAt: $0.createdAt, messageID: $0.id) }
         return LocalChatHistoryPage(messages: page, hasEarlierMessages: more || !rows.isEmpty)
@@ -2518,14 +2534,15 @@ actor LocalChatHistoryPersistence {
         ownerUserID: String,
         peerUserID: String,
         before cursor: LocalChatHistoryCursor?,
-        limit: Int
+        limit: Int,
+        timeline: Bool = false
     ) throws -> LocalChatHistoryPage {
         try store.loadConversationPage(
             sdkAppID: sdkAppID,
             ownerUserID: ownerUserID,
             peerUserID: peerUserID,
             before: cursor,
-            limit: limit
+            limit: limit, timeline: timeline
         )
     }
 

@@ -242,7 +242,6 @@ final class MessageHistoryAnchors: ObservableObject {
     }
     struct Snapshot {
         let key: String
-        let viewportY: CGFloat
         let contentY: CGFloat
     }
     // SwiftUI can update an outgoing group after registering its replacement.
@@ -291,8 +290,18 @@ final class MessageHistoryAnchors: ObservableObject {
         // Prefer the innermost row intersecting the top over a taller container.
         let crossing = candidates.filter { $0.1.minY <= top + 0.5 }.max { $0.1.minY < $1.1.minY }
         guard let item = crossing ?? candidates.min(by: { $0.1.minY < $1.1.minY }) else { return nil }
-        return Snapshot(key: item.0, viewportY: item.1.minY - scroll.contentOffset.y, contentY: item.1.minY)
+        return Snapshot(key: item.0, contentY: item.1.minY)
     }
+    // Two source IDs can share a single collapsed tool header. New keys
+    // alone do not imply that SwiftUI has laid out any additional height.
+    func sharesRow(_ first: String, _ second: String, in scroll: UIScrollView) -> Bool {
+        guard let a = entries[first], let b = entries[second] else { return false }
+        return a.contains { key, entry in
+            guard b[key] != nil, let view = entry.view else { return false }
+            return view.window != nil && view.isDescendant(of: scroll)
+        }
+    }
+
     func contentY(of snapshot: Snapshot, in scroll: UIScrollView) -> CGFloat? {
         contentY(forKey: snapshot.key, in: scroll)
     }
@@ -339,6 +348,10 @@ struct MessageHistoryRowMarker: UIViewRepresentable {
 /// 直接读取 UIScrollView 的真实偏移，不按每像素发布 SwiftUI 状态。
 @MainActor
 struct MessageScrollPositionReader: UIViewRepresentable {
+#if DEBUG && targetEnvironment(simulator)
+    // Debug test hosts opt in without making the shared reader depend on the app fixture.
+    static var ownedPanBegan: ((UIScrollView) -> Void)?
+#endif
     final class MarkerView: UIView {
         var onGeometryChange: (() -> Void)?
         var onHierarchyChange: (() -> Void)?
@@ -483,25 +496,22 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         private var fillScheduled = false
         private var lastFillHead = ""
         private var fillPages = 0
-        private var idleHistoryAnchor: MessageHistoryAnchors.Snapshot?
-        private var idleHistoryOffset: CGFloat = 0
-        private var gestureAnchor: MessageHistoryAnchors.Snapshot?
-        private var heldHistoryAnchor: MessageHistoryAnchors.Snapshot?
-        private var heldHistoryHead = ""
-        private var historyLayoutReady = false
-        private var historyHoldIsPrefetch = false
+        private var prependAnchor: MessageHistoryAnchors.Snapshot?
+        private var headBeforePrepend = ""
+        private var distanceAtPanStart: CGFloat = 0
+        private var pagesInPan = 0
+        private var prependMoved = false
 
 #if DEBUG && targetEnvironment(simulator)
         private func traceHistory(_ event: String) {
             guard ProcessInfo.processInfo.environment["MAICHAT_HISTORY_TRACE"] == "1" else { return }
-            let resolved = heldHistoryAnchor.flatMap { a in scroll.flatMap { historyAnchors?.contentY(of: a, in: $0) } }
-            let fields = ["held": String(heldHistoryAnchor != nil), "ready": String(historyLayoutReady),
-                "prefetch": String(historyHoldIsPrefetch), "near_bottom": String(describing: lastNearBottom),
-                "loading": String(historyLoading), "head_changed": String(historyHead != heldHistoryHead),
+            let resolved = prependAnchor.flatMap { a in scroll.flatMap { historyAnchors?.contentY(of: a, in: $0) } }
+            let fields = ["anchored": String(prependAnchor != nil), "pages": String(pagesInPan), "near_bottom": String(describing: lastNearBottom),
+                "loading": String(historyLoading), "head_changed": String(historyHead != headBeforePrepend),
                 "can_load": String(canLoadHistory), "requested": String(requestedTopForGesture),
                 "resolved_y": resolved.map(String.init(describing:)) ?? "nil",
                 "offset": scroll.map { String(describing: $0.contentOffset.y) } ?? "nil",
-                "entry": heldHistoryAnchor.flatMap { a in scroll.map { historyAnchors?.traceEntry(a.key, in: $0) ?? "no-registry" } } ?? "no-held"]
+                "entry": prependAnchor.flatMap { a in scroll.map { historyAnchors?.traceEntry(a.key, in: $0) ?? "no-registry" } } ?? "no-held"]
             AppDiagnosticLog.shared.record(level: .info, category: "owned-history-trace", event: event, fields: fields)
         }
 #endif
@@ -511,7 +521,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 historyAnchors?.detach(historyAttachment)
                 historyAnchors = anchors
                 anchors?.attach(historyAttachment, layout: { [weak self] in self?.updateMessageScrollPosition() },
-                                cancel: { [weak self] in self?.cancelHistoryHold() })
+                                cancel: { [weak self] in self?.cancelPrepend() })
             }
             if historyScope != scope || historyHead != head || loading || !canLoad {
                 cancelScheduledPrepend()
@@ -520,64 +530,66 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 lastFillHead = ""
                 fillPages = 0
 #if DEBUG && targetEnvironment(simulator)
-                if heldHistoryAnchor != nil { traceHistory("source-clear") }
+                if prependAnchor != nil { traceHistory("source-clear") }
 #endif
-                cancelHistoryHold()
+                cancelPrepend()
             }
             historyScope = scope; historyHead = head; historyLoading = loading; canLoadHistory = canLoad
-            if heldHistoryAnchor != nil && !loading && head == heldHistoryHead { historyLayoutReady = true }
         }
 
-        private func cancelHistoryHold() {
+        private func cancelPrepend() {
             cancelScheduledPrepend()
-            heldHistoryAnchor = nil; gestureAnchor = nil; idleHistoryAnchor = nil; historyLayoutReady = false
-            historyHoldIsPrefetch = false
+            prependAnchor = nil
+            headBeforePrepend = ""
         }
 
-        private func unloadedEdgeSnapshot() -> MessageHistoryAnchors.Snapshot? {
-            guard let scroll, scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1,
-                  let y = historyAnchors?.contentY(forKey: historyHead, in: scroll) else { return nil }
-            // UIScrollView can already be bouncing before the pan target runs.
-            // Save the real loaded edge, otherwise its overscroll reappears as
-            // a permanent pixel displacement once a preceding page is mounted.
-            return .init(key: historyHead, viewportY: y + scroll.adjustedContentInset.top, contentY: y)
-        }
-
-        private func holdPendingPrefetchAtEdge() {
-            guard historyHoldIsPrefetch, heldHistoryAnchor != nil, !historyLayoutReady,
-                  historyLoading, let scroll,
-                  scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1 else { return }
-            // A flick can reach the missing edge only after finger release.
-            // Handle the offset observation as well as active pan callbacks.
-            historyHoldIsPrefetch = false
-            heldHistoryAnchor = unloadedEdgeSnapshot() ?? historyAnchors?.snapshot(in: scroll)
-        }
-
-        private func preserveHistoryPosition(_ candidate: MessageHistoryAnchors.Snapshot? = nil) {
-            guard let scroll, let anchor = candidate ?? heldHistoryAnchor,
-                  let contentY = historyAnchors?.contentY(of: anchor, in: scroll) else { return }
+        private func preserveHistoryPosition() {
+            guard let scroll, let anchor = prependAnchor else { return }
             let top = -scroll.adjustedContentInset.top
-            let maximum = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
-            // A speculative page is read before the edge. Compensate only its
-            // layout delta, keeping the user's ongoing movement independent.
-            // A true unloaded-edge hold still retains its fixed viewport pixel.
-            let isPrefetch = candidate == nil && historyHoldIsPrefetch
-            let desired = isPrefetch ? scroll.contentOffset.y + contentY - anchor.contentY : contentY - anchor.viewportY
-            guard desired.isFinite, desired <= maximum + 1 else { return }
-            // A prepend can extend the same collapsed tool run: the source head
-            // changes while its shared header remains at exactly the same Y.
-            // Resolving the retained key in the committed layout is sufficient;
-            // requiring a height change would keep every later pan held forever.
-            if heldHistoryAnchor != nil && historyHead != heldHistoryHead && !historyLoading,
-               historyAnchors?.contentY(forKey: historyHead, in: scroll) != nil {
-                historyLayoutReady = true
+            var desired = max(top, scroll.contentOffset.y)
+            if let contentY = historyAnchors?.contentY(of: anchor, in: scroll) {
+                // Only compensate new content above the reader. A fixed screen
+                // coordinate would undo each subsequent movement of this finger.
+                let delta = contentY - anchor.contentY
+                let maximum = max(top, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                guard delta.isFinite, desired + delta <= maximum + 1 else { return }
+                desired += delta
+                if delta > 0 { prependMoved = true }
+                if delta > 0, scroll.isDragging {
+                    // At the unloaded edge UIKit could not consume part of the
+                    // current pull. Apply just that part once space is available.
+                    let travel = scroll.panGestureRecognizer.translation(in: scroll).y
+                    desired -= min(delta, max(0, travel - distanceAtPanStart))
+                    distanceAtPanStart += delta
+                }
+                prependAnchor = .init(key: anchor.key, contentY: contentY)
+                if historyHead != headBeforePrepend, !historyLoading,
+                   prependMoved || historyAnchors?.sharesRow(historyHead, headBeforePrepend, in: scroll) == true {
+                    prependAnchor = nil
+                    // Folded runs may span several pages. Re-arm only after
+                    // the cursor advanced, and only near the real edge.
+                    if canLoadHistory, pagesInPan < 8, draggedTowardOlderEnough,
+                       scroll.isDragging || scroll.isDecelerating {
+                        requestedTopForGesture = false
+                        if !prependMoved && desired - top <= 96 {
+                            // A stationary finger may produce no more pan callbacks.
+                            let scope = historyScope, head = historyHead
+                            DispatchQueue.main.async { [weak self, weak scroll] in
+                                guard let self, let scroll, self.scroll === scroll, scroll.window != nil,
+                                      self.historyScope == scope, self.historyHead == head,
+                                      self.pagesInPan > 0, !self.historyLoading, self.canLoadHistory,
+                                      scroll.isDragging || scroll.isDecelerating else { return }
+                                let distance = scroll.contentOffset.y + scroll.adjustedContentInset.top
+                                self.requestHistoryForGesture(preloading: distance > 1)
+                            }
+                        }
+                    }
+                }
             }
-            if isPrefetch {
-                heldHistoryAnchor = .init(key: anchor.key, viewportY: contentY - max(top, desired), contentY: contentY)
-            }
+            desired = max(top, desired)
             if abs(scroll.contentOffset.y - desired) > 0.1 {
                 correctingViewport = true
-                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(top, desired)), animated: false)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: desired), animated: false)
                 correctingViewport = false
             }
         }
@@ -614,6 +626,8 @@ struct MessageScrollPositionReader: UIViewRepresentable {
 
         private func requestHistoryForGesture(preloading: Bool = false) {
             guard !requestedTopForGesture, canLoadHistory || historyAnchors == nil else { return }
+            if pagesInPan > 0, let scroll,
+               scroll.contentOffset.y + scroll.adjustedContentInset.top > 96 { return }
             if deferOffscreenPrepend, preloading, let scroll,
                scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
                 // 预留至少一段排版时间。快滑接近已加载边界时立即交给原有补页保护。
@@ -634,18 +648,19 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             if deferOffscreenPrepend, preloading, let scroll,
                scroll.panGestureRecognizer.translation(in: scroll).y <= 0,
                (remainingDistance() ?? .infinity) <= userScrollAwayThreshold {
-                cancelHistoryHold()
+                cancelPrepend()
                 onChanged(true)
                 _ = onUserReachedTop?()
                 return
             }
-            let anchor = (preloading ? nil : (unloadedEdgeSnapshot() ?? gestureAnchor)) ??
-                scroll.flatMap { historyAnchors?.snapshot(in: $0) }
+            let anchor = scroll.flatMap { historyAnchors?.snapshot(in: $0) }
             guard onUserReachedTop?() == true else { return }
             if !notifiedUserScroll { notifiedUserScroll = true; onUserScroll?() }
             followsLatest = false; restoreGeneration &+= 1
-            heldHistoryAnchor = anchor; heldHistoryHead = historyHead; historyLayoutReady = false
-            historyHoldIsPrefetch = preloading
+            pagesInPan += 1
+            prependMoved = false
+            prependAnchor = anchor
+            headBeforePrepend = historyHead
             preserveHistoryPosition()
 #if DEBUG && targetEnvironment(simulator)
             traceHistory("requested")
@@ -683,9 +698,9 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             guard allowsBottomFollowing else { return }
             cancelScheduledPrepend()
 #if DEBUG && targetEnvironment(simulator)
-            if heldHistoryAnchor != nil { traceHistory("bottom-clear") }
+            if prependAnchor != nil { traceHistory("bottom-clear") }
 #endif
-            heldHistoryAnchor = nil; gestureAnchor = nil; idleHistoryAnchor = nil
+            prependAnchor = nil
             followsLatest = true
             scheduleBottomCorrection(allowDeceleration: true)
         }
@@ -701,7 +716,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             uninstall()
             scroll = next
             historyAnchors?.attach(historyAttachment, layout: { [weak self] in self?.updateMessageScrollPosition() },
-                                   cancel: { [weak self] in self?.cancelHistoryHold() })
+                                   cancel: { [weak self] in self?.cancelPrepend() })
             contentMarker = view
             (view as? MarkerView)?.onGeometryChange = { [weak self] in
                 guard let self, !self.markerUpdateScheduled else { return }
@@ -745,7 +760,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             scroll?.panGestureRecognizer.removeTarget(self, action: #selector(panChanged(_:)))
             observations.forEach { $0.invalidate() }
             observations.removeAll()
-            cancelHistoryHold()
+            cancelPrepend()
             historyAnchors?.detach(historyAttachment)
             scroll = nil
             (contentMarker as? MarkerView)?.onGeometryChange = nil
@@ -769,29 +784,19 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 cancelScheduledPrepend()
                 onUserInteractionBegan?()
 #if DEBUG && targetEnvironment(simulator)
-                if let scroll, ProcessInfo.processInfo.environment["MAICHAT_IM_PAN_SAMPLE"] == "1" {
-                    OwnedPanSample.shared.begin(scroll)
-                }
-                traceHistory("pan-began-before-release")
+                if let scroll { MessageScrollPositionReader.ownedPanBegan?(scroll) }
+                traceHistory("pan-began")
 #endif
                 notifiedUserScroll = false
-                requestedTopForGesture = false
+                pagesInPan = 0
+                requestedTopForGesture = historyLoading
+                if !historyLoading { prependAnchor = nil }
                 draggedTowardOlderEnough = false
-                if heldHistoryAnchor != nil {
-                    if !historyLoading && historyLayoutReady {
-                        // The first distinct gesture after preparation browses the
-                        // prepared page; it cannot immediately fetch another one.
-                        heldHistoryAnchor = nil; requestedTopForGesture = true
-                        historyHoldIsPrefetch = false
-                    } else { requestedTopForGesture = true }
-                }
-                gestureAnchor = scroll.flatMap { scroll in
-                    guard scroll.contentOffset.y <= -scroll.adjustedContentInset.top + max(1, olderPrefetchDistance) else { return nil }
-                    // UIScrollView can apply a few bounce pixels before its pan
-                    // target fires. Retain the last idle viewport, not that drift.
-                    return abs(scroll.contentOffset.y - idleHistoryOffset) <= 30
-                        ? (idleHistoryAnchor ?? historyAnchors?.snapshot(in: scroll))
-                        : historyAnchors?.snapshot(in: scroll)
+                if let scroll {
+                    // The recognizer may report its first translation after the
+                    // scroll view already applied a few points of movement.
+                    distanceAtPanStart = max(0, scroll.contentOffset.y + scroll.adjustedContentInset.top
+                                               + gesture.translation(in: scroll).y)
                 }
             }
             if gesture.state == .changed, let scroll,
@@ -806,18 +811,9 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                    distance <= scroll.bounds.height * historyPrefetchScreens {
                     requestHistoryForGesture(preloading: true)
                 }
-                holdPendingPrefetchAtEdge()
             }
             if gesture.state == .began || gesture.state == .changed {
                 userDidBeginScrolling()
-            }
-            if (gesture.state == .began || gesture.state == .changed), !requestedTopForGesture, canLoadHistory,
-               heldHistoryAnchor == nil, let anchor = gestureAnchor, let scroll,
-               gesture.translation(in: scroll).y > abs(gesture.translation(in: scroll).x) {
-                // Preparing at the loaded top consumes the first downward pan,
-                // including bounce/slop before the load-distance threshold.
-                if !notifiedUserScroll { notifiedUserScroll = true; onUserScroll?() }
-                preserveHistoryPosition(anchor)
             }
             if gesture.state == .changed, !requestedTopForGesture,
                draggedTowardOlderEnough, let scroll, gesture.translation(in: scroll).y > 0,
@@ -859,7 +855,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         private func fillFoldedHistoryIfNeeded(_ scroll: UIScrollView) {
             guard fillsFoldedHistory, !fillScheduled, canLoadHistory, !historyLoading,
                   !historyHead.isEmpty, historyHead != lastFillHead, fillPages < 8,
-                  allowsBottomFollowing, followsLatest, heldHistoryAnchor == nil else { return }
+                  allowsBottomFollowing, followsLatest, prependAnchor == nil else { return }
             let scope = historyScope, head = historyHead
             fillScheduled = true
             DispatchQueue.main.async { [weak self, weak scroll] in
@@ -868,7 +864,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 guard let scroll, self.scroll === scroll, scroll.window != nil,
                       self.historyScope == scope, self.historyHead == head,
                       self.fillsFoldedHistory, self.canLoadHistory, !self.historyLoading,
-                      self.allowsBottomFollowing, self.followsLatest, self.heldHistoryAnchor == nil,
+                      self.allowsBottomFollowing, self.followsLatest, self.prependAnchor == nil,
                       !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
                 let visible = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
                 guard scroll.contentSize.height > 0, scroll.contentSize.height + 1 < visible,
@@ -914,7 +910,6 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         /// 手指拖动时不抢控制权；松手后的惯性滚动、键盘和播放器分屏都必须守住边界。
         private func updateMessageScrollPosition() {
             guard let scroll, scroll.bounds.height > 0, !correctingViewport else { return }
-            holdPendingPrefetchAtEdge()
             preserveHistoryPosition()
             let firstMeasurement = previousViewportSize == nil
             let insets = scroll.adjustedContentInset
@@ -967,7 +962,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 scroll.adjustedContentInset.bottom > scroll.bounds.height + 1
             // A fast flick may reach the top only after the finger is released.
             // The pan callback then no longer receives `.changed`; request one
-            // page for this gesture without letting the new rows trigger more.
+            // page at a time, continuing only as the loaded edge is reached.
             if !requestedTopForGesture && draggedTowardOlderEnough &&
                !scroll.isTracking && !scroll.isDragging &&
                scroll.contentOffset.y <= -scroll.adjustedContentInset.top +
@@ -994,19 +989,8 @@ struct MessageScrollPositionReader: UIViewRepresentable {
             // in this same touch, even before a new `.began` clears its anchor.
             let olderMotion = (scroll.isTracking || scroll.isDecelerating) &&
                 scroll.panGestureRecognizer.translation(in: scroll).y > 0
-            let nearBottom = remaining <= 60 && (heldHistoryAnchor == nil || historyHoldIsPrefetch) &&
-                !(historyHoldIsPrefetch && olderMotion)
+            let nearBottom = remaining <= 60 && !(prependAnchor != nil && olderMotion)
             if nearBottom && lastNearBottom == false { notifiedUserScroll = false }
-            if !scroll.isTracking && !scroll.isDragging && heldHistoryAnchor == nil {
-                // 只有顶部开始的手势会借用静止锚点。惯性滚动经过中间区域时，
-                // 避免每个偏移回调都遍历已加载的全部消息并换算窗口坐标。
-                if scroll.contentOffset.y <= -insets.top + max(1, olderPrefetchDistance) + 30 {
-                    idleHistoryAnchor = historyAnchors?.snapshot(in: scroll)
-                    idleHistoryOffset = scroll.contentOffset.y
-                } else {
-                    idleHistoryAnchor = nil
-                }
-            }
             onViewportMeasured?(scroll.contentSize.height, viewportSize.height,
                                 scroll.contentOffset.y, remaining, nearBottom)
             // 排版可能先改变内容尺寸、再改变视口；过渡期间只有用户主动滚动

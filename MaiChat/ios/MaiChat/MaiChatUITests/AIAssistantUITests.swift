@@ -356,7 +356,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(retry.exists)
     }
 
-    @MainActor func testFirstHistoryPanPreloadsWithoutMovingAThenNextPanBrowses() {
+    @MainActor func testFirstHistoryPanBrowsesWithoutLiftingFinger() {
         continueAfterFailure = false
         let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-prepend-gesture-ui-test"]
         app.launch(); defer { app.terminate() }
@@ -379,13 +379,12 @@ final class AIAssistantUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2)
         XCTAssertEqual(XCTWaiter.wait(for: [sampled], timeout: 3), .completed)
         XCTAssertEqual(heldCount, "40")
-        XCTAssertEqual(heldY, y, accuracy: 1)
-        XCTAssertEqual(a.frame.minY, y, accuracy: 1)
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
-        XCTAssertGreaterThan(a.frame.minY, y + 30, "A distinct second gesture must browse prepared rows")
-        XCTAssertEqual(count.value as? String, "40", "The browse gesture cannot chain another preload")
+        XCTAssertGreaterThan(heldY, y + 40, "The first finger must already be browsing the prepended rows")
+        let moved = a.frame.minY - y
+        XCTAssertEqual(moved, end.screenPoint.y - start.screenPoint.y, accuracy: 30)
+        XCTAssertEqual(count.value as? String, "40")
         let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "second-history-pan-browses"; shot.lifetime = .keepAlways; add(shot)
+        shot.name = "first-history-pan-browses"; shot.lifetime = .keepAlways; add(shot)
     }
 
     @MainActor func testHistoryDataArrivingAfterReleaseKeepsOriginalA() {
@@ -396,12 +395,15 @@ final class AIAssistantUITests: XCTestCase {
         let count = app.staticTexts["owned-prepend-loaded"]
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "20"), object: count)], timeout: 8), .completed)
         app.buttons["owned-prepend-place-A"].tap()
-        let a = app.staticTexts["ANCHOR MESSAGE 040"], y = a.frame.minY
+        let a = app.staticTexts["ANCHOR MESSAGE 040"]
         let timeline = app.scrollViews["owned-prepend-timeline"]
         timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2)).press(forDuration: 0.05,
             thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.55)), withVelocity: .fast,
             thenHoldForDuration: 0)
-        XCTAssertEqual(a.frame.minY, y, accuracy: 1)
+        // The first pan can now consume the 16pt top padding. A later page
+        // must preserve the release position, never replay a finished drag.
+        let y = a.frame.minY
+        XCTAssertEqual(y, timeline.frame.minY + 16, accuracy: 1)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "40"), object: count)], timeout: 6), .completed)
         XCTAssertEqual(a.frame.minY, y, accuracy: 1)
     }
@@ -443,13 +445,14 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
         let last = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 25 次")).firstMatch
         let filled = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", "IM 已加载 60 条"), object: count
+            predicate: NSPredicate(format: "label == %@", "IM 已加载 20 条"), object: count
         )], timeout: 5) == .completed
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "folded-tail-with-activity"
         shot.lifetime = .keepAlways
         add(shot)
         XCTAssertTrue(filled, count.label)
+        XCTAssertEqual(count.value as? String, "57", "Two groups and 18 ordinary messages")
         XCTAssertTrue(last.isHittable)
         let gap = composer.frame.minY - last.frame.maxY
         XCTAssertGreaterThan(gap, 0)
@@ -5549,7 +5552,11 @@ final class AIAssistantUITests: XCTestCase {
         assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: true)
     }
 
-    @MainActor private func assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: Bool) {
+    @MainActor func testOnePanCrossesSeveralFoldedPages() {
+        assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: false, longRun: true)
+    }
+
+    @MainActor private func assertCollapsedPrivateHistoryCanBeBrowsed(shortPage: Bool, longRun: Bool = false) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -5559,10 +5566,13 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] = "1"
         app.launchEnvironment["MAICHAT_HISTORY_TRACE"] = "1"
         if shortPage { app.launchEnvironment["MAICHAT_IM_HISTORY_SHORT_PREPEND"] = "1" }
+        if longRun { app.launchEnvironment["MAICHAT_IM_LONG_FOLDED_RUN"] = "1" }
         app.launch(); defer { app.terminate() }
         let count = app.staticTexts["im-history-page-count"]
         XCTAssertTrue(count.waitForExistence(timeout: 20))
-        XCTAssertEqual(count.label, "IM 已加载 20 条", "The owned canonical cards must actually commit to the ordinary account store")
+        XCTAssertEqual(count.label, "IM 已加载 20 条")
+        XCTAssertEqual(count.value as? String, longRun ? "86" : shortPage ? "64" : "46",
+                       "The whole run must occupy just one slot in the first page")
         app.buttons["im-conversation-im-test-peer"].tap()
         let timeline = app.scrollViews["im-message-timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 10))
@@ -5571,23 +5581,17 @@ final class AIAssistantUITests: XCTestCase {
         timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.08)).press(forDuration: 0.05,
             thenDragTo: timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.95)),
             withVelocity: .slow, thenHoldForDuration: 1.5)
+        // One gesture must pass the whole run and expose older text.
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "collapsed-first-pan"; shot.lifetime = .keepAlways; add(shot)
         XCTAssertEqual(count.label, "IM 已加载 40 条")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 27 次")).firstMatch.exists)
-        let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.25))
-        let end = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.65))
-        // The prepared page joins the same collapsed header, so browsing it
-        // adds no height. The following distinct gesture must still load more.
-        for _ in 0..<2 { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0) }
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = "collapsed-private-tool-history-browse"; capture.lifetime = .keepAlways; add(capture)
-        XCTAssertEqual(count.label, "IM 已加载 60 条", "A same-height collapsed run cannot permanently retain the history hold")
-        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 27 次")).firstMatch
-        let heldY = header.frame.minY
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
-        XCTAssertGreaterThan(header.frame.minY, heldY + 30, "A prepared short page inside the prefetch zone must also browse")
-        XCTAssertEqual(count.label, "IM 已加载 60 条", "The fourth gesture browses instead of chaining another read")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "IM 历史消息 2503\n")).firstMatch.isHittable,
-                      "Actual older ordinary content must be reachable beyond the collapsed run")
+        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@",
+            longRun ? "Shell 执行 67 次" : "Shell 执行 27 次")).firstMatch
+        XCTAssertTrue(header.isHittable)
+        XCTAssertGreaterThan(header.frame.minY, timeline.frame.minY + 40)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@",
+            longRun ? "IM 历史消息 2463\n" : "IM 历史消息 2503\n")).firstMatch.isHittable,
+                      "The first drag must expose ordinary content above the folded run")
     }
 
     @MainActor func testPrivateDatabaseHistoryCanActuallyBrowseThePreparedPage() {

@@ -1440,14 +1440,53 @@ public enum RemoteIMToolTimelineItem: Identifiable, Equatable, Sendable {
 
 /// 只投影已有顺序，既不合并消息模型，也不保存展开状态或改变未读数。
 public enum RemoteIMToolTimelineProjection {
+    /// 按时间倒序接收消息。分页与渲染共用同一分组键，展开状态不改变边界。
+    public struct PageCounter {
+        public private(set) var count = 0
+        private var newerGroup: [String?]?
+        private let limit: Int
+
+        public init(limit: Int) { self.limit = limit }
+
+        public mutating func includeOlder(_ message: RemoteIMMessage) -> Bool {
+            let key = groupingIdentity(message)
+            if key == nil || key != newerGroup {
+                guard count < limit else { return false }
+                count += 1
+            }
+            newerGroup = key
+            return true
+        }
+    }
+
+    /// 返回显示行数对应的原始记录数，保留整组用于详情、引用和稳定游标。
+    public static func suffixSize<Rows: BidirectionalCollection>(_ messages: Rows, limit: Int) -> Int
+        where Rows.Element == RemoteIMMessage {
+        if messages.count <= limit { return messages.count }
+        var counter = PageCounter(limit: limit)
+        var size = 0
+        for message in messages.reversed() {
+            guard counter.includeOlder(message) else { break }
+            size += 1
+        }
+        return size
+    }
+
+    public static func rowCount(_ messages: ArraySlice<RemoteIMMessage>) -> Int {
+        var counter = PageCounter(limit: .max)
+        for message in messages.reversed() { _ = counter.includeOlder(message) }
+        return counter.count
+    }
+
     public static func items(_ messages: [RemoteIMMessage]) -> [RemoteIMToolTimelineItem] {
         var result: [RemoteIMToolTimelineItem] = []
         var run: [RemoteIMMessage] = []
-        var identity: String?
+        var identity: [String?]?
         func finishRun() {
-            if !run.isEmpty, let identity {
+            // Compare typed fields on the hot path. Serialize the stable key once per group.
+            if !run.isEmpty, let identity, let data = try? JSONEncoder().encode(identity) {
                 result.append(.toolGroup(RemoteIMToolMessageGroup(
-                    messages: run, identity: identity, summary: summary(run)
+                    messages: run, identity: String(decoding: data, as: UTF8.self), summary: summary(run)
                 )))
             } else {
                 result.append(contentsOf: run.map(RemoteIMToolTimelineItem.message))
@@ -1469,7 +1508,7 @@ public enum RemoteIMToolTimelineProjection {
         return result
     }
 
-    private static func groupingIdentity(_ message: RemoteIMMessage) -> String? {
+    private static func groupingIdentity(_ message: RemoteIMMessage) -> [String?]? {
         guard let card = message.toolCard, message.groupID == nil,
               message.voiceAttachment == nil, message.imageAttachment == nil,
               message.fileAttachment == nil, message.videoAttachment == nil,
@@ -1480,11 +1519,9 @@ public enum RemoteIMToolTimelineProjection {
               (message.direction == .incoming ? message.fromUserID : message.toUserID) == card.peerID
         else { return nil }
         // JSON 的 null 区分 task 缺失；不能用相同命令、时间或分隔符拼接推测所属任务。
-        let fields: [String?] = [card.scopeKey, card.peerID, card.sourceSessionID,
+        return [card.scopeKey, card.peerID, card.sourceSessionID,
             card.threadID, card.turnID, card.taskID, message.direction.rawValue,
             message.fromUserID, message.toUserID]
-        guard let data = try? JSONEncoder().encode(fields) else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 
     private static func summary(_ messages: [RemoteIMMessage]) -> String {

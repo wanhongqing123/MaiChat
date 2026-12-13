@@ -144,14 +144,18 @@ struct ChatLandscapeUITestRoot: View {
                         .accessibilityIdentifier("im-history-expanded-ready")
                 }
                 if databaseHistoryReady {
-                    Text("IM 已加载 \(appState.visibleMessages(with: "im-test-peer").count) 条")
+                    let visible = appState.visibleMessages(with: "im-test-peer")
+                    Text("IM 已加载 \(RemoteIMToolTimelineProjection.rowCount(visible[...])) 条")
                         .font(.caption2)
                         .accessibilityIdentifier("im-history-page-count")
+                        .accessibilityValue(String(visible.count))
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_PAN_SAMPLE"] == "1" {
                     OwnedPanLabel().allowsHitTesting(false)
+                        .onAppear { MessageScrollPositionReader.ownedPanBegan = { OwnedPanSample.shared.begin($0) } }
+                        .onDisappear { MessageScrollPositionReader.ownedPanBegan = nil }
                 }
                 if ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1" {
                     Button("Owned incoming") { Task { await appState.receiveOwnedHistoryIncomingForUITest() } }
@@ -178,6 +182,7 @@ struct ChatLandscapeUITestRoot: View {
                 let historyOptions = ProcessInfo.processInfo.environment
                 let foldedTail = historyOptions["MAICHAT_IM_FOLDED_TAIL"] == "1"
                 let collapsed = historyOptions["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] == "1"
+                let runStart = historyOptions["MAICHAT_IM_LONG_FOLDED_RUN"] == "1" ? 2464 : 2504
                 let shortPrepend = historyOptions["MAICHAT_IM_HISTORY_SHORT_PREPEND"] == "1"
                 let messages = (0..<2544).map { index in
                     var message = RemoteIMMessage(
@@ -189,7 +194,7 @@ struct ChatLandscapeUITestRoot: View {
                         createdAt: Date(timeIntervalSince1970: TimeInterval(index))
                     )
                     let tool = foldedTail ? (index >= 2504 && index != 2518)
-                        : collapsed && ((2504...2530).contains(index) || (shortPrepend && (2484...2502).contains(index)))
+                        : collapsed && ((runStart...2530).contains(index) || (shortPrepend && (2484...2502).contains(index)))
                     if tool {
                         // Two real groups span the SQL window around one text row.
                         let running = foldedTail && index == 2543
@@ -198,7 +203,7 @@ struct ChatLandscapeUITestRoot: View {
                             "cardKey": "owned-tool-\(index)", "scopeKey": LocalChatHistoryStore.toolScopeKey(
                                 sdkAppID: nil, ownerUserID: "im-layout-test"),
                             "peerId": contact.userID, "sourceSessionId": "owned-session",
-                            "threadId": "owned-thread", "turnId": index < 2504 ? "owned-older-turn" : "owned-turn",
+                            "threadId": "owned-thread", "turnId": index < runStart ? "owned-older-turn" : "owned-turn",
                             "toolType": "commandExecution", "title": "Owned tool \(index)",
                             "phase": running ? "running" : "completed", "output": "Owned output \(index)",
                             "running": running, "failed": false, "completed": !running,
