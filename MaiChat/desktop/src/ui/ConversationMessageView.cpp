@@ -1293,7 +1293,24 @@ void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
         for (QWidget* widget : view.orderedWidgets()) {
             ++visited;
             auto* row = dynamic_cast<ConversationMessageView*>(widget);
-            if (!row) continue; // notices/controls never invent a source-message boundary
+            if (!row) {
+                // A standalone folded summary precedes its original first row.
+                // Notices do not participate. The summary owns this divider.
+                if (widget->property("timelineGroup").toBool()) {
+                    const bool visible = previous != nullptr;
+                    if (!widget->property("showMessageDivider").isValid() ||
+                        widget->property("showMessageDivider").toBool() != visible) {
+                        widget->setProperty("showMessageDivider", visible);
+                        widget->layout()->setContentsMargins(0, visible ? UiZoom::s(10) : 0, 0, 0);
+                        widget->style()->unpolish(widget);
+                        widget->style()->polish(widget);
+                        widget->updateGeometry();
+                        widget->update();
+                    }
+                    previous = nullptr;
+                }
+                continue;
+            }
             const bool divided = previous && previous->logicalMessageId() != row->logicalMessageId();
             changed += !row->property("showMessageDivider").isValid() || row->property("showMessageDivider").toBool() != divided;
             row->setDividerVisible(divided);

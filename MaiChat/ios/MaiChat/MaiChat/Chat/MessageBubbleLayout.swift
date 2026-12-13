@@ -81,13 +81,23 @@ extension View {
         self.padding(.top, visible ? MessageBubbleMetrics.messageSpacing : 0)
             .overlay(alignment: .top) {
                 if visible {
-                    Rectangle()
-                        .fill(AppAppearance.border.opacity(0.8))
-                        .frame(height: 0.5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    MessageBoundaryLine()
                 }
             }
+    }
+}
+
+// A half point falls between pixels on 3x displays. Resolve its physical
+// height once for both timelines so row origins cannot change its contrast.
+private struct MessageBoundaryLine: View {
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Rectangle()
+            .fill(AppAppearance.border.opacity(0.8))
+            .frame(height: max(1, (0.5 * scale).rounded()) / max(1, scale))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

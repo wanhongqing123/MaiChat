@@ -193,6 +193,8 @@ void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors
     QTRY_VERIFY(qAbs(bar->maximum() - bar->value() - before) <= 2);
     QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("history-0"));
     QCOMPARE(timeline->orderedWidgets().at(4)->objectName(), QString("conversationToolRun"));
+    QVERIFY(timeline->orderedWidgets().at(4)->property("showMessageDivider").toBool());
+    QVERIFY(!timeline->orderedWidgets().at(5)->property("showMessageDivider").toBool());
     QCOMPARE(source->commands.size(), size_t(3));
     QVERIFY(more->isHidden());
 }

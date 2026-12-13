@@ -944,6 +944,11 @@ void ConversationSourceView::refreshToolGroups() {
             if (!group.header) {
                 group.header = new AgentToolGroupWidget(key, timeline);
                 group.header->setObjectName("conversationToolRun");
+                // Unlike IM, this summary is a top-level timeline item. It
+                // owns the first member's boundary even while rows are hidden.
+                group.header->setProperty("timelineGroup", true);
+                UiZoom::setStyle(group.header, QStringLiteral(
+                    "QFrame[timelineGroup=\"true\"][showMessageDivider=\"true\"]{border-top:1px solid #ededed;}"));
                 timeline->addWidget(key, group.header);
                 timeline->moveItemBefore(key, members.front());
                 auto* button = group.header->disclosureButton();

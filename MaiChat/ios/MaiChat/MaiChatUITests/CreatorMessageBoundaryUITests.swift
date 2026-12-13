@@ -59,7 +59,7 @@ final class CreatorMessageBoundaryUITests: XCTestCase {
         }
         XCTAssertFalse(stripes.isEmpty, "Missing full-width message separator")
         if let first = stripes.first, let last = stripes.last {
-            XCTAssertLessThanOrEqual(last - first + 1, Int(ceil(0.5 * scale)) + 1)
+            XCTAssertEqual(last - first + 1, max(1, Int((0.5 * scale).rounded())))
         }
     }
 
