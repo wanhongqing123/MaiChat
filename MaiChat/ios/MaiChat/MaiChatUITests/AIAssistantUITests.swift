@@ -829,7 +829,14 @@ final class AIAssistantUITests: XCTestCase {
                 "已回答 question-fixture · Use first local fixture"), object: receipt)], timeout: 10), .completed)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", ""), object: composer)], timeout: 5), .completed)
-        XCTAssertTrue(app.staticTexts["Use first local fixture"].waitForExistence(timeout: 5))
+        // The shared IM row appends an inline timestamp. Match only the
+        // transcript bubble and reject duplicate echoes or a receipt-only pass.
+        let answers = app.scrollViews["ai-message-timeline"].staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Use first local fixture"))
+        XCTAssertTrue(answers.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertEqual(answers.firstMatch.label.components(separatedBy: "·").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines), "Use first local fixture")
         XCTAssertFalse(app.textFields["你的回答"].exists)
         let answered = XCTAttachment(screenshot: app.screenshot())
         answered.name = "question-answer-from-normal-composer"
