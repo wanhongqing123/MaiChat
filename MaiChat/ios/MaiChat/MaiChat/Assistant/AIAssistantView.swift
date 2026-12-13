@@ -1082,13 +1082,14 @@ private struct AIAssistantMessageList: View {
         // Pending/child question projections are real transcript rows even when
         // the current root history page has not arrived yet.
         let displayedMessages = codex == nil ? model.visibleMessages : []
+        let outgoing = codex == nil ? model.visibleOutgoingRows : []
         let hasRows = codex.map { !$0.fragments.isEmpty || !$0.questions.isEmpty } ?? !displayedMessages.isEmpty
         let showWelcome = codex.map { !hasRows && !$0.loadingHistory && !$0.creating }
-            ?? (displayedMessages.isEmpty && model.visibleOutgoingRows.isEmpty && model.historyLoaded)
+            ?? (displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded)
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
                         if showWelcome { welcome }
                         if let codex {
                             if !hasRows && (codex.loadingHistory || codex.creating) {
@@ -1103,7 +1104,7 @@ private struct AIAssistantMessageList: View {
                         }
                         if !displayedMessages.isEmpty {
                             // 只把已开放的一页交给视图，由真实行高决定可滚动范围。
-                            VStack(alignment: .leading, spacing: 24) {
+                            VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
                                 ForEach(displayedMessages, id: \.displayIdentity) { message in
                                     let hasInlineBrowser = hasBrowserEntryInCurrentSession &&
                                         browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
@@ -1135,24 +1136,29 @@ private struct AIAssistantMessageList: View {
                                             browserEntry
                                         }
                                     }
-                                    .id(message.displayIdentity)
+                                    // 先标正文位置。前插历史时原首条增加分隔线，定位仍跟随正文。
                                     .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [message.displayIdentity]))
+                                    .messageDivider(visible: message.displayIdentity != displayedMessages.first?.displayIdentity)
+                                    .id(message.displayIdentity)
                                 }
                             }
                         }
-                        ForEach(model.visibleOutgoingRows) { row in
+                        ForEach(outgoing) { row in
                             let owner = model.messagePresentationBindingID
                             AIOutgoingMessageRowView(row: row, retry: { model.retryOutgoingMessage(row.id) },
                                 isCurrent: { model.messagePresentationBindingID == owner })
+                                .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
                                 .id("outgoing-" + row.entry.requestID)
                         }
                         ForEach(model.permissions) { permission in
                             AIPermissionCard(permission: permission, model: model)
+                                .messageDivider(visible: !displayedMessages.isEmpty || !outgoing.isEmpty ||
+                                    permission.id != model.permissions.first?.id)
                                 .id(permission.id)
                         }
                         }
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, showWelcome ? 24 : MessageBubbleMetrics.horizontalInset)
                     .padding(.top, 18)
                     .padding(.bottom, 24)
                     .frame(

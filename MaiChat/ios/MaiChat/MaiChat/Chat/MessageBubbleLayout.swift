@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 
 enum MessageBubbleMetrics {
     static let horizontalInset: CGFloat = 12
+    static let messageSpacing: CGFloat = 14
     // 正文、媒体外沿和工具摘要共用内边距，不能让媒体/标题贴在画布边缘。
     static let textHorizontalInset: CGFloat = 13
     static let avatarSize: CGFloat = 28
@@ -73,6 +74,23 @@ struct MessageBubbleLayout<Avatar: View, Metadata: View, Content: View>: View {
     }
 }
 
+extension View {
+    // 由时间线决定消息边界，IM 和创作中心共用留白与画线。装饰不参与点击、
+    // 选区或无障碍朗读，也不额外占用一条历史记录。
+    func messageDivider(visible: Bool) -> some View {
+        self.padding(.top, visible ? MessageBubbleMetrics.messageSpacing : 0)
+            .overlay(alignment: .top) {
+                if visible {
+                    Rectangle()
+                        .fill(AppAppearance.border.opacity(0.8))
+                        .frame(height: 0.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 struct MessageHistoryStack<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let row: (Item) -> Row
@@ -82,7 +100,7 @@ struct MessageHistoryStack<Item: Identifiable, Row: View>: View {
     var body: some View {
         // 上层只传入当前已开放的历史窗口；直接排版该窗口，滚动高度才与实际消息一致。
         // 旧页读取完成后才追加到此容器，未加载历史不预留可滑入的空白区域。
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
             ForEach(items) { item in row(item) }
         }
     }

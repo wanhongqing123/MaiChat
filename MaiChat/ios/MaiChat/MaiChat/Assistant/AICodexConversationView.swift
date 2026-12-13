@@ -13,29 +13,55 @@ struct AICodexConversationRows: View {
     @State private var expandedGroups: Set<String> = []
     @State private var questionAnswers: [String: [String: String]] = [:]
 
-    var body: some View {
-        ForEach(model.fragments) { fragment in
-            if let group = fragment.group, group.firstID == fragment.id {
-                ConversationToolGroupHeader(id: group.id, title: group.summary,
-                    expanded: expandedGroups.contains(group.id)) {
-                    // A deliberate disclosure gesture owns its position;
-                    // automatic tail following must not move its header.
-                    followsLatest = false
-                    if expandedGroups.contains(group.id) { expandedGroups.remove(group.id) }
-                    else { expandedGroups.insert(group.id) }
-                }.id(group.id).background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [fragment.id]))
+    // Codex supplies fragments, not whole rows. A collapsed run owns one
+    // boundary on its header. Expanding it must not duplicate that boundary.
+    private var messageBoundaries: Set<String> {
+        var starts = Set<String>()
+        var previous: String?
+        for fragment in model.fragments {
+            if let prior = previous, prior != fragment.value.messageID,
+               fragment.group == nil || fragment.group?.firstID == fragment.id {
+                starts.insert(fragment.id)
             }
-            if fragment.group == nil || expandedGroups.contains(fragment.group!.id) {
-                ConversationMessageView(value: fragment.value, actions: actions(fragment),
-                    toolState: Binding(get: { toolStates[fragment.id] ?? .init() }, set: { toolStates[fragment.id] = $0 }))
-                    .id(fragment.id)
-                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [fragment.id]))
-            }
+            previous = fragment.value.messageID
         }
-        ForEach(model.questions.indices, id: \.self) { index in
-            question(model.questions[index])
+        return starts
+    }
+
+    var body: some View {
+        let boundaries = messageBoundaries
+        VStack(alignment: .leading, spacing: MessageBubbleMetrics.messageSpacing) {
+            ForEach(model.fragments) { fragment in
+                if let group = fragment.group, group.firstID == fragment.id {
+                    ConversationToolGroupHeader(id: group.id, title: group.summary,
+                        expanded: expandedGroups.contains(group.id)) {
+                        // A deliberate disclosure gesture owns its position;
+                        // automatic tail following must not move its header.
+                        followsLatest = false
+                        if expandedGroups.contains(group.id) { expandedGroups.remove(group.id) }
+                        else { expandedGroups.insert(group.id) }
+                    }
+                    .padding(.horizontal, MessageBubbleMetrics.textHorizontalInset)
+                    .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [fragment.id]))
+                    .messageDivider(visible: boundaries.contains(fragment.id))
+                    .id(group.id)
+                }
+                if fragment.group == nil || expandedGroups.contains(fragment.group!.id) {
+                    ConversationMessageView(value: fragment.value, actions: actions(fragment),
+                        toolState: Binding(get: { toolStates[fragment.id] ?? .init() }, set: { toolStates[fragment.id] = $0 }))
+                        .background(MessageHistoryRowMarker(anchors: historyAnchors, keys: [fragment.id]))
+                        .messageDivider(visible: fragment.group == nil && boundaries.contains(fragment.id))
+                        .id(fragment.id)
+                }
+            }
+            ForEach(model.questions.indices, id: \.self) { index in
+                question(model.questions[index])
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .messageDivider(visible: !model.fragments.isEmpty || index > 0)
+            }
         }
     }
+
     private func actions(_ fragment: AICreatorDisplayFragment) -> ConversationMessageActions {
         let selected = model.selected, generation = model.presentationBinding
         var actions = ConversationMessageActions(bindingID: "codex:" + selected + ":" + generation.uuidString,

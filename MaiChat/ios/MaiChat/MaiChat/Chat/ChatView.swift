@@ -3440,15 +3440,7 @@ private struct MessageListView: View {
                     )
             }
             // 每条消息保留稳定视图标识，翻页时才能定位原阅读锚点。
-            .padding(.top, message.id == messages.first?.id ? 0 : 14)
-            .overlay(alignment: .top) {
-                if message.id != messages.first?.id {
-                    Rectangle()
-                        .fill(RemoteIMStyle.border.opacity(0.8))
-                        .frame(height: 0.5)
-                        .accessibilityHidden(true)
-                }
-            }
+            .messageDivider(visible: message.id != messages.first?.id)
             .id(message.id)
             .onAppear {
                 let owner = appState.chatState.ownerUserID
