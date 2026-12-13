@@ -44,6 +44,7 @@ private:
     void readOlder();
     bool acceptHistory(MaiConversationHistoryResult page);
     void showQuestion(const MaiConversationQuestion& question);
+    void selectPolicy(MaiConversationPermissionPolicy policy);
     void refreshComposer();
     void refreshToolGroups();
     void removeMessage(const std::string& id);

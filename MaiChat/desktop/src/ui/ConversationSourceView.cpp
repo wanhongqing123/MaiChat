@@ -117,6 +117,12 @@ struct ConversationSourceView::State {
     QPushButton* attach = nullptr;
     MaiConversationModelState modelState;
     std::string pendingModel;
+    QPushButton* policy = nullptr;
+    QWidget* policyOptions = nullptr;
+    QWidget* confirmAccess = nullptr;
+    QLabel* policyValue = nullptr;
+    std::optional<MaiConversationPermissionPolicy> currentPolicy;
+    std::string pendingPolicy;
     MarkdownView* timeline = nullptr;
     ComposerTextEdit* editor = nullptr;
     QPushButton* send = nullptr;
@@ -221,6 +227,8 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             const bool expand = options->isHidden();
             state_->modelOptions->hide();
             state_->effortOptions->hide();
+            state_->policyOptions->hide();
+            state_->confirmAccess->hide();
             options->setVisible(expand);
             CreatorSurface::position(state_->panel, state_->more);
         });
@@ -228,10 +236,72 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     };
     state_->model = section("conversationModelPicker", tr("主模型"), &state_->modelValue, &state_->modelOptions);
     state_->effort = section("conversationEffortPicker", tr("思考强度"), &state_->effortValue, &state_->effortOptions);
+    state_->policy = section("conversationPolicyPicker", tr("操作权限"), &state_->policyValue, &state_->policyOptions);
+    using Policy = MaiConversationPermissionPolicy;
+    const auto addPolicy = [this](Policy policy, const QString& id, const QString& name, const QString& hint) {
+        auto* option = new QPushButton(name, state_->policyOptions);
+        option->setObjectName("conversationPolicyOption-" + id);
+        option->setToolTip(hint);
+        option->setAccessibleDescription(hint);
+        option->setCheckable(true);
+        option->setFixedHeight(UiZoom::s(38));
+        option->setProperty("policy", static_cast<int>(policy));
+        state_->policyOptions->layout()->addWidget(option);
+        connect(option, &QPushButton::clicked, this, [this, option, policy] {
+            option->setChecked(state_->currentPolicy == policy);
+            if (!state_->policy->isEnabled() || !option->isVisible()) return;
+            if (state_->currentPolicy == policy) { state_->panel->hide(); return; }
+            if (policy == Policy::FullAccess) {
+                state_->confirmAccess->show();
+                CreatorSurface::position(state_->panel, state_->more);
+                return;
+            }
+            selectPolicy(policy);
+        });
+    };
+    addPolicy(Policy::Ask, "ask", tr("请求批准"), tr("修改文件和执行不受信任的命令前询问。"));
+    addPolicy(Policy::Assisted, "assisted", tr("帮我批准"), tr("允许沙盒内操作。普通文件修改可按文件授权到本次会话。"));
+    addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网。"));
+    // A transient confirmation belongs only to this visible menu and binding.
+    auto* confirm = new QWidget(state_->policyOptions);
+    state_->confirmAccess = confirm;
+    auto* confirmation = new QVBoxLayout(confirm);
+    auto* warning = new QLabel(tr("此会话可直接执行命令、读写文件和联网，重开后仍生效。发消息和上传仍需确认。"), confirm);
+    warning->setObjectName("conversationPolicyWarning");
+    warning->setWordWrap(true);
+    UiZoom::setStyle(warning, QStringLiteral("QLabel{color:#525252;font-size: @metadata;}"));
+    // Size the wrapped text at the actual popup width before adjustSize().
+    // Qt otherwise estimates at a wider width and clips the final line.
+    const auto available = panel->width() - actions->contentsMargins().left() - actions->contentsMargins().right()
+                         - confirmation->contentsMargins().left() - confirmation->contentsMargins().right();
+    warning->ensurePolished();
+    warning->setMinimumHeight(warning->heightForWidth(available));
+    confirmation->addWidget(warning);
+    auto* buttons = new QHBoxLayout;
+    auto* cancel = new QPushButton(tr("取消"), confirm);
+    cancel->setObjectName("conversationPolicyCancel");
+    auto* allow = new QPushButton(tr("确认完全访问"), confirm);
+    allow->setObjectName("conversationPolicyConfirm");
+    for (auto* button : {cancel, allow}) {
+        button->setFixedHeight(UiZoom::s(36));
+        buttons->addWidget(button);
+    }
+    confirmation->addLayout(buttons);
+    state_->policyOptions->layout()->addWidget(confirm);
+    confirm->hide();
+    connect(cancel, &QPushButton::clicked, this, [this] {
+        state_->confirmAccess->hide();
+        CreatorSurface::position(state_->panel, state_->more);
+    });
+    connect(allow, &QPushButton::clicked, this, [this] {
+        if (state_->confirmAccess->isVisible()) selectPolicy(Policy::FullAccess);
+    });
     connect(state_->more, &QPushButton::clicked, this, [this] {
         if (state_->panel->isVisible()) { state_->panel->hide(); return; }
         state_->modelOptions->hide();
         state_->effortOptions->hide();
+        state_->policyOptions->hide();
+        state_->confirmAccess->hide();
         CreatorSurface::position(state_->panel, state_->more);
         state_->panel->show();
         state_->panel->raise();
@@ -274,6 +344,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->controls->hide();
     column->addWidget(state_->controls);
     state_->status = new QLabel(this);
+    state_->status->setObjectName("conversationSourceStatus");
     state_->status->setWordWrap(true);
     state_->status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     column->addWidget(state_->status);
@@ -347,18 +418,34 @@ bool ConversationSourceView::eventFilter(QObject* watched, QEvent* event) {
     }
     return QWidget::eventFilter(watched, event);
 }
+void ConversationSourceView::selectPolicy(MaiConversationPermissionPolicy policy) {
+    if (!state_->policy->isEnabled() || !state_->policyOptions->isVisible()) return;
+    state_->panel->hide();
+    // Keep the draft and checked selection until the original thread acknowledges.
+    state_->pendingPolicy = dispatch(MaiConversationPermissionSelect{policy});
+    refreshComposer();
+}
 void ConversationSourceView::refreshComposer() {
     state_->send->setEnabled(state_->source && state_->capabilities.send && state_->pendingInput.empty() &&
-                             state_->pendingModel.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
-    const bool models = state_->source && state_->capabilities.send && state_->capabilities.modelSelection &&
-                        state_->pendingModel.empty() && state_->pendingInput.empty() && !state_->running;
+                             state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
+                             !state_->editor->toPlainText().trimmed().isEmpty());
+    const bool idle = state_->source && state_->capabilities.send && !state_->running &&
+                      state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
+    const bool models = idle && state_->capabilities.modelSelection;
+    state_->policy->setVisible(state_->capabilities.permissionSettings);
+    state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && state_->currentPolicy.has_value() &&
+                               state_->approvalRows.isEmpty() && state_->questionRows.isEmpty());
+    if (!state_->policy->isEnabled()) {
+        state_->policyOptions->hide();
+        state_->confirmAccess->hide();
+    }
     state_->model->setVisible(state_->capabilities.modelSelection);
     state_->effort->setVisible(state_->capabilities.modelSelection &&
                                (state_->effortOptions->layout()->count() > 1 || !state_->modelState.effort.empty()));
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
     state_->effort->setEnabled(models && state_->effortOptions->layout()->count() > 0);
-    state_->more->setEnabled(state_->model->isEnabled());
-    if (!models) state_->panel->hide();
+    state_->more->setEnabled(state_->model->isEnabled() || state_->policy->isEnabled());
+    if (!state_->more->isEnabled()) state_->panel->hide();
     const bool stopping =
         state_->source && state_->capabilities.interrupt && (state_->running || !state_->pendingInput.empty());
     state_->stop->setEnabled(stopping);
@@ -420,6 +507,8 @@ void ConversationSourceView::closeBinding() {
     state_->panel->hide();
     state_->modelOptions->hide();
     state_->effortOptions->hide();
+    state_->policyOptions->hide();
+    state_->confirmAccess->hide();
     if (state_->welcome) state_->welcome->hide();
     state_->model->setEnabled(false);
     state_->effort->setEnabled(false);
@@ -532,6 +621,15 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->capabilities = {};
     state_->pendingModel.clear();
     state_->modelState = {};
+    state_->currentPolicy.reset();
+    state_->pendingPolicy.clear();
+    state_->policyValue->setText(tr("读取中…"));
+    state_->policy->setProperty("selectedValue", QString());
+    state_->policy->setAccessibleName(tr("操作权限，读取中"));
+    for (auto* option : state_->policyOptions->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly))
+        option->setChecked(false);
+    state_->policy->hide();
+    state_->policy->setEnabled(false);
     state_->title->setText(state_->sourceTitle);
     state_->modelValue->clear();
     state_->effortValue->clear();
@@ -601,7 +699,7 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 }
 void ConversationSourceView::sendText() {
     if (!state_->source || !state_->capabilities.send || !state_->pendingInput.empty() ||
-        !state_->pendingModel.empty()) return;
+        !state_->pendingModel.empty() || !state_->pendingPolicy.empty()) return;
     const auto value = state_->editor->toPlainText();
     if (value.trimmed().isEmpty()) return;
     state_->pendingInput = bytes(QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -948,6 +1046,7 @@ void ConversationSourceView::closeApproval(const std::string& id) {
     refreshLiveControls();
 }
 void ConversationSourceView::refreshLiveControls() {
+    refreshComposer();
     state_->controls->setVisible(!state_->questionRows.isEmpty() || !state_->standaloneApprovals.isEmpty());
 }
 void ConversationSourceView::showApproval(const MaiConversationApproval& approval) {
@@ -1164,6 +1263,27 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         if (first) dispatch(MaiConversationHistoryRead{{}, kHistorySlots});
     } else if (const auto* model = std::get_if<MaiConversationModelState>(&event.body)) {
         showModelState(*model);
+    } else if (const auto* policy = std::get_if<MaiConversationPermissionState>(&event.body)) {
+        if (!state_->capabilities.permissionSettings ||
+            (!state_->pendingPolicy.empty() && state_->pendingPolicy != policy->requestId)) return;
+        // A fresh observation after rejection should leave the failure visible.
+        // Only a successful retry dismisses the matching error.
+        if (!state_->pendingPolicy.empty() && state_->status->text() == tr("权限未能切换，请检查会话状态或策略限制")) {
+            state_->status->clear();
+            state_->status->hide();
+        }
+        state_->pendingPolicy.clear();
+        state_->currentPolicy = policy->policy;
+        QString selected = tr("当前策略不可调整");
+        for (auto* option : state_->policyOptions->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly)) {
+            const auto value = static_cast<MaiConversationPermissionPolicy>(option->property("policy").toInt());
+            option->setChecked(value == state_->currentPolicy);
+            if (option->isChecked()) selected = option->text();
+        }
+        state_->policyValue->setText(selected);
+        state_->policy->setAccessibleName(tr("操作权限，%1").arg(selected));
+        state_->policy->setProperty("selectedValue", selected);
+        refreshComposer();
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
@@ -1255,6 +1375,11 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         emit turnFinished();
         return;
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        const bool policyFailed = !state_->pendingPolicy.empty() && state_->pendingPolicy == failure->requestId;
+        if (policyFailed) {
+            state_->pendingPolicy.clear();
+            refreshComposer();
+        }
         if (!state_->pendingModel.empty() && state_->pendingModel == failure->requestId) {
             state_->pendingModel.clear();
             showModelState(state_->modelState);
@@ -1300,7 +1425,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->pendingInput.clear();
             refreshComposer();
         }
-        state_->status->setText(tr("操作未完成，请重试"));
+        state_->status->setText(policyFailed ? tr("权限未能切换，请检查会话状态或策略限制") : tr("操作未完成，请重试"));
         state_->status->show();
         if (state_->welcome) state_->welcome->hide();
         emit sourceError(text(failure->code));

@@ -178,6 +178,18 @@ int main(int argc, char** argv) {
         model.requestId != "select-A2") return 34;
     for (const auto& choice : model.choices)
         if (choice.id == "owned-B") return 35; // Another credential owner is not a same-root option.
+    auto policy = modelPacket;
+    policy["kind"] = "permission_policy";
+    policy["payload"] = {{"policy", "assisted"}};
+    auto settings = maiProjectCodexConversationEvent(modelScope, policy.dump());
+    if (settings.size() != 1) return 36;
+    const auto& confirmed = std::get<MaiConversationPermissionState>(settings.front().body);
+    if (confirmed.requestId != "select-A2" || confirmed.policy != MaiConversationPermissionPolicy::Assisted) return 37;
+    policy["payload"]["policy"] = "unrecognized";
+    if (!maiProjectCodexConversationEvent(modelScope, policy.dump()).empty()) return 38;
+    policy["payload"]["policy"] = nullptr;
+    settings = maiProjectCodexConversationEvent(modelScope, policy.dump());
+    if (settings.size() != 1 || std::get<MaiConversationPermissionState>(settings.front().body).policy) return 39;
     std::puts("actual owned Codex item projection and terminal/owner controls passed");
     return 0;
 }

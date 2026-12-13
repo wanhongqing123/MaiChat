@@ -43,6 +43,7 @@ public:
     bool approvals = false;
     bool toolDetails = false;
     bool models = false;
+    bool settings = false;
     MaiConversationCapabilities capabilities() const override {
         MaiConversationCapabilities c;
         c.send = true;
@@ -52,6 +53,7 @@ public:
         c.approvals = approvals;
         c.toolDetails = toolDetails;
         c.modelSelection = models;
+        c.permissionSettings = settings;
         return c;
     }
     void open(const MaiConversationScope& value, EventHandler receive) override {
@@ -77,6 +79,7 @@ private slots:
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
     void foldedHistoryConsumesOneSlotAcrossSourceCursors();
     void historyContinuationRejectsCyclesAndOldSources();
+    void permissionSelectionIsConfirmedAndScoped();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -267,6 +270,71 @@ void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclos
     source->emitEvent(MaiConversationApprovalRemoved{approval.permissionId});
     QTRY_VERIFY(rows[2]->isHidden());
     QCOMPARE(source->commands.size(), std::size_t(4));
+}
+
+void ConversationSourceViewTest::permissionSelectionIsConfirmedAndScoped() {
+    using Policy = MaiConversationPermissionPolicy;
+    auto source = std::make_shared<OwnedSource>();
+    source->settings = true;
+    ConversationSourceView view;
+    view.resize(900, 700);
+    view.show();
+    view.setSource(source, {"owned", "account", "thread"});
+    auto* picker = view.findChild<QPushButton*>("conversationPolicyPicker");
+    auto* more = view.findChild<QPushButton*>("conversationSourceMore");
+    auto* full = view.findChild<QPushButton*>("conversationPolicyOption-full");
+    auto* ask = view.findChild<QPushButton*>("conversationPolicyOption-ask");
+    auto* confirm = view.findChild<QPushButton*>("conversationPolicyConfirm");
+    auto* cancel = view.findChild<QPushButton*>("conversationPolicyCancel");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    QVERIFY(picker && more && full && ask && confirm && cancel && send && editor);
+    source->emitEvent(MaiConversationPermissionState{"initial", Policy::Ask});
+    QTRY_VERIFY(picker->isEnabled() && more->isEnabled() && ask->isChecked());
+    editor->setPlainText("draft");
+    more->click();
+    picker->click();
+    full->click();
+    QVERIFY(confirm->isVisible() && !full->isChecked() && source->commands.empty());
+    cancel->click();
+    QVERIFY(!confirm->isVisible() && source->commands.empty());
+    full->click();
+    confirm->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    const auto id = source->commands.back().requestId;
+    QVERIFY(std::get<MaiConversationPermissionSelect>(source->commands.back().body).policy == Policy::FullAccess);
+    QVERIFY(ask->isChecked() && !send->isEnabled() && !more->isEnabled());
+    source->emitEvent(MaiConversationPermissionState{"old", Policy::FullAccess});
+    QCoreApplication::processEvents();
+    QVERIFY(!send->isEnabled() && !full->isChecked());
+    source->emitEvent(MaiConversationFailure{id, "rejected", ""});
+    QTRY_VERIFY(send->isEnabled() && ask->isChecked());
+    auto* status = view.findChild<QLabel*>("conversationSourceStatus");
+    QVERIFY(status && !status->text().isEmpty());
+    more->click();
+    picker->click();
+    auto* assisted = view.findChild<QPushButton*>("conversationPolicyOption-assisted");
+    QVERIFY(assisted && assisted->isVisible());
+    assisted->click();
+    source->emitEvent(MaiConversationPermissionState{source->commands.back().requestId, Policy::Assisted});
+    QTRY_VERIFY(assisted->isChecked() && send->isEnabled());
+    QVERIFY(status->text().isEmpty());
+    QCOMPARE(editor->toPlainText(), QString("draft"));
+    source->emitEvent(MaiConversationActivity{"turn", true});
+    QTRY_VERIFY(!picker->isEnabled());
+    source->emitEvent(MaiConversationActivity{"turn", false});
+    QTRY_VERIFY(picker->isEnabled());
+    more->click();
+    picker->click();
+    full->click();
+    auto stale = source->handler;
+    const auto scope = source->scope;
+    view.setSource(std::make_shared<OwnedSource>(), {"owned", "other", "thread"});
+    stale({scope, 100, MaiConversationPermissionState{"stale", Policy::FullAccess}});
+    QCoreApplication::processEvents();
+    confirm->click();
+    QVERIFY(picker->isHidden() && !picker->isEnabled() && !full->isChecked());
+    QCOMPARE(source->commands.size(), std::size_t(2));
 }
 
 void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody() {

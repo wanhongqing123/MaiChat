@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 #include <QComboBox>
 #include <QPlainTextEdit>
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <QJsonArray>
@@ -46,6 +47,7 @@ private slots:
     void sourceHandlesRuntimeOwnerDeletion();
     void actualModuleProjectsHostAuthenticatedSupplierAnswer_data();
     void actualModuleProjectsHostAuthenticatedSupplierAnswer();
+    void nativeFileApprovalIsScopedAndRevocable();
     void sourceBudgetRejectsPartialTranscriptUntilReopened();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
     void historyResultDoesNotCrossReopen();
@@ -242,6 +244,122 @@ void DesktopCodexRuntimeTest::sourceHandlesRuntimeOwnerDeletion() {
     source.dispatch({scope, "owned-send", MaiConversationSend{"Owned message", {}, {}}});
     QCOMPARE(failures, 1);
 }
+void DesktopCodexRuntimeTest::nativeFileApprovalIsScopedAndRevocable() {
+    const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
+    const auto helper = qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER");
+    if (library.isEmpty() || helper.isEmpty()) QSKIP("Requires native engine and executor");
+    auto loading = QtConcurrent::run([library] {
+        Loaded result;
+        result.module = DesktopCodexModule::load(library, &result.error);
+        return result;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(loading.isFinished(), 15000);
+    const auto loaded = loading.result();
+    QVERIFY2(loaded.module, qPrintable(loaded.error));
+    QTemporaryDir home, workspace;
+    QVERIFY(home.isValid() && workspace.isValid());
+    // The original command handler recognizes apply_patch and requests an
+    // actual Core file grant. Never invoke a user shell or read user files.
+    httplib::Server server;
+    std::atomic<int> requests{0};
+    server.Post("/v1/responses", [&](const httplib::Request&, httplib::Response& response) {
+        const int index = requests++;
+        const int step = index / 2;
+        const auto id = QString::number(index);
+        QJsonObject item{{"id", "item-" + id}};
+        if (index % 2 == 0) {
+            const auto diff = step == 0 ? QStringLiteral("*** Add File: owned.txt\n+0")
+                : QStringLiteral("*** Update File: owned.txt\n@@\n-%1\n+%2").arg(step - 1).arg(step);
+            const auto cmd = QStringLiteral("apply_patch <<'PATCH'\n*** Begin Patch\n%1\n*** End Patch\nPATCH").arg(diff);
+            const QJsonObject args{{"cmd", cmd}, {"login", false}};
+            item.insert("type", "function_call");
+            item.insert("name", "exec_command");
+            item.insert("call_id", "call-" + id);
+            item.insert("arguments", QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+        } else {
+            item.insert("type", "message");
+            item.insert("role", "assistant");
+            item.insert("content", QJsonArray{QJsonObject{{"type", "output_text"}, {"text", "Done"}}});
+        }
+        QByteArray stream;
+        const QJsonObject result{{"id", "response-" + id}};
+        for (const auto& event : QJsonArray{QJsonObject{{"type", "response.created"}, {"response", result}},
+                                            QJsonObject{{"type", "response.output_item.done"}, {"item", item}},
+                                            QJsonObject{{"type", "response.completed"}, {"response", result}}})
+            stream += "data: " + QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact) + "\n\n";
+        response.set_content(stream.toStdString(), "text/event-stream");
+    });
+    const auto port = server.bind_to_any_port("127.0.0.1");
+    QVERIFY(port > 0);
+    std::thread serverThread([&] { server.listen_after_bind(); });
+    const auto stopServer = qScopeGuard([&] { server.stop(); serverThread.join(); });
+    auto runtime = std::make_unique<DesktopCodexRuntime>(loaded.module);
+    QString thread;
+    bool ready = false;
+    const auto cleanup = qScopeGuard([&] {
+        runtime.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+    });
+    QVERIFY(runtime->supportsPermissionSettings());
+    auto credentials = std::make_shared<MaiCodexCredentialBridge>(
+        88, [] { return std::string("owned-local-test"); }, [](bool, const std::atomic<bool>&) { return true; });
+    connect(runtime.get(), &DesktopCodexRuntime::eventReady, runtime.get(), [&](const QByteArray& bytes) {
+        const auto packet = QJsonDocument::fromJson(bytes).object();
+        if (packet["kind"] == "ready") ready = true;
+        if (packet["kind"] == "session_started") thread = packet["thread_id"].toString();
+    });
+    const QJsonObject model{{"id", "owned-model"}, {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
+                            {"wire_api", "responses"}};
+    QVERIFY(runtime->start({{"storage_directory", home.path()}, {"workspace", workspace.path()},
+                            {"helper_executable", helper}, {"account_generation", 88}, {"model", model}}, credentials));
+    QTRY_VERIFY_WITH_TIMEOUT(ready, 15000);
+    QVERIFY(runtime->dispatch({{"command", "start"}, {"request_id", "owned-start"}}));
+    QTRY_VERIFY_WITH_TIMEOUT(!thread.isEmpty(), 15000);
+    DesktopCodexConversationSource source(*runtime, "owned", thread.toStdString());
+    const MaiConversationScope scope{{"codex", "owned", thread.toStdString()}, 1};
+    using Policy = MaiConversationPermissionPolicy;
+    std::optional<Policy> policy;
+    MaiConversationApproval approval;
+    int prompts = 0;
+    bool complete = false;
+    source.open(scope, [&](MaiConversationEvent event) {
+        if (const auto* value = std::get_if<MaiConversationPermissionState>(&event.body)) policy = value->policy;
+        if (const auto* value = std::get_if<MaiConversationApproval>(&event.body)) {
+            approval = *value;
+            ++prompts;
+        }
+        if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body))
+            complete = outcome->state == MaiConversationTurnState::Completed;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(policy == Policy::Ask, 5000);
+    const Policy steps[] = {Policy::Assisted, Policy::Assisted, Policy::Ask, Policy::FullAccess};
+    for (int step = 0; step < 4; ++step) {
+        const auto id = std::to_string(step);
+        if (policy != steps[step]) {
+            source.dispatch({scope, "select-" + id, MaiConversationPermissionSelect{steps[step]}});
+            QTRY_VERIFY_WITH_TIMEOUT(policy == steps[step], 5000);
+        }
+        complete = false;
+        approval = {};
+        source.dispatch({scope, "send-" + id, MaiConversationSend{"Change the owned file"}});
+        if (step == 0 || step == 2) {
+            QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
+            using Kind = MaiConversationPermissionChoiceKind;
+            const auto kind = step == 0 ? Kind::Remember : Kind::Approve;
+            const auto& choices = approval.choices;
+            const auto choice = std::find_if(choices.begin(), choices.end(), [kind](auto& c) { return c.kind == kind; });
+            QVERIFY(choice != choices.end());
+            source.dispatch({scope, "decide-" + id, MaiConversationPermissionDecision{approval.permissionId, choice->key}});
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(complete, 15000);
+        QCOMPARE(prompts, step < 2 ? 1 : 2);
+        QFile file(workspace.filePath("owned.txt"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll().trimmed(), QByteArray::number(step));
+    }
+    QCOMPARE(requests.load(), 8);
+}
+
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer_data() {
     QTest::addColumn<bool>("recoverAfterUnauthorized");
     QTest::addColumn<bool>("requestQuestion");

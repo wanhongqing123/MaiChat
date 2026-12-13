@@ -183,6 +183,16 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             if (!id.empty()) emit(MaiConversationQuestionRemoved{id});
             return result;
         }
+        if (kind == "permission_policy") {
+            const auto& policy = envelope.at("payload").at("policy");
+            MaiConversationPermissionState state{string(envelope, "request_id"), std::nullopt};
+            if (policy == "ask") state.policy = MaiConversationPermissionPolicy::Ask;
+            else if (policy == "assisted") state.policy = MaiConversationPermissionPolicy::Assisted;
+            else if (policy == "full_access") state.policy = MaiConversationPermissionPolicy::FullAccess;
+            else if (!policy.is_null()) return result;
+            emit(std::move(state));
+            return result;
+        }
         if (kind == "model_configuration") {
             const auto& payload = envelope.at("payload");
             MaiConversationModelState state;

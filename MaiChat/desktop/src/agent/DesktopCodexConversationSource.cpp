@@ -43,6 +43,7 @@ MaiConversationCapabilities DesktopCodexConversationSource::capabilities() const
     result.questions = result.send && runtime_ && runtime_->supportsQuestions();
     result.approvals = result.send && runtime_ && runtime_->supportsApprovals();
     result.toolDetails = result.send && runtime_ && runtime_->supportsToolFields();
+    result.permissionSettings = result.send && runtime_ && runtime_->supportsPermissionSettings();
     result.modelSelection = result.send && runtime_ && runtime_->supportsModelConfiguration();
     return result;
 }
@@ -88,6 +89,13 @@ void DesktopCodexConversationSource::requestLiveControls() {
         runtime_->dispatch({{"command", "pending_questions"},
                             {"request_id", QString("pending-%1").arg(scope_.generation)},
                             {"thread_id", text(thread_)}});
+    // Query once per attachment. A saturated runtime cannot leave an old
+    // session's selection enabled or a permanent loading label.
+    if (runtime_ && handler_ && capabilities().permissionSettings &&
+        !runtime_->dispatch({{"command", "permission_policy"},
+                             {"request_id", QString("policy-%1").arg(scope_.generation)},
+                             {"thread_id", text(thread_)}}))
+        publish(MaiConversationPermissionState{{}, std::nullopt});
 }
 void DesktopCodexConversationSource::close() {
     Q_ASSERT(thread() == QThread::currentThread());
@@ -168,6 +176,15 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
                 request.insert("cursor",
                                value.cursor.empty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text(value.cursor)));
                 request.insert("limit", int(value.limit));
+            } else if constexpr (std::is_same_v<Body, MaiConversationPermissionSelect>) {
+                supported = capabilities().permissionSettings;
+                request.insert("command", "select_permission_policy");
+                switch (value.policy) {
+                    case MaiConversationPermissionPolicy::Ask: request.insert("policy", "ask"); break;
+                    case MaiConversationPermissionPolicy::Assisted: request.insert("policy", "assisted"); break;
+                    case MaiConversationPermissionPolicy::FullAccess: request.insert("policy", "full_access"); break;
+                    default: supported = false; break;
+                }
             } else if constexpr (std::is_same_v<Body, MaiConversationModelSelect>) {
                 supported = capabilities().modelSelection && !value.modelId.empty();
                 request.insert("command", "select_model");

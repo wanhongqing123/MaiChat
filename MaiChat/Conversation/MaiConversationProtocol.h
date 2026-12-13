@@ -35,6 +35,7 @@ struct MaiConversationCapabilities {
     bool questions = false;
     bool toolDetails = false;
     bool modelSelection = false;
+    bool permissionSettings = false;
 };
 
 enum class MaiConversationRole { User, Assistant, System };
@@ -89,6 +90,16 @@ struct MaiConversationHistoryRead {
     std::string cursor;
     unsigned limit = 40;
 };
+// Session settings and replies to individual approval prompts are independent.
+// A missing policy indicates an unrecognized or managed configuration.
+enum class MaiConversationPermissionPolicy { Ask, Assisted, FullAccess };
+struct MaiConversationPermissionSelect {
+    MaiConversationPermissionPolicy policy = MaiConversationPermissionPolicy::Ask;
+};
+struct MaiConversationPermissionState {
+    std::string requestId;
+    std::optional<MaiConversationPermissionPolicy> policy;
+};
 struct MaiConversationPermissionDecision {
     std::string permissionId;
     std::string choiceKey;
@@ -126,7 +137,7 @@ struct MaiConversationToolRead {
 using MaiConversationCommandBody =
     std::variant<MaiConversationSend, MaiConversationInterrupt, MaiConversationHistoryRead,
                  MaiConversationPermissionDecision, MaiConversationQuestionAnswer, MaiConversationToolRead,
-                 MaiConversationModelSelect>;
+                 MaiConversationModelSelect, MaiConversationPermissionSelect>;
 struct MaiConversationCommand {
     MaiConversationScope scope;
     // 由调用方稳定提供，重试必须复用；受理不是执行成功或轮次完成。
@@ -230,7 +241,8 @@ using MaiConversationEventBody = std::variant<
     MaiConversationCapabilities, MaiConversationMessage, MaiConversationTextDelta, MaiConversationMessageRemoved,
     MaiConversationHistoryResult, MaiConversationToolPage, MaiConversationApproval, MaiConversationQuestion,
     MaiConversationQuestionRemoved, MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
-    MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved, MaiConversationModelState>;
+    MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved, MaiConversationModelState,
+    MaiConversationPermissionState>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;

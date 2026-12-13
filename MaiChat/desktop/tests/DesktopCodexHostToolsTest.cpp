@@ -370,9 +370,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         panel->setSource(backend->source(thread), scope.identity);
         panel->show();
     }
+    std::optional<MaiConversationPermissionPolicy> selectedPolicy;
     MaiConversationApproval approval;
     bool approvalClosed = false, turnCanceled = false;
     const auto observe = [&](const MaiConversationEvent& e) {
+        if (const auto* state = std::get_if<MaiConversationPermissionState>(&e.body))
+            selectedPolicy = state->policy;
         if (const auto* value = std::get_if<MaiConversationApproval>(&e.body)) approval = *value;
         if (std::holds_alternative<MaiConversationApprovalRemoved>(e.body)) approvalClosed = true;
         if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&e.body))
@@ -380,6 +383,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     };
     source->open(scope, observe);
     QTRY_VERIFY(source->capabilities().send);
+    // Even unrestricted native execution cannot authorize account-side writes.
+    if (mode == "allow" && source->capabilities().permissionSettings) {
+        QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::Ask);
+        source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::FullAccess}});
+        QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::FullAccess);
+    }
     source->dispatch({scope, "owned-send", MaiConversationSend{"perform the owned tool"}});
     if (mode == "stop-running") {
         QTRY_VERIFY_WITH_TIMEOUT(fixture.cloudEntered.load(), 15000);

@@ -199,6 +199,10 @@ bool DesktopCodexRuntime::supportsLiveSnapshot() const {
 bool DesktopCodexRuntime::supportsToolFields() const {
     return state_ && !closing_ && state_->runtime && state_->runtime->supports(32);
 }
+// Older ABI3 modules can answer prompts without supporting session settings.
+bool DesktopCodexRuntime::supportsPermissionSettings() const {
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(512);
+}
 bool DesktopCodexRuntime::supportsApprovals() const {
     return state_ && !closing_ && state_->runtime && state_->runtime->supports(8);
 }
