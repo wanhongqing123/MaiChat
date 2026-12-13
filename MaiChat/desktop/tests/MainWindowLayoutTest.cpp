@@ -3380,10 +3380,11 @@ namespace {
 
 // 检查当前布局中的真实消息行；附件自己的时间保留，成功回执和其尾部空位必须一起消失。
 QString outgoingDeliveryRowProblem(MainWindow& window, bool failed) {
+    // The only fixture row precedes the trailing spacer. No leading history button remains.
     auto* layout = window.findChild<QVBoxLayout*>(QStringLiteral("messageLayout"));
-    if (!layout || layout->count() <= 1 || !layout->itemAt(1)->widget())
+    if (!layout || layout->count() <= 1 || !layout->itemAt(0)->widget())
         return QStringLiteral("No current outgoing message row");
-    auto* row = layout->itemAt(1)->widget();
+    auto* row = layout->itemAt(0)->widget();
     if (row->objectName() != QStringLiteral("messageRowOutgoing") || !row->isVisible())
         return QStringLiteral("Current outgoing message row is not visible");
     auto* bubble = row->findChild<QWidget*>(QStringLiteral("messageBubbleOutgoing"),
@@ -3485,7 +3486,7 @@ void MainWindowLayoutTest::outgoingDeliveryIndicatorsFollowStatusTransitions() {
 
     auto* layout = window.findChild<QVBoxLayout*>(QStringLiteral("messageLayout"));
     QVERIFY(layout && layout->count() > 1);
-    auto* indicator = layout->itemAt(1)->widget()->findChild<QLabel*>(QStringLiteral("messageStatusLabel"));
+    auto* indicator = layout->itemAt(0)->widget()->findChild<QLabel*>(QStringLiteral("messageStatusLabel"));
     QVERIFY(indicator != nullptr);
     QSignalSpy removed(indicator, &QObject::destroyed);
     // 模拟既有状态恢复入口确认成功；必须替换旧失败行，不能只把 ! 隐藏留下对象与空位。
