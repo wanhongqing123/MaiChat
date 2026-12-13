@@ -20,6 +20,7 @@ struct MaiConversationSessionInfo {
     std::string id;
     std::string title;
     std::string model;
+    std::int64_t updatedMillis = 0;  // Owner catalog time, never the last viewer read.
 };
 
 struct MaiConversationScope {

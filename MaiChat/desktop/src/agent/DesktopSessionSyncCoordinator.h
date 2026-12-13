@@ -21,6 +21,8 @@
 #include "auth/DesktopVideoCircleAccess.h"
 
 class AgentController;
+class DesktopCodexBackend;
+class DesktopCodexSyncHost;
 class DesktopSessionSyncHost;
 struct DesktopSessionRoom;
 struct MaiCloudDriveCancel;
@@ -39,6 +41,7 @@ public:
                                   QString deviceId = {}, QString deviceName = {});
     ~DesktopSessionSyncCoordinator() override;
 
+    void setCodexBackend(DesktopCodexBackend* backend);
     void start();
     void connectionReady();
     void connectionLost();
@@ -117,6 +120,9 @@ private:
     void restorePublishedRoomState(const QString& sessionId);
     void processBackfillPage();
 
+    friend class DesktopCodexSyncHost;
+    std::unique_ptr<DesktopCodexSyncHost> codex_;
+    bool connected_ = false;
     Requester requester_;
     AgentProvider agentProvider_;
     QPointer<AgentController> agent_;

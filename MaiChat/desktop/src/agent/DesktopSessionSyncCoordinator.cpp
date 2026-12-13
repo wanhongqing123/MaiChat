@@ -19,6 +19,8 @@
 
 #include "agent/AgentController.h"
 #include "agent/DesktopSessionSyncHost.h"
+#include "agent/DesktopCodexSyncHost.h"
+#include "agent/DesktopCodexBackend.h"
 #include "MaiQuestionTranscript.h"
 #include "agent/DesktopSessionAttachments.h"
 #include "MaiCloudDriveClient.h"
@@ -103,10 +105,13 @@ void DesktopSessionSyncCoordinator::start() {
 }
 
 void DesktopSessionSyncCoordinator::connectionReady() {
+    connected_ = true;
     if (started_) publishPresence();
 }
 
 void DesktopSessionSyncCoordinator::connectionLost() {
+    connected_ = false;
+    if (codex_) codex_->disconnected();
     pendingTaskEnvelopeIds_.clear();
     cancelImageWork();
     if (host_) host_->setImagePublicationScope({}, {}, {});
@@ -458,7 +463,19 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     return host_.get();
 }
 
+void DesktopSessionSyncCoordinator::setCodexBackend(DesktopCodexBackend* backend) {
+    if (codex_ && codex_->backend() == backend && backend) return;
+    codex_.reset();
+    if (!backend) return;
+    codex_ = std::make_unique<DesktopCodexSyncHost>(*this, *backend);
+    if (connected_ && started_) publishPresence();
+}
+
 void DesktopSessionSyncCoordinator::publishPresence() {
+    if (codex_) {
+        if (connected_ && started_) codex_->publishPresence();
+        return;
+    }
     DesktopSessionSyncHost* current = host();
     if (!current) return;
     const QJsonArray sessions = current->rootSessions();
@@ -562,6 +579,10 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     const QString fromLogin = envelope.value(QStringLiteral("from_login_session_id")).toString();
     if (id <= 0 || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
     DesktopSessionSyncHost* current = host();
+    if (kind == QStringLiteral("command") && codex_) {
+        if (connected_ && started_) codex_->handle(envelope);
+        return;
+    }
     if (!current && kind == QStringLiteral("command")) return;
     if (kind == QStringLiteral("command")) {
         const QJsonObject payload = envelope.value(QStringLiteral("payload")).toObject();
@@ -684,7 +705,7 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
         queuePayload(envelope.value(QStringLiteral("from_slot")).toString(),
                      envelope.value(QStringLiteral("from_login_session_id")).toString(), session,
                      QStringLiteral("event"), response);
-        scheduleSnapshot(session);
+        if (!codex_) scheduleSnapshot(session);
     }
     acknowledge(envelope.value(QStringLiteral("id")).toInt());
     if (isCurrentInput(envelope, inputCommandGeneration_)) {

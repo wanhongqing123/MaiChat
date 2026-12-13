@@ -4821,6 +4821,15 @@ void MainWindow::setMaiChatPasswordSetter(
   if (settingsPasswordButton_) settingsPasswordButton_->setEnabled(available);
 }
 
+void MainWindow::prepareDesktopSessionSync() {
+  if (!sessionSync_ || accountDisconnectPending_) return;
+  // A remote visit may start the owner, never change the local selection.
+  const bool starting = !codexBackend_;
+  ensureCodexBackend(false);
+  if (starting && contentStack_->currentWidget() != agentPage_) codexRestorePending_ = false;
+  if (codexBackend_) sessionSync_->setCodexBackend(codexBackend_);
+}
+
 void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordinator) {
   sessionSync_ = coordinator;
   if (!sessionSync_) return;
@@ -5393,6 +5402,7 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     codexOpenPending_ = false;
     codexRestorePending_ = false;
   });
+  if (sessionSync_) sessionSync_->setCodexBackend(codexBackend_);
   codexBackend_->start();
 }
 
@@ -5558,7 +5568,14 @@ void MainWindow::showRemotePage() {
 }
 
 void MainWindow::showAgentPage() {
+  const bool backgroundOwner = codexBackend_ && !codexOpenPending_ && agentPanelStack_ &&
+      agentPanelStack_->currentWidget() == codexStartPage_;
   ensureCodexBackend(false);
+  if (backgroundOwner) {
+    codexRestorePending_ = codexBackend_->sessions().empty();
+    if (!codexRestorePending_)
+      codexOpenPending_ = codexBackend_->resumeSession(QString::fromStdString(codexBackend_->sessions().front().id));
+  }
   contentStack_->setCurrentWidget(agentPage_);
   syncNavigationSelection();
 }

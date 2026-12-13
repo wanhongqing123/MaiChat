@@ -298,6 +298,12 @@ struct AIAssistantView: View {
                                 !model.busy && !model.isSubmitting && !model.changingModelSource,
                             canClear: model.selectedRemote == nil && !model.busy &&
                                 !model.selected.isEmpty,
+                            stopRemote: model.stoppableRemote.map { target in
+                                {
+                                    showActions = false
+                                    Task { await model.stopRemoteTurn(target) }
+                                }
+                            },
                             selectEffort: { selected in
                                 guard selected != model.settings.effectiveReasoningEffort else { return }
                                 Task { await model.selectReasoningEffort(selected) }
@@ -1418,6 +1424,7 @@ private struct AIActionPanel: View {
     let canChangeEffort: Bool
     let canChangeSettings: Bool
     let canClear: Bool
+    let stopRemote: (() -> Void)?
     let selectEffort: (String) -> Void
     let selectPolicy: (String) -> Void
     let selectModel: (String) -> Void
@@ -1503,8 +1510,13 @@ private struct AIActionPanel: View {
                 }
             }
             Divider().padding(.leading, 42)
-            action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
-                .disabled(!canClear)
+            if let stopRemote {
+                action("停止当前任务", "stop.circle", AppAppearance.danger, stopRemote)
+                    .accessibilityIdentifier("ai-stop-remote-turn")
+            } else {
+                action("清空当前对话", "trash", canClear ? AppAppearance.danger : AppAppearance.secondary, clear)
+                    .disabled(!canClear)
+            }
         }
     }
 

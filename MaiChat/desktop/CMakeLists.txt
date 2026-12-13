@@ -965,6 +965,8 @@ add_library(maichat_agent
   src/agent/DesktopAccountModelClient.cpp
   src/agent/DesktopCodexBackend.cpp
   src/agent/DesktopCodexBackend.h
+  src/agent/DesktopCodexSyncHost.cpp
+  src/agent/DesktopCodexSyncHost.h
   src/agent/DesktopCodexRuntime.cpp
   src/agent/DesktopCodexConversationSource.cpp
   src/agent/DesktopCodexConversationSource.h

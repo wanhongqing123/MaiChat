@@ -6316,6 +6316,23 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
+    // Capture both the original login and active turn. A delayed tap cannot
+    // follow a later selection or turn on the same machine.
+    var stoppableRemote: AIRemoteSession? {
+        guard let selectedRemote else { return nil }
+        return remoteSessions.first {
+            $0.id == selectedRemote.id && $0.loginSessionID == selectedRemote.loginSessionID &&
+            $0.online && $0.busy && !($0.turnId ?? "").isEmpty
+        }
+    }
+
+    func stopRemoteTurn(_ target: AIRemoteSession) async {
+        guard let current = stoppableRemote, current.id == target.id,
+              current.loginSessionID == target.loginSessionID,
+              let turn = current.turnId, turn == target.turnId else { return }
+        await action("stop", values: ["turnId": turn])
+    }
+
     func action(_ op: String, values: [String: String] = [:]) async {
         if selectedRemote == nil && ["stop", "delete", "clear"].contains(op) {
             IMSessionBindingCaptureRegistry.shared.revoke("takeover", sessionID: selected)

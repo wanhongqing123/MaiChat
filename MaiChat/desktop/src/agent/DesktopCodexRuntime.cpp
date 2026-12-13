@@ -199,6 +199,9 @@ bool DesktopCodexRuntime::supportsLiveSnapshot() const {
 bool DesktopCodexRuntime::supportsToolFields() const {
     return state_ && !closing_ && state_->runtime && state_->runtime->supports(32);
 }
+bool DesktopCodexRuntime::supportsSessionSync() const {
+    return state_ && !closing_ && state_->runtime && state_->runtime->supports(1024);
+}
 // Older ABI3 modules can answer prompts without supporting session settings.
 bool DesktopCodexRuntime::supportsPermissionSettings() const {
     return state_ && !closing_ && state_->runtime && state_->runtime->supports(512);
@@ -224,7 +227,9 @@ int DesktopCodexRuntime::submit(const QJsonObject& command) {
     // An observer may retire this QObject during the synchronous Stop signal.
     // Keep the portable owner local; its closing gate then rejects new work.
     const auto runtime = state_->runtime;
-    if (operation == "interrupt") emit aboutToInterrupt(command.value("thread_id").toString());
+    // Conditional remote Stop must pass Core's turn check before any host
+    // job is cancelled. Successful native cancellation closes its live waiter.
+    if (operation == "interrupt" && !command.contains("expected_turn_id")) emit aboutToInterrupt(command.value("thread_id").toString());
     return runtime->submitJson(std::string_view(bytes.constData(), std::size_t(bytes.size())), kind);
 }
 

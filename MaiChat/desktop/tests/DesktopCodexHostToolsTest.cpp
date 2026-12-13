@@ -1,3 +1,6 @@
+#include "agent/DesktopSessionSyncChannel.h"
+#include "agent/DesktopSessionAttachments.h"
+#include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopCodexBackend.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
@@ -219,6 +222,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     QTest::addColumn<QString>("mode");
     for (const auto& tool : MaiSharedToolService::accountToolNames())
         QTest::newRow(tool.c_str()) << QString::fromStdString(tool) << "allow";
+    if (qEnvironmentVariableIsSet("MAICHAT_OWNED_SYNC_UI"))
+        QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
+    QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
+    QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
     QTest::newRow("stop-before-approval") << "maichat_send_text" << "stop";
     QTest::newRow("reattach-pending-approval") << "maichat_send_text" << "reopen";
@@ -285,11 +292,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         }
         if (hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
-        if (index == 0) {
+        if (index == 0 || (mode == "phone-ui" && index == 2)) {
             const QJsonObject item{
                 {"type", "function_call"},
-                {"id", "owned-host-item"},
-                {"call_id", "owned-host-call"},
+                {"id", index == 0 ? "owned-host-item" : "owned-second-item"},
+                {"call_id", index == 0 ? "owned-host-call" : "owned-second-call"},
                 {"name", tool},
                 {"arguments", QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact))}};
             response.set_content(
@@ -342,7 +349,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                       {"model", QJsonObject{{"id", "owned-host-model"},
                                             {"wire_api", "responses"},
                                             {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)}}}};
-    auto backend = std::make_unique<DesktopCodexBackend>(std::move(config));
+    auto backend = std::make_unique<DesktopCodexBackend>(config);
     const auto cleanup = qScopeGuard([&] {
         backend.reset();
         QElapsedTimer timer;
@@ -356,6 +363,169 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QSignalSpy sessions(backend.get(), &DesktopCodexBackend::sessionReady);
     backend->start();
     QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
+    if (mode == "phone-ui") {
+        // Optional paired simulator case. The loopback account fixture owns
+        // both peers and passes its ephemeral Mac credential over stdin.
+        QFile input;
+        QVERIFY(input.open(stdin, QIODevice::ReadOnly));
+        const auto fixtureConfig = QJsonDocument::fromJson(input.readLine()).object();
+        const auto ca = QByteArray::fromBase64(fixtureConfig.value("ca").toString().toLatin1());
+        const auto token = fixtureConfig.value("token").toString();
+        QVERIFY(!token.isEmpty() && !ca.isEmpty());
+        DesktopSessionSyncChannel channel(QUrl("wss://127.0.0.1:18191/v1/session-sync/ws"),
+                                          [token] { return token; }, nullptr, ca);
+        DesktopSessionSyncCoordinator sync(
+            [&](const auto& path, const auto& method, const auto& body, auto completion) {
+                channel.request(path, method, body, std::move(completion));
+            }, [] { return nullptr; }, nullptr, "localmacfixture", "测试 Mac");
+        sync.setCodexBackend(backend.get());
+        channel.setConnectedHandler([&] { sync.connectionReady(); });
+        channel.setDisconnectedHandler([&] { sync.connectionLost(); });
+        channel.setInboxHandler([&](const QJsonArray& inbox) { sync.acceptInbox(inbox); });
+        sync.start();
+        channel.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!sync.localRoom("test").login.isEmpty(), 10000);
+        qInfo() << "Owned desktop online";
+        QElapsedTimer timeout;
+        timeout.start();
+        while (!sawResult.load() && timeout.elapsed() < 180000) QTest::qWait(50);
+        QVERIFY(sawResult.load());
+        QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 30000);
+        QTest::qWait(8000);
+        QVERIFY(!fixture.fake->lastText().isEmpty());
+        QCOMPARE(requests.load(), 3);  // Stopped before the second protected call.
+        QVERIFY(sessions.isEmpty());
+        return;
+    }
+    if (mode.startsWith("sync")) {
+        // The mobile protocol goes through the ordinary coordinator; only
+        // account transport, local model and the recipient are owned fixtures.
+        QHash<QString, QJsonObject> results, rooms, messages;
+        QSet<QString> listed;
+        int deleted = 0;
+        DesktopSessionSyncCoordinator sync(
+            [&](const QString& path, const QByteArray&, const QJsonObject& body,
+                DesktopSessionSyncCoordinator::Completion completion) {
+                if (path == "session-sync/presence") {
+                    listed.clear();
+                    for (const auto& row : body.value("sessions").toArray())
+                        listed.insert(row.toObject().value("id").toString());
+                    return completion({{"login_session_id", "owned-login"}}, {});
+                }
+                if (path == "session-sync/room-delete") ++deleted;
+                if (path == "session-sync/send") {
+                    auto packet = body.value("payload").toObject();
+                    if (packet.contains("data_base64"))
+                        packet = QJsonDocument::fromJson(QByteArray::fromBase64(packet.value("data_base64")
+                            .toString().toLatin1())).object();
+                    results.insert(packet.value("command_id").toString(), packet.value("result").toObject());
+                }
+                if (path == "session-sync/publish") {
+                    const auto thread = body.value("session_id").toString();
+                    QVERIFY(listed.contains(thread));
+                    rooms.insert(thread, body);
+                    for (const auto& row : body.value("messages").toArray())
+                        messages.insert(row.toObject().value("id").toString(), row.toObject());
+                }
+                completion({}, {});
+            }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
+        int serial = 0;
+        const auto issue = [&](const QString& thread, QJsonObject payload) {
+            const auto id = QString("command-%1").arg(++serial);
+            sync.acceptInbox({QJsonObject{{"kind", "command"}, {"session_id", thread}, {"id", serial},
+                {"client_message_id", id}, {"from_slot", "ios_phone"}, {"from_login_session_id", "phone"},
+                {"payload", payload}}});
+            return id;
+        };
+        const auto start = [&] { return issue("session_lifecycle", {{"action", "session_create"}}); };
+        sync.setCodexBackend(backend.get());
+        sync.start();
+        sync.connectionReady();
+        QTRY_COMPARE_WITH_TIMEOUT(sync.localRoom("test").login, QString("owned-login"), 5000);
+        const auto creation = start();
+        QTRY_VERIFY_WITH_TIMEOUT(results.value(creation).value("ok").toBool(), 10000);
+        const QString id = results.value(creation).value("session_id").toString();
+        QTRY_VERIFY(listed.contains(id));
+        QVERIFY(sessions.isEmpty());
+        const auto model = issue(id, {{"action", "get_session"}});
+        QTRY_COMPARE(results.value(model).value("model").toString(), QString("owned-host-model"));
+        const QJsonObject prompt{{"action", "prompt"}, {"requestId", "owned-phone-input"},
+                                 {"text", "perform the owned tool"}, {"quoteMessageId", ""}};
+        const auto send = issue(id, prompt);
+        QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(id).value("permissions").toArray().isEmpty(), 15000);
+        const auto turn = rooms.value(id).value("turnId").toString();
+        QVERIFY(!turn.isEmpty());
+        const auto permission = rooms.value(id).value("permissions").toArray().first().toObject().value("id").toString();
+        QVERIFY(!permission.isEmpty());
+        QTRY_VERIFY(results.value(send).value("ok").toBool());
+        const auto canonical = results.value(send).value("user_message_id").toString();
+        QTRY_VERIFY(messages.contains(canonical));
+        QCOMPARE(messages.value(canonical).value("role").toString(), QString("user"));
+        const auto duplicate = issue(id, prompt);
+        QTRY_COMPARE(results.value(duplicate).value("user_message_id").toString(), canonical);
+        QCOMPARE(requests.load(), 1);
+        const auto late = issue(id, {{"action", "stop"}, {"turnId", "obsolete"}});
+        QTRY_VERIFY(results.contains(late));
+        QVERIFY(!results.value(late).value("ok").toBool());
+        QVERIFY(fixture.fake->lastText().isEmpty());
+        const auto second = start();
+        QTRY_VERIFY(results.value(second).value("ok").toBool());
+        const QString other = results.value(second).value("session_id").toString();
+        QTRY_VERIFY(listed.contains(other));
+        const QJsonObject approve{{"action", "permission"}, {"id", permission}, {"decision", "approved"}};
+        const auto wrong = issue(other, approve);
+        QTRY_VERIFY(results.contains(wrong));
+        QVERIFY(!results.value(wrong).value("ok").toBool());
+        const bool stop = mode == "sync-stop";
+        const auto control = issue(id, stop ? QJsonObject{{"action", "stop"}, {"turnId", turn}} : approve);
+        QTRY_VERIFY_WITH_TIMEOUT(results.value(control).value("ok").toBool(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(id).value("busy").toBool(), 10000);
+        QTRY_VERIFY(rooms.value(id).value("permissions").toArray().isEmpty());
+        if (stop) {
+            QVERIFY(fixture.fake->lastText().isEmpty());
+            QCOMPARE(requests.load(), 1);
+        } else {
+            QTRY_VERIFY(sawResult.load());
+            QTRY_VERIFY(!fixture.fake->lastText().isEmpty());
+            const auto received = [&] {
+                for (const auto& row : std::as_const(messages))
+                    if (QJsonDocument(row).toJson().contains("owned-host-finished")) return true;
+                return false;
+            };
+            QTRY_VERIFY(received());
+            const auto liveKeys = messages.keys();
+            sync.connectionLost();
+            messages.clear();
+            sync.connectionReady();
+            QTRY_VERIFY_WITH_TIMEOUT(received() && messages.contains(canonical), 10000);
+            for (const auto& key : messages.keys()) QVERIFY(liveKeys.contains(key));
+            // Restart the account owner with no open views. Reading history
+            // must not resume an executor. An explicit command may resume it.
+            sync.connectionLost();
+            sync.setCodexBackend(nullptr);
+            backend.reset();
+            QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+            messages.clear();
+            listed.clear();
+            backend = std::make_unique<DesktopCodexBackend>(config);
+            QSignalSpy foreground(backend.get(), &DesktopCodexBackend::sessionReady);
+            sync.setCodexBackend(backend.get());
+            sync.connectionReady();
+            backend->start();
+            QTRY_VERIFY_WITH_TIMEOUT(listed.contains(id) && received() && messages.contains(canonical), 15000);
+            const auto get = issue(id, {{"action", "get_session"}});
+            QTRY_COMPARE_WITH_TIMEOUT(results.value(get).value("model").toString(), QString("owned-host-model"), 10000);
+            QVERIFY(foreground.isEmpty());
+            sameOwner.store(false);
+            const auto revoked = issue(id, prompt);
+            QCoreApplication::processEvents();
+            QVERIFY(!results.contains(revoked));
+            QCOMPARE(requests.load(), 2);
+        }
+        QCOMPARE(deleted, 0);
+        QVERIFY(sessions.isEmpty());
+        return;
+    }
     QVERIFY(backend->createSession());
     QTRY_VERIFY_WITH_TIMEOUT(!sessions.empty(), 15000);
     const auto thread = sessions.front().front().toString();

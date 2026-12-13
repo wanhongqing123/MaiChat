@@ -311,6 +311,12 @@ void DesktopCodexConversationSource::parseNext() {
                 parseNext();
             });
     watcher->setFuture(QtConcurrent::run([bytes = std::move(bytes), scope] {
-        return maiProjectCodexConversationEvent(scope, std::string_view(bytes.constData(), std::size_t(bytes.size())));
+        auto events = maiProjectCodexConversationEvent(scope, std::string_view(bytes.constData(), std::size_t(bytes.size())));
+        // Background history failures belong to the owner, not the active editor.
+        if (!events.empty()) {
+            if (const auto* failure = std::get_if<MaiConversationFailure>(&events.front().body);
+                failure && failure->requestId.rfind("sync-", 0) == 0) events.clear();
+        }
+        return events;
     }));
 }

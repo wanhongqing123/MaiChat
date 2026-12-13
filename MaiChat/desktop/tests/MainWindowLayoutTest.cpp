@@ -2776,6 +2776,20 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     window.resize(1160, 820);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
+    // The production connection prepares the owner while the IM tab is
+    // still selected. Directory publication cannot depend on opening Creator.
+    int published = -1;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/presence") published = body.value("sessions").toArray().size();
+            done({{"login_session_id", "owned-login"}}, {});
+        }, [] { return nullptr; }, nullptr, "owned-device", "Owned Mac");
+    window.setSessionSyncCoordinator(&sync);
+    sync.start();
+    window.prepareDesktopSessionSync();
+    sync.connectionReady();
+    QTRY_COMPARE_WITH_TIMEOUT(published, 0, 15000);
     window.findChild<QPushButton*>("agentNavButton")->click();
     auto* backend = window.findChild<DesktopCodexBackend*>();
     auto* source = window.findChild<ConversationSourceView*>();
@@ -2840,6 +2854,8 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     }
     QTRY_COMPARE_WITH_TIMEOUT(source->identity().conversationId, first.conversationId, 15000);
     QCOMPARE(editor->toPlainText(), QStringLiteral("owned draft"));
+    QTRY_COMPARE_WITH_TIMEOUT(published, 2, 5000);
+    window.setSessionSyncCoordinator(nullptr);
     QTRY_VERIFY_WITH_TIMEOUT(policy->isEnabled() && assisted->isChecked(), 10000);
     QVERIFY(!window.findChild<AgentController*>());
     QVERIFY(!QFileInfo::exists(agentDatabasePath(owner)));

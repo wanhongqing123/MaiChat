@@ -371,7 +371,7 @@ int main(int argc, char* argv[]) {
                 DesktopSessionSyncCoordinator::Completion completion) {
             sessionChannel.request(path, method, body, std::move(completion));
         },
-        // This desktop consumes remote catalogs without hosting old MaiAgent IDs.
+        // No legacy MaiAgent owner. Bind the account Codex backend on authenticated connect.
         []() -> AgentController* { return nullptr; });
     sessionChannel.setCatalogHandler([&sessionSync](const QJsonArray& sessions) {
         sessionSync.acceptCatalog(sessions);
@@ -382,7 +382,10 @@ int main(int argc, char* argv[]) {
     sessionChannel.setInboxHandler([&sessionSync](const QJsonArray& messages) {
         sessionSync.acceptInbox(messages);
     });
-    sessionChannel.setConnectedHandler([&sessionSync] { sessionSync.connectionReady(); });
+    sessionChannel.setConnectedHandler([&sessionSync, &window] {
+        window.prepareDesktopSessionSync();
+        sessionSync.connectionReady();
+    });
     sessionChannel.setDisconnectedHandler([&sessionSync] { sessionSync.connectionLost(); });
     window.setSessionSyncCoordinator(&sessionSync);
     if (!smokeMode) {

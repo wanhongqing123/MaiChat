@@ -47,13 +47,20 @@ public:
     QString configuredModel() const;
 
 signals:
+    // A single ordered projection for the authenticated owner. Passive reads
+    // never activate a local view or change its selected thread.
+    void syncEvent(const QString& thread, const QString& kind, const QString& request,
+                   const std::vector<MaiConversationEvent>& events);
     void readyChanged(bool ready);
     void sessionsChanged();
     void sessionReady(const QString& originalThreadId);
     void failed(const QString& code);
 
 private:
+    friend class DesktopCodexSyncHost;
     struct Metadata;
+    bool catalogLoaded_ = false;
+    bool observingSync_ = false;
     Configuration configuration_;
     std::unique_ptr<DesktopCodexRuntime> runtime_;
     std::vector<MaiConversationSessionInfo> sessions_;

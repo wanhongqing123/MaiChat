@@ -2,18 +2,21 @@
 #include "agent/DesktopCodexConversationSource.h"
 #include <QFutureWatcher>
 #include <QDir>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
 #include <QtConcurrent>
 #include <QTimer>
 #include "MaiThread.h"
+#include "MaiCodexConversationProjection.h"
 
 struct DesktopCodexBackend::Metadata {
     QString kind, request, thread, error, cursor, eventType, model, title;
     std::vector<MaiConversationSessionInfo> sessions;
     QJsonObject tool;
     QString toolId;
+    std::vector<MaiConversationEvent> events;
 };
 namespace {
 QString requestId() {
@@ -189,12 +192,17 @@ void DesktopCodexBackend::parseNext() {
         if (!failed_) apply(std::move(metadata));
         if (guard) parseNext();
     });
-    watcher->setFuture(QtConcurrent::run([event = std::move(event)] {
+    watcher->setFuture(QtConcurrent::run([event = std::move(event), sync = observingSync_, account = account()] {
         Metadata result;
         const auto value = QJsonDocument::fromJson(event).object();
         result.kind = value.value("kind").toString();
         result.request = value.value("request_id").toString();
         result.thread = value.value("thread_id").toString();
+        if (sync && !result.thread.isEmpty() &&
+            (result.kind != "history_page" || result.request.startsWith("sync-"))) {
+            MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
+            result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
+        }
         if (result.kind == "session_started") {
             const auto payload = value.value("payload").toObject();
             result.model = payload.value("model").toString();
@@ -213,13 +221,18 @@ void DesktopCodexBackend::parseNext() {
                 const auto entry = row.toObject();
                 result.sessions.push_back({entry.value("id").toString().toStdString(),
                                            entry.value("title").toString().toStdString(),
-                                           entry.value("model").toString().toStdString()});
+                                           entry.value("model").toString().toStdString(), entry.value("updated_at_ms").toInteger()});
             }
         }
         return result;
     }));
 }
 void DesktopCodexBackend::apply(Metadata value) {
+    if (observingSync_) {
+        QPointer<DesktopCodexBackend> guard(this);
+        emit syncEvent(value.thread, value.kind, value.request, value.events);
+        if (!guard) return;
+    }
     if (value.kind == "host_tool_request") {
         startHostTool(value.thread, value.tool);
     } else if (value.kind == "host_tool_closed") {
@@ -234,14 +247,16 @@ void DesktopCodexBackend::apply(Metadata value) {
         QPointer<DesktopCodexBackend> guard(this);
         emit readyChanged(true);
         if (guard) refreshCatalog();
-    } else if (value.kind == "session_started" && value.request == pendingSessionRequest_) {
-        pendingSessionRequest_.clear();
+    } else if (value.kind == "session_started" &&
+               (value.request == pendingSessionRequest_ || value.request.startsWith("sync-"))) {
+        const bool local = value.request == pendingSessionRequest_;
+        if (local) pendingSessionRequest_.clear();
         bool known = false;
         for (const auto& session : liveSessions_) known |= session.id == value.thread.toStdString();
         if (!known)
-            liveSessions_.push_back({value.thread.toStdString(), value.title.toStdString(), value.model.toStdString()});
+            liveSessions_.push_back({value.thread.toStdString(), value.title.toStdString(), value.model.toStdString(), QDateTime::currentMSecsSinceEpoch()});
         QPointer<DesktopCodexBackend> guard(this);
-        emit sessionReady(value.thread);
+        if (local) emit sessionReady(value.thread);
         if (guard) refreshCatalog();
     } else if (value.kind == "catalog" && value.request == catalogRequest_) {
         // Uncommitted empty threads still exist in the real manager. Keep their
@@ -263,6 +278,7 @@ void DesktopCodexBackend::apply(Metadata value) {
             for (const auto& previous : sessions_) known |= previous.id == session.id;
             if (!known) sessions_.push_back(session);
         }
+        catalogLoaded_ = true;
         catalogCursor_ = value.cursor;
         catalogRequest_.clear();
         QPointer<DesktopCodexBackend> guard(this);

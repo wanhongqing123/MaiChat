@@ -265,6 +265,11 @@ async function start() {
   if (login.statusCode !== 200) throw new Error('Could not log in fake Mac');
   macToken = login.body.access_token;
   const server = http.createServer(async (request, response) => {
+    if (request.url === '/test/desktop-owner' && process.env.MAICHAT_OWNED_SYNC_UI) {
+      response.writeHead(200);
+      response.end('paired');
+      return;
+    }
     if (request.url.startsWith('/test/mac-input-control')) {
       const query = new URL(request.url, 'http://localhost').searchParams;
       holdInputReceipts = query.get('hold') === '1';
@@ -545,6 +550,16 @@ async function start() {
       send(result.statusCode, result.body, result.headers);
     });
   await new Promise(resolve => circleServer.listen(circlePort, '127.0.0.1', resolve));
+  // Optional real Qt/Codex owner in place of the scripted Mac. Only the
+  // local, disposable fixture credential crosses this anonymous pipe.
+  if (process.env.MAICHAT_OWNED_SYNC_UI) {
+    const owner = require('node:child_process').spawn(process.env.MAICHAT_OWNED_SYNC_UI,
+      ['originalDynamicCallThroughSharedTools:phone-ui-owner'], { stdio: ['pipe', 'inherit', 'inherit'] });
+    owner.stdin.end(JSON.stringify({ token: macToken, ca: certificate.toString('base64') }) + '\n');
+    owner.once('error', () => process.exit(1));
+    owner.once('exit', code => process.exit(code ?? 1));
+    return;
+  }
   const present = await call(macToken, 'POST', '/v1/session-sync/presence', {
     device_id: 'localmacfixture', name: '测试 Mac',
     sessions: macSessions

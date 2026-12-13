@@ -47,6 +47,7 @@ public:
     bool supportsQuestions() const;
     bool supportsLiveSnapshot() const;
     bool supportsApprovals() const;
+    bool supportsSessionSync() const;
     bool supportsPermissionSettings() const;
     bool supportsToolFields() const;
     // Detach consumers/cancel host acquisition immediately, then poll native

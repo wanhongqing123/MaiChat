@@ -3668,6 +3668,76 @@ final class AIAssistantUITests: XCTestCase {
         add(recovered)
     }
 
+    @MainActor func testDesktopCodexSessionAcrossDevices() async throws {
+        continueAfterFailure = false
+        guard let reply = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18190/test/desktop-owner")!),
+              (reply.1 as? HTTPURLResponse)?.statusCode == 200 else {
+            throw XCTSkip("Requires the paired native desktop fixture")
+        }
+        let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
+        guard let probe = try? await URLSession.shared.data(from: statusURL),
+              (probe.1 as? HTTPURLResponse)?.statusCode == 200 else {
+            throw XCTSkip("需要本机 Session 同步测试服务")
+        }
+        let (certificate, _) = try await URLSession.shared.data(from:
+            URL(string: "http://127.0.0.1:18190/test/cert")!)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93)).tap()
+        XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
+        let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
+        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        let drawer = app.scrollViews["ai-session-drawer"]
+        let create = app.buttons["ai-remote-create-mac:localmacfixture"]
+        for _ in 0..<8 where !create.isHittable { drawer.swipeUp() }
+        XCTAssertTrue(create.waitForExistence(timeout: 30),
+                      "在线 Mac 的设备标题应提供远端新建入口")
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "remote-session-create-entry"
+        before.lifetime = .keepAlways
+        add(before)
+        create.tap()
+        let composer = app.textViews["ai-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 15))
+        composer.tap()
+        composer.typeText("perform the owned tool\n")
+        let approve = app.buttons["允许一次"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 25))
+        app.buttons["更多"].firstMatch.tap()
+        let stop = app.buttons["ai-stop-remote-turn"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        let menu = XCTAttachment(screenshot: app.screenshot())
+        menu.name = "remote-codex-approval-menu"
+        menu.lifetime = .keepAlways
+        add(menu)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.44)).tap()
+        approve.tap()
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "owned-host-finished")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        let result = XCTAttachment(screenshot: app.screenshot())
+        result.name = "remote-codex-answer"
+        result.lifetime = .keepAlways
+        add(result)
+
+        // A second protected call lets us exercise Stop without granting it.
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("second owned request\n")
+        XCTAssertTrue(approve.waitForExistence(timeout: 15))
+        app.buttons["更多"].firstMatch.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(answer.exists)
+    }
+
     @MainActor func testRemoteSessionCanBeCreatedAndDeletedOnFakeMac() async throws {
         let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
         guard let probe = try? await URLSession.shared.data(from: statusURL),

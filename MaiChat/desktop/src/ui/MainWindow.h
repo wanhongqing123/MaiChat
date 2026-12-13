@@ -140,6 +140,7 @@ public:
     void setMaiChatPasswordSetter(
         std::function<void(const QString&, std::function<void(const QString&)>)> setter,
         std::function<QString()> sessionIdentity);
+    void prepareDesktopSessionSync();
     void setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordinator);
     // IM、创作中心和视频圈共用独立顶层窗口，不改变原页面布局与会话状态。
     bool openVideoWindow(const QString& path, const QStringList& playlist = {},
