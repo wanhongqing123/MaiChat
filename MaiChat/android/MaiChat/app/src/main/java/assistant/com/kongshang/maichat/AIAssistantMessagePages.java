@@ -3,6 +3,7 @@ package com.kongshang.maichat;
 
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -12,6 +13,8 @@ final class AIAssistantMessagePages {
     static final int LATEST_LIMIT = 8;
     static final int OLDER_LIMIT = 20;
     static final int REMOTE_OLDER_LIMIT = 8;
+    // Desktop history cursors contain a timestamp, role and digest, never a turn ID.
+    private static final Pattern DESKTOP_DISPLAY_ID = Pattern.compile("cx[0-9]{16}_[01]_[a-f0-9]{64}");
     static final class Ticket {
         final String owner, before;
         final long generation;
@@ -24,7 +27,7 @@ final class AIAssistantMessagePages {
     private String oldestPageCursor = "";
     // These fences belong to this exact selected owner/login/session, never to
     // a message's completion flag or a different device's wall clock.
-    private String ownerIdleThroughAssistant = "";
+    private String ownerIdleThroughTurn = "";
     private long acceptedMailboxEnvelope;
     private long generation, revision;
     private boolean initialized, hasOlder, loading, olderVisited;
@@ -57,7 +60,7 @@ final class AIAssistantMessagePages {
         generation++; initialized = false; hasOlder = false; loading = false; olderVisited = false; pending = null;
         loaded.clear(); encoded.clear(); displayUpdates.clear(); displayEncoded.clear();
         oldestPageCursor = "";
-        ownerIdleThroughAssistant = ""; acceptedMailboxEnvelope = 0;
+        ownerIdleThroughTurn = ""; acceptedMailboxEnvelope = 0;
     }
     boolean admitMailboxEnvelope(long envelope) {
         if (envelope <= 0) return true; // Legacy local fixture/transport without an inbox receipt.
@@ -66,13 +69,21 @@ final class AIAssistantMessagePages {
         return true;
     }
     boolean isConfirmedEndedTurn(String initialTurn) {
-        return !initialTurn.isEmpty() && !ownerIdleThroughAssistant.isEmpty()
-            && initialTurn.compareTo(ownerIdleThroughAssistant) <= 0;
+        return !initialTurn.isEmpty() && !ownerIdleThroughTurn.isEmpty()
+            && initialTurn.compareTo(ownerIdleThroughTurn) <= 0;
+    }
+    // Sorted history display IDs and native execution IDs can have different
+    // namespaces. Legacy MaiAgent turns use the first assistant ID directly.
+    private static String ownerTurn(JSONObject row) {
+        Object turn = row.opt("turnId");
+        if (turn instanceof String && !((String) turn).isEmpty()) return (String) turn;
+        String id = row.optString("id");
+        return DESKTOP_DISPLAY_ID.matcher(id).matches() ? "" : id;
     }
     void observeOwnerIdle(JSONArray acceptedMessages) {
         // Called only after accepting explicit owner busy=false/turnId="".
-        // Core creates each new initial assistant at turn start with monotonic IDs;
-        // steering segments may finish earlier and never call this method themselves.
+        // Compare display IDs only to locate the latest row. Its execution
+        // identity is the only value allowed to advance the completed turn.
         if (acceptedMessages == null) return;
         JSONObject latest = null;
         for (int i = 0; i < acceptedMessages.length(); i++) {
@@ -85,8 +96,8 @@ final class AIAssistantMessagePages {
         if (latest == null || latest.optBoolean("active")) return;
         for (JSONObject part : partMap(latest).values())
             if (part.optString("kind").equals("tool") && toolPhase(part.optString("state")) < 2) return;
-        if (latest.optString("id").compareTo(ownerIdleThroughAssistant) > 0)
-            ownerIdleThroughAssistant = latest.optString("id");
+        String ended = ownerTurn(latest);
+        if (ended.compareTo(ownerIdleThroughTurn) > 0) ownerIdleThroughTurn = ended;
     }
     boolean matches(Ticket ticket) {
         return ticket != null && owner.equals(ticket.owner) && generation == ticket.generation;
@@ -136,7 +147,7 @@ final class AIAssistantMessagePages {
     // 到达先后不是数据版本。迟到 history 可带来真正更新的完成态，也可带来旧进度。
     // 只在最新 assistant 窗口存在因果进展时采纳其运行态；从不凭单段 completed 推整轮 idle。
     boolean initialHistoryAdvancesCurrent(JSONObject snapshot, String activeTurn) {
-        String latestAssistant = "", incomingAssistant = "";
+        String latestAssistant = "", incomingTurn = "";
         for (JSONObject row : loaded.values())
             if (row.optString("role").equals("assistant") && row.optString("id").compareTo(latestAssistant) > 0)
                 latestAssistant = row.optString("id");
@@ -153,7 +164,8 @@ final class AIAssistantMessagePages {
                 int progression = known == null ? 1 : messageProgression(row, known);
                 if (progression < 0) return false;
                 if (!row.optString("role").equals("assistant")) continue;
-                if (id.compareTo(incomingAssistant) > 0) incomingAssistant = id;
+                String turn = ownerTurn(row);
+                if (turn.compareTo(incomingTurn) > 0) incomingTurn = turn;
                 if (id.compareTo(latestAssistant) > 0 || id.equals(latestAssistant) && progression > 0)
                     advances = true;
                 // 明确的 owner idle + 相同最新终结段才是确认；仍保护目录先公布、正文未到的新 turn。
@@ -161,7 +173,7 @@ final class AIAssistantMessagePages {
                     && row.optLong("completed") > 0 && !row.optBoolean("active")) advances = true;
             }
         }
-        return advances && (activeTurn.isEmpty() || incomingAssistant.compareTo(activeTurn) >= 0);
+        return advances && (activeTurn.isEmpty() || incomingTurn.compareTo(activeTurn) >= 0);
     }
     private JSONObject known(String id) {
         JSONObject row = loaded.get(id);
