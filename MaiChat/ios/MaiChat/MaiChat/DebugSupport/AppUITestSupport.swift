@@ -360,7 +360,7 @@ private enum IMToolTimelineUITestFixture {
 
     static func messages(owner: String) -> [RemoteIMMessage] {
         guard isEnabled else { return [] }
-        // 40 条样本沿用正常会话的 36 条可见窗口；只有用户展开摘要才请求补齐 run。
+        // 40 条工具跨越普通分页窗口，折叠后不足一屏会自动补页，详情由用户展开。
         let runNumbers = usesLargeRun ? Array(101...140) : [1, 2, 3]
         var result = runNumbers.enumerated().compactMap { index, number in
             card(number: number, owner: owner, peer: peer, second: Double(1000 + index))

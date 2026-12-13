@@ -269,6 +269,8 @@ struct ConversationMessageView: View {
                     ToolDisclosureIndicator(expanded: toolState.showsDetails, identifier: "conversation-tool-chevron-" + value.id)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("conversation-tool-" + value.id)
+                .accessibilityLabel(tool.name + "，" + tool.status)
+                .accessibilityValue(toolState.showsDetails ? "expanded" : "collapsed")
             if tool.incomplete { Text("记录不完整，部分事件可能尚未送达").font(AppTypography.metadata) }
             if tool.truncated { Text("输出已截断，仅显示已保留内容").font(AppTypography.metadata) }
             if toolState.showsDetails {

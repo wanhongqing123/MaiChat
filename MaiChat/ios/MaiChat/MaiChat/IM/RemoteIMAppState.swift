@@ -540,6 +540,12 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
     var selectedGroupID: String? { chatState.selectedGroupID }
 
 #if DEBUG && targetEnvironment(simulator)
+    func showOwnedHistoryActivity() {
+        guard chatState.ownerUserID == "im-layout-test" else { return }
+        activityByUserID["im-test-peer"] = RemoteIMActivitySignal(
+            activityID: "owned-task", kind: .machineWorking, active: true, ttlMilliseconds: 30000)
+    }
+
     func receiveOwnedHistoryIncomingForUITest() async {
         guard ProcessInfo.processInfo.environment["MAICHAT_IM_REVERSE_INCOMING"] == "1",
               chatState.ownerUserID == "im-layout-test" else { return }

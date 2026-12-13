@@ -26,6 +26,13 @@ final class MySettingsUITests: XCTestCase {
             app.terminate()
         }
     }
+    // The shared row identifies fields by original tool key, independently of
+    // the UI message UUID. Match the fixture item within that key.
+    @MainActor private func toolField(_ app: XCUIApplication, _ kind: String, _ number: Int) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@",
+            "tool-detail-text-" + kind + "-", "\"owned-item-\(number)\"")).firstMatch
+    }
+
     @MainActor func testIMStructuredToolParametersWorkingDirectoryAndOutput() {
         continueAfterFailure = false
         let app = launchIMToolTimelineFixture(structuredArguments: true)
@@ -35,18 +42,18 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 10))
         bringIMToolElementIntoView(group, app: app, towardTop: true)
         group.tap()
-        let card = app.buttons["im-tool-card-" + id]
+        let card = app.buttons["conversation-tool-" + id]
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         XCTAssertEqual(card.label, "file_read，已完成")
         bringIMToolElementIntoView(card, app: app, towardTop: true)
         card.tap()
-        let input = app.staticTexts["im-tool-input-" + id]
+        let input = toolField(app, "input", 1)
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertTrue(input.label.contains("/owned/input.txt"))
         XCTAssertTrue(input.label.contains("false"))
         XCTAssertTrue(input.label.contains("owned-b"))
-        XCTAssertEqual(app.staticTexts["im-tool-cwd-" + id].label, "/owned/workspace")
-        XCTAssertTrue(app.staticTexts["im-tool-output-" + id].exists)
+        XCTAssertEqual(toolField(app, "workingDirectory", 1).label, "/owned/workspace")
+        XCTAssertTrue(toolField(app, "output", 1).exists)
         capture(app, "im-structured-parameters-cwd-output")
     }
 
@@ -59,20 +66,21 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 10))
         bringIMToolElementIntoView(group, app: app, towardTop: true)
         group.tap()
-        let header = app.buttons["im-tool-card-" + id]
+        let header = app.buttons["conversation-tool-" + id]
         XCTAssertTrue(header.waitForExistence(timeout: 5))
         capture(app, "im-long-command-compact-tool-heading")
         XCTAssertEqual(header.label, "shell，已完成", "卡片标题只能是工具名和状态，不能重复命令原文")
-        XCTAssertGreaterThanOrEqual(header.frame.height, 44)
+        // Accessibility converts screen coordinates to doubles (44 may be 43.99999999999997).
+        XCTAssertGreaterThanOrEqual(header.frame.height + 1e-9, 44)
         XCTAssertLessThanOrEqual(header.frame.height, 60, "长脚本不能撑高标题")
-        XCTAssertFalse(app.staticTexts["im-tool-command-" + id].exists)
+        XCTAssertFalse(toolField(app, "input", 1).exists)
         bringIMToolElementIntoView(header, app: app, towardTop: true)
         header.tap()
-        let command = app.staticTexts["im-tool-command-" + id]
+        let command = toolField(app, "input", 1)
         XCTAssertTrue(command.waitForExistence(timeout: 5))
         XCTAssertTrue(command.label.contains("OWNED_LONG_COMMAND_START"))
         XCTAssertTrue(command.label.contains("OWNED_LONG_COMMAND_END"), "详情必须保留完整命令")
-        XCTAssertEqual(app.staticTexts.matching(identifier: "im-tool-command-" + id).count, 1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED_LONG_COMMAND_START")).count, 1)
         XCTAssertFalse(app.staticTexts["命令原文"].exists)
         XCTAssertEqual(header.label, "shell，已完成")
         XCTAssertLessThanOrEqual(header.frame.height, 60)
@@ -87,20 +95,16 @@ final class MySettingsUITests: XCTestCase {
         let quotedID = "6D672901-0000-4000-8000-000000000105"
         // Shared conversation rows use the same button ID in IM and Creator.
         let firstCard = app.buttons["conversation-tool-" + firstID]
-        let partialGroup = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@", "im-tool-group-")).firstMatch
-        XCTAssertTrue(partialGroup.waitForExistence(timeout: 10))
-        XCTAssertEqual(partialGroup.value as? String, "collapsed")
-        XCTAssertFalse(firstCard.exists, "普通首屏窗口之外的原始记录尚未进入行投影")
-        XCTAssertNotEqual(partialGroup.identifier, "im-tool-group-" + firstID)
-        XCTAssertTrue(partialGroup.isHittable)
-        let previousFrame = partialGroup.frame
-        capture(app, "im-tools-forty-records-before-expansion")
-        partialGroup.tap()
-
-        // 首 UUID 随补齐历史变更，展开状态必须跟随同一个 run，而不是沿用旧窗口的 ID。
+        // 只有折叠标题且不满一屏时应自动补齐较早记录，但不展开各张卡片。
         let completeGroup = app.buttons["im-tool-group-" + firstID]
         XCTAssertTrue(completeGroup.waitForExistence(timeout: 10))
+        XCTAssertEqual(completeGroup.value as? String, "collapsed")
+        XCTAssertFalse(firstCard.exists)
+        XCTAssertTrue(completeGroup.isHittable)
+        let previousFrame = completeGroup.frame
+        capture(app, "im-tools-forty-records-before-expansion")
+        completeGroup.tap()
+
         waitIMToolValue(completeGroup, equals: "expanded")
         let allForty = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label CONTAINS %@", "40"), object: completeGroup)
@@ -148,7 +152,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertEqual(group.value as? String, "collapsed")
         XCTAssertGreaterThanOrEqual(group.frame.width, 44)
         XCTAssertGreaterThanOrEqual(group.frame.height, 44)
-        XCTAssertFalse(app.buttons["im-tool-card-" + secondID].exists)
+        XCTAssertFalse(app.buttons["conversation-tool-" + secondID].exists)
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
         XCTAssertTrue(app.buttons["im-tool-group-" + singleID].exists,
                       "普通正文切断run，单次工具仍使用独立摘要")
@@ -171,22 +175,22 @@ final class MySettingsUITests: XCTestCase {
             XCTAssertEqual(chevron.frame.midX - group.frame.minX, offset.x, accuracy: 1)
             XCTAssertEqual(chevron.frame.midY - group.frame.midY, offset.y, accuracy: 1)
         }
-        let firstCard = app.buttons["im-tool-card-" + firstID]
+        let firstCard = app.buttons["conversation-tool-" + firstID]
         XCTAssertTrue(firstCard.waitForExistence(timeout: 5))
         bringIMToolElementIntoView(firstCard, app: app, towardTop: true)
         XCTAssertEqual(firstCard.value as? String, "collapsed")
         firstCard.tap()
-        let command = app.staticTexts["im-tool-command-" + firstID]
+        let command = toolField(app, "input", 1)
         XCTAssertTrue(command.waitForExistence(timeout: 5))
         XCTAssertEqual(command.label, "printf 'owned command 1\\n'")
-        let output = app.staticTexts["im-tool-output-" + firstID]
+        let output = toolField(app, "output", 1)
         XCTAssertTrue(output.exists)
         let firstPage = output.label
-        let nextPage = app.buttons["im-tool-next-page-" + firstID]
+        let nextPage = app.buttons["下一页"]
         bringIMToolElementIntoView(nextPage, app: app, towardTop: false)
         XCTAssertTrue(nextPage.isHittable)
         nextPage.tap()
-        let page = app.staticTexts["im-tool-page-" + firstID]
+        let page = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "第 2 /")).firstMatch
         let secondPage = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label BEGINSWITH %@", "第 2 /"), object: page)
         XCTAssertEqual(XCTWaiter.wait(for: [secondPage], timeout: 5), .completed)
@@ -208,7 +212,7 @@ final class MySettingsUITests: XCTestCase {
         let append = app.buttons["fixture-im-tool-append"]
         XCTAssertTrue(append.isHittable)
         append.tap()
-        let fourthCard = app.buttons["im-tool-card-" + fourthID]
+        let fourthCard = app.buttons["conversation-tool-" + fourthID]
         XCTAssertTrue(fourthCard.waitForExistence(timeout: 5))
         XCTAssertEqual(group.value as? String, "expanded")
         XCTAssertTrue(group.label.contains("4"), "增量第四条必须更新原摘要而不是新增摘要")
@@ -217,26 +221,26 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "OWNED TOOL BODY BOUNDARY")).firstMatch.exists)
         capture(app, "im-tools-append-keeps-open-details")
 
-        let secondCard = app.buttons["im-tool-card-" + secondID]
+        let secondCard = app.buttons["conversation-tool-" + secondID]
         bringIMToolElementIntoView(secondCard, app: app, towardTop: false)
         secondCard.tap()
-        XCTAssertTrue(app.staticTexts["im-tool-incomplete-" + secondID].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["im-tool-truncated-" + secondID].exists)
+        XCTAssertTrue(app.staticTexts["记录不完整，部分事件可能尚未送达"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["输出已截断，仅显示已保留内容"].exists)
         let singleGroup = app.buttons["im-tool-group-" + singleID]
         bringIMToolElementIntoView(singleGroup, app: app, towardTop: false)
         XCTAssertTrue(singleGroup.label.contains("Shell 执行 1 次"))
         XCTAssertEqual(singleGroup.value as? String, "collapsed")
         singleGroup.tap()
-        let single = app.buttons["im-tool-card-" + singleID]
+        let single = app.buttons["conversation-tool-" + singleID]
         XCTAssertTrue(single.waitForExistence(timeout: 5))
         bringIMToolElementIntoView(single, app: app, towardTop: false)
         XCTAssertTrue(single.isHittable)
         XCTAssertEqual(single.value as? String, "collapsed")
         single.tap()
-        XCTAssertTrue(app.staticTexts["im-tool-command-" + singleID].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["im-tool-command-" + singleID].label,
+        XCTAssertTrue(toolField(app, "input", 10).waitForExistence(timeout: 5))
+        XCTAssertEqual(toolField(app, "input", 10).label,
                        "printf 'owned command 10\\n'")
-        XCTAssertEqual(app.staticTexts["im-tool-cwd-" + singleID].label, "/owned/workspace")
+        XCTAssertEqual(toolField(app, "workingDirectory", 10).label, "/owned/workspace")
         XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "参数")).count, 0)
         XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "工作目录")).count, 0)
         XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "label == %@", "输出")).count, 0)
@@ -258,7 +262,7 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(quote.waitForExistence(timeout: 5))
         bringIMToolElementIntoView(quote, app: app, towardTop: false)
         quote.tap()
-        let target = app.buttons["im-tool-card-" + secondID]
+        let target = app.buttons["conversation-tool-" + secondID]
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         waitIMToolValue(group, equals: "expanded")
         let positioned = XCTNSPredicateExpectation(
@@ -278,17 +282,17 @@ final class MySettingsUITests: XCTestCase {
         XCTAssertTrue(otherGroup.waitForExistence(timeout: 10))
         XCTAssertEqual(otherGroup.value as? String, "collapsed")
         XCTAssertFalse(group.exists)
-        XCTAssertFalse(app.staticTexts["im-tool-command-" + firstID].exists)
+        XCTAssertFalse(toolField(app, "input", 1).exists)
         otherGroup.tap()
         waitIMToolValue(otherGroup, equals: "expanded")
-        let otherCard = app.buttons["im-tool-card-" + otherID]
+        let otherCard = app.buttons["conversation-tool-" + otherID]
         XCTAssertTrue(otherCard.waitForExistence(timeout: 5))
         XCTAssertEqual(otherCard.value as? String, "collapsed")
         otherCard.tap()
-        XCTAssertTrue(app.staticTexts["im-tool-command-" + otherID].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["im-tool-command-" + otherID].label,
+        XCTAssertTrue(toolField(app, "input", 31).waitForExistence(timeout: 5))
+        XCTAssertEqual(toolField(app, "input", 31).label,
                        "printf 'owned command 31\\n'")
-        XCTAssertFalse(app.staticTexts["im-tool-output-" + firstID].exists)
+        XCTAssertFalse(toolField(app, "output", 1).exists)
         capture(app, "im-tools-other-peer-keeps-separate-state")
     }
 

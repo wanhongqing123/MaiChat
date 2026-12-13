@@ -172,6 +172,10 @@ struct ChatLandscapeUITestRoot: View {
                 let store = LocalChatHistoryStore()
                 try? store.purgeAccount(ownerUserID: "im-layout-test")
                 let contact = RemoteIMContact(userID: "im-test-peer", displayName: "横屏测试联系人")
+                let historyOptions = ProcessInfo.processInfo.environment
+                let foldedTail = historyOptions["MAICHAT_IM_FOLDED_TAIL"] == "1"
+                let collapsed = historyOptions["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] == "1"
+                let shortPrepend = historyOptions["MAICHAT_IM_HISTORY_SHORT_PREPEND"] == "1"
                 let messages = (0..<2544).map { index in
                     var message = RemoteIMMessage(
                         fromUserID: contact.userID,
@@ -181,10 +185,11 @@ struct ChatLandscapeUITestRoot: View {
                         status: .sent,
                         createdAt: Date(timeIntervalSince1970: TimeInterval(index))
                     )
-                    if ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_COLLAPSED_TOOLS"] == "1",
-                       (2504...2530).contains(index) ||
-                        (ProcessInfo.processInfo.environment["MAICHAT_IM_HISTORY_SHORT_PREPEND"] == "1" && (2484...2502).contains(index)) {
-                        // One actual collapsed run spans the first two SQL pages.
+                    let tool = foldedTail ? (index >= 2504 && index != 2518)
+                        : collapsed && ((2504...2530).contains(index) || (shortPrepend && (2484...2502).contains(index)))
+                    if tool {
+                        // Two real groups span the SQL window around one text row.
+                        let running = foldedTail && index == 2543
                         // Its header stays at the same contentY after prepend.
                         let card: [String: Any] = ["schema": "multi-ai-code-tool-card", "version": 1,
                             "cardKey": "owned-tool-\(index)", "scopeKey": LocalChatHistoryStore.toolScopeKey(
@@ -192,8 +197,8 @@ struct ChatLandscapeUITestRoot: View {
                             "peerId": contact.userID, "sourceSessionId": "owned-session",
                             "threadId": "owned-thread", "turnId": index < 2504 ? "owned-older-turn" : "owned-turn",
                             "toolType": "commandExecution", "title": "Owned tool \(index)",
-                            "phase": "completed", "output": "Owned output \(index)",
-                            "running": false, "failed": false, "completed": true,
+                            "phase": running ? "running" : "completed", "output": "Owned output \(index)",
+                            "running": running, "failed": false, "completed": !running,
                             "incomplete": false, "sequence": index]
                         if let data = try? JSONSerialization.data(withJSONObject: card),
                            let json = String(data: data, encoding: .utf8) {
@@ -212,6 +217,7 @@ struct ChatLandscapeUITestRoot: View {
                     ])
                     Task {
                         await appState.loadInitialMessages(with: contact.userID)
+                        if foldedTail { appState.showOwnedHistoryActivity() }
                         databaseHistoryReady = true
                     }
                     return

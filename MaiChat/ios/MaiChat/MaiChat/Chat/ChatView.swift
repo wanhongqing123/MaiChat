@@ -3050,7 +3050,7 @@ private struct MessageListView: View {
     @State private var toolCardPresentations: [UUID: RemoteIMToolCardPresentation] = [:]
     @StateObject private var toolHeaderPositions = RemoteIMToolHeaderPositions()
     @State private var pendingToolAnchor: (position: RemoteIMToolHeaderPosition,
-        snapshot: RemoteIMToolHeaderPosition.Snapshot?, headerID: UUID, generation: Int)?
+        snapshot: RemoteIMToolHeaderPosition.Snapshot?, headerID: UUID, generation: Int, preserveTop: Bool)?
 
     @EnvironmentObject private var navigationArrival: ChatNavigationArrival
     @State private var lastLoggedHistoryCount = -1
@@ -3119,11 +3119,13 @@ private struct MessageListView: View {
                             historyHead: messages.first?.id.uuidString ?? "",
                             historyIsLoading: isLoadingEarlierMessages,
                             canLoadEarlier: isVisible && hasEarlierMessages && !isLoadingEarlierMessages,
+                            fillsFoldedHistory: !hasNewerMessages && searchTargetMessageID == nil &&
+                                pendingToolAnchor == nil && timeline.count < messages.count + (activity == nil ? 0 : 1),
                             onUserInteractionBegan: { scrollIntent.userInteractionBegan(account: appState.remoteDiagnosticsAccountTag) },
                             onUserScroll: { scrollIntent.userDidScroll() },
                             onUserReachedTop: { loadEarlierMessagesIfNeeded() },
-                            onViewportMeasured: { _, visible, _, _, nearBottom in
-                                viewportState.record(visible: visible, nearBottom: nearBottom)
+                            onViewportMeasured: { content, visible, _, _, nearBottom in
+                                viewportState.record(visible: visible, nearBottom: nearBottom, content: content)
                             }
                         ) { nearBottom in
                             if nearBottom && keyboardFollowIntent != false {
@@ -3133,6 +3135,7 @@ private struct MessageListView: View {
                 }
                 .padding(.horizontal, MessageBubbleMetrics.horizontalInset)
                 .padding(.vertical, 18)
+                .id("im-padded-timeline")
                 .background(
                     ScrollViewKeyboardDismissInstaller { window in
                         dismissAttachmentPanel()
@@ -3242,8 +3245,13 @@ private struct MessageListView: View {
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
-                        proxy.scrollTo("tool-group-header-" + anchor.headerID.uuidString,
-                                       anchor: anchor.snapshot?.alignment ?? .top)
+                        if anchor.preserveTop && messages.first?.id == anchor.headerID {
+                            // 第一组上方也有内容边距，直接对齐标题会丢掉这段距离。
+                            proxy.scrollTo("im-padded-timeline", anchor: .top)
+                        } else {
+                            proxy.scrollTo("tool-group-header-" + anchor.headerID.uuidString,
+                                           anchor: anchor.snapshot?.alignment ?? .top)
+                        }
                     }
                     anchor.position.restore(anchor.snapshot)
                 }
@@ -3354,8 +3362,10 @@ private struct MessageListView: View {
         let generation = scrollIntent.beginPositioning()
         let position = toolHeaderPositions.position(for: group)
         let snapshot = position.capture()
+        // 自动补页会换掉组首 ID，旧标题标记可能已释放。短页以整个内容顶部为锚。
+        let preserveTop = viewportState.contentFits && group.id == messages.first?.id
         if isToolGroupExpanded(group) {
-            pendingToolAnchor = (position, snapshot, group.id, generation)
+            pendingToolAnchor = (position, snapshot, group.id, generation, preserveTop)
             expandedToolMessageIDs.subtract(members)
             return
         }
@@ -3363,7 +3373,7 @@ private struct MessageListView: View {
         // 已知run只开放内存窗口，展开反馈同步完成；滚动校正失效不能取消用户的展开意图。
         appState.revealToolRun(containing: first.id, with: peerUserID)
         let current = toolGroup(containing: first.id)
-        pendingToolAnchor = (position, snapshot, current?.id ?? group.id, generation)
+        pendingToolAnchor = (position, snapshot, current?.id ?? group.id, generation, preserveTop)
         expandedToolMessageIDs.formUnion(current?.messages.map(\.id) ?? group.messages.map(\.id))
     }
 
@@ -3388,7 +3398,9 @@ private struct MessageListView: View {
     private func messageRow(_ message: RemoteIMMessage,
                             decisionStates: [String: ApprovalDecisionDisplayState]) -> some View {
         let epoch = messageActionEpoch
-        MessageBubbleView(
+        let bubble = MessageBubbleView(
+            appState: appState,
+            identity: appState.remoteDiagnosticsIdentity,
             message: message,
             sourceBindingID: peerUserID + "|" + String(epoch),
             sourceIsCurrent: { isVisible && messageActionEpoch == epoch },
@@ -3429,6 +3441,15 @@ private struct MessageListView: View {
             reply: { replyToMessage(message) },
             openQuote: openQuote
         )
+        Group {
+            if message.toolCard == nil && message.approvalRequest == nil && message.approvalDecision == nil &&
+                message.voiceAttachment == nil && message.videoAttachment == nil &&
+                message.fileAttachment == nil && message.imageAttachment == nil {
+                StableIMTextRow(bubble: bubble).equatable()
+            } else {
+                bubble
+            }
+        }
             .padding(searchTargetMessageID == message.id ? 4 : 0)
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -3740,8 +3761,22 @@ private func dismissKeyboard() {
     dismissKeyboard(in: activeWindow)
 }
 
+// 列表已订阅账号状态。纯文本行的回调只绑定该条消息及当前会话，
+// 翻页时同一代际、同一内容和选区可复用。工具、媒体和审批仍走动态刷新。
+private struct StableIMTextRow: View, Equatable {
+    let bubble: MessageBubbleView
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        let a = lhs.bubble, b = rhs.bubble
+        return a.appState === b.appState && a.identity == b.identity &&
+            a.sourceBindingID == b.sourceBindingID && a.isSelectingText == b.isSelectingText &&
+            a.message == b.message
+    }
+    var body: some View { bubble }
+}
+
 private struct MessageBubbleView: View {
-    @EnvironmentObject private var appState: RemoteIMAppState
+    let appState: RemoteIMAppState
+    let identity: String
     let message: RemoteIMMessage
     let sourceBindingID: String
     let sourceIsCurrent: @MainActor () -> Bool
@@ -3823,7 +3858,6 @@ private struct MessageBubbleView: View {
     }
 
     var body: some View {
-        let identity = appState.remoteDiagnosticsIdentity
         let current = { @MainActor in appState.remoteDiagnosticsIdentity == identity && sourceIsCurrent() }
         var actions = ConversationMessageActions(bindingID: identity + "|" + sourceBindingID + "|" + message.id.uuidString, isCurrent: current)
         actions.mediaOwnerID = appState.chatState.ownerUserID + "|" + message.fromUserID + "|" + message.toUserID

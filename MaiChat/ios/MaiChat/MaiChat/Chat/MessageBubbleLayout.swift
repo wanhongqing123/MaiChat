@@ -195,7 +195,10 @@ final class MessageScrollViewportState {
     private var pendingResize: Resize?
     private(set) var nearBottom = true
 
-    func record(visible: CGFloat, nearBottom: Bool) {
+    private(set) var contentFits = false
+
+    func record(visible: CGFloat, nearBottom: Bool, content: CGFloat? = nil) {
+        if let content { contentFits = content > 0 && content <= visible + 1 }
         let height = Int(visible.rounded())
         if visibleHeight >= 0 && height != visibleHeight {
             if pendingResize == nil {
@@ -221,6 +224,7 @@ final class MessageScrollViewportState {
 
     func reset() {
         visibleHeight = -1
+        contentFits = false
         pendingResize = nil
         nearBottom = true
     }
@@ -324,6 +328,8 @@ struct MessageHistoryRowMarker: UIViewRepresentable {
         view.anchors = anchors; view.keys = keys; anchors.register(view, keys: keys); return view
     }
     func updateUIView(_ view: Marker, context: Context) {
+        // 保留同一行的注册顺序，折叠组成员变化时才重新绑定。
+        guard view.anchors !== anchors || view.keys != keys else { return }
         view.anchors?.remove(view, keys: view.keys)
         view.anchors = anchors; view.keys = keys; anchors.register(view, keys: keys)
     }
@@ -364,6 +370,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
     var historyHead = ""
     var historyIsLoading = false
     var canLoadEarlier = false
+    var fillsFoldedHistory = false
     var onViewportResizeNeedsBottom: (() -> Void)? = nil
     var onUserInteractionBegan: (() -> Void)? = nil
     var onUserScroll: (() -> Void)? = nil
@@ -382,6 +389,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         coordinator.onViewportResizeNeedsBottom = onViewportResizeNeedsBottom
         coordinator.onUserInteractionBegan = onUserInteractionBegan
         coordinator.onUserScroll = onUserScroll
+        coordinator.fillsFoldedHistory = fillsFoldedHistory
         coordinator.onUserReachedTop = onUserReachedTop
         coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
                                      loading: historyIsLoading, canLoad: canLoadEarlier)
@@ -399,6 +407,7 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         context.coordinator.onViewportResizeNeedsBottom = onViewportResizeNeedsBottom
         context.coordinator.onUserInteractionBegan = onUserInteractionBegan
         context.coordinator.onUserScroll = onUserScroll
+        context.coordinator.fillsFoldedHistory = fillsFoldedHistory
         context.coordinator.onUserReachedTop = onUserReachedTop
         context.coordinator.configureHistory(anchors: historyAnchors, scope: historyScope, head: historyHead,
                                              loading: historyIsLoading, canLoad: canLoadEarlier)
@@ -465,6 +474,10 @@ struct MessageScrollPositionReader: UIViewRepresentable {
         private var historyHead = ""
         private var historyLoading = false
         private var canLoadHistory = false
+        var fillsFoldedHistory = false
+        private var fillScheduled = false
+        private var lastFillHead = ""
+        private var fillPages = 0
         private var idleHistoryAnchor: MessageHistoryAnchors.Snapshot?
         private var idleHistoryOffset: CGFloat = 0
         private var gestureAnchor: MessageHistoryAnchors.Snapshot?
@@ -496,6 +509,8 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                                 cancel: { [weak self] in self?.cancelHistoryHold() })
             }
             if historyScope != scope || head.isEmpty {
+                lastFillHead = ""
+                fillPages = 0
 #if DEBUG && targetEnvironment(simulator)
                 if heldHistoryAnchor != nil { traceHistory("source-clear") }
 #endif
@@ -771,6 +786,30 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 - scroll.contentOffset.y - scroll.bounds.height
         }
 
+        // 一页工具记录可能只排出一个折叠标题。等本轮布局结束后复核真实高度，
+        // 复用原分页请求，不模拟拖动、不建立历史锚点。读取失败不重复请求同一游标。
+        private func fillFoldedHistoryIfNeeded(_ scroll: UIScrollView) {
+            guard fillsFoldedHistory, !fillScheduled, canLoadHistory, !historyLoading,
+                  !historyHead.isEmpty, historyHead != lastFillHead, fillPages < 8,
+                  allowsBottomFollowing, followsLatest, heldHistoryAnchor == nil else { return }
+            let scope = historyScope, head = historyHead
+            fillScheduled = true
+            DispatchQueue.main.async { [weak self, weak scroll] in
+                guard let self else { return }
+                self.fillScheduled = false
+                guard let scroll, self.scroll === scroll, scroll.window != nil,
+                      self.historyScope == scope, self.historyHead == head,
+                      self.fillsFoldedHistory, self.canLoadHistory, !self.historyLoading,
+                      self.allowsBottomFollowing, self.followsLatest, self.heldHistoryAnchor == nil,
+                      !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+                let visible = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                guard scroll.contentSize.height > 0, scroll.contentSize.height + 1 < visible,
+                      self.onUserReachedTop?() == true else { return }
+                self.lastFillHead = head
+                self.fillPages += 1
+            }
+        }
+
         private func scheduleBottomCorrection(allowDeceleration: Bool = false) {
             restoreGeneration &+= 1
             let generation = restoreGeneration
@@ -891,8 +930,14 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 !(historyHoldIsPrefetch && olderMotion)
             if nearBottom && lastNearBottom == false { notifiedUserScroll = false }
             if !scroll.isTracking && !scroll.isDragging && heldHistoryAnchor == nil {
-                idleHistoryAnchor = historyAnchors?.snapshot(in: scroll)
-                idleHistoryOffset = scroll.contentOffset.y
+                // 只有顶部开始的手势会借用静止锚点。惯性滚动经过中间区域时，
+                // 避免每个偏移回调都遍历已加载的全部消息并换算窗口坐标。
+                if scroll.contentOffset.y <= -insets.top + max(1, olderPrefetchDistance) + 30 {
+                    idleHistoryAnchor = historyAnchors?.snapshot(in: scroll)
+                    idleHistoryOffset = scroll.contentOffset.y
+                } else {
+                    idleHistoryAnchor = nil
+                }
             }
             onViewportMeasured?(scroll.contentSize.height, viewportSize.height,
                                 scroll.contentOffset.y, remaining, nearBottom)
@@ -904,6 +949,11 @@ struct MessageScrollPositionReader: UIViewRepresentable {
                 userDidBeginScrolling()
             } else if nearBottom && restoreInitialScrollableHistory && allowsBottomFollowing {
                 followsLatest = true
+            }
+            // 限制连续补页，避免异常超长的单组工具把整库带入视图。
+            if scrollable { fillPages = 0 }
+            else if nearBottom && viewportSize.height > contentSize.height + 1 {
+                fillFoldedHistoryIfNeeded(scroll)
             }
             guard nearBottom != lastNearBottom else { return }
             lastNearBottom = nearBottom

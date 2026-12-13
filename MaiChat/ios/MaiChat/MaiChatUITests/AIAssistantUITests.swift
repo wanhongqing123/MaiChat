@@ -427,6 +427,36 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(a.frame.minY, beforePage, accuracy: 1, "The late prepend compensates layout only, retaining the user's final pixel")
     }
 
+    @MainActor func testFoldedTailFillsViewportWithoutFirstSwipe() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-large-history-ui-test"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launchEnvironment["MAICHAT_IM_HISTORY_DATABASE"] = "1"
+        app.launchEnvironment["MAICHAT_IM_FOLDED_TAIL"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        let count = app.staticTexts["im-history-page-count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
+        app.buttons["im-conversation-im-test-peer"].tap()
+        let composer = app.textViews["message-composer-text-view"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 8))
+        let last = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 25 次")).firstMatch
+        let filled = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "IM 已加载 60 条"), object: count
+        )], timeout: 5) == .completed
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "folded-tail-with-activity"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertTrue(filled, count.label)
+        XCTAssertTrue(last.isHittable)
+        let gap = composer.frame.minY - last.frame.maxY
+        XCTAssertGreaterThan(gap, 0)
+        XCTAssertLessThan(gap, 150, "Folded history left a gap before the composer")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Shell 执行 14 次")).firstMatch.exists)
+    }
+
     @MainActor func testPrivateHistoryReservesEightyAndRefillsAtForty() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
