@@ -7688,6 +7688,9 @@ void MainWindowLayoutTest::remoteImToolGroupsRespectTextTurnAndPeerBoundaries() 
     // 新增工具行会再派发一次内容布局；仍要求完整正文可见，但每轮都重新取实际视图与排版文本。
     QTRY_VERIFY2(ordinaryVisible(), qPrintable(ordinaryVisibilityDiagnostic()));
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("ordinary-text-and-turn-boundaries")));
+    QStringList expectedIds;
+    for (auto* card : currentImToolCards(window)) expectedIds.append(card->id());
+    QCOMPARE(expectedIds.size(), 6);
     sendPair("other-peer-", "owned-turn", "other");
     QTRY_COMPARE(app.chatState().messageCountWith("other"), 2);
     QCOMPARE(currentImToolCards(window).size(), 6);
@@ -7698,9 +7701,29 @@ void MainWindowLayoutTest::remoteImToolGroupsRespectTextTurnAndPeerBoundaries() 
     for (auto* card : currentImToolCards(window)) QCOMPARE(card->card().value("peerId").toString(), QStringLiteral("other"));
     QVERIFY(captureImToolGroupFixture(window, QStringLiteral("other-peer-only-owned-group")));
     app.selectPeer("peer");
-    QTRY_COMPARE(currentImToolCards(window).size(), 6);
     QTRY_COMPARE(currentImToolGroupSummaries(window).size(), 3);
     QCOMPARE(app.chatState().messageCountWith("peer"), 7);
+    QTRY_VERIFY(ordinaryVisible());
+    // One of the six initial rows is text. The first tool is represented
+    // by its run header until disclosure, but must retain its original ID.
+    QCOMPARE(currentImToolCards(window).size(), 5);
+    for (int index = 0; index < 3; ++index) {
+        auto* summary = currentImToolGroupSummaries(window).at(index);
+        QCOMPARE(summary->property("toolGroupCount").toInt(), 2);
+        QVERIFY(!summary->property("toolGroupExpanded").toBool());
+        summary->click();
+        QTRY_VERIFY(currentImToolGroupSummaries(window).at(index)->property("toolGroupExpanded").toBool());
+    }
+    QTRY_COMPARE(currentImToolCards(window).size(), 6);
+    QStringList visibleIds;
+    for (auto* card : currentImToolCards(window)) {
+        QVERIFY(card->isVisible());
+        visibleIds.append(card->id());
+    }
+    QCOMPARE(visibleIds, expectedIds);
+    QVERIFY(ordinaryVisible());
+    for (int index = 0; index < 3; ++index)
+        currentImToolGroupSummaries(window).at(index)->click();
     // 旧历史只有卡片外壳而缺少 thread/turn 身份时，保留独立可见卡片，不能猜成同轮命令。
     const QString scope = currentImToolCards(window).first()->card().value("scopeKey").toString();
     QVERIFY(!scope.isEmpty());
