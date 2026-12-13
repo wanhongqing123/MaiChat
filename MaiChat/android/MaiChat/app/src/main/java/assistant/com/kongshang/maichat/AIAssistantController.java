@@ -305,7 +305,7 @@ public final class AIAssistantController {
                 } catch (Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
             }
         });
-        return CompletableFuture.allOf(barrier, MaiCodexConversations.stopForAccount(owner)).thenRun(() -> {
+        return barrier.thenRun(() -> {
             // 仅服务端已接受的注销清私有待发正文；普通换号保留原账号队列。
             if (applicationContext != null && !applicationContext.getSharedPreferences(
                 "maichat-agent-outgoing-" + owner, Context.MODE_PRIVATE).edit().clear().commit())
@@ -1444,7 +1444,7 @@ public final class AIAssistantController {
                 throw new IOException("无法注册 MaiChat 宿主工具");
             // Only the fourteen shared proxies borrow this same account host.
             // Other existing MaiAgent capabilities keep their original handler.
-            if (accountToolEnvironment != null && !MaiMobileCodexBridge.attachMaiAgent(created,
+            if (accountToolEnvironment != null && !MaiAccountToolBridge.attachMaiAgent(created,
                     accountToolEnvironment.nativeHost()))
                 throw new IOException("无法绑定当前账号工具环境");
             return created;
@@ -1467,8 +1467,8 @@ public final class AIAssistantController {
     private File accountRoot() throws Exception {
         return accountDirectory(context, accountUserId);
     }
-    // Ordinary account storage path shared with the Codex host. Resolving a
-    // directory must not initialize a MaiAgent or migrate either backend's data.
+    // Keep the account directory stable across upgrades. Resolving a
+    // directory must not initialize an agent or migrate existing sessions.
     static File accountDirectory(Context context, String accountUserId) throws Exception {
         File base = new File(context.getNoBackupFilesDir(), "AIAssistant");
         if (!base.mkdirs() && !base.isDirectory())

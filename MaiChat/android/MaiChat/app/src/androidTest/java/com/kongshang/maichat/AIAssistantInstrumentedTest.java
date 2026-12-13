@@ -1007,6 +1007,40 @@ public class AIAssistantInstrumentedTest {
         }
     }
 
+    @Test public void drawerCreatesLocalConversationAndOffersOriginalOperationPolicies() throws Exception {
+        // Exercise the real drawer and popup in a private controller. Do not
+        // change the installed user's approval policy or submit a model turn.
+        try (ActivityScenario<AIAssistantTestActivity> scenario =
+                 ActivityScenario.launch(AIAssistantTestActivity.class)) {
+            await(scenario, panel -> panel.controller.state.ready && panel.controller.modelSettingsReady());
+            String[] prior = new String[1];
+            scenario.onActivity(activity -> {
+                prior[0] = activity.panel.controller.state.selected;
+                assertTrue(findDescription(activity.panel, "打开对话列表").performClick());
+            });
+            await(scenario, panel -> {
+                View create = findDescription(panel, "新对话");
+                return create != null && create.isShown() && create.isEnabled()
+                    && create.getGlobalVisibleRect(new android.graphics.Rect());
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            scenario.onActivity(activity -> assertTrue(findDescription(activity.panel, "新对话").performClick()));
+            await(scenario, panel -> !panel.controller.state.selected.isEmpty()
+                && !prior[0].equals(panel.controller.state.selected) && panel.controller.state.remoteSession == null);
+            scenario.onActivity(activity -> assertTrue(findDescription(activity.panel, "更多").performClick()));
+            assertTrue(clickNodeOrParent(awaitExactSystemText("操作权限", 3000)));
+            for (String title : new String[]{"请求批准", "帮我批准", "完全访问"})
+                assertNotNull(title, awaitExactSystemText(title, 3000));
+            Bitmap screenshot = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
+            assertNotNull(screenshot);
+            File output = new File(InstrumentationRegistry.getInstrumentation().getTargetContext()
+                .getFilesDir(), "android-local-operation-menu.png");
+            try (FileOutputStream stream = new FileOutputStream(output)) {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream));
+            } finally { screenshot.recycle(); }
+        }
+    }
+
     @Test public void mainModelChoicesUseTheExistingInlinePopup() throws Exception {
         try (ActivityScenario<AIAssistantTestActivity> scenario =
                  ActivityScenario.launch(AIAssistantTestActivity.class)) {

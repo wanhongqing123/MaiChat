@@ -1,4 +1,4 @@
-// One ordinary account tool environment borrowed by MaiAgent and Codex.
+// One ordinary account tool environment borrowed by MaiAgent.
 // Execution/storage remain in the existing IM session and cloud client. Native
 // invocation metadata, not model arguments or retained UI, grants each call.
 package com.kongshang.maichat;
@@ -18,7 +18,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.json.JSONObject;
 
-final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
+final class MaiAndroidAccountTools implements MaiAccountToolBridge.ToolHandler {
     private static final Set<String> APPROVED = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "maichat_get_current_account", "maichat_list_contacts", "maichat_list_conversations",
         "maichat_get_messages", "maichat_search_messages", "maichat_get_unread_summary",
@@ -38,7 +38,7 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
             current.session = session; return current;
         }
         if (current != null) current.revoke();
-        current = new MaiAndroidAccountTools(context, auth, session, MaiMobileCodexBridge::invocationCurrent,
+        current = new MaiAndroidAccountTools(context, auth, session, MaiAccountToolBridge::invocationCurrent,
             action -> new Handler(Looper.getMainLooper()).post(action));
         return current;
     }
@@ -48,7 +48,7 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
     }
 
     final String account, imUser;
-    final long loginGeneration, nativeGeneration;
+    final long loginGeneration;
     private final Context context;
     private final MaiChatAuthClient auth;
     private final AtomicBoolean active = new AtomicBoolean(true);
@@ -65,8 +65,6 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
         this.context = context.getApplicationContext(); this.auth = auth; this.session = session;
         account = auth.accountId(); loginGeneration = auth.accountSessionGeneration();
         imUser = session.settings().loginUserId();
-        long random = UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE;
-        nativeGeneration = random == 0 ? 1 : random;
         this.tickets = tickets; this.postUi = postUi;
     }
     boolean isCurrent() {
@@ -81,19 +79,6 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
         if (canceledTurns.size() >= 1024) { turnFenceFull.set(true); return; }
         canceledTurns.add(turnKey(session, turn));
     }
-    // Only after the original runtime returned destroy0: its old callbacks can
-    // no longer arrive, while a cold Core may reuse that thread's turn counter.
-    void retiredThreads(Collection<String> threads) {
-        for(String thread:threads){String prefix=thread.length()+":"+thread;canceledTurns.removeIf(key->key.startsWith(prefix));}
-        if(canceledTurns.size()<1024)turnFenceFull.set(false);
-    }
-    MaiAndroidCodexCredentials credentials() {
-        return credentials(() -> true);
-    }
-    MaiAndroidCodexCredentials credentials(java.util.function.BooleanSupplier backendActive) {
-        return new MaiAndroidCodexCredentials(auth, account, loginGeneration, nativeGeneration,
-            () -> backendActive.getAsBoolean() && isCurrent());
-    }
     void allowWorkspace(File workspace) throws IOException {
         if (!isCurrent()) throw new IOException("MaiChat account changed");
         workspaces.add(workspace.getCanonicalPath());
@@ -103,9 +88,9 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
         if (!isCurrent()) throw new IOException("MaiChat account changed");
         long existing = host.get(); if (existing > 0) return existing;
         if (existing < 0) throw new IOException("Tool host revoked");
-        long created = MaiMobileCodexBridge.createToolHost(this);
+        long created = MaiAccountToolBridge.createToolHost(this);
         if (created == 0) throw new IOException("Account tool host unavailable");
-        if (!host.compareAndSet(0, created)) MaiMobileCodexBridge.destroyToolHost(created);
+        if (!host.compareAndSet(0, created)) MaiAccountToolBridge.destroyToolHost(created);
         existing = host.get();
         if (existing <= 0 || !isCurrent()) { revoke(); throw new IOException("Tool host revoked"); }
         return existing;
@@ -114,8 +99,8 @@ final class MaiAndroidAccountTools implements MaiMobileCodexBridge.ToolHandler {
         active.set(false);
         long retired = host.getAndSet(-1);
         if (retired > 0) {
-            MaiMobileCodexBridge.revokeToolHost(retired);
-            MaiMobileCodexBridge.destroyToolHost(retired);
+            MaiAccountToolBridge.revokeToolHost(retired);
+            MaiAccountToolBridge.destroyToolHost(retired);
         }
     }
     private static JSONObject parse(byte[] value) throws Exception {

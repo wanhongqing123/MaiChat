@@ -1,5 +1,5 @@
 // One process-memory credential snapshot for the signed-in MaiChat account.
-// Ordinary MaiAgent and Codex use this same cache/acquisition path. It is never
+// MaiAgent uses the account cache and acquisition path. It is never
 // serialized, exposed as a model tool, or populated from a login token/file/env.
 package com.kongshang.maichat;
 

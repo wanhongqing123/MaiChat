@@ -282,18 +282,6 @@ add_library(maichat_mobile STATIC
   ../MaiChatTools/MaiMobileHostTools.cpp
   ../MaiChatTools/MaiPortraitHostTools.cpp)
 target_compile_features(maichat_mobile PRIVATE c_std_11)
-# iOS builds only the MaiAgent host. Other consumers retain their existing
-# adapter until their platform entry points no longer reference its C ABI.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  if(NOT TARGET codex_agent_cpp)
-    add_subdirectory(../../CodexAgent/cpp codex_agent_cpp_build)
-  endif()
-  if(NOT TARGET maichat_conversation_codex)
-    add_subdirectory(../Conversation conversation_protocol_build)
-  endif()
-  target_sources(maichat_mobile PRIVATE MaiMobileCodex.cpp MaiMobileCodexProjection.cpp)
-  target_link_libraries(maichat_mobile PUBLIC codex_agent_cpp maichat_conversation_codex)
-endif()
 if(ANDROID)
   target_link_libraries(maichat_mobile PRIVATE dl)
 endif()
