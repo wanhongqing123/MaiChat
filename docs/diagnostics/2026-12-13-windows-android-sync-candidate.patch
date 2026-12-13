@@ -1,0 +1,182 @@
+diff --git a/MaiChat/desktop/src/agent/DesktopCodexSyncHost.cpp b/MaiChat/desktop/src/agent/DesktopCodexSyncHost.cpp
+--- a/MaiChat/desktop/src/agent/DesktopCodexSyncHost.cpp
++++ b/MaiChat/desktop/src/agent/DesktopCodexSyncHost.cpp
+@@ -49,7 +49,10 @@
+         parts.append(entry);
+     }
+     if (parts.isEmpty()) return {};
+-    return {{"id", id}, {"sessionId", thread}, {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},
++    // Display keys order history pages. Keep the real turn separate for viewers
++    // that must reject stale busy/approval updates after an idle snapshot.
++    return {{"id", id}, {"sessionId", thread}, {"turnId", text(message.turnId)},
++            {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},
+             {"created", qint64(message.createdMillis)}, {"completed", qint64(message.completedMillis)},
+             {"active", message.role != MaiConversationRole::User && message.completedMillis == 0}, {"parts", parts}};
+ }
+@@ -142,6 +145,16 @@
+                     self.sync_.initiallyPublishedSessions_.remove(old);
+                 if (!self.flushTimer_.isActive()) self.flushTimer_.start(0);
+                 if (!self.historyTimer_.isActive()) self.historyTimer_.start(0);
++                // A mobile caller immediately reads history on success. Only a
++                // committed directory containing this thread makes that legal.
++                // finish() can synchronously publish again, so iterate a copy.
++                const auto requests = self.pending_.keys();
++                for (const auto& request : requests) {
++                    const auto thread = self.pending_.value(request).createdThread;
++                    if (!ids.contains(thread)) continue;
++                    self.finish(request, {{"ok", true}, {"session_id", thread}});
++                    if (!guard || self.sync_.publishEpoch_ != epoch) return;
++                }
+             }
+             if (std::exchange(self.refresh_, false)) self.publishPresence();
+         });
+@@ -349,7 +362,10 @@
+         if (kind == "error") return finish(request, failure(tr("电脑未能执行此请求，请检查原会话")));
+         if (kind == "session_started" && command.room == "session_lifecycle" && validId(thread)) {
+             rooms_[thread].opened = true;
+-            return finish(request, {{"ok", true}, {"session_id", thread}});
++            // The backend refreshes its catalog after this observer returns.
++            // Keep the original request, timeout and duplicate fence until then.
++            pending_[request].createdThread = thread;
++            return;
+         }
+         if (thread != command.room) return;
+         if (kind == "session_started" && command.resuming) {
+diff --git a/MaiChat/desktop/src/agent/DesktopCodexSyncHost.h b/MaiChat/desktop/src/agent/DesktopCodexSyncHost.h
+--- a/MaiChat/desktop/src/agent/DesktopCodexSyncHost.h
++++ b/MaiChat/desktop/src/agent/DesktopCodexSyncHost.h
+@@ -40,6 +40,7 @@
+         QString room, key, login;
+         QByteArray fingerprint;
+         bool resuming = false;
++        QString createdThread;  // Local creation is pending until the directory acknowledges this ID.
+     };
+     struct Result {
+         QByteArray fingerprint;
+diff --git a/MaiChat/desktop/tests/DesktopCodexHostToolsTest.cpp b/MaiChat/desktop/tests/DesktopCodexHostToolsTest.cpp
+--- a/MaiChat/desktop/tests/DesktopCodexHostToolsTest.cpp
++++ b/MaiChat/desktop/tests/DesktopCodexHostToolsTest.cpp
+@@ -402,6 +402,8 @@
+         // account transport, local model and the recipient are owned fixtures.
+         QHash<QString, QJsonObject> results, rooms, messages;
+         QSet<QString> listed;
++        DesktopSessionSyncCoordinator::Completion firstDirectory;
++        bool holdDirectory = true;
+         int deleted = 0;
+         DesktopSessionSyncCoordinator sync(
+             [&](const QString& path, const QByteArray&, const QJsonObject& body,
+@@ -410,6 +412,11 @@
+                     listed.clear();
+                     for (const auto& row : body.value("sessions").toArray())
+                         listed.insert(row.toObject().value("id").toString());
++                    if (holdDirectory && !listed.isEmpty()) {
++                        holdDirectory = false;
++                        firstDirectory = std::move(completion);
++                        return;
++                    }
+                     return completion({{"login_session_id", "owned-login"}}, {});
+                 }
+                 if (path == "session-sync/room-delete") ++deleted;
+@@ -443,6 +450,11 @@
+         sync.connectionReady();
+         QTRY_COMPARE_WITH_TIMEOUT(sync.localRoom("test").login, QString("owned-login"), 5000);
+         const auto creation = start();
++        // Android reads history as soon as it receives the create reply. A
++        // local thread ID cannot be read until the server accepted its slot.
++        QTRY_VERIFY_WITH_TIMEOUT(bool(firstDirectory), 10000);
++        QVERIFY2(!results.contains(creation), "create replied before the server registered the new thread");
++        firstDirectory({{"login_session_id", "owned-login"}}, {});
+         QTRY_VERIFY_WITH_TIMEOUT(results.value(creation).value("ok").toBool(), 10000);
+         const QString id = results.value(creation).value("session_id").toString();
+         QTRY_VERIFY(listed.contains(id));
+diff --git a/MaiChat/android/MaiChat/app/src/main/java/assistant/com/kongshang/maichat/AIAssistantMessagePages.java b/MaiChat/android/MaiChat/app/src/main/java/assistant/com/kongshang/maichat/AIAssistantMessagePages.java
+--- a/MaiChat/android/MaiChat/app/src/main/java/assistant/com/kongshang/maichat/AIAssistantMessagePages.java
++++ b/MaiChat/android/MaiChat/app/src/main/java/assistant/com/kongshang/maichat/AIAssistantMessagePages.java
+@@ -69,6 +69,14 @@
+         return !initialTurn.isEmpty() && !ownerIdleThroughAssistant.isEmpty()
+             && initialTurn.compareTo(ownerIdleThroughAssistant) <= 0;
+     }
++    // Sorted history display IDs and native execution IDs can have different
++    // namespaces. Legacy MaiAgent turns use the first assistant ID directly.
++    private static String ownerTurn(JSONObject row) {
++        String turn = row.optString("turnId");
++        if (!turn.isEmpty()) return turn;
++        String id = row.optString("id");
++        return id.matches("cx[0-9]{16}_[01]_[a-f0-9]{64}") ? "" : id;
++    }
+     void observeOwnerIdle(JSONArray acceptedMessages) {
+         // Called only after accepting explicit owner busy=false/turnId="".
+         // Core creates each new initial assistant at turn start with monotonic IDs;
+@@ -85,8 +93,8 @@
+         if (latest == null || latest.optBoolean("active")) return;
+         for (JSONObject part : partMap(latest).values())
+             if (part.optString("kind").equals("tool") && toolPhase(part.optString("state")) < 2) return;
+-        if (latest.optString("id").compareTo(ownerIdleThroughAssistant) > 0)
+-            ownerIdleThroughAssistant = latest.optString("id");
++        String ended = ownerTurn(latest);
++        if (ended.compareTo(ownerIdleThroughAssistant) > 0) ownerIdleThroughAssistant = ended;
+     }
+     boolean matches(Ticket ticket) {
+         return ticket != null && owner.equals(ticket.owner) && generation == ticket.generation;
+@@ -136,7 +144,7 @@
+     // 到达先后不是数据版本。迟到 history 可带来真正更新的完成态，也可带来旧进度。
+     // 只在最新 assistant 窗口存在因果进展时采纳其运行态；从不凭单段 completed 推整轮 idle。
+     boolean initialHistoryAdvancesCurrent(JSONObject snapshot, String activeTurn) {
+-        String latestAssistant = "", incomingAssistant = "";
++        String latestAssistant = "", incomingTurn = "";
+         for (JSONObject row : loaded.values())
+             if (row.optString("role").equals("assistant") && row.optString("id").compareTo(latestAssistant) > 0)
+                 latestAssistant = row.optString("id");
+@@ -153,7 +161,8 @@
+                 int progression = known == null ? 1 : messageProgression(row, known);
+                 if (progression < 0) return false;
+                 if (!row.optString("role").equals("assistant")) continue;
+-                if (id.compareTo(incomingAssistant) > 0) incomingAssistant = id;
++                String turn = ownerTurn(row);
++                if (turn.compareTo(incomingTurn) > 0) incomingTurn = turn;
+                 if (id.compareTo(latestAssistant) > 0 || id.equals(latestAssistant) && progression > 0)
+                     advances = true;
+                 // 明确的 owner idle + 相同最新终结段才是确认；仍保护目录先公布、正文未到的新 turn。
+@@ -161,7 +170,7 @@
+                     && row.optLong("completed") > 0 && !row.optBoolean("active")) advances = true;
+             }
+         }
+-        return advances && (activeTurn.isEmpty() || incomingAssistant.compareTo(activeTurn) >= 0);
++        return advances && (activeTurn.isEmpty() || incomingTurn.compareTo(activeTurn) >= 0);
+     }
+     private JSONObject known(String id) {
+         JSONObject row = loaded.get(id);
+diff --git a/MaiChat/android/MaiChat/app/src/test/java/com/kongshang/maichat/OwnedTurnFenceTest.java b/MaiChat/android/MaiChat/app/src/test/java/com/kongshang/maichat/OwnedTurnFenceTest.java
+new file mode 100644
+--- /dev/null
++++ b/MaiChat/android/MaiChat/app/src/test/java/com/kongshang/maichat/OwnedTurnFenceTest.java
+@@ -0,0 +1,29 @@
++package com.kongshang.maichat;
++import static org.junit.Assert.*;
++import org.json.*;
++import org.junit.Test;
++
++public class OwnedTurnFenceTest {
++    @Test public void desktopDisplayOrderDoesNotRejectTheNextNativeTurn() throws Exception {
++        AIAssistantMessagePages page = new AIAssistantMessagePages(true);
++        AIAssistantMessagePages.Ticket ticket = page.select("windows:owned:session");
++        String first = "019a0000-0000-7000-8000-000000000000";
++        String next = "019a0000-0000-7000-8000-000000000001";
++        String display = "cx0001797173155000_1_" + "a".repeat(64);
++        JSONObject row = new JSONObject().put("id", display).put("turnId", first)
++            .put("role", "assistant").put("completed", 12).put("active", false)
++            .put("parts", new JSONArray());
++        JSONArray rows = new JSONArray().put(row);
++        JSONObject idle = new JSONObject().put("busy", false).put("messages", rows);
++        page.acceptSnapshot(ticket, idle);
++        page.observeOwnerIdle(rows);
++        assertTrue(page.isConfirmedEndedTurn(first));
++        assertFalse("A new turn must not be compared with the display cursor",page.isConfirmedEndedTurn(next));
++        assertFalse("Late history of the old turn must not end the current one",page.initialHistoryAdvancesCurrent(idle,next));
++        assertTrue(page.initialHistoryAdvancesCurrent(idle,first));
++        page.reset();
++        row.remove("turnId");
++        page.observeOwnerIdle(rows);
++        assertFalse(page.isConfirmedEndedTurn(next));
++    }
++}
