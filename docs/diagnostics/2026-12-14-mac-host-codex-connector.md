@@ -13,7 +13,7 @@
 
 参考 [Happy CLI](https://github.com/slopus/happy/blob/main/packages/happy-cli/README.md) 的本机工具接入方式，使用 [Codex App Server 协议](https://developers.openai.com/codex/app-server/) 的原生线程及双向事件。桌面独立静态库 maichat_host_connector 依赖 QtCore、既有 websocketpp 编解码器和 MaiConversationProtocol。HostCodexSource 以 host-codex 为 backendId，交给 ConversationSourceView 显示。未修改两套进程内 Agent 核心，未接入 MaiChat 的密钥服务、IM 绑定、云端中转或会话同步。
 
-启动模式由用户点击后通过受控参数调用外部已安装的 codex app-server --stdio。连接已有后台时仅调用 codex app-server proxy，WebSocket 握手和帧都在进程管道内传输，不向局域网开监听。MaiChat 不解析宿主登录文件、不写宿主全局配置。宿主自行使用其环境、账号和配置。模型和思考强度来自 model/list，选择作用于后续 turn/start。每个连接一次操作一个会话，执行期间不能切换到另一条线程。工具展示限于类型与状态，未传递原始输出。命令和文件变更仅提供单次审批，交互提问按实时请求 ID 返回，未支持的请求不会自动同意。
+启动模式由用户点击后通过受控参数调用外部已安装的 codex app-server --stdio。连接已有后台时仅调用 codex app-server proxy，WebSocket 握手和帧都在进程管道内传输，不向局域网开监听。MaiChat 不解析宿主登录文件、不写宿主全局配置。宿主自行使用其环境、账号和配置。模型和思考强度来自 model/list，选择作用于后续 turn/start。首版每个连接一次操作一个会话，此限制已在下文的多会话版本中解除。工具展示限于类型与状态，未传递原始输出。命令和文件变更仅提供单次审批，交互提问按实时请求 ID 返回，未支持的请求不会自动同意。
 
 ## 观察与验证
 
@@ -49,3 +49,25 @@ QT_QPA_PLATFORM=offscreen MAICHAT_CONNECTOR_TEST_FIXTURE="$BUILD/bin/host_codex_
 临时 Qt 测试程序链接已有 Release 构建中的 HostCodexPage、HostCodexSource、HostCodexTransport 和共享会话视图，以 offscreen 方式操作真实页面。测试程序 SHA-256 为 `e128ea993b0df764fd0eb3da44944bdc3e1da180f57b77815e5381b06d1b8e87`。选择启动本机 Codex，在临时空目录创建一条测试会话。只提交一次不需要工具的短问题，收到输入回执后编辑框清空，收到一次终态，助手正文与预期一致。断开后确认该连接的子进程退出。重新连接，按刚创建的线程 ID 从目录选中原会话，读回问题及答案，关闭连接并确认进程退出。仅保留这条新增的宿主测试历史，未打开其他会话。
 
 本次实测限于 Mac 启动模式。已有后台的接入及 Windows 测试边界见上文。没有记录真实账号信息、密钥、既有会话目录内容或线程 ID。
+
+## 多会话并行执行
+
+2026-12-14 23:07 至 23:17，本机基线 `0395bfd42`，产品提交 `e361c64d8`，子仓仍为 `7477da95f`。连接器入口、宿主登录和移动端范围保持不变。
+
+1. 用同一个连接打开 A，发出测试输入，令其等待审批，在编辑框再输入一份未发送的草稿。
+2. 切换至 B，发送另一条输入。两条会话应各自保留进度与审批。刷新目录后，来回切换时草稿、消息及审批归属不变。
+3. 只停止 B，确认 A 的审批仍在，回到 A 批准测试请求。检查侧栏 A 已完成、B 已停止，A 的草稿仍在。切到联系人再返回，最后退出账号。
+
+旧版实际在第一步就禁用了列表，修改前的主窗口测试在 list->isEnabled() 处失败。原单一来源持有当前线程、轮次和票据，切换时会取消原订阅。现在 HostCodexConnection 复用一条传输连接，按 RPC ID 交还结果，按 threadId 分派实时事件。每条独立 HostCodexSource 继续校验轮次、界面代际与审批票据。切换页面保留活动视图，刷新目录会合并尚未出现在第一页的已打开会话。只在回收近期视图之外的空闲会话时取消订阅，正在执行、等待审批、尚未开始的新会话以及有草稿的页面均保留。后台执行指连接存续期间，未承诺退出程序后继续执行或自动恢复审批。
+
+- Qt 独立夹具测试 5 项通过，含故意跨线程提交审批和停止、同名输入编号、不同回复及断开后旧来源失效。
+- 主窗口以应用缩放 100% 和 150% 分别通过以上操作，检查了并行等待审批和一条停止、一条完成的截图。导航 17 项、窗口与 IM 选例 15 项、会话视图 22 项通过，计数含初始化、清理且有交叉。
+- 真正安装的 Codex CLI 0.172.0 使用隔离 HOME 和本机模拟模型。启动、连接既有后台、同连接双线程三种模式分别通过。并发用例先让 A 的请求到达模型后阻塞，再在相同连接创建 B。B 完成且 A 仍在运行才允许 A 返回，两条回答分别核对，另连续复跑三次。未使用真实付费模型或个人会话。
+- macOS 27.2 arm64，Qt 6.12.0 Release，23:16:26 从原构建目录执行 --smoke，PID 59635，退出 0。主程序 SHA-256 为 `0e577e1f38fbb9d4376898954c1c7c1362749b5d3b2fd156dc0ef85a51afdb80`。日志与截图在 .cache/parallel-connector-1214。未覆盖用户应用，未发包。
+
+在 MaiChat/desktop 目录可用下列命令复跑并发验证，变量沿用上文。
+
+```sh
+"$BUILD/bin/host_codex_connector_test" parallelApprovalsAndStops
+python3 tests/run_host_codex_loopback.py "$BUILD/bin/host_codex_connector_test" "$CODEX" --parallel
+```
