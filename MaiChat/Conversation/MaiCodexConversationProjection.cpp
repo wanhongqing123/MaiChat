@@ -46,6 +46,32 @@ std::string failureCode(const Json& error) {
             return "connection";
         }
     }
+    // API rejections can arrive as Other with a complete provider JSON
+    // envelope in message. Only inspect bounded JSON, never match prose or
+    // forward a provider-controlled field to UI, logging or sync.
+    if (code.empty() || code == "other" || code == "invalid_request_error") {
+        const auto message = error.find("message");
+        Json parsed;
+        if (message != error.end() && message->is_string()) {
+            const auto& body = message->get_ref<const std::string&>();
+            if (!body.empty() && body.size() <= 16384 && body.front() == '{')
+                parsed = Json::parse(body, nullptr, false);
+        }
+        const auto detail = parsed.find("error");
+        const auto& fields = detail != parsed.end() && detail->is_object() ? *detail : error;
+        const auto reason = string(fields, "code");
+        if (reason == "codex_byok_restricted_by_api_credit_promo") return "codex_credit_restriction";
+        if (reason == "model_not_found") return "model_unavailable";
+        if (reason == "insufficient_quota") return "quota";
+        if (reason == "invalid_api_key") return "unauthorized";
+        if (string(fields, "type") == "invalid_request_error") {
+            if (string(fields, "param") == "reasoning.effort" &&
+                (reason == "unsupported_value" || reason == "unsupported_parameter"))
+                return "unsupported_effort";
+            return "bad_request";
+        }
+    }
+    if (code == "codex_byok_restricted_by_api_credit_promo") return "codex_credit_restriction";
     return "model_request_failed";
 }
 

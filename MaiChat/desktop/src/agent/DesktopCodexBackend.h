@@ -56,6 +56,7 @@ signals:
     void sessionActionFailed(const QString& code);
     void readyChanged(bool ready);
     void sessionsChanged();
+    void sessionCleared(const QString& thread);
     void sessionDeleted(const QString& thread);
     void sessionReady(const QString& originalThreadId);
     void failed(const QString& code);

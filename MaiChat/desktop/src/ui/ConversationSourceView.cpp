@@ -112,6 +112,14 @@ struct ConversationSourceView::State {
     QLabel* status = nullptr;
     QPushButton* more = nullptr;
     QFrame* panel = nullptr;
+    std::vector<MaiConversationModelOption> catalog;
+    QPushButton* provider = nullptr;
+    QLabel* providerValue = nullptr;
+    QWidget* providerOptions = nullptr;
+    QString activeProvider, activeModelTitle, activeEffortTitle;
+    QPushButton* clear = nullptr;
+    QString clearingThread;
+    QHash<QWidget*, QFrame*> dividers;
     QPushButton* model = nullptr;
     QPushButton* effort = nullptr;
     QLabel* modelValue = nullptr;
@@ -247,10 +255,17 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     rightRow->addWidget(state_->more);
     head->addWidget(right);
     layout->addWidget(header);
-    auto* panel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+    auto* panel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     panel->setObjectName("conversationSourceActions");
     state_->panel = panel;
     auto* actions = CreatorSurface::actionPanel(panel);
+    const auto divider = [&](QWidget* button) {
+        auto* line = new QFrame(panel);
+        line->setFixedHeight(1);
+        UiZoom::setStyle(line, "QFrame{background:#ededed;border:0;}");
+        actions->addWidget(line);
+        state_->dividers.insert(button, line);
+    };
     const auto section = [&](const QString& id, const QString& name, QLabel** value, QWidget** options) {
         auto* button = CreatorSurface::summary(panel, id, name, tr("未选择"), value);
         actions->addWidget(button);
@@ -279,11 +294,12 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             const bool expand = options->isHidden();
             if (expand && options == state_->modelScroll) {
                 const int available = state_->more->screen()->availableGeometry().height();
-                const int reserved = UiZoom::s(state_->draftMode ? 160 : 280);
+                const int reserved = UiZoom::s(state_->catalog.empty() ? 288 : 370);
                 const int height = state_->modelOptions->layout()->sizeHint().height();
                 state_->modelScroll->setFixedHeight(qMin(height, qMax(UiZoom::s(76), available - reserved)));
                 state_->modelScroll->verticalScrollBar()->setValue(0);
             }
+            state_->providerOptions->hide();
             state_->modelScroll->hide();
             state_->effortOptions->hide();
             state_->policyOptions->hide();
@@ -293,8 +309,12 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         });
         return button;
     };
+    state_->provider = section("conversationProviderPicker", tr("模型提供商"), &state_->providerValue, &state_->providerOptions);
+    divider(state_->provider);
     state_->model = section("conversationModelPicker", tr("主模型"), &state_->modelValue, &state_->modelOptions);
+    divider(state_->model);
     state_->effort = section("conversationEffortPicker", tr("思考强度"), &state_->effortValue, &state_->effortOptions);
+    divider(state_->effort);
     state_->policy = section("conversationPolicyPicker", tr("操作权限"), &state_->policyValue, &state_->policyOptions);
     using Policy = MaiConversationPermissionPolicy;
     const auto addPolicy = [this](Policy policy, const QString& id, const QString& name, const QString& hint) {
@@ -355,8 +375,21 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     connect(allow, &QPushButton::clicked, this, [this] {
         if (state_->confirmAccess->isVisible()) selectPolicy(Policy::FullAccess);
     });
+    divider(state_->policy);
+    state_->clear = new QPushButton(tr("清空当前对话"), panel);
+    state_->clear->setObjectName("agentClearConversation");
+    state_->clear->setFixedHeight(UiZoom::s(42));
+    actions->addWidget(state_->clear);
+    connect(state_->clear, &QPushButton::clicked, this, [this] {
+        if (!canClearHistory()) return;
+        state_->panel->hide();
+        emit clearRequested();
+    });
     connect(state_->more, &QPushButton::clicked, this, [this] {
         if (state_->panel->isVisible()) { state_->panel->hide(); return; }
+        state_->providerOptions->hide();
+        browseProvider(state_->activeProvider);
+        refreshComposer();
         state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
@@ -485,13 +518,18 @@ void ConversationSourceView::selectPolicy(MaiConversationPermissionPolicy policy
     refreshComposer();
 }
 void ConversationSourceView::refreshComposer() {
-    state_->send->setEnabled((state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
+    const bool clearing = !state_->clearingThread.isEmpty() &&
+                          state_->clearingThread == text(state_->scope.identity.conversationId);
+    state_->send->setEnabled(!clearing && (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
                              state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
                              !state_->editor->toPlainText().trimmed().isEmpty());
-    const bool idle = (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
+    const bool idle = !clearing && (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
     const bool models = idle && state_->capabilities.modelSelection;
-    state_->policy->setVisible(state_->capabilities.permissionSettings);
+    const bool localDraft = state_->draftMode && !state_->catalog.empty();
+    state_->policy->setVisible(localDraft || state_->capabilities.permissionSettings);
+    state_->provider->setVisible(state_->capabilities.modelSelection && !state_->activeProvider.isEmpty());
+    state_->provider->setEnabled(models && !state_->activeProvider.isEmpty());
     state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && state_->currentPolicy.has_value() &&
                                state_->approvalRows.isEmpty() && state_->questionRows.isEmpty());
     if (!state_->policy->isEnabled()) {
@@ -499,11 +537,20 @@ void ConversationSourceView::refreshComposer() {
         state_->confirmAccess->hide();
     }
     state_->model->setVisible(state_->capabilities.modelSelection);
-    state_->effort->setVisible(!state_->draftMode && state_->capabilities.modelSelection &&
-                               (state_->effortOptions->layout()->count() > 1 || !state_->modelState.effort.empty()));
+    state_->effort->setVisible(localDraft || (!state_->draftMode && state_->capabilities.modelSelection &&
+                               (state_->effortOptions->layout()->count() > 1 || !state_->modelState.effort.empty())));
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
-    state_->effort->setEnabled(models && state_->effortOptions->layout()->count() > 0);
-    state_->more->setEnabled(state_->model->isEnabled() || state_->policy->isEnabled());
+    state_->effort->setEnabled(models && state_->providerValue->text() == state_->activeProvider &&
+                               state_->effortOptions->layout()->count() > 0);
+    state_->clear->setVisible(!state_->catalog.empty());
+    state_->clear->setEnabled(canClearHistory());
+    bool next = !state_->clear->isHidden();
+    for (auto* button : {state_->policy, state_->effort, state_->model, state_->provider}) {
+        auto* line = state_->dividers.value(button);
+        line->setVisible(next && !button->isHidden());
+        next |= !button->isHidden();
+    }
+    state_->more->setEnabled(state_->model->isEnabled() || state_->policy->isEnabled() || state_->clear->isEnabled());
     if (!state_->more->isEnabled()) state_->panel->hide();
     const bool stopping =
         state_->source && state_->capabilities.interrupt && (state_->running || !state_->pendingInput.empty());
@@ -547,6 +594,9 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
 }
 
 static QString modelFailureText(const std::string& code) {
+    if (code == "codex_credit_restriction")
+        return QObject::tr("当前 OpenAI 组织已参加每月 API 赠额计划，无法通过 API 密钥使用 Codex。请切换模型提供商，或联系组织管理员。");
+    if (code == "unsupported_effort") return QObject::tr("当前模型不支持所选思考强度，请在右上角更换强度后重试。");
     if (code == "overloaded") return QObject::tr("模型服务当前过载，请稍后重试。");
     if (code == "unauthorized") return QObject::tr("模型凭据验证失败，请检查 MaiChat 账号的模型授权。");
     if (code == "access_denied") return QObject::tr("当前账号没有访问此模型的权限。");
@@ -659,6 +709,8 @@ void ConversationSourceView::closeBinding() {
     state_->policyOptions->hide();
     state_->confirmAccess->hide();
     if (state_->welcome) state_->welcome->hide();
+    state_->providerOptions->hide();
+    state_->provider->setEnabled(false);
     state_->model->setEnabled(false);
     state_->effort->setEnabled(false);
     if (state_->source) {
@@ -789,9 +841,12 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->policy->hide();
     state_->policy->setEnabled(false);
     state_->title->setText(state_->sourceTitle);
+    state_->activeProvider.clear();
+    state_->provider->hide();
+    state_->providerValue->clear();
     state_->modelValue->clear();
     state_->effortValue->clear();
-    for (auto* options : {state_->modelOptions, state_->effortOptions})
+    for (auto* options : {state_->providerOptions, state_->modelOptions, state_->effortOptions})
         while (auto* item = options->layout()->takeAt(0)) { delete item->widget(); delete item; }
     state_->model->hide();
     state_->effort->hide();
@@ -856,6 +911,8 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
     return request;
 }
 void ConversationSourceView::sendText() {
+    if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
+        return;
     if (state_->draftMode) {
         const auto draft = state_->editor->toPlainText();
         if (!draft.trimmed().isEmpty()) emit draftRequested(text(state_->modelState.modelId), draft);
@@ -1032,6 +1089,46 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
     } else
         row->updateActions(std::move(actions));
 }
+void ConversationSourceView::setLocalCatalog(std::vector<MaiConversationModelOption> catalog) {
+    state_->catalog = std::move(catalog);
+}
+
+void ConversationSourceView::setClearingThread(const QString& thread) {
+    state_->clearingThread = thread;
+    refreshComposer();
+}
+
+bool ConversationSourceView::canClearHistory() const {
+    return state_->clearingThread.isEmpty() && !state_->catalog.empty() && state_->source && !state_->draftMode && !state_->running &&
+           state_->capabilities.send && state_->pendingInput.empty() && state_->pendingModel.empty() &&
+           state_->pendingPolicy.empty() && state_->approvalRows.isEmpty() && state_->questionRows.isEmpty() &&
+           !state_->order.isEmpty();
+}
+
+void ConversationSourceView::historyCleared(const QString& thread) {
+    // A late receipt can invalidate an inactive page but cannot select it.
+    const auto id = state_->scope.identity;
+    if (state_->clearingThread == thread) setClearingThread({});
+    state_->pages.erase({id.backendId, id.accountId, bytes(thread)});
+    if (id.conversationId != bytes(thread) || !state_->source) return;
+    // Discard the visible widgets before reattaching. The ordinary page
+    // switch would otherwise restore these rows under the unchanged ID.
+    state_->timeline->takePage();
+    state_->order.clear();
+    setSource(state_->source, id);
+}
+
+void ConversationSourceView::browseProvider(const QString& provider) {
+    const bool current = provider == state_->activeProvider;
+    state_->providerValue->setText(provider);
+    state_->modelValue->setText(current ? state_->activeModelTitle : tr("请选择型号"));
+    state_->effortValue->setText(current ? state_->activeEffortTitle : tr("选择型号后设置"));
+    state_->effort->setEnabled(current && state_->effortOptions->layout()->count() > 0);
+    for (auto* button : state_->modelOptions->findChildren<QPushButton*>())
+        button->setVisible(provider.isEmpty() || button->property("provider").toString() == provider);
+    state_->modelOptions->layout()->invalidate();
+}
+
 void ConversationSourceView::showModelState(const MaiConversationModelState& value) {
     if (!state_->pendingModel.empty() && state_->pendingModel != value.requestId) return;
     state_->pendingModel.clear();
@@ -1058,6 +1155,10 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
                 option->setChecked(current == id);
                 state_->panel->hide();
                 if (!summary->isEnabled()) return;
+                if (!effort && option->property("newThread").toBool()) {
+                    emit newProviderRequested(id);
+                    return;
+                }
                 if (state_->draftMode && !effort) { emit draftRequested(id, {}); return; }
                 if (current == id) return;
                 // Only the matching authoritative receipt changes the checked option.
@@ -1080,11 +1181,60 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
             efforts.append({text(level), title});
         }
     }
+    QString provider;
+    QHash<QString, QString> providers;
+    for (const auto& choice : value.choices) {
+        providers.insert(text(choice.id), text(choice.providerTitle));
+        if (choice.id == value.modelId) provider = text(choice.providerTitle);
+    }
+    // An existing thread owns a single credential binding. Other suppliers
+    // are offered only as explicit new conversations, never as a silent reroute.
+    QSet<QString> external;
+    if (!state_->draftMode && !provider.isEmpty()) {
+        for (const auto& choice : state_->catalog) {
+            const auto group = text(choice.providerTitle);
+            const auto id = text(choice.id);
+            if (group == provider || group.isEmpty() || providers.contains(id)) continue;
+            models.append({id, text(choice.title) + tr(" · 新对话")});
+            providers.insert(id, group);
+            external.insert(id);
+        }
+    }
     section(state_->model, state_->modelOptions, state_->modelValue, text(value.modelId), models, false);
     section(state_->effort, state_->effortOptions, state_->effortValue, text(value.effort), efforts, true);
-    QString provider;
-    for (const auto& choice : value.choices)
-        if (choice.id == value.modelId) provider = text(choice.providerTitle);
+    state_->activeProvider = provider;
+    state_->activeModelTitle = state_->modelValue->text();
+    state_->activeEffortTitle = state_->draftMode ? tr("选择型号后设置") :
+        (value.effort.empty() ? tr("默认强度") : state_->effortValue->text());
+    if (state_->draftMode) state_->policyValue->setText(tr("默认请求批准"));
+    auto* layout = state_->providerOptions->layout();
+    while (auto* item = layout->takeAt(0)) { delete item->widget(); delete item; }
+    QSet<QString> groups;
+    for (int i = 0; i < models.size(); ++i) {
+        const auto& id = models[i].first;
+        const auto group = providers.value(id);
+        auto* option = state_->modelOptions->layout()->itemAt(i)->widget();
+        option->setProperty("provider", group);
+        option->setProperty("newThread", external.contains(id));
+        if (group.isEmpty() || groups.contains(group)) continue;
+        groups.insert(group);
+        auto* button = new QPushButton(group, state_->providerOptions);
+        button->setObjectName("conversationProviderOption-" + group);
+        button->setFixedHeight(UiZoom::s(38));
+        button->setCheckable(true);
+        button->setChecked(group == provider);
+        layout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, group, button] {
+            button->setChecked(group == state_->activeProvider);
+            if (!state_->provider->isEnabled()) return;
+            browseProvider(group);
+            state_->model->click();
+        });
+    }
+    browseProvider(provider);
+    state_->provider->setAccessibleName(tr("模型提供商，%1").arg(provider));
+    state_->model->setAccessibleName(tr("主模型，%1").arg(state_->activeModelTitle));
+    state_->effort->setAccessibleName(tr("思考强度，%1").arg(state_->activeEffortTitle));
     state_->title->setText(provider.isEmpty() ? state_->modelValue->text() : provider);
     state_->title->setToolTip(state_->sourceTitle + " · " + state_->modelValue->text());
     refreshComposer();
@@ -1606,7 +1756,9 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
         state_->firstText.clear();
         if (failure->requestId.empty() && state_->running && failure->code != "source_resync_required") {
-            state_->modelFailure = failure->code;
+            // A later untyped event must not erase a specific rejection for this turn.
+            if (!failure->code.empty() && failure->code != "model_request_failed")
+                state_->modelFailure = failure->code;
             return; // The terminal event ends this turn; never end it on a warning.
         }
         const bool policyFailed = !state_->pendingPolicy.empty() && state_->pendingPolicy == failure->requestId;

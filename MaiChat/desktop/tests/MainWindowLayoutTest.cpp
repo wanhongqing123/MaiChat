@@ -2822,7 +2822,12 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
         auto* picker = source->findChild<QPushButton*>("conversationModelPicker");
         QVERIFY(more && more->isVisible() && more->isEnabled() && picker);
         more->click();
-        picker->click();
+        auto* provider = source->findChild<QPushButton*>("conversationProviderPicker");
+        QVERIFY(provider && provider->isVisible());
+        provider->click();
+        auto* openai = source->findChild<QPushButton*>("conversationProviderOption-OpenAI");
+        QVERIFY(openai && openai->isVisible());
+        openai->click();
         auto* model = source->findChild<QPushButton*>("conversationModelOption-gpt-6.1-sol");
         QVERIFY(model && model->isVisible());
         model->click();
@@ -2842,7 +2847,33 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     auto* ask = source->findChild<QPushButton*>("conversationPolicyOption-ask");
     QVERIFY(policy && more && full && confirm && assisted && ask);
     QTRY_VERIFY_WITH_TIMEOUT(policy->isEnabled() && ask->isChecked(), 10000);
+    auto* provider = source->findChild<QPushButton*>("conversationProviderPicker");
+    auto* primary = source->findChild<QPushButton*>("conversationModelPicker");
+    auto* effort = source->findChild<QPushButton*>("conversationEffortPicker");
+    auto* clear = source->findChild<QPushButton*>("agentClearConversation");
+    QVERIFY(provider && primary && effort && clear);
+    QTRY_VERIFY(provider->isEnabled());
+    editor->setPlainText("draft while browsing");
     more->click();
+    for (auto* row : {provider, primary, effort, policy, clear}) QVERIFY(row->isVisible());
+    QVERIFY(!clear->isEnabled());
+    provider->click();
+    auto* other = source->findChild<QPushButton*>("conversationProviderOption-DeepSeek");
+    QVERIFY(other && other->isVisible());
+    QVERIFY(other->window()->grab().save(startCapture + ".providers.png"));
+    other->click();
+    auto* alternate = source->findChild<QPushButton*>("conversationModelOption-deepseek-flash");
+    QVERIFY(alternate && alternate->isVisible() && alternate->text().contains(QStringLiteral("新对话")));
+    QVERIFY(!effort->isEnabled());
+    alternate->window()->close();
+    more->click();
+    QCOMPARE(source->identity().conversationId, first.conversationId);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("draft while browsing"));
+    QCOMPARE(primary->property("selectedValue").toString(), QString("gpt-6.1-sol"));
+    QVERIFY(effort->isEnabled());
+    primary->click();
+    QVERIFY(!alternate->isVisible());
+    QVERIFY(source->findChild<QPushButton*>("conversationModelOption-gpt-6.1-sol")->isVisible());
     policy->click();
     QVERIFY(full->isVisible());
     full->click();
@@ -2927,7 +2958,14 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     auto* picker = source->findChild<QPushButton*>("conversationModelPicker");
     QVERIFY(more && more->isEnabled() && picker);
     more->click();
-    picker->click();
+    auto* provider = source->findChild<QPushButton*>("conversationProviderPicker");
+    QVERIFY(provider && provider->isVisible());
+    provider->click();
+    auto* openai = source->findChild<QPushButton*>("conversationProviderOption-OpenAI");
+    QVERIFY(openai && openai->isVisible());
+    openai->click();
+    QVERIFY(source->isDraft());
+    QCOMPARE(picker->property("selectedValue").toString(), QString("deepseek-flash"));
     auto* popup = QApplication::activePopupWidget();
     QVERIFY(popup);
     QCOMPARE(popup->objectName(), QStringLiteral("conversationSourceActions"));
@@ -2935,7 +2973,10 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     QStringList offered;
     for (auto* button : popup->findChildren<QPushButton*>()) {
         const auto prefix = QStringLiteral("conversationModelOption-");
-        if (button->objectName().startsWith(prefix)) offered.append(button->objectName().mid(prefix.size()));
+        if (!button->objectName().startsWith(prefix)) continue;
+        const auto id = button->objectName().mid(prefix.size());
+        offered.append(id);
+        QCOMPARE(button->isVisible(), DesktopAccountModelClient::providerTitle(id) == "OpenAI");
     }
     QCOMPARE(offered, DesktopAccountModelClient::supportedModels());
     for (const auto* id : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",

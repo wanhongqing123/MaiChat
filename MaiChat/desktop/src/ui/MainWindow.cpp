@@ -1403,6 +1403,19 @@ namespace {
 // 模型凭据领取后仅驻留当前进程内存，实际协议按请求的型号选路。
 // Model routes are shared by catalog restoration and explicit creation.
 // Credentials are resolved by the host binding for the selected provider.
+MaiConversationModelState desktopCreatorModels() {
+  MaiConversationModelState models;
+  models.modelId = "deepseek-flash";
+  for (const auto& id : DesktopAccountModelClient::supportedModels()) {
+    MaiConversationModelOption option;
+    option.id = id.toStdString();
+    option.title = DesktopAccountModelClient::displayName(id).toStdString();
+    option.providerTitle = DesktopAccountModelClient::providerTitle(id).toStdString();
+    models.choices.push_back(std::move(option));
+  }
+  return models;
+}
+
 DesktopAccountModelClient::Config desktopModelEndpoints() {
   DesktopAccountModelClient::Config endpoints;
   endpoints.glmBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/v1");
@@ -5032,6 +5045,36 @@ void MainWindow::rebuildAgentPage() {
   // A native text prompt can name files already in its own workspace.
   // Never grant a new root or silently copy an arbitrary local path.
   codexPanel_->enableFileReferences();
+  codexPanel_->setLocalCatalog(desktopCreatorModels().choices);
+  connect(codexPanel_, &ConversationSourceView::newProviderRequested, agentPanelStack_,
+          [this](const QString& model) {
+    if (!codexBackend_ || codexOpenPending_ || accountDisconnectPending_ ||
+        codexBackend_->account() != app_.chatState().ownerUserId() ||
+        agentPanelStack_->currentWidget() != codexPanel_ || codexPanel_->isDraft() ||
+        !DesktopAccountModelClient::supportedModels().contains(model)) return;
+    // Cross-provider choices are labeled as new conversations. Keep the
+    // current draft and all previous messages scoped to the original thread.
+    codexFirstInput_.clear();
+    codexDraftDirectory_.clear();
+    ensureCodexBackend(true, model);
+  });
+  connect(codexPanel_, &ConversationSourceView::clearRequested, agentPanelStack_, [this] {
+    const QPointer<MainWindow> guard(this);
+    const QPointer<DesktopCodexBackend> backend(codexBackend_);
+    const QPointer<ConversationSourceView> panel(codexPanel_);
+    if (!backend || !panel || !panel->canClearHistory() || codexOpenPending_) return;
+    const auto thread = panel->identity().conversationId;
+    if (!AppMessageDialog::confirm(this, tr("清空当前对话"),
+            tr("清空本机当前对话的所有消息？工作目录、会话设置和定时任务将保留。其他设备可能仍有历史副本。"), tr("清空消息"), true)) return;
+    if (!guard || !backend || !panel || backend != codexBackend_ || panel != codexPanel_ ||
+        accountDisconnectPending_ || codexOpenPending_ || agentPanelStack_->currentWidget() != panel ||
+        backend->account() != app_.chatState().ownerUserId() || panel->identity().conversationId != thread ||
+        !panel->canClearHistory()) return;
+    if (backend->manageSession(QString::fromStdString(thread), "clear"))
+      panel->setClearingThread(QString::fromStdString(thread));
+    else
+      showToast(tr("对话暂不可清空，请稍后重试"), 13, 2500);
+  });
   connect(codexPanel_, &ConversationSourceView::draftRequested, agentPanelStack_,
           [this](const QString& model, const QString& input) {
     if (accountDisconnectPending_ || codexOpenPending_ || !codexPanel_->isDraft() ||
@@ -5259,15 +5302,7 @@ void MainWindow::showCodexDraft() {
   agentSessions_->setCurrent({});
   if (codexPanel_->isDraft()) return;
   installCodexWelcome();
-  MaiConversationModelState models;
-  models.modelId = "deepseek-flash";
-  for (const auto& id : DesktopAccountModelClient::supportedModels()) {
-    MaiConversationModelOption option;
-    option.id = id.toStdString();
-    option.title = DesktopAccountModelClient::displayName(id).toStdString();
-    option.providerTitle = DesktopAccountModelClient::providerTitle(id).toStdString();
-    models.choices.push_back(std::move(option));
-  }
+  auto models = desktopCreatorModels();
   codexPanel_->setTitle(QStringLiteral("新对话"));
   codexPanel_->beginDraft({"codex", owner.toStdString(), {}}, models);
 }
@@ -5477,7 +5512,12 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     if (!codexOpenPending_) showToast(QStringLiteral("最近对话暂不可用，请重试"), 13, 2500);
   });
   connect(codexBackend_, &DesktopCodexBackend::sessionActionFailed, this, [this](const QString& code) {
+    if (codexPanel_) codexPanel_->setClearingThread({});
     showToast(code == "thread_busy" ? tr("请先停止当前任务") : tr("对话修改失败，请重新打开后重试"), 13, 3000);
+  });
+  connect(codexBackend_, &DesktopCodexBackend::sessionCleared, this, [this, owner](const QString& thread) {
+    if (!codexPanel_ || accountDisconnectPending_ || app_.chatState().ownerUserId() != owner) return;
+    codexPanel_->historyCleared(thread);
   });
   connect(codexBackend_, &DesktopCodexBackend::sessionDeleted, this, [this](const QString& thread) {
     if (!codexPanel_ || codexPanel_->identity().conversationId != thread.toStdString()) return;
@@ -5505,6 +5545,7 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
     agentPanelStack_->setCurrentWidget(codexPanel_);
   });
   connect(codexBackend_, &DesktopCodexBackend::failed, this, [this](const QString&) {
+    if (codexPanel_ && codexBackend_->hasFailed()) codexPanel_->setClearingThread({});
     // A catalog refresh can fail while a separate open is still in flight.
     if (codexBackend_->openingSession() && !codexBackend_->hasFailed()) return;
     if (codexRestorePending_ || codexCreatePending_ || codexOpenPending_)

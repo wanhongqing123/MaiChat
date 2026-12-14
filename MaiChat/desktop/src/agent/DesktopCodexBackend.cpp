@@ -120,11 +120,22 @@ void DesktopCodexBackend::start() {
 }
 bool DesktopCodexBackend::manageSession(const QString& thread, const QString& action, const QString& title) {
     if (!isReady() || !managementRequest_.isEmpty() || thread.isEmpty() ||
-        (action != "delete" && action != "rename") || (action == "rename" && title.trimmed().isEmpty()))
+        (action != "delete" && action != "rename" && action != "clear") || (action == "rename" && title.trimmed().isEmpty()))
         return false;
     if (std::none_of(sessions_.begin(), sessions_.end(), [&](const auto& item) {
             return item.id == thread.toStdString();
         })) return false;
+    // Clear is restricted to an already open, explicitly confirmed thread.
+    if (action == "clear") {
+        if (openingSession()) return false;
+        managementRequest_ = requestId();
+        managementThread_ = thread;
+        managementAction_ = action;
+        if (runtime_->dispatch({{"command","manage_session"},{"request_id",managementRequest_},
+                                {"thread_id",thread},{"action",action}})) return true;
+        managementRequest_.clear();
+        return false;
+    }
     // A cold row must acquire its original writer, without selecting it in the UI.
     managementRequest_ = requestId();
     managementThread_ = thread;
@@ -284,6 +295,33 @@ void DesktopCodexBackend::apply(Metadata value) {
     }
     if (!managementRequest_.isEmpty() && value.request == managementRequest_) {
         managementRequest_.clear();
+        if (managementAction_ == "clear" && value.thread == managementThread_ &&
+            (value.kind == "session_cleared" || value.error == "clear_failed_after_close")) {
+            // Both paths closed the old writer. Reopen without selecting a
+            // page, and invalidate only the matching thread on success.
+            const bool cleared = value.kind == "session_cleared";
+            if (cleared) {
+                usageByThread_.remove(value.thread);
+                usageOrder_.removeAll(value.thread);
+            }
+            managementAction_ = cleared ? "reopen_cleared" : "reopen_failed";
+            managementRequest_ = requestId();
+            if (runtime_->dispatch({{"command","resume"},{"request_id",managementRequest_},
+                                    {"thread_id",value.thread}})) return;
+            managementRequest_.clear();
+            emit sessionActionFailed("reopen_failed");
+            return;
+        }
+        if (managementAction_ == "reopen_cleared" || managementAction_ == "reopen_failed") {
+            if (value.kind != "session_started" || value.thread != managementThread_) {
+                emit sessionActionFailed("reopen_failed");
+                return;
+            }
+            refreshCatalog();
+            if (managementAction_ == "reopen_cleared") emit sessionCleared(value.thread);
+            else emit sessionActionFailed("clear_failed");
+            return;
+        }
         if (value.kind == "session_started" && value.thread == managementThread_) {
             managementRequest_ = requestId();
             QJsonObject command{{"command", "manage_session"}, {"request_id", managementRequest_},

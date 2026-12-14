@@ -1,4 +1,5 @@
 #include "agent/DesktopCodexRuntime.h"
+#include "agent/DesktopAgentIdentity.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexBackend.h"
 #include "agent/RemoteIMToolCardWidget.h"
@@ -40,8 +41,12 @@ struct Loaded {
 };
 }  // namespace
 class DesktopCodexRuntimeTest final : public QObject {
-    void exerciseOwnedStream(bool overload, bool advice);
+    void exerciseOwnedStream(bool overload, bool advice, int statusCode = 0, QString expected = {});
     Q_OBJECT
+public:
+    static void initMain() {
+        if (!configureDesktopAgentIdentity("test")) qFatal("Failed to initialize owned identity");
+    }
 private slots:
     void routedCredentialsRemainAliveUntilCanceledAcquisitionRetires();
     void actualModuleDeliversAndRetiresAfterOwnerDeletion();
@@ -55,6 +60,8 @@ private slots:
     void historyResultDoesNotCrossReopen();
     void transcriptResyncFailureStillRoutesAnExplicitStop();
     void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
+    void openAiRouteFailure_data();
+    void openAiRouteFailure();
     void nativeOverloadFinishesOrResumes_data();
     void nativeOverloadFinishesOrResumes();
 };
@@ -1039,7 +1046,23 @@ void DesktopCodexRuntimeTest::nativeOverloadFinishesOrResumes() {
     exerciseOwnedStream(true, advice);
 }
 
-void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
+void DesktopCodexRuntimeTest::openAiRouteFailure_data() {
+    QTest::addColumn<int>("statusCode");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("invalid-request") << 400 << QStringLiteral("拒绝");
+    QTest::newRow("api-credit-benefit") << 400 << QStringLiteral("赠额");
+    QTest::newRow("effort-rejected") << 400 << QStringLiteral("思考强度");
+    QTest::newRow("authentication") << 401 << QStringLiteral("凭据");
+    QTest::newRow("access") << 403 << QStringLiteral("权限");
+    QTest::newRow("model") << 404 << QStringLiteral("不可用");
+}
+void DesktopCodexRuntimeTest::openAiRouteFailure() {
+    QFETCH(int, statusCode);
+    QFETCH(QString, expected);
+    exerciseOwnedStream(true, false, statusCode, expected);
+}
+
+void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, int statusCode, QString expected) {
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned native library");
     struct Gate {
@@ -1060,12 +1083,30 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
     server.Post("/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
         if (overload) {
             const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
-            if (request.get_header_value("Authorization") != "Bearer owned-openai-key" ||
+            // Check the actual received request, including the SDK defaults.
+            if (request.get_header_value("originator") != "maichat" ||
+                request.get_header_value("User-Agent").find("maichat/test (") != 0 ||
+                body.value("client_metadata").toObject().contains("x-codex-turn-metadata") ||
+                request.get_header_value("Authorization") != "Bearer owned-openai-key" ||
                 body.value("model") != "gpt-6.1-sol" || !body.value("stream").toBool() ||
+                body.value("reasoning").toObject().value("effort") != "max" ||
                 body.value("store").toBool(true) || request.body.find("owned-openai-key") != std::string::npos)
                 correctRoute = false;
         }
         const auto number = ++requests;
+        if (statusCode) {
+            response.status = statusCode;
+            QJsonObject error{{"message", "private supplier body"}, {"type", "invalid_request_error"}};
+            if (expected == QStringLiteral("赠额"))
+                error.insert("code", "codex_byok_restricted_by_api_credit_promo");
+            if (expected == QStringLiteral("思考强度")) {
+                error.insert("code", "unsupported_value");
+                error.insert("param", "reasoning.effort");
+            }
+            const auto payload = QJsonDocument(QJsonObject{{"error", error}}).toJson(QJsonDocument::Compact);
+            response.set_content(payload.toStdString(), "application/json");
+            return;
+        }
         if (overload && number == 1) {
             QJsonObject error{{"code", "server_is_overloaded"}, {"message", "Owned capacity failure"}};
             if (advice) error.insert("headers", QJsonObject{{"Retry-After", "1"}});
@@ -1175,7 +1216,7 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
         owner.options.insert("model", model);
         model.insert("id", "gpt-6.1-sol");
         model.insert("context_window", 1050000);
-        model.insert("reasoning_effort", "high");
+        model.insert("reasoning_effort", "max");
         model.insert("reasoning_efforts", QJsonArray{"low", "medium", "high", "xhigh", "max"});
         owner.options.insert("model_routes", QJsonArray{QJsonObject{{"credential_binding", "openai"}, {"model", model}}});
     }
@@ -1209,6 +1250,8 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
     });
     ConversationSourceView view;
     view.resize(900, 700);
+    view.setLocalCatalog({{"gpt-6.1-sol", {}, "GPT-6.1 Sol", "OpenAI"},
+                          {"deepseek-flash", {}, "DeepSeek Flash", "DeepSeek"}});
     view.show();
     view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
     auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
@@ -1226,6 +1269,15 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
         editor->setPlainText("Owned next draft");
         allow(3);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+        if (statusCode) {
+            const auto* error = view.findChild<QLabel*>("conversationTurnError");
+            QVERIFY(error);
+            QVERIFY(!error->text().contains("private supplier body"));
+            QVERIFY2(error->text().contains(expected), qPrintable(error->text()));
+            QVERIFY(requests.load() > 0 && correctRoute.load());
+            if (statusCode == 400) QCOMPARE(requests.load(), 1);
+            return;
+        }
         QCOMPARE(requests.load(), advice ? 2 : 1);
         QVERIFY(correctRoute.load());
         QVERIFY(stop->isHidden() && !stop->isEnabled() && send->isEnabled());
@@ -1240,6 +1292,51 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
             view.detachSource();
             view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
             QTRY_VERIFY(usage->text().contains("39.6K") && bar->isVisible());
+            QCOMPARE(requests.load(), 2);
+
+            // A clear must keep the original root and its draft, and the next
+            // read must really be empty even after the old view is detached.
+            QTRY_VERIFY(view.canClearHistory());
+            auto* more = view.findChild<QPushButton*>("conversationSourceMore");
+            auto* clear = view.findChild<QPushButton*>("agentClearConversation");
+            QVERIFY(more && clear);
+            more->click();
+            QVERIFY(clear->isVisible() && clear->isEnabled());
+            if (const auto path = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !path.isEmpty())
+                QVERIFY(clear->window()->grab().save(path + ".actions.png"));
+            QSignalSpy cleared(backend.get(), &DesktopCodexBackend::sessionCleared);
+            QSignalSpy failed(backend.get(), &DesktopCodexBackend::sessionActionFailed);
+            connect(backend.get(), &DesktopCodexBackend::sessionCleared, &view, &ConversationSourceView::historyCleared);
+            connect(&view, &ConversationSourceView::clearRequested, &view, [&] {
+                QVERIFY(backend->manageSession(a, "clear"));
+                view.setClearingThread(a);
+                QVERIFY(!send->isEnabled());
+                QVERIFY(!view.canClearHistory());
+            });
+            clear->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!cleared.isEmpty() || !failed.isEmpty(), 15000);
+            if (!failed.isEmpty()) QFAIL(qPrintable(failed.first().first().toString()));
+            QCOMPARE(cleared.first().first().toString(), a);
+            QCOMPARE(view.identity().conversationId, a.toStdString());
+            QCOMPARE(editor->toPlainText(), QString("Owned next draft"));
+            QVERIFY(!view.canClearHistory());
+            QCOMPARE(QFileInfo(backend->workspaceFor(a)).canonicalFilePath(), QFileInfo(workspace.path()).canonicalFilePath());
+            auto check = backend->source(a);
+            MaiConversationBinding fresh;
+            const auto freshScope = fresh.activate({"codex", "owned", a.toStdString()});
+            int items = -1;
+            bool ready = false;
+            check->open(freshScope, [&](MaiConversationEvent event) {
+                if (const auto* caps = std::get_if<MaiConversationCapabilities>(&event.body)) ready = caps->history;
+                if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body))
+                    items = int(page->messages.size());
+            });
+            QTRY_VERIFY(ready);
+            check->dispatch({freshScope, "owned-empty-check", MaiConversationHistoryRead{{}, 40}});
+            QTRY_COMPARE(items, 0);
+            QTRY_VERIFY(send->isEnabled());
+            QVERIFY(!bar->isVisible());
+            check->close();
             QCOMPARE(requests.load(), 2);
         } else {
             auto* status = view.findChild<QLabel*>("conversationTurnError");

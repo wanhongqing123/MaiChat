@@ -69,7 +69,9 @@ QString DesktopAccountModelClient::providerTitle(const QString& model) {
     if (info->provider == "openai") return QStringLiteral("OpenAI");
     if (info->provider == "glm") return QStringLiteral("智谱 GLM");
     if (info->provider == "deepseek") return QStringLiteral("DeepSeek");
-    if (info->provider == "openrouter") return QStringLiteral("OpenRouter");
+    // Show the same model family as iOS. The account route remains OpenRouter.
+    if (info->provider == "openrouter") return model.startsWith("anthropic/") ? QStringLiteral("Claude")
+                                                                             : QStringLiteral("OpenRouter");
     return {};
 }
 QString DesktopAccountModelClient::displayName(const QString& model) {

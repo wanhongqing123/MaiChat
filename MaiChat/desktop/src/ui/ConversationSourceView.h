@@ -28,12 +28,20 @@ public:
     // chooser as the local source. This layer never opens an Agent store.
     void setWelcome(QWidget* welcome);
     void enableFileReferences();
+    // Only the local owner can offer new threads on another provider or
+    // clear persisted history. A remote source controls its own choices.
+    void setLocalCatalog(std::vector<MaiConversationModelOption> catalog);
+    void historyCleared(const QString& thread);
+    bool canClearHistory() const;
+    void setClearingThread(const QString& thread);
     void appendDraft(const QString& value);
     void setTitle(const QString& title);
     MaiConversationIdentity identity() const;
 
 signals:
     void attachRequested();
+    void newProviderRequested(const QString& model);
+    void clearRequested();
     void draftRequested(const QString& model, const QString& submittedText);
     void sourceError(const QString& code);
     void turnFinished();
@@ -65,6 +73,7 @@ private:
     void loadToolField(const ConversationToolFieldRequest& request);
     void refreshTool(const QString& key);
     void closeBinding();
+    void browseProvider(const QString& provider);
     void showModelState(const MaiConversationModelState& state);
     void bindRowActions(ConversationMessageView* row, const std::string& messageId, const std::string& partId);
 };
