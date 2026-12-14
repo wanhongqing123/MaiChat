@@ -1009,7 +1009,7 @@ extension AIAssistantModel {
         uiTestSupport.screenFrameAccountID = "owned-retry-account"
         sessions = [AISession(id: session, title: "Owned retry", busy: true, turnId: turn)]
         selected = session
-        messages = [AIMessage(id: "owned-retry-latest-segment", role: "assistant", created: 1000, completed: 0, active: true, parts: [])]
+        messages = [AIMessage(id: "owned-retry-latest-segment", role: "assistant", created: Int64(Date().timeIntervalSince1970 * 1_000) - 7000, completed: 0, active: true, parts: [])]
         ready = true; configured = true; historyLoaded = true
         applyUITestMutation(.retryProgress(.init(sessionId: session, turnId: turn,
             attempt: 2, limit: 5, delayMs: 400, waitingForConnection: false)))

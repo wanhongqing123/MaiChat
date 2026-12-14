@@ -153,9 +153,10 @@ enum AICreatorMessageProjection {
         if message.role == "assistant", !message.active, message.completed == 0, message.isLastDisplayFragment {
             result.append(.init(value: value(message.id + "-interrupted", content: .activity(.init(text: "已中断"))), part: nil))
         }
-        if result.isEmpty && message.role == "assistant" && (message.active || emptyCompletion) {
+        // The session owns the single running status, including tool-only segments.
+        if result.isEmpty && message.role == "assistant" && emptyCompletion {
             result.append(.init(value: value(message.id + "-activity", content: .activity(.init(
-                text: message.active ? "正在思考…" : "本次未生成可显示的回复", busy: message.active))), part: nil))
+                text: "本次未生成可显示的回复"))), part: nil))
         }
         if !result.isEmpty {
             result[0].value.quote = quote

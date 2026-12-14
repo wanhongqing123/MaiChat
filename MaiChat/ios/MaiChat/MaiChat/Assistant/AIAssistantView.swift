@@ -195,8 +195,7 @@ struct AIAssistantView: View {
                         )
                         .frame(maxWidth: 900)
                         .frame(maxWidth: .infinity)
-                        // Scope white to the message viewport, preserving dark
-                        // mode and the separate header/composer/page surfaces.
+                        // The transcript and composer share a white light surface.
                         .background(AppAppearance.color(0xffffff, AppTypographyTokens.pageDarkColor))
                     }
                 }
@@ -268,7 +267,7 @@ struct AIAssistantView: View {
                     .frame(maxWidth: .infinity)
                     }
                     // RootTab 独占 home 安全区；composer 只画自身，不能再次向底部叠加半透明层。
-                    .remoteIMBarBackground(opacity: RemoteIMStyle.conversationBarOpacity)
+                    .background(AppAppearance.color(0xffffff, AppTypographyTokens.pageDarkColor), ignoresSafeAreaEdges: [])
                     .overlay(alignment: .top) { RemoteIMBarSeparator() }
                 }
                 .background(AppAppearance.page, ignoresSafeAreaEdges: [])
@@ -989,6 +988,25 @@ private final class AIMessageViewportLog {
     }
 }
 
+private struct AICreatorExecutionLine: View {
+    let messages: [AIMessage]
+    @State private var observedAt = Int64(Date().timeIntervalSince1970 * 1_000)
+
+    var body: some View {
+        // A remote busy signal can arrive before the first message. Never
+        // reuse a completed turn's timestamp as the new task's start time.
+        let active = messages.last { $0.role == "assistant" && $0.active }
+        let phase = active.flatMap { $0.created > 0 ? $0.created : nil } ?? observedAt
+        let task = messages.last { $0.role == "user" && $0.created > 0 && $0.created <= phase }?.created
+        ConversationMachineActivity(kind: .machineWorking, startedAt: phase,
+                                    taskStartedAt: active == nil ? observedAt : (task ?? phase))
+            .padding(.horizontal, 12)
+            .frame(height: 42)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("ai-execution-progress")
+    }
+}
+
 // 管理创作中心消息视口：数据刷新只提供稳定消息 ID，
 // 键盘尺寸变化和流式片段都不替换用户当前的阅读位置意图。
 private struct AIAssistantMessageList: View {
@@ -1017,7 +1035,8 @@ private struct AIAssistantMessageList: View {
         // the current root history page has not arrived yet.
         let displayedMessages = model.visibleMessages
         let outgoing = model.visibleOutgoingRows
-        let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded
+        let turn = model.selectedRemote?.turnId ?? model.sessions.first { $0.id == model.selected }?.turnId
+        let showWelcome = displayedMessages.isEmpty && outgoing.isEmpty && model.historyLoaded && !model.busy
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1037,7 +1056,7 @@ private struct AIAssistantMessageList: View {
                                         browser.sourceMessageID == message.id && !browser.sourcePartID.isEmpty
                                     VStack(alignment: .leading, spacing: 16) {
                                         AIMessageRow(sourceModel: model, sourceBindingID: model.messagePresentationBindingID,
-                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), retryingTurnID: model.modelRetry?.turnId, message: message,
+                                                     detailSnapshots: model.toolDetailSnapshotsForPresentation(message), message: message,
                                                      workspacePath: model.selectedRemote == nil ? model.workspacePath : "",
                                                      remoteImageOwner: model.remoteImageOwner,
                                                      remoteToolStates: model.remoteToolDetailStates(for: message),
@@ -1076,6 +1095,11 @@ private struct AIAssistantMessageList: View {
                                 isCurrent: { model.messagePresentationBindingID == owner })
                                 .messageDivider(visible: !displayedMessages.isEmpty || row.id != outgoing.first?.id)
                                 .id("outgoing-" + row.entry.requestID)
+                        }
+                        if isActive && model.busy && model.modelRetry == nil &&
+                            model.permissions.isEmpty && model.questions.isEmpty {
+                            AICreatorExecutionLine(messages: displayedMessages)
+                                .id(model.messagePresentationBindingID + "-execution-" + (turn ?? ""))
                         }
                         ForEach(model.permissions) { permission in
                             AIPermissionCard(permission: permission, model: model)
@@ -1128,6 +1152,7 @@ private struct AIAssistantMessageList: View {
                         .frame(height: 1)
                     }
                 }
+                .accessibilityIdentifier("ai-message-timeline")
                 .overlay(alignment: .topLeading) {
                     if isActive, let retry = model.modelRetry {
                         HStack(spacing: 8) {
@@ -1146,7 +1171,6 @@ private struct AIAssistantMessageList: View {
                         .accessibilityIdentifier("conversation-model-retry-status")
                     }
                 }
-                .accessibilityIdentifier("ai-message-timeline")
                 .scrollDisabled(blocksVerticalScrolling)
                 .modifier(MessageInitialScrollAnchor(
                     startsAtLatest: !displayedMessages.isEmpty))
@@ -1619,10 +1643,13 @@ private struct AIActionPanel: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: image).frame(width: 18)
+                // The provider label is longer than other row titles. Give
+                // it its intrinsic width before compressing the trailing value.
                 Text(title).font(AppTypography.detail)
-                Spacer(minLength: 8)
+                    .lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                Spacer(minLength: 2)
                 Text(value).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                    .lineLimit(1).truncationMode(.middle)
+                    .lineLimit(1).minimumScaleFactor(0.82).truncationMode(.middle)
                     .frame(maxWidth: 108, alignment: .trailing)
                 Image(systemName: "chevron.right")
                     .font(AppTypography.symbol(size: 11, weight: .semibold))
@@ -1721,7 +1748,6 @@ struct AIMessageRow: View, Equatable {
     var sourceModel: AIAssistantModel = .shared
     var sourceBindingID = ""
     var detailSnapshots: [String: AIRemoteToolDetailsState] = [:]
-    var retryingTurnID: String? = nil
     @Environment(\.aiConversationActionsAllowed) private var actionsAllowed
     @Environment(\.presentConversationMenu) private var presentMenu
     @EnvironmentObject private var appState: RemoteIMAppState
@@ -1757,7 +1783,7 @@ struct AIMessageRow: View, Equatable {
     @State private var downloadErrors: [String: String] = [:]
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.message == rhs.message && lhs.workspacePath == rhs.workspacePath &&
-            lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots && lhs.retryingTurnID == rhs.retryingTurnID &&
+            lhs.sourceBindingID == rhs.sourceBindingID && lhs.detailSnapshots == rhs.detailSnapshots &&
             lhs.remoteImageOwner == rhs.remoteImageOwner &&
             lhs.remoteToolStates == rhs.remoteToolStates &&
             lhs.questionAnswerEchoes == rhs.questionAnswerEchoes &&
@@ -1858,21 +1884,11 @@ struct AIMessageRow: View, Equatable {
     }
     private func fragmentView(_ fragment: AICreatorDisplayFragment, owner: String) -> some View {
         let actions = rowActions(fragment, owner: owner)
-        let hiddenThinking: Bool = {
-            // The model has already bound typed retry to the selected session/
-            // turn. Core marks only its latest in-progress message active; a
-            // later assistant segment need not have the initial turn's ID.
-            guard message.active, retryingTurnID != nil,
-                  case .activity(let activity) = fragment.value.content else { return false }
-            return activity.busy
-        }()
         return ConversationMessageView(value: fragment.value, actions: actions,
             toolState: Binding(get: { toolStates[fragment.id] ?? .init() }, set: { toolStates[fragment.id] = $0 }),
             document: documentRequest(fragment, owner: owner),
             mediaRevision: filePreviewRevisions[fragment.part?.id ?? fragment.id, default: 0],
             activeImagePreviewSourceID: imagePreviewSourceID, selectingText: selectingFragment == fragment.id, finishSelecting: { selectingFragment = nil })
-            .opacity(hiddenThinking ? 0 : 1).accessibilityHidden(hiddenThinking)
-            .allowsHitTesting(!hiddenThinking)
             .task(id: AttachmentLoadIdentity(owner: owner, part: fragment.part, content: fragment.value.content)) {
                 await loadAttachment(fragment, owner: owner)
             }

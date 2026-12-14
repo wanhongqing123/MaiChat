@@ -3577,40 +3577,50 @@ private struct RemoteIMActivityBubble: View {
                         }
                     }
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("对方正在输入")
             } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    HStack(spacing: 9) {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(AppAppearance.accent)
-                            .scaleEffect(0.72)
-                        Text(machineStatusText(at: context.date))
-                            .font(AppTypography.metadata.weight(.semibold))
-                            .foregroundStyle(AppAppearance.accent)
-                            .lineLimit(1)
-                    }
-                }
+                ConversationMachineActivity(kind: signal.kind,
+                    startedAt: signal.startedAtMilliseconds, taskStartedAt: signal.taskStartedAtMilliseconds)
             }
         }
         .padding(.horizontal, signal.kind == .humanTyping ? 14 : 12)
         .frame(height: 42)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityLabel(
-            signal.kind == .humanTyping ? "对方正在输入" : machineStatusText(at: Date())
-        )
+    }
+}
+
+// Keep the clock in the status line. A tick must never invalidate the whole
+// timeline or repeat Markdown preparation while a tool is running.
+struct ConversationMachineActivity: View {
+    let kind: RemoteIMActivityKind
+    let startedAt: Int64
+    let taskStartedAt: Int64
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: 9) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(AppAppearance.accent)
+                    .scaleEffect(0.72)
+                    .accessibilityHidden(true)
+                Text(machineStatusText(at: context.date))
+                    .font(AppTypography.metadata.weight(.semibold))
+                    .foregroundStyle(AppAppearance.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
     }
 
     private func machineStatusText(at date: Date) -> String {
-        let startedAt = Date(
-            timeIntervalSince1970: TimeInterval(signal.startedAtMilliseconds) / 1_000
-        )
-        let taskStartedAt = Date(
-            timeIntervalSince1970: TimeInterval(signal.taskStartedAtMilliseconds) / 1_000
-        )
+        let startedAt = Date(timeIntervalSince1970: TimeInterval(self.startedAt) / 1_000)
+        let taskStartedAt = Date(timeIntervalSince1970: TimeInterval(self.taskStartedAt) / 1_000)
         let elapsed = max(0, Int(date.timeIntervalSince(startedAt)))
         let taskElapsed = max(elapsed, Int(date.timeIntervalSince(taskStartedAt)))
         let title: String
-        switch signal.kind {
+        switch kind {
         case .machineThinking: title = "思考中"
         case .machineTool: title = "正在使用工具"
         case .machineWaiting: title = "等待确认"
