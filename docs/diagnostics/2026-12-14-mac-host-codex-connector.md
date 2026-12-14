@@ -71,3 +71,13 @@ QT_QPA_PLATFORM=offscreen MAICHAT_CONNECTOR_TEST_FIXTURE="$BUILD/bin/host_codex_
 "$BUILD/bin/host_codex_connector_test" parallelApprovalsAndStops
 python3 tests/run_host_codex_loopback.py "$BUILD/bin/host_codex_connector_test" "$CODEX" --parallel
 ```
+
+## Windows 临时目录释放与共用脚本回归
+
+2026-12-14 23:24 至 23:26，Windows 端在并发版 `e361c64d8` 使用已安装 CLI 运行上述 --parallel 命令。QTest 已通过，Python 退出时删除临时 host 目录却收到 WinError 32。Windows 端独立试验中占用约 20.54 秒后释放。Mac 端用目录删除的模拟共享冲突复现，修改前脚本第一次清理即异常退出。
+
+共用测试脚本提交 `6bde3ea05`。只对本轮创建的临时目录执行清理，遇到 WinError 32 后每半秒重试，最长 45 秒。无需等待即可正常删除时没有延迟。不重新执行连接、模型请求或测试程序。其他清理错误立即上报。
+
+- 在 Mac 上使用模拟时钟，20.54 秒占用在第 21 秒清理完成，持续占用在第 45 秒抛错，错误码 5 立即抛错。子测试以 42 退出且目录短暂占用时，清理完成后仍报告原子测试失败。
+- Mac arm64、Codex CLI 0.172.0、Qt 6.12.0，复用前述 Release 构建的 host_codex_connector_test，SHA-256 为 `cd73fa63d639fa047f747a14dfb7fe164e0d7950919a09a893c1647af496d3be`。启动、附加后台和双线程回环均通过。额外指定测试用临时根目录连续三次运行 --parallel，脚本均退出 0，未遗留会话目录，同级校验文件未变。
+- 仅涉及测试脚本，未改连接器产品行为。模拟清理冲突、回环日志保留在 .cache/connector-cleanup-1214。Windows 原生复测以 Windows 端记录为准。
