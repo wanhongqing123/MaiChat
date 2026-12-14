@@ -4386,7 +4386,8 @@ void AgentPanelSessionTest::reasoningStatusSurvivesSwitchBeforeCheckpoint() {
     QVERIFY(card != nullptr);
     auto* status = card->findChild<QLabel*>();
     QVERIFY(status != nullptr);
-    QCOMPARE(status->text(), QStringLiteral("正在思考…"));
+    QVERIFY(status->text().startsWith(QStringLiteral("正在执行")));
+    QVERIFY(status->text().contains(QStringLiteral("，任务总耗时")));
     QVERIFY(card->findChild<QLabel*>(QStringLiteral("agentThinkingBody")) == nullptr);
     controlled->release.store(true);
     controller.agent().waitIdle();

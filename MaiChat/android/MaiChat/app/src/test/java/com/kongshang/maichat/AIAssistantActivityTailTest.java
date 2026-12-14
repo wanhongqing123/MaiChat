@@ -80,9 +80,20 @@ public final class AIAssistantActivityTailTest {
     }
 
     @Test public void busyRootSteeringAndChildShareOneNeutralTailAfterRealBodyRows() throws Exception {
-        local(snapshot(SESSION, true, TURN, JSONObject.NULL, true, true), true);
+        JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, true, true);
+        active.getJSONArray("messages").getJSONObject(1).put("created", System.currentTimeMillis() - 67000);
+        local(active, true);
         body(DONE); body(ROOT); body(STEER); body(CHILD);
         ActivityBubbleView tail = singleTail();
+        assertEquals("正在执行1分7秒，任务总耗时1分7秒", description(tail));
+        String capture = System.getenv("MAICHAT_TEST_ACTIVITY_CAPTURE");
+        if (capture != null && !capture.isEmpty()) {
+            Bitmap screen = Bitmap.createBitmap(panel.getWidth(), panel.getHeight(), Bitmap.Config.ARGB_8888);
+            try (java.io.FileOutputStream stream = new java.io.FileOutputStream(capture)) {
+                panel.draw(new Canvas(screen));
+                assertTrue(screen.compress(Bitmap.CompressFormat.PNG, 100, stream));
+            } finally { screen.recycle(); }
+        }
         assertSame("Tail belongs after all message rows, not inside the latest assistant",
             tail, list.getChildAt(list.getChildCount() - 1));
         assertEquals("One shared fixed-height activity widget", 48, tail.getHeight());
@@ -97,6 +108,16 @@ public final class AIAssistantActivityTailTest {
         assertNoPerMessageActivity(body(ROOT));
         assertNoPerMessageActivity(body(STEER));
         assertNoPerMessageActivity(body(CHILD));
+    }
+
+    @Test public void desktopUsesOriginalTurnTimeAcrossDistinctMessageIds() throws Exception {
+        JSONObject active = snapshot(SESSION, true, TURN, JSONObject.NULL, true, false);
+        JSONArray rows = active.getJSONArray("messages");
+        long now = System.currentTimeMillis();
+        rows.getJSONObject(1).put("id", "cx_later").put("turnId", TURN).put("created", now - 1000);
+        rows.getJSONObject(2).put("id", "cx_start").put("turnId", TURN).put("created", now - 7000);
+        remote(active);
+        assertEquals("正在执行7秒，任务总耗时7秒", description(singleTail()));
     }
 
     @Test public void childBusyAloneCannotCreateASelectedRootTail() throws Exception {
@@ -146,7 +167,7 @@ public final class AIAssistantActivityTailTest {
         local(snapshot(SESSION, true, TURN, JSONObject.NULL, false, false), false);
         assertSame("Null retry clears progress, not the still-busy runtime tail", tail, singleTail());
         assertNoRetry(tail);
-        assertTrue(description(tail), description(tail).contains("思考"));
+        assertTrue(description(tail), description(tail).startsWith("正在执行"));
         assertEquals(0, notifications.get());
     }
 
@@ -328,10 +349,13 @@ public final class AIAssistantActivityTailTest {
         assertTrue("Ordinary owner selection must finish", selected.get(3, TimeUnit.SECONDS));
     }
     private void remote() throws Exception {
+        remote(snapshot(SESSION, true, TURN, JSONObject.NULL, false, false));
+    }
+    private void remote(JSONObject page) throws Exception {
         controller.acceptRemoteCatalog(new JSONArray().put(owner()), new JSONArray(), "android_phone");
         controller.selectRemote(owner(), accepted -> { }); barrier();
         assertNotNull(reads.completion);
-        JSONObject page = snapshot(SESSION, true, TURN, JSONObject.NULL, false, false); page.remove("changed");
+        page.remove("changed");
         reads.completion.accept(page, ""); barrier(); barrier(); barrier();
         assertNotNull(controller.state.remoteSession); show(); body(ROOT);
     }

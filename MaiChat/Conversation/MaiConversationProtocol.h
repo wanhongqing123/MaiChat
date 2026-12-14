@@ -216,6 +216,8 @@ struct MaiConversationQuestionRemoved {
 struct MaiConversationActivity {
     std::string turnId;
     bool running = false;
+    // Unix milliseconds for display only. Zero means no source clock.
+    std::int64_t startedMillis = 0;
 };
 // Current-turn display baseline only. It never admits input, recreates a reply
 // handle, replaces durable history, or reports a command's terminal success.

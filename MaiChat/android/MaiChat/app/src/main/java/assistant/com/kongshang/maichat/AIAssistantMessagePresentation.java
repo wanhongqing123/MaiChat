@@ -244,15 +244,19 @@ final class AIAssistantMessagePresentation {
         String turn = state.runtime(state.selected).optString("turnId");
         long started = 0;
         org.json.JSONArray roots = state.data.optJSONArray("messages");
-        if (roots != null) for (int i = 0; i < roots.length(); i++) {
+        // MaiAgent uses the initial assistant ID. A desktop turn can have
+        // several distinct message IDs, including later tool and steer rows.
+        if (!turn.isEmpty() && roots != null) for (int i = 0; i < roots.length(); i++) {
             org.json.JSONObject row = roots.optJSONObject(i);
-            if (row != null && turn.equals(row.optString("id"))) { started = row.optLong("created"); break; }
+            if (row == null || !turn.equals(row.optString("turnId", row.optString("id")))) continue;
+            long created = row.optLong("created");
+            if (created > 0 && (started == 0 || created < started)) started = created;
         }
         // Only actual source timing is displayed. An old page that omits the
         // initial assistant must not fabricate a new phase/turn start clock.
-        MessageActivityPresentation.Kind kind = retry == null ? MessageActivityPresentation.Kind.THINKING : retry.waitingForConnection ? MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION : MessageActivityPresentation.Kind.RETRYING;
+        MessageActivityPresentation.Kind kind = retry == null ? MessageActivityPresentation.Kind.WORKING : retry.waitingForConnection ? MessageActivityPresentation.Kind.WAITING_FOR_CONNECTION : MessageActivityPresentation.Kind.RETRYING;
         return new MessageActivityPresentation(AIAssistantMessagePresentation.scope(state), turn.isEmpty() ? state.selected : turn,
-            turn, state.data.optLong("remoteSelectionGeneration"), kind, retry == null ? "思考中" : retry.text(), started, started);
+            turn, state.data.optLong("remoteSelectionGeneration"), kind, retry == null ? "正在执行" : retry.text(), started, started);
     }
     static Map<String, JSONArray> adjacentToolRuns(JSONArray parts) {
         Map<String, JSONArray> result = new LinkedHashMap<>();

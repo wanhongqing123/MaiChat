@@ -2798,7 +2798,21 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
     QVERIFY(source->identity().conversationId.empty());
     const auto startCapture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR");
-    QVERIFY(window.grab().save(startCapture + ".empty.png"));
+    const auto canvas = window.grab().toImage();
+    QVERIFY(canvas.save(startCapture + ".empty.png"));
+    // Grab the parent too. A standalone grab can miss the sidebar showing
+    // through the transparent strip outside the editor's rounded border.
+    auto* split = source->findChild<QSplitter*>("conversationSourceSplitter");
+    QVERIFY(split && split->count() == 2);
+    auto* composer = split->widget(1);
+    const auto sample = [&](QWidget* widget, QPoint point) {
+        return canvas.pixelColor(widget->mapTo(&window, point) * canvas.devicePixelRatio());
+    };
+    const auto paper = UiPalette::resolveColor(QColor("#ffffff"));
+    QCOMPARE(sample(composer, QPoint(3, composer->height() / 2)), paper);
+    QCOMPARE(sample(composer, QPoint(composer->width() - 3, composer->height() / 2)), paper);
+    QCOMPARE(sample(composer, QPoint(composer->width() / 2, composer->height() - 3)), paper);
+    QCOMPARE(sample(split->handle(1), split->handle(1)->rect().center()), paper);
     QVERIFY(source->isVisible());
     QTRY_VERIFY(source->findChild<QWidget*>("agentWelcomeView") &&
                 source->findChild<QWidget*>("agentWelcomeView")->isVisible());

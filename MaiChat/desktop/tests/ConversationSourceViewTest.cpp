@@ -696,6 +696,21 @@ void ConversationSourceViewTest::draftSubmissionWaitsForTheChosenModel() {
         auto* timeline = view.findChild<MarkdownView*>();
         QTRY_VERIFY(timeline->contains("creator-turn-notice"));
         QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard") && editor->document()->isEmpty());
+        auto* activity = view.findChild<QLabel*>("agentThinkingCard");
+        QVERIFY(activity->accessibleName().startsWith(QStringLiteral("正在执行")));
+        QVERIFY(activity->accessibleName().contains(QStringLiteral("，任务总耗时")));
+        const auto first = activity->accessibleName();
+        MaiConversationMessage answer;
+        answer.id = "answer";
+        answer.turnId = "turn";
+        answer.direction = MaiConversationDirection::Incoming;
+        answer.parts.push_back({"part", MaiConversationPartKind::Text, "working"});
+        source->emitEvent(answer);
+        QTRY_COMPARE(sourceRows(view).size(), qsizetype(2));
+        QCOMPARE(timeline->orderedWidgets().last(), activity);
+        source->emitEvent(MaiConversationActivity{"turn", true});
+        QTRY_VERIFY_WITH_TIMEOUT(view.findChild<QLabel*>("agentThinkingCard") == activity &&
+                                 activity->accessibleName() != first, 2200);
         if (const auto path = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !path.isEmpty())
             QVERIFY(view.grab().save(path + ".working.png"));
         source->emitEvent(MaiConversationTurnOutcome{"turn", MaiConversationTurnState::Canceled});
@@ -827,8 +842,12 @@ void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotC
     approval.summary = "Owned exact command and scope";
     approval.choices.push_back({"original-choice", "Owned allow once", MaiConversationPermissionChoiceKind::Approve});
     QSignalSpy finished(&view, &ConversationSourceView::turnFinished);
+    auto* timeline = view.findChild<MarkdownView*>();
+    source->emitEvent(MaiConversationActivity{"owned", true});
+    QTRY_VERIFY(timeline->contains("creator-turn-notice"));
     source->emitEvent(approval);
     QTRY_VERIFY(view.findChild<QPushButton*>("approvalApproveOnceButton"));
+    QVERIFY(!timeline->contains("creator-turn-notice"));
     auto* details = view.findChild<QPlainTextEdit*>("approvalDescription");
     QVERIFY(details && details->isReadOnly());
     QVERIFY(details->toPlainText().contains(QString::fromStdString(approval.summary)));
@@ -842,7 +861,11 @@ void ConversationSourceViewTest::approvalControlUsesTheOriginalTargetAndDoesNotC
     QCOMPARE(finished.size(), 0);
     source->emitEvent(MaiConversationApprovalRemoved{approval.permissionId});
     QTRY_VERIFY(!view.findChild<QPlainTextEdit*>("approvalDescription"));
+    QTRY_VERIFY(timeline->contains("creator-turn-notice"));
     QCOMPARE(finished.size(), 0);  // Prompt withdrawal is not task completion.
+    source->emitEvent(MaiConversationTurnOutcome{"owned", MaiConversationTurnState::Completed});
+    QTRY_VERIFY(!timeline->contains("creator-turn-notice"));
+    QCOMPARE(finished.size(), 1);
 }
 void ConversationSourceViewTest::switchingSourcesPermanentlyExpiresTheOldApprovalLease() {
     auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();

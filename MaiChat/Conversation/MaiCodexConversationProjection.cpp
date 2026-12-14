@@ -198,7 +198,14 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             for (const auto& item : payload.at("items")) {
                 auto projected = projectSnapshot(item);
                 if (!projected.hiddenId.empty()) snapshot.removedMessageIds.push_back(std::move(projected.hiddenId));
-                if (projected.message) snapshot.messages.push_back(std::move(*projected.message));
+                if (!projected.message) continue;
+                // Live pages can include older turns and later tool messages.
+                auto& activity = snapshot.activity;
+                const auto& message = *projected.message;
+                if (activity.running && message.turnId == activity.turnId && message.createdMillis > 0 &&
+                    (!activity.startedMillis || message.createdMillis < activity.startedMillis))
+                    activity.startedMillis = message.createdMillis;
+                snapshot.messages.push_back(std::move(*projected.message));
             }
             emit(std::move(snapshot));
             return result;
@@ -370,7 +377,10 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             emit(std::move(*snapshot.message));
         } else if (type == "task_started" || type == "turn_started") {
             const auto turn = string(msg, "turn_id");
-            if (!turn.empty()) emit(MaiConversationActivity{turn, true});
+            const auto seconds = number(msg, "started_at");
+            const auto started = seconds > 0 && seconds <= std::numeric_limits<std::int64_t>::max() / 1000
+                ? seconds * 1000 : 0;
+            if (!turn.empty()) emit(MaiConversationActivity{turn, true, started});
         } else if (type == "task_complete" || type == "turn_complete") {
             const auto turn = string(msg, "turn_id");
             if (!turn.empty()) {

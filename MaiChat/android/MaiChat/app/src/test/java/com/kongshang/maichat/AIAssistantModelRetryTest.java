@@ -115,7 +115,7 @@ public final class AIAssistantModelRetryTest {
         assertSame("A null progress value updates the same active metadata view", original, status());
         assertNoRetry(status());
         assertTrue("The normal active status returns without a message rebind",
-            statusText(status()).startsWith("思考中"));
+            statusText(status()).startsWith("正在执行"));
     }
 
     @Test public void remoteMetadataMergesRetryAndNullWithoutAnotherHistoryRead() throws Exception {
@@ -178,7 +178,7 @@ public final class AIAssistantModelRetryTest {
             .put("detail", "Retrying request attempt 2/5 after 500ms; waiting for connection");
         local(value);
         assertNoRetry(status());
-        assertTrue(statusText(status()).startsWith("思考中"));
+        assertTrue(statusText(status()).startsWith("正在执行"));
     }
 
     @Test public void successfulCompletionClearsTheExistingRecoveryStatus() throws Exception {
@@ -336,7 +336,7 @@ public final class AIAssistantModelRetryTest {
     private static View oldFooter(View view) {
         if(view instanceof TextView && view.isClickable()) {
             String text=((TextView)view).getText().toString();
-            if(text.startsWith("正在思考 ·") || text.startsWith("思考中") || text.startsWith("正在重试")
+            if(text.startsWith("正在执行") || text.startsWith("正在重试")
                 || text.startsWith("等待网络连接") || text.startsWith("用时 ") || text.equals("已中断 · 复制")) return view;
         }
         if(view instanceof android.view.ViewGroup) for(int i=0;i<((android.view.ViewGroup)view).getChildCount();i++) {

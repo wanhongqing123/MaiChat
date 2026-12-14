@@ -112,6 +112,7 @@
 #include "ui/ImagePreviewDialog.h"
 #include "ui/MessageImageLoader.h"
 #include "ui/PdfPreviewDialog.h"
+#include "ui/ConversationActivityLine.h"
 #include "ui/UiZoom.h"
 
 namespace {
@@ -1082,23 +1083,21 @@ private:
 
 class AgentChatPanel::ThinkingLine final : public QFrame {
 public:
-    explicit ThinkingLine(QWidget* parent = nullptr) : QFrame(parent) {
+    explicit ThinkingLine(qint64 started, QWidget* parent = nullptr) : QFrame(parent) {
         setObjectName(QStringLiteral("agentThinkingCard"));
         UiPalette::setStyleSheet(this, QStringLiteral("QFrame#agentThinkingCard{background:transparent;border:none;}"));
         auto* column = new QVBoxLayout(this);
         column->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
-        caption_ = makeLabel(QStringLiteral("正在思考…"), UiZoom::TextRole::Metadata, kInkFaint);
-        caption_->setWordWrap(false);
+        caption_ = new ConversationActivityLine(started);
         column->addWidget(caption_);
     }
 
     void setCaption(const QString& text) {
-        caption_->setWordWrap(true);
-        caption_->setText(text);
+        caption_->setCaption(text);
     }
 
 private:
-    QLabel* caption_ = nullptr;
+    ConversationActivityLine* caption_ = nullptr;
 };
 
 // ── 工具卡 ──────────────────────────────────────────────────────
@@ -2504,7 +2503,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     connect(&controller, &AgentController::modelRequestRetryCleared, this,
             [this](const QString& sessionId, const QString&) {
                 if (!isCurrentSession(sessionId) || refreshModelRetryProgress()) return;
-                if (runtime_->pendingThinking) runtime_->pendingThinking->setCaption(QStringLiteral("正在思考…"));
+                if (runtime_->pendingThinking) runtime_->pendingThinking->setCaption({});
                 if (!runtime_->controller->agent().isBusy(toUtf8(sessionId))) clearPendingThinking();
             });
     connect(&controller, &AgentController::textDelta, this,
@@ -4424,7 +4423,9 @@ void AgentChatPanel::dismissTurnFailureForInput() {
 void AgentChatPanel::startPendingThinking() {
     if (runtime_->pendingThinking != nullptr) return;
     runtime_->pendingThinkingItemId = QStringLiteral("pending-thinking-%1").arg(++runtime_->noticeSerial);
-    runtime_->pendingThinking = new ThinkingLine;
+    // A restored assistant already has a creation clock in the selected page.
+    const auto turn = fromUtf8(runtime_->controller->agent().activeTurnId(toUtf8(runtime_->sessionId)));
+    runtime_->pendingThinking = new ThinkingLine(runtime_->messageTimes.value(turn));
     runtime_->view->addWidget(runtime_->pendingThinkingItemId, runtime_->pendingThinking);
     updateWelcomeVisibility();
 }

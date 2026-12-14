@@ -9,6 +9,7 @@
 #include "agent/AgentToolGroupWidget.h"
 #include "ui/MessageContextMenu.h"
 #include <QStackedLayout>
+#include "ui/ConversationActivityLine.h"
 #include "ui/UiZoom.h"
 #include "markdown/MarkdownView.h"
 #include <QVBoxLayout>
@@ -106,7 +107,7 @@ struct ConversationSourceView::State {
     QLabel* title = nullptr;
     QLabel* context = nullptr;
     QProgressBar* usageBar = nullptr;
-    bool showingResponse = false;
+    qint64 taskStarted = 0;
     std::string modelFailure;
     QPointer<QLabel> turnNotice;
     QLabel* status = nullptr;
@@ -205,6 +206,9 @@ struct ConversationSourceView::State {
 ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>()) {
     state_->delivery->owner = this;
     setObjectName(QStringLiteral("conversationSourceView"));
+    // Paint the existing themed paper under the transparent resize handle
+    // and composer margins, including when embedded in the grey Creator page.
+    setAttribute(Qt::WA_StyledBackground);
     setProperty("conversationSourceSurface", true);
     UiZoom::setStyle(this, QStringLiteral("QWidget[conversationSourceSurface=\"true\"]{background:#ffffff;}"));
     auto* layout = new QVBoxLayout(this);
@@ -573,24 +577,35 @@ void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
 
 // A transient row follows the actual transcript. It never enters stored or retained history.
 void ConversationSourceView::updateTurnNotice(const QString& failure) {
-    const bool thinking = (state_->running || !state_->pendingInput.empty()) && !state_->showingResponse &&
+    const bool executing = failure.isEmpty() && (state_->running || !state_->pendingInput.empty()) &&
         state_->questionRows.isEmpty() && state_->approvalRows.isEmpty();
     const QString key = QStringLiteral("creator-turn-notice");
     if (state_->turnNotice) {
+        if (executing) {
+            if (auto* line = dynamic_cast<ConversationActivityLine*>(state_->turnNotice.data())) {
+                line->setStart(state_->taskStarted);
+                return;
+            }
+        }
+        state_->turnNotice->hide();
         state_->timeline->removeItem(key);
         state_->turnNotice = nullptr;
     }
-    if (!thinking && failure.isEmpty()) return;
-    auto* line = new QLabel(failure.isEmpty() ? tr("正在思考…") : failure);
-    line->setTextFormat(Qt::PlainText);
-    line->setObjectName(failure.isEmpty() ? "agentThinkingCard" : "conversationTurnError");
-    line->setWordWrap(true);
-    line->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    UiZoom::setFont(line, UiZoom::TextRole::Metadata, line->font());
-    UiZoom::setStyle(line, failure.isEmpty() ? "QLabel{color:#737373;background:transparent;}"
-                                             : "QLabel{color:#c62828;background:transparent;}");
-    state_->turnNotice = line;
-    state_->timeline->addWidget(key, line);
+    if (executing) {
+        auto* line = new ConversationActivityLine(state_->taskStarted);
+        line->setObjectName("agentThinkingCard");
+        state_->turnNotice = line;
+    } else if (!failure.isEmpty()) {
+        auto* line = new QLabel(failure);
+        line->setTextFormat(Qt::PlainText);
+        line->setObjectName("conversationTurnError");
+        line->setWordWrap(true);
+        line->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        UiZoom::setFont(line, UiZoom::TextRole::Metadata, line->font());
+        UiZoom::setStyle(line, "QLabel{color:#c62828;background:transparent;}");
+        state_->turnNotice = line;
+    }
+    if (state_->turnNotice) state_->timeline->addWidget(key, state_->turnNotice);
 }
 
 static QString modelFailureText(const std::string& code) {
@@ -613,14 +628,21 @@ static QString modelFailureText(const std::string& code) {
 
 void ConversationSourceView::applyActivity(const MaiConversationActivity& activity) {
     if (activity.running) {
+        // A receipt and a live snapshot can arrive in either order. Only a
+        // different running turn starts a fresh clock. Preserve local send
+        // time until the source supplies an earlier timestamp for this turn.
         if (state_->activeTurn != activity.turnId) {
-            state_->showingResponse = false;
+            if (!state_->activeTurn.empty() && state_->pendingInput.empty()) state_->taskStarted = 0;
             state_->modelFailure.clear();
         }
+        if (state_->taskStarted <= 0) state_->taskStarted = QDateTime::currentMSecsSinceEpoch();
+        if (activity.startedMillis > 0 && activity.startedMillis < state_->taskStarted)
+            state_->taskStarted = activity.startedMillis;
         state_->activeTurn = activity.turnId;
         state_->running = true;
     } else if (state_->activeTurn.empty() || state_->activeTurn == activity.turnId) {
         state_->running = false;
+        if (state_->pendingInput.empty()) state_->taskStarted = 0;
     }
     refreshComposer();
     updateTurnNotice();
@@ -824,7 +846,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->running = false;
     state_->activeTurn.clear();
     state_->modelFailure.clear();
-    state_->showingResponse = false;
+    state_->taskStarted = 0;
     showUsage({});
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
@@ -927,7 +949,9 @@ void ConversationSourceView::sendText() {
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
-    state_->showingResponse = false;
+    if (!state_->running) {
+        state_->taskStarted = QDateTime::currentMSecsSinceEpoch();
+    }
     state_->modelFailure.clear();
     if (state_->welcome) state_->welcome->hide();
     updateTurnNotice();
@@ -998,6 +1022,10 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             state_->rows.insert(key, row);
             if (!deferred) state_->order.push_back(key);
             state_->timeline->addWidget(key, row);
+            // Keep one running row after streamed text and tool groups. Do
+            // not recreate the spinner or force the user back to the bottom.
+            if (state_->turnNotice)
+                state_->timeline->moveItemBefore(key, QStringLiteral("creator-turn-notice"));
             if (deferred) {
                 for (auto index = state_->order.indexOf(key) + 1; index < state_->order.size(); ++index) {
                     const auto& next = state_->order.at(index);
@@ -1629,13 +1657,6 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         refreshComposer();
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
-        if (state_->running || !state_->pendingInput.empty()) {
-            state_->showingResponse = message->direction == MaiConversationDirection::Incoming &&
-                std::any_of(message->parts.begin(), message->parts.end(), [](const auto& part) {
-                    return part.kind == MaiConversationPartKind::Tool || !part.text.empty();
-                });
-            updateTurnNotice();
-        }
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
         removeMessage(removed->messageId);
     } else if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
@@ -1647,10 +1668,6 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
     } else if (const auto* activity = std::get_if<MaiConversationActivity>(&event.body)) {
         applyActivity(*activity);
     } else if (const auto* delta = std::get_if<MaiConversationTextDelta>(&event.body)) {
-        if (state_->running && !delta->text.empty() && !state_->showingResponse) {
-            state_->showingResponse = true;
-            updateTurnNotice();
-        }
         auto found = state_->messages.find(delta->messageId);
         if (found == state_->messages.end()) return;
         for (auto& part : found->second.parts)

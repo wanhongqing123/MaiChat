@@ -63,6 +63,7 @@
 #include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ConversationActivityLine.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "agent/DesktopSessionAttachments.h"
@@ -289,7 +290,7 @@ QString messageText(const QJsonObject& message) {
 bool hasVisibleActivity(const QJsonObject& message) {
     if (!messageText(message).trimmed().isEmpty()) return true;
     // Ordinary tools are now embedded widgets rather than answer text. They
-    // still acknowledge visible activity and must suppress a second thinking row.
+    // still acknowledge the prompt even while the execution clock is running.
     for (const auto& value : message.value(QStringLiteral("parts")).toArray())
         if (value.toObject().value(QStringLiteral("kind")) == QStringLiteral("tool")) return true;
     return false;
@@ -440,7 +441,9 @@ struct RemoteAgentPanel::Runtime {
     QList<QPushButton*> modelButtons;
     QList<QPushButton*> effortButtons;
     QLabel* status = nullptr;
-    QLabel* thinking = nullptr;
+    ConversationActivityLine* thinking = nullptr;
+    QString timedTurn;
+    qint64 taskStarted = 0;
     MarkdownView* view = nullptr;
     ConversationHistoryTrigger* historyTrigger = nullptr;
     RemotePromptEdit* editor = nullptr;
@@ -583,6 +586,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
     }
     setObjectName(QStringLiteral("remoteAgentPanel"));
+    // Paint the existing themed canvas through the composer margins.
+    setAttribute(Qt::WA_StyledBackground);
     // The host page must not override shared tool-detail child backgrounds.
     UiPalette::setStyleSheet(this, QStringLiteral("QWidget#remoteAgentPanel{background:#ffffff;}"));
     auto* layout = new QVBoxLayout(this);
@@ -1823,6 +1828,8 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->optimisticMessages.clear();
         runtime_->view->clear();
         runtime_->thinking = nullptr;
+        runtime_->timedTurn.clear();
+        runtime_->taskStarted = 0;
         runtime_->oldest.clear();
         runtime_->hasEarlierHistory = false;
         runtime_->historyBefore.clear();
@@ -2681,8 +2688,9 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
     if (kind == QStringLiteral("history_page"))
         runtime_->hasEarlierHistory = received.size() >= kRemoteHistoryPageSize;
     if (!received.isEmpty()) runtime_->bindingsValidatedRevision = runtime_->replyScopeRevision;
-    renderMessages();
+    // Determine whether approval takes precedence before laying out the tail.
     renderRequests(payload);
+    renderMessages();
     if (prependHistory && !historyAnchor.isEmpty()) {
         const auto restore = [this, historyAnchor, historyOffset, scrollRevision] {
             if (scrollRevision == runtime_->historyScrollRevision && runtime_->view->contains(historyAnchor))
@@ -3022,19 +3030,8 @@ void RemoteAgentPanel::renderMessages() {
     }
     const bool followedLatest = runtime_->view->isAtBottom();
     QSet<QString> wanted;
-    bool changed = segments.size() != runtime_->rendered.size();
-    for (const Segment& segment : segments) {
-        wanted.insert(segment.id);
-        changed |= runtime_->rendered.value(segment.id) != segment.text;
-    }
+    for (const Segment& segment : segments) wanted.insert(segment.id);
     runtime_->view->beginBatchUpdates();
-    if (runtime_->thinking && changed) {
-        // removeItem defers QWidget destruction. Hide it now so rapid question
-        // updates cannot paint multiple retired thinking labels in one frame.
-        runtime_->thinking->hide();
-        runtime_->view->removeItem(QStringLiteral("remote-thinking"));
-        runtime_->thinking = nullptr;
-    }
     for (const QString& old : runtime_->rendered.keys()) {
         if (wanted.contains(old)) continue;
         // MarkdownView defers widget destruction. A merged/split group must
@@ -3142,6 +3139,9 @@ void RemoteAgentPanel::renderMessages() {
     // retain Markdown selection, layout caches and the original row lifetime.
     for (int index = segments.size() - 2; index >= 0; --index)
         runtime_->view->moveItemBefore(segments[index].id, segments[index + 1].id);
+    // Keep the same animation and elapsed time across streamed page updates.
+    if (runtime_->thinking && !segments.isEmpty())
+        runtime_->view->moveItemAfter(QStringLiteral("remote-thinking"), segments.last().id);
     // One original message time belongs to its actual final visible fragment.
     QHash<QString, QString> tails;
     for (const auto& segment : segments) tails.insert(segment.logicalId, segment.id);
@@ -3516,16 +3516,30 @@ void RemoteAgentPanel::updateThinking() {
     const QJsonObject last = runtime_->messages.isEmpty() ? QJsonObject{} : runtime_->messages.last();
     const bool assistantActive = last.value(QStringLiteral("role")).toString() == QStringLiteral("assistant") &&
                                  last.value(QStringLiteral("active")).toBool();
-    const bool visibleAnswer = assistantActive && hasVisibleActivity(last);
-    const bool show =
-        (runtime_->awaitingResponse || runtime_->session.value(QStringLiteral("busy")).toBool() || assistantActive) &&
-        !visibleAnswer && runtime_->questions.isEmpty();
+    const bool running = runtime_->awaitingResponse || runtime_->session.value(QStringLiteral("busy")).toBool() ||
+                         assistantActive;
+    const auto turn = runtime_->session.value(QStringLiteral("turnId")).toString();
+    if (!running) {
+        runtime_->taskStarted = 0;
+        runtime_->timedTurn.clear();
+    } else if (!runtime_->taskStarted || (!turn.isEmpty() && turn != runtime_->timedTurn)) {
+        // Owner history may use distinct row IDs for the same desktop turn.
+        auto started = QDateTime::currentMSecsSinceEpoch();
+        for (const auto& message : std::as_const(runtime_->messages)) {
+            const auto id = message.value("turnId").toString(message.value("id").toString());
+            if (turn.isEmpty() ? !message.value("active").toBool() : turn != id) continue;
+            const auto created = message.value("created").toInteger();
+            if (created > 0) started = qMin(started, created);
+        }
+        runtime_->timedTurn = turn;
+        runtime_->taskStarted = started;
+        if (runtime_->thinking) runtime_->thinking->setStart(started);
+    }
+    const bool show = running && runtime_->questions.isEmpty() && runtime_->permissionRows.isEmpty();
     if (show && !runtime_->thinking) {
         const bool followedLatest = runtime_->view->isAtBottom();
-        runtime_->thinking = new QLabel(QStringLiteral("正在思考…"));
+        runtime_->thinking = new ConversationActivityLine(runtime_->taskStarted);
         runtime_->thinking->setObjectName(QStringLiteral("remoteThinkingIndicator"));
-        UiPalette::setStyleSheet(runtime_->thinking, QStringLiteral("color:#a3a3a3;background:transparent;font-size:12px;"));
-        runtime_->thinking->setContentsMargins(0, UiZoom::s(2), 0, UiZoom::s(2));
         runtime_->view->addWidget(QStringLiteral("remote-thinking"), runtime_->thinking);
         if (followedLatest) runtime_->view->scrollToBottom();
     } else if (!show && runtime_->thinking) {

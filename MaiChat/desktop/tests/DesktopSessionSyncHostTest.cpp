@@ -49,6 +49,7 @@
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/RemoteAgentPanel.h"
 #include "markdown/MarkdownView.h"
+#include "markdown/MarkdownLabel.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/UiZoom.h"
 #include "ui/ImagePreviewDialog.h"
@@ -4199,7 +4200,8 @@ void DesktopSessionSyncHostTest::remotePanelShowsHistoryAndRoutesTextToOwner() {
             const QJsonObject message{{QStringLiteral("id"), QStringLiteral("msg_1")},
                                       {QStringLiteral("role"), QStringLiteral("assistant")},
                                       {QStringLiteral("parts"), QJsonArray{part}}};
-            panel.receivePayload(remote, QStringLiteral("history_page"),
+            // Only the requested history carries the generation. Live updates are events.
+            panel.receivePayload(session, QStringLiteral("history_page"),
                                  {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{message}}});
             completion({});
         });
@@ -4235,6 +4237,9 @@ void DesktopSessionSyncHostTest::remotePanelShowsHistoryAndRoutesTextToOwner() {
                            QJsonObject{{QStringLiteral("ok"), true},
                                        {QStringLiteral("user_message_id"), QStringLiteral("msg_phone_input")}}}});
     QVERIFY(transcript->contains(QStringLiteral("remote-thinking")));
+    auto* execution = panel.findChild<QLabel*>(QStringLiteral("remoteThinkingIndicator"));
+    QVERIFY(execution && execution->accessibleName().startsWith(QStringLiteral("正在执行")));
+    QVERIFY(execution->accessibleName().contains(QStringLiteral("，任务总耗时")));
     auto* status = panel.findChild<QLabel*>(QStringLiteral("remoteAgentStatus"));
     QVERIFY(status && !status->isVisible());
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -4243,15 +4248,16 @@ void DesktopSessionSyncHostTest::remotePanelShowsHistoryAndRoutesTextToOwner() {
                              {QStringLiteral("created"), double(now)},
                              {QStringLiteral("active"), true},
                              {QStringLiteral("parts"), QJsonArray{}}};
-    panel.receivePayload(remote, QStringLiteral("history_page"),
+    panel.receivePayload(remote, QStringLiteral("event"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{active}}});
     QVERIFY(transcript->contains(QStringLiteral("remote-thinking")));
+    QCOMPARE(panel.findChild<QLabel*>(QStringLiteral("remoteThinkingIndicator")), execution);
     QJsonObject completed = active;
     completed.insert(QStringLiteral("active"), false);
     completed.insert(QStringLiteral("parts"),
                      QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
                                             {QStringLiteral("text"), QStringLiteral("已完成")}}});
-    panel.receivePayload(remote, QStringLiteral("history_page"),
+    panel.receivePayload(remote, QStringLiteral("event"),
                          {{QStringLiteral("ok"), true}, {QStringLiteral("messages"), QJsonArray{completed}}});
     QVERIFY(!transcript->contains(QStringLiteral("remote-thinking")));
     composer->setPlainText(QStringLiteral("请保留草稿"));
@@ -4659,9 +4665,22 @@ void DesktopSessionSyncHostTest::remoteQuestionUsesNormalComposerAndExplicitAnsw
     auto* editor = panel.findChild<QTextEdit*>(QStringLiteral("remoteAgentComposer"));
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(editor && view);
-    view->selectAll();
-    QVERIFY(view->selectedText().contains(QStringLiteral("Which fixture should continue?")));
-    QVERIFY(view->selectedText().contains(QStringLiteral("Option A")));
+    QVERIFY(!view->contains(QStringLiteral("remote-thinking")));
+    // MarkdownView skips embedded widgets in its selection. Select each
+    // actual message body, excluding retired rows waiting for deleteLater.
+    const auto selectedBodyText = [view] {
+        QStringList pieces;
+        for (auto* row : view->orderedWidgets()) {
+            for (auto* body : row->findChildren<MarkdownLabel*>(QStringLiteral("messageMarkdownView"))) {
+                body->selectAll();
+                pieces.append(body->selectedText());
+                body->clearSelection();
+            }
+        }
+        return pieces.join(QLatin1Char('\n'));
+    };
+    QVERIFY(selectedBodyText().contains(QStringLiteral("Which fixture should continue?")));
+    QVERIFY(selectedBodyText().contains(QStringLiteral("Option A")));
     editor->setPlainText(QStringLiteral("Use Option A"));
     QTest::keyClick(editor, Qt::Key_Return);
     QCOMPARE(commands.size(), 1);  // A question does not require a parent turn ID.
@@ -4680,8 +4699,7 @@ void DesktopSessionSyncHostTest::remoteQuestionUsesNormalComposerAndExplicitAnsw
     QVERIFY(saved.open(QIODevice::ReadOnly));
     QVERIFY(QJsonDocument::fromJson(saved.readAll()).object().value(QStringLiteral("outbox")).toArray().isEmpty());
     saved.close();  // Windows QSaveFile must be able to atomically replace this private outbox on the next send.
-    view->selectAll();
-    QCOMPARE(view->selectedText().count(QStringLiteral("Use Option A")), 1);  // ACK precedes canonical output.
+    QCOMPARE(selectedBodyText().count(QStringLiteral("Use Option A")), 1);  // ACK precedes canonical output.
 
     const QJsonObject input{{QStringLiteral("question"), question.value(QStringLiteral("question"))},
                             {QStringLiteral("options"), question.value(QStringLiteral("options"))}};
@@ -4700,8 +4718,7 @@ void DesktopSessionSyncHostTest::remoteQuestionUsesNormalComposerAndExplicitAnsw
                                                   {QStringLiteral("role"), QStringLiteral("assistant")},
                                                   {QStringLiteral("created"), 1000},
                                                   {QStringLiteral("parts"), QJsonArray{part}}}}}});
-    view->selectAll();
-    QCOMPARE(view->selectedText().count(QStringLiteral("Use Option A")), 1);
+    QCOMPARE(selectedBodyText().count(QStringLiteral("Use Option A")), 1);
     QVERIFY(view->contains(QStringLiteral("remote-answer:part_question_fixture")));
     QJsonObject running = owner;
     running.insert(QStringLiteral("turnId"), QStringLiteral("msg_parent_turn"));

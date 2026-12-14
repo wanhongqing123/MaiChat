@@ -140,6 +140,10 @@ void ConversationProtocolIntegrationTest::usageAndFailureMetadataBelongToTheOrig
     QJsonObject info{{"model_context_window", 100000},
                      {"last_token_usage", QJsonObject{{"total_tokens", 39600}}},
                      {"total_token_usage", QJsonObject{{"total_tokens", 300000}}}};
+    const auto started = project({{"type", "turn_started"}, {"turn_id", "owned"},
+                                  {"started_at", 1796968068}}, "active");
+    QCOMPARE(started.size(), std::size_t(1));
+    QCOMPARE(std::get<MaiConversationActivity>(started.front().body).startedMillis, 1796968068000LL);
     QJsonObject usage{{"type", "token_count"}, {"info", info}};
     QVERIFY(project(usage, "wrong-owner").empty());
     auto events = project(usage, "active");

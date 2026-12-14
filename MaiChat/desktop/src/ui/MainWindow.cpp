@@ -153,6 +153,7 @@
 #include "ui/RemoteDesktopSessionCard.h"
 #include "ui/RemoteDesktopViewPanel.h"
 #include "ui/SharingIndicatorBar.h"
+#include "ui/ConversationActivityLine.h"
 #include "ui/UiZoom.h"
 
 #include <QFile>
@@ -233,122 +234,41 @@ QString imToolGroupMemberKey(const QString &owner, const QString &peer,
                               .toJson(QJsonDocument::Compact));
 }
 
-QString formatActivityDuration(qint64 seconds) {
-  const qint64 value = qMax<qint64>(0, seconds);
-  if (value < 60)
-    return QStringLiteral("%1秒").arg(value);
-  return QStringLiteral("%1分%2秒").arg(value / 60).arg(value % 60);
-}
-
-class RemoteIMActivityBubble final : public QWidget {
+class RemoteIMTypingBubble final : public QWidget {
 public:
-  explicit RemoteIMActivityBubble(const RemoteIMActivitySignal &signal,
-                                  QWidget *parent = nullptr)
-      : QWidget(parent), signal_(signal) {
+  explicit RemoteIMTypingBubble(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("remoteImActivityBubble"));
     setAttribute(Qt::WA_TranslucentBackground);
     setAutoFillBackground(false);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setFixedSize(sizeHint());
-    // 对齐 iOS ProgressView 的节奏：机器状态用十二段渐隐转圈；人工输入仍按
-    // 每四帧推进一个圆点，约 360ms 一步。
+    // 人工输入每四帧推进一个圆点，约 360ms 一步。
     ticker_.setInterval(90);
     connect(&ticker_, &QTimer::timeout, this, [this] {
-      phase_ = (phase_ + 1) % 24;
-      setAccessibleName(statusText());
+      phase_ = (phase_ + 1) % 12;
       update();
     });
-    setAccessibleName(statusText());
     ticker_.start();
   }
 
-  QSize sizeHint() const override {
-    return signal_.kind == RemoteIMActivityKind::HumanTyping
-               ? QSize(UiZoom::s(74), UiZoom::s(38))
-               : QSize(UiZoom::s(300), UiZoom::s(38));
-  }
+  QSize sizeHint() const override { return QSize(UiZoom::s(74), UiZoom::s(38)); }
 
 protected:
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    if (signal_.kind == RemoteIMActivityKind::HumanTyping) {
-      for (int index = 0; index < 3; ++index) {
-        QColor dot(QStringLiteral("#171717"));
-        dot.setAlpha(index == (phase_ / 4) % 3 ? 255 : 100);
-        painter.setBrush(dot);
-        const qreal radius =
-            (index == (phase_ / 4) % 3 ? 4.0 : 3.5) * UiZoom::factor();
-        const QPointF center(UiZoom::s(25 + index * 13), height() / 2.0);
-        painter.drawEllipse(center, radius, radius);
-      }
-      return;
+    for (int index = 0; index < 3; ++index) {
+      QColor dot(QStringLiteral("#171717"));
+      dot.setAlpha(index == (phase_ / 4) % 3 ? 255 : 100);
+      painter.setBrush(dot);
+      const qreal radius =
+          (index == (phase_ / 4) % 3 ? 4.0 : 3.5) * UiZoom::factor();
+      const QPointF center(UiZoom::s(25 + index * 13), height() / 2.0);
+      painter.drawEllipse(center, radius, radius);
     }
-
-    // 行布局已经与接收正文左边界对齐；转圈的外沿（含线宽）从这里开始，
-    // 不再叠加旧气泡的13px内边距，后方状态文字一起平移以保持原有间隔。
-    const QPointF center(UiZoom::s(10), height() / 2.0);
-    const qreal innerRadius = UiZoom::s(4);
-    const qreal outerRadius = UiZoom::s(9);
-    const int activeSpoke = phase_ % 12;
-    for (int index = 0; index < 12; ++index) {
-      const int trail = (index - activeSpoke + 12) % 12;
-      QColor color(QStringLiteral("#171717"));
-      color.setAlpha(255 - trail * 16);
-      painter.setPen(
-          QPen(color, 2.0 * UiZoom::factor(), Qt::SolidLine, Qt::RoundCap));
-      const qreal angle =
-          qDegreesToRadians(static_cast<qreal>(index * 30 - 90));
-      const QPointF direction(qCos(angle), qSin(angle));
-      painter.drawLine(center + direction * innerRadius,
-                       center + direction * outerRadius);
-    }
-
-    QFont font = painter.font();
-    font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Metadata));
-    font.setWeight(QFont::DemiBold);
-    painter.setFont(font);
-    painter.setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
-    painter.drawText(
-        QRectF(UiZoom::s(29), 0, width() - UiZoom::s(37), height()),
-        Qt::AlignVCenter | Qt::AlignLeft, statusText());
   }
 
 private:
-  QString statusText() const {
-    const qint64 startedAt = signal_.startedAtMs > 0
-                                 ? signal_.startedAtMs
-                                 : QDateTime::currentMSecsSinceEpoch();
-    const qint64 elapsedSeconds = qMax<qint64>(
-        0, (QDateTime::currentMSecsSinceEpoch() - startedAt) / 1000);
-    const qint64 taskStartedAt =
-        signal_.taskStartedAtMs > 0 ? signal_.taskStartedAtMs : startedAt;
-    const qint64 taskElapsedSeconds =
-        qMax(elapsedSeconds,
-             (QDateTime::currentMSecsSinceEpoch() - taskStartedAt) / 1000);
-    QString title;
-    switch (signal_.kind) {
-    case RemoteIMActivityKind::MachineThinking:
-      title = QStringLiteral("思考中");
-      break;
-    case RemoteIMActivityKind::MachineTool:
-      title = QStringLiteral("正在使用工具");
-      break;
-    case RemoteIMActivityKind::MachineWaiting:
-      title = QStringLiteral("等待确认");
-      break;
-    case RemoteIMActivityKind::MachineWorking:
-      title = QStringLiteral("正在执行");
-      break;
-    case RemoteIMActivityKind::HumanTyping:
-      return QString();
-    }
-    return QStringLiteral("%1%2，任务总耗时%3")
-        .arg(title, formatActivityDuration(elapsedSeconds),
-             formatActivityDuration(taskElapsedSeconds));
-  }
-
-  RemoteIMActivitySignal signal_;
   QTimer ticker_;
   int phase_ = 0;
 };
@@ -6830,7 +6750,31 @@ void MainWindow::updateActivityBubble() {
   row->setObjectName(QStringLiteral("remoteImActivityRow"));
   auto *layout = new QHBoxLayout(row);
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->addWidget(new RemoteIMActivityBubble(activity, row));
+  if (activity.kind == RemoteIMActivityKind::HumanTyping) {
+    layout->addWidget(new RemoteIMTypingBubble(row));
+  } else {
+    QString title;
+    switch (activity.kind) {
+    case RemoteIMActivityKind::MachineThinking:
+      title = QStringLiteral("思考中");
+      break;
+    case RemoteIMActivityKind::MachineTool:
+      title = QStringLiteral("正在使用工具");
+      break;
+    case RemoteIMActivityKind::MachineWaiting:
+      title = QStringLiteral("等待确认");
+      break;
+    case RemoteIMActivityKind::MachineWorking:
+      title = QStringLiteral("正在执行");
+      break;
+    case RemoteIMActivityKind::HumanTyping:
+      break;
+    }
+    auto *line = new ConversationActivityLine(activity.startedAtMs, activity.taskStartedAtMs, title, row);
+    line->setObjectName(QStringLiteral("remoteImActivityBubble"));
+    line->setFixedSize(UiZoom::s(300), UiZoom::s(38));
+    layout->addWidget(line);
+  }
   layout->addStretch(1);
   activityBubble_ = row;
   const int insertion = qMax(0, messageLayout_->count() - 1);
