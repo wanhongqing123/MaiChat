@@ -77,7 +77,10 @@ DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync, 
     connect(&flushTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::flush);
 }
 DesktopCodexSyncHost::~DesktopCodexSyncHost() {
-    if (backend_) backend_->observingSync_ = false;
+    if (backend_) {
+        backend_->observingSync_ = false;
+        backend_->scheduleStore_.reset();
+    }
 }
 DesktopCodexBackend* DesktopCodexSyncHost::backend() const { return backend_; }
 bool DesktopCodexSyncHost::valid() const {
@@ -484,6 +487,10 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
         }
     }
     if (!validId(thread)) return;
+    // Remote commands consumed their receipt above. A local tool or UI
+    // deletion needs the same cleanup exactly once. The UI's sessionDeleted
+    // signal also fires on failed closes and cannot prove durable deletion.
+    if (kind == "session_deleted") return deleted(thread);
     if (kind == "session_started") rooms_[thread].opened = true;
     if (!rooms_.contains(thread)) return;
     auto& room = rooms_[thread];
@@ -749,6 +756,7 @@ void DesktopCodexSyncHost::pollTasks() {
         const auto batch = watcher->result();
         watcher->deleteLater();
         store_ = batch.first;
+        if (backend_) backend_->scheduleStore_ = store_;
         for (const auto& task : batch.second) {
             const auto thread = text(task.sessionId);
             bool busy = !ownerActive() || scheduled_.contains(thread) || !rooms_.value(thread).turn.isEmpty();

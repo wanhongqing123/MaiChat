@@ -31,17 +31,22 @@ MaiAgent 和 CodexAgent 共用账号工具的函数名、说明、输入参数�
 
 ## 会话工具与账号工具分开注册
 
-桌面入口 `DesktopCodexBackend` 从 `registerMaiSessionTools` 读取当前对话改名的声明。模型只能提供 `title`。实际线程由本次动态工具调用确定，用户确认后复用侧栏的原生 `manage_session`，以原生持久化回执为准。其他会话工具不会随注册表一起开放。
+桌面使用 Codex 原生 `DynamicToolSpec` 声明函数，适配层接收调用事件并通过 `Op::DynamicToolResult` 返回结果。新增业务函数在宿主注册和执行，无需往 Codex Core 写分支。桌面不为原生线程再创建一个 MaiAgent 会话，也不改写原生线程 ID。
 
-| 能力 | MaiAgent 工具 | 桌面 CodexAgent 模型入口 |
+`DesktopCodexBackend::appendSessionTools` 从共享注册表取得声明。宿主按当前登录、调用线程、轮次、工具调用和审批结果派发。会话工具与 14 个账号工具分别注册。配置完整的桌面端有以下 18 个会话函数。
+
+| 能力 | 函数 | 桌面执行边界 |
 | --- | --- | --- |
-| 本地查询 | `session_list`、`session_status`、`session_history` | 未注册。桌面已有目录、运行事件及分页历史 |
-| 当前会话改名 | `session_rename` | 已注册。原生线程，无需 MaiAgent 实例 |
-| 新建、删除、跨会话输入 | `session_create`、`session_delete`、`session_send_input` | 未注册。不能把模型参数当作会话所有权证明 |
-| 本地工作目录 | `session_set_workspace` | 未注册。移动端也关闭本地目录切换 |
-| 跨设备 | `maichat_remote_session_` 前缀的 list、create、delete、set_workspace | 未注册。远程命令由所属设备按账号和设备会话处理 |
-| 定时任务 | `maichat_session_task_` 前缀的 create、list、update、cancel | 未注册。已有跨设备任务管理与桌面原生线程任务存储 |
-| IM 绑定 | `maichat_session_im_binding` | 未注册。原绑定回调依赖 MaiAgent 实例和账号状态 |
-| 会话附件 | `maichat_session_attachment_open` | 未注册。属于附件访问能力，独立于历史读取和发送附件 |
+| 本机目录 | `session_list` | 返回当前会话 ID 和本机顶层会话。使用 offset 继续分页 |
+| 当前状态 | `session_status` | 查询当前轮或本次运行中缓存的近期结果，重启后可能查不到旧轮次 |
+| 当前历史 | `session_history` | 使用原生游标逐页查询展示文本和工具摘要。search 在当前页筛选。没有 MaiAgent 文件偏移量或原始工具参数 |
+| 改名 | `session_rename` | 只接受 title，按调用所在会话改名，等待原生持久化回执 |
+| 新建、删除 | `session_create`、`session_delete` | 新建不切换前台。只允许删除本机其他空闲会话，保留工作目录。收到删除成功回执才清理同步房间 |
+| 输入 | `session_send_input` | 目标必须是本机其他顶层会话。user_message_id 只表示接收成功。同一登录期间缓存近期 request_id 回执 |
+| 设置目录 | `session_set_workspace` | 使用本机绝对路径。当前会话只报告已排队，轮次取消时丢弃，其他会话等待原生回执 |
+| 跨设备 | `maichat_remote_session_` 加 list、create、delete、set_workspace | 复用 DesktopSessionSyncCoordinator，由所属设备处理并返回结果 |
+| 定时任务 | `maichat_session_task_` 加 list、create、update、cancel | 复用 DesktopCodexSyncHost 正在轮询的任务库，未就绪时返回失败 |
+| IM 绑定 | `maichat_session_im_binding` | 支持 list、bind、unbind。通过 MaiSessionIMRouter 将已绑定好友的新入库人类文本交给本地会话，仅将该轮最终文本回复原好友。断连、解绑、删除、清空或目录改变均撤销绑定。无历史回放和自动附件转发 |
+| 会话附件 | `maichat_session_attachment_open` | 复用附件工具，按调用会话及当前账号验证访问权限 |
 
-适配其他工具时，沿用原函数的作用域。例如历史只能查当前会话。保留 Codex 原生成员的线程编号，避免将 UUID 转成 `ses_` 或把其他设备的会话直接交给本机引擎。界面已经支持的能力，仍需单独完成模型端的注册、审批与结果验证。
+接入时在 `DesktopCodexHostToolsTest` 检查发送给回环模型的声明、审批及真实调用结果。远端会话 ID 不可用作本机操作的授权。绑定的自动回复只针对已批准绑定产生的新输入，普通 IM 发送和上传维持原审批策略。

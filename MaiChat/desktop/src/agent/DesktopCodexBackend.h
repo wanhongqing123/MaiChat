@@ -9,6 +9,9 @@
 #include "MaiConversationProtocol.h"
 #include "MaiSharedToolService.h"
 #include <map>
+#include <optional>
+#include <QCache>
+#include "MaiSessionSchedule.h"
 
 // Account/model owner for the original in-process Codex engine. Views borrow
 // sources; changing transcript visibility never stops this owner. Configuration
@@ -25,6 +28,8 @@ public:
         std::shared_ptr<MaiCodexCredentialBridge> credentials;
         DesktopCodexRuntime::CredentialRoutes credentialRoutes;
         std::shared_ptr<MaiSharedToolService> sharedTools;
+        // Explicit platform services for remote devices and IM bindings.
+        std::shared_ptr<MaiToolRegistry> sessionTools;
         // Host-loop-only check against the installed account owner. Never
         // evaluate Qt/platform account state from a tool worker.
         std::function<bool()> hostToolsOwnerValid;
@@ -63,7 +68,14 @@ signals:
 
 private:
     friend class DesktopCodexSyncHost;
-    struct Metadata;
+    friend class DesktopCodexImBridge;
+    struct Metadata {
+        QString kind, request, thread, error, cursor, eventType, model, title;
+        std::vector<MaiConversationSessionInfo> sessions;
+        QJsonObject tool, page;
+        QString toolId, workspace;
+        std::vector<MaiConversationEvent> events;
+    };
     bool catalogLoaded_ = false;
     bool observingSync_ = false;
     Configuration configuration_;
@@ -95,8 +107,24 @@ private:
         QJsonObject result;
         unsigned retries = 0;
         bool enteredExecution = false;
+        QString operation, target, request, inputKey;
+        QJsonObject arguments;
+        std::optional<MaiToolContext> bindingContext;
     };
     std::map<QString, std::shared_ptr<ToolJob>> toolJobs_;
+    std::shared_ptr<MaiSessionScheduleStore> scheduleStore_;
+    QHash<QString, QString> turns_, deferredWorkspaces_;
+    QCache<QString, QJsonObject> outcomes_{128}, acceptedInputs_{256};
+    QHash<QString, QString> pendingInputs_;
+    void appendSessionTools(std::vector<MaiSharedToolSpec>& functions);
+    bool startSessionTool(const QString& id, const std::shared_ptr<ToolJob>& job, const QString& name,
+                          const QJsonObject& arguments, const MaiToolContext& context, bool authorized);
+    void sessionMetadata(const Metadata& value);
+    void listSessionToolsPage(const QString& id, int offset);
+    void executeSessionOperation(const QString& id, const std::shared_ptr<ToolJob>& job,
+                                 const MaiToolContext& context, bool authorized);
+    void finishSessionTool(const QString& id, const QJsonObject& result, const QString& error = {});
+    void dispatchSessionTool(const QString& id, const std::shared_ptr<ToolJob>& job, QJsonObject command);
     void startHostTool(const QString& thread, const QJsonObject& payload);
     void submitHostToolResult(const QString& id, const std::shared_ptr<ToolJob>& job);
     void cancelHostTools(const QString& thread = {});

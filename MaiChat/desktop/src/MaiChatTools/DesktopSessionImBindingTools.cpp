@@ -22,6 +22,7 @@
 
 #include "MaiTool.h"
 #include "agent/DesktopSessionImBridge.h"
+#include "agent/DesktopCodexImBridge.h"
 
 namespace {
 
@@ -137,9 +138,10 @@ bool enter(const std::shared_ptr<Operation>& operation, bool mutating, bool star
     return true;
 }
 
+template<class Bridge>
 class SessionImBindingTool final : public MaiTool {
 public:
-    SessionImBindingTool(QObject* dispatcher, std::function<DesktopSessionImBridge*()> provider, int timeoutMs)
+    SessionImBindingTool(QObject* dispatcher, std::function<Bridge*()> provider, int timeoutMs)
         : dispatcher_(dispatcher), provider_(std::move(provider)), timeoutMs_(std::clamp(timeoutMs, 1, 5000)) {}
     std::string name() const override { return kName; }
     std::string description() const override {
@@ -190,7 +192,7 @@ public:
                                             false, command.mutates()));
                 return;
             }
-            QPointer<DesktopSessionImBridge> bridge(provider ? provider() : nullptr);
+            QPointer<Bridge> bridge(provider ? provider() : nullptr);
             if (!enter(operation, command.mutates(), false)) return;
             if (!bridge) {
                 complete(operation, failure(MaiErrorCode::NotConfigured,
@@ -275,7 +277,7 @@ public:
     }
 private:
     QPointer<QObject> dispatcher_;
-    std::function<DesktopSessionImBridge*()> provider_;
+    std::function<Bridge*()> provider_;
     int timeoutMs_;
 };
 
@@ -284,5 +286,12 @@ private:
 void registerDesktopSessionImBindingTools(
     MaiToolRegistry& registry, QObject* dispatcher,
     std::function<DesktopSessionImBridge*()> bridgeProvider, int timeoutMs) {
-    registry.add(std::make_unique<SessionImBindingTool>(dispatcher, std::move(bridgeProvider), timeoutMs));
+    registry.add(std::make_unique<SessionImBindingTool<DesktopSessionImBridge>>(dispatcher, std::move(bridgeProvider), timeoutMs));
+}
+
+void registerDesktopCodexImBindingTools(
+    MaiToolRegistry& registry, QObject* dispatcher,
+    std::function<DesktopCodexImBridge*()> provider, int timeoutMs) {
+    registry.add(std::make_unique<SessionImBindingTool<DesktopCodexImBridge>>(
+        dispatcher, std::move(provider), timeoutMs));
 }

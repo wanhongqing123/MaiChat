@@ -172,6 +172,7 @@
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopCodexImBridge.h"
 #include "MaiSharedToolService.h"
 #include "agent/DesktopAccountModelClient.h"
 #include "widgets/ActionPopup.h"
@@ -5407,6 +5408,11 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
   codexRestorePending_ = !createSession && agentPanelStack_->currentWidget() == codexPanel_ && codexPanel_->isDraft() &&
       codexDraftDirectory_.isEmpty() && !codexPanel_->hasDraftText();
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);
+  new DesktopCodexImBridge(app_, *codexBackend_, [toolOwner, owner]() -> DesktopSessionSyncCoordinator* {
+    if (!toolOwner || toolOwner->accountDisconnectPending_ || toolOwner->app_.chatState().ownerUserId() != owner)
+      return nullptr;
+    return toolOwner->sessionSync_;
+  });
   connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
     if (ready && codexCreatePending_ && !accountDisconnectPending_ &&
         codexBackend_->account() == app_.chatState().ownerUserId()) {

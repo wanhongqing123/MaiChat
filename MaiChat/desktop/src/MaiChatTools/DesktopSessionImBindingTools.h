@@ -13,3 +13,10 @@ class QObject;
 void registerDesktopSessionImBindingTools(
     MaiToolRegistry& registry, QObject* dispatcher,
     std::function<DesktopSessionImBridge*()> bridgeProvider, int timeoutMs = 5000);
+
+// The Codex adapter borrows the same parser, approval, timeout and cancellation
+// contract, without coupling either bridge to the other's engine.
+class DesktopCodexImBridge;
+void registerDesktopCodexImBindingTools(
+    MaiToolRegistry& registry, QObject* dispatcher,
+    std::function<DesktopCodexImBridge*()> provider, int timeoutMs = 5000);

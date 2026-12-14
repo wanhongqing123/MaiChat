@@ -577,6 +577,8 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
+  src/agent/DesktopCodexImBridge.h
+  src/agent/DesktopCodexImBridge.cpp
   src/agent/DesktopSessionImBridge.h
   src/agent/DesktopSessionImBridge.cpp
   src/MaiChatTools/DesktopSessionImBindingTools.h
@@ -964,6 +966,7 @@ add_library(maichat_agent
   src/agent/DesktopAccountModelClient.h
   src/agent/DesktopAccountModelClient.cpp
   src/agent/DesktopCodexBackend.cpp
+  src/agent/DesktopCodexSessionTools.cpp
   src/agent/DesktopCodexBackend.h
   src/agent/DesktopCodexSyncHost.cpp
   src/agent/DesktopCodexSyncHost.h

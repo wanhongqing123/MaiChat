@@ -10,16 +10,8 @@
 #include <QTimer>
 #include "MaiThread.h"
 #include "MaiSession.h"
-#include "MaiSessionTools.h"
 #include "MaiCodexConversationProjection.h"
 
-struct DesktopCodexBackend::Metadata {
-    QString kind, request, thread, error, cursor, eventType, model, title;
-    std::vector<MaiConversationSessionInfo> sessions;
-    QJsonObject tool;
-    QString toolId, workspace;
-    std::vector<MaiConversationEvent> events;
-};
 namespace {
 // Codex's DynamicToolFunctionSpec keeps types, enums and oneOf but its
 // Responses schema omits numeric and length bounds. Keep these constraints
@@ -97,12 +89,7 @@ void DesktopCodexBackend::start() {
         }
         QJsonArray definitions;
         auto functions = configuration_.sharedTools->codexSpecs();
-        // Reuse the public session function's schema, not its MaiAgent* executor.
-        // Other session operations do not acquire model access through this path.
-        MaiToolRegistry sessionTools;
-        registerMaiSessionTools(sessionTools, false);
-        if (const auto* rename = sessionTools.findForModel("session_rename"))
-            functions.push_back({rename->specForModel({}), rename->requiresApproval("{}")});
+        appendSessionTools(functions);
         for (const auto& spec : functions) {
             const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(spec.tool.parametersJson));
             if (!schema.isObject()) {
@@ -271,7 +258,7 @@ void DesktopCodexBackend::parseNext() {
         if (!failed_) apply(std::move(metadata));
         if (guard) parseNext();
     });
-    watcher->setFuture(QtConcurrent::run([event = std::move(event), sync = observingSync_, account = account()] {
+    watcher->setFuture(QtConcurrent::run([event = std::move(event), sync = observingSync_ || bool(configuration_.sharedTools), account = account()] {
         Metadata result;
         const auto value = QJsonDocument::fromJson(event).object();
         result.kind = value.value("kind").toString();
@@ -285,6 +272,8 @@ void DesktopCodexBackend::parseNext() {
             MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
             result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
         }
+        if (result.kind == "history_page" && result.request.startsWith("session-tool-"))
+            result.page = value.value("payload").toObject();
         if (result.kind == "session_settings")
             result.workspace = value.value("payload").toObject().value("workspace").toString();
         if (result.kind == "session_started") {
@@ -331,7 +320,11 @@ void DesktopCodexBackend::apply(Metadata value) {
             }
         }
     }
-    if (observingSync_) {
+    // A failed deferred action may cause the UI to close its engine.
+    QPointer<DesktopCodexBackend> sessionOwner(this);
+    sessionMetadata(value);
+    if (!sessionOwner) return;
+    if (observingSync_ || configuration_.sessionTools) {
         QPointer<DesktopCodexBackend> guard(this);
         emit syncEvent(value.thread, value.kind, value.request, value.events,
                        value.kind == "error" ? value.error : value.workspace);
@@ -421,6 +414,7 @@ void DesktopCodexBackend::apply(Metadata value) {
         const auto found = toolJobs_.find(value.toolId);
         if (found != toolJobs_.end() && found->second->thread == value.thread) {
             found->second->cancel->store(true);
+            pendingInputs_.remove(found->second->inputKey);
             toolJobs_.erase(found);
         }
     } else if (value.kind == "ready") {
@@ -430,7 +424,8 @@ void DesktopCodexBackend::apply(Metadata value) {
         emit readyChanged(true);
         if (guard) refreshCatalog();
     } else if (value.kind == "session_started" &&
-               (value.request == pendingSessionRequest_ || value.request.startsWith("sync-"))) {
+               (value.request == pendingSessionRequest_ || value.request.startsWith("sync-") ||
+                value.request.startsWith("session-tool-") || value.request.startsWith("im-bound-"))) {
         const bool local = value.request == pendingSessionRequest_;
         if (local) pendingSessionRequest_.clear();
         bool known = false;
@@ -487,6 +482,7 @@ void DesktopCodexBackend::cancelHostTools(const QString& thread) {
     for (auto it = toolJobs_.begin(); it != toolJobs_.end();) {
         if (thread.isEmpty() || it->second->thread == thread) {
             it->second->cancel->store(true);
+            pendingInputs_.remove(it->second->inputKey);
             it = toolJobs_.erase(it);
         } else
             ++it;
@@ -525,8 +521,13 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
     context.turnId = payload.value("turn_id").toString().toStdString();
     context.callId = payload.value("call_id").toString().toStdString();
     context.partId = context.callId;
-    context.messageId = context.callId;
+    // Provider call IDs can repeat across turns. Use the native turn as
+    // the parent identity for idempotency in the shared task store.
+    context.messageId = context.turnId;
     context.model = configuredModel().toStdString();
+    for (const auto& row : liveSessions_) {
+        if (row.id == context.sessionId && !row.model.empty()) context.model = row.model;
+    }
     context.root = workspaceFor(thread).toStdString();
     context.cancel = job->cancel.get();
     const auto authorized = payload.value("approval_granted").toBool(false);
@@ -562,6 +563,7 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
         submitHostToolResult(id, job);
         return;
     }
+    if (startSessionTool(id, job, QString::fromStdString(name), arguments, context, authorized)) return;
     const auto args = QJsonDocument(arguments).toJson(QJsonDocument::Compact).toStdString();
     auto* watcher = new QFutureWatcher<std::pair<bool, QString>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, job, id] {

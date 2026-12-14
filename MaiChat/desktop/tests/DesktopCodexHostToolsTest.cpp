@@ -2,6 +2,7 @@
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopCodexImBridge.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
 #include <QPushButton>
@@ -279,9 +280,20 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     if (qEnvironmentVariableIsSet("MAICHAT_OWNED_SYNC_UI"))
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
     QTest::newRow("sync-actions") << "maichat_send_text" << "sync-actions";
+    QTest::newRow("session-delete-self") << "session_delete" << "management-self";
+    QTest::newRow("session-delete-unknown") << "session_delete" << "management-unknown";
+    QTest::newRow("session-workspace-current") << "session_set_workspace" << "management-current";
     QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
     QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
+    for (const auto* name : {"session_status", "session_list", "session_history", "session_create"})
+        QTest::newRow(name) << QString::fromLatin1(name) << "session";
+    for (const auto* name : {"session_delete","session_send_input","session_set_workspace",
+                             "maichat_session_im_binding", "maichat_remote_session_list", "maichat_remote_session_create",
+                             "maichat_remote_session_delete", "maichat_remote_session_set_workspace",
+                             "maichat_session_task_create", "maichat_session_task_list",
+                             "maichat_session_task_update", "maichat_session_task_cancel", "maichat_session_attachment_open"})
+        QTest::newRow(name) << QString::fromLatin1(name) << "management";
     QTest::newRow("rename-current") << "session_rename" << "rename";
     QTest::newRow("rename-reject-target") << "session_rename" << "rename-invalid";
     QTest::newRow("rename-denied") << "session_rename" << "deny";
@@ -337,6 +349,50 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (tool == "maichat_cloud_drive_download_media")
         args = {{"media_id", "00000000-0000-4000-8000-000000000001"}, {"output_path", "downloaded.txt"}};
     if (tool == "maichat_cloud_drive_upload_media") args = {{"file_path", "owned.png"}};
+    if (tool == "session_status") expected = "running";
+    if (tool == "session_history") expected = "perform the owned tool";
+    if (tool == "session_list") expected = "current_session_id";
+    if (tool == "session_create") {
+        args = {{"title", "Owned new thread"}};
+        expected = "session_id";
+    }
+    const bool management = mode.startsWith("management");
+    QTemporaryDir nextWorkspace;
+    if (tool == "session_delete")
+        expected = mode == "management-self" ? "Cannot delete this conversation"
+                 : mode == "management-unknown" ? "Choose a local root" : "deleted";
+    if (tool == "session_set_workspace") {
+        args = {{"workspace_path",nextWorkspace.path()}};
+        expected = mode == "management-current" ? "pending end of current turn" : "workspace_path";
+    }
+    if (tool == "session_send_input") {
+        args = {{"text","Owned input from the first thread"},{"request_id","owned-unique"}};
+        expected = "user_message_id";
+    }
+    const auto remoteId = QStringLiteral("01234567-1234-4567-89ab-000000000001");
+    if (tool.startsWith("maichat_remote_session_")) {
+        expected = remoteId;
+        if (tool != "maichat_remote_session_list") args.insert("device_slot", "windows");
+        if (tool == "maichat_remote_session_delete" || tool == "maichat_remote_session_set_workspace")
+            args.insert("session_id", remoteId);
+        if (tool == "maichat_remote_session_set_workspace") args.insert("workspace_path", "D:/Owned");
+    }
+    if (tool == "maichat_session_attachment_open") {
+        args = {{"attachment_id","00000000-0000-4000-8000-000000000001"}};
+        expected = "owned-cloud";
+    }
+    if (tool == "maichat_session_task_list") expected = "tasks";
+    if (tool == "maichat_session_task_cancel") expected = "canceled";
+    if (tool == "maichat_session_task_update") expected = "Updated task";
+    if (tool == "maichat_session_im_binding") {
+        args = {{"action","bind"},{"peer_id","owned-peer"}};
+        expected = "bound";
+    }
+    if (tool == "maichat_session_task_create") {
+        args = {{"title","Owned future task"},{"instruction","Owned scheduled content"},
+                {"execute_at",QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate)}};
+        expected = "task_id";
+    }
     const auto newTitle = QStringLiteral("Owned test conversation");
     if (tool == "session_rename") {
         args = {{"title", newTitle}};
@@ -372,6 +428,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         if (request.get_header_value("Authorization") != "Bearer owned-host-key") correct.store(false);
         QSet<QString> hostNames;
         bool renameDeclared = false;
+        QSet<QString> sessionFunctions;
         for (const auto& entry : body.value("tools").toArray()) {
             const auto name = entry.toObject().value("name").toString();
             if (name == "session_rename") {
@@ -381,7 +438,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                     schema.value("required").toArray() == QJsonArray{"title"} &&
                     !schema.value("additionalProperties").toBool(true);
             }
-            if (name == "session_delete" || name == "session_send_input") correct.store(false);
+            if (name.startsWith("session_") || name.startsWith("maichat_session_") ||
+                name.startsWith("maichat_remote_session_")) {
+                sessionFunctions.insert(name);
+                continue;
+            }
             if (!name.startsWith("maichat_")) continue;
             const auto fields = declarations.value(name);
             if (fields.isEmpty() || hostNames.contains(name)) correct.store(false);
@@ -393,6 +454,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             }
             hostNames.insert(name);
         }
+        if (management && (!sessionFunctions.contains(tool) || sessionFunctions.size() != 18))
+            correct.store(false);
         if (!renameDeclared || hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
         if (mode == "sync-actions") {
@@ -477,6 +540,31 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             fixture.workspace.setAutoRemove(false);
         }
     });
+    int localDeletions = 0;
+    DesktopSessionSyncCoordinator localSync(
+        [&](const QString& path, const QString&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/room-delete") ++localDeletions;
+            if (path == "session-sync/send" && body.value("kind") == "command") {
+                const auto command = body.value("client_message_id").toString();
+                const auto action = body.value("payload").toObject().value("action").toString();
+                QCOMPARE(action, tool.mid(QString("maichat_remote_").size()));
+                QCOMPARE(body.value("to_login_session_id").toString(), QString("owned-desktop-login"));
+                QTimer::singleShot(0, &localSync, [&, command] {
+                    localSync.acceptInbox({QJsonObject{{"id",7},{"kind","event"},{"session_id","session_lifecycle"},
+                        {"from_slot","windows"},{"from_login_session_id","owned-desktop-login"},
+                        {"payload",QJsonObject{{"type","command_result"},{"command_id",command},
+                            {"result",QJsonObject{{"ok",true},{"session_id",remoteId}}}}}}});
+                });
+            }
+            done({{"login_session_id","owned-login"}}, {});
+        }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
+    DesktopCodexImBridge* bindings = nullptr;
+    if (management) {
+        bindings = new DesktopCodexImBridge(*fixture.app, *backend, [&] { return &localSync; });
+        localSync.setCodexBackend(backend.get());
+        localSync.start();
+        localSync.connectionReady();
+    }
     QSignalSpy sessions(backend.get(), &DesktopCodexBackend::sessionReady);
     backend->start();
     QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
@@ -763,6 +851,45 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QVERIFY(backend->createSession());
     QTRY_VERIFY_WITH_TIMEOUT(!sessions.empty(), 15000);
     const auto thread = sessions.front().front().toString();
+    QString other;
+    if (management) {
+        QTRY_VERIFY(!backend->sessions().empty());
+        if (tool == "maichat_session_im_binding") args.insert("session_id",thread);
+        if (tool.startsWith("maichat_remote_session_")) {
+            const QJsonObject device{{"device_slot","windows"},{"device_name","Owned Windows"},
+                {"device_id","desktop-owned"},{"login_session_id","owned-desktop-login"},{"online",true}};
+            auto target = device;
+            target.insert("id",remoteId);
+            target.insert("title","Owned target");
+            localSync.acceptDevices({device});
+            localSync.acceptCatalog({target});
+        }
+        if (tool.startsWith("maichat_session_task_")) {
+            const auto database = fixture.home.filePath("session-tasks.sqlite");
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(database), 5000);
+            if (tool == "maichat_session_task_update" || tool == "maichat_session_task_cancel") {
+                auto store = MaiSessionScheduleStore::open(database.toStdString());
+                QVERIFY(store);
+                const auto now = QDateTime::currentMSecsSinceEpoch();
+                const auto seeded = store.value()->create(thread.toStdString(), "Seed", "Owned", now + 3600000, now);
+                QVERIFY(seeded);
+                args = {{"task_id",QString::fromStdString(seeded.value().id)}};
+                if (tool == "maichat_session_task_update") {
+                    args.insert("expected_revision", qint64(seeded.value().revision));
+                    args.insert("title", "Updated task");
+                }
+            }
+        }
+        if (tool.startsWith("session_")) {
+            QVERIFY(backend->createSession());
+            QTRY_COMPARE(sessions.size(), 2);
+            other = sessions.back().front().toString();
+            QVERIFY(thread != other);
+            QTRY_COMPARE(backend->sessions().size(), std::size_t(2));
+            args.insert("session_id", mode == "management-self" || mode == "management-current" ? thread
+                                      : mode == "management-unknown" ? remoteId : other);
+        }
+    }
     auto source = backend->source(thread);
     QVERIFY(source);
     MaiConversationScope scope{{"codex", "owned-owner", thread.toStdString()}, 1};
@@ -805,7 +932,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QCOMPARE(requests.load(), 1);
         return;
     }
-    const bool writes = tool == "session_rename" || tool == "maichat_send_text" || tool == "maichat_send_media" ||
+    const bool writes = (management && tool != "maichat_remote_session_list" && tool != "maichat_session_task_list") || tool == "session_create" || tool == "session_rename" || tool == "maichat_send_text" || tool == "maichat_send_media" ||
                         tool == "maichat_reply_message" || tool == "maichat_cloud_drive_upload_media";
     if (writes) {
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
@@ -880,6 +1007,53 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     QTRY_VERIFY_WITH_TIMEOUT(sawResult.load(), 15000);
     QVERIFY(correct.load());
+    if (management) {
+        QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
+        if (tool == "session_delete" && mode != "management") {
+            QCOMPARE(backend->sessions().size(), std::size_t(2));
+            QCOMPARE(localDeletions, 0);
+        } else if (tool == "session_delete") {
+            QTRY_COMPARE(backend->sessions().size(), std::size_t(1));
+            QTRY_COMPARE(localDeletions, 1);
+            QCOMPARE(backend->sessions().front().id, thread.toStdString());
+            QVERIFY(QFileInfo(fixture.workspace.path()).isDir());
+        }
+        if (tool == "session_set_workspace") {
+            const auto target = mode == "management-current" ? thread : other;
+            QTRY_COMPARE(QFileInfo(backend->workspaceFor(target)).canonicalFilePath(), nextWorkspace.path());
+        }
+        if (tool == "session_send_input") QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 10000);
+        if (tool == "maichat_session_im_binding") {
+            QCOMPARE(bindings->boundSession("owned-peer"), thread);
+            RemoteIMMessage msg;
+            msg.fromUserId = "owned-peer";
+            msg.toUserId = "owned-owner";
+            msg.text = "Owned incoming";
+            msg.origin = RemoteIMMessageOrigin::Machine;
+            emit fixture.fake->liveMessagesReceived({msg});
+            QTest::qWait(120);
+            QCOMPARE(requests.load(), 2);
+            msg.id = "owned-human";
+            msg.origin = RemoteIMMessageOrigin::Human;
+            emit fixture.fake->liveMessagesReceived({msg});
+            QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 10000);
+            QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->lastText(), QString("owned-host-finished"), 10000);
+            bindings->unbind("owned-peer");
+            QVERIFY(bindings->bindings().isEmpty());
+            msg.id = "after-unbind";
+            emit fixture.fake->liveMessagesReceived({msg});
+            QTest::qWait(150);
+            QCOMPARE(requests.load(), 3);
+        }
+        localSync.setCodexBackend(nullptr);
+    }
+    if (tool == "session_create") {
+        QTRY_COMPARE_WITH_TIMEOUT(backend->sessions().size(), std::size_t(2), 10000);
+        QTRY_VERIFY(std::any_of(backend->sessions().begin(), backend->sessions().end(), [&](const auto& entry) {
+            return entry.id != thread.toStdString() && entry.title == "Owned new thread";
+        }));
+        QCOMPARE(sessions.size(), 1);
+    }
     if (tool == "session_rename") {
         const auto hasNewTitle = [&] {
             for (const auto& session : backend->sessions())
