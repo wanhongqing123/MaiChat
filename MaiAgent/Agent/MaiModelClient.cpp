@@ -174,9 +174,11 @@ MaiModelContextLimits maiOfficialModelContextLimits(const std::string& baseUrl,
     // https://docs.particle.ai/models；不把收费同名或其它代理地址视为此免费目录容量。
     if (endpoint == "https://openrouter.ai/api/v1" && model == "particle-ai/particle-1:free")
         return {1048576, 131072};
-    // 2026-11-25 官方 Sol 目录；代理同名型号和未核对别名都不继承容量或生成预留。
-    // https://developers.openai.com/api/docs/models/gpt-6.1-sol
-    if (endpoint == "https://api.openai.com/v1" && model == "gpt-6.1-sol") return {1050000, 128000};
+    // 官方容量只匹配经核实的 OpenAI 端点与精确型号。
+    if (endpoint == "https://api.openai.com/v1") {
+        const auto info = maiCloudModelInfo(model);
+        if (info && info->provider == "openai") return info->contextLimits;
+    }
     return {};
 }
 

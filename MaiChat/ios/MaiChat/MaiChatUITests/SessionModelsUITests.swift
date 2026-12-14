@@ -6,13 +6,14 @@ import Foundation
 /// Provider-specific synthetic keys catch accidental route/key fallback without a real account.
 final class SessionModelHTTPFixture: @unchecked Sendable {
     enum Provider: String {
-        case glm, deepseek, openrouter
+        case glm, deepseek, openrouter, openai
 
         var reply: String {
             switch self {
             case .glm: return "Fixture GLM reply"
             case .deepseek: return "Fixture DeepSeek reply"
             case .openrouter: return "Fixture OpenRouter reply"
+            case .openai: return "Fixture OpenAI reply"
             }
         }
     }
@@ -80,7 +81,7 @@ final class SessionModelHTTPFixture: @unchecked Sendable {
         let hasImage = (object["input"] as? [[String: Any]] ?? []).contains { item in
             (item["content"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "input_image" }
         }
-        let replyText = provider == .openrouter
+        let replyText = provider == .openrouter || provider == .openai
             ? provider.reply + " (" + (hasImage ? "image" : requestedEffort) + ")" : provider.reply
         let content: [String: Any] = ["type": "output_text", "text": replyText, "annotations": []]
         let message: [String: Any] = ["id": messageID, "type": "message", "role": "assistant",
@@ -129,7 +130,7 @@ final class SessionModelsUITests: XCTestCase {
         case "deepseek-flash", "deepseek-v4-pro": group = "deepseek"
         case "glm-5.4", "glm-5.3-flash": group = "glm"
         case "anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5": group = "claude"
-        case "particle-ai/particle-1:free": group = "particle"
+        case let id where id.hasPrefix("gpt-"): group = "openai"
         default: return XCTFail("Unknown test model")
         }
         openProvider(group, in: app)
@@ -172,9 +173,11 @@ final class SessionModelsUITests: XCTestCase {
         provider.tap()
         let claude = app.buttons["ai-provider-claude"]
         XCTAssertTrue(claude.waitForExistence(timeout: 4))
-        for name in ["openai", "glm", "deepseek", "particle", "local"] {
+        for name in ["openai", "glm", "deepseek"] {
             XCTAssertTrue(app.buttons["ai-provider-" + name].exists)
         }
+        XCTAssertFalse(app.buttons["ai-provider-particle"].exists)
+        XCTAssertFalse(app.buttons["ai-provider-local"].exists)
         capture("provider-list")
         claude.tap()
         let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
@@ -193,6 +196,10 @@ final class SessionModelsUITests: XCTestCase {
         app.buttons["ai-provider-openai"].tap()
         XCTAssertTrue(app.buttons["ai-primary-model-gpt-6.1-sol"].waitForExistence(timeout: 4))
         XCTAssertFalse(fable.exists)
+        for modelID in ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"] {
+            XCTAssertTrue(app.buttons["ai-primary-model-" + modelID].exists)
+        }
+        capture("openai-models")
         provider.tap()
         app.buttons["ai-provider-claude"].tap()
         fable.tap()
@@ -227,53 +234,19 @@ final class SessionModelsUITests: XCTestCase {
         let capture = XCTAttachment(screenshot: app.screenshot()); capture.name = "remote-owner-configuration"; capture.lifetime = .keepAlways; add(capture)
     }
 
-    /// A normal model selection must expose the model's actual effort menu.
-    /// This first checks availability only; no unsupported old-Core selection is faked.
-    /// Merely opening the new free choice must not replace an existing session's
-    /// model or claim a successful selection before the native/owner receipt.
+    /// Exercise actual image import, the ordinary queue and native Responses
+    /// wire against a local OpenAI fixture, without any real provider requests.
     @MainActor
-    func testParticleFreeEntryPreservesExistingSessionSelection() throws {
+    func testOpenAINormalSelectionVisionAndRelaunch() throws {
         continueAfterFailure = false
         let glm = try SessionModelHTTPFixture(provider: .glm)
         let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
         let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
+        let openai = try SessionModelHTTPFixture(provider: .openai)
         let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] = String(openai.port)
         app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
-            "-maichat.notification-preprompt-dismissed", "YES"]
-        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
-        app.launchEnvironment["MAICHAT_SESSION_MODELS_OPENROUTER_PORT"] = String(openrouter.port)
-        app.launch(); defer { app.terminate() }
-        let config = app.staticTexts["primary-ui-session-configuration"]
-        XCTAssertTrue(config.waitForExistence(timeout: 30))
-        XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"))
-        app.buttons["更多"].tap(); openProvider("particle", in: app)
-        let menu = app.descendants(matching: .any)["ai-action-panel"]
-        let entry = app.buttons["ai-primary-model-particle-ai/particle-1:free"]
-        if entry.exists && !entry.isHittable { menu.swipeUp() }
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "particle-free-main-model-entry"; screenshot.lifetime = .keepAlways; add(screenshot)
-        XCTAssertTrue(entry.waitForExistence(timeout: 5), "The normal main-model menu lacks the free Particle entry")
-        XCTAssertEqual(entry.label, "Particle-1（免费）")
-        XCTAssertTrue((config.value as? String ?? "").contains("model:deepseek-flash;"),
-            "Opening the menu must preserve the current ordinary session")
-        XCTAssertTrue(openrouter.requests().isEmpty, "Listing a model must not issue a provider request")
-    }
-
-    /// Normal selection, ordinary imported image admission and real native
-    /// Responses requests use the free route; no live provider or Photos is used.
-    /// Image submission uses the explicit owned queue control. The real keyboard's
-    /// disabled Send observation is retained separately, not claimed fixed here.
-    @MainActor
-    func testParticleFreeNormalSelectionVisionAndRelaunch() throws {
-        continueAfterFailure = false
-        let glm = try SessionModelHTTPFixture(provider: .glm)
-        let deepseek = try SessionModelHTTPFixture(provider: .deepseek)
-        let openrouter = try SessionModelHTTPFixture(provider: .openrouter)
-        let app = XCUIApplication()
-        app.launchArguments = ["--ai-ui-test", "--ai-session-reveal-ui-test", "--ai-session-model-ui-test",
-            "--ai-particle-owned-vision-ui-test", "-maichat.notification-preprompt-dismissed", "YES"]
+            "--ai-openai-owned-vision-ui-test", "-maichat.notification-preprompt-dismissed", "YES"]
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launchEnvironment["MAICHAT_SESSION_MODELS_GLM_PORT"] = String(glm.port)
         app.launchEnvironment["MAICHAT_SESSION_MODELS_DEEPSEEK_PORT"] = String(deepseek.port)
@@ -283,9 +256,9 @@ final class SessionModelsUITests: XCTestCase {
         let config = app.staticTexts["primary-ui-session-configuration"]
         XCTAssertTrue(config.waitForExistence(timeout: 30))
         let composer = app.textViews["ai-composer"]
-        let free = "particle-ai/particle-1:free"
+        let astra = "gpt-6.3-astra"
         defer {
-            let shapes = openrouter.requests().map { body in
+            let shapes = openai.requests().map { body in
                 ["model": body["model"] as? String ?? "", "effort":
                     (body["reasoning"] as? [String: Any])?["effort"] as? String ?? "",
                  "hasImage": (body["input"] as? [[String: Any]] ?? []).contains { item in
@@ -294,7 +267,7 @@ final class SessionModelsUITests: XCTestCase {
             }
             let data = try! JSONSerialization.data(withJSONObject: shapes, options: .prettyPrinted)
             let capture = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-            capture.name = "particle-owned-request-shapes"; capture.lifetime = .keepAlways; add(capture)
+            capture.name = "openai-owned-request-shapes"; capture.lifetime = .keepAlways; add(capture)
         }
         func require(_ model: String, _ effort: String) {
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format:
@@ -322,7 +295,7 @@ final class SessionModelsUITests: XCTestCase {
                     withVelocity: XCUIGestureVelocity(rawValue: 100), thenHoldForDuration: 0.2)
             }
             let screenshot = XCTAttachment(screenshot: app.screenshot())
-            screenshot.name = "particle-model-target-" + model.replacingOccurrences(of: "/", with: "-")
+            screenshot.name = "openai-model-target-" + model.replacingOccurrences(of: "/", with: "-")
             screenshot.lifetime = .keepAlways; add(screenshot)
             XCTAssertTrue(item.isHittable); item.tap()
         }
@@ -333,7 +306,7 @@ final class SessionModelsUITests: XCTestCase {
                 predicate: NSPredicate(format: "enabled == true"), object: control)], timeout: 10), .completed)
             control.tap(); let option = app.buttons[label]
             let screenshot = XCTAttachment(screenshot: app.screenshot())
-            screenshot.name = "particle-effort-menu-" + label
+            screenshot.name = "openai-effort-menu-" + label
             screenshot.lifetime = .keepAlways; add(screenshot)
             XCTAssertTrue(option.waitForExistence(timeout: 5)); option.tap()
         }
@@ -347,58 +320,57 @@ final class SessionModelsUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 8)); row.tap()
         }
         require("deepseek-flash", "high")
-        chooseModel("anthropic/claude-fable-5.2")
-        require("anthropic/claude-fable-5.2", "high")
-        chooseEffort("超高"); require("anthropic/claude-fable-5.2", "xhigh")
-        chooseModel(free); require(free, "high")
-        XCTAssertTrue((config.value as? String ?? "").contains("stored-effort:high;"))
-        XCTAssertTrue((config.value as? String ?? "").contains("catalog-provider:openrouter"))
+        chooseModel(astra)
+        require(astra, "high")
+        XCTAssertTrue((config.value as? String ?? "").contains("catalog-provider:openai"))
         let a = try sessionID()
         for (effort, label) in [("low", "低"), ("high", "高"), ("max", "最高")] {
-            chooseEffort(label); require(free, effort); closePanel()
-            composer.tap(); composer.typeText("Owned free reply " + effort + "\n")
+            chooseEffort(label); require(astra, effort); closePanel()
+            composer.tap(); composer.typeText("Owned OpenAI reply " + effort + "\n")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format:
-                "value CONTAINS %@", "Fixture OpenRouter reply (" + effort + ")"),
+                "value CONTAINS %@", "Fixture OpenAI reply (" + effort + ")"),
                 object: app.staticTexts["primary-ui-model-output"])], timeout: 15), .completed)
         }
-        closePanel(); app.buttons["particle-import-owned-image"].tap()
+        closePanel(); app.buttons["openai-import-owned-image"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:
-            NSPredicate(format: "value == %@", "ready"), object: app.staticTexts["particle-owned-vision-status"])],
+            NSPredicate(format: "value == %@", "ready"), object: app.staticTexts["openai-owned-vision-status"])],
             timeout: 10), .completed)
-        composer.tap(); composer.typeText("Owned free image reply")
+        composer.tap(); composer.typeText("Owned OpenAI image reply")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format:
-            "value CONTAINS %@", "Owned free image reply"), object: composer)], timeout: 5), .completed)
+            "value CONTAINS %@", "Owned OpenAI image reply"), object: composer)], timeout: 5), .completed)
         // R7 preserves the real keyboard's disabled Send observation. This
         // explicit owned control now verifies import -> ordinary queue -> wire;
         // it must not be reported as a successful keyboard image send.
-        app.buttons["particle-send-owned-image-queue"].tap()
+        app.buttons["openai-send-owned-image-queue"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format:
-            "value CONTAINS %@", "Fixture OpenRouter reply (image)"),
+            "value CONTAINS %@", "Fixture OpenAI reply (image)"),
             object: app.staticTexts["primary-ui-model-output"])], timeout: 15), .completed)
         let visual = XCTAttachment(screenshot: app.screenshot())
-        visual.name = "particle-free-owned-image-reply"; visual.lifetime = .keepAlways; add(visual)
+        visual.name = "openai-owned-image-reply"; visual.lifetime = .keepAlways; add(visual)
         closePanel(); app.buttons["对话列表"].tap()
         let create = app.buttons.matching(identifier: "ai-session-drawer")
             .matching(NSPredicate(format: "label == %@", "新对话")).firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5)); create.tap()
         require("deepseek-flash", "high")
-        selectSession(a); require(free, "max")
+        selectSession(a); require(astra, "max")
         app.terminate(); app.launch()
-        XCTAssertTrue(config.waitForExistence(timeout: 30)); selectSession(a); require(free, "max")
+        XCTAssertTrue(config.waitForExistence(timeout: 30)); selectSession(a); require(astra, "max")
         let restored = XCTAttachment(screenshot: app.screenshot())
-        restored.name = "particle-free-model-after-relaunch"; restored.lifetime = .keepAlways; add(restored)
-        let requests = openrouter.requests()
+        restored.name = "openai-model-after-relaunch"; restored.lifetime = .keepAlways; add(restored)
+        let requests = openai.requests()
         XCTAssertEqual(requests.count, 4)
-        XCTAssertTrue(requests.allSatisfy { $0["model"] as? String == free &&
-            $0["session_id"] as? String == a && $0["cache_control"] == nil })
+        XCTAssertTrue(requests.allSatisfy { $0["model"] as? String == astra &&
+            $0["prompt_cache_key"] as? String == a && $0["session_id"] == nil &&
+            $0["cache_control"] == nil && $0["store"] as? Bool == false &&
+            $0["include"] as? [String] == ["reasoning.encrypted_content"] })
         XCTAssertTrue(requests.contains { body in
             (body["input"] as? [[String: Any]] ?? []).contains { item in
                 (item["content"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "input_image" }
             }
         })
         XCTAssertTrue(requests.allSatisfy { !($0["tools"] as? [Any] ?? []).isEmpty })
-        XCTAssertTrue(glm.requests().isEmpty && deepseek.requests().isEmpty,
-            "Free model requests must not fall back to another provider")
+        XCTAssertTrue(glm.requests().isEmpty && deepseek.requests().isEmpty && openrouter.requests().isEmpty,
+            "OpenAI model requests must not fall back to another provider")
     }
 
     @MainActor
@@ -524,10 +496,10 @@ final class SessionModelsUITests: XCTestCase {
         let fable = app.buttons["ai-primary-model-anthropic/claude-fable-5.2"]
         if !fable.isHittable { panel.swipeUp() }
         XCTAssertTrue(fable.isHittable, "Fable must be reachable in the cloud-model menu")
-        openProvider("local", in: app)
-        let local = app.buttons["ai-primary-model-local"]
-        if !local.isHittable { panel.swipeUp() }
-        XCTAssertTrue(local.isHittable, "Last model must be reachable by scrolling inside the viewport")
+        openProvider("openai", in: app)
+        let luna = app.buttons["ai-primary-model-gpt-6-luna"]
+        if !luna.isHittable { panel.swipeUp() }
+        XCTAssertTrue(luna.isHittable, "Last model must be reachable by scrolling inside the viewport")
         let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); capture.name = "landscape-model-menu-scroll-last-option"; capture.lifetime = .keepAlways; add(capture)
         let clear = app.buttons["清空当前对话"]
         if !clear.isHittable || clear.frame.midY > panel.frame.maxY { panel.swipeUp() }

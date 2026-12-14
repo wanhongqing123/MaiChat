@@ -133,6 +133,26 @@ MaiModelRequest prompt() {
 }
 
 void testOfficialCapabilities() {
+    // 目录、五档能力和官方端点必须一致，未知别名与代理不继承。
+    for (const std::string model : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+                                    "gpt-6.1-terra", "gpt-6-luna", "gpt-6.1-sol"}) {
+        const auto selected = maiCloudModelInfo(model);
+        CHECK(selected && selected->provider == "openai" &&
+              selected->wire == MaiWireApi::Responses && selected->supportsImages &&
+              selected->supportsReasoningEffort);
+        const auto capacity = maiOfficialModelContextLimits("https://api.openai.com/v1", model);
+        CHECK(capacity.contextWindowTokens == 1050000 && capacity.maxOutputTokens == 128000);
+        CHECK(
+            maiOfficialModelContextLimits("https://proxy.invalid/v1", model).contextWindowTokens ==
+            0);
+        CHECK(maiReasoningEffortsForModel(model).size() == 5);
+        for (const auto* level : {"low", "medium", "high", "xhigh", "max"}) {
+            CHECK(maiIsValidReasoningEffortForModel(model, level));
+            CHECK(maiNormalizeReasoningEffortForModel(model, level) == level);
+        }
+        CHECK(!maiCloudModelInfo(model + "-latest"));
+        CHECK(!maiIsValidReasoningEffortForModel(model + "-latest", "medium"));
+    }
     const auto info = maiCloudModelInfo(kModel);
     CHECK(info.has_value());
     if (info) {

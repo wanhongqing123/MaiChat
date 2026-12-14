@@ -2216,8 +2216,6 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     for (const QString& model : DesktopAccountModelClient::supportedModels()) {
         const QString title = DesktopAccountModelClient::displayName(model);
         auto* option = new QPushButton(title, modelOptions);
-        if (model == QStringLiteral("particle-ai/particle-1:free"))
-            option->setToolTip(QStringLiteral("免费主模型有额度限制；外部工具按各自规则计费。"));
         option->setObjectName(QStringLiteral("agentModelOption-") + model);
         option->setProperty("model", model);
         option->setCheckable(true);
@@ -2727,9 +2725,7 @@ QString AgentChatPanel::sessionId() const {
 void AgentChatPanel::setModelLabel(const QString& label, bool configured) {
     runtime_->credentialAcquisitionAvailable = false;
     runtime_->credentialAcquisitionSession.clear();
-    const QString displayLabel =
-        label == QStringLiteral("gpt-6.1-sol") ? QStringLiteral("GPT-6.1 Sol") :
-        label == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）") : label;
+    const QString displayLabel = DesktopAccountModelClient::displayName(label);
     // The raw identifier remains the capability/selection source; only its visible label changes.
     runtime_->modelChip->setText(label);
     runtime_->modelConfigured = configured && label != QStringLiteral("未配置模型") && !label.trimmed().isEmpty();

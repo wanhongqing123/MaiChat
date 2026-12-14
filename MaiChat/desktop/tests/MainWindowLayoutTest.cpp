@@ -2891,7 +2891,12 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
             QVERIFY(button->defaultAction());
             offered.push_back(button->defaultAction()->data().toString());
         }
-        QCOMPARE(offered,DesktopAccountModelClient::supportedModels());
+        QCOMPARE(offered, DesktopAccountModelClient::supportedModels());
+        for (const auto* id : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+                               "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"})
+            QCOMPARE(offered.count(QString::fromLatin1(id)), 1);
+        for (const auto& id : offered)
+            QVERIFY(!id.startsWith("local:") && !id.endsWith(":free"));
         inspected = true;
     };
     QVERIFY(!window.findChild<AgentController*>());

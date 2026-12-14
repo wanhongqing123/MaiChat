@@ -38,13 +38,13 @@ struct AIPrimaryModelUITestStatus: View {
         let latest = model.messages.last(where: { $0.role == "assistant" })?.parts
             .filter { $0.kind == "text" }.compactMap(\.text).joined(separator: "\n") ?? ""
         VStack(spacing: 0) {
-            if ProcessInfo.processInfo.arguments.contains("--ai-particle-owned-vision-ui-test") {
-                Button("导入自有图片") { Task { await model.importParticleOwnedVisionFixture() } }
-                    .accessibilityIdentifier("particle-import-owned-image")
-                Button("验自有图文队列") { Task { await model.sendParticleOwnedVisionFixture() } }
-                    .accessibilityIdentifier("particle-send-owned-image-queue")
-                Text("自有图片状态").accessibilityIdentifier("particle-owned-vision-status")
-                    .accessibilityValue(support.particleOwnedVisionStatus)
+            if ProcessInfo.processInfo.arguments.contains("--ai-openai-owned-vision-ui-test") {
+                Button("导入自有图片") { Task { await model.importOpenAIOwnedVisionFixture() } }
+                    .accessibilityIdentifier("openai-import-owned-image")
+                Button("验自有图文队列") { Task { await model.sendOpenAIOwnedVisionFixture() } }
+                    .accessibilityIdentifier("openai-send-owned-image-queue")
+                Text("自有图片状态").accessibilityIdentifier("openai-owned-vision-status")
+                    .accessibilityValue(support.openAIOwnedVisionStatus)
             }
             Text("实际主模型状态")
                 .font(.caption2)

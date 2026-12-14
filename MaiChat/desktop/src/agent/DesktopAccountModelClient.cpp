@@ -57,19 +57,18 @@ bool resolveSystemModelProxy(const std::string& url, MaiModelProxy& result) {
 }  // namespace
 
 QStringList DesktopAccountModelClient::supportedModels() {
-    return {QStringLiteral("glm-5.4"),
-            QStringLiteral("glm-5.3-flash"),
-            QStringLiteral("deepseek-flash"),
-            QStringLiteral("deepseek-v4-pro"),
-            QStringLiteral("anthropic/claude-fable-5.2"),
-            QStringLiteral("anthropic/claude-opus-5.5"),
-            QStringLiteral("particle-ai/particle-1:free"),
-            QStringLiteral("gpt-6.1-sol")};
+    QStringList models{QStringLiteral("glm-5.4"), QStringLiteral("glm-5.3-flash"),
+                       QStringLiteral("deepseek-flash"), QStringLiteral("deepseek-v4-pro"),
+                       QStringLiteral("anthropic/claude-fable-5.2"), QStringLiteral("anthropic/claude-opus-5.5")};
+    for (const auto& id : maiOpenAiChatModels()) models.append(QString::fromStdString(id));
+    return models;
 }
 QString DesktopAccountModelClient::displayName(const QString& model) {
-    return model == QStringLiteral("gpt-6.1-sol")                   ? QStringLiteral("GPT-6.1 Sol")
-           : model == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）")
-                                                                    : model;
+    // Only registered IDs get a friendly label. Never infer routing from a prefix.
+    const auto info = maiCloudModelInfo(model.toStdString());
+    if (!info || info->provider != "openai") return model;
+    const auto suffix = model.lastIndexOf('-');
+    return model.left(suffix).toUpper() + " " + model.mid(suffix + 1, 1).toUpper() + model.mid(suffix + 2);
 }
 QString DesktopAccountModelClient::baseUrlForProvider(const Config& config, const QString& provider) {
     return providerBaseUrl(config, provider);

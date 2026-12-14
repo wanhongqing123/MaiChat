@@ -448,29 +448,34 @@ int runSol() {
     check(created.value("ok", false), "Exact Sol model must be selectable on mobile");
     const auto id = created.at("id").get<std::string>();
     ModelEffortChecks checks;
-    for (const char* effort : {"low", "medium", "high", "xhigh", "max"}) {
-        check(call(handle.value,
-                   {{"op", "set_model"}, {"session", id}, {"model", "gpt-6.1-sol"}, {"reasoningEffort", effort}})
-                  .value("ok", false),
-              "Sol effort must be selectable");
-        expectEffortChoices(checks, handle.value, id, "gpt-6.1-sol", effort, "high", kFableEfforts, "Sol choice");
-        const auto before = openai.requestCount();
-        check(call(handle.value, {{"op", "send"}, {"session", id}, {"text", "Owned Sol prompt"}}).value("ok", false),
-              "Cannot send Sol prompt");
-        waitIdle(handle.value, id);
-        check(openai.requestCount() == before + 1, "Sol request did not use the OpenAI route");
-        std::lock_guard<std::mutex> lock(openai.mutex);
-        check(
-            openai.requests.back()["model"] == "gpt-6.1-sol" && openai.requests.back()["reasoning"]["effort"] == effort,
-            "Sol selected model or effort was not serialized");
+    for (const char* model : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
+                              "gpt-6-luna", "gpt-6.1-sol"}) {
+        for (const char* effort : {"low", "medium", "high", "xhigh", "max"}) {
+            check(call(handle.value,
+                       {{"op", "set_model"}, {"session", id}, {"model", model}, {"reasoningEffort", effort}})
+                      .value("ok", false),
+                  "Sol effort must be selectable");
+            expectEffortChoices(checks, handle.value, id, model, effort, "high", kFableEfforts, "Sol choice");
+            const auto before = openai.requestCount();
+            check(call(handle.value, {{"op", "send"}, {"session", id}, {"text", "Owned Sol prompt"}}).value("ok", false),
+                  "Cannot send Sol prompt");
+            waitIdle(handle.value, id);
+            check(openai.requestCount() == before + 1, "Sol request did not use the OpenAI route");
+            std::lock_guard<std::mutex> lock(openai.mutex);
+            check(
+                openai.requests.back()["model"] == model && openai.requests.back()["reasoning"]["effort"] == effort,
+                "Sol selected model or effort was not serialized");
+        }
     }
-    check(keys.openaiReads >= 5, "Sol must read its current account key for every request");
+    check(!call(handle.value, {{"op", "create"}, {"model", "particle-ai/particle-1:free"}}).value("ok", false),
+          "Retired free route must not be selectable");
+    check(keys.openaiReads >= 30, "Sol must read its current account key for every request");
     const auto before = openai.requestCount();
     keys.openaiKey.clear();
     const auto denied = call(handle.value, {{"op", "send"}, {"session", id}, {"text", "Missing OpenAI key"}});
     // Request submission may acknowledge before its asynchronous provider check.
     if (denied.value("ok", false)) waitIdle(handle.value, id);
-    check(keys.openaiReads >= 6 && openai.requestCount() == before, "Missing OpenAI key must prevent provider HTTP");
+    check(keys.openaiReads >= 31 && openai.requestCount() == before, "Missing OpenAI key must prevent provider HTTP");
     check(deepseek.requestCount() == 0 && openrouter.requestCount() == 0, "Sol must never use another provider");
     keys.openaiKey = "synthetic-openai-key";
     check(call(handle.value, configuration).value("ok", false), "Cannot reopen Sol session");

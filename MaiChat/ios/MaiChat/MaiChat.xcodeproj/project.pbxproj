@@ -998,7 +998,6 @@
 				3D122CAA634FBFB42F650CDF /* Resources */,
 				8E103EF7F186558DF147E3F6 /* Frameworks */,
 				FF4A677DEFE40393506C34EC /* Embed Frameworks */,
-				EAC25C291BC1E49498EC4F5F /* Bundle Primary Model */,
 				8964C5DDCE850EA25FDD92FE /* [CP] Embed Pods Frameworks */,
 				37F6A4DCB6988A5E3F211374 /* [CP] Copy Pods Resources */,
 			);
@@ -1163,36 +1162,6 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-MaiChat/Pods-MaiChat-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
-		};
-		EAC25C291BC1E49498EC4F5F /* Bundle Primary Model */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"$(PROJECT_DIR)/scripts/prepare-bundled-primary-model.py",
-				"$(PROJECT_DIR)/BundledPrimaryModel/manifest.json",
-				"$(PROJECT_DIR)/BundledPrimaryModel/LICENSE",
-				"$(PROJECT_DIR)/BundledPrimaryModel/SOURCE.json",
-				"$(PROJECT_DIR)/BundledPrimaryModel/UPSTREAM_MODEL_CARD.md",
-				"$(PROJECT_DIR)/BundledPrimaryModel/Qwen_Qwen3.5-2B-Q4_K_M.gguf",
-			);
-			name = "Bundle Primary Model";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MaiLocalModels/Primary/manifest.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MaiLocalModels/Primary/LICENSE",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MaiLocalModels/Primary/SOURCE.json",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MaiLocalModels/Primary/UPSTREAM_MODEL_CARD.md",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MaiLocalModels/Primary/Qwen_Qwen3.5-2B-Q4_K_M.gguf",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "python3 \"$PROJECT_DIR/scripts/prepare-bundled-primary-model.py\" --bundle-directory \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MaiLocalModels/Primary\"";
 		};
 		FF8236E8DE97989BDFBD9493 /* Build MaiAgent */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1525,7 +1494,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 268;
+				CURRENT_PROJECT_VERSION = 269;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1751,7 +1720,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 268;
+				CURRENT_PROJECT_VERSION = 269;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

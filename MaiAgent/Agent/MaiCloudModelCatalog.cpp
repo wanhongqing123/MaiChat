@@ -1,6 +1,28 @@
 // 文件作用：共享已核官方模型能力，避免桌面与移动宿主各自猜测型号前缀。
 #include "MaiCloudModelCatalog.h"
 
+#include <algorithm>
+
+// 只登记已核实的 Responses 型号。不同账号的实际权限仍由供应商决定。
+// https://developers.openai.com/api/docs/models
+const std::vector<std::string>& maiOpenAiChatModels() {
+    static const std::vector<std::string> models{"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+                                                 "gpt-6.1-sol",   "gpt-6.1-terra", "gpt-6-luna"};
+    return models;
+}
+
+namespace {
+bool isOpenAiChatModel(const std::string& model) {
+    const auto& names = maiOpenAiChatModels();
+    return std::find(names.begin(), names.end(), model) != names.end();
+}
+
+bool hasFiveEfforts(const std::string& model) {
+    return isOpenAiChatModel(model) || model == "anthropic/claude-fable-5.2" ||
+           model == "anthropic/claude-opus-5.5";
+}
+}  // namespace
+
 std::optional<MaiCloudModelInfo> maiCloudModelInfo(const std::string& model) {
     // 2026-11-27 官方模型页和 /models 文档；主聊天协议是产品选择，不是 Key 格式推断。
     // 产品云模型统一 Responses；具体账号可用性仍由供应商真实响应决定。
@@ -26,9 +48,8 @@ std::optional<MaiCloudModelInfo> maiCloudModelInfo(const std::string& model) {
     if (model == "particle-ai/particle-1:free")
         return MaiCloudModelInfo{model, "openrouter", MaiWireApi::Responses,
                                  true,  true,         {1048576, 131072}};
-    // 2026-11-25 官方目录：Sol 原生工具调用使用 Responses；不猜 latest 或供应商前缀别名。
-    // https://developers.openai.com/api/docs/models/gpt-6.1-sol
-    if (model == "gpt-6.1-sol")
+    // 六款模型均支持图像、工具和 105 万上下文，不向未知别名推断能力。
+    if (isOpenAiChatModel(model))
         return MaiCloudModelInfo{model, "openai", MaiWireApi::Responses,
                                  true,  true,     {1050000, 128000}};
     return std::nullopt;
@@ -43,26 +64,18 @@ bool maiIsValidReasoningEffort(const std::string& effort) {
 }
 
 std::vector<std::string> maiReasoningEffortsForModel(const std::string& model) {
-    // 官方模型记录 reasoning.supported_efforts；不可把某型号扩展成所有供应商的能力。
-    // https://openrouter.ai/anthropic/claude-fable-5.2
-    // https://developers.openai.com/api/docs/models/gpt-6.1-sol
-    if (model == "anthropic/claude-fable-5.2" || model == "anthropic/claude-opus-5.5" ||
-        model == "gpt-6.1-sol")
-        return {"low", "medium", "high", "xhigh", "max"};
+    // 六款 OpenAI 型号统一开放这五档，不下发部分型号拒绝的 none。
+    if (hasFiveEfforts(model)) return {"low", "medium", "high", "xhigh", "max"};
     return {"low", "high", "max"};
 }
 
 bool maiIsValidReasoningEffortForModel(const std::string& model, const std::string& effort) {
-    if (maiIsValidReasoningEffort(effort)) return true;
-    return (model == "anthropic/claude-fable-5.2" || model == "anthropic/claude-opus-5.5" ||
-            model == "gpt-6.1-sol") &&
-           (effort == "medium" || effort == "xhigh");
+    return maiIsValidReasoningEffort(effort) ||
+           (hasFiveEfforts(model) && (effort == "medium" || effort == "xhigh"));
 }
 
 std::string maiNormalizeReasoningEffortForModel(const std::string& model,
                                                 const std::string& effort) {
-    if (model != "anthropic/claude-fable-5.2" && model != "anthropic/claude-opus-5.5" &&
-        model != "gpt-6.1-sol" && (effort == "medium" || effort == "xhigh"))
-        return "high";
+    if (!hasFiveEfforts(model) && (effort == "medium" || effort == "xhigh")) return "high";
     return effort;
 }

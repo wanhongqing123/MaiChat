@@ -3878,6 +3878,11 @@ void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitFor
     QTest::newRow("fable") << QStringLiteral("anthropic/claude-fable-5.2")
                            << QStringLiteral("anthropic/claude-fable-5.2");
     QTest::newRow("openai-sol") << QStringLiteral("gpt-6.1-sol") << QStringLiteral("GPT-6.1 Sol");
+    QTest::newRow("openai-astra63") << QStringLiteral("gpt-6.3-astra") << QStringLiteral("GPT-6.3 Astra");
+    QTest::newRow("openai-astra62") << QStringLiteral("gpt-6.2-astra") << QStringLiteral("GPT-6.2 Astra");
+    QTest::newRow("openai-sol62") << QStringLiteral("gpt-6.2-sol") << QStringLiteral("GPT-6.2 Sol");
+    QTest::newRow("openai-terra") << QStringLiteral("gpt-6.1-terra") << QStringLiteral("GPT-6.1 Terra");
+    QTest::newRow("openai-luna") << QStringLiteral("gpt-6-luna") << QStringLiteral("GPT-6 Luna");
 }
 
 void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitForOwnerAck() {
@@ -3920,8 +3925,8 @@ void DesktopSessionSyncHostTest::remoteFableEffortsAndNormalizedModelPairWaitFor
     deliverModelReceipt(panel, owner, commands.first(), fable);
     QCOMPARE(value->text(), label);
     QCOMPARE(effortValue->text(), QStringLiteral("中"));
-    if (model == QStringLiteral("gpt-6.1-sol")) {
-        auto* option = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentModelOption-gpt-6.1-sol"));
+    if (model.startsWith("gpt-")) {
+        auto* option = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentModelOption-") + model);
         QVERIFY(option);
         QCOMPARE(option->text(), label);
         QVERIFY(option->isChecked());

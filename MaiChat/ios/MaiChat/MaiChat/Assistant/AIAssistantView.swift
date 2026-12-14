@@ -289,7 +289,6 @@ struct AIAssistantView: View {
                             selectedModel: model.selectedRemote != nil && model.selectedRemote?.model == nil
                                 ? "所属设备未提供配置" : model.settings.displayName,
                             selectedModelID: model.selectedRemote.map { $0.model ?? "" } ?? model.settings.model,
-                            allowLocalModel: model.selectedRemote == nil,
                             desktopSession: ["mac", "windows"].contains(model.selectedRemote?.deviceSlot ?? ""),
                             changingModelSource: model.changingModelSource,
                             selectedEffort: model.selectedRemote != nil && model.selectedRemote?.model == nil
@@ -1361,9 +1360,9 @@ private struct AIAssistantMessageList: View {
             }
             .padding(.top, 28)
             if !model.configured {
-                Text(model.settings.isLocalModel
-                    ? "内置本地模型暂时不可用，请重试；若仍失败，请更新 App"
-                    : "登录后可使用云端主模型，也可在“更多→主模型”中选择本地 GGUF")
+                Text(AIModelSettings.isRetired(model.settings.model)
+                    ? "原模型已停用，请在“更多”中重新选择主模型。"
+                    : "登录后可在“更多”中选择模型提供商和主模型。")
                     .font(AppTypography.detail).foregroundStyle(AppAppearance.secondary)
                     .padding(.top, 18)
                 Button("重试连接") {
@@ -1453,7 +1452,6 @@ private struct AIActionPanel: View {
     let maximumHeight: CGFloat
     let selectedModel: String
     let selectedModelID: String
-    let allowLocalModel: Bool
     let desktopSession: Bool
     let changingModelSource: Bool
     let selectedEffort: String
@@ -1474,11 +1472,11 @@ private struct AIActionPanel: View {
     private var active: AIModelSettings.ModelProvider? { AIModelSettings.provider(for: selectedModelID) }
     private var provider: AIModelSettings.ModelProvider? { browsing ?? active }
     private var providers: [AIModelSettings.ModelProvider] {
-        if desktopSession {
+        if desktopSession && active != nil {
             // A desktop Codex thread retains its original credential binding.
             return AIModelSettings.cloudProviders.filter { $0.route == active?.route }
         }
-        return AIModelSettings.cloudProviders + (allowLocalModel ? [AIModelSettings.localProvider] : [])
+        return AIModelSettings.cloudProviders
     }
     private var choosingAnotherProvider: Bool { browsing != nil && browsing != active }
     private var modelIDs: [String] { provider?.models ?? [] }
@@ -1498,7 +1496,7 @@ private struct AIActionPanel: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
-            expandableAction(title: "模型提供商", value: provider?.title ?? "未提供",
+            expandableAction(title: "模型提供商", value: provider?.title ?? (AIModelSettings.isRetired(selectedModelID) ? "请选择" : "未提供"),
                              image: "building.2", section: .provider, enabled: canChangeModel && !providers.isEmpty)
                 .accessibilityIdentifier("ai-provider-settings")
             if expandedSection == .provider {
@@ -1529,19 +1527,10 @@ private struct AIActionPanel: View {
             if expandedSection == .model {
                 optionGroup(identifier: "ai-primary-model-menu") {
                     ForEach(modelIDs, id: \.self) { id in
-                        let local = id.hasPrefix("local:")
-                        option(local ? "本地模型" : modelTitle(id), selected: selectedModelID == id) {
+                        option(modelTitle(id), selected: selectedModelID == id) {
                             if selectedModelID != id { selectModel(id) }
                         }
-                        .accessibilityIdentifier("ai-primary-model-" + (local ? "local" : id))
-                    }
-                    if modelIDs.contains(AIModelSettings.particleFreeModel) {
-                        Text("免费额度有限，可能限流；不会自动改用付费线路。")
-                            .font(AppTypography.metadata)
-                            .foregroundStyle(AppAppearance.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 6)
+                        .accessibilityIdentifier("ai-primary-model-" + id)
                     }
                 }
                 .disabled(!canChangeModel)

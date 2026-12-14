@@ -16,6 +16,9 @@ struct MaiCloudModelInfo {
     MaiModelContextLimits contextLimits;
 };
 
+// 官方 OpenAI 主模型的精确 ID，移动端与桌面端注册路由时复用同一目录。
+const std::vector<std::string>& maiOpenAiChatModels();
+
 // 仅返回已核的公开主聊天型号，不猜别名或前缀。未知返回 nullopt；不取密钥/访问网络。
 // 产品云端 GLM、DeepSeek、OpenRouter、OpenAI 使用 Responses；账号权限按实际响应判断。
 std::optional<MaiCloudModelInfo> maiCloudModelInfo(const std::string& model);
@@ -29,7 +32,7 @@ std::string maiCanonicalCloudModel(const std::string& model);
 bool maiIsValidReasoningEffort(const std::string& effort);
 
 // 按型号返回当前产品开放的档位，按低到高排列；不包含表示继承的空串。
-// 精确的 Fable 5.2、Opus 5.5、GPT-6.1 Sol 开放 medium/xhigh；其余型号保留原三档。
+// 目录内的 Fable、Opus 和 OpenAI 主模型 开放 medium/xhigh；其余型号保留原三档。
 // 普通函数、无网络或凭据读取，不修改目录结构体或会话。
 std::vector<std::string> maiReasoningEffortsForModel(const std::string& model);
 

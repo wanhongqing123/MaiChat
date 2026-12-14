@@ -34,7 +34,6 @@ final class AIAssistantModelUITestSupport: ObservableObject {
     // the production owner command/ACK path must discover the configuration.
     var sessionModelHistoryHandler: (@MainActor (AIRemoteSession) async throws -> Data)?
     var sessionModelCommandHandler: (@MainActor (AIRemoteSession, String, [String: Any]) async throws -> Void)?
-    var sessionModelPreparationHandler: (@MainActor () async throws -> Void)?
     var sessionModelPublishHandler: (@MainActor (String, Data) async throws -> Void)?
     var sessionModelSnapshotHandler: (@MainActor (String) throws -> Data?)?
     var sessionModelCreateObserver: (@MainActor ([String: String]) -> Void)?
@@ -45,7 +44,7 @@ final class AIAssistantModelUITestSupport: ObservableObject {
     @Published var toolDetailCapacityObservation = ""
 
     @Published var sessionModelPolicyResult = "未执行"
-    @Published var particleOwnedVisionStatus = "not imported"
+    @Published var openAIOwnedVisionStatus = "not imported"
     #endif
 }
 
@@ -321,63 +320,23 @@ extension AIAssistantModel {
         require(selectedRemote?.id == b.id && error == "owned B status" && messages == bMessages, "A rejection repainted B")
         require(drafts[draftA] == "owned draft A" && drafts[draftB] == "owned draft B", "ACK changed another room's draft")
 
-        // A local preparation failure may arrive only after another real native session is selected.
+        // A retired selection must remain readable without preparing any
+        // local weights or silently selecting a paid route.
         if let nativeA = sessions.first?.id {
-            // Seed a saved draft before selecting the room, so the normal composer
-            // restores that value; changing the backing dictionary after display
-            // would bypass the actual editor and let its old value overwrite it.
-            drafts[nativeA] = "owned local draft A"
-            await selectConversation(nativeA)
-            uiTestSupport.sessionModelPreparationHandler = { [weak self] in
-                guard let self else { throw CancellationError() }
-                await self.create()
-                self.error = "owned local B status"
-                throw AIBackendError(message: "owned local A preparation failure")
+            for retired in ["local:owned-model", "particle-ai/particle-1:free"] {
+                await selectConversation("")
+                uiTestSupport.sessionModelSnapshotHandler = { target in
+                    guard target == nativeA else { return nil }
+                    return try JSONSerialization.data(withJSONObject: ["ok": true, "changed": true,
+                        "selectedModel": retired, "selectedReasoningEffort": "high",
+                        "selectedWire": "", "configured": false])
+                }
+                await selectConversation(nativeA)
+                require(settings.model == retired && !canChangeSessionReasoningEffort,
+                        "retired history was remapped to an active model")
+                uiTestSupport.sessionModelSnapshotHandler = nil
             }
-            await selectPrimaryModel("local:" + AILocalModelStore.bundledPrimaryID)
-            require(selected != nativeA && selectedRemote == nil && error == "owned local B status", "local A preparation failure repainted B")
-            require(drafts[nativeA] == "owned local draft A", "local preparation failure lost A draft")
-            uiTestSupport.sessionModelPreparationHandler = nil
         } else { require(false, "native session control missing") }
-
-        if let nativeA = sessions.first?.id, let cloudB = sessions.first(where: { $0.id != nativeA })?.id {
-            // A persisted local choice is represented at the native snapshot boundary;
-            // the actual restoration/prepare await/catch is the production refresh path.
-            await selectConversation(cloudB)
-            var restorePrepares = 0
-            uiTestSupport.sessionModelSnapshotHandler = { target in
-                guard target == nativeA else { return nil }
-                return try JSONSerialization.data(withJSONObject: ["ok": true, "changed": true,
-                    "selectedModel": "local:" + AILocalModelStore.bundledPrimaryID,
-                    "selectedReasoningEffort": "high", "selectedWire": "local", "configured": false])
-            }
-            uiTestSupport.sessionModelPreparationHandler = { [weak self] in
-                guard let self else { throw CancellationError() }
-                await self.selectConversation(cloudB)
-                restorePrepares += 1
-                self.error = "owned restored B status"
-                throw AIBackendError(message: "owned restored A preparation failure")
-            }
-            await selectConversation(nativeA)
-            require(restorePrepares == 1 && selected == cloudB && error == "owned restored B status",
-                    "restored local A failure repainted B; prepare=\(restorePrepares), selected=\(selected == cloudB), error=\(error)")
-            uiTestSupport.sessionModelSnapshotHandler = nil
-            uiTestSupport.sessionModelPreparationHandler = nil
-
-            await selectConversation("")
-            drafts[""] = "owned canceled blank draft"
-            let before = Set(sessions.map(\.id))
-            var creates = 0
-            uiTestSupport.sessionModelCreateObserver = { _ in creates += 1 }
-            uiTestSupport.sessionModelPreparationHandler = { [weak self] in
-                await self?.selectConversation(cloudB)
-            }
-            await selectPrimaryModel("local:" + AILocalModelStore.bundledPrimaryID, reasoningEffort: "max")
-            require(creates == 0 && Set(sessions.map(\.id)) == before && selected == cloudB,
-                    "canceled blank prepare dispatched an orphan session create")
-            uiTestSupport.sessionModelCreateObserver = nil
-            uiTestSupport.sessionModelPreparationHandler = nil
-        } else { require(false, "local restore controls missing") }
 
         // A blank page's explicit model/effort action creates one native session
         // and transfers exactly its composer ownership, without sending a prompt.
@@ -569,56 +528,13 @@ extension AIAssistantModel {
                     "missing/null owner B default inherited owner A medium")
         }
         uiTestSupport.sessionModelCommandHandler = savedOwnerHandler
-        // A new free model reuses only the OpenRouter account route. These are
-        // host/owner boundaries; native support waits for the same-source Core packet.
         await selectRemoteConversation(a)
-        for previous in ["medium", "xhigh"] {
-            await selectPrimaryModel(AIModelSettings.fableModel, reasoningEffort: previous)
-            guard let fableChoice = commands.last else { return }
-            await deliverSessionModelUITestReceipt(owner: a, id: fableChoice.1,
-                result: capableResult(model: AIModelSettings.fableModel, effort: previous))
-            await selectPrimaryModel(AIModelSettings.particleFreeModel)
-            guard let freeChoice = commands.last else { return }
-            require(freeChoice.2["model"] as? String == AIModelSettings.particleFreeModel &&
-                    freeChoice.2["reasoningEffort"] as? String == "high",
-                    "Fable-only override was sent to the free model without normalization")
-            require(settings.model == AIModelSettings.fableModel && settings.reasoningEffort == previous,
-                    "free model selection committed before owner acceptance")
-            await deliverSessionModelUITestReceipt(owner: a, id: freeChoice.1,
-                result: capableResult(model: AIModelSettings.particleFreeModel, effort: "xhigh"))
-            require(settings.model == AIModelSettings.fableModel, "free model accepted an unsupported xhigh ACK")
-            var invalidCapabilities = capableResult(model: AIModelSettings.particleFreeModel, effort: "high")
-            invalidCapabilities["supportedReasoningEfforts"] = AIModelSettings.fableReasoningEfforts
-            await deliverSessionModelUITestReceipt(owner: a, id: freeChoice.1, result: invalidCapabilities)
-            require(settings.model == AIModelSettings.fableModel, "free model borrowed Fable-only capabilities")
-            await deliverSessionModelUITestReceipt(owner: a, id: freeChoice.1,
-                result: capableResult(model: AIModelSettings.particleFreeModel, effort: "high"))
-            require(settings.model == AIModelSettings.particleFreeModel &&
-                    settings.displayName == "Particle-1（免费）" && settings.baseUrl == AIModelSettings.openRouterUrl &&
-                    AIModelSettings.cloudProvider(for: settings.model) == "openrouter" &&
-                    availableReasoningEfforts == AIModelSettings.ordinaryReasoningEfforts,
-                    "free model owner choice used another provider or effort set")
-            let beforeInvalid = commands.count
-            await selectPrimaryModel(AIModelSettings.particleFreeModel, reasoningEffort: "xhigh")
-            await selectPrimaryModel(AIModelSettings.particleFreeModel, reasoningEffort: "medium")
-            require(commands.count == beforeInvalid && settings.reasoningEffort == "high",
-                    "explicit free-only invalid effort was remapped or dispatched")
+        let beforeRetired = commands.count
+        for retired in ["particle-ai/particle-1:free", "local:owned-model"] {
+            await selectPrimaryModel(retired)
+            require(commands.count == beforeRetired && AIModelSettings.cloudProvider(for: retired) == nil,
+                    "retired selection must not start a provider request")
         }
-        for effort in AIModelSettings.ordinaryReasoningEfforts {
-            await selectReasoningEffort(effort)
-            guard let choice = commands.last else { return }
-            await deliverSessionModelUITestReceipt(owner: a, id: choice.1,
-                result: capableResult(model: AIModelSettings.particleFreeModel, effort: effort))
-            require(settings.model == AIModelSettings.particleFreeModel && settings.reasoningEffort == effort,
-                    "free model valid three-level choice was lost")
-        }
-        var ordinaryFree = AIModelSettings()
-        ordinaryFree.selectModel(AIModelSettings.fableModel); ordinaryFree.reasoningEffort = "xhigh"
-        ordinaryFree.selectModel(AIModelSettings.particleFreeModel)
-        require(ordinaryFree.model == AIModelSettings.particleFreeModel && ordinaryFree.reasoningEffort == "high" &&
-                ordinaryFree.baseUrl == AIModelSettings.openRouterUrl &&
-                AIModelSettings.cloudProvider(for: "particle-ai/particle-1") == nil,
-                "ordinary free settings guessed a provider alias or kept Fable-only effort")
         let offline = owner("offline", online: false)
         applyUITestMutation(.remoteSessions([a, b, local, offline]))
         let beforeOffline = commands.count
@@ -630,8 +546,8 @@ extension AIAssistantModel {
 
     /// An owned image exercises the ordinary import/admission/composer pipeline;
     /// no Photos, camera or user file is opened by this explicit Simulator fixture.
-    func importParticleOwnedVisionFixture() async {
-        guard ProcessInfo.processInfo.arguments.contains("--ai-particle-owned-vision-ui-test"),
+    func importOpenAIOwnedVisionFixture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--ai-openai-owned-vision-ui-test"),
               AIPrimaryModelUITestSupport.isSessionConfigurationRequested,
               selectedRemote == nil, !selected.isEmpty else { return }
         // The ordinary attachment picker dismisses the composer before import.
@@ -639,13 +555,13 @@ extension AIAssistantModel {
         // an actively composing keyboard inside this explicit test hook.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
             to: nil, from: nil, for: nil)
-        uiTestSupport.particleOwnedVisionStatus = "importing"
+        uiTestSupport.openAIOwnedVisionStatus = "importing"
         let target = importTarget()
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("owned-particle-image-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("owned-openai-image-" + UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let url = directory.appendingPathComponent("particle-owned-blue.png")
+            let url = directory.appendingPathComponent("openai-owned-blue.png")
             let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).image { context in
                 UIColor.systemBlue.setFill(); context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
             }
@@ -654,20 +570,20 @@ extension AIAssistantModel {
             guard let imported = await importFile(url), addAttachments([imported], to: target) == 1 else {
                 throw CancellationError()
             }
-            uiTestSupport.particleOwnedVisionStatus = "ready"
-        } catch { uiTestSupport.particleOwnedVisionStatus = "failed: " + error.localizedDescription }
+            uiTestSupport.openAIOwnedVisionStatus = "ready"
+        } catch { uiTestSupport.openAIOwnedVisionStatus = "failed: " + error.localizedDescription }
     }
 
     /// This explicit test control verifies the same public queue entry after
     /// ordinary import; it does not represent keyboard-send acceptance.
-    func sendParticleOwnedVisionFixture() async {
-        guard ProcessInfo.processInfo.arguments.contains("--ai-particle-owned-vision-ui-test"),
+    func sendOpenAIOwnedVisionFixture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--ai-openai-owned-vision-ui-test"),
               AIPrimaryModelUITestSupport.isSessionConfigurationRequested,
-              selectedRemote == nil, settings.model == AIModelSettings.particleFreeModel,
+              selectedRemote == nil, settings.model == "gpt-6.3-astra",
               !selected.isEmpty, !(pendingAttachments[selected] ?? []).isEmpty else { return }
         let session = selected
-        let accepted = await sendMessage("Owned free image reply", expectedSession: session)
-        uiTestSupport.particleOwnedVisionStatus = accepted ? "queued" : "refused"
+        let accepted = await sendMessage("Owned OpenAI image reply", expectedSession: session)
+        uiTestSupport.openAIOwnedVisionStatus = accepted ? "queued" : "refused"
     }
 
     /// Use the real wire decoder/projection. The remote path is deliberately

@@ -1,3 +1,4 @@
+#include "agent/DesktopAccountModelClient.h"
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "ui/UiPalette.h"
 #include "agent/RemoteAgentPanel.h"
@@ -107,14 +108,7 @@ QString sessionKey(const QJsonObject& value) {
 }
 
 const QStringList& sessionModelChoices() {
-    static const QStringList models{QStringLiteral("glm-5.4"),
-                                    QStringLiteral("glm-5.3-flash"),
-                                    QStringLiteral("deepseek-flash"),
-                                    QStringLiteral("deepseek-v4-pro"),
-                                    QStringLiteral("anthropic/claude-fable-5.2"),
-                                    QStringLiteral("anthropic/claude-opus-5.5"),
-                                    QStringLiteral("particle-ai/particle-1:free"),
-                                    QStringLiteral("gpt-6.1-sol")};
+    static const auto models = DesktopAccountModelClient::supportedModels();
     return models;
 }
 
@@ -689,12 +683,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     modelOptionsLayout->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
     modelOptionsLayout->setSpacing(0);
     for (const auto& model : sessionModelChoices()) {
-        const QString title =
-            model == QStringLiteral("gpt-6.1-sol") ? QStringLiteral("GPT-6.1 Sol") :
-            model == QStringLiteral("particle-ai/particle-1:free") ? QStringLiteral("Particle-1（免费）") : model;
+        const auto title = DesktopAccountModelClient::displayName(model);
         auto* option = new QPushButton(title, runtime_->modelOptions);
-        if (model == QStringLiteral("particle-ai/particle-1:free"))
-            option->setToolTip(QStringLiteral("免费主模型有额度限制；外部工具按各自规则计费。"));
         option->setObjectName(QStringLiteral("remoteAgentModelOption-") + model);
         option->setProperty("model", model);
         option->setCheckable(true);
@@ -1564,10 +1554,7 @@ void RemoteAgentPanel::updateSessionModelControls() {
     const auto capability = maiCloudModelInfo(model.toUtf8().toStdString());
     const bool effortAvailable = available && capability && capability->supportsReasoningEffort;
     runtime_->modelValue->setText(model.isEmpty() ? pending ? QStringLiteral("正在读取") : QStringLiteral("未确认")
-                                  : model == QStringLiteral("gpt-6.1-sol") ? QStringLiteral("GPT-6.1 Sol")
-                                  : model == QStringLiteral("particle-ai/particle-1:free")
-                                      ? QStringLiteral("Particle-1（免费）")
-                                      : model);
+                                  : DesktopAccountModelClient::displayName(model));
     runtime_->effortValue->setText(sessionEffortTitle(effort));
     runtime_->modelSection->setAccessibleName(QStringLiteral("主模型：") + runtime_->modelValue->text());
     runtime_->effortSection->setAccessibleName(QStringLiteral("思考强度：") + runtime_->effortValue->text());

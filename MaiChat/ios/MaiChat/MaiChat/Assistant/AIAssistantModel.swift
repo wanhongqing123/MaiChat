@@ -49,33 +49,40 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     // All supported cloud models use Responses; provider keys remain distinct.
     static let glmResponsesUrl = "https://open.bigmodel.cn/api/v1"
     static let openAiUrl = "https://api.openai.com/v1"
-    static let solModel = "gpt-6.1-sol"
+    // Match the exact primary model IDs in maiOpenAiChatModels. The wire,
+    // credential route and allowed effort set are shared across this group.
+    static let openAIModels: [(id: String, title: String)] = [
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
+        ("gpt-6.2-astra", "GPT-6.2 Astra"),
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gpt-6.1-sol", "GPT-6.1 Sol"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ("gpt-6-luna", "GPT-6 Luna")
+    ]
     static let openRouterUrl = "https://openrouter.ai/api/v1"
     static let fableModel = "anthropic/claude-fable-5.2"
     static let opusModel = "anthropic/claude-opus-5.5"
-    static let particleFreeModel = "particle-ai/particle-1:free"
-    // Display brands and credential routes serve different purposes. In
-    // particular Claude and Particle share OpenRouter but never share a menu.
+    // Decode retired choices for existing transcripts only. Changing one to
+    // a billable route requires a new, explicit selection from the user.
+    static func isRetired(_ id: String) -> Bool {
+        id.hasPrefix("local:") || id == "particle-ai/particle-1:free"
+    }
     struct ModelProvider: Identifiable, Equatable, Sendable {
         let id: String
         let title: String
         let models: [String]
-        let route: String?
+        let route: String
     }
 
     static let cloudProviders: [ModelProvider] = [
         .init(id: "deepseek", title: "DeepSeek", models: ["deepseek-flash", "deepseek-v4-pro"], route: "deepseek"),
         .init(id: "glm", title: "智谱 GLM", models: ["glm-5.4", "glm-5.3-flash"], route: "glm"),
         .init(id: "claude", title: "Claude", models: [fableModel, opusModel], route: "openrouter"),
-        .init(id: "particle", title: "Particle", models: [particleFreeModel], route: "openrouter"),
-        .init(id: "openai", title: "OpenAI", models: [solModel], route: "openai")
+        .init(id: "openai", title: "OpenAI", models: openAIModels.map(\.id), route: "openai")
     ]
-    static let localProvider = ModelProvider(id: "local", title: "本机",
-        models: ["local:" + AILocalModelStore.bundledPrimaryID], route: nil)
     static let cloudModels = cloudProviders.flatMap(\.models)
 
     static func provider(for model: String) -> ModelProvider? {
-        if model.hasPrefix("local:") { return localProvider }
         return cloudProviders.first { $0.models.contains(model) }
     }
 
@@ -93,8 +100,12 @@ struct AIModelSettings: Codable, Sendable, Equatable {
         cloudModel = cloudModel.map(Self.restoredCloudModel)
     }
 
+    private static func usesFiveEfforts(_ model: String) -> Bool {
+        model == fableModel || model == opusModel || cloudProvider(for: model) == "openai"
+    }
+
     static func reasoningEfforts(for model: String, advertised: [String]? = nil) -> [String] {
-        let known = [fableModel, opusModel, solModel].contains(model) ? fableReasoningEfforts : ordinaryReasoningEfforts
+        let known = usesFiveEfforts(model) ? fableReasoningEfforts : ordinaryReasoningEfforts
         guard let advertised else { return known }
         // Choice metadata may narrow capability, but cannot grant an unknown model extra values.
         return !advertised.isEmpty && Set(advertised).count == advertised.count &&
@@ -129,7 +140,7 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     }
 
     static func reasoningEffortTitle(_ value: String, for model: String) -> String {
-        if [Self.fableModel, Self.opusModel, Self.solModel].contains(model) {
+        if Self.usesFiveEfforts(model) {
             switch value {
             case "low": return "低"
             case "medium": return "中"
@@ -163,41 +174,19 @@ struct AIModelSettings: Codable, Sendable, Equatable {
     var localMaximumTokens: Int? = nil
     var localThreads: Int? = nil
     var isLocalModel: Bool { modelProvider == "llama" }
-    // 旧字段只用于兼容解码；普通主模型自动管理预算，不沿用早期 QA 的短输出限制。
-    // 完整移动工具目录首问已超过 23k；输出 0 由核心使用剩余上下文生成到模型结束。
-    var effectiveLocalContextSize: Int { 32768 }
-    var effectiveLocalMaximumTokens: Int { 0 }
-    var effectiveLocalThreads: Int { 2 }
-    var effectiveCloudModel: String {
-        let saved = cloudModel ?? (isLocalModel ? "deepseek-flash" : model)
-        return Self.cloudModels.contains(saved) ? saved : "deepseek-flash"
-    }
     var displayName: String {
-        if isLocalModel { return "本地模型" }
+        if Self.isRetired(model) { return "已停用，请重选" }
+        if let entry = Self.openAIModels.first(where: { $0.id == model }) { return entry.title }
         switch model {
         case "glm-5.4": return "GLM-5.4"
         case "glm-5.3-flash": return "GLM-5.3-Flash"
         case "deepseek-v4-pro": return "DeepSeek V4 Pro"
         case Self.fableModel: return "Claude Fable 5.2"
         case Self.opusModel: return "Claude Opus 5.5"
-        case Self.solModel: return "GPT-6.1 Sol"
-        case Self.particleFreeModel: return "Particle-1（免费）"
         default: return "DeepSeek Flash"
         }
     }
 
-    /// 普通选择只区分云端和随包本地模型；旧文件 ID 仅保留兼容解码，不再要求用户管理文件。
-    mutating func selectModelSource(local: Bool) {
-        if local {
-            if !isLocalModel { cloudModel = effectiveCloudModel }
-            selectModel("local:" + AILocalModelStore.bundledPrimaryID)
-            modelProvider = "llama"
-            localModelID = AILocalModelStore.bundledPrimaryID
-            localProjectorID = nil
-        } else {
-            selectModel(effectiveCloudModel)
-        }
-    }
     // Empty/nil is inheritance, not an explicit high override. Invalid explicit
     // values remain visible to validation instead of silently changing user intent.
     var reasoningEffort: String? = nil
@@ -1996,7 +1985,7 @@ actor AIAssistantBackend {
             settings.migrateLegacyCloudSelection()
         }
         // 旧全局 model 不再覆盖任何 session；新/未设置会话统一使用固定默认。
-        // 本地会话是否需要准备由稍后的 owner snapshot 决定，不为云端首次打开复制 GGUF。
+        // 读取旧会话时保留其原型号，只有新建会话使用默认值。
         settings.selectModel("deepseek-flash")
         var key = ""
         #if DEBUG && targetEnvironment(simulator)
@@ -2024,18 +2013,8 @@ actor AIAssistantBackend {
             key = "test-key"
         }
         #endif
-        do {
-            let local = try await resolveLocalConfiguration(settings)
-            try checkLifecycle()
-            try configure(settings, key: key, local: local)
-        } catch {
-            try checkLifecycle()
-            guard settings.isLocalModel else { throw error }
-            // 包内模型异常保留当前来源；不静默改用云端，也不要求用户修复文件目录。
-            return AIAssistantOpenResult(settings: settings,
-                workspacePath: directory.appendingPathComponent("Workspace", isDirectory: true).path,
-                configurationError: "内置本地模型暂时不可用，请重试；若仍失败，请更新 App。")
-        }
+        try checkLifecycle()
+        try configure(settings, key: key)
         #if DEBUG && targetEnvironment(simulator)
         if uiTest && !settings.isLocalModel {
             let state = try requestAgentOperation("snapshot", values: ["session": "", "messageLimit": 0], force: true)
@@ -2049,12 +2028,7 @@ actor AIAssistantBackend {
         )
     }
 
-    private func resolveLocalConfiguration(_ config: AIModelSettings) async throws -> AILocalModelSelection? {
-        guard config.isLocalModel else { return nil }
-        return try await AILocalModelStore.shared.bundledPrimarySelection()
-    }
-
-    private func configure(_ config: AIModelSettings, key: String, local: AILocalModelSelection? = nil) throws {
+    private func configure(_ config: AIModelSettings, key: String) throws {
         try checkLifecycle()
         // Swift 只负责应用目录、云端密钥和线协议选择；工具调用规则在共享 C++ 层。
         guard let root else { throw AIBackendError(message: "创作中心尚未准备好") }
@@ -2064,7 +2038,7 @@ actor AIAssistantBackend {
         }
         let caBundle = Bundle.main.url(forResource: "cacert", withExtension: "pem",
                                       subdirectory: "MaiAgentCertificates")
-        guard config.isLocalModel || caBundle != nil else {
+        guard caBundle != nil else {
             throw AIBackendError(message: "HTTPS 根证书文件缺失")
         }
         let workspace = root.appendingPathComponent("Workspace", isDirectory: true)
@@ -2077,6 +2051,9 @@ actor AIAssistantBackend {
         #if DEBUG && targetEnvironment(simulator)
         if AIPrimaryModelUITestSupport.isSessionConfigurationRequested {
             let environment = ProcessInfo.processInfo.environment
+            // Never let a simulator model fixture reach a production OpenAI URL.
+            let openAIPort = Int(environment["MAICHAT_SESSION_MODELS_OPENAI_PORT"] ?? "") ?? 0
+            routeURLs["openaiBaseUrl"] = "http://127.0.0.1:\((1...65535).contains(openAIPort) ? openAIPort : 1)"
             for (provider, field) in [("GLM", "glmBaseUrl"), ("DEEPSEEK", "deepseekBaseUrl"),
                                       ("OPENROUTER", "openrouterBaseUrl")] {
                 guard let port = Int(environment["MAICHAT_SESSION_MODELS_" + provider + "_PORT"] ?? ""),
@@ -2092,13 +2069,7 @@ actor AIAssistantBackend {
             "scheduleDeviceName": UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
             "wire": config.effectiveWire,
             "model": config.model, "policy": config.policy, "appRoot": appRootPath,
-            "modelProvider": config.isLocalModel ? "llama" : "remote",
-            "localModelPath": local?.modelURL.path ?? "",
-            "localProjectorPath": local?.projectorURL?.path ?? "",
-            "localContextSize": config.effectiveLocalContextSize,
-            "localMaximumTokens": config.effectiveLocalMaximumTokens,
-            "localThreads": config.effectiveLocalThreads,
-            "localTestModelPath": local?.modelURL.path ?? "",
+            "modelProvider": "remote",
             "supportsScreenCapture": aiSupportsWholeDeviceScreenCapture(),
             "reasoningEffort": config.effectiveReasoningEffort,
             "caBundle": caBundle?.path ?? "",
@@ -2111,7 +2082,6 @@ actor AIAssistantBackend {
             "lamaModelPath": Bundle.main.url(
                 forResource: "lama_fp32", withExtension: "onnx",
                 subdirectory: "MaiAgentModels")?.path ?? ""]
-        nativeConfiguration["localModelName"] = "local:" + AILocalModelStore.bundledPrimaryID
         nativeConfiguration.merge(routeURLs) { _, supplied in supplied }
         // 同一 serial worker 在真正替换 router 前读回当前权威关系。
         // 同步 control/tool 解绑后立即重配也不能从尚未更新的 Main 偏好复活旧关系。
@@ -2127,24 +2097,6 @@ actor AIAssistantBackend {
         if let activation = imSessionActivation, IMSessionBindingCaptureRegistry.shared.isHostCurrent(activation.host) {
             _ = try imSessionBinding(activation.request, host: activation.host)
         }
-    }
-
-    private var preparedLocalEpoch = ""
-    func prepareLocalPrimaryModel() async throws {
-        try checkLifecycle()
-        let epoch = agentEpoch
-        if preparedLocalEpoch == epoch { return }
-        let local = try await AILocalModelStore.shared.bundledPrimarySelection()
-        try checkLifecycle()
-        guard epoch == agentEpoch else { throw CancellationError() }
-        _ = try requestAgentOperation("prepare_local_model", values: [
-            "model": "local:" + AILocalModelStore.bundledPrimaryID,
-            "localModelPath": local.modelURL.path,
-            "localProjectorPath": local.projectorURL?.path ?? "",
-            "localContextSize": settings.effectiveLocalContextSize,
-            "localMaximumTokens": settings.effectiveLocalMaximumTokens,
-            "localThreads": settings.effectiveLocalThreads])
-        preparedLocalEpoch = epoch
     }
 
     func save(_ config: AIModelSettings) async throws -> AIModelSettings {
@@ -2287,7 +2239,9 @@ actor AIAssistantBackend {
 
     private func prepareTargetSessionModel(_ session: String) async throws {
         let choice = try requestAgentOperation("get_session", values: ["session": session])
-        if choice.wire == "local" { try await prepareLocalPrimaryModel() }
+        if AIModelSettings.isRetired(choice.model ?? "") || choice.wire == "local" {
+            throw AIBackendError(message: "原模型已停用，请在“更多”中重新选择主模型。")
+        }
         try checkLifecycle()
     }
 
@@ -3906,7 +3860,8 @@ final class AIAssistantModel: ObservableObject {
               AIModelSettings.isValidReasoningEffort(AIModelSettings.normalizedDefaultReasoningEffort(
                   inherited, for: model, advertised: supported), for: model, advertised: supported)
         else { return false }
-        if model.hasPrefix("local:"), model.count > "local:".count { return wire == "local" }
+        if model.hasPrefix("local:") { return model.count > "local:".count && (wire == "local" || wire.isEmpty) }
+        if AIModelSettings.isRetired(model) { return wire.isEmpty || wire == "responses" }
         guard AIModelSettings.cloudModels.contains(model) else { return false }
         return wire == "responses"
     }
@@ -5168,14 +5123,6 @@ final class AIAssistantModel: ObservableObject {
             }
         }
     }
-    private func preparePrimaryModelForDisplay() async throws {
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test"),
-           let handler = uiTestSupport.sessionModelPreparationHandler { try await handler(); return }
-        #endif
-        try await backend.prepareLocalPrimaryModel()
-    }
-
     private func displaySessionSnapshot(_ session: String, force: Bool) async throws -> AIResponse {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test"),
@@ -5218,7 +5165,7 @@ final class AIAssistantModel: ObservableObject {
         guard isCurrentPage() else { return }
         do {
             // 轮询只同步最近几条；旧消息由用户上滑时单独分页读取，避免又把首屏扩成 30 条。
-            var result = try await displaySessionSnapshot(target, force: force)
+            let result = try await displaySessionSnapshot(target, force: force)
             guard isCurrentPage() else { return }
             let choiceModel = result.selectedModel ?? result.model ?? settings.model
             let choiceSupported = result.supportedReasoningEfforts ??
@@ -5231,15 +5178,6 @@ final class AIAssistantModel: ObservableObject {
                     throw AIBackendError(message: "模型默认思考强度无效", code: "invalid_input")
                 }
                 sessionDefaultReasoningEffort = resolved
-            }
-            if result.selectedWire == "local" {
-                projectSessionConfiguration(model: result.selectedModel ?? "", effort: result.selectedReasoningEffort,
-                    wire: result.selectedWire, supported: choiceSupported, inherited: result.defaultReasoningEffort)
-                configured = false
-                try await preparePrimaryModelForDisplay()
-                guard isCurrentPage() else { return }
-                result = try await displaySessionSnapshot(target, force: true)
-                guard isCurrentPage() else { return }
             }
             if let model = result.selectedModel ?? result.model { actualModelID = model }
             if let wire = result.selectedWire ?? result.wire { actualWire = wire }
@@ -6474,8 +6412,8 @@ final class AIAssistantModel: ObservableObject {
               AIModelSettings.isValidReasoningEffort(effort ?? "", for: model, advertised: supported),
               AIModelSettings.isValidReasoningEffort(resolvedDefault, for: model, advertised: supported)
         else { return }
-        if model.hasPrefix("local:") {
-            settings.modelProvider = "llama"
+        if AIModelSettings.isRetired(model) {
+            settings.modelProvider = model.hasPrefix("local:") ? "llama" : "remote"
             settings.model = model
         } else if AIModelSettings.cloudModels.contains(model) {
             settings.selectModel(model)
@@ -6498,14 +6436,14 @@ final class AIAssistantModel: ObservableObject {
     }
 
     var canChangeSessionReasoningEffort: Bool {
-        canChangeSessionModel && (selectedRemote.map {
+        canChangeSessionModel && !AIModelSettings.isRetired(settings.model) && (selectedRemote.map {
             AIModelSettings.cloudModels.contains($0.model ?? "")
         } ?? true)
     }
 
     func selectPrimaryModel(_ model: String, reasoningEffort: String? = nil) async {
         guard canChangeSessionModel else { return }
-        guard AIModelSettings.cloudModels.contains(model) || model == "local:" + AILocalModelStore.bundledPrimaryID else { return }
+        guard AIModelSettings.cloudModels.contains(model) else { return }
         let advertised = model == settings.model ? settings.advertisedReasoningEfforts : nil
         let requestedEffort: String
         if let reasoningEffort {
@@ -6538,7 +6476,6 @@ final class AIAssistantModel: ObservableObject {
                 _ = try await enqueueRemoteCommand(to: remote, payload: payload)
                 return // 只有 owner ACK/history 可以提交显示选择，传输成功不冒充保存成功。
             }
-            if model.hasPrefix("local:") { try await preparePrimaryModelForDisplay() }
             guard generation == submissionGeneration else { throw CancellationError() }
             if target.isEmpty {
                 // Leaving a blank page while its local model prepares cancels that
@@ -6576,10 +6513,6 @@ final class AIAssistantModel: ObservableObject {
     func selectReasoningEffort(_ effort: String) async {
         guard canChangeSessionReasoningEffort else { return }
         await selectPrimaryModel(settings.model, reasoningEffort: effort)
-    }
-
-    func selectPrimaryModelSource(local: Bool) async {
-        await selectPrimaryModel(local ? "local:" + AILocalModelStore.bundledPrimaryID : "deepseek-flash")
     }
 
     func save(_ config: AIModelSettings) async -> Bool {
