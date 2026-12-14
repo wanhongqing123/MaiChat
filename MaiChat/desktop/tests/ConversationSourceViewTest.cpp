@@ -88,6 +88,7 @@ private slots:
     void queuedWorkerDeliveryCannotUseADeletedView();
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void equalPartIdsFromDifferentMessagesRemainSeparate();
+    void failedTurnRestoresComposerWithoutEndingAnotherTurn();
     void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
     void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
     void displaySnapshotAndAnOlderOutcomeCannotAdmitANewDraft();
@@ -654,6 +655,38 @@ void ConversationSourceViewTest::equalPartIdsFromDifferentMessagesRemainSeparate
     QTRY_VERIFY(sourceRows(view).size() <= 1);
     QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("message-B"));
 }
+void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherTurn() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"owned", "account", "thread"});
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QPushButton* stop = nullptr;
+    for (auto* button : view.findChildren<QPushButton*>())
+        if (button->accessibleName() == QStringLiteral("停止当前任务")) stop = button;
+    QVERIFY(editor && send && stop);
+    editor->setPlainText("send once");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QCOMPARE(source->commands.size(), std::size_t(1));
+    source->emitEvent(MaiConversationActivity{"turn-a", true});
+    source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId, "real-user-id"});
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText("next draft");
+    source->emitEvent(MaiConversationFailure{{}, "model_request_failed", "server_is_overloaded"});
+    source->emitEvent(MaiConversationTurnOutcome{"turn-a", MaiConversationTurnState::Failed});
+    QTRY_VERIFY(stop->isHidden() && !stop->isEnabled() && send->isEnabled());
+    QCOMPARE(editor->toPlainText(), QString("next draft"));
+    send->click();
+    QCOMPARE(source->commands.size(), std::size_t(2));
+    source->emitEvent(MaiConversationActivity{"turn-b", true});
+    source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId, "second-id"});
+    source->emitEvent(MaiConversationTurnOutcome{"turn-a", MaiConversationTurnState::Failed});
+    QTRY_VERIFY(editor->toPlainText().isEmpty());
+    QCoreApplication::processEvents();
+    QVERIFY(stop->isEnabled() && !stop->isHidden());
+}
+
 void ConversationSourceViewTest::enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;

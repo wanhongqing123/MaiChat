@@ -3,6 +3,9 @@
 #include "MaiCodexConversationProjection.h"
 #include "MaiMessage.h"
 #include "markdown/MarkdownLabel.h"
+#include "ui/ConversationSourceView.h"
+#include "ui/ComposerTextEdit.h"
+#include <QPushButton>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,6 +16,7 @@
 class ConversationProtocolIntegrationTest final : public QObject {
     Q_OBJECT
 private slots:
+    void failureWithoutUserItemReleasesOnlyBoundInput();
     void allThreeSourcesUseOneProtocolAndOneConcreteRow();
 };
 void ConversationProtocolIntegrationTest::allThreeSourcesUseOneProtocolAndOneConcreteRow() {
@@ -63,6 +67,66 @@ void ConversationProtocolIntegrationTest::allThreeSourcesUseOneProtocolAndOneCon
         QCOMPARE(body->markdown(), expected[int(index)]);
         QCOMPARE(body->property("messageTimestamp").toString(), QStringLiteral("12:34"));
         QCOMPARE(row.logicalMessageId(), QString::fromStdString(source.id));
+    }
+}
+// Native submission may start a turn which fails before a user message is recorded.
+// Its original request ID binds that turn; it is not a message receipt.
+void ConversationProtocolIntegrationTest::failureWithoutUserItemReleasesOnlyBoundInput() {
+    struct Source final : MaiConversationSource {
+        MaiConversationScope scope;
+        EventHandler receive;
+        std::string request;
+        int sequence = 0;
+        MaiConversationCapabilities capabilities() const override {
+            MaiConversationCapabilities result;
+            result.send = result.interrupt = true;
+            return result;
+        }
+        void open(const MaiConversationScope& value, EventHandler handler) override {
+            scope = value;
+            receive = std::move(handler);
+            receive({scope, 1, capabilities()});
+        }
+        void close() override { receive = {}; }
+        void dispatch(MaiConversationCommand command) override { request = command.requestId; }
+        void packet(QString kind, QJsonValue payload, QString id = {}) {
+            const auto bytes = QJsonDocument(QJsonObject{{"kind", kind}, {"thread_id", "thread"},
+                {"sequence", ++sequence}, {"request_id", id}, {"payload", payload}}).toJson();
+            for (const auto& event : maiProjectCodexConversationEvent(scope, bytes.toStdString())) receive(event);
+        }
+    };
+    for (const bool late : {false, true}) {
+        auto source = std::make_shared<Source>();
+        ConversationSourceView view;
+        view.setSource(source, {"codex", "owned", "thread"});
+        auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+        auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+        QPushButton* stop = nullptr;
+        for (auto* button : view.findChildren<QPushButton*>())
+            if (button->accessibleName() == QStringLiteral("停止当前任务")) stop = button;
+        QVERIFY(editor && send && stop);
+        editor->setPlainText("owned draft");
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QVERIFY(!source->request.empty());
+        const auto bind = [&] {
+            source->packet("input_started", QJsonArray{"a", "a"}, QString::fromStdString(source->request));
+        };
+        if (!late) bind();
+        source->packet("core_event", QJsonObject{{"msg", QJsonObject{{"type","turn_started"},{"turn_id","a"}}}});
+        source->packet("core_event", QJsonObject{{"msg", QJsonObject{{"type","error"},{"message","overload"}}}});
+        QCoreApplication::processEvents();
+        QVERIFY(stop->isEnabled() && !send->isEnabled());
+        source->packet("core_event", QJsonObject{{"msg", QJsonObject{{"type","turn_complete"},
+            {"turn_id","a"},{"error",QJsonObject{{"code","server_is_overloaded"}}}}}});
+        if (late) {
+            source->packet("input_started", QJsonArray{"a", "a"}, "unrelated");
+            QCoreApplication::processEvents();
+            QVERIFY(!send->isEnabled());
+            bind();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(send->isEnabled() && stop->isHidden(), 1500);
+        QCOMPARE(editor->toPlainText(), QStringLiteral("owned draft"));
     }
 }
 QTEST_MAIN(ConversationProtocolIntegrationTest)

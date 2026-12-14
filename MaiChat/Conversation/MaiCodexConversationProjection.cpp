@@ -101,6 +101,16 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             result.push_back({scope, sequence++, std::move(body)});
         };
         const auto kind = string(envelope, "kind");
+        if (kind == "input_started" || kind == "input_steered") {
+            const auto request = string(envelope, "request_id");
+            const auto& turns = envelope.at("payload");
+            // The first ID is the actual turn. The optional second ID is its root.
+            if (!request.empty() && turns.is_array() && !turns.empty() && turns.front().is_string()) {
+                const auto& turn = turns.front().get_ref<const std::string&>();
+                if (!turn.empty()) emit(MaiConversationInputTurn{request, turn});
+            }
+            return result;
+        }
         if (kind == "error") {
             const auto code = string(envelope, "payload");
             const bool resync =

@@ -39,6 +39,7 @@ struct Loaded {
 };
 }  // namespace
 class DesktopCodexRuntimeTest final : public QObject {
+    void exerciseOwnedStream(bool overload, bool advice);
     Q_OBJECT
 private slots:
     void routedCredentialsRemainAliveUntilCanceledAcquisitionRetires();
@@ -53,6 +54,8 @@ private slots:
     void historyResultDoesNotCrossReopen();
     void transcriptResyncFailureStillRoutesAnExplicitStop();
     void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
+    void nativeOverloadFinishesOrResumes_data();
+    void nativeOverloadFinishesOrResumes();
 };
 void DesktopCodexRuntimeTest::routedCredentialsRemainAliveUntilCanceledAcquisitionRetires() {
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -1021,6 +1024,21 @@ void DesktopCodexRuntimeTest::transcriptResyncFailureStillRoutesAnExplicitStop()
     QCOMPARE(failures.back(), std::string("not_queued"));
 }
 void DesktopCodexRuntimeTest::reopeningAnActiveThreadKeepsTextGeneratedWhileAway() {
+    exerciseOwnedStream(false, false);
+}
+
+void DesktopCodexRuntimeTest::nativeOverloadFinishesOrResumes_data() {
+    QTest::addColumn<bool>("advice");
+    QTest::newRow("no-advice") << false;
+    QTest::newRow("with-advice") << true;
+}
+
+void DesktopCodexRuntimeTest::nativeOverloadFinishesOrResumes() {
+    QFETCH(bool, advice);
+    exerciseOwnedStream(true, advice);
+}
+
+void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned native library");
     struct Gate {
@@ -1038,7 +1056,15 @@ void DesktopCodexRuntimeTest::reopeningAnActiveThreadKeepsTextGeneratedWhileAway
     std::atomic<int> requests{0};
     httplib::Server server;
     server.Post("/v1/responses", [&](const httplib::Request&, httplib::Response& response) {
-        ++requests;
+        const auto number = ++requests;
+        if (overload && number == 1) {
+            QJsonObject error{{"code", "server_is_overloaded"}, {"message", "Owned capacity failure"}};
+            if (advice) error.insert("headers", QJsonObject{{"Retry-After", "1"}});
+            const QJsonObject event{{"type", "response.failed"}, {"response", QJsonObject{{"error", error}}}};
+            const auto bytes = "data: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+            response.set_content(bytes.toStdString(), "text/event-stream");
+            return;
+        }
         auto stage = std::make_shared<int>(0);
         response.set_chunked_content_provider("text/event-stream", [&, stage](std::size_t, httplib::DataSink& sink) {
             const int next = ++*stage;
@@ -1163,7 +1189,21 @@ void DesktopCodexRuntimeTest::reopeningAnActiveThreadKeepsTextGeneratedWhileAway
     QVERIFY(editor && send);
     editor->setPlainText("Owned stream prompt");
     QTRY_VERIFY(send->isEnabled());
+    QSignalSpy finished(&view, &ConversationSourceView::turnFinished);
     send->click();
+    if (overload) {
+        QPushButton* stop = nullptr;
+        for (auto* button : view.findChildren<QPushButton*>())
+            if (button->accessibleName() == QStringLiteral("停止当前任务")) stop = button;
+        QVERIFY(stop && stop->isEnabled() && !stop->isHidden());
+        editor->setPlainText("Owned next draft");
+        allow(3);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+        QCOMPARE(requests.load(), advice ? 2 : 1);
+        QVERIFY(stop->isHidden() && !stop->isEnabled() && send->isEnabled());
+        QCOMPARE(editor->toPlainText(), QString("Owned next draft"));
+        return;
+    }
     const auto body = [&]() -> MarkdownLabel* {
         for (auto* widget : view.findChildren<QWidget*>())
             if (auto* row = dynamic_cast<ConversationMessageView*>(widget))

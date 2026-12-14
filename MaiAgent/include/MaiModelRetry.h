@@ -37,7 +37,8 @@ public:
     // 仅认供应商机器错误码，不将普通 HTTP 400 或人类文案当作容量证据。
     static bool isContextLengthCode(std::string_view code);
     static bool isContextLengthError(std::string_view body);
-    static bool isTransientProviderCode(std::string_view code);
+    // 流内 server_is_overloaded 仅在有合法等待提示时可恢复，-1 表示无提示。
+    static bool isTransientProviderCode(std::string_view code, long retryAfterMs = -1);
     static MaiError advise(MaiError error, const MaiModelConfig& config, bool sawOutput,
                            long retryAfterMs, bool connectionWaitAllowed = false);
     // 只更新调用方持有的状态并给出一次等待决定，不发送请求或等待。

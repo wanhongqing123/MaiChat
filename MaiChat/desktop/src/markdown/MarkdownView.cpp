@@ -820,6 +820,12 @@ bool MarkdownView::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void MarkdownView::scrollContentsBy(int dx, int dy) {
+    // Qt calls this before our valueChanged slot. Exposing an older widget can
+    // synchronously change the range during positionWidgets and otherwise pull
+    // the viewport back to the bottom before the history gesture is observed.
+    if (dy > 0 && !runtime_->preservingScrollState &&
+        verticalScrollBar()->value() < verticalScrollBar()->maximum() - 2)
+        runtime_->stickToBottom = false;
     QAbstractScrollArea::scrollContentsBy(dx, dy);
     positionWidgets();
     viewport()->update();

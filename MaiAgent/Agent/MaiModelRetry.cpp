@@ -86,7 +86,8 @@ bool MaiModelRetry::isContextLengthError(std::string_view body) {
     return code.is_string() && isContextLengthCode(code.get_ref<const std::string&>());
 }
 
-bool MaiModelRetry::isTransientProviderCode(std::string_view code) {
+bool MaiModelRetry::isTransientProviderCode(std::string_view code, long retryAfterMs) {
+    if (code == "server_is_overloaded") return retryAfterMs >= 0;
     return code == "server_error" || code == "rate_limit_exceeded" || code == "overloaded_error";
 }
 

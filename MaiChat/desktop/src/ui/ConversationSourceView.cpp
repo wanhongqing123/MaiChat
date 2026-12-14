@@ -179,6 +179,9 @@ struct ConversationSourceView::State {
     bool composing = false;
     bool running = false;
     std::string activeTurn;
+    // Command admission and Core events arrive independently. These IDs belong
+    // only to the single outstanding submission, never to another retained page.
+    std::string pendingInputTurn, terminalBeforeBinding;
     std::map<std::tuple<std::string, std::string, std::string>, QString> drafts;
 };
 ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>()) {
@@ -618,6 +621,8 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->pendingDraft.clear();
     state_->running = false;
     state_->activeTurn.clear();
+    state_->pendingInputTurn.clear();
+    state_->terminalBeforeBinding.clear();
     state_->capabilities = {};
     state_->pendingModel.clear();
     state_->modelState = {};
@@ -703,6 +708,8 @@ void ConversationSourceView::sendText() {
     const auto value = state_->editor->toPlainText();
     if (value.trimmed().isEmpty()) return;
     state_->pendingInput = bytes(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    state_->pendingInputTurn.clear();
+    state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
     // Submission uses the existing button/draft state. A transient global
     // sending label would flash before the original Core input receipt.
@@ -1351,8 +1358,17 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             field.button = page->hasMore ? tr("继续读取") : QString();
         }
         refreshTool(key);
+    } else if (const auto* bound = std::get_if<MaiConversationInputTurn>(&event.body)) {
+        if (state_->pendingInput.empty() || bound->requestId != state_->pendingInput ||
+            bound->turnId.empty() || !state_->pendingInputTurn.empty()) return;
+        state_->pendingInputTurn = bound->turnId;
+        if (bound->turnId == state_->terminalBeforeBinding) {
+            state_->pendingInput.clear();
+            refreshComposer();
+        }
+        return;
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
-        if (receipt->requestId == state_->pendingInput) {
+        if (!state_->pendingInput.empty() && receipt->requestId == state_->pendingInput) {
             if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
             state_->pendingInput.clear();
             state_->status->clear();
@@ -1375,6 +1391,16 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
                 ++it;
         refreshLiveControls();
     } else if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
+        // A terminal event without a user item releases only its own submission.
+        // Leave the editor untouched: there is no receipt proving it was stored.
+        if (!state_->pendingInput.empty() && !outcome->turnId.empty()) {
+            if (state_->pendingInputTurn == outcome->turnId) state_->pendingInput.clear();
+            else if (state_->pendingInputTurn.empty()) state_->terminalBeforeBinding = outcome->turnId;
+        }
+        if (!state_->activeTurn.empty() && state_->activeTurn != outcome->turnId) {
+            refreshComposer();
+            return;
+        }
         applyActivity({outcome->turnId, false});
         if (outcome->state == MaiConversationTurnState::Failed) { state_->status->setText(tr("本次任务失败，请重试")); state_->status->show(); }
         emit turnFinished();

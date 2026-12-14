@@ -703,6 +703,35 @@ void emitFullOutput(StreamContext& context, const Json& response) {
     }
 }
 
+// 流内 headers 是 JSON 字段，不能把换行、浮点数或复合值当作有效 HTTP 等待提示。
+long streamRetryAfter(const Json& object) {
+    const auto headers = object.find("headers");
+    if (headers == object.end() || !headers->is_object()) return -1;
+    long delay = -1;
+    constexpr std::string_view name = "retry-after";
+    for (const auto& [key, value] : headers->items()) {
+        if (!std::equal(key.begin(), key.end(), name.begin(), name.end(),
+                        [](unsigned char a, char b) { return std::tolower(a) == b; }))
+            continue;
+        if (!value.is_string() && !value.is_number_integer()) continue;
+        const auto text = value.is_string() ? value.get<std::string>() : value.dump();
+        if (text.find_first_of("\r\n\0", 0, 3) != std::string::npos) continue;
+        delay = std::max(delay, MaiModelRetry::parseDelayMilliseconds(text));
+    }
+    return delay;
+}
+
+void classifyStreamFailure(StreamContext& context, std::string_view code, const Json& error,
+                           const Json& event) {
+    context.contextLengthError = MaiModelRetry::isContextLengthCode(code);
+    // 优先使用错误自身的提示。HTTP 层已给出的最低等待时间不能被事件缩短。
+    long delay = streamRetryAfter(error);
+    if (delay < 0) delay = streamRetryAfter(event);
+    context.retryAfterDelayMs = std::max(context.retryAfterDelayMs, delay);
+    context.transientStreamError =
+        MaiModelRetry::isTransientProviderCode(code, context.retryAfterDelayMs);
+}
+
 // 解析单条模型流事件，更新当前请求的增量内容与完成状态。
 // 异常或未知事件不能污染已确认的消息和工具调用片段。
 void handleEvent(StreamContext& context, const Json& event) {
@@ -726,8 +755,7 @@ void handleEvent(StreamContext& context, const Json& event) {
         auto code = stringField(error, "code");
         if (code.empty()) code = stringField(event, "code");
         if (code.empty()) code = stringField(error, "type");
-        context.contextLengthError = MaiModelRetry::isContextLengthCode(code);
-        context.transientStreamError = MaiModelRetry::isTransientProviderCode(code);
+        classifyStreamFailure(context, code, error, event);
         context.terminalError = stringField(error, "message");
         if (context.terminalError.empty()) context.terminalError = stringField(event, "message");
         if (context.terminalError.empty())
@@ -919,10 +947,9 @@ void handleEvent(StreamContext& context, const Json& event) {
             const Json details = response.value("incomplete_details", Json::object());
             // max_output_tokens/content_filter 等 incomplete 是语义失败，不能当断流。
             if (type == "response.failed") {
-                context.contextLengthError =
-                    MaiModelRetry::isContextLengthCode(stringField(error, "code"));
-                context.transientStreamError =
-                    MaiModelRetry::isTransientProviderCode(stringField(error, "code"));
+                auto code = stringField(error, "code");
+                if (code.empty()) code = stringField(error, "type");
+                classifyStreamFailure(context, code, error, event);
             }
             context.terminalError = stringField(error, "message");
             if (context.terminalError.empty())

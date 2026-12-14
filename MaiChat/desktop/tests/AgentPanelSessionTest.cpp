@@ -787,6 +787,7 @@ private slots:
     void approvalFromAnotherSessionIsStillShown();
     void pendingApprovalIsRestoredAfterSessionSwitch();
     void approvedChildToolCompletesWhileParentPageIsCached();
+    void childToolsStayInTheirSession();
     void pendingQuestionIsRestoredOnlyInItsSession();
     void questionAnswerOnVerifiedRestoredPageKeepsItsOwner();
     void questionUsesNormalTranscriptAndSurvivesColdReplay();
@@ -2621,9 +2622,12 @@ void AgentPanelSessionTest::previousFailureIsClearedByNewTurn() {
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned initial rejection.")));
     QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
-    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+    QTRY_VERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
+    auto* stop = panel.findChild<QPushButton*>(QStringLiteral("agentStopButton"));
+    QVERIFY(stop && stop->isHidden());
     QVERIFY(controller.sendPrompt(session, QStringLiteral("Owned subsequent request.")));
     QTRY_COMPARE_WITH_TIMEOUT(state->calls.load(), 2, 5000);
+    QTRY_VERIFY(!stop->isHidden());
     QTRY_VERIFY(!selectedDocumentText(*view).contains(QStringLiteral("OWNED_PREVIOUS_QUOTA_ERROR")));
     AgentChatPanel fresh(controller);
     fresh.openSession(session);
@@ -2639,7 +2643,9 @@ void AgentPanelSessionTest::previousFailureIsClearedByNewTurn() {
     early.detail = "OWNED_LIVE_ERROR_BEFORE_OUTCOME";
     QVERIFY(QMetaObject::invokeMethod(&controller, "onEventQueued", Qt::DirectConnection,
                                       Q_ARG(MaiEvent, early)));
-    QVERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_LIVE_ERROR_BEFORE_OUTCOME")));
+    // The panel projects this event after its worker read, while the second turn
+    // is still blocked above. It must not need a later finish event to recover.
+    QTRY_VERIFY(selectedDocumentText(*view).contains(QStringLiteral("OWNED_LIVE_ERROR_BEFORE_OUTCOME")));
     if (cancelSecond) QVERIFY(controller.interrupt(session));
     else state->release = true;
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(session.toStdString()), 5000);
@@ -2967,18 +2973,14 @@ void AgentPanelSessionTest::subAgentCardsKeepTaskAndStreamedLatestLineVisible() 
     };
     publish(QStringLiteral("代码审查已完成，发现两个需要核实的问题"));
     publish(QStringLiteral("。"));
+    QTRY_VERIFY(harness.panel->findChild<QFrame*>(QStringLiteral("agentSubTaskCard")));
     auto* card = harness.panel->findChild<QFrame*>(QStringLiteral("agentSubTaskCard"));
-    QVERIFY(card != nullptr);
-    QLabel* name = nullptr;
-    QLabel* latest = nullptr;
-    for (auto* label : card->findChildren<QLabel*>()) {
-        if (label->text().startsWith(QStringLiteral("子任务"))) name = label;
-        if (label->text().startsWith(QStringLiteral("代码审查"))) latest = label;
-    }
-    QVERIFY(name != nullptr);
+    auto* name = card->findChild<QLabel*>("agentSubTaskTitle");
+    auto* latest = card->findChild<QLabel*>("agentSubTaskSummary");
+    QVERIFY(name && name->text().startsWith(QStringLiteral("子任务")));
     QTRY_VERIFY(name->width() >= name->fontMetrics().horizontalAdvance(name->text()));
     QVERIFY(latest != nullptr);
-    QCOMPARE(latest->text(), QStringLiteral("代码审查已完成，发现两个需要核实的问题。"));
+    QTRY_COMPARE_WITH_TIMEOUT(latest->text(), QStringLiteral("代码审查已完成，发现两个需要核实的问题。"), 2000);
     QTRY_VERIFY(latest->width() >= latest->fontMetrics().horizontalAdvance(latest->text()));
     QVERIFY(card->rect().contains(name->geometry()));
     QVERIFY(card->rect().contains(latest->geometry()));
@@ -3030,8 +3032,8 @@ void AgentPanelSessionTest::subAgentCardsUseConsistentWidthAndExpandableSummary(
         harness.controller->agent().eventBus().publish(delta);
         QCoreApplication::processEvents();
     }
+    QTRY_COMPARE_WITH_TIMEOUT(harness.panel->findChildren<QFrame*>(QStringLiteral("agentSubTaskCard")).size(), 3, 2500);
     const auto cards = harness.panel->findChildren<QFrame*>(QStringLiteral("agentSubTaskCard"));
-    QCOMPARE(cards.size(), 3);
     QTRY_COMPARE(cards[0]->width(), cards[1]->width());
     QTRY_COMPARE(cards[1]->width(), cards[2]->width());
     QVERIFY(cards[0]->width() >= harness.view()->viewport()->width() - 2 * UiZoom::s(48) - 2);
@@ -3136,9 +3138,9 @@ void AgentPanelSessionTest::subAgentCardsStayBesideTheirSpawnPartsAcrossReplay()
     }
     QStringList expectedOrder;
     for (int batch = 0; batch < 2; ++batch)
-        expectedOrder << before[batch] << QStringLiteral("tool-group-") + spawn[2 * batch]
-                      << QStringLiteral("sub-") + children[2 * batch]
-                      << QStringLiteral("sub-") + children[2 * batch + 1] << after[batch];
+        // Spawn receipts are standalone rows keyed by part ID, each followed by its own card.
+        expectedOrder << before[batch] << spawn[2 * batch] << QStringLiteral("sub-") + children[2 * batch]
+                      << spawn[2 * batch + 1] << QStringLiteral("sub-") + children[2 * batch + 1] << after[batch];
     const auto orderFailure = [&expectedOrder](MarkdownView* view) {
         QString previous;
         for (const QString& id : expectedOrder) {
@@ -3182,7 +3184,7 @@ void AgentPanelSessionTest::subAgentCardsStayBesideTheirSpawnPartsAcrossReplay()
         panel.openSession(root);
         auto* view = panel.findChild<MarkdownView*>();
         QVERIFY(view);
-        QVERIFY(view->contains(after.last()));
+        QTRY_VERIFY(view->contains(after.last()));
         // Metadata and first output arrive after both parent batches were rendered.
         // This is an external store writer, not a paid model or an in-memory child mock.
         {
@@ -3269,20 +3271,29 @@ void AgentPanelSessionTest::subAgentCardsStayBesideTheirSpawnPartsAcrossReplay()
         if (!receiptInitiallyReady) {
             const QString question = QStringLiteral("prt_timeline_002x_question-question");
             QTRY_VERIFY(view->itemRect(QStringLiteral("sub-") + children.front()).bottom() <= view->itemRect(question).top());
-            QTRY_VERIFY(view->itemRect(question).bottom() <= view->itemRect(QStringLiteral("tool-group-") + spawn[1]).top());
+            QTRY_VERIFY(view->itemRect(question).bottom() <= view->itemRect(spawn[1]).top());
         }
         QVERIFY(captureAgentFixture(panel, QStringLiteral("sub-agent-timeline-live") + evidenceSuffix));
         const auto originalCards = panel.findChildren<QFrame*>(QStringLiteral("agentSubTaskCard"));
         QCOMPARE(originalCards.size(), 4);
-        const QPointer<QFrame> retained = originalCards.front();
+        // QObject creation order need not match the spawn order above. Check every
+        // retained card against the active page and expose each before testing visibility.
+        QList<QPointer<QFrame>> retained;
+        for (auto* widget : view->orderedWidgets())
+            if (originalCards.contains(qobject_cast<QFrame*>(widget))) retained.append(qobject_cast<QFrame*>(widget));
+        QCOMPARE(retained.size(), children.size());
         const QString other = controller.createSession(storage.path(), QStringLiteral("Timeline warm page"));
         panel.openSession(other);
         publish(0, " late status while cached");
         QCoreApplication::processEvents();
         panel.openSession(root);
         QTRY_VERIFY2_WITH_TIMEOUT(orderFailure(view).isEmpty(), qPrintable(orderFailure(view)), 3000);
-        QVERIFY(retained);
-        QTRY_VERIFY(retained && retained->isVisible());
+        for (int index = 0; index < retained.size(); ++index) {
+            const auto card = retained.at(index);
+            QVERIFY(card && view->orderedWidgets().contains(card.data()));
+            view->verticalScrollBar()->setValue(qRound(view->itemRect(QStringLiteral("sub-") + children[index]).top()));
+            QTRY_VERIFY(card && card->isVisible());
+        }
         publish(0, " final status");
         QTRY_VERIFY2_WITH_TIMEOUT(orderFailure(view).isEmpty(), qPrintable(orderFailure(view)), 3000);
         QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("agentSubTaskCard")).size(), 4);
@@ -3364,19 +3375,19 @@ void AgentPanelSessionTest::subAgentCardsWaitForTheirHistoryPage() {
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("agentLoadEarlierButton")));
-    QTRY_VERIFY(view->contains(QStringLiteral("msg_sub_agent_paging_0005")));
+    QTRY_VERIFY(view->contains(QStringLiteral("prt_msg_sub_agent_paging_0005")));
     const QString card = QStringLiteral("sub-") + childId;
     QVERIFY(!view->contains(before));
     QVERIFY2(!view->contains(card), "A child whose spawn is outside the loaded history must not appear at the tail");
     requestEarlierCreatorHistory(*view);
     QTRY_VERIFY(view->contains(before));
     QTRY_VERIFY(view->contains(card));
-    const QString group = QStringLiteral("tool-group-") + spawn;
+    const QString group = spawn;
     QTRY_VERIFY(view->contains(group));
     QTRY_VERIFY(view->itemRect(before).bottom() <= view->itemRect(group).top());
     QTRY_VERIFY(view->itemRect(group).bottom() <= view->itemRect(card).top());
     QTRY_VERIFY(view->itemRect(card).bottom() <= view->itemRect(after).top());
-    QTRY_VERIFY(view->itemRect(after).bottom() <= view->itemRect(QStringLiteral("msg_sub_agent_paging_0001")).top());
+    QTRY_VERIFY(view->itemRect(after).bottom() <= view->itemRect(QStringLiteral("prt_msg_sub_agent_paging_0001")).top());
     view->verticalScrollBar()->setValue(qMax(0, qRound(view->itemRect(before).top()) - 20));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("sub-agent-timeline-paged")));
 }
@@ -3671,6 +3682,43 @@ void AgentPanelSessionTest::pendingApprovalIsRestoredAfterSessionSwitch() {
     QCOMPARE(executed.load(), 1);
 }
 
+void AgentPanelSessionTest::childToolsStayInTheirSession() {
+    auto progress = std::make_shared<IntermediateProgressState>();
+    progress->released = 2;
+    AgentController controller(std::make_unique<IntermediateProgressModel>(), QString(), [&](MaiToolRegistry& tools) {
+        tools.add(std::make_unique<IntermediateProgressTool>(progress, 1));
+        tools.add(std::make_unique<IntermediateProgressTool>(progress, 2));
+    });
+    AgentChatPanel panel(controller);
+    panel.resize(900, 650);
+    panel.show();
+    const auto parent = controller.createSession(QDir::currentPath());
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
+    panel.openSession(parent);
+    QTRY_VERIFY(!ready.empty());
+    const auto child = controller.agent().spawnSubAgent(parent.toStdString(), "owned-reviewer", "Fixture task");
+    QVERIFY(child);
+    controller.agent().waitIdle();
+    const auto childId = QString::fromStdString(child.value());
+    QStringList parts;
+    for (const auto& message : controller.agent().listMessages(child.value()))
+        for (const auto& part : message.parts)
+            if (std::holds_alternative<MaiToolPart>(part.body)) parts << QString::fromStdString(part.id);
+    QCOMPARE(parts.size(), 2);
+    QTRY_VERIFY(view->contains("sub-" + childId));
+    auto* status = panel.findChild<QLabel*>("agentSubTaskState");
+    QVERIFY(status);
+    QTRY_COMPARE(status->text(), QStringLiteral("完成"));
+    for (const auto& part : parts) QVERIFY(!view->contains(part));
+    panel.openSession(childId);
+    QTRY_VERIFY(view->contains(parts.first()));
+    panel.openSession(parent);
+    QTRY_VERIFY(view->contains("sub-" + childId));
+    for (const auto& part : parts) QVERIFY(!view->contains(part));
+}
+
 void AgentPanelSessionTest::approvedChildToolCompletesWhileParentPageIsCached() {
     struct Gate {
         std::atomic<bool> entered{false};
@@ -3735,10 +3783,12 @@ void AgentPanelSessionTest::approvedChildToolCompletesWhileParentPageIsCached() 
         return false;
     };
     QTRY_VERIFY(approvalIsVisible());
+    const QString childPart = QString::fromStdString(controller.agent().listPendingPermissions().front().partId);
+    auto* parentView = panel.findChild<MarkdownView*>();
+    QVERIFY(parentView);
+    QVERIFY(selectedDocumentText(*parentView).contains(QString::fromStdString(child.value())));
     allow->click();
     QTRY_VERIFY(gate->entered.load());
-    QPointer<QPushButton> summary = panel.findChild<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
-    QVERIFY(summary);
     panel.openSession(other);
     gate->released.store(true);
     controller.agent().waitIdle();
@@ -3746,7 +3796,13 @@ void AgentPanelSessionTest::approvedChildToolCompletesWhileParentPageIsCached() 
     QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
     panel.openSession(parent);
     QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == parent);
-    QTRY_VERIFY(summary && summary->isVisible());
+    auto* view = panel.findChild<MarkdownView*>();
+    QVERIFY(view);
+    QVERIFY(!view->contains(childPart));
+    panel.openSession(QString::fromStdString(child.value()));
+    QTRY_VERIFY(view->contains(childPart));
+    auto* summary = panel.findChild<QPushButton*>(QStringLiteral("agentToolGroupDisclosure"));
+    QVERIFY(summary);
     QTRY_VERIFY(summary->text().contains(QStringLiteral("已完成")));
     QTest::mouseClick(summary, Qt::LeftButton);
     for (auto* widget : summary->parentWidget()->findChildren<QWidget*>())
@@ -3834,6 +3890,7 @@ void AgentPanelSessionTest::childQuestionUsesParentComposerWithoutConsumingMedia
     const QString questionItem = QString::fromStdString(question.partId) + QStringLiteral("-question");
     const QString answerItem = QString::fromStdString(question.partId) + QStringLiteral("-answer");
     QTRY_VERIFY(view->contains(questionItem));
+    QVERIFY(selectedDocumentText(*view).contains(QString::fromStdString(child.value())));
     QTemporaryDir media;
     QImage image(10, 10, QImage::Format_RGB32);
     image.fill(Qt::blue);
@@ -3967,6 +4024,10 @@ void AgentPanelSessionTest::nestedQuestionsFollowOrderAndReleaseAfterCancellatio
     auto* editor = panel.findChild<QTextEdit*>();
     auto* send = panel.findChild<QPushButton*>(QStringLiteral("agentSendButton"));
     auto* view = panel.findChild<MarkdownView*>();
+    // A Core gate can precede its queued UI projection. Answer only after both
+    // questions are visible and distinguishable by their actual owner.
+    QTRY_VERIFY(view->contains(QString::fromStdString(first.partId) + QStringLiteral("-question")));
+    QTRY_VERIFY(selectedDocumentText(*view).contains(QString::fromStdString(nested.value())));
     editor->setPlainText(QStringLiteral("First answer"));
     send->click();
     QTRY_COMPARE(controller.pendingQuestions().size(), std::size_t(1));

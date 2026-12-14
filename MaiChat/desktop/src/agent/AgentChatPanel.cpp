@@ -1368,8 +1368,12 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     bool earlierPageRequestPending = false;
     quint64 earlierPageRequestEpoch = 0;
     QList<std::function<void()>> queuedHistoryReads;
+    // One bounded text tail per emitting child while its lineage is checked on the worker.
+    QMap<QString, QPair<QString, QString>> pendingChildSummaries;
     quint64 historyScrollRevision = 0;
     quint64 historyGeneration = 0;
+    // A new turn may begin on the same page before the preceding terminal read returns.
+    quint64 turnGeneration = 0;
     // Scheduling belongs to the active page generation, never a retained page.
     // A canceled callback must not leave a restored conversation marked queued.
     quint64 historyFillScheduledGeneration = 0;
@@ -1439,6 +1443,7 @@ void AgentChatPanel::cancelHistoryRead() {
     runtime_->historyCancellation = std::make_shared<std::atomic<bool>>(false);
     runtime_->historyReadInFlight = false;
     runtime_->queuedHistoryReads.clear();
+    runtime_->pendingChildSummaries.clear();
     runtime_->historyFillScheduledGeneration = 0;
     ++runtime_->historyGeneration;
     cancelEarlierPageIntent();
@@ -1565,6 +1570,16 @@ void AgentChatPanel::prepareHistoryRead(AgentController* controller, MaiAgent& a
                                             page.front());
                 }
             }
+            // The store lists recent sessions first. Unanchored API children should
+            // enter the tail oldest first. Real spawn parts still own their positions.
+            const auto created = [&](const MaiSubAgentInfo& child) {
+                const auto session = result->sessions.constFind(fromUtf8(child.sessionId));
+                return session == result->sessions.cend() ? MaiMillis{} : session->created;
+            };
+            std::sort(result->children.begin(), result->children.end(), [&](const auto& a, const auto& b) {
+                const auto first = created(a), second = created(b);
+                return first == second ? a.sessionId < b.sessionId : first < second;
+            });
             QElapsedTimer preparationProfile;
             if (result->profileRoundTrip.isValid()) preparationProfile.start();
             for (auto it = result->messages.cbegin(); it != result->messages.cend(); ++it) {
@@ -2467,6 +2482,7 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
         if (!isCurrentSession(sessionId) ||
             runtime_->controller->agent().activeTurnId(toUtf8(sessionId)) != toUtf8(turnId))
             return;
+        ++runtime_->turnGeneration;
         // 绑定/调度等入口不经过 onSend；由实际受理轮次开启同一等待 UI。
         // 本地 onSend 的即时反馈仍可保留，startPendingThinking 本身去重。
         refreshCompactionNotice(nullptr);
@@ -2536,7 +2552,8 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
                 showQuestion(QString());
             });
     connect(&controller, &AgentController::turnFinished, this, [this](const QString& sessionId) {
-        requestHistoryRead(1, {}, {}, [this, sessionId] {
+        requestHistoryRead(1, {}, {}, [this, sessionId, turn = runtime_->turnGeneration] {
+            if (isCurrentSession(sessionId) && turn != runtime_->turnGeneration) return;
             if (readBelongsToSession(sessionId)) {
                 reconcileQuestion();
                 showQuestion(QString());
@@ -2569,15 +2586,16 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     });
     connect(&controller, &AgentController::turnFailed, this,
             [this](const QString& sessionId, const QString& message) {
-                requestHistoryRead(0, {}, {}, [this, sessionId, message] {
+                // Queue the child error in event order with its text. A deferred control
+                // read must not overwrite a newer report with an earlier turn's failure.
+                if (!isCurrentSession(sessionId)) noteOtherSession(sessionId, message);
+                requestHistoryRead(0, {}, {}, [this, sessionId, message, turn = runtime_->turnGeneration] {
+                    if (isCurrentSession(sessionId) && turn != runtime_->turnGeneration) return;
                     if (readBelongsToSession(sessionId)) {
                         reconcileQuestion();
                         showQuestion(QString());
                     }
-                    if (!isCurrentSession(sessionId)) {
-                        noteOtherSession(sessionId, message);
-                        return;
-                    }
+                    if (!isCurrentSession(sessionId)) return;
                     clearPendingThinking();
                     setRunning(false);
                     refreshTaskEntry();
@@ -2678,20 +2696,17 @@ void AgentChatPanel::receiveStoredToolChange(const QString& sessionId, const QSt
     if (readBelongsToSession(sessionId)) reconcileQuestion();
     if (!isCurrentSession(sessionId)) {
         if (!readBelongsToSession(sessionId)) return;
-        MaiMessage questionMessage;
-        if (readMessage(sessionId, messageId, questionMessage))
-            for (const auto& part : questionMessage.parts)
-                if (fromUtf8(part.id) == partId && appendQuestionPart(sessionId, messageId, part)) {
-                    scrollToBottom();
-                    return;
-                }
+        // 子会话只交付有明确来源的交互。原始命令与输出留在所属页面。
         MaiMessage message;
         if (!readMessage(sessionId, messageId, message)) return;
-        for (const auto& part : message.parts)
-            if (fromUtf8(part.id) == partId && std::holds_alternative<MaiToolPart>(part.body)) {
+        for (const auto& part : message.parts) {
+            if (fromUtf8(part.id) != partId) continue;
+            if (appendQuestionPart(sessionId, messageId, part))
+                scrollToBottom();
+            else if (runtime_->approvalOwners.contains(partId))
                 projectToolPart(sessionId, messageId, part);
-                return;
-            }
+            return;
+        }
         return;
     }
     clearPendingThinking();
@@ -3276,7 +3291,9 @@ void AgentChatPanel::restoreConversationControls(bool activeAssistantHasVisibleA
     // Approval state belongs to Core, never to a retained button. A previously
     // approved card may already say Running when this page is saved, so refresh
     // every recorded owner before restoring authoritative pending permissions.
-    for (auto it = runtime_->approvalOwners.cbegin(); it != runtime_->approvalOwners.cend(); ++it) {
+    // Restoring can retire a child approval whose owner has already finished.
+    const auto approvalOwners = runtime_->approvalOwners;
+    for (auto it = approvalOwners.cbegin(); it != approvalOwners.cend(); ++it) {
         MaiMessage message;
         if (!readMessage(it->first, it->second, message)) continue;
         for (const auto& part : message.parts)
@@ -4437,6 +4454,43 @@ bool AgentChatPanel::refreshModelRetryProgress() {
 void AgentChatPanel::projectToolPart(const QString& owner, const QString& messageId,
                                      const MaiMessagePart& part, bool firstOnly) {
     if (!runtime_->historyRead || !std::holds_alternative<MaiToolPart>(part.body)) return;
+    if (!isCurrentSession(owner)) {
+        // A permission is the only child tool allowed on the parent. Never enumerate
+        // sibling parts or offer tool details once the live permission is gone.
+        const auto id = fromUtf8(part.id);
+        const auto snapshot = runtime_->historyRead->toolSnapshots.constFind(owner + QChar(0x1f) + id);
+        if (!readBelongsToSession(owner) || snapshot == runtime_->historyRead->toolSnapshots.cend() ||
+            !snapshot->permission) {
+            const auto binding = runtime_->messageRows.value(id);
+            if (binding.owner != owner || binding.messageId != messageId) return;
+            runtime_->messageRows.remove(id);
+            runtime_->approvalOwners.remove(id);
+            runtime_->toolDetails.remove(id);
+            runtime_->questionTimeline.remove(id);
+            runtime_->messageItems[messageId].removeAll(id);
+            if (runtime_->messageItems.value(messageId).isEmpty()) {
+                runtime_->messageItems.remove(messageId);
+                runtime_->loadedMessageIds.remove(messageId);
+            }
+            if (binding.row) binding.row->hide();
+            runtime_->view->removeItem(id);
+            return;
+        }
+        auto& detail = runtime_->toolDetails[id];
+        detail.owner = owner;
+        detail.snapshot = *snapshot;
+        ConversationMessageView::Presentation value;
+        value.logicalMessageId = messageId;
+        value.message.id = id;
+        value.message.text = QStringLiteral("子任务审批 · %1").arg(owner);
+        value.permission = snapshot->permission;
+        const auto& tool = std::get<MaiToolPart>(part.body);
+        value.permission->description = fromUtf8(tool.tool) + QLatin1Char('\n') + fromUtf8(tool.input);
+        putSharedMessageRow(id, owner, std::move(value), false);
+        runtime_->questionTimeline[id] = QStringList{id};
+        positionQuestionTranscript();
+        return;
+    }
     MaiMessage message;
     if (!readMessage(owner, messageId, message)) return;
     using Run = QVector<const MaiMessagePart*>;
@@ -4882,11 +4936,21 @@ void AgentChatPanel::appendTextMediaCards(const QString& messageId, const QStrin
 
 void AgentChatPanel::noteOtherSession(const QString& sessionId, const QString& text, const QString& partId) {
     if (!runtime_->historyRead) {
-        // The Controller already retains live deltas. A pending read will apply
-        // its latest full child text; never enqueue one storage read per token.
-        if (runtime_->historyReadInFlight) return;
-        requestHistoryRead(0, {}, {}, [this, sessionId, text, partId] {
-            noteOtherSession(sessionId, text, partId);
+        // A concurrent read may have sampled the children before this delta arrived.
+        // Coalesce deltas by owner, retaining the final tail even after Core clears
+        // its live buffer on idle. The existing history generation cancels the batch.
+        if (runtime_->sessionId.isEmpty()) return;
+        const bool scheduled = !runtime_->pendingChildSummaries.isEmpty();
+        auto& pending = runtime_->pendingChildSummaries[sessionId];
+        if (pending.first != partId || partId.isEmpty()) pending = {partId, {}};
+        pending.second = (pending.second + text).right(4096);
+        if (!pending.second.isEmpty() && pending.second.at(0).isLowSurrogate()) pending.second.remove(0, 1);
+        if (scheduled) return;
+        requestHistoryRead(0, {}, {}, [this] {
+            const auto batch = std::move(runtime_->pendingChildSummaries);
+            runtime_->pendingChildSummaries.clear();
+            for (auto it = batch.cbegin(); it != batch.cend(); ++it)
+                noteOtherSession(it.key(), it->second, it->first);
         });
         return;
     }
@@ -4896,7 +4960,11 @@ void AgentChatPanel::noteOtherSession(const QString& sessionId, const QString& t
 
     SubAgentCard* card = subAgentCardFor(sessionId);
     if (card == nullptr) return;
-    if (!text.isEmpty()) card->appendLatestText(partId, text);
+    if (!text.isEmpty()) {
+        const QString live = runtime_->controller->livePartText(sessionId, partId);
+        if (live.isEmpty()) card->appendLatestText(partId, text);
+        else card->replaceLatestText(partId, live);
+    }
 
     // 状态每次都从核心现取，不在这边推算：多端同时开着的时候，
     // 推算出来的状态会和真实情况岔开。
@@ -4989,6 +5057,7 @@ bool AgentChatPanel::appendQuestionPart(const QString& owner, const QString& mes
     const QString questionItem = partId + QStringLiteral("-question");
     if (owner != runtime_->sessionId) {
         runtime_->projectedQuestionMessages.insert(messageId);
+        text.prepend(QStringLiteral("子任务提问 · %1\n\n").arg(owner));
     }
     ConversationMessageView::Presentation question;
     question.logicalMessageId = messageId;

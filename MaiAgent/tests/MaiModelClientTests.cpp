@@ -820,6 +820,79 @@ void test_final_unterminated_sse_line_is_processed() {
     CHECK(result.error == "last line error");
 }
 
+// HTTP 200 的流错误只按机器码和服务方等待提示分类。普通 HTTP 5xx 另测。
+void test_responses_overload_requires_retry_after() {
+    const auto check = [](const json& event, long expected) {
+        FakeServer fake;
+        fake.script = sse(event);
+        fake.start();
+        MaiModelConfig config;
+        config.baseUrl = fake.base();
+        config.apiKey = "test-key";
+        config.wire = MaiWireApi::Responses;
+        config.maxRetries = 2;
+        MaiModelRequest request;
+        request.model = "glm-5.4";
+        request.callerManagesRetries = true;
+        const std::atomic<bool> cancel{false};
+        MaiStreamSink sink;
+        const auto failure = makeMaiModelClient(config)->stream(request, sink, cancel);
+        CHECK(failure.code() == MaiErrorCode::Protocol);
+        CHECK(fake.requestCount.load() == 1);
+        CHECK(failure.retryAdvice().has_value() == (expected >= 0));
+        if (failure.retryAdvice()) {
+            CHECK(failure.retryAdvice()->retryAfterMs == expected);
+            CHECK(!failure.retryAdvice()->waitForConnection);
+            CHECK(failure.retryAdvice()->maxRetries == 2);
+        }
+    };
+    json error{{"code", "server_is_overloaded"}, {"message", "capacity"}};
+    json event{{"type", "error"}, {"error", error}};
+    check(event, -1);
+    event["headers"] = {{"Retry-After", "3"}};
+    check(event, 3000);
+    event["type"] = "response.error";
+    event["error"]["headers"] = {{"rEtRy-AfTeR", "4"}};
+    check(event, 4000);
+    event["error"]["code"] = "invalid_request";
+    event["error"]["message"] = "Our servers are currently overloaded. Please try again later.";
+    check(event, -1);
+    json failed{{"type", "response.failed"}, {"response", {{"error", error}}}};
+    check(failed, -1);
+    for (auto value : json::array({"-1", "86401", "2.5", "\n5\n", nullptr, false, json::array()})) {
+        failed["response"]["error"]["headers"] = {{"Retry-After", value}};
+        check(failed, -1);
+    }
+    failed["response"]["error"]["headers"] = {{"retry-after", "2"}};
+    check(failed, 2000);
+    // 不让真实 HTTP 调用的重试所有者和上层叠加。耗尽后必须把原错误交给调用者。
+    error["headers"] = {{"Retry-After", "0"}};
+    const auto overload = sse(json{{"type", "response.failed"}, {"response", {{"error", error}}}});
+    for (bool recover : {false, true}) {
+        FakeServer fake;
+        fake.scripts = {overload, recover ? response_text_delta("ok") + kCompleted : overload,
+                        response_text_delta("unexpected") + kCompleted};
+        fake.start();
+        MaiModelConfig config;
+        config.baseUrl = fake.base();
+        config.apiKey = "test-key";
+        config.wire = MaiWireApi::Responses;
+        config.maxRetries = 1;
+        config.retryInitialDelayMs = 1;
+        MaiModelRequest request;
+        request.model = "glm-5.4";
+        MaiStreamSink sink;
+        std::string body;
+        sink.onText = [&](std::string_view text) { body.append(text); };
+        const std::atomic<bool> cancel{false};
+        const auto failure = makeMaiModelClient(config)->stream(request, sink, cancel);
+        CHECK(fake.requestCount.load() == 2);
+        CHECK(bool(failure) == !recover);
+        CHECK(body == (recover ? "ok" : ""));
+        if (!recover) CHECK(failure.message() == "capacity");
+    }
+}
+
 void test_transient_http_failure_retries_before_streaming() {
     FakeServer fake;
     fake.transientFailures = 1;
@@ -4529,6 +4602,10 @@ void test_stream_recovery() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--overload") {
+        test_responses_overload_requires_retry_after();
+        return failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string(argv[1]) == "--retry-backoff") {
         test_retry_backoff_policy();
         return failures == 0 ? 0 : 1;
@@ -4686,6 +4763,7 @@ int main(int argc, char** argv) {
     test_openrouter_402_truncated_reset_response_is_not_retried();
     test_output_token_limit_is_not_reported_as_success();
     test_final_unterminated_sse_line_is_processed();
+    test_responses_overload_requires_retry_after();
     test_transient_http_failure_retries_before_streaming();
     test_responses_item_done_requires_terminal_before_reporting_success();
     test_responses_does_not_release_completed_tools_without_terminal();

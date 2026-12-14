@@ -224,6 +224,12 @@ struct MaiConversationLiveSnapshot {
     MaiConversationActivity activity;
     bool historyReady = true;
 };
+// Admission identifies the receiving turn only. It cannot clear a draft or
+// fabricate a persisted user item when that turn fails before recording input.
+struct MaiConversationInputTurn {
+    std::string requestId;
+    std::string turnId;
+};
 struct MaiConversationInputReceipt {
     std::string requestId;
     std::string messageId;
@@ -243,7 +249,7 @@ using MaiConversationEventBody = std::variant<
     MaiConversationHistoryResult, MaiConversationToolPage, MaiConversationApproval, MaiConversationQuestion,
     MaiConversationQuestionRemoved, MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
     MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved, MaiConversationModelState,
-    MaiConversationPermissionState>;
+    MaiConversationPermissionState, MaiConversationInputTurn>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;
