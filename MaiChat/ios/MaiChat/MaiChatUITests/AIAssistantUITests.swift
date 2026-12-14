@@ -342,18 +342,25 @@ final class AIAssistantUITests: XCTestCase {
 
     @MainActor func testTypedReconnectAndThinkingAreMutuallyExclusive() {
         continueAfterFailure = false
-        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-creator-retry-ui-test"]
+        let app = XCUIApplication(); app.launchArguments = ["--ai-ui-test", "--owned-creator-retry-ui-test", "-maichat.notification-preprompt-dismissed", "YES"]
         app.launch(); defer { app.terminate() }
         let retry = app.descendants(matching: .any)["conversation-model-retry-status"].firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.label.contains("重新连接模型"))
         let thinking = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "正在思考"))
         XCTAssertFalse(thinking.allElementsBoundByIndex.contains(where: { $0.isHittable }))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "retry-only-no-thinking"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["owned-clear-retry"].tap()
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in thinking.allElementsBoundByIndex.contains(where: { $0.isHittable }) }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        let progress = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "正在执行", "任务总耗时")).firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertFalse(thinking.firstMatch.exists)
         XCTAssertFalse(retry.exists)
+        let first = progress.label
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", first), object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 4), .completed)
+        let active = XCTAttachment(screenshot: app.screenshot())
+        active.name = "creator-running-time"; active.lifetime = .keepAlways; add(active)
     }
 
     @MainActor func testFirstHistoryPanBrowsesWithoutLiftingFinger() {
