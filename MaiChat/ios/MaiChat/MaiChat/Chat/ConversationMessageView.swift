@@ -93,7 +93,10 @@ struct ConversationMessageView: View {
                                 .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 7))
                         }.buttonStyle(.plain).disabled(quote.targetID.isEmpty || actions.openQuote == nil)
                     }
-                    if tool != nil {
+                    // MarkdownTrailingDate places each child in a horizontal row.
+                    // An approval has both a command and controls, so it owns its footer.
+                    if case .permission = value.content { content }
+                    else if tool != nil {
                         VStack(alignment: .leading, spacing: 4) {
                             content
                             if let time = value.timestamp {
@@ -196,8 +199,14 @@ struct ConversationMessageView: View {
         case .media(let media): mediaView(media)
         case .tool(let tool): toolView(tool)
         case .permission(let permission):
-            if !value.text.isEmpty { MarkdownLikeText(value.text, bodyFont: ChatTypography.body, assistantTypography: true) }
-            permissionView(permission)
+            VStack(alignment: .leading, spacing: 10) {
+                if !value.text.isEmpty {
+                    MarkdownLikeText(value.text, bodyFont: ChatTypography.body, assistantTypography: true)
+                        .environment(\.wrapApprovalCommands, true)
+                }
+                permissionView(permission, timestamp: value.timestamp)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .activity(let activity):
             HStack(spacing: 8) {
                 if activity.busy { ProgressView() }
@@ -325,7 +334,9 @@ struct ConversationMessageView: View {
         }
     }
 
-    @ViewBuilder private func permissionView(_ permission: ConversationMessagePresentation.Permission) -> some View {
+    @ViewBuilder private func permissionView(_ permission: ConversationMessagePresentation.Permission,
+                                             timestamp: String? = nil) -> some View {
+        let state = permission.state == .available && permissionSent ? .sent : permission.state
         VStack(alignment: .leading, spacing: 9) {
             if !permission.title.isEmpty { Text(permission.title).font(AppTypography.heading) }
             if !permission.summary.isEmpty { Text(permission.summary).font(AppTypography.detail).foregroundStyle(AppAppearance.secondary) }
@@ -341,34 +352,41 @@ struct ConversationMessageView: View {
                         .frame(maxHeight: 180)
                 }
             }
-            switch permission.state {
-            case .sending: Label("审批选择正在发送…", systemImage: "clock.arrow.circlepath")
-            case .sent: Label("审批选择已发送", systemImage: "checkmark.circle.fill")
-            case .resolved: Label("审批已处理", systemImage: "checkmark.circle.fill")
-            case .declined: Label("审批已自动拒绝", systemImage: "xmark.circle.fill")
-            case .available:
-                if permissionSent { Label("审批选择已发送", systemImage: "checkmark.circle.fill") }
-                else {
-                    ForEach(permission.choices) { choice in
-                        Button {
-                            guard actions.isCurrent(), permissionPending == nil, let decide = actions.decidePermission else { return }
-                            permissionPending = choice.id
-                            let generation = bindingGeneration
-                            Task { @MainActor in
-                                let sent = await decide(permission.targetID, choice.id)
-                                guard generation == bindingGeneration, actions.isCurrent() else { return }
-                                permissionPending = nil; permissionSent = sent
-                            }
-                        } label: {
-                            HStack {
-                                if permissionPending == choice.id { ProgressView() }
-                                Text(choice.title).font(AppTypography.detail.weight(.semibold)); Spacer()
-                            }.padding(.horizontal, 12).frame(height: 40)
-                                .foregroundStyle(choice.kind == .reject ? AppAppearance.danger : AppAppearance.onAccent)
-                                .background(choice.kind == .reject ? Color.clear : choice.kind == .remember ? AppAppearance.success : AppAppearance.accent,
-                                            in: RoundedRectangle(cornerRadius: 9))
-                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(choice.kind == .reject ? AppAppearance.danger : .clear, lineWidth: 1))
-                        }.buttonStyle(.plain).disabled(permissionPending != nil || actions.decidePermission == nil)
+            if state == .available {
+                ForEach(permission.choices) { choice in
+                    Button {
+                        guard actions.isCurrent(), permissionPending == nil, let decide = actions.decidePermission else { return }
+                        permissionPending = choice.id
+                        let generation = bindingGeneration
+                        Task { @MainActor in
+                            let sent = await decide(permission.targetID, choice.id)
+                            guard generation == bindingGeneration, actions.isCurrent() else { return }
+                            permissionPending = nil; permissionSent = sent
+                        }
+                    } label: {
+                        HStack {
+                            if permissionPending == choice.id { ProgressView() }
+                            Text(choice.title).font(AppTypography.detail.weight(.semibold)); Spacer()
+                        }.padding(.horizontal, 12).frame(minHeight: 44)
+                            .foregroundStyle(choice.kind == .reject ? AppAppearance.danger : AppAppearance.onAccent)
+                            .background(choice.kind == .reject ? Color.clear : choice.kind == .remember ? AppAppearance.success : AppAppearance.accent,
+                                        in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(choice.kind == .reject ? AppAppearance.danger : .clear, lineWidth: 1))
+                    }.buttonStyle(.plain).disabled(permissionPending != nil || actions.decidePermission == nil)
+                }
+            }
+            if state != .available || timestamp != nil {
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
+                    switch state {
+                    case .sending: Label("审批选择正在发送…", systemImage: "clock.arrow.circlepath")
+                    case .sent: Label("审批选择已发送", systemImage: "checkmark.circle.fill")
+                    case .resolved: Label("审批已处理", systemImage: "checkmark.circle.fill")
+                    case .declined: Label("审批已自动拒绝", systemImage: "xmark.circle.fill")
+                    case .available: EmptyView()
+                    }
+                    if let timestamp {
+                        Spacer(minLength: 0)
+                        Text(timestamp).foregroundStyle(RemoteIMStyle.textSecondary).fixedSize()
                     }
                 }
             }

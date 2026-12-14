@@ -942,6 +942,8 @@ private struct MaiChatSimulatorUITestEntry: View {
                 OwnedCreatorStatusUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--owned-local-history-navigation-ui-test") {
                 OwnedLocalHistoryNavigationUITestRoot()
+            } else if ProcessInfo.processInfo.arguments.contains("--im-approval-layout-ui-test") {
+                ApprovalLayoutUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--common-message-audio-ui-test") {
                 ConversationAudioUITestRoot()
             } else if ProcessInfo.processInfo.arguments.contains("--im-message-retry-ui-test") {

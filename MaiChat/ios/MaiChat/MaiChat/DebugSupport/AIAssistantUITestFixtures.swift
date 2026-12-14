@@ -1014,6 +1014,40 @@ enum ConversationAudioUITestAsset {
     }
 }
 
+// Simulate only the approval state transition. No SDK command is emitted.
+struct ApprovalLayoutUITestRoot: View {
+    @State private var resolved = false
+    @State private var tool = ConversationToolCardState()
+    var body: some View {
+        let body = """
+        请求执行一条命令
+
+        工作目录：/Users/test/MaiChat
+
+        申请原因：核对本次构建产生的临时文件，检查测试样本和构建结果。
+
+        ```
+        echo check-build .cache/host-connector-test/output .cache/host-connector-test/temporary FINAL_MARKER
+        ```
+        """
+        let permission = ConversationMessagePresentation.Permission(targetID: "fixture", choices: [
+            .init(id: "once", title: "同意", kind: .approve),
+            .init(id: "remember", title: "同意并记住", kind: .remember),
+            .init(id: "reject", title: "拒绝", kind: .reject)
+        ], state: resolved ? .resolved : .available)
+        var actions = ConversationMessageActions(bindingID: "fixture", isCurrent: { true })
+        actions.decidePermission = { target, choice in
+            resolved = target == "fixture" && choice == "remember"
+            return resolved
+        }
+        return ScrollView {
+            ConversationMessageView(value: .init(id: "approval", messageID: "fixture", outgoing: false,
+                text: body, timestamp: "22:20", content: .permission(permission)), actions: actions, toolState: $tool)
+                .padding(.horizontal, MessageBubbleMetrics.horizontalInset)
+        }
+    }
+}
+
 struct ConversationAudioUITestRoot: View {
     @State private var owner = "A"
     @State private var epoch = 0

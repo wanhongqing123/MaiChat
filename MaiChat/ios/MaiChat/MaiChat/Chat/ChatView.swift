@@ -5041,6 +5041,19 @@ enum MarkdownPreparation {
 }
 
 
+// Soft wrap only approval commands. Keep the source string and the ordinary
+// Markdown code scroller unchanged for copy and code browsing.
+private struct WrapApprovalCommandsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var wrapApprovalCommands: Bool {
+        get { self[WrapApprovalCommandsKey.self] }
+        set { self[WrapApprovalCommandsKey.self] = newValue }
+    }
+}
+
 private struct MarkdownAssistantTypographyKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -5333,6 +5346,7 @@ private struct MarkdownListView: View {
 }
 
 private struct MarkdownCodeBlock: View {
+    @Environment(\.wrapApprovalCommands) private var wrapsCommand
     let language: String
     let code: String
     let lineCount: Int
@@ -5376,14 +5390,18 @@ private struct MarkdownCodeBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AppAppearance.tableHeader)
 
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(displayCode.isEmpty ? " " : displayCode)
-                    .font(MarkdownCodeTypography.font(size: AppTypography.uiFont(.detail).pointSize))
-                    .lineSpacing(4)
-                    .foregroundStyle(RemoteIMStyle.textPrimary)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .padding(12)
-            }.accessibilityIdentifier("markdown-code-scroll")
+            let source = Text(verbatim: displayCode.isEmpty ? " " : displayCode)
+                .font(MarkdownCodeTypography.font(size: AppTypography.uiFont(.detail).pointSize))
+                .lineSpacing(4)
+                .foregroundStyle(RemoteIMStyle.textPrimary)
+                .fixedSize(horizontal: !wrapsCommand, vertical: true)
+                .padding(12)
+            if wrapsCommand {
+                source.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: true) { source }
+                    .accessibilityIdentifier("markdown-code-scroll")
+            }
         }
         .background(AppAppearance.codeBackground)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

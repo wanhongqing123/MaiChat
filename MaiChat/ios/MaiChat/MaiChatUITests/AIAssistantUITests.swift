@@ -182,6 +182,48 @@ final class AIAssistantUITests: XCTestCase {
         shot.name = "shared-audio-real-native-resume"; shot.lifetime = .keepAlways; add(shot)
     }
 
+    @MainActor func testApprovalUsesFullMessageWidth() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--im-approval-layout-ui-test"]
+        app.launch()
+        defer { app.terminate() }
+        let copy = app.buttons["markdown-code-copy"].firstMatch
+        let remember = app.buttons["同意并记住"].firstMatch
+        func capture(_ state: String) {
+            let evidence = XCTAttachment(screenshot: app.screenshot())
+            evidence.name = "approval-" + state
+            evidence.lifetime = .keepAlways
+            add(evidence)
+        }
+        guard copy.waitForExistence(timeout: 10), remember.waitForExistence(timeout: 5) else {
+            capture("missing")
+            return XCTFail("Missing approval controls")
+        }
+        let command = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "FINAL_MARKER")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.scrollViews["markdown-code-scroll"].exists)
+        XCTAssertLessThanOrEqual(command.frame.maxX, app.frame.maxX)
+        XCTAssertGreaterThan(command.frame.height, 32)
+        capture("pending")
+        let edge = app.frame.maxX - 60
+        XCTAssertGreaterThan(copy.frame.maxX, edge)
+        XCTAssertGreaterThan(remember.frame.minY, command.frame.maxY)
+        for name in ["同意", "同意并记住", "拒绝"] {
+            let choice = app.buttons[name].firstMatch
+            XCTAssertTrue(choice.isHittable)
+            XCTAssertGreaterThan(choice.frame.width, app.frame.width * 0.75)
+        }
+        remember.tap()
+        let status = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "审批已处理")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        capture("resolved")
+        XCTAssertFalse(remember.exists)
+        XCTAssertGreaterThan(copy.frame.maxX, edge)
+        XCTAssertGreaterThan(status.frame.minY, command.frame.maxY)
+        XCTAssertTrue(app.staticTexts["22:20"].exists)
+        XCTAssertTrue(copy.isHittable)
+    }
+
     @MainActor func testSharedCodeHorizontalScrollKeepsCopyHeaderInPlace() {
         continueAfterFailure = false
         let app = XCUIApplication()
