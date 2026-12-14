@@ -541,6 +541,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         }
     });
     int localDeletions = 0;
+    // MSVC cannot capture localSync in its own initializer. Bind the
+    // loopback receiver after construction, before starting the coordinator.
+    DesktopSessionSyncCoordinator* receiver = nullptr;
     DesktopSessionSyncCoordinator localSync(
         [&](const QString& path, const QString&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/room-delete") ++localDeletions;
@@ -549,8 +552,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 const auto action = body.value("payload").toObject().value("action").toString();
                 QCOMPARE(action, tool.mid(QString("maichat_remote_").size()));
                 QCOMPARE(body.value("to_login_session_id").toString(), QString("owned-desktop-login"));
-                QTimer::singleShot(0, &localSync, [&, command] {
-                    localSync.acceptInbox({QJsonObject{{"id",7},{"kind","event"},{"session_id","session_lifecycle"},
+                QTimer::singleShot(0, receiver, [receiver, command, remoteId] {
+                    receiver->acceptInbox({QJsonObject{{"id",7},{"kind","event"},{"session_id","session_lifecycle"},
                         {"from_slot","windows"},{"from_login_session_id","owned-desktop-login"},
                         {"payload",QJsonObject{{"type","command_result"},{"command_id",command},
                             {"result",QJsonObject{{"ok",true},{"session_id",remoteId}}}}}}});
@@ -558,6 +561,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             }
             done({{"login_session_id","owned-login"}}, {});
         }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
+    receiver = &localSync;
     DesktopCodexImBridge* bindings = nullptr;
     if (management) {
         bindings = new DesktopCodexImBridge(*fixture.app, *backend, [&] { return &localSync; });
