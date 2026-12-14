@@ -57,9 +57,10 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
 }
 } // namespace
 
-HostCodexSource::HostCodexSource(QString account) : account_(std::move(account)) {
-    connect(&transport_, &HostCodexTransport::closed, this, &HostCodexSource::reset);
-    connect(&transport_, &HostCodexTransport::message, this, &HostCodexSource::receive);
+HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
+    : QObject(parent), account_(std::move(account)) {
+    connect(&transport_, &HostCodexTransport::closed, this, &HostCodexConnection::reset);
+    connect(&transport_, &HostCodexTransport::message, this, &HostCodexConnection::receive);
     connect(&transport_, &HostCodexTransport::connected, this, [this] {
         rpc("initialize", {{"clientInfo", QJsonObject{{"name", "maichat_connector"}, {"version", "1.0.0"}}}},
             [this](const QJsonObject&, bool ok) {
@@ -80,14 +81,17 @@ HostCodexSource::HostCodexSource(QString account) : account_(std::move(account))
                             choice.efforts.push_back(bytes(value(level.toObject(), "reasoningEffort")));
                         if (!choice.id.empty()) models_.push_back(std::move(choice));
                     }
-                    publish(capabilities());
-                    publishModels();
+                    const auto open = sources_.values();
+                    for (const auto& src : open) {
+                        src->publish(src->capabilities());
+                        src->publishModels();
+                    }
                 });
             });
     });
 }
 
-void HostCodexSource::connectHost(const QString& program, bool attach, const QString& socket) {
+void HostCodexConnection::connectHost(const QString& program, bool attach, const QString& socket) {
     if (ready_ || account_.isEmpty()) return;
     const auto token = ++generation_;
     transport_.start(program, attach, socket);
@@ -95,20 +99,22 @@ void HostCodexSource::connectHost(const QString& program, bool attach, const QSt
         if (!ready_ && generation_ == token) reset(tr("连接超时，请检查 Codex 后台或改用本机模式"));
     });
 }
-void HostCodexSource::disconnectHost() { reset(tr("未连接")); }
-void HostCodexSource::reset(const QString& reason) {
+void HostCodexConnection::disconnectHost() { reset(tr("未连接")); }
+void HostCodexConnection::reset(const QString& reason) {
     transport_.stop();
-    close();
+    ++generation_;
+    for (const auto& src : std::as_const(sources_)) {
+        src->close();
+        src->connection_.clear();
+    }
+    sources_.clear();
     requests_.clear();
     models_.clear();
     selecting_ = ready_ = false;
-    thread_.clear();
-    model_.clear();
-    effort_.clear();
     emit connectedChanged(false, reason);
 }
 
-void HostCodexSource::rpc(const QString& method, QJsonObject params, Reply reply) {
+void HostCodexConnection::rpc(const QString& method, QJsonObject params, Reply reply) {
     const auto id = QString::number(++serial_);
     if (requests_.size() >= 64 || !transport_.send({{"id", id}, {"method", method}, {"params", params}}))
         return reply({}, false);
@@ -118,7 +124,7 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, Reply reply
     });
 }
 
-void HostCodexSource::refresh(const QString& cursor) {
+void HostCodexConnection::refresh(const QString& cursor) {
     if (!ready_) return;
     QJsonObject params{{"limit", 50}, {"modelProviders", QJsonArray{}}};
     if (!cursor.isEmpty()) params.insert("cursor", cursor);
@@ -130,49 +136,112 @@ void HostCodexSource::refresh(const QString& cursor) {
     });
 }
 
-void HostCodexSource::selectThread(const QString& id) {
-    if (!id.isEmpty() && id != thread_) begin("thread/resume", {{"threadId", id}, {"excludeTurns", true}});
+void HostCodexConnection::selectThread(const QString& id) {
+    if (id.isEmpty() || !ready_ || selecting_) return;
+    if (sources_.contains(id)) return emit selected(id, {});
+    begin("thread/resume", {{"threadId", id}, {"excludeTurns", true}});
 }
-void HostCodexSource::createThread(const QString& dir) {
+void HostCodexConnection::createThread(const QString& dir) {
     if (QDir::isAbsolutePath(dir) && QDir(dir).exists()) begin("thread/start", {{"cwd", dir}});
 }
 
-void HostCodexSource::begin(QString method, const QJsonObject& params) {
-    if (!ready_ || selecting_ || !turn_.isEmpty() || !pendingInput_.isEmpty()) return;
+void HostCodexConnection::begin(QString method, const QJsonObject& params) {
+    if (!ready_ || selecting_) return;
     selecting_ = true;
-    emit busyChanged(true);
+    emit openingChanged(true);
     rpc(method, params, [this, params](const QJsonObject& r, bool ok) {
         selecting_ = false;
-        emit busyChanged(false);
+        emit openingChanged(false);
         const auto row = r["thread"].toObject();
         const auto id = value(row, "id");
         if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id))
             return emit notice(tr("未能打开该会话。若其他 Codex 正在使用它，请连接对应后台。"));
-        if (!thread_.isEmpty() && thread_ != id) rpc("thread/unsubscribe", {{"threadId", thread_}}, [](auto, bool) {});
-        fresh_ = !params.contains("threadId");
-        thread_ = id;
-        model_ = value(r, "model");
-        effort_ = value(r, "reasoningEffort");
+        if (!sources_.contains(id)) {
+            sources_.insert(
+                id, std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, r, !params.contains("threadId"))));
+        }
         emit selected(id, title(row));
     });
 }
 
+bool HostCodexConnection::hasActiveThreads() const {
+    for (const auto& src : sources_)
+        if (src->busy()) return true;
+    return false;
+}
+
+bool HostCodexConnection::releaseIdleThread(const QString& id) {
+    const auto src = source(id);
+    if (!src || src->busy() || src->fresh_) return false;
+    src->close();
+    src->connection_.clear();
+    sources_.remove(id);
+    rpc("thread/unsubscribe", {{"threadId", id}}, [](auto, bool) {});
+    return true;
+}
+
+void HostCodexConnection::receive(const QJsonObject& msg) {
+    if (msg.contains("id") && !msg.contains("method")) {
+        if (auto reply = requests_.take(value(msg, "id"))) reply(msg["result"].toObject(), msg.contains("result"));
+        return;
+    }
+    const auto id = value(msg["params"].toObject(), "threadId");
+    if (auto src = source(id)) {
+        if (msg.contains("id"))
+            src->approval(msg);
+        else
+            src->receive(msg);
+    } else if (msg.contains("id")) {
+        // Do not offer an unrelated request to the currently selected thread.
+        transport_.send(
+            {{"id", msg["id"]}, {"error", QJsonObject{{"code", -32601}, {"message", "Unsupported host request"}}}});
+    }
+}
+
+HostCodexSource::HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings,
+                                 bool fresh)
+    : connection_(connection), thread_(std::move(thread)), model_(value(settings, "model")),
+      effort_(value(settings, "reasoningEffort")), fresh_(fresh),
+      needsTitle_(fresh && title(settings["thread"].toObject()).isEmpty()) {}
+
+void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexConnection::Reply reply) {
+    // A catalog eviction or disconnect invalidates any in-flight history reply.
+    connection_->rpc(method, std::move(params),
+                     [self = QPointer<HostCodexSource>(this), token = generation_,
+                      reply = std::move(reply)](const QJsonObject& r, bool ok) {
+                         if (self && self->connection_ && self->generation_ == token) reply(r, ok);
+                     });
+}
+bool HostCodexSource::busy() const { return !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
+QString HostCodexSource::statusText() const {
+    if (!questions_.isEmpty()) return tr("等待回答");
+    if (!approvals_.isEmpty()) return tr("等待审批");
+    if (!turn_.isEmpty()) return tr("执行中");
+    if (!pendingInput_.isEmpty()) return tr("发送中");
+    return outcome_;
+}
+void HostCodexSource::changed() {
+    if (connection_) emit connection_->statusChanged(thread_);
+}
+
 MaiConversationCapabilities HostCodexSource::capabilities() const {
     MaiConversationCapabilities caps;
-    caps.send = caps.interrupt = caps.history = caps.approvals = ready_;
-    caps.questions = ready_;
-    caps.modelSelection = ready_ && !models_.empty();
+    caps.send = caps.interrupt = caps.history = caps.approvals = connection_ && connection_->ready_;
+    caps.questions = connection_ && connection_->ready_;
+    caps.modelSelection = connection_ && !connection_->models_.empty();
     return caps;
 }
 void HostCodexSource::publish(MaiConversationEventBody body) {
     if (handler_) handler_({scope_, ++sequence_, std::move(body)});
 }
 void HostCodexSource::publishModels(const std::string& request) {
-    if (!models_.empty()) publish(MaiConversationModelState{request, bytes(model_), bytes(effort_), models_});
+    if (connection_ && !connection_->models_.empty())
+        publish(MaiConversationModelState{request, bytes(model_), bytes(effort_), connection_->models_});
 }
 void HostCodexSource::open(const MaiConversationScope& scope, EventHandler handler) {
-    if (!ready_ || scope.identity.backendId != "host-codex" || scope.identity.accountId != bytes(account_) ||
-        thread_.isEmpty() || scope.identity.conversationId != bytes(thread_))
+    if (!connection_ || !connection_->ready_ || scope.identity.backendId != "host-codex" ||
+        scope.identity.accountId != bytes(connection_->account_) || thread_.isEmpty() ||
+        scope.identity.conversationId != bytes(thread_))
         return;
     scope_ = scope;
     sequence_ = 0;
@@ -191,14 +260,17 @@ void HostCodexSource::close() {
 }
 void HostCodexSource::failure(const std::string& request, const QString& message) {
     publish(MaiConversationFailure{request, "host_codex_failed", bytes(message)});
-    emit notice(message);
+    notice_ = message;
+    changed();
 }
 void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     ++turnRevision_;
+    outcome_.clear();
     fresh_ = false;
     turn_ = id;
     publish(MaiConversationActivity{bytes(id), true, started});
-    emit busyChanged(true);
+    notice_.clear();
+    changed();
 }
 void HostCodexSource::history(const MaiConversationCommand& command, const MaiConversationHistoryRead& read) {
     // Codex materializes the turn store on first input. Querying an empty
@@ -207,9 +279,8 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
     QJsonObject params{{"threadId", thread_}, {"limit", 20}, {"itemsView", "full"}, {"sortDirection", "desc"}};
     if (!read.cursor.empty()) params.insert("cursor", text(read.cursor));
     rpc("thread/turns/list", params,
-        [this, request = command.requestId, token = generation_, first = read.cursor.empty(),
-         revision = turnRevision_](const QJsonObject& r, bool ok) {
-            if (token != generation_) return;
+        [this, request = command.requestId, first = read.cursor.empty(), revision = turnRevision_](const QJsonObject& r,
+                                                                                                   bool ok) {
             if (!ok) return failure(request, tr("读取历史失败，请确认 Codex 支持会话分页"));
             MaiConversationHistoryResult page;
             page.requestId = request;
@@ -236,18 +307,20 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
 
 void HostCodexSource::dispatch(MaiConversationCommand cmd) {
     const auto& incoming = cmd.scope.identity;
-    if (!handler_ || cmd.scope.generation != scope_.generation || incoming.backendId != scope_.identity.backendId ||
-        incoming.accountId != scope_.identity.accountId || incoming.conversationId != scope_.identity.conversationId)
+    if (!connection_ || !handler_ || cmd.scope.generation != scope_.generation ||
+        incoming.backendId != scope_.identity.backendId || incoming.accountId != scope_.identity.accountId ||
+        incoming.conversationId != scope_.identity.conversationId)
         return;
     const auto request = cmd.requestId;
     if (auto* read = std::get_if<MaiConversationHistoryRead>(&cmd.body)) return history(cmd, *read);
     if (auto* send = std::get_if<MaiConversationSend>(&cmd.body)) {
-        if (selecting_ || !pendingInput_.isEmpty() || send->text.empty() || !send->attachmentIds.empty() ||
+        if (!pendingInput_.isEmpty() || send->text.empty() || !send->attachmentIds.empty() ||
             !send->quotedMessageId.empty())
             return failure(request, tr("当前会话暂时无法发送"));
         const bool steer = !turn_.isEmpty();
         pendingInput_ = text(request);
-        emit busyChanged(true);
+        notice_.clear();
+        changed();
         QJsonObject p{{"threadId", thread_},
                       {"clientUserMessageId", pendingInput_},
                       {"input", QJsonArray{QJsonObject{{"type", "text"}, {"text", text(send->text)}}}}};
@@ -257,33 +330,31 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
             if (!model_.isEmpty()) p["model"] = model_;
             if (!effort_.isEmpty()) p["effort"] = effort_;
         }
-        rpc(steer ? "turn/steer" : "turn/start", p,
-            [this, token = generation_, request, steer](const QJsonObject& r, bool ok) {
-                if (token != generation_ || pendingInput_ != text(request)) return;
-                const auto id = steer ? value(r, "turnId") : value(r["turn"].toObject(), "id");
-                if (!ok || id.isEmpty()) {
-                    pendingInput_.clear();
-                    emit busyChanged(!turn_.isEmpty());
-                    return failure(request, tr("未收到 Codex 输入确认，请检查宿主机登录和会话状态"));
-                }
-                publish(MaiConversationInputTurn{request, bytes(id)});
-            });
+        rpc(steer ? "turn/steer" : "turn/start", p, [this, request, steer](const QJsonObject& r, bool ok) {
+            if (pendingInput_ != text(request)) return;
+            const auto id = steer ? value(r, "turnId") : value(r["turn"].toObject(), "id");
+            if (!ok || id.isEmpty()) {
+                pendingInput_.clear();
+                outcome_ = tr("发送失败");
+                return failure(request, tr("未收到 Codex 输入确认，请检查宿主机登录和会话状态"));
+            }
+            publish(MaiConversationInputTurn{request, bytes(id)});
+        });
         return;
     }
     if (auto* stop = std::get_if<MaiConversationInterrupt>(&cmd.body)) {
         if (turn_.isEmpty() || (!stop->turnId.empty() && text(stop->turnId) != turn_))
             return failure(request, tr("当前任务已变化"));
-        rpc("turn/interrupt", {{"threadId", thread_}, {"turnId", turn_}},
-            [this, token = generation_, request](auto, bool ok) {
-                if (!ok && token == generation_) failure(request, tr("无法停止该任务"));
-            });
+        rpc("turn/interrupt", {{"threadId", thread_}, {"turnId", turn_}}, [this, request](auto, bool ok) {
+            if (!ok) failure(request, tr("无法停止该任务"));
+        });
         return;
     }
     if (auto* select = std::get_if<MaiConversationModelSelect>(&cmd.body)) {
-        const auto found =
-            std::find_if(models_.begin(), models_.end(), [&](const auto& m) { return m.id == select->modelId; });
+        const auto found = std::find_if(connection_->models_.begin(), connection_->models_.end(),
+                                        [&](const auto& m) { return m.id == select->modelId; });
         const auto effort = select->effort.value_or("");
-        if (found == models_.end() || selecting_ || !turn_.isEmpty() || !pendingInput_.isEmpty() ||
+        if (found == connection_->models_.end() || !turn_.isEmpty() || !pendingInput_.isEmpty() ||
             (!effort.empty() &&
              std::find(found->efforts.begin(), found->efforts.end(), effort) == found->efforts.end()))
             return failure(request, tr("所选模型或思考强度不可用"));
@@ -304,10 +375,12 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
                 fields.append(text(a));
             answers.insert(ids[i], QJsonObject{{"answers", fields}});
         }
-        if (!transport_.send({{"id", approvals_.value(ticket)}, {"result", QJsonObject{{"answers", answers}}}}))
+        if (!connection_->transport_.send(
+                {{"id", approvals_.value(ticket)}, {"result", QJsonObject{{"answers", answers}}}}))
             return failure(request, tr("回答发送失败"));
         approvals_.remove(ticket);
         questions_.remove(ticket);
+        changed();
         publish(MaiConversationQuestionRemoved{answer->questionId});
         return;
     }
@@ -316,10 +389,11 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         if (questions_.contains(ticket) || !approvals_.contains(ticket) ||
             (answer->choiceKey != "accept" && answer->choiceKey != "decline"))
             return failure(request, tr("审批已过期"));
-        if (!transport_.send(
+        if (!connection_->transport_.send(
                 {{"id", approvals_[ticket]}, {"result", QJsonObject{{"decision", text(answer->choiceKey)}}}}))
             return failure(request, tr("审批发送失败"));
         approvals_.remove(ticket);
+        changed();
         publish(MaiConversationApprovalRemoved{answer->permissionId});
         return;
     }
@@ -337,9 +411,12 @@ void HostCodexSource::approval(const QJsonObject& msg) {
     // operation. Unsupported requests get a terminal error, never consent.
     if (!handler_ || (!command && !file && !ask) || thread_.isEmpty() || value(p, "threadId") != thread_ ||
         turn_.isEmpty() || value(p, "turnId") != turn_ || approvals_.size() >= 32) {
-        transport_.send(
+        connection_->transport_.send(
             {{"id", msg["id"]}, {"error", QJsonObject{{"code", -32601}, {"message", "Unsupported host request"}}}});
-        if (thread_ == value(p, "threadId")) emit notice(tr("当前请求类型暂不支持，请在宿主机检查"));
+        if (thread_ == value(p, "threadId")) {
+            notice_ = tr("当前请求类型暂不支持，请在宿主机检查");
+            changed();
+        }
         return;
     }
     const auto ticket = uuid();
@@ -365,6 +442,7 @@ void HostCodexSource::approval(const QJsonObject& msg) {
             questions_[ticket].push_back(text(input.id));
             q.fields.push_back(std::move(input));
         }
+        changed();
         publish(std::move(q));
         return;
     }
@@ -377,15 +455,11 @@ void HostCodexSource::approval(const QJsonObject& msg) {
     a.summary = bytes(value(p, "cwd") + "\n" + value(p, "command") + "\n" + value(p, "reason"));
     a.choices = {{"accept", bytes(tr("允许一次")), MaiConversationPermissionChoiceKind::Approve},
                  {"decline", bytes(tr("拒绝")), MaiConversationPermissionChoiceKind::Reject}};
+    changed();
     publish(std::move(a));
 }
 
 void HostCodexSource::receive(const QJsonObject& msg) {
-    if (msg.contains("id")) {
-        if (msg.contains("method")) return approval(msg);
-        if (auto reply = requests_.take(value(msg, "id"))) reply(msg["result"].toObject(), msg.contains("result"));
-        return;
-    }
     const auto p = msg["params"].toObject();
     if (!handler_ || value(p, "threadId") != thread_ || thread_.isEmpty()) return;
     const auto method = value(msg, "method");
@@ -411,8 +485,18 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                                                           : MaiConversationTurnState::Failed;
         publish(MaiConversationTurnOutcome{bytes(finished), state,
                                            state == MaiConversationTurnState::Failed ? "model_request_failed" : ""});
-        emit busyChanged(false);
-        refresh();
+        outcome_ = state == MaiConversationTurnState::Completed  ? tr("已完成")
+                   : state == MaiConversationTurnState::Canceled ? tr("已停止")
+                                                                 : tr("失败");
+        changed();
+        // Do not reset the foreground catalog or its pagination when a
+        // background turn ends. Name changes arrive on this same subscription.
+    } else if (method == "thread/name/updated") {
+        const auto name = value(p, "threadName").simplified().left(120);
+        if (!name.isEmpty()) {
+            needsTitle_ = false;
+            emit connection_->titleChanged(thread_, name);
+        }
     } else if (method == "serverRequest/resolved") {
         const auto ticket = approvals_.key(p["requestId"]);
         if (!ticket.isEmpty()) {
@@ -421,6 +505,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                 publish(MaiConversationQuestionRemoved{bytes(ticket)});
             else
                 publish(MaiConversationApprovalRemoved{bytes(ticket)});
+            changed();
         }
     } else if (method == "item/started" || method == "item/completed") {
         const auto item = p["item"].toObject();
@@ -433,6 +518,13 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         else
             liveItems_.remove(value(item, "id"));
         if (row->role == MaiConversationRole::User && !pendingInput_.isEmpty() && item["clientId"] == pendingInput_) {
+            if (needsTitle_ && !row->parts.empty()) {
+                // Give simultaneous new threads distinct labels as soon as
+                // their first user items are confirmed by the host.
+                const auto preview = text(row->parts.front().text).simplified().left(96);
+                if (!preview.isEmpty()) emit connection_->titleChanged(thread_, preview);
+                needsTitle_ = false;
+            }
             publish(MaiConversationInputReceipt{bytes(std::exchange(pendingInput_, {})), row->id});
         }
         publish(std::move(*row));

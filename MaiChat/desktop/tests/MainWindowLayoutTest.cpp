@@ -2792,8 +2792,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         panel->findChild<QLineEdit*>("hostCodexProgram")->setText(fixture);
         start->click();
         auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
-        QTRY_COMPARE(list->count(), 1);
+        QTRY_COMPARE(list->count(), 2);
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
+        QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
         QTRY_COMPARE(view->identity().conversationId, std::string("host-thread"));
         auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
@@ -2803,7 +2804,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY(send->isEnabled());
         send->click();
         QTRY_VERIFY(editor->toPlainText().isEmpty());
-        QTRY_VERIFY(!list->isEnabled());
+        // A pending approval belongs to its thread. It must not lock the
+        // navigation rail or prevent starting another independent conversation.
+        QVERIFY(list->isEnabled());
+        QVERIFY(panel->findChild<QPushButton*>("hostCodexNew")->isEnabled());
         QTest::qWait(150);
         auto* retry = view->findChild<QPushButton*>("conversationLoadEarlier");
         QVERIFY(retry && !retry->isVisible());
@@ -2825,6 +2829,54 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QVERIFY(viewport->rect().contains(bounds));
             QCOMPARE(viewport->childAt(bounds.center()), button);
         }
+        // Hold A on a permission, send B, refresh the catalog and switch
+        // back. A's draft and approval must still belong to the original view.
+        QTRY_VERIFY(list->item(0)->text().contains("等待审批"));
+        editor->setPlainText("A draft");
+        const auto clickThread = [list](int row) {
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
+        };
+        clickThread(1);
+        QTRY_VERIFY(!view->isVisible());
+        ConversationSourceView* second = nullptr;
+        for (auto* v : panel->findChildren<ConversationSourceView*>())
+            if (v->isVisible()) second = v;
+        QVERIFY(second && second != view);
+        QCOMPARE(second->identity().conversationId, std::string("second-thread"));
+        auto* next = second->findChild<ComposerTextEdit*>("conversationSourceComposer");
+        QVERIFY(next && next->toPlainText().isEmpty());
+        next->setPlainText("B input");
+        auto* submit = second->findChild<QPushButton*>("conversationSourceSend");
+        QTRY_VERIFY(submit->isEnabled());
+        submit->click();
+        QTRY_VERIFY(list->item(1)->text().contains("等待审批"));
+        QTRY_VERIFY(next->toPlainText().isEmpty());
+        QVERIFY(!reject->isVisible());
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".parallel.png"));
+        auto* refresh = panel->findChild<QPushButton*>("hostCodexRefresh");
+        QVERIFY(refresh);
+        refresh->click();
+        clickThread(0);
+        QTRY_VERIFY(view->isVisible() && reject->isVisible());
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
+        clickThread(1);
+        QTRY_VERIFY(second->isVisible());
+        QPushButton* stop = nullptr;
+        for (auto* button : second->findChildren<QPushButton*>())
+            if (button->accessibleName() == "停止当前任务") stop = button;
+        QVERIFY(stop && stop->isVisible() && stop->isEnabled());
+        stop->click();
+        QTRY_VERIFY(list->item(1)->text().contains("已停止"));
+        QVERIFY(list->item(0)->text().contains("等待审批"));
+        clickThread(0);
+        QTRY_VERIFY(reject->isVisible());
+        auto* approve = view->findChild<QPushButton*>("approvalApproveOnceButton");
+        QVERIFY(approve && approve->isEnabled());
+        approve->click();
+        QTRY_VERIFY(list->item(0)->text().contains("已完成"));
+        QVERIFY(list->item(1)->text().contains("已停止"));
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));

@@ -11,7 +11,7 @@ import threading
 import time
 
 
-def run(test, codex, attach):
+def run(test, codex, attach, parallel):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         home = root / "host"
@@ -24,7 +24,10 @@ def run(test, codex, attach):
             def do_POST(self):
                 if self.path != "/v1/responses":
                     return self.send_error(404)
-                self.rfile.read(int(self.headers.get("content-length", "0")))
+                body = self.rfile.read(int(self.headers.get("content-length", "0")))
+                second = parallel and b"owned-concurrent-B" in body
+                if parallel and ((b"owned-concurrent-A" in body) == second):
+                    return self.send_error(400)  # Mixed or missing thread input
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -36,14 +39,14 @@ def run(test, codex, attach):
 
                 emit("response.created", response={"id": "owned"})
                 (home / "started").touch()
-                if attach:
+                if attach or (parallel and not second):
                     for _ in range(400):
                         if (home / "release").exists():
                             break
                         time.sleep(0.05)
                 item = dict(id="reply", type="message", role="assistant", content=[])
                 emit("response.output_item.added", item=item, output_index=0)
-                answer = "The loopback answer"
+                answer = ("Answer B" if second else "Answer A") if parallel else "The loopback answer"
                 emit("response.output_text.delta", item_id="reply", delta=answer, output_index=0, content_index=0)
                 item["content"] = [dict(type="output_text", text=answer)]
                 emit("response.output_item.done", item=item, output_index=0)
@@ -62,6 +65,8 @@ def run(test, codex, attach):
             env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
             env.update(HOME=str(root), USERPROFILE=str(root), USER="fixture", TMPDIR=str(root),
                        TEMP=str(root), TMP=str(root), CODEX_HOME=str(home), MAICHAT_ISOLATED_HOST_CLI=str(codex))
+            if parallel:
+                env["MAICHAT_ISOLATED_PARALLEL"] = "1"
             host = None
             try:
                 if attach:
@@ -88,6 +93,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("test", type=Path)
     parser.add_argument("codex", type=Path)
-    parser.add_argument("--attach", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--attach", action="store_true")
+    modes.add_argument("--parallel", action="store_true")
     args = parser.parse_args()
-    run(args.test.absolute(), args.codex.absolute(), args.attach)
+    run(args.test.absolute(), args.codex.absolute(), args.attach, args.parallel)

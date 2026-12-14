@@ -13,10 +13,11 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <utility>
 
 HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(parent) {
     setObjectName("hostCodexPage");
-    auto source = std::make_shared<HostCodexSource>(account);
+    auto* connection = new HostCodexConnection(account, this);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -97,6 +98,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* label = new QLabel(tr("本机 Codex"), sidebar);
     label->setObjectName("connectorTitle");
     auto* reload = new QPushButton(tr("刷新"), sidebar);
+    reload->setObjectName("hostCodexRefresh");
     bar->addWidget(label);
     bar->addStretch();
     bar->addWidget(reload);
@@ -130,8 +132,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     empty->setWordWrap(true);
     empty->setObjectName("connectorHint");
     pages->addWidget(empty);
-    auto* view = new ConversationSourceView(pages);
-    pages->addWidget(view);
     split->addWidget(sidebar);
     split->addWidget(detail);
     split->setStretchFactor(1, 1);
@@ -145,72 +145,142 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         start->setEnabled(false);
         status->setText(tr("正在连接…"));
-        source->connectHost(program->text().trimmed(), mode->currentIndex() == 1, socket->text().trimmed());
+        connection->connectHost(program->text().trimmed(), mode->currentIndex() == 1, socket->text().trimmed());
     });
-    connect(end, &QPushButton::clicked, source.get(), &HostCodexSource::disconnectHost);
-    connect(source.get(), &HostCodexSource::connectedChanged, this, [=](bool ready, const QString& reason) {
+    connect(end, &QPushButton::clicked, connection, &HostCodexConnection::disconnectHost);
+    connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         start->setEnabled(true);
         status->setText(ready ? QString() : reason);
         notice->hide();
         list->clear();
         more->hide();
+        pages->setEnabled(true);
         pages->setCurrentIndex(0);
-        view->detachSource();
+        for (auto* view : std::as_const(views_)) {
+            view->detachSource();
+            pages->removeWidget(view);
+            view->deleteLater();
+        }
+        views_.clear();
+        recent_.clear();
         stack->setCurrentIndex(ready ? 1 : 0);
         add->setEnabled(true);
         list->setEnabled(true);
         end->setEnabled(true);
     });
-    connect(source.get(), &HostCodexSource::notice, this, [=](const QString& reason) {
-        notice->setText(reason);
-        notice->show();
+    const auto findRow = [list](const QString& id) -> QListWidgetItem* {
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->data(Qt::UserRole) == id) return list->item(i);
+        return nullptr;
+    };
+    const auto render = [connection](QListWidgetItem* item) {
+        const auto session = connection->source(item->data(Qt::UserRole).toString());
+        const auto status = session ? session->statusText() : QString();
+        const auto name = item->data(Qt::UserRole + 1).toString();
+        item->setText(status.isEmpty() ? name : status + " · " + name);
+    };
+    const auto showNotice = [notice](const QString& message) {
+        notice->setText(message);
+        notice->setVisible(!message.isEmpty());
+    };
+    connect(connection, &HostCodexConnection::notice, this, showNotice);
+    connect(connection, &HostCodexConnection::titleChanged, this, [=](const QString& id, const QString& title) {
+        if (auto* item = findRow(id)) {
+            item->setData(Qt::UserRole + 1, title);
+            render(item);
+        }
     });
-    connect(source.get(), &HostCodexSource::busyChanged, this, [=](bool busy) {
-        add->setEnabled(!busy);
-        list->setEnabled(!busy);
-        end->setEnabled(!busy || mode->currentIndex() == 1);
-        if (busy) notice->hide();
+    const auto updateDisconnect = [=] {
+        end->setEnabled(add->isEnabled() && (mode->currentIndex() == 1 || !connection->hasActiveThreads()));
+    };
+    // Only serialize native create/resume requests. Generating an answer,
+    // steering and deciding approvals never block selection in another row.
+    connect(connection, &HostCodexConnection::openingChanged, this, [=](bool opening) {
+        add->setEnabled(!opening);
+        list->setEnabled(!opening);
+        // A failed resume must not leave the new title selected over
+        // the old composer. Only a confirmed thread takes input.
+        pages->setEnabled(!opening);
+        if (!opening && !recent_.isEmpty()) list->setCurrentItem(findRow(recent_.front()));
+        updateDisconnect();
     });
-    connect(reload, &QPushButton::clicked, this, [source] { source->refresh(); });
-    connect(more, &QPushButton::clicked, this, [=] { source->refresh(more->property("cursor").toString()); });
-    connect(source.get(), &HostCodexSource::catalogPage, this,
+    connect(connection, &HostCodexConnection::statusChanged, this, [=](const QString& id) {
+        if (auto* item = findRow(id)) render(item);
+        if (views_.value(id) == pages->currentWidget()) {
+            if (auto src = connection->source(id)) showNotice(src->noticeText());
+        }
+        updateDisconnect();
+    });
+    connect(reload, &QPushButton::clicked, this, [connection] { connection->refresh(); });
+    connect(more, &QPushButton::clicked, this, [=] { connection->refresh(more->property("cursor").toString()); });
+    connect(connection, &HostCodexConnection::catalogPage, this,
             [=](const QJsonArray& rows, const QString& cursor, bool append) {
-                if (!append) list->clear();
+                // A first page may omit unsaved or older running threads. Keep
+                // their rows and the current selection until explicitly detached.
+                if (!append)
+                    for (int i = list->count() - 1; i >= 0; --i)
+                        if (!views_.contains(list->item(i)->data(Qt::UserRole).toString())) delete list->takeItem(i);
                 for (auto v : rows) {
                     const auto r = v.toObject();
                     const auto id = r["id"].toString();
                     if (id.isEmpty()) continue;
                     auto title = r["name"].toString().simplified();
                     if (title.isEmpty()) title = r["preview"].toString().simplified();
-                    auto* item = new QListWidgetItem(title.isEmpty() ? tr("新对话") : title.left(120), list);
+                    auto* item = findRow(id);
+                    if (!item) item = new QListWidgetItem(list);
                     item->setData(Qt::UserRole, id);
+                    item->setData(Qt::UserRole + 1, title.isEmpty() ? tr("新对话") : title.left(120));
                     item->setToolTip(r["cwd"].toString().toHtmlEscaped());
-                    if (view->identity().conversationId == id.toStdString()) list->setCurrentItem(item);
+                    render(item);
                 }
                 more->setProperty("cursor", cursor);
                 more->setVisible(!cursor.isEmpty());
             });
-    connect(add, &QPushButton::clicked, this, [this, source] {
+    connect(add, &QPushButton::clicked, this, [this, connection] {
         auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"), QDir::homePath());
-        if (!dir.isEmpty()) source->createThread(dir);
+        if (!dir.isEmpty()) connection->createThread(dir);
     });
-    const auto select = [source](QListWidgetItem* item) { source->selectThread(item->data(Qt::UserRole).toString()); };
+    const auto select = [connection](QListWidgetItem* item) {
+        connection->selectThread(item->data(Qt::UserRole).toString());
+    };
     connect(list, &QListWidget::itemClicked, this, select);
     connect(list, &QListWidget::itemActivated, this, select);
-    connect(source.get(), &HostCodexSource::selected, this, [=](const QString& id, const QString& title) {
-        notice->hide();
-        view->setSource(source, {"host-codex", account.toStdString(), id.toStdString()});
-        view->setTitle(QStringLiteral("Codex"));
+    connect(connection, &HostCodexConnection::selected, this, [=](const QString& id, const QString& title) {
+        const auto src = connection->source(id);
+        if (!src) return;
+        auto* item = findRow(id);
+        if (!item) {
+            item = new QListWidgetItem;
+            item->setData(Qt::UserRole, id);
+            item->setData(Qt::UserRole + 1, title.isEmpty() ? tr("新对话") : title);
+            list->insertItem(0, item);
+        }
+        list->setCurrentItem(item);
+        render(item);
+        auto* view = views_.value(id);
+        if (!view) {
+            view = new ConversationSourceView(pages);
+            views_.insert(id, view);
+            pages->addWidget(view);
+            view->setSource(src, {"host-codex", account.toStdString(), id.toStdString()});
+            view->setTitle(QStringLiteral("Codex"));
+        }
         pages->setCurrentWidget(view);
-        for (int i = 0; i < list->count(); ++i)
-            if (list->item(i)->data(Qt::UserRole) == id) {
-                list->setCurrentRow(i);
-                return;
-            }
-        auto* item = new QListWidgetItem(title.isEmpty() ? tr("新对话") : title);
-        item->setData(Qt::UserRole, id);
-        list->insertItem(0, item);
-        list->setCurrentRow(0);
+        showNotice(src->noticeText());
+        recent_.removeAll(id);
+        recent_.prepend(id);
+        // Drop only cold, persisted, idle views. Never evict an active
+        // subscription, outstanding approval or an unsent draft.
+        for (int i = recent_.size() - 1; i >= 5; --i) {
+            const auto old = recent_.at(i);
+            auto* inactive = views_.value(old);
+            if (inactive->hasDraftText() || !connection->releaseIdleThread(old)) continue;
+            recent_.removeAt(i);
+            views_.remove(old);
+            pages->removeWidget(inactive);
+            inactive->deleteLater();
+            if (auto* oldRow = findRow(old)) render(oldRow);
+        }
     });
     UiPalette::setStyleSheet(this, QStringLiteral(R"(
         #hostCodexPage { background:#ffffff; }

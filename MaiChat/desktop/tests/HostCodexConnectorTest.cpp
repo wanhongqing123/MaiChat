@@ -15,23 +15,27 @@ int fixture() {
         std::cout << QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString() << std::endl;
     };
     const QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}};
+    const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     for (std::string line; std::getline(std::cin, line);) {
         const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const auto p = j["params"].toObject();
         const auto method = j["method"].toString();
+        const bool other = p["threadId"] == "second-thread" || j["id"] == 18 || method == "thread/start";
+        const auto tid = other ? "second-thread" : "host-thread";
+        const auto turnId = other ? "second-turn" : "real-turn";
         auto reply = [&](const QJsonObject& value) { send({{"id", j["id"]}, {"result", value}}); };
         auto notify = [&](const QString& method, QJsonObject args) {
-            args["threadId"] = "host-thread";
-            args["turnId"] = "real-turn";
+            args["threadId"] = tid;
+            args["turnId"] = turnId;
             send({{"method", method}, {"params", args}});
         };
         if (method == "initialize")
             reply({});
         else if (method == "thread/list")
-            reply({{"data", QJsonArray{thread}}});
+            reply({{"data", QJsonArray{thread, second}}});
         else if (method == "thread/resume" || method == "thread/start")
-            reply({{"thread", thread}, {"model", "fixture"}});
+            reply({{"thread", other ? second : thread}, {"model", "fixture"}});
         else if (method == "model/list")
             reply({{"data", QJsonArray{QJsonObject{{"model", "fixture"}, {"displayName", "Test"}}}}});
         else if (method == "thread/turns/list") {
@@ -43,8 +47,10 @@ int fixture() {
             else
                 reply({{"data", QJsonArray{old}}, {"nextCursor", "opaque"}});
         } else if (method == "turn/start") {
-            reply({{"turn", turn}});
-            notify("turn/started", {{"turn", turn}});
+            auto running = turn;
+            running["id"] = turnId;
+            reply({{"turn", running}});
+            notify("turn/started", {{"turn", running}});
             QJsonObject user{{"type", "userMessage"},
                              {"clientId", p["clientUserMessageId"]},
                              {"id", "user"},
@@ -52,13 +58,16 @@ int fixture() {
             notify("item/completed", {{"item", user}});
             const QJsonObject ai{{"type", "agentMessage"}, {"id", "assistant"}, {"text", ""}};
             notify("item/started", {{"item", ai}});
-            notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", "stream"}});
-            send({{"id", 17},
-                  {"method", "item/commandExecution/requestApproval"},
-                  {"params", QJsonObject{{"threadId", "host-thread"},
-                                         {"turnId", "real-turn"},
-                                         {"itemId", "cmd"},
-                                         {"command", "fixture only"}}}});
+            notify("item/agentMessage/delta", {{"itemId", "assistant"}, {"delta", other ? "stream B" : "stream"}});
+            send(
+                {{"id", other ? 18 : 17},
+                 {"method", "item/commandExecution/requestApproval"},
+                 {"params",
+                  QJsonObject{{"threadId", tid}, {"turnId", turnId}, {"itemId", "cmd"}, {"command", "fixture only"}}}});
+        } else if (j["id"] == 17 && j["result"].toObject()["decision"] == "accept") {
+            notify("item/completed",
+                   {{"item", QJsonObject{{"id", "assistant"}, {"type", "agentMessage"}, {"text", "A finished"}}}});
+            notify("turn/completed", {{"turn", QJsonObject{{"id", turnId}, {"status", "completed"}}}});
         } else if (j["id"] == 17 && j["result"].toObject()["decision"] == "decline") {
             notify("serverRequest/resolved", {{"requestId", 17}});
             notify("item/completed",
@@ -81,9 +90,9 @@ int fixture() {
                                                            {"type", "userMessage"},
                                                            {"clientId", p["clientUserMessageId"]},
                                                            {"content", p["input"]}}}});
-        } else if (method == "turn/interrupt" && p["turnId"] == "real-turn") {
+        } else if (method == "turn/interrupt" && p["turnId"] == turnId) {
             reply({});
-            notify("turn/completed", {{"turn", QJsonObject{{"id", "real-turn"}, {"status", "interrupted"}}}});
+            notify("turn/completed", {{"turn", QJsonObject{{"id", turnId}, {"status", "interrupted"}}}});
         }
     }
     return 0;
@@ -97,18 +106,18 @@ class HostCodexConnectorTest final : public QObject {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(), 5000);
     }
     void missingProgram() {
-        HostCodexSource s("owner");
-        QSignalSpy changed(&s, &HostCodexSource::connectedChanged);
+        HostCodexConnection s("owner");
+        QSignalSpy changed(&s, &HostCodexConnection::connectedChanged);
         s.connectHost("relative", false);
         QCOMPARE(changed.size(), 1);
         QVERIFY(!changed.front().first().toBool());
     }
     void independentHostRoundTrip() {
-        HostCodexSource s("owner");
-        QSignalSpy rows(&s, &HostCodexSource::catalogPage), selection(&s, &HostCodexSource::selected);
+        HostCodexConnection s("owner");
+        QSignalSpy rows(&s, &HostCodexConnection::catalogPage), selection(&s, &HostCodexConnection::selected);
         s.connectHost(QCoreApplication::applicationFilePath(), false);
         QTRY_COMPARE(rows.size(), 1);
-        QCOMPARE(rows[0][0].toJsonArray().size(), 1);
+        QCOMPARE(rows[0][0].toJsonArray().size(), 2);
         s.selectThread("host-thread");
         QTRY_COMPARE(selection.size(), 1);
         MaiConversationScope scope{{"host-codex", "owner", "host-thread"}, 5};
@@ -117,7 +126,9 @@ class HostCodexConnectorTest final : public QObject {
         std::string ticket, question;
         bool answered = false;
         MaiConversationHistoryResult page;
-        s.open(scope, [&](const MaiConversationEvent& e) {
+        auto src = s.source(QString::fromStdString(scope.identity.conversationId));
+        QVERIFY(src);
+        src->open(scope, [&](const MaiConversationEvent& e) {
             if (auto* a = std::get_if<MaiConversationApproval>(&e.body)) ticket = a->permissionId;
             if (auto* r = std::get_if<MaiConversationInputReceipt>(&e.body))
                 receipts.append(QString::fromStdString(r->requestId));
@@ -130,38 +141,103 @@ class HostCodexConnectorTest final : public QObject {
             if (auto* m = std::get_if<MaiConversationMessage>(&e.body)) answered |= m->parts[0].text == "answered";
             errors += std::holds_alternative<MaiConversationFailure>(e.body);
         });
-        s.dispatch({scope, "read", MaiConversationHistoryRead{}});
+        src->dispatch({scope, "read", MaiConversationHistoryRead{}});
         QTRY_COMPARE(page.messages.size(), size_t(1));
         QCOMPARE(page.nextCursor, std::string("opaque"));
         QCOMPARE(page.messages[0].parts[0].text, std::string("saved answer"));
         auto stale = scope;
         stale.generation--;
-        s.dispatch({stale, "stale", MaiConversationSend{"not sent"}});
-        s.dispatch({scope, "one", MaiConversationSend{"first"}});
+        src->dispatch({stale, "stale", MaiConversationSend{"not sent"}});
+        src->dispatch({scope, "one", MaiConversationSend{"first"}});
         QTRY_VERIFY(!ticket.empty());
         QCOMPARE(streamed, 1);
         QCOMPARE(receipts, QStringList{"one"});
-        s.dispatch({scope, "deny", MaiConversationPermissionDecision{ticket, "decline"}});
+        src->dispatch({scope, "deny", MaiConversationPermissionDecision{ticket, "decline"}});
         QTRY_COMPARE(denied, 1);
         QTRY_VERIFY(!question.empty());
-        s.dispatch({scope, "answer", MaiConversationQuestionAnswer{question, {{"here"}}}});
+        src->dispatch({scope, "answer", MaiConversationQuestionAnswer{question, {{"here"}}}});
         QTRY_VERIFY(answered);
-        s.dispatch({scope, "again", MaiConversationPermissionDecision{ticket, "accept"}});
+        src->dispatch({scope, "again", MaiConversationPermissionDecision{ticket, "accept"}});
         QCOMPARE(errors, 1);
-        s.dispatch({scope, "two", MaiConversationSend{"second"}});
+        src->dispatch({scope, "two", MaiConversationSend{"second"}});
         QTRY_COMPARE(receipts.size(), 2);
         QCOMPARE(receipts.back(), QString("two"));
-        s.dispatch({scope, "cancel", MaiConversationInterrupt{"real-turn"}});
+        src->dispatch({scope, "cancel", MaiConversationInterrupt{"real-turn"}});
         QTRY_COMPARE(ended, 1);
         s.disconnectHost();
-        QVERIFY(!s.capabilities().send);
+        QVERIFY(!src->capabilities().send);
         s.connectHost(QCoreApplication::applicationFilePath(), false);
         QTRY_COMPARE(rows.size(), 2);
-        s.dispatch({scope, "old", MaiConversationSend{"stale"}});
+        src->dispatch({scope, "old", MaiConversationSend{"stale"}});
         QTest::qWait(30);
         QCOMPARE(receipts.size(), 2);
         s.disconnectHost();
     }
+    void parallelApprovalsAndStops() {
+        HostCodexConnection c("owner");
+        QSignalSpy rows(&c, &HostCodexConnection::catalogPage), selected(&c, &HostCodexConnection::selected);
+        c.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(rows.size(), 1);
+        c.selectThread("host-thread");
+        QTRY_COMPARE(selected.size(), 1);
+        auto a = c.source("host-thread");
+        QVERIFY(a);
+        MaiConversationScope sa{{"host-codex", "owner", "host-thread"}, 1},
+            sb{{"host-codex", "owner", "second-thread"}, 2};
+        std::string ticketA, ticketB, streamA, streamB;
+        int bad = 0, completed = 0, canceled = 0, rejected = 0;
+        a->open(sa, [&](const MaiConversationEvent& e) {
+            if (e.scope.identity.conversationId != "host-thread") ++bad;
+            if (auto* delta = std::get_if<MaiConversationTextDelta>(&e.body)) streamA += delta->text;
+            if (auto* item = std::get_if<MaiConversationApproval>(&e.body)) ticketA = item->permissionId;
+            if (auto* t = std::get_if<MaiConversationTurnOutcome>(&e.body)) {
+                if (t->state == MaiConversationTurnState::Completed && t->turnId == "real-turn")
+                    ++completed;
+                else
+                    ++bad;
+            }
+        });
+        a->dispatch({sa, "same-input", MaiConversationSend{"A"}});
+        QTRY_VERIFY(!ticketA.empty());
+        QVERIFY(!c.releaseIdleThread("host-thread"));
+        QTemporaryDir dir;
+        c.createThread(dir.path());
+        QTRY_COMPARE(selected.size(), 2);
+        auto b = c.source("second-thread");
+        QVERIFY(b && a != b);
+        b->open(sb, [&](const MaiConversationEvent& e) {
+            if (e.scope.identity.conversationId != "second-thread") ++bad;
+            if (auto* delta = std::get_if<MaiConversationTextDelta>(&e.body)) streamB += delta->text;
+            if (auto* item = std::get_if<MaiConversationApproval>(&e.body)) ticketB = item->permissionId;
+            if (std::holds_alternative<MaiConversationFailure>(e.body)) ++rejected;
+            if (auto* t = std::get_if<MaiConversationTurnOutcome>(&e.body)) {
+                if (t->state == MaiConversationTurnState::Canceled && t->turnId == "second-turn")
+                    ++canceled;
+                else
+                    ++bad;
+            }
+        });
+        b->dispatch({sb, "same-input", MaiConversationSend{"B"}});
+        QTRY_VERIFY(!ticketB.empty());
+        QVERIFY(ticketA != ticketB && a->busy() && b->busy());
+        QCOMPARE(streamA, std::string("stream"));
+        QCOMPARE(streamB, std::string("stream B"));
+        b->dispatch({sb, "cross", MaiConversationPermissionDecision{ticketA, "accept"}});
+        b->dispatch({sb, "wrong-turn", MaiConversationInterrupt{"real-turn"}});
+        QCOMPARE(rejected, 2);
+        b->dispatch({sb, "stop", MaiConversationInterrupt{"second-turn"}});
+        QTRY_COMPARE(canceled, 1);
+        QVERIFY(!b->busy() && a->busy() && c.hasActiveThreads());
+        c.selectThread("host-thread");
+        QCOMPARE(c.source("host-thread").get(), a.get());
+        a->dispatch({sa, "approve", MaiConversationPermissionDecision{ticketA, "accept"}});
+        QTRY_COMPARE(completed, 1);
+        QVERIFY(!c.hasActiveThreads());
+        QCOMPARE(bad, 0);
+        c.disconnectHost();
+        QVERIFY(!a->capabilities().send && !b->capabilities().send);
+    }
+
     void isolatedInstalledCli() {
         const auto program = qEnvironmentVariable("MAICHAT_ISOLATED_HOST_CLI");
         if (program.isEmpty()) QSKIP("Requires an isolated external Codex fixture");
@@ -174,25 +250,28 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(!root.isEmpty() && QFileInfo::exists(root + "/maichat-loopback-only"));
         QVERIFY(config.open(QIODevice::ReadOnly));
         QVERIFY(config.readAll().contains("base_url=\"http://127.0.0.1:"));
-        HostCodexSource owner("fixture");
+        HostCodexConnection owner("fixture");
         if (attach) {
             // Run a separate client first and hold its supplier response
             // until the connector has observed the in-progress turn.
-            QSignalSpy catalog(&owner, &HostCodexSource::catalogPage), selected(&owner, &HostCodexSource::selected);
+            QSignalSpy catalog(&owner, &HostCodexConnection::catalogPage),
+                selected(&owner, &HostCodexConnection::selected);
             owner.connectHost(program, true, socket);
             QTRY_COMPARE_WITH_TIMEOUT(catalog.size(), 1, 16000);
             owner.createThread(home.path());
             QTRY_COMPARE_WITH_TIMEOUT(selected.size(), 1, 12000);
             MaiConversationScope other{{"host-codex", "fixture", selected.front().front().toString().toStdString()},
                                        44};
-            owner.open(other, [](const auto&) {});
-            owner.dispatch({other, "original", MaiConversationSend{"ping"}});
+            auto own = owner.source(QString::fromStdString(other.identity.conversationId));
+            QVERIFY(own);
+            own->open(other, [](const auto&) {});
+            own->dispatch({other, "original", MaiConversationSend{"ping"}});
             QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(root + "/started"), 12000);
         }
-        HostCodexSource s("test");
-        QSignalSpy rows(&s, &HostCodexSource::catalogPage), selection(&s, &HostCodexSource::selected);
-        connect(&s, &HostCodexSource::notice, this, [](const QString& t) { qWarning() << t; });
-        connect(&s, &HostCodexSource::connectedChanged, this, [](bool, const QString& t) { qInfo() << t; });
+        HostCodexConnection s("test");
+        QSignalSpy rows(&s, &HostCodexConnection::catalogPage), selection(&s, &HostCodexConnection::selected);
+        connect(&s, &HostCodexConnection::notice, this, [](const QString& t) { qWarning() << t; });
+        connect(&s, &HostCodexConnection::connectedChanged, this, [](bool, const QString& t) { qInfo() << t; });
         s.connectHost(program, attach, socket);
         QTRY_VERIFY_WITH_TIMEOUT(!rows.isEmpty(), 16000);
         if (attach) {
@@ -203,9 +282,50 @@ class HostCodexConnectorTest final : public QObject {
             s.createThread(home.path());
         QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
         MaiConversationScope scope{{"host-codex", "test", selection.front().front().toString().toStdString()}, 1};
+        auto src = s.source(QString::fromStdString(scope.identity.conversationId));
+        QVERIFY(src);
+        if (qEnvironmentVariableIsSet("MAICHAT_ISOLATED_PARALLEL")) {
+            // One real server, two native threads. The fixture holds A's
+            // response until B has finished; sequential dispatch cannot pass.
+            bool endedA = false, endedB = false, failed = false;
+            std::string answerA, answerB;
+            auto observe = [&](const MaiConversationEvent& event, std::string& answer, bool& ended) {
+                if (auto* msg = std::get_if<MaiConversationMessage>(&event.body);
+                    msg && msg->role == MaiConversationRole::Assistant && msg->completedMillis)
+                    answer = msg->parts.at(0).text;
+                if (auto* result = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
+                    failed |= result->state != MaiConversationTurnState::Completed;
+                    ended = true;
+                }
+                failed |= std::holds_alternative<MaiConversationFailure>(event.body);
+            };
+            src->open(scope, [&](const auto& event) { observe(event, answerA, endedA); });
+            src->dispatch({scope, "first", MaiConversationSend{"owned-concurrent-A"}});
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(root + "/started"), 10000);
+            s.createThread(home.path());
+            QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 2, 10000);
+            const auto id = selection.back().front().toString();
+            QVERIFY(id.toStdString() != scope.identity.conversationId);
+            auto second = s.source(id);
+            QVERIFY(second);
+            MaiConversationScope other{{"host-codex", "test", id.toStdString()}, 2};
+            second->open(other, [&](const auto& event) { observe(event, answerB, endedB); });
+            second->dispatch({other, "second", MaiConversationSend{"owned-concurrent-B"}});
+            QTRY_VERIFY_WITH_TIMEOUT(endedB, 12000);
+            QVERIFY(!endedA && src->busy() && !second->busy());
+            QCOMPARE(answerB, std::string("Answer B"));
+            QFile release(root + "/release");
+            QVERIFY(release.open(QIODevice::WriteOnly));
+            release.close();
+            QTRY_VERIFY_WITH_TIMEOUT(endedA, 10000);
+            QCOMPARE(answerA, std::string("Answer A"));
+            QVERIFY(!failed && !s.hasActiveThreads());
+            s.disconnectHost();
+            return;
+        }
         bool deltas = false, initial = false, failed = false;
         bool receipt = false, answer = false, terminal = false, history = false, live = false;
-        s.open(scope, [&](const MaiConversationEvent& e) {
+        src->open(scope, [&](const MaiConversationEvent& e) {
             if (auto* d = std::get_if<MaiConversationTextDelta>(&e.body)) deltas |= d->text == "The loopback answer";
             if (auto* m = std::get_if<MaiConversationMessage>(&e.body))
                 answer |= m->parts[0].text == "The loopback answer";
@@ -219,9 +339,9 @@ class HostCodexConnectorTest final : public QObject {
             }
             failed |= std::holds_alternative<MaiConversationFailure>(e.body);
         });
-        s.dispatch({scope, "snapshot", MaiConversationHistoryRead{}});
+        src->dispatch({scope, "snapshot", MaiConversationHistoryRead{}});
         if (!attach)
-            s.dispatch({scope, "probe", MaiConversationSend{"ping"}});
+            src->dispatch({scope, "probe", MaiConversationSend{"ping"}});
         else {
             QTRY_VERIFY(initial && live);
             QFile release(root + "/release");
@@ -233,7 +353,7 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(answer);
         QVERIFY(deltas);
         QCOMPARE(receipt, !attach);
-        s.dispatch({scope, "history", MaiConversationHistoryRead{}});
+        src->dispatch({scope, "history", MaiConversationHistoryRead{}});
         QTRY_VERIFY(history);
         QVERIFY(initial);
         QVERIFY(!failed);

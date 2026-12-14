@@ -3,48 +3,81 @@
 #include "connector/HostCodexTransport.h"
 #include <QHash>
 #include <QJsonArray>
+#include <QPointer>
 #include <QSet>
+#include <memory>
 
-// One connection per desktop page. Native thread IDs and loaded state belong
-// to the host, never to the embedded agent's catalog or the phone channel.
-class HostCodexSource final : public QObject, public MaiConversationSource {
+class HostCodexSource;
+
+// The connection owns the process, RPC namespace and native subscriptions.
+// A tab change only selects another observer; it never interrupts a turn.
+class HostCodexConnection final : public QObject {
     Q_OBJECT
   public:
-    explicit HostCodexSource(QString account);
+    explicit HostCodexConnection(QString account, QObject* parent = nullptr);
     void connectHost(const QString& program, bool attach, const QString& socket = {});
     void disconnectHost();
     void refresh(const QString& cursor = {});
     void selectThread(const QString& id);
     void createThread(const QString& directory);
-    MaiConversationCapabilities capabilities() const override;
-    void open(const MaiConversationScope&, EventHandler) override;
-    void dispatch(MaiConversationCommand) override;
-    void close() override;
+    std::shared_ptr<HostCodexSource> source(const QString& id) const { return sources_.value(id); }
+    bool hasActiveThreads() const;
+    bool releaseIdleThread(const QString& id);
   signals:
     void connectedChanged(bool connected, const QString& status);
     void catalogPage(const QJsonArray& data, const QString& nextCursor, bool append);
     void selected(const QString& thread, const QString& title);
     void notice(const QString& message);
-    void busyChanged(bool busy);
+    void openingChanged(bool opening);
+    void statusChanged(const QString& thread);
+    void titleChanged(const QString& thread, const QString& title);
 
   private:
+    friend class HostCodexSource;
     using Reply = std::function<void(const QJsonObject&, bool)>;
     HostCodexTransport transport_;
-    QString account_, thread_, turn_, pendingInput_, model_, effort_;
-    bool ready_ = false, selecting_ = false, fresh_ = false;
-    quint64 serial_ = 0, generation_ = 0, sequence_ = 0, catalog_ = 0;
+    QString account_;
+    bool ready_ = false, selecting_ = false;
+    quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
     QHash<QString, Reply> requests_;
-    QHash<QString, QJsonValue> approvals_;
-    QHash<QString, QStringList> questions_;
-    QSet<QString> liveItems_;
-    quint64 turnRevision_ = 0;
+    QHash<QString, std::shared_ptr<HostCodexSource>> sources_;
     std::vector<MaiConversationModelOption> models_;
-    MaiConversationScope scope_;
-    EventHandler handler_;
     void rpc(const QString& method, QJsonObject params, Reply reply);
     void receive(const QJsonObject&);
     void begin(QString method, const QJsonObject& params);
     void reset(const QString& reason);
+};
+
+// A source is bound to one immutable native thread, including while hidden.
+// The connection routes by threadId, then this source checks turn and ticket.
+class HostCodexSource final : public QObject, public MaiConversationSource {
+    Q_OBJECT
+  public:
+    MaiConversationCapabilities capabilities() const override;
+    void open(const MaiConversationScope&, EventHandler) override;
+    void dispatch(MaiConversationCommand) override;
+    void close() override;
+    bool busy() const;
+    QString statusText() const;
+    QString noticeText() const { return notice_; }
+
+  private:
+    friend class HostCodexConnection;
+    HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
+    QPointer<HostCodexConnection> connection_;
+    const QString thread_;
+    QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
+    bool fresh_, needsTitle_;
+    quint64 generation_ = 0, sequence_ = 0;
+    QHash<QString, QJsonValue> approvals_;
+    QHash<QString, QStringList> questions_;
+    QSet<QString> liveItems_;
+    quint64 turnRevision_ = 0;
+    MaiConversationScope scope_;
+    EventHandler handler_;
+    void rpc(const QString& method, QJsonObject params, HostCodexConnection::Reply reply);
+    void receive(const QJsonObject&);
+    void changed();
     void publish(MaiConversationEventBody body);
     void publishModels(const std::string& request = {});
     void failure(const std::string& request, const QString& message);
