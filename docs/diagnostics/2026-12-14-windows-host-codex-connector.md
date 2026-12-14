@@ -23,3 +23,18 @@
 | host_codex_connector_test.exe | 60dce0e11b66ee779c0d0c6f3205ba2b65f312f95293d8192ba0ab95532d9941 |
 | main_window_layout_test.exe | 51c9ec27cd56675de7b5bbf08d3a6288a2013ff7b58dda55ab512994caca5c18 |
 | maichat.exe | b7f5f8f046d6770c3566c0862f3f32817c83b6b379a57e94c9a5c8bccc761d44 |
+
+## 21:31 审批区修复回归
+
+2026-12-14，Windows 11 x64，固定提交 `64d2c8cbadd620204e9f16b0b945338ff5bdf835`，子仓仍为 7477da95f。原 Release 目录增量构建成功。部署检查通过 5 个二进制、138 项 PE 导入和 Qt 插件。
+
+MAICHAT_CONNECTOR_TEST_FIXTURE 指向同目录 host_codex_connector_test.exe。使用 Qt offscreen，清除 QT_SCALE_FACTOR，按顺序设置 MAICHAT_CONNECTOR_ZOOM 为 100 和 150，分别运行 main_window_layout_test 的 connectorHasIndependentDesktopEntry。这里测试应用内缩放。两档均核对实时截图，审批按钮边框完整，下沿不再被滚动条遮挡。全部可见审批按钮的矩形均在视口内，中心点命中对应按钮。
+
+| 应用缩放 | 审批视口与内容尺寸 | 拒绝按钮位置和尺寸 | 横向、纵向滚动上限 | 复跑结果 |
+| --- | --- | --- | --- | --- |
+| 100% | 829×197 | (412,145)，391×38 | 0、0 | 通过，719 ms |
+| 150% | 974×287 | (483,209)，452×57 | 0、0 | 通过，755 ms |
+
+首轮三组进程均退出 0。额外的 SourceView 测试在汇总脚本中漏列了二进制摘要，修正本地记录脚本后按同一顺序重跑。两档主窗口用例各 3 项通过，SourceView 22 项通过，均含初始化和清理，零失败、零跳过。未连接真实账号或发包。
+
+测试程序 main_window_layout_test.exe 的 SHA-256 为 90a50836690b4024e9322d2a3c0481ebe9a7fa4d7b4ee688b1e4b408681604f9。夹具哈希与上次一致。日志和截图位于 `.cache/host-connector-1214/hc14-repeat-*`。
