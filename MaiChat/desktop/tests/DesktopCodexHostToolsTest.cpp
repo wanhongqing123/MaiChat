@@ -37,12 +37,40 @@ QByteArray sse(const QJsonArray& events) {
         result += "data: " + QJsonDocument(event.toObject()).toJson(QJsonDocument::Compact) + "\n\n";
     return result;
 }
+// The wire schema may carry bounds in a field description instead of
+// machine-readable fields. Verify each value at its original nesting level.
+bool matchesSharedSchema(const QJsonValue& declared, const QJsonValue& wire) {
+    if (declared == wire) return true;
+    if (declared.isArray() && wire.isArray()) {
+        const auto a = declared.toArray(), b = wire.toArray();
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); ++i)
+            if (!matchesSharedSchema(a[i], b[i])) return false;
+        return true;
+    }
+    if (!declared.isObject() || !wire.isObject()) return false;
+    const auto original = declared.toObject(), received = wire.toObject();
+    auto description = received.value("description").toString().split(", ");
+    for (auto it = original.begin(); it != original.end(); ++it) {
+        if (it.key() == "minimum" || it.key() == "maximum" ||
+            it.key() == "minLength" || it.key() == "maxLength") {
+            if (description.contains(it.key() + "=" + it.value().toVariant().toString())) continue;
+        }
+        if (!matchesSharedSchema(it.value(), received.value(it.key()))) return false;
+    }
+    for (const auto& key : received.keys())
+        if (key != "description" && !original.contains(key)) return false;
+    return true;
+}
+
 struct Fixture {
     QTemporaryDir home, workspace, database;
     FakeRemoteIMClient* fake = nullptr;
     std::unique_ptr<RemoteIMApplication> app;
     std::shared_ptr<MaiSharedToolService> tools;
     std::atomic<unsigned> cloudCalls{0};
+    bool parallelRead = false;
+    std::atomic<bool> foldersFinished{false};
     std::atomic<bool> holdCloud{false}, cloudEntered{false}, cloudCanceled{false};
     Fixture() {
         auto client = std::make_unique<FakeRemoteIMClient>();
@@ -64,6 +92,17 @@ struct Fixture {
             *registry, [this](const std::string& name, const std::string& args, const MaiToolContext& context) {
                 ++cloudCalls;
                 cloudEntered.store(true);
+                if (parallelRead) {
+                    // Require the second read to finish before releasing the first.
+                    if (name == "maichat_cloud_drive_list_folders") {
+                        foldersFinished.store(true);
+                        return MaiToolResult::success(R"({"fixture":"owned-folders","folders":[]})");
+                    }
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (!foldersFinished.load() && !context.isCanceled() && std::chrono::steady_clock::now() < deadline)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (!foldersFinished.load()) return MaiToolResult::failure(MaiErrorCode::Canceled, "read timed out");
+                }
                 if (holdCloud.load()) {
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
                     while (!context.isCanceled() && std::chrono::steady_clock::now() < deadline)
@@ -190,6 +229,17 @@ void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
     QVERIFY(!names.contains("ffmpeg"));
     MaiToolRegistry selfTools;
     fixture.tools->addProxies(selfTools);
+    // One account declaration must produce identical model-facing contracts.
+    for (const auto& entry : specs) {
+        const auto* tool = selfTools.findForModel(entry.tool.name);
+        QVERIFY(tool);
+        const auto spec = tool->specForModel({});
+        QCOMPARE(spec.name, entry.tool.name);
+        QCOMPARE(spec.parametersJson, entry.tool.parametersJson);
+        QCOMPARE(spec.description, entry.tool.description);
+        QVERIFY(spec.inputGrammar.empty());
+        QCOMPARE(entry.requiresApproval, tool->requiresPerCallApproval("{}"));
+    }
     auto cancel = fixture.tools->createCancellation();
     MaiToolContext context;
     context.sessionId = "owned-native-thread";
@@ -212,6 +262,10 @@ void DesktopCodexHostToolsTest::sharedDirectoryAndAdmission() {
     QVERIFY(fixture.tools->isActive());
     fixture.tools->revoke();
     QVERIFY(cancel->load());
+    MaiToolRegistry afterRevoke;
+    fixture.tools->addProxies(afterRevoke);
+    QVERIFY(afterRevoke.isEmpty());
+    QVERIFY(fixture.tools->codexSpecs().empty());
     QVERIFY(fixture.tools->executeCodex("maichat_cloud_drive_list_media", "{}", context, {}).hasError());
     QVERIFY(selfTools.find("maichat_cloud_drive_list_media")->execute("{}", context).hasError());
     QCOMPARE(fixture.cloudCalls.load(), 2u);
@@ -228,6 +282,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
     QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
+    QTest::newRow("parallel-reads") << "maichat_cloud_drive_list_media" << "parallel";
+    QTest::newRow("reuse-id-after-stop") << "maichat_send_text" << "reuse-id";
     QTest::newRow("stop-before-approval") << "maichat_send_text" << "stop";
     QTest::newRow("reattach-pending-approval") << "maichat_send_text" << "reopen";
     QTest::newRow("revoke-account-before-approval") << "maichat_send_text" << "revoke";
@@ -245,6 +301,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QVERIFY(fixture.home.isValid() && fixture.workspace.isValid() && fixture.database.isValid());
     QTRY_VERIFY(fixture.app->localMetadataReady());
     fixture.holdCloud.store(mode == "stop-running");
+    fixture.parallelRead = mode == "parallel";
     if (mode == "large-output") fixture.fake->emitIncomingText("owned-peer", QString(60000, QLatin1Char('x')));
     const auto messages = fixture.app->chatState().messagesWith("owned-peer");
     QVERIFY(!messages.isEmpty());
@@ -280,6 +337,21 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (mode == "large-output") expected = "output_truncated";
     if (mode == "deny") expected = "denied";
     if (mode == "revoke" || mode == "owner-change") expected = "unavailable";
+    // Compare the actual Responses request with the MaiAgent registry, not
+    // just the names reported by the Codex host before serialization.
+    MaiToolRegistry selfRegistry;
+    fixture.tools->addProxies(selfRegistry);
+    QHash<QString, QJsonObject> declarations;
+    for (const auto& name : MaiSharedToolService::accountToolNames()) {
+        auto* entry = selfRegistry.findForModel(name, "owned-host-model");
+        QVERIFY(entry);
+        const auto spec = entry->specForModel("owned-host-model");
+        const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(spec.parametersJson));
+        QVERIFY(schema.isObject());
+        declarations.insert(QString::fromStdString(name),
+                            {{"type", "function"}, {"name", QString::fromStdString(name)},
+                             {"description", QString::fromStdString(spec.description)}, {"parameters", schema.object()}});
+    }
     std::atomic<int> requests{0};
     std::atomic<bool> correct{true}, sawResult{false}, sawQuote{false}, sawScheduled{false}, sawAttachment{false};
     httplib::Server server;
@@ -289,7 +361,16 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QSet<QString> hostNames;
         for (const auto& entry : body.value("tools").toArray()) {
             const auto name = entry.toObject().value("name").toString();
-            if (name.startsWith("maichat_")) hostNames.insert(name);
+            if (!name.startsWith("maichat_")) continue;
+            const auto fields = declarations.value(name);
+            if (fields.isEmpty() || hostNames.contains(name)) correct.store(false);
+            for (auto it = fields.begin(); it != fields.end(); ++it) {
+                if (!matchesSharedSchema(it.value(), entry.toObject().value(it.key()))) {
+                    qWarning() << "Different shared declaration" << name << it.key();
+                    correct.store(false);
+                }
+            }
+            hostNames.insert(name);
         }
         if (hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
@@ -298,30 +379,39 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             if (request.body.find("> perform the owned tool") != std::string::npos) sawQuote.store(true);
             if (request.body.find("owned timed execution") != std::string::npos) sawScheduled.store(true);
         }
-        if ((index == 0 && mode != "sync-actions") || (mode == "phone-ui" && index == 2)) {
+        const bool repeat = mode == "reuse-id" && index == 1;
+        if ((index == 0 && mode != "sync-actions") || (mode == "phone-ui" && index == 2) || repeat) {
             const QJsonObject item{
                 {"type", "function_call"},
                 {"id", index == 0 ? "owned-host-item" : "owned-second-item"},
-                {"call_id", index == 0 ? "owned-host-call" : "owned-second-call"},
+                {"call_id", (index == 0 || repeat) ? "owned-host-call" : "owned-second-call"},
                 {"name", tool},
                 {"arguments", QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact))}};
-            response.set_content(
-                sse({QJsonObject{{"type", "response.created"}, {"response", QJsonObject{{"id", "owned-response"}}}},
-                     QJsonObject{{"type", "response.output_item.done"}, {"item", item}},
-                     QJsonObject{{"type", "response.completed"}, {"response", QJsonObject{{"id", "owned-response"}}}}})
-                    .toStdString(),
-                "text/event-stream");
+            QJsonArray events{QJsonObject{{"type", "response.created"}, {"response", QJsonObject{{"id", "owned-response"}}}},
+                              QJsonObject{{"type", "response.output_item.done"}, {"item", item}}};
+            if (mode == "parallel") {
+                auto second = item;
+                second.insert("id", "folder-item");
+                second.insert("call_id", "folder-call");
+                second.insert("name", "maichat_cloud_drive_list_folders");
+                events.append(QJsonObject{{"type", "response.output_item.done"}, {"item", second}});
+            }
+            events.append(QJsonObject{{"type", "response.completed"}, {"response", QJsonObject{{"id", "owned-response"}}}});
+            response.set_content(sse(events).toStdString(), "text/event-stream");
             return;
         }
+        bool receivedMain = false, receivedFolders = false;
         for (const auto& input : body.value("input").toArray()) {
             const auto item = input.toObject();
-            if (item.value("type") == "function_call_output" && item.value("call_id") == "owned-host-call") {
+            if (item.value("type") == "function_call_output") {
                 const auto output = item.value("output");
                 const auto bytes = output.isString() ? output.toString().toUtf8()
                                                      : QJsonDocument(output.toArray()).toJson(QJsonDocument::Compact);
-                sawResult.store(bytes.contains(expected.toUtf8()));
+                if (item.value("call_id") == "owned-host-call") receivedMain = bytes.contains(expected.toUtf8());
+                if (item.value("call_id") == "folder-call") receivedFolders = bytes.contains("owned-folders");
             }
         }
+        if (receivedMain && (mode != "parallel" || receivedFolders)) sawResult.store(true);
         const QJsonObject item{
             {"id", "owned-host-answer"},
             {"type", "message"},
@@ -699,6 +789,21 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QVERIFY(fixture.fake->lastText().isEmpty() && fixture.fake->lastFilePath().isEmpty());
         QCOMPARE(fixture.cloudCalls.load(), 0u);
         QCOMPARE(requests.load(), 1);
+        if (mode == "reuse-id") {
+            // Simulate a different turn reusing the first call ID. The first
+            // decision must not authorize a write for the second turn.
+            const auto stale = approval.permissionId;
+            source->dispatch({scope, "owned-first-stop", MaiConversationInterrupt{}});
+            QTRY_VERIFY_WITH_TIMEOUT(turnCanceled && approvalClosed, 15000);
+            approval = {};
+            source->dispatch({scope, "owned-second-send", MaiConversationSend{"repeat the owned tool"}});
+            QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
+            QVERIFY(approval.permissionId != stale);
+            source->dispatch({scope, "obsolete-approval", MaiConversationPermissionDecision{stale, "allow"}});
+            QTest::qWait(100);
+            QVERIFY(fixture.fake->lastText().isEmpty());
+            QCOMPARE(requests.load(), 2);
+        }
         if (mode == "reopen") {
             const auto original = approval.permissionId;
             source->close();
@@ -760,7 +865,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QCOMPARE(fixture.fake->lastFileName(), QString("owned.txt"));
     else if (tool == "maichat_cloud_drive_download_media")
         QVERIFY(QFile::exists(fixture.workspace.filePath("downloaded.txt")));
-    if (tool.startsWith("maichat_cloud_drive_")) QCOMPARE(fixture.cloudCalls.load(), 1u);
+    if (tool.startsWith("maichat_cloud_drive_")) QCOMPARE(fixture.cloudCalls.load(), mode == "parallel" ? 2u : 1u);
 }
 
 QTEST_MAIN(DesktopCodexHostToolsTest)

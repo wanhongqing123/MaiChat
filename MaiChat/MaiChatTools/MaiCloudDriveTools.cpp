@@ -77,7 +77,8 @@ const char* toolDescription(Action action) {
                    "local MP4 or MOV video (maximum 20 GB) or JPEG, PNG, WebP or HEIC image "
                    "(maximum 100 MB) to this account's private drive. Available capacity comes "
                    "from the account's returned quota, not a fixed local allowance. "
-                   "Approval follows the Agent policy. A queued result is not completion.";
+                   "Approval follows the Agent policy. A queued result with a task_id is not completion. "
+                   "Use maichat_cloud_drive_list_media to check whether the media is ready.";
         case Action::Pause:
             return "Pause an active upload by task ID from maichat_cloud_drive_list_pending_uploads. "
                    "Confirmed parts remain available for later resume. A pausing result is a request, "

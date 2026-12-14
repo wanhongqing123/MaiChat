@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "MaiTool.h"
+#include "MaiImToolDefinitions.h"
 #include "MaiChangePasswordTool.h"
 #include "MaiAccountTools.h"
 #include "app/RemoteIMApplication.h"
@@ -1090,12 +1091,10 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
               "secure password form is unavailable") : jsonResult(output);
         });
       }));
-  addTool(
-      registry, HostToolKind::ListContacts, "maichat_list_contacts",
-      "List MaiChat contacts. Use query to filter by user ID or display name.",
-      R"({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200})"
-          R"(}})",
-      app);
+  const auto addIm = [&](HostToolKind kind, const MaiImTools::Definition &tool) {
+    addTool(registry, kind, tool.name, tool.description, tool.inputSchema, app, tool.requiresApproval);
+  };
+  addIm(HostToolKind::ListContacts, MaiImTools::listContacts);
   addTool(registry, HostToolKind::RequestFriend, "maichat_request_friend",
           "Send a MaiChat friend request by phone or account ID. "
           "Approval follows the Agent policy. "
@@ -1108,66 +1107,13 @@ void registerMaiChatHostTools(MaiToolRegistry &registry,
           R"({"type":"object","properties":{"nickname":{"type":"string","maxLength":32}})"
           R"(,"required":["nickname"]})",
           app, true);
-  addTool(
-      registry, HostToolKind::ListConversations, "maichat_list_conversations",
-      "List direct MaiChat contact conversations ordered by latest message and unread count. "
-      "Use maichat_list_groups for group conversations.",
-      R"({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}}})",
-      app);
-  addTool(
-      registry, HostToolKind::GetMessages, "maichat_get_messages",
-      "Read locally persisted direct messages in one MaiChat conversation, newest time and ID first, "
-      "including records outside the UI page. Inclusive time bounds; use next_cursor with unchanged filters. "
-      "Each page reflects the current local store; local coverage does not establish complete cloud history.",
-      R"({"type":"object","properties":{"peer_id":{"type":"string"},"limit":{"type":"integer","minimum":1,)"
-          R"("maximum":200},"kind":{"type":"string","enum":["text","image","video","voice","file"]},)"
-          R"("direction":{"type":"string","enum":["incoming","outgoing"]},)"
-          R"("since_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-          R"("until_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-          R"("cursor":{"type":"string"}},"required":["peer_id"],"additionalProperties":false})",
-      app);
-  addTool(
-      registry, HostToolKind::SearchMessages, "maichat_search_messages",
-      "Search locally persisted direct-message text across all peers or one peer, including history outside the UI page. "
-      "Case-insensitive text/token/fuzzy matching; inclusive time bounds; newest time and ID first. "
-      "Use next_cursor with unchanged filters to continue; each page reflects the current local store. "
-      "Local coverage does not establish complete cloud history.",
-      R"({"type":"object","properties":{"query":{"type":"string"},"peer_id":{"type":"string"},)"
-          R"("kind":{"type":"string","enum":["text","image","video","voice","file"]},)"
-          R"("direction":{"type":"string","enum":["incoming","outgoing"]},)"
-          R"("since_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-          R"("until_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-          R"("cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":200}},)"
-          R"("required":["query"],"additionalProperties":false})",
-      app);
-  addTool(registry, HostToolKind::GetUnreadSummary,
-          "maichat_get_unread_summary",
-          "Summarize unread MaiChat messages by contact.",
-          R"({"type":"object","properties":{}})", app);
-  addTool(
-      registry, HostToolKind::SendText, "maichat_send_text",
-      "Queue a text message to a MaiChat contact. This changes external state "
-      "and follows the Agent approval policy.",
-      R"({"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id",)"
-          R"("text"]})",
-      app, true);
-  addTool(
-      registry, HostToolKind::SendMedia, "maichat_send_media",
-      "Send an accessible workspace image or video as a persistent MaiChat message "
-      "bubble, or audio/generic files as file cards. Use type=file for PDF, documents, "
-      "archives and other ordinary files. Optional caption is kept with the attachment. "
-      "This changes external state; approval follows the Agent policy.",
-      R"({"type":"object","properties":{"peer_id":{"type":"string"},"file_path":{"type":"string"},)"
-          R"("type":{"type":"string","enum":["image","video","audio","file"]},"caption":{"type":"string"}},)"
-          R"("required":["peer_id","file_path","type"],"additionalProperties":false})",
-      app, true);
-  addTool(
-      registry, HostToolKind::ReplyMessage, "maichat_reply_message",
-      "Queue a quoted text reply to a MaiChat message. This changes external "
-      "state; approval follows the Agent policy.",
-      R"({"type":"object","properties":{"peer_id":{"type":"string"},"message_id":{"type":"string"},)"
-          R"("text":{"type":"string"}},"required":["peer_id","message_id","text"]})",
-      app, true);
+  addIm(HostToolKind::ListConversations, MaiImTools::listConversations);
+  addIm(HostToolKind::GetMessages, MaiImTools::getMessages);
+  addIm(HostToolKind::SearchMessages, MaiImTools::searchMessages);
+  addIm(HostToolKind::GetUnreadSummary, MaiImTools::getUnreadSummary);
+  addIm(HostToolKind::SendText, MaiImTools::sendText);
+  addIm(HostToolKind::SendMedia, MaiImTools::sendMedia);
+  addIm(HostToolKind::ReplyMessage, MaiImTools::replyMessage);
   addTool(
       registry, HostToolKind::BroadcastText, "maichat_broadcast_text",
       "Queue the same text message to multiple MaiChat contacts. The complete "

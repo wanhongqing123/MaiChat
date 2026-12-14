@@ -13,6 +13,14 @@ from run_cloud_drive_local_tls import Fixture, Handler
 
 
 class DesktopHandler(Handler):
+    def do_PUT(self):
+        # Only the Agent pause fixture needs an in-flight upload. Wait for
+        # client cancellation rather than racing the speed of a localhost PUT.
+        # A bounded wait still lets the original assertions fail on a missed pause.
+        if self.server.name == "pause-fixture.mov" and self.path_only().startswith("/oss/cloud-drive/"):
+            self.server.pause_fixture_done.wait(timeout=8)
+        super().do_PUT()
+
     def do_GET(self):
         if self.path_only() == "/quota-rejection/v1/cloud-drive/folders":
             self.reply(200, {"folders": []})
@@ -51,6 +59,7 @@ def main():
             stderr=subprocess.DEVNULL, check=True)
         server = Fixture(("127.0.0.1", 0))
         server.slow_complete = False
+        server.pause_fixture_done = threading.Event()
         server.RequestHandlerClass = DesktopHandler
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, key)
@@ -67,6 +76,7 @@ def main():
                 f"https://localhost:{server.server_port}", cert, sys.argv[2],
                 screenshots], env=env, timeout=90, check=False).returncode
         finally:
+            server.pause_fixture_done.set()
             server.shutdown()
             server.server_close()
             worker.join(timeout=2)

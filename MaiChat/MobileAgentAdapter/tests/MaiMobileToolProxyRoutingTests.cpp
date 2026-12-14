@@ -44,6 +44,19 @@ int main() {
     context.sessionId = "owned-session"; context.turnId = "owned-turn";
     context.messageId = "owned-message"; context.partId = "owned-part"; context.callId = "owned-call";
     bool ok = check(registry.find("maichat_list_groups") && registry.find("maichat_list_contacts"), "ordinary/shared tools missing");
+    // Exercise the actual mobile registration path against the same dynamic
+    // tool contract. The mobile registry can also expose mobile-only tools.
+    const auto sharedSpecs = account->service->codexSpecs();
+    ok &= check(sharedSpecs.size() == 14, "unexpected shared tool count");
+    for (const auto& entry : sharedSpecs) {
+        const auto* tool = registry.findForModel(entry.tool.name);
+        if (!tool) { ok &= check(false, "missing account tool"); continue; }
+        const auto spec = tool->specForModel({});
+        ok &= check(spec.name == entry.tool.name && spec.description == entry.tool.description &&
+                    spec.parametersJson == entry.tool.parametersJson && spec.inputGrammar.empty() &&
+                    entry.requiresApproval == tool->requiresPerCallApproval("{}"),
+                    "shared tool contract differs between agents");
+    }
     if (ok) {
         const auto group = registry.find("maichat_list_groups")->execute("{}", context);
         ok &= check(!group.hasError() && group.output().find("owned-ordinary") != std::string::npos,

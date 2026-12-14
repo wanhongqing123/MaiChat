@@ -19,6 +19,31 @@ struct DesktopCodexBackend::Metadata {
     std::vector<MaiConversationEvent> events;
 };
 namespace {
+// Codex's DynamicToolFunctionSpec keeps types, enums and oneOf but its
+// Responses schema omits numeric and length bounds. Keep these constraints
+// visible to the model without changing the shared spec or host validation.
+QJsonObject dynamicInputSchema(QJsonObject schema) {
+    QStringList limits;
+    for (const auto* key : {"minimum", "maximum", "minLength", "maxLength"}) {
+        const auto value = schema.value(key);
+        if (value.isDouble()) limits.append(QString::fromLatin1(key) + "=" + QString::number(value.toDouble(), 'g', 16));
+    }
+    if (!limits.isEmpty()) {
+        auto description = schema.value("description").toString();
+        if (!description.isEmpty()) description += " ";
+        schema.insert("description", description + limits.join(", "));
+    }
+    auto properties = schema.value("properties").toObject();
+    for (auto it = properties.begin(); it != properties.end(); ++it)
+        if (it.value().isObject()) it.value() = dynamicInputSchema(it.value().toObject());
+    if (!properties.isEmpty()) schema.insert("properties", properties);
+    auto variants = schema.value("oneOf").toArray();
+    for (int i = 0; i < variants.size(); ++i)
+        if (variants.at(i).isObject()) variants[i] = dynamicInputSchema(variants.at(i).toObject());
+    if (!variants.isEmpty()) schema.insert("oneOf", variants);
+    return schema;
+}
+
 QString requestId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
@@ -77,7 +102,7 @@ void DesktopCodexBackend::start() {
             }
             definitions.append(QJsonObject{{"name", QString::fromStdString(spec.tool.name)},
                                            {"description", QString::fromStdString(spec.tool.description)},
-                                           {"input_schema", schema.object()},
+                                           {"input_schema", dynamicInputSchema(schema.object())},
                                            {"requires_approval", spec.requiresApproval}});
         }
         configuration_.options.insert("host_tools", definitions);

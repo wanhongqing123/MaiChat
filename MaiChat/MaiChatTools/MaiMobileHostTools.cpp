@@ -5,6 +5,7 @@
 #include "MaiChangePasswordTool.h"
 #include "MaiPortraitHostTools.h"
 #include "MaiAccountTools.h"
+#include "MaiImToolDefinitions.h"
 
 #include <cstdlib>
 #include <chrono>
@@ -1077,11 +1078,10 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
                                                       approval));
     };
     // MaiChat 内部联系人与手机系统通讯录是两套数据：以下 maichat_* 只查 IM 会话。
-    add("maichat_list_contacts",
-        "List MaiChat contacts. Use query to filter by user ID or display name.",
-        // query 按用户 ID 或显示名筛选；limit 限本次最多返回 200 人。
-        R"({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,)"
-            R"("maximum":200}}})");
+    const auto addIm = [&](const MaiImTools::Definition& tool) {
+        add(tool.name, tool.description, tool.inputSchema, tool.requiresApproval);
+    };
+    addIm(MaiImTools::listContacts);
     add("maichat_list_groups",
         "List joined MaiChat group conversations. Use query to filter by group ID or name.",
         R"({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,)"
@@ -1128,36 +1128,10 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "List safety reports for the current MaiChat account using the same service as Settings.",
         R"({"type":"object","properties":{},"additionalProperties":false})");
 #endif
-    add("maichat_list_conversations",
-        "List direct MaiChat conversations with contacts, ordered by latest message and unread "
-        "count. Use maichat_list_groups for group conversations.",
-        // 会话按最新消息排序；limit 只限制返回条数，未读数来自会话记录。
-        R"({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":200}}})");
-    add("maichat_get_messages",
-        "Page local persisted direct IM messages for one contact, newest first. "
-        "Reuse next_cursor with the same filters for more; this is not cloud-wide history.",
-        // 页大小不是历史窗口；peer/time/kind/direction 在持久化查询内先过滤，再取这一页。
-        R"({"type":"object","properties":{"peer_id":{"type":"string"},)"
-            R"("limit":{"type":"integer","minimum":1,"maximum":200},)"
-            R"("kind":{"type":"string","enum":["text","image","video","voice","file"]},)"
-            R"("direction":{"type":"string","enum":["incoming","outgoing"]},)"
-            R"("since_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-            R"("until_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-            R"("cursor":{"type":"string"}},"required":["peer_id"],"additionalProperties":false})");
-    add("maichat_search_messages",
-        "Search local persisted direct IM text across contacts or within peer_id, newest first. "
-        "Reuse next_cursor with the same filters for more; DB errors are not no matches.",
-        // 不读当前 UI 缓存、不下载媒体；cursor 绑定查询与当前账号/数据库代际。
-        R"({"type":"object","properties":{"query":{"type":"string"},"peer_id":{"type":"string"},)"
-            R"("limit":{"type":"integer","minimum":1,"maximum":200},)"
-            R"("kind":{"type":"string","enum":["text","image","video","voice","file"]},)"
-            R"("direction":{"type":"string","enum":["incoming","outgoing"]},)"
-            R"("since_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-            R"("until_ms":{"oneOf":[{"type":"integer","minimum":0},{"type":"string"}]},)"
-            R"("cursor":{"type":"string"}},"required":["query"],"additionalProperties":false})");
-    add("maichat_get_unread_summary", "Summarize unread MaiChat messages by contact.",
-        // 不收参数，按联系人汇总未读消息。
-        R"({"type":"object","properties":{}})");
+    addIm(MaiImTools::listConversations);
+    addIm(MaiImTools::getMessages);
+    addIm(MaiImTools::searchMessages);
+    addIm(MaiImTools::getUnreadSummary);
     add("maichat_remote_session_list",
         "List Sessions on other online MaiChat devices, including devices with no Sessions. "
         "Use this to find the destination device slot before creating or deleting a Session.",
@@ -1192,12 +1166,7 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
         "appears in the current AI conversation; this tool does not send it to anyone.",
         R"({"type":"object","properties":{},"additionalProperties":false})");
     // 普通模式下发送消息须确认；完全访问按用户选定的权限策略执行。
-    add("maichat_send_text",
-        "Send text to a MaiChat contact through the host. Approval follows the Agent policy.",
-        // peer_id 与 text 均必填；权限闸门按当前 Agent 策略处理发送。
-        R"({"type":"object","properties":{"peer_id":{"type":"string"},"text":{"type":"string"}},"required":["peer_id",)"
-            R"("text"]})",
-        true);
+    addIm(MaiImTools::sendText);
     add("maichat_send_group_text",
         "Send text to a joined MaiChat group. Approval follows the Agent policy; show the "
         "group and full text when approval is requested.",
@@ -1205,23 +1174,8 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
             R"("text":{"type":"string","minLength":1}},"required":["group_id","text"],)"
             R"("additionalProperties":false})",
         true);
-    add("maichat_send_media",
-        "Send an accessible Agent workspace image or video as a persistent media bubble, "
-        "or audio/generic files as file cards. Use type=file for PDF, documents, archives "
-        "and other ordinary files. The optional caption is preserved by the normal host sender. "
-        "Approval follows the Agent policy.",
-        // file_path 指 Agent 可访问的文件；平台复用普通 sender 保留附件与说明。
-        R"({"type":"object","properties":{"peer_id":{"type":"string"},"file_path":{"type":"string"},)"
-            R"("type":{"type":"string","enum":["image","video","audio","file"]},"caption":{"type":"string"}},)"
-            R"("required":["peer_id","file_path","type"],"additionalProperties":false})",
-        true);
-    add("maichat_reply_message",
-        "Send a quoted reply to a MaiChat message through the host. "
-        "Approval follows the Agent policy.",
-        // 回复要同时给联系人、原消息 ID 和回复正文；权限按当前策略核对。
-        R"({"type":"object","properties":{"peer_id":{"type":"string"},"message_id":{"type":"string"},)"
-            R"("text":{"type":"string"}},"required":["peer_id","message_id","text"]})",
-        true);
+    addIm(MaiImTools::sendMedia);
+    addIm(MaiImTools::replyMessage);
     add("maichat_broadcast_text",
         "Send the same text to multiple MaiChat contacts through the host. The complete recipient list and text "
         "follow the Agent approval policy.",

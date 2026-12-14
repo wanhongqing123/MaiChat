@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "MaiToolCallValidation.h"
+#include "MaiImToolDefinitions.h"
 
 namespace {
 class SharedToolProxy final : public MaiTool {
@@ -65,14 +66,14 @@ MaiSharedToolService::~MaiSharedToolService() {
 }
 const std::vector<std::string>& MaiSharedToolService::accountToolNames() {
     static const std::vector<std::string> names = {"maichat_get_current_account",
-                                                   "maichat_list_contacts",
-                                                   "maichat_list_conversations",
-                                                   "maichat_get_unread_summary",
-                                                   "maichat_get_messages",
-                                                   "maichat_search_messages",
-                                                   "maichat_send_text",
-                                                   "maichat_send_media",
-                                                   "maichat_reply_message",
+                                                   MaiImTools::listContacts.name,
+                                                   MaiImTools::listConversations.name,
+                                                   MaiImTools::getUnreadSummary.name,
+                                                   MaiImTools::getMessages.name,
+                                                   MaiImTools::searchMessages.name,
+                                                   MaiImTools::sendText.name,
+                                                   MaiImTools::sendMedia.name,
+                                                   MaiImTools::replyMessage.name,
                                                    "maichat_cloud_drive_list_media",
                                                    "maichat_cloud_drive_search_media",
                                                    "maichat_cloud_drive_list_folders",
@@ -87,13 +88,8 @@ std::vector<MaiSharedToolSpec> MaiSharedToolService::codexSpecs(const std::strin
         auto* tool = mTools->findForModel(name, model);
         if (!tool) continue;
         auto spec = tool->specForModel(model);
-        if (name == "maichat_cloud_drive_upload_media")
-            spec.description =
-                "Queue an accessible workspace image or video for upload to the current MaiChat account's private "
-                "cloud drive. "
-                "Requires approval. Returns accepted and a task_id before completion; this does not mean uploaded. "
-                "Use maichat_cloud_drive_list_media to check for ready media. Upload-task management tools are not "
-                "enabled in this backend.";
+        // Use the same function description and schema that MaiAgent sees.
+        // The adapter adds execution policy without replacing the tool spec.
         result.push_back({std::move(spec), tool->requiresApproval("{}") || tool->requiresPerCallApproval("{}") ||
                                                tool->requiresPaidApproval("{}")});
     }
@@ -104,11 +100,12 @@ void MaiSharedToolService::addProxies(MaiToolRegistry& destination) {
 }
 void MaiSharedToolService::addProxies(MaiToolRegistry& destination,
                                     const std::function<bool(const std::string&)>& include) {
-    if (!mTools) return;
-    for (const auto& spec : mTools->metadata())
-        if (!include || include(spec.name))
+    if (!isActive() || !mTools) return;
+    for (const auto& spec : mTools->metadata()) {
+        if (include && !include(spec.name)) continue;
         if (auto* tool = mTools->findForModel(spec.name))
             destination.add(std::make_unique<SharedToolProxy>(shared_from_this(), tool));
+    }
 }
 std::shared_ptr<std::atomic<bool>> MaiSharedToolService::createCancellation() {
     auto cancel = std::make_shared<std::atomic<bool>>(false);
