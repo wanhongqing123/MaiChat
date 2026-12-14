@@ -17,6 +17,7 @@ class ConversationProtocolIntegrationTest final : public QObject {
     Q_OBJECT
 private slots:
     void failureWithoutUserItemReleasesOnlyBoundInput();
+    void usageAndFailureMetadataBelongToTheOriginalThread();
     void allThreeSourcesUseOneProtocolAndOneConcreteRow();
 };
 void ConversationProtocolIntegrationTest::allThreeSourcesUseOneProtocolAndOneConcreteRow() {
@@ -129,5 +130,33 @@ void ConversationProtocolIntegrationTest::failureWithoutUserItemReleasesOnlyBoun
         QCOMPARE(editor->toPlainText(), QStringLiteral("owned draft"));
     }
 }
+void ConversationProtocolIntegrationTest::usageAndFailureMetadataBelongToTheOriginalThread() {
+    const MaiConversationScope scope{{"codex", "owned-account", "active"}, 1};
+    const auto project = [&](QJsonObject msg, QString thread) {
+        const auto bytes = QJsonDocument(QJsonObject{{"kind", "core_event"}, {"sequence", 1},
+            {"thread_id", thread}, {"payload", QJsonObject{{"msg", msg}}}}).toJson();
+        return maiProjectCodexConversationEvent(scope, bytes.toStdString());
+    };
+    QJsonObject info{{"model_context_window", 100000},
+                     {"last_token_usage", QJsonObject{{"total_tokens", 39600}}},
+                     {"total_token_usage", QJsonObject{{"total_tokens", 300000}}}};
+    QJsonObject usage{{"type", "token_count"}, {"info", info}};
+    QVERIFY(project(usage, "wrong-owner").empty());
+    auto events = project(usage, "active");
+    QCOMPARE(events.size(), std::size_t(1));
+    QCOMPARE(std::get<MaiConversationUsage>(events.front().body).total, 39600);
+    info.remove("last_token_usage");
+    usage.insert("info", info);
+    QVERIFY(project(usage, "active").empty());
+    for (const auto& pair : QList<QPair<QString, QString>>{{"unauthorized","unauthorized"},
+         {"model_not_found","model_unavailable"}, {"usage_limit_exceeded","quota"},
+         {"bad_request","bad_request"}, {"unknown","model_request_failed"}}) {
+        const QJsonObject error{{"message", "owned sensitive text"}, {"codex_error_info", pair.first}};
+        events = project({{"type", "task_complete"}, {"turn_id", "turn"}, {"error", error}}, "active");
+        QCOMPARE(events.size(), std::size_t(2));
+        QCOMPARE(std::get<MaiConversationTurnOutcome>(events.back().body).failureCode, pair.second.toStdString());
+    }
+}
+
 QTEST_MAIN(ConversationProtocolIntegrationTest)
 #include "ConversationProtocolIntegrationTest.moc"

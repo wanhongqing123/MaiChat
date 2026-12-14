@@ -118,6 +118,8 @@ struct MaiConversationModelOption {
     std::string id;
     std::vector<std::string> efforts;
     std::string title;
+    std::string providerTitle;
+    std::int64_t contextWindow = 0;
 };
 struct MaiConversationModelState {
     std::string requestId;
@@ -235,9 +237,24 @@ struct MaiConversationInputReceipt {
     std::string messageId;
 };
 enum class MaiConversationTurnState { Completed, Failed, Canceled };
+// Only the most recent sampling describes context occupancy. An absent
+// window or a missing measurement must not be presented as zero usage.
+struct MaiConversationUsage {
+    std::int64_t total = 0;
+    std::int64_t window = 0;
+    std::int64_t input = -1;
+    std::int64_t cached = -1;
+    std::int64_t output = -1;
+    std::int64_t reasoning = -1;
+    std::int64_t cumulative = -1;
+    std::string summary, detail;
+    int usedPercent = -1;
+};
 struct MaiConversationTurnOutcome {
     std::string turnId;
     MaiConversationTurnState state = MaiConversationTurnState::Failed;
+    // Only allowlisted categories, never raw upstream messages, URLs or credentials.
+    std::string failureCode;
 };
 struct MaiConversationFailure {
     std::string requestId;
@@ -249,7 +266,7 @@ using MaiConversationEventBody = std::variant<
     MaiConversationHistoryResult, MaiConversationToolPage, MaiConversationApproval, MaiConversationQuestion,
     MaiConversationQuestionRemoved, MaiConversationInputReceipt, MaiConversationTurnOutcome, MaiConversationFailure,
     MaiConversationActivity, MaiConversationLiveSnapshot, MaiConversationApprovalRemoved, MaiConversationModelState,
-    MaiConversationPermissionState, MaiConversationInputTurn>;
+    MaiConversationPermissionState, MaiConversationInputTurn, MaiConversationUsage>;
 struct MaiConversationEvent {
     MaiConversationScope scope;
     std::uint64_t sequence = 0;

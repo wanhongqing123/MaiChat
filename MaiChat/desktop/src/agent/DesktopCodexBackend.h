@@ -33,7 +33,9 @@ public:
     ~DesktopCodexBackend() override;
     void start();
     bool openingSession() const { return !pendingSessionRequest_.isEmpty(); }
-    bool createSession(const QString& model = {});
+    bool createSession(const QString& model = {}, const QString& workspace = {});
+    bool manageSession(const QString& thread, const QString& action, const QString& title = {});
+    QString workspaceFor(const QString& thread) const;
     bool resumeSession(const QString& originalThreadId);
     void refreshCatalog();
     bool hasMoreSessions() const;
@@ -51,6 +53,7 @@ signals:
     // never activate a local view or change its selected thread.
     void syncEvent(const QString& thread, const QString& kind, const QString& request,
                    const std::vector<MaiConversationEvent>& events, const QString& detail);
+    void sessionActionFailed(const QString& code);
     void readyChanged(bool ready);
     void sessionsChanged();
     void sessionDeleted(const QString& thread);
@@ -74,6 +77,10 @@ private:
     QString catalogCursor_;
     QString catalogRequest_;
     QString pendingSessionRequest_;
+    QHash<QString, QString> workspaces_;
+    QHash<QString, MaiConversationUsage> usageByThread_;
+    QStringList usageOrder_;
+    QString managementRequest_, managementThread_, managementAction_, managementTitle_;
     void enqueue(const QByteArray& event);
     void parseNext();
     void apply(Metadata metadata);

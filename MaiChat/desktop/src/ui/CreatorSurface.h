@@ -13,6 +13,7 @@ class ComposerResizeSplitter;
 // The Creator owns one set of geometry, typography, action icons and popup
 // controls. The source supplies content and connects actions to its own leases.
 namespace CreatorSurface {
+QString contextProgressStyle(int usedPercent);
 QHBoxLayout* header(QWidget* head);
 QPushButton* more(QWidget* parent);
 QVBoxLayout* actionPanel(QFrame* panel);

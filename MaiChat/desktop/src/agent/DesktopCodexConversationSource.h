@@ -25,11 +25,14 @@ public:
     void dispatch(MaiConversationCommand) override;
     // Detaches observation only. Switching a view does not interrupt an Agent.
     void close() override;
+    // Account-owned last measurement. A fresh native sample always takes precedence.
+    void setLastUsage(const MaiConversationUsage& usage) { lastUsage_ = usage; }
 
 private:
     QPointer<DesktopCodexRuntime> runtime_;
     std::string account_, thread_;
     MaiConversationScope scope_;
+    std::optional<MaiConversationUsage> lastUsage_;
     EventHandler handler_;
     std::deque<QByteArray> pending_;
     std::size_t pendingBytes_ = 0;

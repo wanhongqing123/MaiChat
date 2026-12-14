@@ -21,6 +21,8 @@
 
 #include "agent/AgentController.h"
 #include "ui/UiZoom.h"
+#include "ui/MessageContextMenu.h"
+#include "widgets/ActionPopup.h"
 
 namespace {
 
@@ -144,7 +146,8 @@ public:
             painter->setFont(font);
             painter->setPen(QColor(selected ? QStringLiteral("#171717") :
                                        QStringLiteral("#171717")));
-            const bool hasMenu = !index.data(Qt::UserRole).toString().isEmpty() ||
+            const bool hasMenu = !index.data(Qt::UserRole + 10).toString().isEmpty() ||
+                                 !index.data(Qt::UserRole).toString().isEmpty() ||
                                  index.data(Qt::UserRole + 1).toBool();
             const QRect title = row.adjusted(UiZoom::s(11), 0,
                                              -UiZoom::s(hasMenu ? 39 : 9), 0);
@@ -311,7 +314,10 @@ AgentSessionList::AgentSessionList(QWidget* parent)
                 QListWidgetItem* item = runtime_->list->itemAt(position);
                 if (!item) return;
                 const QString sessionId = item->data(Qt::UserRole).toString();
-                if (!sessionId.isEmpty())
+                const auto thread = item->data(Qt::UserRole + 10).toString();
+                if (!thread.isEmpty())
+                    showCodexSessionMenu(thread, item->text(), runtime_->list->viewport()->mapToGlobal(position));
+                else if (!sessionId.isEmpty())
                     showLocalSessionMenu(sessionId,
                         runtime_->list->viewport()->mapToGlobal(position));
                 else if (item->data(Qt::UserRole + 1).toBool())
@@ -383,11 +389,14 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
             if (item) {
                 const QString sessionId = item->data(Qt::UserRole).toString();
                 const bool remote = item->data(Qt::UserRole + 1).toBool();
-                if ((!sessionId.isEmpty() || remote) &&
+                const auto thread = item->data(Qt::UserRole + 10).toString();
+                if ((!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
                     sessionMenuRect(runtime_->list->visualItemRect(item)).contains(mouse->pos())) {
                     if (event->type() == QEvent::MouseButtonRelease) {
                         const QPoint position = runtime_->list->viewport()->mapToGlobal(mouse->pos());
-                        if (remote)
+                        if (!thread.isEmpty())
+                            showCodexSessionMenu(thread, item->text(), position);
+                        else if (remote)
                             showRemoteSessionMenu(item->data(Qt::UserRole + 2).toJsonObject(), position);
                         else
                             showLocalSessionMenu(sessionId, position);
@@ -456,6 +465,20 @@ void AgentSessionList::showRemoteDeviceMenu(const QJsonObject& device, const QPo
             [this, device] { emit remoteCreateRequested(device); });
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
     menu->popup(position);
+}
+
+void AgentSessionList::showCodexSessionMenu(const QString& thread, const QString& title, const QPoint& position) {
+    // A catalog refresh can replace every list item during the popup's nested event loop.
+    const QString captured = title;
+    QPointer<AgentSessionList> guard(this);
+    ActionPopup popup(this);
+    MessageContextMenu::applyStyle(popup);
+    auto* rename = popup.addAction(tr("重命名对话"));
+    auto* remove = popup.addAction(tr("删除对话"));
+    const auto* selected = popup.exec(position);
+    if (!guard || !selected) return;
+    if (selected == rename || selected == remove)
+        emit codexSessionAction(thread, captured, selected == rename ? "rename" : "delete");
 }
 
 void AgentSessionList::showLocalSessionMenu(const QString& sessionId,

@@ -16,6 +16,13 @@ public:
     ~ConversationSourceView() override;
     void setSource(std::shared_ptr<MaiConversationSource> source, MaiConversationIdentity identity);
     void detachSource();
+    // A new page can accept example text before a native thread exists. Creation
+    // stays with the account host. Only an explicit Send can submit the first draft.
+    void beginDraft(MaiConversationIdentity owner, const MaiConversationModelState& models);
+    bool isDraft() const;
+    bool hasDraftText() const;
+    void acceptDraft(std::shared_ptr<MaiConversationSource> source, MaiConversationIdentity identity,
+                     const QString& requestedModel, const QString& submittedText);
     void setConversationHostBinder(ConversationMessageView::HostBinder binder);
     // The application supplies the same welcome surface and actual workspace
     // chooser as the local source. This layer never opens an Agent store.
@@ -27,6 +34,7 @@ public:
 
 signals:
     void attachRequested();
+    void draftRequested(const QString& model, const QString& submittedText);
     void sourceError(const QString& code);
     void turnFinished();
 
@@ -46,6 +54,8 @@ private:
     void showQuestion(const MaiConversationQuestion& question);
     void selectPolicy(MaiConversationPermissionPolicy policy);
     void refreshComposer();
+    void showUsage(const MaiConversationUsage&);
+    void updateTurnNotice(const QString& failure = {});
     void refreshToolGroups();
     void removeMessage(const std::string& id);
     void applyActivity(const MaiConversationActivity& activity);

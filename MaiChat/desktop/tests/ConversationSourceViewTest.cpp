@@ -88,6 +88,7 @@ private slots:
     void queuedWorkerDeliveryCannotUseADeletedView();
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void equalPartIdsFromDifferentMessagesRemainSeparate();
+    void draftSubmissionWaitsForTheChosenModel();
     void failedTurnRestoresComposerWithoutEndingAnotherTurn();
     void enterSubmitsOnlyAfterInputMethodCompositionAndFailurePreservesDraft();
     void delayedHistoryCannotRewindLiveTextOrRestoreRemovedContent();
@@ -655,6 +656,53 @@ void ConversationSourceViewTest::equalPartIdsFromDifferentMessagesRemainSeparate
     QTRY_VERIFY(sourceRows(view).size() <= 1);
     QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("message-B"));
 }
+void ConversationSourceViewTest::draftSubmissionWaitsForTheChosenModel() {
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        ConversationSourceView view;
+        view.resize(900, 700);
+        view.show();
+        MaiConversationModelState model{"", "owned-one", "high", {{"owned-one", {"low", "high"}}}};
+        view.beginDraft({"owned", "account", {}}, model);
+        auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+        auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+        QVERIFY(editor && send);
+        view.appendDraft("first message");
+        QSignalSpy requested(&view, &ConversationSourceView::draftRequested);
+        send->click();
+        QCOMPARE(requested.size(), 1);
+        QCOMPARE(requested.first()[0].toString(), QString("owned-one"));
+        auto source = std::make_shared<OwnedSource>();
+        source->models = true;
+        view.acceptDraft(source, {"owned", "account", "fresh"}, "owned-one", "first message");
+        QVERIFY(source->commands.empty());
+        if (scenario == 1) editor->setPlainText("changed draft");
+        if (scenario == 2) model.modelId = "owned-two";
+        source->emitEvent(model);
+        QCoreApplication::processEvents();
+        source->emitEvent(model);
+        QCoreApplication::processEvents();
+        QCOMPARE(source->commands.size(), scenario == 0 ? std::size_t(1) : std::size_t(0));
+        QCOMPARE(editor->toPlainText(), scenario == 1 ? QString("changed draft") : QString("first message"));
+        if (scenario != 0) continue;
+        QVERIFY(std::holds_alternative<MaiConversationSend>(source->commands.front().body));
+        source->emitEvent(MaiConversationActivity{"turn", true});
+        source->emitEvent(MaiConversationInputReceipt{source->commands.front().requestId, "user"});
+        MaiConversationMessage message;
+        message.direction = MaiConversationDirection::Outgoing;
+        message.id = "user";
+        message.parts.push_back({"part", MaiConversationPartKind::Text, "first message"});
+        source->emitEvent(message);
+        QTRY_COMPARE(sourceRows(view).size(), qsizetype(1));
+        auto* timeline = view.findChild<MarkdownView*>();
+        QTRY_VERIFY(timeline->contains("creator-turn-notice"));
+        QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard") && editor->document()->isEmpty());
+        if (const auto path = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !path.isEmpty())
+            QVERIFY(view.grab().save(path + ".working.png"));
+        source->emitEvent(MaiConversationTurnOutcome{"turn", MaiConversationTurnState::Canceled});
+        QTRY_VERIFY(!timeline->contains("creator-turn-notice"));
+    }
+}
+
 void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherTurn() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;
@@ -669,6 +717,7 @@ void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherT
     QTRY_VERIFY(send->isEnabled());
     send->click();
     QCOMPARE(source->commands.size(), std::size_t(1));
+    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
     source->emitEvent(MaiConversationActivity{"turn-a", true});
     source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId, "real-user-id"});
     QTRY_VERIFY(editor->toPlainText().isEmpty());
@@ -676,6 +725,7 @@ void ConversationSourceViewTest::failedTurnRestoresComposerWithoutEndingAnotherT
     source->emitEvent(MaiConversationFailure{{}, "model_request_failed", "server_is_overloaded"});
     source->emitEvent(MaiConversationTurnOutcome{"turn-a", MaiConversationTurnState::Failed});
     QTRY_VERIFY(stop->isHidden() && !stop->isEnabled() && send->isEnabled());
+    QTRY_VERIFY(!view.findChild<QLabel*>("agentThinkingCard"));
     QCOMPARE(editor->toPlainText(), QString("next draft"));
     send->click();
     QCOMPARE(source->commands.size(), std::size_t(2));

@@ -118,11 +118,33 @@ void DesktopCodexBackend::start() {
         return std::make_pair(std::move(module), std::move(error));
     }));
 }
-bool DesktopCodexBackend::createSession(const QString& model) {
+bool DesktopCodexBackend::manageSession(const QString& thread, const QString& action, const QString& title) {
+    if (!isReady() || !managementRequest_.isEmpty() || thread.isEmpty() ||
+        (action != "delete" && action != "rename") || (action == "rename" && title.trimmed().isEmpty()))
+        return false;
+    if (std::none_of(sessions_.begin(), sessions_.end(), [&](const auto& item) {
+            return item.id == thread.toStdString();
+        })) return false;
+    // A cold row must acquire its original writer, without selecting it in the UI.
+    managementRequest_ = requestId();
+    managementThread_ = thread;
+    managementAction_ = action;
+    managementTitle_ = title;
+    if (runtime_->dispatch({{"command","resume"},{"request_id",managementRequest_},{"thread_id",thread}}))
+        return true;
+    managementRequest_.clear();
+    return false;
+}
+
+QString DesktopCodexBackend::workspaceFor(const QString& thread) const {
+    return workspaces_.value(thread, configuration_.options.value("workspace").toString());
+}
+bool DesktopCodexBackend::createSession(const QString& model, const QString& workspace) {
     if (!isReady() || !pendingSessionRequest_.isEmpty()) return false;
     pendingSessionRequest_ = requestId();
     QJsonObject request{{"command", "start"}, {"request_id", pendingSessionRequest_}};
     if (!model.isEmpty()) request.insert("model_route", model);
+    if (!workspace.isEmpty()) request.insert("workspace", workspace);
     if (runtime_->dispatch(request)) return true;
     pendingSessionRequest_.clear();
     return false;
@@ -164,8 +186,10 @@ void DesktopCodexBackend::loadMoreSessions() {
 }
 std::shared_ptr<MaiConversationSource> DesktopCodexBackend::source(const QString& thread) {
     if (!isReady() || thread.isEmpty()) return {};
-    return std::make_shared<DesktopCodexConversationSource>(*runtime_, configuration_.account.toStdString(),
-                                                            thread.toStdString());
+    auto result = std::make_shared<DesktopCodexConversationSource>(
+        *runtime_, configuration_.account.toStdString(), thread.toStdString());
+    if (usageByThread_.contains(thread)) result->setLastUsage(usageByThread_.value(thread));
+    return result;
 }
 void DesktopCodexBackend::enqueue(const QByteArray& event) {
     if (failed_) return;
@@ -198,7 +222,10 @@ void DesktopCodexBackend::parseNext() {
         result.kind = value.value("kind").toString();
         result.request = value.value("request_id").toString();
         result.thread = value.value("thread_id").toString();
-        if (sync && !result.thread.isEmpty() &&
+        if (result.kind == "core_event")
+            result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
+        if ((sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
+            !result.thread.isEmpty() &&
             (result.kind != "history_page" || result.request.startsWith("sync-"))) {
             MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
             result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
@@ -208,10 +235,9 @@ void DesktopCodexBackend::parseNext() {
         if (result.kind == "session_started") {
             const auto payload = value.value("payload").toObject();
             result.model = payload.value("model").toString();
+            result.workspace = payload.value("cwd").toString();
             result.title = payload.value("thread_name").toString();
         }
-        if (result.kind == "core_event")
-            result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
         if (result.kind == "error") result.error = value.value("payload").toString();
         if (result.kind == "host_tool_request") result.tool = value.value("payload").toObject();
         if (result.kind == "host_tool_closed") result.toolId = value.value("payload").toString();
@@ -230,11 +256,55 @@ void DesktopCodexBackend::parseNext() {
     }));
 }
 void DesktopCodexBackend::apply(Metadata value) {
+    // Use only the original native settings snapshot, never another thread's directory.
+    if (!value.thread.isEmpty() && !value.workspace.isEmpty() && QDir::isAbsolutePath(value.workspace))
+        workspaces_.insert(value.thread, value.workspace);
+    // Keep numeric samples while the view is detached. Never replay a measurement
+    // as a command or derive window occupancy from the account's cumulative cost.
+    for (const auto& event : value.events) {
+        if (const auto* usage = std::get_if<MaiConversationUsage>(&event.body)) {
+            usageByThread_.insert(value.thread, *usage);
+            usageOrder_.removeAll(value.thread);
+            usageOrder_.append(value.thread);
+            if (usageOrder_.size() > 32) usageByThread_.remove(usageOrder_.takeFirst());
+        } else if (const auto* model = std::get_if<MaiConversationModelState>(&event.body)) {
+            for (auto& session : liveSessions_) {
+                if (session.id != value.thread.toStdString() || session.model == model->modelId) continue;
+                session.model = model->modelId;
+                usageByThread_.remove(value.thread);
+                usageOrder_.removeAll(value.thread);
+            }
+        }
+    }
     if (observingSync_) {
         QPointer<DesktopCodexBackend> guard(this);
         emit syncEvent(value.thread, value.kind, value.request, value.events,
                        value.kind == "error" ? value.error : value.workspace);
         if (!guard) return;
+    }
+    if (!managementRequest_.isEmpty() && value.request == managementRequest_) {
+        managementRequest_.clear();
+        if (value.kind == "session_started" && value.thread == managementThread_) {
+            managementRequest_ = requestId();
+            QJsonObject command{{"command", "manage_session"}, {"request_id", managementRequest_},
+                                {"thread_id", managementThread_}, {"action", managementAction_}};
+            if (managementAction_ == "rename") command.insert("value", managementTitle_);
+            if (runtime_->dispatch(command)) return;
+            managementRequest_.clear();
+            emit sessionActionFailed("not_queued");
+            return;
+        }
+        if (value.kind == "session_settings" && value.thread == managementThread_) {
+            for (auto& row : liveSessions_)
+                if (row.id == value.thread.toStdString()) row.title = managementTitle_.toStdString();
+            refreshCatalog();
+            return;
+        }
+        if (value.kind != "session_deleted") {
+            QPointer<DesktopCodexBackend> guard(this);
+            emit sessionActionFailed(value.error);
+            if (!guard || value.error != "delete_failed_after_close") return;
+        }
     }
     if (value.kind == "session_deleted" || value.error == "delete_failed_after_close") {
         // Both paths have retired the original writer. A rejected deletion
@@ -244,6 +314,9 @@ void DesktopCodexBackend::apply(Metadata value) {
                 return row.id == value.thread.toStdString();
             }), rows.end());
         };
+        workspaces_.remove(value.thread);
+        usageByThread_.remove(value.thread);
+        usageOrder_.removeAll(value.thread);
         remove(liveSessions_);
         remove(sessions_);
         catalogRequest_.clear();
@@ -363,7 +436,7 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
     context.partId = context.callId;
     context.messageId = context.callId;
     context.model = configuredModel().toStdString();
-    context.root = configuration_.options.value("workspace").toString().toStdString();
+    context.root = workspaceFor(thread).toStdString();
     context.cancel = job->cancel.get();
     const auto authorized = payload.value("approval_granted").toBool(false);
     const auto name = payload.value("tool").toString().toStdString();

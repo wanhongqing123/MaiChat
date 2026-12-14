@@ -14,6 +14,47 @@ std::int64_t number(const Json& value, const char* key) {
     const auto it = value.find(key);
     return it != value.end() && it->is_number_integer() ? it->get<std::int64_t>() : 0;
 }
+// Native errors can carry request bodies, account guidance and untrusted text.
+// Forward only known machine codes and structured HTTP status classes.
+std::string failureCode(const Json& error) {
+    const auto info = error.find("codex_error_info");
+    const auto code = info != error.end() && info->is_string() ? info->get<std::string>() : string(error, "code");
+    if (code == "server_is_overloaded" || code == "server_overloaded" || code == "policy_capacity_unavailable")
+        return "overloaded";
+    if (code == "unauthorized" || code == "invalid_api_key") return "unauthorized";
+    if (code == "model_not_found") return "model_unavailable";
+    if (code == "context_window_exceeded" || code == "context_length_exceeded") return "context_full";
+    if (code == "usage_limit_exceeded" || code == "api_key_spend_limit_exceeded" ||
+        code == "project_spend_limit_exceeded" || code == "organization_spend_limit_exceeded" ||
+        code == "session_budget_exceeded" || code == "insufficient_quota") return "quota";
+    if (code == "rate_limit_exceeded") return "rate_limited";
+    if (code == "bad_request" || code == "invalid_prompt") return "bad_request";
+    if (code == "internal_server_error") return "server_error";
+    if (code == "sandbox_error") return "sandbox";
+    if (info != error.end() && info->is_object()) {
+        for (const auto* field : {"http_connection_failed", "response_stream_connection_failed",
+                                  "response_stream_disconnected", "response_too_many_failed_attempts"}) {
+            const auto detail = info->find(field);
+            if (detail == info->end()) continue;
+            const auto status = number(*detail, "http_status_code");
+            if (status == 401) return "unauthorized";
+            if (status == 403) return "access_denied";
+            if (status == 404) return "model_unavailable";
+            if (status == 429) return "rate_limited";
+            if (status == 400 || status == 422) return "bad_request";
+            if (status >= 500 && status < 600) return "server_error";
+            return "connection";
+        }
+    }
+    return "model_request_failed";
+}
+
+std::int64_t count(const Json& object, const char* field) {
+    const auto it = object.find(field);
+    if (it == object.end() || !it->is_number_integer()) return -1;
+    const auto value = it->get<std::int64_t>();
+    return value >= 0 ? value : -1;
+}
 MaiConversationToolState state(const std::string& value) {
     if (value == "in_progress" || value == "inProgress") return MaiConversationToolState::Running;
     if (value == "completed") return MaiConversationToolState::Completed;
@@ -214,6 +255,7 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             for (const auto& value : payload.at("choices")) {
                 MaiConversationModelOption option;
                 option.id = string(value, "id");
+                option.contextWindow = std::max<std::int64_t>(0, count(value, "context_window"));
                 if (option.id.empty() || option.id.size() > 256 || !value.at("efforts").is_array() ||
                     value.at("efforts").size() > 16)
                     return result;
@@ -275,7 +317,20 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
         const auto& msg = envelope.at("payload").at("msg");
         if (msg.contains("thread_id") && string(msg, "thread_id") != scope.identity.conversationId) return result;
         const auto type = string(msg, "type");
-        if (type == "agent_message_content_delta") {
+        if (type == "token_count") {
+            const auto& info = msg.at("info");
+            const auto& last = info.at("last_token_usage");
+            MaiConversationUsage usage;
+            usage.total = count(last, "total_tokens");
+            if (usage.total <= 0) return result;  // No sample on a limits-only notification.
+            usage.input = count(last, "input_tokens");
+            usage.cached = count(last, "cached_input_tokens");
+            usage.output = count(last, "output_tokens");
+            usage.reasoning = count(last, "reasoning_output_tokens");
+            usage.window = std::max<std::int64_t>(0, count(info, "model_context_window"));
+            if (info.contains("total_token_usage")) usage.cumulative = count(info.at("total_token_usage"), "total_tokens");
+            emit(std::move(usage));
+        } else if (type == "agent_message_content_delta") {
             const auto item = string(msg, "item_id");
             if (!item.empty()) emit(MaiConversationTextDelta{item, item, string(msg, "delta")});
         } else if (type == "item_started" || type == "item_completed") {
@@ -294,9 +349,10 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             const auto turn = string(msg, "turn_id");
             if (!turn.empty()) {
                 emit(MaiConversationActivity{turn, false});
-                emit(MaiConversationTurnOutcome{turn, msg.contains("error") && !msg["error"].is_null()
-                                                          ? MaiConversationTurnState::Failed
-                                                          : MaiConversationTurnState::Completed});
+                const bool failed = msg.contains("error") && !msg["error"].is_null();
+                emit(MaiConversationTurnOutcome{turn, failed ? MaiConversationTurnState::Failed
+                                                             : MaiConversationTurnState::Completed,
+                                                 failed ? failureCode(msg.at("error")) : std::string{}});
             }
         } else if (type == "turn_aborted") {
             const auto turn = string(msg, "turn_id");
@@ -308,7 +364,7 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             // Original Codex login guidance must not become an application
             // authentication flow. Host renders its own typed failure/action.
             emit(
-                MaiConversationFailure{string(envelope, "request_id"), "model_request_failed", "Model request failed"});
+                MaiConversationFailure{string(envelope, "request_id"), failureCode(msg), "Model request failed"});
         }
     } catch (const Json::exception&) {
         // Malformed or future incompatible payloads cannot mutate a transcript.

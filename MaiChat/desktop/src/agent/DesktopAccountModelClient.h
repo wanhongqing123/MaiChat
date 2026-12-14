@@ -33,6 +33,7 @@ public:
     // One desktop offer list for routing and both creation-center backends.
     // Pure metadata queries: no credentials, transport or storage access.
     static QStringList supportedModels();
+    static QString providerTitle(const QString& model);
     static QString displayName(const QString& model);
     static QString baseUrlForProvider(const Config& config, const QString& provider);
     explicit DesktopAccountModelClient(Config config);

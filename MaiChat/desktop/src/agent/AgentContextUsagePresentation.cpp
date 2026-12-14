@@ -1,3 +1,4 @@
+#include "ui/CreatorSurface.h"
 #include "agent/AgentContextUsagePresentation.h"
 
 #include <QLocale>
@@ -82,9 +83,5 @@ AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsag
 }
 
 QString agentContextProgressStyle(int usedPercent) {
-    const QString fill = usedPercent >= 90 ? QStringLiteral("#c62828")
-        : usedPercent >= 70 ? QStringLiteral("#737373")
-        : QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1597d4, stop:1 #2563db)");
-    return QStringLiteral("QProgressBar{background:#ededed;border:0;border-radius:2px;}"
-                          "QProgressBar::chunk{background:%1;border-radius:2px;}").arg(fill);
+    return CreatorSurface::contextProgressStyle(usedPercent);
 }

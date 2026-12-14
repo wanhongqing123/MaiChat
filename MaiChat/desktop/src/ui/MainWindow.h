@@ -246,7 +246,9 @@ private:
     void showAgentPage();
     void rebuildAgentPage();
     void ensureCodexBackend(bool createSession, const QString& model = {});
-    void chooseNewCodexModel();
+    void showCodexDraft();
+    void chooseCodexDirectory();
+    void installCodexWelcome();
     void probeVideoCircleAvailability();
     void probeCloudDriveAvailability();
     void openVideoCircle(const QString& completedCardJson = {}, const QString& sourcePath = {});
@@ -509,7 +511,8 @@ private:
     QString sharedToolsOwner_;
     std::shared_ptr<MaiSharedToolService> sharedToolService();
     ConversationSourceView* codexPanel_ = nullptr;
-    QWidget* codexStartPage_ = nullptr;
+    QString codexDraftDirectory_;
+    QString codexFirstInput_;
     bool codexRestorePending_ = false;
     bool codexCreatePending_ = false;
     QString codexRequestedModel_;

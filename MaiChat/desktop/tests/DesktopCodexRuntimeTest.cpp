@@ -3,6 +3,7 @@
 #include "agent/DesktopCodexBackend.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include <QLabel>
+#include <QProgressBar>
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
 #include "markdown/MarkdownLabel.h"
@@ -1054,8 +1055,16 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
         gate.changed.notify_all();
     };
     std::atomic<int> requests{0};
+    std::atomic<bool> correctRoute{true};
     httplib::Server server;
-    server.Post("/v1/responses", [&](const httplib::Request&, httplib::Response& response) {
+    server.Post("/v1/responses", [&](const httplib::Request& request, httplib::Response& response) {
+        if (overload) {
+            const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
+            if (request.get_header_value("Authorization") != "Bearer owned-openai-key" ||
+                body.value("model") != "gpt-6.1-sol" || !body.value("stream").toBool() ||
+                body.value("store").toBool(true) || request.body.find("owned-openai-key") != std::string::npos)
+                correctRoute = false;
+        }
         const auto number = ++requests;
         if (overload && number == 1) {
             QJsonObject error{{"code", "server_is_overloaded"}, {"message", "Owned capacity failure"}};
@@ -1108,7 +1117,9 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
                                                                            {"type", "output_text"},
                                                                            {"text", "Owned prefix middle tail"}}}}}}},
                           QJsonObject{{"type", "response.completed"},
-                                      {"response", QJsonObject{{"id", "owned-stream-response"}}}}};
+                                      {"response", QJsonObject{{"id", "owned-stream-response"},
+                                          {"usage", QJsonObject{{"input_tokens", 39000}, {"output_tokens", 600},
+                                                                {"total_tokens", 39600}}}}}}};
             }
             QByteArray bytes;
             for (const auto& event : events)
@@ -1152,6 +1163,22 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
                      {"model", QJsonObject{{"id", "owned-model"},
                                            {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)},
                                            {"wire_api", "responses"}}}};
+    if (overload) {
+        owner.credentialRoutes.emplace("deepseek", owner.credentials);
+        owner.credentialRoutes.emplace("openai", std::make_shared<MaiCodexCredentialBridge>(
+            123, [] { return std::string("owned-openai-key"); },
+            [](bool, const std::atomic<bool>& canceled) { return !canceled.load(); }));
+        owner.credentials.reset();
+        owner.options.insert("credential_binding", "deepseek");
+        auto model = owner.options.value("model").toObject();
+        model.insert("id", "deepseek-flash");
+        owner.options.insert("model", model);
+        model.insert("id", "gpt-6.1-sol");
+        model.insert("context_window", 1050000);
+        model.insert("reasoning_effort", "high");
+        model.insert("reasoning_efforts", QJsonArray{"low", "medium", "high", "xhigh", "max"});
+        owner.options.insert("model_routes", QJsonArray{QJsonObject{{"credential_binding", "openai"}, {"model", model}}});
+    }
     auto backend = std::make_unique<DesktopCodexBackend>(std::move(owner));
     std::shared_ptr<MaiConversationSource> observer;
     const auto cleanup = qScopeGuard([&] {
@@ -1169,7 +1196,7 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
     QSignalSpy started(backend.get(), &DesktopCodexBackend::sessionReady);
     backend->start();
     QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
-    QVERIFY(backend->createSession());
+    QVERIFY(backend->createSession(overload ? QString("gpt-6.1-sol") : QString()));
     QTRY_COMPARE_WITH_TIMEOUT(started.size(), 1, 15000);
     const auto a = started.front().front().toString();
     observer = backend->source(a);
@@ -1200,8 +1227,25 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice) {
         allow(3);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
         QCOMPARE(requests.load(), advice ? 2 : 1);
+        QVERIFY(correctRoute.load());
         QVERIFY(stop->isHidden() && !stop->isEnabled() && send->isEnabled());
         QCOMPARE(editor->toPlainText(), QString("Owned next draft"));
+        if (const auto path = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !path.isEmpty())
+            QVERIFY(view.grab().save(path + (advice ? ".usage.png" : ".error.png")));
+        if (advice) {
+            auto* usage = view.findChild<QLabel*>("agentContextStatus");
+            auto* bar = view.findChild<QProgressBar*>("agentContextUsageBar");
+            QVERIFY(usage && bar);
+            QTRY_VERIFY(usage->text().contains("39.6K") && bar->isVisible());
+            view.detachSource();
+            view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
+            QTRY_VERIFY(usage->text().contains("39.6K") && bar->isVisible());
+            QCOMPARE(requests.load(), 2);
+        } else {
+            auto* status = view.findChild<QLabel*>("conversationTurnError");
+            QVERIFY(status && status->text().contains(QStringLiteral("过载")));
+            QVERIFY(!status->text().contains("Owned capacity failure"));
+        }
         return;
     }
     const auto body = [&]() -> MarkdownLabel* {

@@ -63,6 +63,15 @@ QStringList DesktopAccountModelClient::supportedModels() {
     for (const auto& id : maiOpenAiChatModels()) models.append(QString::fromStdString(id));
     return models;
 }
+QString DesktopAccountModelClient::providerTitle(const QString& model) {
+    const auto info = maiCloudModelInfo(model.toStdString());
+    if (!info) return {};
+    if (info->provider == "openai") return QStringLiteral("OpenAI");
+    if (info->provider == "glm") return QStringLiteral("智谱 GLM");
+    if (info->provider == "deepseek") return QStringLiteral("DeepSeek");
+    if (info->provider == "openrouter") return QStringLiteral("OpenRouter");
+    return {};
+}
 QString DesktopAccountModelClient::displayName(const QString& model) {
     // Only registered IDs get a friendly label. Never infer routing from a prefix.
     const auto info = maiCloudModelInfo(model.toStdString());

@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QComboBox>
@@ -23,6 +24,7 @@
 #include <QDateTime>
 #include <QScrollBar>
 #include <QScrollArea>
+#include <QScreen>
 #include <QUuid>
 #include <QThread>
 #include <QEvent>
@@ -102,6 +104,11 @@ struct ConversationSourceView::State {
     MaiConversationCapabilities capabilities;
     ConversationMessageView::HostBinder binder;
     QLabel* title = nullptr;
+    QLabel* context = nullptr;
+    QProgressBar* usageBar = nullptr;
+    bool showingResponse = false;
+    std::string modelFailure;
+    QPointer<QLabel> turnNotice;
     QLabel* status = nullptr;
     QPushButton* more = nullptr;
     QFrame* panel = nullptr;
@@ -110,6 +117,7 @@ struct ConversationSourceView::State {
     QLabel* modelValue = nullptr;
     QLabel* effortValue = nullptr;
     QWidget* modelOptions = nullptr;
+    QScrollArea* modelScroll = nullptr;
     QWidget* effortOptions = nullptr;
     QWidget* welcome = nullptr;
     QStackedLayout* layers = nullptr;
@@ -176,6 +184,8 @@ struct ConversationSourceView::State {
     HistoryBatch history;
     std::vector<MaiConversationMessage> remainder;
     QString pendingDraft;
+    bool draftMode = false;
+    QString firstText, firstModel;
     bool composing = false;
     bool running = false;
     std::string activeTurn;
@@ -196,13 +206,37 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     header->setObjectName("conversationSourceHeader");
     auto* head = CreatorSurface::header(header);
     head->addSpacing(UiZoom::s(76));
-    state_->title = new QLabel(header);
+    auto* summary = new QWidget(header);
+    summary->setObjectName("agentContextSummary");
+    auto* metrics = new QHBoxLayout(summary);
+    metrics->setContentsMargins(0, 0, 0, 0);
+    metrics->setSpacing(UiZoom::s(7));
+    state_->title = new QLabel(summary);
+    state_->title->setObjectName("agentModelProvider");
     state_->title->setTextFormat(Qt::PlainText);
     state_->title->setAlignment(Qt::AlignCenter);
-    state_->title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    state_->title->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     UiZoom::setFont(state_->title, UiZoom::TextRole::Metadata, state_->title->font());
     UiZoom::setStyle(state_->title, "QLabel{color:#525252;background:transparent;border:none;}");
-    head->addWidget(state_->title, 1);
+    metrics->addWidget(state_->title);
+    state_->usageBar = new QProgressBar(summary);
+    state_->usageBar->setObjectName("agentContextUsageBar");
+    state_->usageBar->setRange(0, 100);
+    state_->usageBar->setFixedSize(UiZoom::s(80), UiZoom::s(5));
+    state_->usageBar->setTextVisible(false);
+    metrics->addWidget(state_->usageBar);
+    state_->context = new QLabel(summary);
+    state_->context->setObjectName("agentContextStatus");
+    state_->context->setTextFormat(Qt::PlainText);
+    UiZoom::setFont(state_->context, UiZoom::TextRole::Detail, state_->context->font());
+    state_->context->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    state_->context->setMinimumWidth(0);
+    summary->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    metrics->addWidget(state_->context);
+    head->addStretch(1);
+    head->addWidget(summary);
+    head->addStretch(1);
+    showUsage({});
     auto* right = new QWidget(header);
     right->setFixedWidth(UiZoom::s(76));
     auto* rightRow = new QHBoxLayout(right);
@@ -224,11 +258,33 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         auto* items = new QVBoxLayout(*options);
         items->setContentsMargins(0, UiZoom::s(4), 0, UiZoom::s(4));
         items->setSpacing(0);
-        actions->addWidget(*options);
-        (*options)->hide();
-        connect(button, &QPushButton::clicked, this, [this, options = *options] {
+        QWidget* sectionBody = *options;
+        if (options == &state_->modelOptions) {
+            // Keep the same menu anchored at More, even on a short or zoomed display.
+            state_->modelScroll = new QScrollArea(panel);
+            state_->modelScroll->setFrameShape(QFrame::NoFrame);
+            state_->modelScroll->setWidgetResizable(true);
+            state_->modelScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            state_->modelScroll->setWidget(*options);
+            UiZoom::setStyle(state_->modelScroll, "QScrollArea{background:transparent;border:0;}"
+                "QScrollArea>QWidget>QWidget{background:transparent;}"
+                "QScrollBar:vertical{width:6px;background:transparent;}"
+                "QScrollBar::handle:vertical{background:#dedede;border-radius:3px;min-height:24px;}"
+                "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}");
+            sectionBody = state_->modelScroll;
+        }
+        actions->addWidget(sectionBody);
+        sectionBody->hide();
+        connect(button, &QPushButton::clicked, this, [this, options = sectionBody] {
             const bool expand = options->isHidden();
-            state_->modelOptions->hide();
+            if (expand && options == state_->modelScroll) {
+                const int available = state_->more->screen()->availableGeometry().height();
+                const int reserved = UiZoom::s(state_->draftMode ? 160 : 280);
+                const int height = state_->modelOptions->layout()->sizeHint().height();
+                state_->modelScroll->setFixedHeight(qMin(height, qMax(UiZoom::s(76), available - reserved)));
+                state_->modelScroll->verticalScrollBar()->setValue(0);
+            }
+            state_->modelScroll->hide();
             state_->effortOptions->hide();
             state_->policyOptions->hide();
             state_->confirmAccess->hide();
@@ -301,7 +357,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     });
     connect(state_->more, &QPushButton::clicked, this, [this] {
         if (state_->panel->isVisible()) { state_->panel->hide(); return; }
-        state_->modelOptions->hide();
+        state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
         state_->confirmAccess->hide();
@@ -429,10 +485,10 @@ void ConversationSourceView::selectPolicy(MaiConversationPermissionPolicy policy
     refreshComposer();
 }
 void ConversationSourceView::refreshComposer() {
-    state_->send->setEnabled(state_->source && state_->capabilities.send && state_->pendingInput.empty() &&
+    state_->send->setEnabled((state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
                              state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
                              !state_->editor->toPlainText().trimmed().isEmpty());
-    const bool idle = state_->source && state_->capabilities.send && !state_->running &&
+    const bool idle = (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
     const bool models = idle && state_->capabilities.modelSelection;
     state_->policy->setVisible(state_->capabilities.permissionSettings);
@@ -443,7 +499,7 @@ void ConversationSourceView::refreshComposer() {
         state_->confirmAccess->hide();
     }
     state_->model->setVisible(state_->capabilities.modelSelection);
-    state_->effort->setVisible(state_->capabilities.modelSelection &&
+    state_->effort->setVisible(!state_->draftMode && state_->capabilities.modelSelection &&
                                (state_->effortOptions->layout()->count() > 1 || !state_->modelState.effort.empty()));
     state_->model->setEnabled(models && state_->modelOptions->layout()->count() > 0);
     state_->effort->setEnabled(models && state_->effortOptions->layout()->count() > 0);
@@ -454,14 +510,70 @@ void ConversationSourceView::refreshComposer() {
     state_->stop->setEnabled(stopping);
     state_->stop->setVisible(stopping);
 }
+void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
+    state_->usageBar->setVisible(usage.usedPercent >= 0);
+    if (usage.usedPercent >= 0) {
+        state_->usageBar->setValue(usage.usedPercent);
+        UiZoom::setStyle(state_->usageBar, CreatorSurface::contextProgressStyle(usage.usedPercent));
+    }
+    const auto caption = usage.summary.empty() ? tr("等待用量") : text(usage.summary);
+    state_->context->setText(tr("上下文 · ") + caption);
+    state_->context->setAccessibleName(state_->context->text());
+    state_->context->setToolTip(text(usage.detail));
+    const auto color = usage.usedPercent >= 90 ? "#c62828" : usage.usedPercent >= 70 ? "#737373" : "#171717";
+    UiZoom::setStyle(state_->context, QStringLiteral("QLabel{color:%1;background:transparent;border:none;}").arg(color));
+}
+
+// A transient row follows the actual transcript. It never enters stored or retained history.
+void ConversationSourceView::updateTurnNotice(const QString& failure) {
+    const bool thinking = (state_->running || !state_->pendingInput.empty()) && !state_->showingResponse &&
+        state_->questionRows.isEmpty() && state_->approvalRows.isEmpty();
+    const QString key = QStringLiteral("creator-turn-notice");
+    if (state_->turnNotice) {
+        state_->timeline->removeItem(key);
+        state_->turnNotice = nullptr;
+    }
+    if (!thinking && failure.isEmpty()) return;
+    auto* line = new QLabel(failure.isEmpty() ? tr("正在思考…") : failure);
+    line->setTextFormat(Qt::PlainText);
+    line->setObjectName(failure.isEmpty() ? "agentThinkingCard" : "conversationTurnError");
+    line->setWordWrap(true);
+    line->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    UiZoom::setFont(line, UiZoom::TextRole::Metadata, line->font());
+    UiZoom::setStyle(line, failure.isEmpty() ? "QLabel{color:#737373;background:transparent;}"
+                                             : "QLabel{color:#c62828;background:transparent;}");
+    state_->turnNotice = line;
+    state_->timeline->addWidget(key, line);
+}
+
+static QString modelFailureText(const std::string& code) {
+    if (code == "overloaded") return QObject::tr("模型服务当前过载，请稍后重试。");
+    if (code == "unauthorized") return QObject::tr("模型凭据验证失败，请检查 MaiChat 账号的模型授权。");
+    if (code == "access_denied") return QObject::tr("当前账号没有访问此模型的权限。");
+    if (code == "model_unavailable") return QObject::tr("当前模型不可用，请在右上角选择其他模型。");
+    if (code == "quota") return QObject::tr("模型额度或预算已用尽，请检查账号额度。");
+    if (code == "rate_limited") return QObject::tr("模型服务限制了请求频率，请稍后重试。");
+    if (code == "context_full") return QObject::tr("上下文已满，请缩短输入或新建对话。");
+    if (code == "bad_request") return QObject::tr("模型服务拒绝了请求，请检查输入和模型设置。");
+    if (code == "connection") return QObject::tr("与模型服务的连接中断，请检查网络。");
+    if (code == "server_error") return QObject::tr("模型服务暂时不可用，请稍后重试。");
+    if (code == "sandbox") return QObject::tr("工作区执行环境不可用，请检查目录和操作权限。");
+    return QObject::tr("模型请求失败，未收到具体错误类型。");
+}
+
 void ConversationSourceView::applyActivity(const MaiConversationActivity& activity) {
     if (activity.running) {
+        if (state_->activeTurn != activity.turnId) {
+            state_->showingResponse = false;
+            state_->modelFailure.clear();
+        }
         state_->activeTurn = activity.turnId;
         state_->running = true;
     } else if (state_->activeTurn.empty() || state_->activeTurn == activity.turnId) {
         state_->running = false;
     }
     refreshComposer();
+    updateTurnNotice();
 }
 void ConversationSourceView::removeMessage(const std::string& id) {
     state_->liveMessages.insert(id);
@@ -483,7 +595,7 @@ void ConversationSourceView::setWelcome(QWidget* welcome) {
 }
 void ConversationSourceView::enableFileReferences() { state_->attach->show(); }
 void ConversationSourceView::appendDraft(const QString& value) {
-    if (value.isEmpty() || !state_->source) return;
+    if (value.isEmpty() || (!state_->source && !state_->draftMode)) return;
     auto* edit = state_->editor;
     auto cursor = edit->textCursor();
     cursor.movePosition(QTextCursor::End);
@@ -502,13 +614,47 @@ MaiConversationIdentity ConversationSourceView::identity() const {
 void ConversationSourceView::setConversationHostBinder(ConversationMessageView::HostBinder binder) {
     state_->binder = std::move(binder);
 }
+void ConversationSourceView::beginDraft(MaiConversationIdentity owner, const MaiConversationModelState& models) {
+    setSource({}, std::move(owner));
+    state_->draftMode = true;
+    state_->capabilities.send = true;
+    state_->capabilities.modelSelection = true;
+    showModelState(models);
+    if (state_->welcome) { state_->welcome->show(); state_->welcome->raise(); }
+    state_->editor->setFocus();
+}
+bool ConversationSourceView::isDraft() const { return state_->draftMode; }
+bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty(); }
+void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> source,
+                                         MaiConversationIdentity identity, const QString& requestedModel,
+                                         const QString& submittedText) {
+    if (!state_->draftMode || identity.accountId != state_->scope.identity.accountId ||
+        identity.conversationId.empty() || !source) return;
+    const auto draft = state_->editor->toPlainText();
+    state_->draftMode = false; // move, do not duplicate this blank-page draft
+    state_->drafts.erase({state_->scope.identity.backendId, state_->scope.identity.accountId, {}});
+    setSource(std::move(source), std::move(identity));
+    state_->editor->setPlainText(draft);
+    if (!submittedText.isEmpty() && draft == submittedText) {
+        state_->firstText = submittedText;
+        state_->firstModel = requestedModel;
+    }
+    state_->editor->setFocus();
+}
 void ConversationSourceView::detachSource() {
     closeBinding();
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
+    if (state_->draftMode) {
+        const auto& id = state_->scope.identity;
+        state_->drafts[{id.backendId, id.accountId, {}}] = state_->editor->toPlainText();
+    }
+    state_->draftMode = false;
+    state_->firstText.clear();
+    state_->firstModel.clear();
     state_->panel->hide();
-    state_->modelOptions->hide();
+    state_->modelScroll->hide();
     state_->effortOptions->hide();
     state_->policyOptions->hide();
     state_->confirmAccess->hide();
@@ -520,6 +666,10 @@ void ConversationSourceView::closeBinding() {
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
             state_->editor->toPlainText();
         while (state_->drafts.size() > 8) state_->drafts.erase(state_->drafts.begin());
+    }
+    if (state_->turnNotice) {
+        state_->timeline->removeItem("creator-turn-notice");
+        state_->turnNotice = nullptr;
     }
     state_->historyTrigger->reset();
     state_->history.reset();
@@ -621,6 +771,9 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->pendingDraft.clear();
     state_->running = false;
     state_->activeTurn.clear();
+    state_->modelFailure.clear();
+    state_->showingResponse = false;
+    showUsage({});
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->capabilities = {};
@@ -703,6 +856,12 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
     return request;
 }
 void ConversationSourceView::sendText() {
+    if (state_->draftMode) {
+        const auto draft = state_->editor->toPlainText();
+        if (!draft.trimmed().isEmpty()) emit draftRequested(text(state_->modelState.modelId), draft);
+        return;
+    }
+    state_->firstText.clear();
     if (!state_->source || !state_->capabilities.send || !state_->pendingInput.empty() ||
         !state_->pendingModel.empty() || !state_->pendingPolicy.empty()) return;
     const auto value = state_->editor->toPlainText();
@@ -711,6 +870,10 @@ void ConversationSourceView::sendText() {
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
+    state_->showingResponse = false;
+    state_->modelFailure.clear();
+    if (state_->welcome) state_->welcome->hide();
+    updateTurnNotice();
     // Submission uses the existing button/draft state. A transient global
     // sending label would flash before the original Core input receipt.
     state_->status->clear();
@@ -872,6 +1035,9 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
 void ConversationSourceView::showModelState(const MaiConversationModelState& value) {
     if (!state_->pendingModel.empty() && state_->pendingModel != value.requestId) return;
     state_->pendingModel.clear();
+    if (!state_->modelState.modelId.empty() && state_->modelState.modelId != value.modelId) {
+        showUsage({});
+    }
     state_->modelState = value;
     const auto section = [this](QPushButton* summary, QWidget* options, QLabel* label,
                                 const QString& current, const QList<QPair<QString, QString>>& entries, bool effort) {
@@ -891,7 +1057,9 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
             connect(option, &QPushButton::clicked, this, [this, option, current, id, effort, summary] {
                 option->setChecked(current == id);
                 state_->panel->hide();
-                if (!summary->isEnabled() || current == id) return;
+                if (!summary->isEnabled()) return;
+                if (state_->draftMode && !effort) { emit draftRequested(id, {}); return; }
+                if (current == id) return;
                 // Only the matching authoritative receipt changes the checked option.
                 auto change = effort ? MaiConversationModelSelect{state_->modelState.modelId, bytes(id)}
                                      : MaiConversationModelSelect{bytes(id), std::nullopt};
@@ -903,7 +1071,7 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
     QList<QPair<QString, QString>> models, efforts;
     for (const auto& choice : value.choices) {
         models.append({text(choice.id), choice.title.empty() ? text(choice.id) : text(choice.title)});
-        if (choice.id != value.modelId) continue;
+        if (choice.id != value.modelId || state_->draftMode) continue;
         efforts.append({QString(), tr("默认强度")});
         for (const auto& level : choice.efforts) {
             const auto title = level == "low" ? tr("低") : level == "medium" ? tr("中") :
@@ -914,7 +1082,10 @@ void ConversationSourceView::showModelState(const MaiConversationModelState& val
     }
     section(state_->model, state_->modelOptions, state_->modelValue, text(value.modelId), models, false);
     section(state_->effort, state_->effortOptions, state_->effortValue, text(value.effort), efforts, true);
-    state_->title->setText(state_->modelValue->text());
+    QString provider;
+    for (const auto& choice : value.choices)
+        if (choice.id == value.modelId) provider = text(choice.providerTitle);
+    state_->title->setText(provider.isEmpty() ? state_->modelValue->text() : provider);
     state_->title->setToolTip(state_->sourceTitle + " · " + state_->modelValue->text());
     refreshComposer();
 }
@@ -1273,8 +1444,18 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         state_->capabilities = *caps;
         refreshComposer();
         if (first) dispatch(MaiConversationHistoryRead{{}, kHistorySlots});
+    } else if (const auto* usage = std::get_if<MaiConversationUsage>(&event.body)) {
+        showUsage(*usage);
     } else if (const auto* model = std::get_if<MaiConversationModelState>(&event.body)) {
         showModelState(*model);
+        // Only an unchanged, explicitly submitted draft can cross the asynchronous
+        // create boundary, and only after its original model has been confirmed.
+        if (!state_->firstText.isEmpty()) {
+            const bool submit = state_->firstText == state_->editor->toPlainText() &&
+                state_->firstModel == text(model->modelId) && state_->capabilities.send && !state_->running;
+            state_->firstText.clear();
+            if (submit) sendText();
+        }
     } else if (const auto* policy = std::get_if<MaiConversationPermissionState>(&event.body)) {
         if (!state_->capabilities.permissionSettings ||
             (!state_->pendingPolicy.empty() && state_->pendingPolicy != policy->requestId)) return;
@@ -1298,6 +1479,13 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         refreshComposer();
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
+        if (state_->running || !state_->pendingInput.empty()) {
+            state_->showingResponse = message->direction == MaiConversationDirection::Incoming &&
+                std::any_of(message->parts.begin(), message->parts.end(), [](const auto& part) {
+                    return part.kind == MaiConversationPartKind::Tool || !part.text.empty();
+                });
+            updateTurnNotice();
+        }
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
         removeMessage(removed->messageId);
     } else if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
@@ -1309,6 +1497,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
     } else if (const auto* activity = std::get_if<MaiConversationActivity>(&event.body)) {
         applyActivity(*activity);
     } else if (const auto* delta = std::get_if<MaiConversationTextDelta>(&event.body)) {
+        if (state_->running && !delta->text.empty() && !state_->showingResponse) {
+            state_->showingResponse = true;
+            updateTurnNotice();
+        }
         auto found = state_->messages.find(delta->messageId);
         if (found == state_->messages.end()) return;
         for (auto& part : found->second.parts)
@@ -1364,6 +1556,8 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         state_->pendingInputTurn = bound->turnId;
         if (bound->turnId == state_->terminalBeforeBinding) {
             state_->pendingInput.clear();
+            if (state_->turnNotice && state_->turnNotice->objectName() == "agentThinkingCard")
+                updateTurnNotice();
             refreshComposer();
         }
         return;
@@ -1402,10 +1596,19 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             return;
         }
         applyActivity({outcome->turnId, false});
-        if (outcome->state == MaiConversationTurnState::Failed) { state_->status->setText(tr("本次任务失败，请重试")); state_->status->show(); }
+        if (outcome->state == MaiConversationTurnState::Failed) {
+            const auto& code = outcome->failureCode.empty() || outcome->failureCode == "model_request_failed"
+                ? state_->modelFailure : outcome->failureCode;
+            updateTurnNotice(modelFailureText(code));
+        }
         emit turnFinished();
         return;
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        state_->firstText.clear();
+        if (failure->requestId.empty() && state_->running && failure->code != "source_resync_required") {
+            state_->modelFailure = failure->code;
+            return; // The terminal event ends this turn; never end it on a warning.
+        }
         const bool policyFailed = !state_->pendingPolicy.empty() && state_->pendingPolicy == failure->requestId;
         if (policyFailed) {
             state_->pendingPolicy.clear();
@@ -1456,12 +1659,17 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->pendingInput.clear();
             refreshComposer();
         }
+        updateTurnNotice();
         state_->status->setText(policyFailed ? tr("权限未能切换，请检查会话状态或策略限制") : tr("操作未完成，请重试"));
         state_->status->show();
         if (state_->welcome) state_->welcome->hide();
         emit sourceError(text(failure->code));
         return;
     }
+    if (state_->running && (std::holds_alternative<MaiConversationApproval>(event.body) ||
+        std::holds_alternative<MaiConversationApprovalRemoved>(event.body) ||
+        std::holds_alternative<MaiConversationQuestion>(event.body) ||
+        std::holds_alternative<MaiConversationQuestionRemoved>(event.body))) updateTurnNotice();
     // Pure text deltas and detail pages cannot change tool membership.
     if (std::holds_alternative<MaiConversationMessage>(event.body) ||
         std::holds_alternative<MaiConversationMessageRemoved>(event.body) ||
@@ -1470,7 +1678,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         std::holds_alternative<MaiConversationApprovalRemoved>(event.body))
         refreshToolGroups();
     if (state_->welcome) {
-        const bool empty = state_->capabilities.send && state_->rows.isEmpty() && !state_->running && state_->pendingHistory.empty() &&
+        const bool empty = !state_->turnNotice && state_->capabilities.send && state_->pendingInput.empty() && state_->rows.isEmpty() && !state_->running && state_->pendingHistory.empty() &&
             state_->questionRows.isEmpty() && state_->approvalRows.isEmpty() && state_->status->text().isEmpty();
         state_->welcome->setVisible(empty);
         if (empty) state_->welcome->raise();

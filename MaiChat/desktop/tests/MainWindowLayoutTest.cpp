@@ -92,6 +92,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QTextEdit>
 #include <QTimer>
+#include <QFileDialog>
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -2796,18 +2797,35 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QVERIFY(backend && source);
     QTRY_VERIFY_WITH_TIMEOUT(backend->isReady(), 15000);
     QVERIFY(source->identity().conversationId.empty());
+    const auto startCapture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR");
+    QVERIFY(window.grab().save(startCapture + ".empty.png"));
+    QVERIFY(source->isVisible());
+    QTRY_VERIFY(source->findChild<QWidget*>("agentWelcomeView") &&
+                source->findChild<QWidget*>("agentWelcomeView")->isVisible());
     auto* create = window.findChild<QPushButton*>("agentLocalCreateSessionButton");
     QVERIFY(create && create->isVisible());
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
     const auto newSession = [&] {
-        QTimer::singleShot(0, &window, [] {
-            auto* popup = QApplication::activePopupWidget();
-            QVERIFY(popup);
-            auto* item = popup->findChild<QToolButton*>("messageActionPopupItem");
-            if (!item) popup->close();
-            QVERIFY(item);
-            item->click();
-        });
-        create->click();
+        if (!source->identity().conversationId.empty()) {
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                dialog->setDirectory(folder.path());
+                dialog->selectFile(folder.path());
+                static_cast<QDialog*>(dialog)->accept();
+            });
+            create->click();
+        }
+        QVERIFY(source->identity().conversationId.empty());
+        auto* more = source->findChild<QPushButton*>("conversationSourceMore");
+        auto* picker = source->findChild<QPushButton*>("conversationModelPicker");
+        QVERIFY(more && more->isVisible() && more->isEnabled() && picker);
+        more->click();
+        picker->click();
+        auto* model = source->findChild<QPushButton*>("conversationModelOption-gpt-6.1-sol");
+        QVERIFY(model && model->isVisible());
+        model->click();
     };
     newSession();
     QTRY_VERIFY_WITH_TIMEOUT(!source->identity().conversationId.empty(), 15000);
@@ -2842,7 +2860,10 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QTRY_VERIFY_WITH_TIMEOUT(assisted->isChecked() && policy->isEnabled(), 10000);
     editor->setPlainText("owned draft");
     newSession();
-    QTRY_VERIFY_WITH_TIMEOUT(source->identity().conversationId != first.conversationId, 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(!source->identity().conversationId.empty() &&
+                             source->identity().conversationId != first.conversationId, 15000);
+    const auto second = QString::fromStdString(source->identity().conversationId);
+    QCOMPARE(QFileInfo(backend->workspaceFor(second)).canonicalFilePath(), QFileInfo(folder.path()).canonicalFilePath());
     QVERIFY(editor->toPlainText().isEmpty());
     QTRY_VERIFY_WITH_TIMEOUT(policy->isEnabled() && ask->isChecked(), 10000);
     auto* rows = window.findChild<QListWidget*>("agentSessionEntries");
@@ -2861,6 +2882,19 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     QVERIFY(!QFileInfo::exists(agentDatabasePath(owner)));
     const auto capture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR");
     QVERIFY(window.grab().save(capture));
+    // Operate only on the inactive owned thread. Neither action can replace the active draft.
+    QVERIFY(backend->manageSession(second, "rename", "owned updated title"));
+    const auto renamed = [&] {
+        for (const auto& session : backend->sessions())
+            if (session.id == second.toStdString() && session.title == "owned updated title") return true;
+        return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(renamed(), 4000);
+    QVERIFY(backend->manageSession(second, "delete"));
+    QTRY_COMPARE_WITH_TIMEOUT(rows->count(), 2, 4000);
+    QCOMPARE(source->identity().conversationId, first.conversationId);
+    QCOMPARE(editor->toPlainText(), QString("owned draft"));
+    QVERIFY(QFileInfo(folder.path()).isDir());
 }
 
 void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
@@ -2880,25 +2914,46 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
     auto* create = window.findChild<QPushButton*>(QStringLiteral("agentLocalCreateSessionButton"));
     QVERIFY(create);
-    bool inspected = false;
-    auto inspectModels = [&] {
-        auto* popup = QApplication::activePopupWidget();
-        if (!popup) return;
-        const auto dismiss = qScopeGuard([popup] { popup->close(); });
-        QCOMPARE(popup->objectName(),QStringLiteral("messageActionPopup"));
-        QStringList offered;
-        for (auto* button : popup->findChildren<QToolButton*>(QStringLiteral("messageActionPopupItem"))) {
-            QVERIFY(button->defaultAction());
-            offered.push_back(button->defaultAction()->data().toString());
-        }
-        QCOMPARE(offered, DesktopAccountModelClient::supportedModels());
-        for (const auto* id : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
-                               "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"})
-            QCOMPARE(offered.count(QString::fromLatin1(id)), 1);
-        for (const auto& id : offered)
-            QVERIFY(!id.startsWith("local:") && !id.endsWith(":free"));
-        inspected = true;
-    };
+    window.resize(1160, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.findChild<QPushButton*>("agentNavButton")->click();
+    auto* source = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
+    QVERIFY(source && source->isVisible());
+    auto* editor = source->findChild<ComposerTextEdit*>("conversationSourceComposer");
+    QVERIFY(editor);
+    editor->setPlainText(QStringLiteral("owned blank draft"));
+    auto* more = source->findChild<QPushButton*>("conversationSourceMore");
+    auto* picker = source->findChild<QPushButton*>("conversationModelPicker");
+    QVERIFY(more && more->isEnabled() && picker);
+    more->click();
+    picker->click();
+    auto* popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    QCOMPARE(popup->objectName(), QStringLiteral("conversationSourceActions"));
+    QVERIFY(popup->geometry().left() > create->mapToGlobal(QPoint()).x());
+    QStringList offered;
+    for (auto* button : popup->findChildren<QPushButton*>()) {
+        const auto prefix = QStringLiteral("conversationModelOption-");
+        if (button->objectName().startsWith(prefix)) offered.append(button->objectName().mid(prefix.size()));
+    }
+    QCOMPARE(offered, DesktopAccountModelClient::supportedModels());
+    for (const auto* id : {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+                           "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"})
+        QCOMPARE(offered.count(QString::fromLatin1(id)), 1);
+    for (const auto& id : offered) QVERIFY(!id.startsWith("local:") && !id.endsWith(":free"));
+    if (const auto capture = qEnvironmentVariable("MAICHAT_TEST_PACKAGED_CREATOR"); !capture.isEmpty())
+        QVERIFY(popup->grab().save(capture + ".models.png"));
+    popup->close();
+    QTimer::singleShot(0, &window, [] {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (dialog) dialog->reject();
+        else if (auto* old = QApplication::activePopupWidget()) old->close();
+        QVERIFY(dialog);
+    });
+    create->click();
+    QCOMPARE(editor->toPlainText(), QStringLiteral("owned blank draft"));
+    QVERIFY(source->identity().conversationId.empty());
     QVERIFY(!window.findChild<AgentController*>());
     QVERIFY(!window.findChild<AgentChatPanel*>());
     auto* list = window.findChild<AgentSessionList*>();
@@ -2910,12 +2965,7 @@ void MainWindowLayoutTest::codexCreationMenuUsesTheSharedCatalogAndCanCancel() {
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 3).toString(), QStringLiteral("local"));
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 5).toInt(), 2);
     QCOMPARE(rows->item(1)->data(Qt::UserRole + 10).toString(), QStringLiteral("thread-one"));
-    QTimer::singleShot(0, &window, inspectModels);
-    create->click();
-    QTRY_VERIFY(inspected);
-    auto* source = window.findChild<ConversationSourceView*>(QStringLiteral("codexConversationPanel"));
-    QVERIFY(source);
-    QVERIFY(source->identity().conversationId.empty());
+
 }
 
 void MainWindowLayoutTest::sourcePageSurvivesUnrelatedRegistrarRefresh() {
