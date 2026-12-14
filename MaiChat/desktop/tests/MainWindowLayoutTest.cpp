@@ -1,3 +1,4 @@
+#include <QProcess>
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopAccountModelClient.h"
@@ -334,6 +335,7 @@ private slots:
     void remoteImToolGroupsRespectTextTurnAndPeerBoundaries();
     void remoteImToolGroupExpansionMaterializesTheKnownRun();
     void clickingQuoteExpandsAndFindsAHiddenToolGroupMember();
+    void connectorHasIndependentDesktopEntry();
     void desktopOnlyOpensNativeThreads();
     void accountKeysStayInMemoryAndRespectRevocation();
     void codexCreationMenuUsesTheSharedCatalogAndCanCancel();
@@ -2759,6 +2761,67 @@ void MainWindowLayoutTest::accountKeysStayInMemoryAndRespectRevocation() {
     QVERIFY(provider("deepseek").isEmpty());
     QSettings settings;
     for (const auto& key : settings.allKeys()) QVERIFY(settings.value(key).toString() != value);
+}
+
+void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
+    RemoteIMApplication app("connector-fixture", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    window.resize(1160, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* connector = window.findChild<QPushButton*>("connectorNavButton");
+    auto* creator = window.findChild<QPushButton*>("agentNavButton");
+    auto* contacts = window.findChild<QPushButton*>("contactsNavButton");
+    QVERIFY(connector && creator && contacts);
+    QVERIFY(creator->y() < connector->y() && connector->y() < contacts->y());
+    QVERIFY(!window.findChild<QWidget*>("hostCodexPage"));
+    connector->click();
+    QTRY_VERIFY(connector->property("selected").toBool());
+    auto* panel = window.findChild<QWidget*>("hostCodexPage");
+    QVERIFY(panel && panel->isVisible() && !window.findChild<DesktopCodexBackend*>());
+    auto* start = panel->findChild<QPushButton*>("hostCodexConnect");
+    QVERIFY(start && start->isVisible());
+    const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot));
+    // Run the offline fixture against the actual view when built beside this test.
+    const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
+    if (!fixture.isEmpty()) {
+        panel->findChild<QLineEdit*>("hostCodexProgram")->setText(fixture);
+        start->click();
+        auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
+        QTRY_COMPARE(list->count(), 1);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
+        auto* view = panel->findChild<ConversationSourceView*>();
+        QTRY_COMPARE(view->identity().conversationId, std::string("host-thread"));
+        auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
+        auto* send = view->findChild<QPushButton*>("conversationSourceSend");
+        QVERIFY(editor && send);
+        editor->setPlainText("test input");
+        QTRY_VERIFY(send->isEnabled());
+        send->click();
+        QTRY_VERIFY(editor->toPlainText().isEmpty());
+        QTRY_VERIFY(!list->isEnabled());
+        QTest::qWait(150);
+        auto* retry = view->findChild<QPushButton*>("conversationLoadEarlier");
+        QVERIFY(retry && !retry->isVisible());
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".live.png"));
+        contacts->click();
+        connector->click();
+        QCOMPARE(view->identity().conversationId, std::string("host-thread"));
+        window.prepareForAccountDisconnect([] {});
+        QTRY_VERIFY(!window.findChild<QWidget*>("hostCodexPage"));
+        QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
+        return;
+    }
+    panel->findChild<QLineEdit*>("hostCodexProgram")->setText("invalid");
+    start->click();
+    QTRY_VERIFY(!panel->findChild<QLabel*>("hostCodexStatus")->text().isEmpty());
+    contacts->click();
+    QVERIFY(!connector->property("selected").toBool());
+    QVERIFY(!panel->isVisible());
+    connector->click();
+    QCOMPARE(window.findChildren<QWidget*>("hostCodexPage").size(), 1);
+    QVERIFY(!window.findChild<DesktopCodexBackend*>());
 }
 
 void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {

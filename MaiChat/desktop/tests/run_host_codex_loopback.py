@@ -1,0 +1,93 @@
+"""Exercise the installed CLI with a disposable home and a local Responses fixture."""
+
+import argparse
+import http.server
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def run(test, codex, attach):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        home = root / "host"
+        home.mkdir()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                if self.path != "/v1/responses":
+                    return self.send_error(404)
+                self.rfile.read(int(self.headers.get("content-length", "0")))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+
+                def emit(kind, **fields):
+                    body = json.dumps(dict(type=kind, **fields))
+                    self.wfile.write(f"event: {kind}\ndata: {body}\n\n".encode())
+                    self.wfile.flush()
+
+                emit("response.created", response={"id": "owned"})
+                (home / "started").touch()
+                if attach:
+                    for _ in range(400):
+                        if (home / "release").exists():
+                            break
+                        time.sleep(0.05)
+                item = dict(id="reply", type="message", role="assistant", content=[])
+                emit("response.output_item.added", item=item, output_index=0)
+                answer = "The loopback answer"
+                emit("response.output_text.delta", item_id="reply", delta=answer, output_index=0, content_index=0)
+                item["content"] = [dict(type="output_text", text=answer)]
+                emit("response.output_item.done", item=item, output_index=0)
+                usage = dict(input_tokens=10, output_tokens=4, total_tokens=14)
+                emit("response.completed", response=dict(id="owned", usage=usage))
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            (home / "maichat-loopback-only").touch()
+            (home / "config.toml").write_text(
+                'model="gpt-5.4"\nmodel_provider="fixture"\n[model_providers.fixture]\n'
+                f'name="fixture"\nbase_url="http://127.0.0.1:{server.server_port}/v1"\nwire_api="responses"\n',
+                encoding="utf-8",
+            )
+            # Do not inherit model credentials, CLI identity or user configuration.
+            env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
+            env.update(HOME=str(root), USERPROFILE=str(root), USER="fixture", TMPDIR=str(root),
+                       TEMP=str(root), TMP=str(root), CODEX_HOME=str(home), MAICHAT_ISOLATED_HOST_CLI=str(codex))
+            host = None
+            try:
+                if attach:
+                    sock = root / "host.sock"
+                    env["MAICHAT_ISOLATED_HOST_SOCKET"] = str(sock)
+                    host = subprocess.Popen([codex, "app-server", "--listen", f"unix://{sock}"],
+                                            cwd=root, env=env, stderr=subprocess.DEVNULL)
+                    for _ in range(200):
+                        if sock.exists():
+                            break
+                        time.sleep(0.05)
+                    if not sock.exists():
+                        raise RuntimeError("No local Codex control socket")
+                subprocess.run([test, "isolatedInstalledCli"], cwd=root, env=env, timeout=60, check=True)
+            finally:
+                (home / "release").touch()
+                if host is not None:
+                    host.terminate()
+                    host.wait(timeout=10)
+                server.shutdown()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("test", type=Path)
+    parser.add_argument("codex", type=Path)
+    parser.add_argument("--attach", action="store_true")
+    args = parser.parse_args()
+    run(args.test.absolute(), args.codex.absolute(), args.attach)

@@ -557,6 +557,21 @@ elseif(APPLE)
     "-framework Security" "-framework CoreFoundation")
 endif()
 
+# The optional external client depends only on the shared display contract,
+# QtCore and our existing WebSocket codec. It never hosts an embedded engine.
+add_library(maichat_host_connector STATIC
+  src/connector/HostCodexTransport.cpp
+  src/connector/HostCodexTransport.h
+  src/connector/HostCodexSource.h
+  src/connector/HostCodexSource.cpp
+)
+target_include_directories(maichat_host_connector PUBLIC src PRIVATE ../../MaiAgent/third_party/websocketpp)
+target_compile_definitions(maichat_host_connector PRIVATE _WEBSOCKETPP_CPP11_STRICT_ NOMINMAX)
+target_link_libraries(maichat_host_connector PUBLIC Qt6::Core maichat_conversation_protocol)
+if(WIN32)
+  target_link_libraries(maichat_host_connector PRIVATE ws2_32)
+endif()
+
 add_library(remote_im_desktop_ui
   resources/resources.qrc
   src/app/DesktopPasswordChangeRequests.h
@@ -577,6 +592,8 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
+  src/connector/HostCodexPage.h
+  src/connector/HostCodexPage.cpp
   src/agent/DesktopCodexImBridge.h
   src/agent/DesktopCodexImBridge.cpp
   src/agent/DesktopSessionImBridge.h
@@ -631,7 +648,7 @@ target_link_libraries(remote_im_desktop_ui PUBLIC remote_im_desktop_app remote_i
   maichat_conversation_protocol
   maichat_agent maichat_conversation_presentation Qt6::Widgets Qt6::Svg
   maichat_pdf_preview)
-target_link_libraries(remote_im_desktop_ui PRIVATE Qt6::Concurrent CURL::libcurl)
+target_link_libraries(remote_im_desktop_ui PRIVATE Qt6::Concurrent CURL::libcurl maichat_host_connector)
 target_link_libraries(remote_im_desktop_ui PRIVATE maichat_image_presentation)
 target_link_libraries(remote_im_desktop_ui PRIVATE mai_video_circle_client
   mai_cloud_drive_client mai_curl_download mai_cloud_vod)
@@ -2082,6 +2099,10 @@ target_link_libraries(desktop_codex_runtime_test PRIVATE remote_im_desktop_ui Qt
 target_include_directories(desktop_codex_runtime_test PRIVATE ../../MaiAgent/third_party/httplib)
 target_compile_definitions(desktop_codex_runtime_test PRIVATE MAICHAT_CODEX_MESSAGE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../Conversation/tests/fixtures/owned_codex_message_events.json")
 add_test(NAME desktop_codex_runtime_test COMMAND desktop_codex_runtime_test)
+add_executable(host_codex_connector_test tests/HostCodexConnectorTest.cpp)
+target_link_libraries(host_codex_connector_test PRIVATE maichat_host_connector Qt6::Test)
+add_test(NAME host_codex_connector_test COMMAND host_codex_connector_test)
+
 add_executable(desktop_codex_host_tools_test tests/DesktopCodexHostToolsTest.cpp)
 target_link_libraries(desktop_codex_host_tools_test PRIVATE remote_im_desktop_ui Qt6::Test)
 target_include_directories(desktop_codex_host_tools_test PRIVATE ../../MaiAgent/third_party/httplib)

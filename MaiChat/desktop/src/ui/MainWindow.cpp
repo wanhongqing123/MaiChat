@@ -2,6 +2,7 @@
 // 主要入口：event、updateWindowChromeBackground、closeEvent、eventFilter。
 // 直接依赖：diagnostics/PerformanceLog.h、model/ContactGroups.h、model/MessageNotification.h、model/MessageQuote.h；实现与这些接口协作。
 #include "ui/UiPalette.h"
+#include "connector/HostCodexPage.h"
 #include "ui/MainWindow.h"
 #include "MaiCodexCredentialBridge.h"
 #include "ui/MessageContextMenu.h"
@@ -874,6 +875,7 @@ private:
 };
 
 enum class LineIconKind {
+  Connector = 100,
   Messages = 1,
   Cloud,
   Contacts,
@@ -900,6 +902,7 @@ int lineIconKindValue(LineIconKind kind) { return static_cast<int>(kind); }
 
 LineIconKind lineIconKindFromValue(int value) {
   switch (static_cast<LineIconKind>(value)) {
+  case LineIconKind::Connector:
   case LineIconKind::Messages:
   case LineIconKind::Cloud:
   case LineIconKind::Contacts:
@@ -936,6 +939,21 @@ QIcon makeLineIcon(LineIconKind kind, const QColor &color) {
   painter.setBrush(Qt::NoBrush);
 
   switch (kind) {
+  case LineIconKind::Connector:
+    // A plug keeps this distinct from the remote desktop and Creator.
+    painter.drawLine(17, 6, 17, 16);
+    painter.drawLine(31, 6, 31, 16);
+    painter.drawLine(8, 16, 40, 16);
+    painter.drawPath([] {
+      QPainterPath plug;
+      plug.moveTo(12,16);
+      plug.lineTo(12,23);
+      plug.cubicTo(12,39,36,39,36,23);
+      plug.lineTo(36,16);
+      return plug;
+    }());
+    painter.drawLine(24, 35, 24, 42);
+    break;
   case LineIconKind::Messages:
     painter.drawRoundedRect(QRectF(10, 12, 28, 22), 6, 6);
     painter.drawLine(QPointF(17, 20), QPointF(31, 20));
@@ -1777,6 +1795,8 @@ MainWindow::~MainWindow() {
 
 void MainWindow::prepareForAccountDisconnect(std::function<void()> completion) {
   accountDisconnectPending_ = true;
+  delete connectorPage_;
+  connectorPage_ = nullptr;
   if (sharedTools_) sharedTools_->revoke();
   if (codexPanel_) codexPanel_->detachSource();
   delete codexBackend_;
@@ -2104,6 +2124,9 @@ void MainWindow::buildUi() {
       QStringLiteral("云盘"), QStringLiteral("cloudNavButton"), navRail_);
   agentNavButton_ = makeNavButton(
       QStringLiteral("创作中心"), QStringLiteral("agentNavButton"), navRail_);
+  connectorNavButton_ = makeNavButton(
+      QStringLiteral("连接器"), QStringLiteral("connectorNavButton"), navRail_);
+  connectorNavButton_->setProperty("navIconKind", lineIconKindValue(LineIconKind::Connector));
   contactsNavButton_ = makeNavButton(
       QStringLiteral("好友列表"), QStringLiteral("contactsNavButton"), navRail_);
   settingsNavButton_ = makeNavButton(
@@ -2124,19 +2147,21 @@ void MainWindow::buildUi() {
                                      lineIconKindValue(LineIconKind::Preferences));
   messageNavButton_->setProperty("selected", true);
   for (QPushButton *navButton :
-       {messageNavButton_, cloudNavButton_, agentNavButton_,
+       {messageNavButton_, cloudNavButton_, agentNavButton_, connectorNavButton_,
         contactsNavButton_, settingsNavButton_, preferencesNavButton_}) {
     navButton->setIconSize(QSize(kNavRailIconPixels, kNavRailIconPixels));
   }
   applyNavButtonIcon(messageNavButton_, true);
   applyNavButtonIcon(cloudNavButton_, false);
   applyNavButtonIcon(agentNavButton_, false);
+  applyNavButtonIcon(connectorNavButton_, false);
   applyNavButtonIcon(contactsNavButton_, false);
   applyNavButtonIcon(settingsNavButton_, false);
   applyNavButtonIcon(preferencesNavButton_, false);
   navLayout->addWidget(messageNavButton_);
   navLayout->addWidget(cloudNavButton_);
   navLayout->addWidget(agentNavButton_);
+  navLayout->addWidget(connectorNavButton_);
   navLayout->addWidget(contactsNavButton_);
   navLayout->addWidget(settingsNavButton_);
   // 设置与“我的”是并列入口，紧邻其下；不再把应用偏好藏进个人资料页。
@@ -3095,7 +3120,7 @@ void MainWindow::applyStyle() {
         }
         /* 纯图标：不再留文字的左内边距，图标居中，宽高一致，
            否则一列图标会因为各自的留白不同而看起来大小不一。 */
-        #messagesNavButton, #cloudNavButton, #agentNavButton,
+        #messagesNavButton, #cloudNavButton, #agentNavButton, #connectorNavButton,
         #contactsNavButton, #settingsNavButton, #preferencesNavButton {
             min-width: 44px;
             max-width: 44px;
@@ -3107,12 +3132,12 @@ void MainWindow::applyStyle() {
             background: transparent;
         }
         #messagesNavButton[selected="false"]:hover, #cloudNavButton[selected="false"]:hover,
-        #agentNavButton[selected="false"]:hover, #contactsNavButton[selected="false"]:hover,
+        #agentNavButton[selected="false"]:hover, #connectorNavButton[selected="false"]:hover, #contactsNavButton[selected="false"]:hover,
         #settingsNavButton[selected="false"]:hover, #preferencesNavButton[selected="false"]:hover {
             background: #ededed;
         }
         #messagesNavButton[selected="true"], #cloudNavButton[selected="true"],
-        #agentNavButton[selected="true"], #contactsNavButton[selected="true"],
+        #agentNavButton[selected="true"], #connectorNavButton[selected="true"], #contactsNavButton[selected="true"],
         #settingsNavButton[selected="true"], #preferencesNavButton[selected="true"] {
             border: 0;
             background: transparent;
@@ -3643,6 +3668,15 @@ void MainWindow::bindSignals() {
           [this] { showProfilePage(); });
   connect(preferencesNavButton_, &QPushButton::clicked, this,
           [this] { showSettingsPage(); });
+  connect(connectorNavButton_, &QPushButton::clicked, this, [this] {
+    if (accountDisconnectPending_) return;
+    if (!connectorPage_) {
+      connectorPage_ = new HostCodexPage(app_.chatState().ownerUserId(), contentStack_);
+      contentStack_->addWidget(connectorPage_);
+    }
+    contentStack_->setCurrentWidget(connectorPage_);
+    syncNavigationSelection();
+  });
   connect(agentNavButton_, &QPushButton::clicked, this,
           [this] { showAgentPage(); });
   connect(contentStack_, &QStackedWidget::currentChanged, this,
@@ -5667,6 +5701,10 @@ void MainWindow::showAgentPage() {
 }
 
 void MainWindow::syncNavigationSelection() {
+  if (connectorPage_ && contentStack_->currentWidget() == connectorPage_) {
+    updateNavigationSelection(connectorNavButton_);
+    return;
+  }
   if (contentStack_->currentWidget() == cloudDrivePage_) {
     updateNavigationSelection(cloudNavButton_);
     return;
@@ -5696,7 +5734,7 @@ void MainWindow::syncNavigationSelection() {
 
 void MainWindow::updateNavigationSelection(QPushButton *selectedButton) {
   const QList<QPushButton *> buttons = {messageNavButton_, cloudNavButton_,
-                                        agentNavButton_, contactsNavButton_,
+                                        agentNavButton_, connectorNavButton_, contactsNavButton_,
                                         settingsNavButton_, preferencesNavButton_};
   for (QPushButton *button : buttons) {
     if (!button)

@@ -45,6 +45,7 @@ class SharingIndicatorBar;
 class AgentToolGroupWidget;
 class AgentSessionList;
 class DesktopCodexBackend;
+class HostCodexPage;
 class MaiSharedToolService;
 class ConversationSourceView;
 class DesktopSessionSyncCoordinator;
@@ -503,6 +504,8 @@ private:
     // 进程本机采集状态不归属于任何本地或远端会话；重建会话面板时保留。
     DesktopScreenCaptureControl* screenCaptureControl_ = nullptr;
     QPushButton* agentNavButton_ = nullptr;
+    QPushButton* connectorNavButton_ = nullptr;
+    HostCodexPage* connectorPage_ = nullptr;
     RemoteAgentPanel* agentRemotePanel_ = nullptr;
     QStackedWidget* agentPanelStack_ = nullptr;
     AgentSessionList* agentSessions_ = nullptr;
