@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+// Serve only ephemeral logins on loopback. Exercise the production socket,
+// coordinator, room store and connector without a user profile or paid model.
+const { spawn, execFileSync } = require('node:child_process')
+const { once } = require('node:events')
+const { randomUUID } = require('node:crypto')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const https = require('node:https')
+const { attachWebSocket } = require('../../../services/auth/session-sync-server')
+const { openSessionSyncStore } = require('../../../services/auth/session-sync-store')
+const { createSessionSyncService } = require('../../../services/auth/session-sync-service')
+
+async function main() {
+  if (process.argv.length !== 3) throw new Error('Expected the desktop build bin directory')
+  const bin = path.resolve(process.argv[2])
+  const win = process.platform === 'win32'
+  const executable = name => path.join(bin, name + (win ? '.exe' : ''))
+  const owner = randomUUID()
+  const phone = randomUUID()
+  const principals = new Map([
+    [owner, { accountId: 'owned', slot: win ? 'windows' : 'mac', loginSessionId: 'desktop-login' }],
+    [phone, { accountId: 'owned', slot: 'ios_phone', loginSessionId: 'phone-login' }]
+  ])
+  const authorize = async headers => principals.get(headers.authorization?.slice(7)) || null
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'maichat-connector-wss-'))
+  let server
+  let db
+  try {
+    const certificate = path.join(temp, 'server.pem')
+    const key = execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+      '-keyout', '-', '-out', certificate], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const cert = fs.readFileSync(certificate)
+    db = openSessionSyncStore(':memory:')
+    server = https.createServer({ key, cert })
+    attachWebSocket(server, createSessionSyncService({ db, authorize }), authorize)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const url = 'wss://127.0.0.1:' + server.address().port + '/v1/session-sync/ws'
+    const env = {
+      PATH: process.env.PATH, HOME: temp, USERPROFILE: temp, CODEX_HOME: temp,
+      TMPDIR: temp, TMP: temp, TEMP: temp, NO_PROXY: 'localhost,127.0.0.1',
+      QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1',
+      MAICHAT_CONNECTOR_TEST_FIXTURE: executable('host_codex_connector_test')
+    }
+    if (win) Object.assign(env, {
+      SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, APPDATA: temp, LOCALAPPDATA: temp
+    })
+    const child = spawn(executable('desktop_codex_host_tools_test'),
+      ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
+      { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
+    const done = once(child, 'close')
+    child.stdin.end(JSON.stringify({ url, owner, phone, ca: cert.toString('base64') }) + '\n')
+    const [code] = await done
+    if (code !== 0) throw new Error('Connector WSS test failed')
+  } finally {
+    if (server) server.close()
+    if (db) db.close()
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 })
+  }
+}
+
+main().catch(error => { console.error(error.message); process.exitCode = 1 })

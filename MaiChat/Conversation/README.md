@@ -26,3 +26,47 @@ is copied as metadata and is not interpreted as successful turn completion.
 The standalone CMake build exercises queued stale callbacks and a real source
 message containing text/tool/media/quote fragments. Native UI, backend runtime
 and cross-platform acceptance remain separate controls.
+
+## Multiple clients on one session
+
+`MaiConversationSession` opens its source once and issues a separate
+`MaiConversationSource` port to each consumer. The host must authenticate
+the participant and resolve the exact account, backend and native thread
+before issuing a port. Keep each port on the owner's serialized executor.
+Supply a posting function when the underlying source emits on worker threads.
+
+- `Local` preserves the native capabilities. `SameAccount` excludes global
+  permission changes, remembered approvals, secret questions and raw tool
+  fields. `ReadOnly` permits history reads and does not receive action handles.
+- Each port has an independent scope and event sequence. Shared display events
+  fan out. History, tool pages and input receipts go to the requesting port.
+  A later subscriber can observe current activity and live approval requests.
+- Keep the logical input request ID stable across retries, including when the
+  transport changes. Matching requests reuse the recorded receipt. Conflicting
+  content, in-flight delivery and uncertain outcomes fail without another send.
+  The in-memory window holds up to 128 settled inputs with a 4 MiB budget
+  (the newest entry is kept). This is not durable across process restarts.
+- Close a port to detach its observer. Only the owner shuts down the session.
+  Do not automatically resend after an unknown result or expired receipt.
+
+The desktop connector exports only explicitly selected threads. Session Sync
+uses a fresh opaque room ID for each grant. Revocation leaves the native
+thread intact. Its device channel carries text, task state, stop, single-use
+approval and non-secret single-question replies. The existing IM integration
+retains its own contact binding and origin checks. The new room is not a
+Tencent IM identity. A future LAN channel will need its own authenticated
+transport, pairing and reconnection policy before it can receive a port.
+
+### Local end-to-end regression
+
+With the existing Node dependencies under `services/auth`, OpenSSL and the
+desktop build available, run the following from the repository root.
+
+```sh
+cmake --build "$BUILD" --target desktop_codex_host_tools_test
+node MaiChat/desktop/tests/run_connector_session_sync.cjs "$BUILD/bin"
+```
+
+The runner starts the repository's Session Sync service with an in-memory
+database, a loopback-only TLS listener and two disposable login slots. It
+uses the built connector fixture and never launches the user's Codex.

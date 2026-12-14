@@ -7,6 +7,7 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
 #include <QPushButton>
+#include <QProcess>
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "MaiCloudDriveTools.h"
 #include "app/RemoteIMApplication.h"
@@ -137,6 +138,114 @@ struct Fixture {
         tools->revoke();
     }
 };
+
+// Start the real transport on both ends with the repository's in-memory
+// session server. The fixture supplies a disposable CA and two test logins
+// via stdin. Neither the logged-in app nor an external model participates.
+void sharedConnectorOverWss() {
+    QFile input;
+    QVERIFY(input.open(stdin, QIODevice::ReadOnly));
+    const auto config = QJsonDocument::fromJson(input.readLine()).object();
+    const QUrl url(config["url"].toString());
+    QVERIFY(url.scheme() == "wss" && url.host() == "127.0.0.1" && url.port() > 0);
+    const auto ca = QByteArray::fromBase64(config["ca"].toString().toLatin1());
+    QVERIFY(!ca.isEmpty() && !config["owner"].toString().isEmpty() && !config["phone"].toString().isEmpty());
+
+    HostCodexConnection host("owned");
+    QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+    host.connectHost(qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE"), false);
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.empty(), 10000);
+    host.selectThread("host-thread");
+    QTRY_VERIFY(host.session("host-thread"));
+    auto session = host.session("host-thread");
+    auto local = session->port(MaiConversationSession::Access::Local);
+    MaiConversationBinding binding;
+    int inputs = 0, answers = 0, finished = 0;
+    local->open(binding.activate(session->identity()), [&](const MaiConversationEvent& event) {
+        if (auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
+            inputs += message->role == MaiConversationRole::User;
+            answers += !message->parts.empty() && message->parts.front().text == "A finished";
+        }
+        finished += std::holds_alternative<MaiConversationTurnOutcome>(event.body);
+    });
+
+    bool connected = false, registered = false, published = false, history = false;
+    QString ticket;
+    QJsonObject results;
+    DesktopSessionSyncChannel owner(url, [&] { return config["owner"].toString(); }, nullptr, ca);
+    DesktopSessionSyncChannel phone(url, [&] { return config["phone"].toString(); }, nullptr, ca);
+    auto request = [](DesktopSessionSyncChannel& channel) {
+        return [&channel](const QString& path, const QByteArray& method, const QJsonObject& body,
+                          DesktopSessionSyncCoordinator::Completion done) {
+            channel.request(path, method, body, std::move(done));
+        };
+    };
+    DesktopSessionSyncCoordinator sync(request(owner), [] { return nullptr; }, nullptr, "owned-desktop", "Desktop");
+    DesktopSessionSyncCoordinator viewer(request(phone), [] { return nullptr; }, nullptr, "owned-phone", "Phone");
+    sync.setConversationOwner("owned", [] { return true; });
+    sync.start();
+    owner.setDeviceHandler([&](const auto& devices) { sync.acceptDevices(devices); });
+    owner.setInboxHandler([&](const auto& inbox) { sync.acceptInbox(inbox); });
+    owner.setConnectedHandler([&] { sync.connectionReady(); connected = true; });
+    owner.setDisconnectedHandler([&] { sync.connectionLost(); connected = false; });
+    phone.setConnectedHandler([&] {
+        phone.request("session-sync/presence", "POST",
+                      {{"device_id", "owned-phone"}, {"name", "Phone"}, {"sessions", QJsonArray{}}},
+                      [&](const auto&, const QString& error) { registered = error.isEmpty(); });
+    });
+    phone.setCatalogHandler([&](const auto& rows) { viewer.acceptCatalog(rows); });
+    phone.setInboxHandler([&](const auto& inbox) { viewer.acceptInbox(inbox); });
+    viewer.setPayloadHandler([&](const QJsonObject&, const QString& kind, const QJsonObject& packet) {
+        if (kind != "event") return;
+        if (packet["type"] == "command_result")
+            results.insert(packet["request_id"].toString(), packet["result"]);
+        const auto permissions = packet["permissions"].toArray();
+        if (!permissions.isEmpty()) ticket = permissions.first().toObject()["id"].toString();
+        for (auto message : packet["messages"].toArray())
+            for (auto part : message.toObject()["parts"].toArray())
+                published |= part.toObject()["text"] == "A finished";
+    });
+    owner.start();
+    phone.start();
+    QTRY_VERIFY_WITH_TIMEOUT(connected && registered, 10000);
+    const auto id = sync.shareConversation(session, "Owned");
+    QVERIFY(!id.isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(!sync.remoteDevices().isEmpty() && viewer.remoteSessions().size() == 1, 10000);
+    const auto room = viewer.remoteSessions().first().toObject();
+    QCOMPARE(room["id"].toString(), id);
+    const QString promptId = "8f51cc85-5d45-4683-91ab-51c5019a0101";
+    const QString approvalId = "8f51cc85-5d45-4683-91ab-51c5019a0102";
+    const QJsonObject prompt{{"action", "prompt"}, {"requestId", promptId}, {"text", "owned test input"}};
+    const auto accepted = [](const QJsonObject&, const QString& error) { QVERIFY(error.isEmpty()); };
+    viewer.sendRemoteCommand(room, prompt, accepted);
+    QTRY_VERIFY_WITH_TIMEOUT(results[promptId].toObject()["ok"].toBool() && inputs == 1, 10000);
+    const auto receipt = results.take(promptId);
+    QVERIFY(!receipt.toObject()["user_message_id"].toString().isEmpty());
+    viewer.sendRemoteCommand(room, prompt, accepted);
+    QTRY_VERIFY_WITH_TIMEOUT(results.contains(promptId), 10000);
+    QCOMPARE(results[promptId].toObject(), receipt.toObject());
+    QTRY_VERIFY_WITH_TIMEOUT(!ticket.isEmpty(), 10000);
+    viewer.sendRemoteCommand(room, {{"action", "permission"}, {"requestId", approvalId},
+                                    {"id", ticket}, {"decision", "approved"}}, accepted);
+    QTRY_VERIFY_WITH_TIMEOUT(results[approvalId].toObject()["ok"].toBool() && published && finished == 1, 10000);
+    QCOMPARE(inputs, 1);
+    QCOMPARE(answers, 1);
+    viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
+        const auto bytes = QJsonDocument(page).toJson(QJsonDocument::Compact);
+        history = error.isEmpty() && bytes.contains("owned test input") &&
+                  bytes.contains("A finished") && bytes.contains("saved answer");
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(history, 10000);
+    sync.unshareConversation(id);
+    QTRY_VERIFY_WITH_TIMEOUT(viewer.remoteSessions().isEmpty(), 10000);
+    bool rejected = false;
+    viewer.sendRemoteCommand(room, prompt, [&](const auto&, const QString& error) { rejected = !error.isEmpty(); });
+    QVERIFY(rejected);
+    QVERIFY(local->capabilities().send);
+    host.disconnectHost();
+    // Let the connector retire its pipe before the Qt event loop exits.
+    QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
+}
 }  // namespace
 
 class DesktopCodexHostToolsTest : public QObject {
@@ -280,6 +389,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow(tool.c_str()) << QString::fromStdString(tool) << "allow";
     if (qEnvironmentVariableIsSet("MAICHAT_OWNED_SYNC_UI"))
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
+    if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_WSS_TEST"))
+        QTest::newRow("sync-connector-wss") << "maichat_send_text" << "sync-connector-wss";
     QTest::newRow("sync-connector") << "maichat_send_text" << "sync-connector";
     QTest::newRow("sync-actions") << "maichat_send_text" << "sync-actions";
     QTest::newRow("session-delete-self") << "session_delete" << "management-self";
@@ -312,6 +423,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
 void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QFETCH(QString, tool);
     QFETCH(QString, mode);
+    if (mode == "sync-connector-wss") return sharedConnectorOverWss();
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires the actual owned candidate native library");
     Fixture fixture;
