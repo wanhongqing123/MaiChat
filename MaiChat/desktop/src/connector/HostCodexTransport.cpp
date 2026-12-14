@@ -60,8 +60,14 @@ QString HostCodexTransport::locate() {
     candidates << QStandardPaths::findExecutable("codex.exe");
     for (const auto& root : qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts)) {
         const auto base = root + "/node_modules/@openai/codex/";
-        const auto suffix = QString("vendor/%1/codex/codex.exe").arg(triple);
-        candidates << base + "node_modules/@openai/codex-win32-" + arch + "/" + suffix << base + suffix;
+        const auto platform = "node_modules/@openai/codex-win32-" + arch + "/";
+        // npm can nest or hoist the platform package. The launcher also
+        // supports bundled vendor files. Older releases used codex/ instead of bin/.
+        const auto vendor = QString("vendor/%1/").arg(triple);
+        const auto bin = vendor + "bin/codex.exe";
+        const auto legacy = vendor + "codex/codex.exe";
+        candidates << base + platform + bin << root + "/" + platform + bin << base + bin
+                   << base + platform + legacy << base + legacy;
     }
 #else
     candidates << QStandardPaths::findExecutable("codex") << "/opt/homebrew/bin/codex" << "/usr/local/bin/codex"
