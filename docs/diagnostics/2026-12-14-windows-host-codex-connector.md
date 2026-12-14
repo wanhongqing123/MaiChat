@@ -38,3 +38,29 @@ MAICHAT_CONNECTOR_TEST_FIXTURE 指向同目录 host_codex_connector_test.exe。�
 首轮三组进程均退出 0。额外的 SourceView 测试在汇总脚本中漏列了二进制摘要，修正本地记录脚本后按同一顺序重跑。两档主窗口用例各 3 项通过，SourceView 22 项通过，均含初始化和清理，零失败、零跳过。未连接真实账号或发包。
 
 测试程序 main_window_layout_test.exe 的 SHA-256 为 90a50836690b4024e9322d2a3c0481ebe9a7fa4d7b4ee688b1e4b408681604f9。夹具哈希与上次一致。日志和截图位于 `.cache/host-connector-1214/hc14-repeat-*`。
+
+## 23:17 至 23:30 同连接并发与 Windows npm 定位
+
+Windows 11 x64，MSVC 14.44.35207、Qt 6.12.0 Release，子仓仍为 7477da95f。先在 `e361c64d8c767fcf5b405df1c97ff370dfcc1150` 验证，再对 Windows 定位修复 `11c8acbbd86ef3acce2c97ea6c033f08e515202b` 复跑。两次正常客户端和指定测试均增量构建成功。未操作用户实例、账号或发布。
+
+| 用例 | 原提交 | 修正后 |
+| --- | --- | --- |
+| host_codex_connector_test 的 missingProgram、independentHostRoundTrip、parallelApprovalsAndStops | 5 项通过，1121 ms | 5 项通过，1209 ms |
+| main_window_layout_test 的 connectorHasIndependentDesktopEntry，100% | 3 项通过，900 ms | 3 项通过，916 ms |
+| 同上，150% | 3 项通过，940 ms | 3 项通过，957 ms |
+
+统计含初始化和清理，零失败、零跳过。MAICHAT_CONNECTOR_TEST_FIXTURE 为当次 host_codex_connector_test.exe 绝对路径，MAICHAT_CONNECTOR_ZOOM 依次为 100、150。查看两档 offscreen 并发与结束截图。A、B 同时等待审批，跨会话审批和错误轮次停止均被拒绝。切换及刷新保留 A 草稿，停止 B 后 A 仍等待审批，允许 A 后分别显示已完成、已停止。审批区横纵滚动上限均为 0，按钮可见和中心命中断言通过。
+
+### 自动定位复现
+
+本机用户的 npm 全局目录没有 Codex。使用 npm install 的独立临时 prefix 和 cache、禁用安装脚本，安装 @openai/codex@0.172.0。只把临时 prefix 加入隔离探针的程序查找路径，保留 Qt 与系统依赖。实际路径相对 prefix 为 `node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe`。该文件 416707888 字节，SHA-256 为 3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6。
+
+分别链接修正前后的 maichat_host_connector.lib 调用 HostCodexTransport::locate。旧版仅探测 vendor 下的 codex 子目录，在真实临时安装和模拟的嵌套、同级、内置三种 bin 布局中均返回空。修正后四种均找到预期绝对路径。旧嵌套和内置路径、PATH 直接命中优先、无程序返回空的对照通过。仅改 Windows 分支。未实测 ARM64。
+
+### 安装版回环与清理
+
+使用 WindowsApps OpenAI.Codex 26.1209.2433.0 的 codex.exe，临时 CODEX_HOME、工作目录和 127.0.0.1 Responses 服务。A 的响应被挂起，B 先完成并拿到自己的答复，再释放 A，两个线程分别收口。旧 Python 脚本在 QTest 退出 0 后清理 host 目录时遇到 WinError 32。初步诊断用的独立副本仅用于观察文件占用。
+
+同步 `6bde3ea05f509841dbffcb92b78e9f0cb7ca5258` 后，独立检出 2a3c16f63 的 run_host_codex_loopback.py 与该提交的 Git blob 均为 d781c98a4d8684fa38e580304c1d5733675415e3。原样运行 --parallel，未外加等待或改写脚本。QTest 进程 17652 退出 0，isolatedInstalledCli 通过，含初始化清理 3 项、886 ms。观测到临时目录创建并消失。再次直接运行脚本核验退出码为 0，1.613 秒。另用临时 npm 0.172.0 原件直接运行同一脚本，退出 0，3.033 秒。各次新版运行后临时根目录内均为 0 项。
+
+本次修正后 host_codex_connector_test.exe 的 SHA-256 为 efb6170683ae549ef0ab7c5535cb5e9ae50d043d78f4a4afa77e3b9553e66342。复核日志、截图及二进制摘要位于 `.cache/host-connector-1214` 的 hc14-bin1、stock-6bde 和 npm-wire 记录。未连接真实模型或验证附加到已有后台的模式。
