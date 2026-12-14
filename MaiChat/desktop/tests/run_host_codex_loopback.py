@@ -1,19 +1,41 @@
 """Exercise the installed CLI with a disposable home and a local Responses fixture."""
 
 import argparse
+from contextlib import contextmanager
 import http.server
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
 
 
+@contextmanager
+def loopback_directory():
+    root = Path(tempfile.mkdtemp(prefix="maichat-codex-")).resolve()
+    try:
+        yield root
+    finally:
+        # A Windows CLI helper can hold the disposable home open after QTest
+        # exits. Retry only sharing violations, never rerun the test or hide
+        # other cleanup failures. The normal path has no delay.
+        deadline = time.monotonic() + 45
+        while True:
+            try:
+                shutil.rmtree(root)
+                break
+            except OSError as error:
+                remaining = deadline - time.monotonic()
+                if getattr(error, "winerror", None) != 32 or remaining <= 0:
+                    raise
+                time.sleep(min(0.5, remaining))
+
+
 def run(test, codex, attach, parallel):
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp).resolve()
+    with loopback_directory() as root:
         home = root / "host"
         home.mkdir()
 
