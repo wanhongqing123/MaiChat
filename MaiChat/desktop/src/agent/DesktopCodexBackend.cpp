@@ -9,6 +9,8 @@
 #include <QtConcurrent>
 #include <QTimer>
 #include "MaiThread.h"
+#include "MaiSession.h"
+#include "MaiSessionTools.h"
 #include "MaiCodexConversationProjection.h"
 
 struct DesktopCodexBackend::Metadata {
@@ -94,7 +96,14 @@ void DesktopCodexBackend::start() {
             return;
         }
         QJsonArray definitions;
-        for (const auto& spec : configuration_.sharedTools->codexSpecs()) {
+        auto functions = configuration_.sharedTools->codexSpecs();
+        // Reuse the public session function's schema, not its MaiAgent* executor.
+        // Other session operations do not acquire model access through this path.
+        MaiToolRegistry sessionTools;
+        registerMaiSessionTools(sessionTools, false);
+        if (const auto* rename = sessionTools.findForModel("session_rename"))
+            functions.push_back({rename->specForModel({}), rename->requiresApproval("{}")});
+        for (const auto& spec : functions) {
             const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(spec.tool.parametersJson));
             if (!schema.isObject()) {
                 fail(QStringLiteral("codex_host_tool_schema_invalid"));
@@ -168,6 +177,16 @@ bool DesktopCodexBackend::manageSession(const QString& thread, const QString& ac
     managementTitle_ = title;
     if (runtime_->dispatch({{"command","resume"},{"request_id",managementRequest_},{"thread_id",thread}}))
         return true;
+    managementRequest_.clear();
+    return false;
+}
+
+bool DesktopCodexBackend::dispatchSessionAction() {
+    managementRequest_ = requestId();
+    QJsonObject command{{"command", "manage_session"}, {"request_id", managementRequest_},
+                        {"thread_id", managementThread_}, {"action", managementAction_}};
+    if (managementAction_ == "rename") command.insert("value", managementTitle_);
+    if (runtime_->dispatch(command)) return true;
     managementRequest_.clear();
     return false;
 }
@@ -347,22 +366,31 @@ void DesktopCodexBackend::apply(Metadata value) {
             else emit sessionActionFailed("clear_failed");
             return;
         }
-        if (value.kind == "session_started" && value.thread == managementThread_) {
-            managementRequest_ = requestId();
-            QJsonObject command{{"command", "manage_session"}, {"request_id", managementRequest_},
-                                {"thread_id", managementThread_}, {"action", managementAction_}};
-            if (managementAction_ == "rename") command.insert("value", managementTitle_);
-            if (runtime_->dispatch(command)) return;
-            managementRequest_.clear();
+        if (value.kind == "session_started" && value.thread == managementThread_ && renameToolId_.isEmpty()) {
+            if (dispatchSessionAction()) return;
             emit sessionActionFailed("not_queued");
             return;
         }
-        if (value.kind == "session_settings" && value.thread == managementThread_) {
+        const bool renamed = managementAction_ == "rename" && value.kind == "session_settings" &&
+                             value.thread == managementThread_;
+        if (renamed) {
             for (auto& row : liveSessions_)
                 if (row.id == value.thread.toStdString()) row.title = managementTitle_.toStdString();
             refreshCatalog();
+        }
+        if (!renameToolId_.isEmpty()) {
+            // A canceled invocation cannot receive a later result, even if a
+            // subsequent call reuses the same model-generated call ID.
+            const auto id = std::exchange(renameToolId_, {});
+            const auto found = toolJobs_.find(id);
+            if (found == toolJobs_.end() || found->second->thread != managementThread_) return;
+            const auto job = found->second;
+            job->result.insert("success", renamed);
+            if (!renamed) job->result.insert("output", "The current conversation rename was not confirmed.");
+            submitHostToolResult(id, job);
             return;
         }
+        if (renamed) return;
         if (value.kind != "session_deleted") {
             QPointer<DesktopCodexBackend> guard(this);
             emit sessionActionFailed(value.error);
@@ -503,7 +531,38 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
     context.cancel = job->cancel.get();
     const auto authorized = payload.value("approval_granted").toBool(false);
     const auto name = payload.value("tool").toString().toStdString();
-    const auto args = QJsonDocument(payload.value("arguments").toObject()).toJson(QJsonDocument::Compact).toStdString();
+    const auto arguments = payload.value("arguments").toObject();
+    if (name == "session_rename") {
+        // A live native call identifies its own root. Never trust a thread ID
+        // from tool arguments, an old sidebar selection or another account.
+        job->result = {{"command", "complete_host_tool"}, {"request_id", id}, {"thread_id", thread},
+                       {"tool_id", id}, {"success", false}};
+        const auto title = arguments.value("title").toString().trimmed();
+        if (!authorized || context.turnId.empty() || context.callId.empty() || job->cancel->load()) {
+            job->result.insert("output", "A live approval is required to rename this conversation.");
+        } else if (arguments.size() != 1 || maiValidateSessionTitle(arguments.value("title").toString().toStdString()) ||
+                   title.isEmpty()) {
+            job->result.insert("output", "Supply only a nonblank single-line title up to 120 characters.");
+        } else if (!managementRequest_.isEmpty()) {
+            job->result.insert("output", "Another conversation action is pending.");
+        } else {
+            managementAction_ = "rename";
+            managementTitle_ = title;
+            managementThread_ = thread;
+            // This thread is live by construction. Skip resume to avoid
+            // activating a second writer or changing the selected conversation.
+            if (dispatchSessionAction()) {
+                renameToolId_ = id;
+                const QJsonObject result{{"session_id", thread}, {"title", title}};
+                job->result.insert("output", QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)));
+                return;
+            }
+            job->result.insert("output", "Could not queue the conversation rename.");
+        }
+        submitHostToolResult(id, job);
+        return;
+    }
+    const auto args = QJsonDocument(arguments).toJson(QJsonDocument::Compact).toStdString();
     auto* watcher = new QFutureWatcher<std::pair<bool, QString>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, job, id] {
         auto result = watcher->result();

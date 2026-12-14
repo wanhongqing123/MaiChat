@@ -282,6 +282,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     QTest::newRow("sync-owner") << "maichat_send_text" << "sync";
     QTest::newRow("sync-owner-stop") << "maichat_send_text" << "sync-stop";
     QTest::newRow("deny-write") << "maichat_send_text" << "deny";
+    QTest::newRow("rename-current") << "session_rename" << "rename";
+    QTest::newRow("rename-reject-target") << "session_rename" << "rename-invalid";
+    QTest::newRow("rename-denied") << "session_rename" << "deny";
     QTest::newRow("parallel-reads") << "maichat_cloud_drive_list_media" << "parallel";
     QTest::newRow("reuse-id-after-stop") << "maichat_send_text" << "reuse-id";
     QTest::newRow("stop-before-approval") << "maichat_send_text" << "stop";
@@ -334,6 +337,15 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (tool == "maichat_cloud_drive_download_media")
         args = {{"media_id", "00000000-0000-4000-8000-000000000001"}, {"output_path", "downloaded.txt"}};
     if (tool == "maichat_cloud_drive_upload_media") args = {{"file_path", "owned.png"}};
+    const auto newTitle = QStringLiteral("Owned test conversation");
+    if (tool == "session_rename") {
+        args = {{"title", newTitle}};
+        expected = newTitle;
+        if (mode == "rename-invalid") {
+            args.insert("session_id", "different-owner");
+            expected = "title";
+        }
+    }
     if (mode == "large-output") expected = "output_truncated";
     if (mode == "deny") expected = "denied";
     if (mode == "revoke" || mode == "owner-change") expected = "unavailable";
@@ -359,8 +371,17 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         const auto body = QJsonDocument::fromJson(QByteArray::fromStdString(request.body)).object();
         if (request.get_header_value("Authorization") != "Bearer owned-host-key") correct.store(false);
         QSet<QString> hostNames;
+        bool renameDeclared = false;
         for (const auto& entry : body.value("tools").toArray()) {
             const auto name = entry.toObject().value("name").toString();
+            if (name == "session_rename") {
+                const auto schema = entry.toObject().value("parameters").toObject();
+                renameDeclared = entry.toObject().value("type") == "function" &&
+                    schema.value("properties").toObject().keys() == QStringList{"title"} &&
+                    schema.value("required").toArray() == QJsonArray{"title"} &&
+                    !schema.value("additionalProperties").toBool(true);
+            }
+            if (name == "session_delete" || name == "session_send_input") correct.store(false);
             if (!name.startsWith("maichat_")) continue;
             const auto fields = declarations.value(name);
             if (fields.isEmpty() || hostNames.contains(name)) correct.store(false);
@@ -372,7 +393,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             }
             hostNames.insert(name);
         }
-        if (hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
+        if (!renameDeclared || hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
         if (mode == "sync-actions") {
             if (request.body.find(".maichat/session-attachments/") != std::string::npos) sawAttachment.store(true);
@@ -755,14 +776,16 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     std::optional<MaiConversationPermissionPolicy> selectedPolicy;
     MaiConversationApproval approval;
-    bool approvalClosed = false, turnCanceled = false;
+    bool approvalClosed = false, turnCanceled = false, turnFinished = false;
     const auto observe = [&](const MaiConversationEvent& e) {
         if (const auto* state = std::get_if<MaiConversationPermissionState>(&e.body))
             selectedPolicy = state->policy;
         if (const auto* value = std::get_if<MaiConversationApproval>(&e.body)) approval = *value;
         if (std::holds_alternative<MaiConversationApprovalRemoved>(e.body)) approvalClosed = true;
-        if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&e.body))
+        if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&e.body)) {
+            turnFinished = true;
             if (outcome->state == MaiConversationTurnState::Canceled) turnCanceled = true;
+        }
     };
     source->open(scope, observe);
     QTRY_VERIFY(source->capabilities().send);
@@ -782,7 +805,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QCOMPARE(requests.load(), 1);
         return;
     }
-    const bool writes = tool == "maichat_send_text" || tool == "maichat_send_media" ||
+    const bool writes = tool == "session_rename" || tool == "maichat_send_text" || tool == "maichat_send_media" ||
                         tool == "maichat_reply_message" || tool == "maichat_cloud_drive_upload_media";
     if (writes) {
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
@@ -857,6 +880,29 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     QTRY_VERIFY_WITH_TIMEOUT(sawResult.load(), 15000);
     QVERIFY(correct.load());
+    if (tool == "session_rename") {
+        const auto hasNewTitle = [&] {
+            for (const auto& session : backend->sessions())
+                if (session.id == thread.toStdString()) return session.title == newTitle.toStdString();
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
+        QTRY_COMPARE(hasNewTitle(), mode == "rename");
+        QCOMPARE(sessions.size(), 1);
+        QCOMPARE(QFileInfo(backend->workspaceFor(thread)).canonicalFilePath(),
+                 QFileInfo(fixture.workspace.path()).canonicalFilePath());
+        // Never mistake a transient sidebar label for a persisted title.
+        source->close();
+        source.reset();
+        backend.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
+        backend = std::make_unique<DesktopCodexBackend>(config);
+        backend->start();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->sessions().size(), std::size_t(1), 15000);
+        QCOMPARE(backend->sessions().front().id, thread.toStdString());
+        QCOMPARE(hasNewTitle(), mode == "rename");
+        QCOMPARE(requests.load(), 2);
+    }
     if (mode == "deny")
         QVERIFY(fixture.fake->lastText().isEmpty());
     else if (tool == "maichat_send_text" || tool == "maichat_reply_message")

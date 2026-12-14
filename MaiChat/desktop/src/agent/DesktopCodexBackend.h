@@ -82,6 +82,9 @@ private:
     QHash<QString, MaiConversationUsage> usageByThread_;
     QStringList usageOrder_;
     QString managementRequest_, managementThread_, managementAction_, managementTitle_;
+    // Set only while the original, already-open thread awaits its native rename receipt.
+    QString renameToolId_;
+    bool dispatchSessionAction();
     void enqueue(const QByteArray& event);
     void parseNext();
     void apply(Metadata metadata);

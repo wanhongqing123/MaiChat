@@ -28,3 +28,20 @@ MaiAgent 和 CodexAgent 共用账号工具的函数名、说明、输入参数�
 
 - 桌面 `DesktopCodexHostToolsTest` 与 `MaiChatHostToolsTest`，使用当前构建的原生库。
 - 移动端 `MaiMobileToolProxyRoutingTests`、`MaiMobileToolHostBorrowTests`、`MaiMobileSessionIMTests`、`MaiMobileSessionIMBindingToolTests`。
+
+## 会话工具与账号工具分开注册
+
+桌面入口 `DesktopCodexBackend` 从 `registerMaiSessionTools` 读取当前对话改名的声明。模型只能提供 `title`。实际线程由本次动态工具调用确定，用户确认后复用侧栏的原生 `manage_session`，以原生持久化回执为准。其他会话工具不会随注册表一起开放。
+
+| 能力 | MaiAgent 工具 | 桌面 CodexAgent 模型入口 |
+| --- | --- | --- |
+| 本地查询 | `session_list`、`session_status`、`session_history` | 未注册。桌面已有目录、运行事件及分页历史 |
+| 当前会话改名 | `session_rename` | 已注册。原生线程，无需 MaiAgent 实例 |
+| 新建、删除、跨会话输入 | `session_create`、`session_delete`、`session_send_input` | 未注册。不能把模型参数当作会话所有权证明 |
+| 本地工作目录 | `session_set_workspace` | 未注册。移动端也关闭本地目录切换 |
+| 跨设备 | `maichat_remote_session_` 前缀的 list、create、delete、set_workspace | 未注册。远程命令由所属设备按账号和设备会话处理 |
+| 定时任务 | `maichat_session_task_` 前缀的 create、list、update、cancel | 未注册。已有跨设备任务管理与桌面原生线程任务存储 |
+| IM 绑定 | `maichat_session_im_binding` | 未注册。原绑定回调依赖 MaiAgent 实例和账号状态 |
+| 会话附件 | `maichat_session_attachment_open` | 未注册。属于附件访问能力，独立于历史读取和发送附件 |
+
+适配其他工具时，沿用原函数的作用域。例如历史只能查当前会话。保留 Codex 原生成员的线程编号，避免将 UUID 转成 `ses_` 或把其他设备的会话直接交给本机引擎。界面已经支持的能力，仍需单独完成模型端的注册、审批与结果验证。
