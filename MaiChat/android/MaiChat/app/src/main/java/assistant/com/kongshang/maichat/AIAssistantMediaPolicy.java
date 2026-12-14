@@ -10,11 +10,10 @@ final class AIAssistantMediaPolicy {
     private AIAssistantMediaPolicy() { }
 
     static boolean supportsImages(String model) {
-        // The bundled primary model has no vision projector. Reject new visual input before
-        // accepting a turn, so the ordinary API and composer retain its text and attachments.
+        // Archived sessions must reject visual input before the upload phase.
         return model != null && !model.equalsIgnoreCase("glm-5.3")
             && !model.equalsIgnoreCase("deepseek-v4-pro")
-            && !model.toLowerCase(java.util.Locale.ROOT).startsWith("local:");
+            && !AIAssistantModelSettings.retired(model.toLowerCase(java.util.Locale.ROOT));
     }
 
     static boolean isSupportedImageMime(String mimeType) {

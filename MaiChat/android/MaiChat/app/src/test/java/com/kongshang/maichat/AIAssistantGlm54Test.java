@@ -10,7 +10,7 @@ public final class AIAssistantGlm54Test {
     @Test public void flagshipUsesExactResponsesModelAndExistingGlmCredential() throws Exception {
         AIAssistantModelSettings setting = AIAssistantModelSettings.defaults()
             .withOptions("glm-5.4", "on-request", "high");
-        JSONObject configuration = setting.configuration(null, "owned-glm-fixture-key");
+        JSONObject configuration = setting.configuration("owned-glm-fixture-key");
         assertEquals("glm-5.4", configuration.getString("model"));
         assertEquals("responses", configuration.getString("wire"));
         assertEquals("https://open.bigmodel.cn/api/v1", configuration.getString("baseUrl"));
@@ -33,11 +33,11 @@ public final class AIAssistantGlm54Test {
 
     @Test public void localSourceAndFlashKeepTheirOwnChoices() throws Exception {
         JSONObject saved = new JSONObject().put("modelProvider", "llama")
-            .put("model", "local:" + AIAssistantModelSettings.LOCAL_MODEL_ID)
+            .put("model", "local:fixture")
             .put("cloudModel", "glm-5.3");
         AIAssistantModelSettings local = AIAssistantModelSettings.fromJson(saved);
-        assertTrue(local.isLocal());
-        assertEquals("glm-5.4", local.cloudModel);
+        assertEquals("local:fixture", local.model());
+        assertEquals("", local.baseUrl());
         AIAssistantModelSettings flash = AIAssistantModelSettings.fromJson(
             new JSONObject().put("model", "glm-5.3-flash"));
         assertEquals("glm-5.3-flash", flash.model());

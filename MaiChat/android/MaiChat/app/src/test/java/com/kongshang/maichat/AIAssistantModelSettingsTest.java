@@ -3,24 +3,35 @@ package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
 
-import java.io.File;
-import java.nio.file.Files;
 import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AIAssistantModelSettingsTest {
-    @Test public void solFiveEffortsUseOpenAiAndSurviveSettingsReopen() throws Exception {
-        for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
-            AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
-                .withOptions("gpt-6.1-sol", "on-request", effort);
-            JSONObject config = settings.configuration(null, "synthetic-openai-key");
-            assertEquals("gpt-6.1-sol", config.getString("model"));
-            assertEquals("https://api.openai.com/v1", config.getString("baseUrl"));
-            assertEquals("responses", config.getString("wire"));
-            assertEquals("synthetic-openai-key", config.getString("apiKey"));
-            AIAssistantModelSettings reopened = AIAssistantModelSettings.fromJson(settings.toJson());
-            assertEquals("gpt-6.1-sol", reopened.model());
-            assertEquals(effort, reopened.effort);
+    @Test public void retiredSourcesHaveNoEndpointAndCannotBecomePaidFallbacks() throws Exception {
+        for (String id : new String[]{"local:old", "particle-ai/particle-1:free"}) {
+            assertFalse(AIAssistantModelSettings.supportedCloud(id));
+            assertEquals("", AIAssistantModelSettings.baseUrlForModel(id));
+            JSONObject old = new JSONObject().put("model", id).put("cloudModel", "deepseek-flash");
+            assertEquals(id, AIAssistantModelSettings.fromJson(old).model());
+            assertThrows(IllegalArgumentException.class, () -> AIAssistantSessionModels.selection("a", id, null));
+        }
+    }
+
+    @Test public void allOpenAiFiveEffortsUseOpenAiAndSurviveSettingsReopen() throws Exception {
+        for (String id : new String[]{"gpt-6.1-sol", "gpt-6.3-astra", "gpt-6.2-astra",
+                "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"}) {
+            for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
+                AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
+                    .withOptions(id, "on-request", effort);
+                JSONObject config = settings.configuration("synthetic-openai-key");
+                assertEquals(id, config.getString("model"));
+                assertEquals("https://api.openai.com/v1", config.getString("baseUrl"));
+                assertEquals("responses", config.getString("wire"));
+                assertEquals("synthetic-openai-key", config.getString("apiKey"));
+                AIAssistantModelSettings reopened = AIAssistantModelSettings.fromJson(settings.toJson());
+                assertEquals(id, reopened.model());
+                assertEquals(effort, reopened.effort);
+            }
         }
         assertFalse(AIAssistantModelSettings.supportedCloud("gpt-6.1-sol-preview"));
         assertFalse(AIAssistantModelSettings.isOpenRouterModel("gpt-6.1-sol"));
@@ -32,7 +43,7 @@ public final class AIAssistantModelSettingsTest {
             String model = "anthropic/claude-opus-5.5";
             AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
                 .withOptions(model, "on-request", effort);
-            JSONObject config = settings.configuration(null, "synthetic-openrouter-key");
+            JSONObject config = settings.configuration("synthetic-openrouter-key");
             assertEquals(model, config.getString("model"));
             assertEquals("responses", config.getString("wire"));
             assertEquals("https://openrouter.ai/api/v1", config.getString("baseUrl"));
@@ -62,7 +73,7 @@ public final class AIAssistantModelSettingsTest {
         for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
             AIAssistantModelSettings settings = AIAssistantModelSettings.defaults()
                 .withOptions("anthropic/claude-fable-5.2", "on-request", effort);
-            JSONObject config = settings.configuration(null, "synthetic-openrouter-key");
+            JSONObject config = settings.configuration("synthetic-openrouter-key");
             assertEquals("remote", config.getString("modelProvider"));
             assertEquals("anthropic/claude-fable-5.2", config.getString("model"));
             assertEquals("responses", config.getString("wire"));
@@ -97,54 +108,21 @@ public final class AIAssistantModelSettingsTest {
                     .put("model", model).put("reasoningEffort", effort)).effort);
     }
 
-    @Test public void localSettingsRestoreTheirSourceInsteadOfBeingForcedToTheCloud() throws Exception {
-        JSONObject saved = new JSONObject("{\"modelProvider\":\"llama\","
-            + "\"model\":\"local:builtin-qwen3.5-2b-q4_k_m\",\"cloudModel\":\"glm-5.3\","
-            + "\"policy\":\"never\",\"reasoningEffort\":\"max\"}");
-        AIAssistantModelSettings settings = AIAssistantModelSettings.fromJson(saved);
-        assertTrue("Persisted local source must survive initialization", settings.isLocal());
-        assertEquals("local:builtin-qwen3.5-2b-q4_k_m", settings.model());
-        assertEquals("glm-5.4", settings.cloudModel);
-        assertEquals("never", settings.policy);
-        assertEquals("max", settings.effort);
-        assertEquals("llama", settings.toJson().getString("modelProvider"));
-    }
-
-    @Test public void cloudRoundTripAndOptionChangesKeepTheExplicitProviderAndCloudChoice() throws Exception {
-        AIAssistantModelSettings cloud = AIAssistantModelSettings.fromJson(new JSONObject()
-            .put("model", "glm-5.3-flash").put("policy", "unless-trusted")
-            .put("reasoningEffort", "low"));
-        AIAssistantModelSettings local = cloud.selectSource(true)
-            .withOptions("local:builtin-qwen3.5-2b-q4_k_m", "never", "max");
-        assertTrue(local.isLocal());
-        assertEquals("glm-5.3-flash", local.cloudModel);
-        AIAssistantModelSettings reopened = AIAssistantModelSettings.fromJson(local.toJson());
-        assertTrue(reopened.isLocal());
-        AIAssistantModelSettings restoredCloud = reopened.selectSource(false);
-        assertFalse(restoredCloud.isLocal());
-        assertEquals("glm-5.3-flash", restoredCloud.model());
-        assertEquals("never", restoredCloud.policy);
-        assertEquals("max", restoredCloud.effort);
-        assertSame("Selecting the same source is a no-op", reopened, reopened.selectSource(true));
-    }
-
-    @Test public void localConfigurationUsesTheSharedPrimaryModelProtocolWithoutCloudCredentials() throws Exception {
-        File weight = File.createTempFile("primary-settings-", ".gguf");
-        try {
-            Files.write(weight.toPath(), new byte[32]);
-            JSONObject config = AIAssistantModelSettings.defaults().selectSource(true)
-                .configuration(weight, "must-not-reach-local-config");
-            assertEquals("llama", config.getString("modelProvider"));
-            assertEquals("local", config.getString("wire"));
-            assertEquals("local:builtin-qwen3.5-2b-q4_k_m", config.getString("model"));
-            assertEquals(weight.getCanonicalPath(), config.getString("localModelPath"));
-            assertEquals(32768, config.getInt("localContextSize"));
-            assertEquals(0, config.getInt("localMaximumTokens"));
-            assertEquals(2, config.getInt("localThreads"));
-            assertEquals("", config.optString("apiKey"));
-            assertEquals("", config.optString("baseUrl"));
-            assertFalse(config.has("localProjectorPath"));
-        } finally { weight.delete(); }
+    @Test public void legacyProviderIsReadOnlyEvenWithPaidCloudChoice() throws Exception {
+        JSONObject old = new JSONObject().put("modelProvider", "llama")
+            .put("cloudModel", "gpt-6.1-sol").put("localModelID", "legacy");
+        String original = old.toString();
+        AIAssistantModelSettings restored = AIAssistantModelSettings.fromJson(old);
+        assertEquals("local:legacy", restored.model());
+        assertEquals("", restored.baseUrl());
+        assertThrows(IllegalStateException.class, () -> restored.configuration("fixture"));
+        assertEquals(original, old.toString());
+        AIAssistantModelSettings policyOnly = AIAssistantModelSettings.fromJson(
+            restored.withPolicy("unless-trusted").toJson());
+        assertEquals("unless-trusted", policyOnly.policy);
+        assertEquals("local:legacy", policyOnly.model());
+        assertThrows(IllegalStateException.class, () -> policyOnly.configuration("fixture"));
+        assertEquals("gpt-6.2-astra", restored.withOptions("gpt-6.2-astra", "on-request", "medium").model());
     }
 
     @Test public void anUnknownPersistedProviderDoesNotSilentlyFallBackToCloud() throws Exception {

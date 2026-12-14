@@ -3,7 +3,6 @@ package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
 import android.app.Activity;
-import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,37 +20,21 @@ import org.robolectric.annotation.LooperMode;
 @Config(sdk = 34, manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public final class AIAssistantSessionModelBoundaryTest {
-    private void coldLocalOwnerInput(String operation) throws Exception {
-        List<String> calls = new ArrayList<>();
-        boolean[] prepared = {false};
-        boolean accepted = false;
-        JSONObject input = new JSONObject().put("op", operation).put("session", "local-b")
-            .put("text", "owned fixture");
-        try {
-            accepted = AIAssistantSessionModels.executeSessionRequest(input, request -> {
-                calls.add(request.getString("op") + ":" + request.optString("session"));
-                if (request.getString("op").equals("get_session"))
-                    return new JSONObject().put("ok", true).put("session", "local-b")
-                        .put("model", AIAssistantSessionModels.LOCAL);
-                if (!prepared[0]) throw new IOException("Local route is not configured");
-                return new JSONObject().put("ok", true);
-            }, model -> {
-                assertEquals(AIAssistantSessionModels.LOCAL, model);
-                calls.add("prepare:local-b");
-                prepared[0] = true;
-            }).optBoolean("ok");
-        } catch (IOException unprepared) { /* Assert the actual old rejection below. */ }
-        assertTrue("A cold local owner session must be prepared by the trusted host: " + calls, accepted);
-        assertEquals(List.of("get_session:local-b", "prepare:local-b", operation + ":local-b"), calls);
-        assertFalse(input.has("localModelPath"));
-    }
-
-    @Test public void remotePromptPreparesOnlyItsActualColdLocalOwner() throws Exception {
-        coldLocalOwnerInput("enqueue");
-    }
-
-    @Test public void remoteSteeringUsesTheSameTrustedLocalPreparationBoundary() throws Exception {
-        coldLocalOwnerInput("steer");
+    @Test public void archivedOwnerRetainsHistoryAndRejectsEveryNewInputBeforeDispatch() throws Exception {
+        for (String id : new String[]{"local:legacy", "particle-ai/particle-1:free"}) {
+            for (String operation : new String[]{"send", "enqueue", "steer"}) {
+                List<String> calls = new ArrayList<>();
+                JSONObject input = new JSONObject().put("op", operation).put("session", "b")
+                    .put("text", "owned fixture");
+                assertThrows(IllegalStateException.class, () ->
+                    AIAssistantSessionModels.executeSessionRequest(input, request -> {
+                        calls.add(request.getString("op") + ":" + request.getString("session"));
+                        return new JSONObject().put("ok", true).put("session", "b").put("model", id);
+                    }));
+                assertEquals(List.of("get_session:b"), calls);
+                assertEquals("owned fixture", input.getString("text"));
+            }
+        }
     }
 
     @Test public void cloudOwnerInputDoesNotPrepareAnyLocalHistory() throws Exception {
@@ -61,7 +44,7 @@ public final class AIAssistantSessionModelBoundaryTest {
                 calls.add(request.optString("op"));
                 return new JSONObject().put("ok", true).put("session", "cloud-a")
                     .put("model", "deepseek-flash");
-            }, model -> fail("A cloud request cannot stage another session's local weight"));
+            });
         assertTrue(response.optBoolean("ok"));
         assertEquals(List.of("get_session", "enqueue"), calls);
     }

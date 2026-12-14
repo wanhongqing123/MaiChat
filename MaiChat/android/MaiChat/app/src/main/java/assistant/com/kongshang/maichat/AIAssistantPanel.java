@@ -1067,6 +1067,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         // 已存在的问题只交付原 gate，不需要重新配置模型；新 prompt/steer 才依赖主模型配置。
         if (!answering && state.remoteSession == null && !controller.modelSettingsReady()) return;
         if (pendingMediaImports.getOrDefault(selected, 0) > 0) return;
+        if (!answering && AIAssistantModelSettings.retired(state.model)) {
+            Toast.makeText(activity, AIAssistantModelSettings.RETIRED_MESSAGE, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!answering && state.remoteSession == null && !state.data.optBoolean("configured")) {
             retryMainModelConnection();
             return;
@@ -1078,9 +1082,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         if (state.remoteSession == null && sending.stream().anyMatch(file ->
                 file.image || file.mimeType.startsWith("video/")) &&
             !AIAssistantMediaPolicy.supportsImages(state.model)) {
-            Toast.makeText(activity, state.model.startsWith("local:")
-                ? "本地主模型当前仅支持文字和工具，请切换到云端模型后发送图片或视频。"
-                : "当前主模型仅支持文字，请选择支持图片或视频的云端模型。",
+            Toast.makeText(activity, "当前主模型仅支持文字，请选择支持图片或视频的云端模型。",
                 Toast.LENGTH_LONG).show();
             return;
         }
@@ -2728,12 +2730,13 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
     }
     private boolean canChangeActionSettings() {
         return ownsActionMenu() && state.ready && !state.busy()
+            && !AIAssistantModelSettings.retired(state.model)
             && (!actionRemote || state.remoteSession.optBoolean("online")
                 && AIAssistantModelSettings.supportedCloud(state.model))
             && !navigationPending && !settingsSavePending && !controller.changingModelSource();
     }
     private boolean canChangeActionModel() {
-        // A failed local restore must still allow an explicit return to a usable cloud source.
+        // Archived sessions remain readable and can explicitly choose a supported model.
         return ownsActionMenu() && (actionRemote ? state.remoteSession.optBoolean("online")
             : controller.modelSettingsReady()) && !state.busy()
             && !navigationPending && !settingsSavePending && !controller.changingModelSource();

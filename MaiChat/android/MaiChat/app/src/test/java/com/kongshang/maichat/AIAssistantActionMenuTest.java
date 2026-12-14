@@ -19,10 +19,19 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, manifest = Config.NONE)
 public final class AIAssistantActionMenuTest {
-    @Test public void solLocalAndRemoteMenusOfferTheModelAndAllFiveEfforts() {
+    @Test public void openAiLocalAndRemoteMenusOfferTheModelAndAllFiveEfforts() {
         for (boolean remote : new boolean[]{false, true}) {
             AIAssistantActionMenu menu = menu(remote);
             click(menu, "主模型");
+            assertNull(option(menu, "本地模型"));
+            assertNull(option(menu, "Particle-1（免费）"));
+            for (String[] choice : new String[][]{
+                    {"GPT-6.3 Astra","gpt-6.3-astra"}, {"GPT-6.2 Astra","gpt-6.2-astra"},
+                    {"GPT-6.2 Sol","gpt-6.2-sol"}, {"GPT-6.1 Terra","gpt-6.1-terra"},
+                    {"GPT-6 Luna","gpt-6-luna"}}) {
+                option(menu, choice[0]).performClick();
+                assertEquals(choice[1], modelSelections.get(modelSelections.size() - 1));
+            }
             assertNotNull(option(menu, "GPT-6.1 Sol"));
             option(menu, "GPT-6.1 Sol").performClick();
             assertEquals("gpt-6.1-sol", modelSelections.get(modelSelections.size() - 1));
@@ -35,6 +44,57 @@ public final class AIAssistantActionMenuTest {
             assertEquals("xhigh", efforts.get(efforts.size() - 1));
         }
     }
+    // On short screens the existing ScrollView must reach the last model at full row height.
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 34, manifest = Config.NONE, qualifiers = "w360dp-h800dp-xhdpi")
+    public void expandedPickerCanScrollToLastModelAndRestoreTheFiveEfforts() throws Exception {
+        AIAssistantActionMenu menu = menu();
+        ViewGroup host = (ViewGroup) menu.getParent();
+        host.removeView(menu);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(menu.getContext());
+        scroll.addView(menu);
+        host.addView(scroll);
+        click(menu, "主模型");
+        menu.update("gpt-6-luna", false, "medium", "on-request", true, true, true);
+        int width = 528, height = 740;
+        scroll.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        scroll.layout(0, 0, width, height);
+        View last = option(menu, "GPT-6 Luna");
+        assertTrue(last.isSelected());
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        last.getDrawingRect(bounds);
+        menu.offsetDescendantRectToMyCoords(last, bounds);
+        assertTrue(bounds.top > height);
+        scroll.scrollTo(0, bounds.bottom - height);
+        assertEquals(height, bounds.bottom - scroll.getScrollY());
+        assertTrue(last.getHeight() >= 80);
+        android.widget.TextView active = (android.widget.TextView)
+            ((ViewGroup) menu.getChildAt(0)).getChildAt(2);
+        assertEquals("GPT-6 Luna", active.getText().toString());
+        assertTrue(active.getWidth() > 0);
+        captureMenu(menu, "models.png");
+        click(menu, "思考强度");
+        menu.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        menu.layout(0, 0, width, menu.getMeasuredHeight());
+        assertTrue(option(menu, "中").isSelected());
+        assertNotNull(option(menu, "超高"));
+        captureMenu(menu, "effort.png");
+    }
+
+    private static void captureMenu(View menu, String name) throws Exception {
+        String directory = System.getenv("MAICHAT_MODEL_MENU_CAPTURE");
+        if (directory == null || directory.isEmpty()) return;
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+            menu.getWidth(), menu.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+        try (java.io.FileOutputStream file = new java.io.FileOutputStream(new java.io.File(directory, name))) {
+            bitmap.eraseColor(MaiChatTheme.PANEL);
+            menu.draw(new android.graphics.Canvas(bitmap));
+            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, file));
+        } finally { bitmap.recycle(); }
+    }
+
     @Test public void opusLocalAndRemoteMenusOfferTheModelAndAllFiveEfforts() {
         for (boolean remote : new boolean[]{false, true}) {
             AIAssistantActionMenu menu = menu(remote);
@@ -80,7 +140,7 @@ public final class AIAssistantActionMenuTest {
         for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
                 "anthropic/claude-fable-5.2"})
             assertNotNull("Missing main-model choice: " + model, option(menu, model));
-        assertNotNull(option(menu, "本地模型"));
+        assertNull(option(menu, "本地模型"));
         assertNull(option(menu, "低"));
         click(menu, "思考强度");
         assertNull(option(menu, "glm-5.4"));
@@ -137,12 +197,12 @@ public final class AIAssistantActionMenuTest {
         assertSame(menu.getChildAt(0), primary);
         click(menu, "主模型");
         assertNotNull(option(menu, "deepseek-flash"));
-        assertNotNull(option(menu, "本地模型"));
+        assertNull(option(menu, "本地模型"));
         assertTrue(option(menu, "deepseek-flash").isSelected());
         option(menu, "deepseek-flash").performClick();
         assertTrue("Selecting the current source must be a no-op", modelSelections.isEmpty());
-        option(menu, "本地模型").performClick();
-        assertEquals(List.of(AIAssistantSessionModels.LOCAL), modelSelections);
+        option(menu, "GPT-6 Luna").performClick();
+        assertEquals(List.of("gpt-6-luna"), modelSelections);
         assertNotNull("Choosing a source must keep its options in this menu", option(menu, "deepseek-flash"));
         click(menu, "思考强度");
         assertNull(option(menu, "本地模型"));
@@ -154,18 +214,18 @@ public final class AIAssistantActionMenuTest {
         click(menu, "主模型");
         menu.update("deepseek-flash", true, "high", "on-request", false, false, false);
         assertTrue(option(menu, "deepseek-flash").isSelected());
-        assertFalse(option(menu, "本地模型").isSelected());
-        assertFalse(option(menu, "本地模型").isEnabled());
-        option(menu, "本地模型").performClick();
+        assertFalse(option(menu, "GPT-6 Luna").isSelected());
+        assertFalse(option(menu, "GPT-6 Luna").isEnabled());
+        option(menu, "GPT-6 Luna").performClick();
         assertTrue(modelSelections.isEmpty());
 
-        menu.update(AIAssistantSessionModels.LOCAL, false, "high", "on-request", false, true, false);
-        assertTrue(option(menu, "本地模型").isSelected());
+        menu.update("local:old", false, "high", "on-request", false, true, false);
+        assertFalse(option(menu, "deepseek-flash").isSelected());
         assertTrue(heading(menu, "主模型").isEnabled());
         assertFalse(heading(menu, "思考强度").isEnabled());
         option(menu, "deepseek-flash").performClick();
         assertEquals(List.of("deepseek-flash"), modelSelections);
-        assertNotNull(option(menu, "本地模型"));
+        assertNull(option(menu, "本地模型"));
     }
 
     @Test public void headingsExpandInsideOneContentAndOnlyOneSectionRemainsOpen() {

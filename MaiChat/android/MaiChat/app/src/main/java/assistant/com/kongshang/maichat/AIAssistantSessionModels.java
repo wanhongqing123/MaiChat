@@ -7,16 +7,17 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class AIAssistantSessionModels {
-    static final String LOCAL = "local:" + AIAssistantModelSettings.LOCAL_MODEL_ID;
-
     private AIAssistantSessionModels() { }
 
     interface NativeRequest { JSONObject invoke(JSONObject request) throws Exception; }
-    interface LocalPreparation { void prepare(String model) throws Exception; }
 
-    // Ordinary owner input boundary; JNI and immutable local asset resolution remain host seams.
-    static JSONObject executeSessionRequest(JSONObject request, NativeRequest nativeRequest,
-                                            LocalPreparation localPreparation) throws Exception {
+    static void requireActive(String model) {
+        if (AIAssistantModelSettings.retired(model))
+            throw new IllegalStateException(AIAssistantModelSettings.RETIRED_MESSAGE);
+    }
+
+    // Re-read the actual owner before dispatch; the visible page may already have changed.
+    static JSONObject executeSessionRequest(JSONObject request, NativeRequest nativeRequest) throws Exception {
         String operation = request.optString("op");
         if (operation.equals("enqueue") || operation.equals("send") || operation.equals("steer")) {
             String target = request.getString("session");
@@ -24,8 +25,7 @@ final class AIAssistantSessionModels {
                 .put("session", target));
             if (!actual.optBoolean("ok") || !target.equals(actual.optString("session")))
                 throw new IllegalStateException("原会话主模型不可用，内容未派发");
-            String model = actual.getString("model");
-            if (model.startsWith("local:")) localPreparation.prepare(model);
+            requireActive(actual.getString("model"));
         }
         return nativeRequest.invoke(request);
     }
@@ -63,7 +63,7 @@ final class AIAssistantSessionModels {
     }
 
     static JSONObject selection(String session, String model, String effort) throws Exception {
-        if (!AIAssistantModelSettings.supportedCloud(model) && !LOCAL.equals(model))
+        if (!AIAssistantModelSettings.supportedCloud(model))
             throw new IllegalArgumentException("请选择受支持的主模型");
         if (effort != null && !AIAssistantModelSettings.supportedEffortForModel(model, effort))
             throw new IllegalArgumentException("所选模型不支持此思考强度");
@@ -155,11 +155,16 @@ final class AIAssistantSessionModels {
                 Object effort = result.opt("reasoningEffort");
                 if (ticket.effort != null && !ticket.effort.isEmpty() && !ticket.effort.equals(effort))
                     throw new IllegalStateException("所属设备思考强度回执与原选择不匹配");
-                // Product cloud choices use Responses; only the bundled local model uses local.
-                if ((!AIAssistantModelSettings.supportedCloud(model) && !LOCAL.equals(model))
+                // A read-only query may return a historical ID with no remaining route.
+                // Never accept that as a successful model mutation or keep a stale paid choice.
+                boolean archived = ticket.model == null && AIAssistantModelSettings.retired(model);
+                boolean validWire = archived ? wire.isEmpty()
+                    || wire.equals(model.startsWith("local:") ? "local" : "responses")
+                    : wire.equals("responses");
+                if ((!AIAssistantModelSettings.supportedCloud(model) && !archived)
                     || !(effort instanceof String)
                     || !AIAssistantModelSettings.supportedEffortForModel(model, (String)effort)
-                    || !wire.equals(LOCAL.equals(model) ? "local" : "responses"))
+                    || !validWire)
                     throw new IllegalStateException("所属设备未返回完整主模型配置");
                 committed.put(ticket.key, new JSONObject().put("model", model)
                     .put("reasoningEffort", effort).put("wire", wire));

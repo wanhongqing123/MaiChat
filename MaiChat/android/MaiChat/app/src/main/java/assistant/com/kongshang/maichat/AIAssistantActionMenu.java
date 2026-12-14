@@ -42,10 +42,13 @@ final class AIAssistantActionMenu extends LinearLayout {
     private final List<ImageView> effortChecks = new ArrayList<>(), policyChecks = new ArrayList<>();
     private static final String[] EFFORTS = {"low", "medium", "high", "xhigh", "max"};
     private static final String[] POLICIES = {"on-request", "unless-trusted", "never"};
-    private static final String[] MODELS = {"glm-5.4", "glm-5.3-flash", "deepseek-flash",
-        "deepseek-v4-pro", AIAssistantModelSettings.OPENROUTER_MODEL,
-        AIAssistantModelSettings.OPUS_MODEL,
-        AIAssistantModelSettings.PARTICLE_FREE_MODEL, AIAssistantModelSettings.OPENAI_MODEL, AIAssistantSessionModels.LOCAL};
+    private static String[] availableModels() {
+        List<String> choices = new ArrayList<>(java.util.Arrays.asList("glm-5.4", "glm-5.3-flash",
+            "deepseek-flash", "deepseek-v4-pro", AIAssistantModelSettings.OPENROUTER_MODEL,
+            AIAssistantModelSettings.OPUS_MODEL));
+        choices.addAll(AIAssistantModelSettings.OPENAI.keySet());
+        return choices.toArray(new String[0]);
+    }
     private String model = "deepseek-flash";
     private String effort = "high", policy = "on-request";
     private boolean changingModelSource, changeModelAllowed, changeAllowed, clearAllowed;
@@ -60,8 +63,8 @@ final class AIAssistantActionMenu extends LinearLayout {
         this.listener = listener;
         this.sizeChanged = sizeChanged;
         this.remote = remote;
-        // The local model is always last; remote menus include every cloud model.
-        this.models = remote ? java.util.Arrays.copyOf(MODELS, MODELS.length - 1) : MODELS;
+        // Both owner and viewer choose only cloud models. The owner still confirms each edit.
+        this.models = availableModels();
         setOrientation(VERTICAL);
         // The PopupWindow owns the single neutral background and outline so expanded groups
         // remain inside the same shell without hiding its contour.
@@ -72,9 +75,9 @@ final class AIAssistantActionMenu extends LinearLayout {
         modelHeading = heading("主模型", R.drawable.ic_ai_menu_cpu, modelValue, modelChevron,
             ignored -> toggle(MODEL_SECTION));
         addView(modelHeading, match(dp(44)));
-        String[] titles = {"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro",
-            AIAssistantModelSettings.OPENROUTER_MODEL, "Claude Opus 5.5", "Particle-1（免费）", "GPT-6.1 Sol", "本地模型"};
-        modelGroup = options(remote ? java.util.Arrays.copyOf(titles, models.length) : titles, models,
+        String[] titles = new String[models.length];
+        for (int i = 0; i < models.length; i++) titles[i] = AIAssistantModelSettings.title(models[i]);
+        modelGroup = options(titles, models,
             modelChoices, modelChecks, MODEL_SECTION);
         addView(modelGroup, match(LayoutParams.WRAP_CONTENT));
         addDivider();
@@ -140,10 +143,7 @@ final class AIAssistantActionMenu extends LinearLayout {
         // Preserve the committed source/check until the controller finishes preparing and saving.
         modelValue.setText(changingModelSource ? remote ? "等待所属设备确认…" : "正在切换…"
             : model.isEmpty() ? "未读取模型"
-            : model.startsWith("local:") ? "本地模型"
-            : AIAssistantModelSettings.PARTICLE_FREE_MODEL.equals(model) ? "Particle-1（免费）"
-            : AIAssistantModelSettings.OPENAI_MODEL.equals(model) ? "GPT-6.1 Sol"
-            : AIAssistantModelSettings.OPUS_MODEL.equals(model) ? "Claude Opus 5.5" : model);
+            : AIAssistantModelSettings.title(model));
         effortValue.setText(remote && model.isEmpty() ? "未读取" : effort.isEmpty() ? "跟随默认"
             : effort.equals("low") ? "低" : effort.equals("medium") ? "中"
             : effort.equals("xhigh") ? "超高" : effort.equals("max") ? "最高" : "高");

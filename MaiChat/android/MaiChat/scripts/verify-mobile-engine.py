@@ -9,12 +9,16 @@ def verify(apk):
         entries = archive.namelist()
         errors = [name for name in entries if name.lower().startswith("assets/thirdpartylicenses/codex_")
                   or (name.startswith("lib/") and "codex" in name.lower())]
+        # Old IDs are still valid history metadata. We must not ship weights or the installer.
+        errors.extend(name for name in entries if name.lower().endswith(".gguf")
+                      or name.lower().startswith("assets/mailocalmodels/"))
         dex = [name for name in entries if name.startswith("classes") and name.endswith(".dex")]
         if not dex:
             errors.append("missing application dex")
         for name in dex:
             data = archive.read(name)
-            for owner in (b"MaiMobileCodexBridge", b"MaiCodexConversationPanel", b"MaiAndroidCodexBackend"):
+            for owner in (b"MaiMobileCodexBridge", b"MaiCodexConversationPanel", b"MaiAndroidCodexBackend",
+                          b"MaiBundledPrimaryModel"):
                 if b"Lcom/kongshang/maichat/" + owner + b";" in data:
                     errors.append(f"{name} contains {owner.decode()}")
         for abi in ("arm64-v8a", "armeabi-v7a"):
@@ -32,7 +36,7 @@ def verify(apk):
                     errors.append(f"{abi} contains {symbol.decode()}")
         if errors:
             raise SystemExit("\n".join(errors))
-        print(f"{apk.name}: MaiAgent and account tools present for both ABIs, no local Codex runtime")
+        print(f"{apk.name}: MaiAgent and account tools present for both ABIs, no local Codex runtime or bundled primary weights")
 
 
 if __name__ == "__main__":

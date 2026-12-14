@@ -149,7 +149,8 @@ public final class AIAssistantController {
             // 普通状态从当前所选快照读取，核对会话和实际型号，切页/切模型后不保留旧占用。
             this.contextUsage = AIAssistantContextUsage.from(data.optJSONObject("contextUsage"), selected, this.model);
             String modelBaseUrl = AIAssistantModelSettings.baseUrlForModel(this.model);
-            this.baseUrl = modelBaseUrl.isEmpty() ? baseUrl : modelBaseUrl;
+            this.baseUrl = AIAssistantModelSettings.retired(this.model) ? ""
+                : modelBaseUrl.isEmpty() ? baseUrl : modelBaseUrl;
             this.reasoningEffort = AIAssistantModelSettings.normalizeEffortForModel(this.model,
                 AIAssistantSessionModels.effort(data, remoteSession, selected,
                     remoteSession == null ? data.optString("defaultReasoningEffort", "high") : ""));
@@ -404,7 +405,6 @@ public final class AIAssistantController {
     volatile State state = new State(new JSONObject(), null, "", DEEPSEEK_URL,
         DEFAULT_MODEL, "on-request", "", "", "", 0, false, false);
     private long handle;
-    private long preparedLocalEpoch = -1;
     private File root;
     private File rvmModelFile;
     private volatile String selected = "", baseUrl = state.baseUrl, model = state.model, policy = state.policy,
@@ -1391,16 +1391,19 @@ public final class AIAssistantController {
             catch (Exception failure) { Log.w("MaiChatAgent", "Portrait models are unavailable"); }
             exportSystemCertificates();
             modelConfigurationAvailable = true;
-            // Old account settings supply defaults only. Session models are authoritative in
-            // SQLite; registering the local slot must not copy a 2B weight on cloud startup.
+            // Sessions own their model. Read the old account choice without migrating the store.
             File settings = new File(root, "settings.json");
             if (settings.isFile()) {
                 JSONObject saved =
                     new JSONObject(new String(Files.readAllBytes(settings.toPath()), StandardCharsets.UTF_8));
                 primarySettings = AIAssistantModelSettings.fromJson(saved);
             }
-            primarySettings = primarySettings.selectSource(false).withOptions(DEFAULT_MODEL,
-                primarySettings.policy, primarySettings.effort);
+            // The shared store needs a configured route even to open history. A retired
+            // account choice remains the blank-page gate, never a replacement session choice.
+            boolean retiredDefault = AIAssistantModelSettings.retired(primarySettings.model());
+            AIAssistantModelSettings bootstrap = retiredDefault
+                ? AIAssistantModelSettings.defaults().withOptions(DEFAULT_MODEL, primarySettings.policy, "high")
+                : primarySettings;
             bindPrimarySettings(primarySettings, null);
             publishState();
             if (testEndpoint == null) {
@@ -1411,22 +1414,20 @@ public final class AIAssistantController {
                 }
             }
             requireModelOwner();
-            JSONObject configuration = primaryModelConfiguration(primarySettings, null,
-                cloudKey(primarySettings));
+            JSONObject configuration = primaryModelConfiguration(bootstrap,
+                retiredDefault ? "" : cloudKey(bootstrap));
             invokeNativeAgent(configuration);
             requireModelOwner();
             committedModelConfiguration = configuration;
-            bindPrimarySettings(primarySettings, configuration);
+            if (!retiredDefault) bindPrimarySettings(primarySettings, configuration);
             ready = true;
             refresh(true);
             JSONArray sessions = data.optJSONArray("sessions");
             if (sessions != null && sessions.length() > 0) {
                 selected = sessions.getJSONObject(0).getString("id");
                 refresh(true);
-                prepareLocalModel(state.model);
             }
             // These are existing media-tool credentials, independent of the primary model.
-            // Local model selection and configuration themselves never fetch model API keys.
             refreshSeedanceCredential(true);
             refreshBailianCredential(true);
         } catch (Throwable failure) {
@@ -1452,7 +1453,8 @@ public final class AIAssistantController {
     }
     static String supportedModelOrDefault(String selected) {
         selected = AIAssistantModelSettings.restoredCloudModel(selected);
-        return AIAssistantModelSettings.supportedCloud(selected) ? selected : DEFAULT_MODEL;
+        return AIAssistantModelSettings.supportedCloud(selected) || AIAssistantModelSettings.retired(selected)
+            ? selected : DEFAULT_MODEL;
     }
     private static String safeMessage(Throwable error) {
         String detail = error.getMessage();
@@ -1532,21 +1534,19 @@ public final class AIAssistantController {
         return new StorageRoots(temporary, cache, workspace, () -> !closed && root == ownerRoot
             && accountToolLoginGeneration == accountAuth.accountSessionGeneration());
     }
-    private JSONObject primaryModelConfiguration(AIAssistantModelSettings settings, File localFile,
-                                                 String key) throws Exception {
+    private JSONObject primaryModelConfiguration(AIAssistantModelSettings settings, String key) throws Exception {
         requireModelOwner();
         StorageRoots storage = storageRootsForHost();
         File workspace = storage.workspace;
         if (accountToolEnvironment != null) accountToolEnvironment.allowWorkspace(workspace);
         File runtime = new File(context.getApplicationInfo().nativeLibraryDir,
             "libonnxruntime.so");
-        JSONObject request = settings.configuration(localFile, key);
-        request.put("localModelName", AIAssistantSessionModels.LOCAL)
-            .put("glmBaseUrl", testEndpoint == null ? GLM_RESPONSES_URL : testEndpoint)
+        JSONObject request = settings.configuration(key);
+        request.put("glmBaseUrl", testEndpoint == null ? GLM_RESPONSES_URL : testEndpoint)
             .put("deepseekBaseUrl", testEndpoint == null ? DEEPSEEK_URL : testEndpoint)
             .put("openrouterBaseUrl", testEndpoint == null ? OPENROUTER_URL : testEndpoint)
             .put("openaiBaseUrl", testEndpoint == null ? "https://api.openai.com/v1" : testEndpoint);
-        if (testEndpoint != null && !settings.isLocal()) {
+        if (testEndpoint != null) {
             request.put("baseUrl", testEndpoint).put("model", "test-model")
                 .put("wire", "responses").put("apiKey", "test-key");
         }
@@ -1564,20 +1564,8 @@ public final class AIAssistantController {
                 .put("caBundle", new File(root, "trusted-roots.pem").getPath());
     }
 
-    private File resolvePrimaryModel(AIAssistantModelSettings settings) throws Exception {
-        requireModelOwner();
-        if (!settings.isLocal()) return null;
-        if (!AIAssistantModelSettings.LOCAL_MODEL_ID.equals(MaiBundledPrimaryModel.MODEL_ID))
-            throw new IOException("内置主模型身份不一致，请更新完整 App");
-        File localFile = MaiBundledPrimaryModel.resolve(context);
-        // Hashing/copying the immutable public weight can outlive a login or account deletion.
-        // It must never proceed to the old account's native handle or settings after that point.
-        requireModelOwner();
-        return localFile;
-    }
-
     private String cloudKey(AIAssistantModelSettings settings) {
-        return cloudKey(settings.cloudModel);
+        return cloudKey(settings.model());
     }
 
     private String modelProviderKey(String provider) {
@@ -1586,7 +1574,7 @@ public final class AIAssistantController {
 
     private String cloudKey(String model) {
         if (testEndpoint != null) return "test-key";
-        if (AIAssistantModelSettings.OPENAI_MODEL.equals(model)) return modelProviderKey("openai");
+        if (AIAssistantModelSettings.OPENAI.containsKey(model)) return modelProviderKey("openai");
         if (AIAssistantModelSettings.isOpenRouterModel(model)) return modelProviderKey("openrouter");
         if ("deepseek-flash".equals(model) || "deepseek-v4-pro".equals(model)) return modelProviderKey("deepseek");
         if ("glm-5.4".equals(model) || "glm-5.3-flash".equals(model)) return modelProviderKey("glm");
@@ -2679,7 +2667,7 @@ public final class AIAssistantController {
                     throw new IOException("原任务已结束或改变，没有停止新的任务");
             }
             JSONObject accepted = AIAssistantSessionModels.executeSessionRequest(request,
-                this::invokeNativeAgent, this::prepareLocalModel);
+                this::invokeNativeAgent);
             result = operation.equals("get_session") || operation.equals("set_model") ? accepted : operation.equals("prompt")
                 ? new JSONObject().put("ok", true).put("user_message_id", accepted.getString("id"))
                 : AndroidSessionSyncCoordinator.commandReceipt(action, accepted);
@@ -2755,6 +2743,7 @@ public final class AIAssistantController {
                 if (operation.equals("session_create")) {
                     if (!action.optString("workspace_path").isEmpty())
                         throw new IOException("Android 会话使用应用工作区，不支持指定路径");
+                    AIAssistantSessionModels.requireActive(model);
                     JSONObject created = invokeNativeAgent(new JSONObject().put("op", "create"));
                     String id = created.optString("id");
                     if (id.isEmpty()) throw new IOException("所属设备没有返回会话 ID");
@@ -3311,7 +3300,6 @@ public final class AIAssistantController {
                 selected = id;
                 error = "";
                 refresh(true);
-                prepareLocalModel(AIAssistantSessionModels.model(data, null, id, model));
                 success = true;
             } catch (Exception failure) {
                 error = safeMessage(failure);
@@ -3491,6 +3479,12 @@ public final class AIAssistantController {
         create(null);
     }
     void create(Consumer<Boolean> completion) {
+        // Never let the storage bootstrap route become an implicit user choice. Reuse the
+        // empty composer until the user selects a model and the native create receipt arrives.
+        if (AIAssistantModelSettings.retired(model)) {
+            select("", completion);
+            return;
+        }
         actionWithResult("create", new JSONObject(), null, completion);
     }
     void retryLastRemoteInput() { retryRemoteInput(""); }
@@ -3563,6 +3557,8 @@ public final class AIAssistantController {
                     visible.data.optJSONArray("questionAnswerEchoes")).toString()));
             payload.put("model", AIAssistantSessionModels.model(visible.data, remote,
                 intendedSession, visible.model));
+            // Reject before ownership transfer so draft, quote and attachments stay together.
+            if (questionId.isEmpty()) AIAssistantSessionModels.requireActive(payload.optString("model"));
             payload.put("reasoningEffort", AIAssistantSessionModels.effort(visible.data, remote,
                 intendedSession, visible.reasoningEffort));
             if (remote != null) payload.put("remote", new JSONObject(remote.toString()));
@@ -3606,13 +3602,15 @@ public final class AIAssistantController {
         requireModelOwner();
         JSONObject runtime = invokeNativeAgent(new JSONObject().put("op", "get_session")
             .put("session", payload.getString("session")));
-        String actual = runtime.optString("model", model);
+        if (!runtime.optBoolean("ok") || !payload.getString("session").equals(runtime.optString("session")))
+            throw new IOException("原会话主模型未确认，内容保留在发送队列");
+        String actual = runtime.getString("model");
+        AIAssistantSessionModels.requireActive(actual);
         String effort = runtime.optString("reasoningEffort");
         if (effort.isEmpty()) effort = reasoningEffort;
         if (!actual.equals(payload.optString("model", actual))
             || !effort.equals(payload.optString("reasoningEffort", effort)))
             throw new IOException("原会话主模型或思考强度已改变，内容保留在发送队列");
-        prepareLocalModel(actual);
     }
     private void finishOutgoing(String owner, String id, JSONObject receipt) {
         try {
@@ -3646,6 +3644,9 @@ public final class AIAssistantController {
             JSONObject payload = entry.getJSONObject("payload");
             String target = payload.optString("session");
             JSONObject remote = payload.optJSONObject("remote");
+            // Persisted queue entries may predate retirement, including remote attachments.
+            if (!payload.optString("operation").equals("answer"))
+                AIAssistantSessionModels.requireActive(payload.optString("model"));
             if (remote == null) {
                 if (!payload.optString("operation").equals("answer")) requireModelOwner();
                 if (target.isEmpty()) {
@@ -3873,7 +3874,8 @@ public final class AIAssistantController {
                 JSONObject destination = clickedRemote;
                 try {
                     JSONObject request = new JSONObject(values.toString()).put("action", operation);
-                    if (operation.equals("stop")) request.put("turnId", stopBinding.turnId());
+                    if (operation.equals("create")) AIAssistantSessionModels.requireActive(model);
+                if (operation.equals("stop")) request.put("turnId", stopBinding.turnId());
                     String id = sessionSync.sendToRemote(destination, "command", request,
                         (messageId, failure) -> {
                         worker.post(() -> {
@@ -3906,6 +3908,7 @@ public final class AIAssistantController {
             try {
                 JSONObject request =
                     new JSONObject(values.toString()).put("op", operation).put("session", target);
+                if (operation.equals("create")) AIAssistantSessionModels.requireActive(model);
                 if (operation.equals("stop")) request.put("turnId", stopBinding.turnId());
                 JSONObject result = invokeNativeAgent(request);
                 if (operation.equals("clear") && selected.equals(target)) {
@@ -3931,12 +3934,9 @@ public final class AIAssistantController {
         });
     }
     String reasoningEffort() { return state.reasoningEffort; }
-    boolean isLocalModel() { return state.model.startsWith("local:"); }
     boolean changingModelSource() { return state.remoteSession == null ? changingModelSource
         : state.data.optBoolean("remoteModelPending"); }
-    String primaryModelTitle() { return isLocalModel() ? "本地模型" : state.model; }
-    // Configuration availability is separate from configured/ready: a failed local restore must
-    // still allow the ordinary source menu to recover by selecting a valid cloud configuration.
+    // A retired session can still open the model picker without configuring its old provider.
     boolean modelSettingsReady() { return modelConfigurationAvailable && !closed && !modelSettingsChange.get(); }
 
 
@@ -3959,8 +3959,7 @@ public final class AIAssistantController {
                 // Policy remains the existing account default operation. Model/effort edits use
                 // the shared session mutation and never rebuild the Agent or persist defaults.
                 if (!approval.equals(policy)) {
-                    applyPrimarySettings(primarySettings.withOptions(primarySettings.model(), approval,
-                        primarySettings.effort));
+                    applyPrimarySettings(primarySettings.withPolicy(approval));
                 } else {
                     applySessionModel(clicked, name, effort);
                 }
@@ -3977,8 +3976,7 @@ public final class AIAssistantController {
         requireModelOwner();
         if (clicked.remoteSession != null) throw new IOException("请在所属设备修改此会话主模型");
         JSONObject request = sessionModelRequest(clicked.selected, name, effort);
-        if (name.startsWith("local:")) prepareLocalModel(name);
-        else if (testEndpoint == null) {
+        if (testEndpoint == null) {
             if (cloudKey(name).isEmpty()) refreshAccountModelKeys();
             requireModelOwner();
             if (cloudKey(name).isEmpty()) throw new IOException("账号尚未配置所选供应商模型");
@@ -3989,7 +3987,7 @@ public final class AIAssistantController {
         if (!clicked.selected.isEmpty())
             AIAssistantSessionModels.validateReceipt(result, clicked.selected, name);
         // A delayed blank-page choice may create its own session, but must not replace a page
-        // selected while local assets or credentials were being prepared.
+        // selected while credentials were being prepared.
         else if (stillSelected) {
             selected = result.getString("id");
             outgoingEmptySession = AIAssistantSessionModels.createdDraftSession(clicked.selected,
@@ -4001,28 +3999,13 @@ public final class AIAssistantController {
 
     private JSONObject sessionModelRequest(String target, String name, String effort) throws Exception {
         if (testEndpoint != null && "test-model".equals(name)) {
-            // Preserve the pre-existing explicit Chat fixture. Four-model routing tests use
-            // their real IDs and two wire formats instead of relabeling this custom model.
+            // Keep the explicit loopback fixture separate from real catalog IDs.
             JSONObject request = new JSONObject().put("op", target.isEmpty() ? "create" : "set_model")
                 .put("session", target).put("model", name);
             if (effort != null) request.put("reasoningEffort", effort);
             return request;
         }
         return AIAssistantSessionModels.selection(target, name, effort);
-    }
-
-    /** Only this trusted local host resolves paths. Remote commands cannot prepare a model. */
-    private void prepareLocalModel(String name) throws Exception {
-        if (!name.startsWith("local:")) return;
-        if (!name.equals(AIAssistantSessionModels.LOCAL))
-            throw new IOException("本地模型身份不受支持");
-        if (preparedLocalEpoch == nativeEpoch) return;
-        File file = resolvePrimaryModel(primarySettings.selectSource(true));
-        requireModelOwner();
-        invokeNativeAgent(new JSONObject().put("op", "prepare_local_model").put("model", name)
-            .put("localModelPath", file.getCanonicalPath()).put("localProjectorPath", "")
-            .put("localContextSize", 32768).put("localMaximumTokens", 0).put("localThreads", 2));
-        preparedLocalEpoch = nativeEpoch;
     }
 
     private boolean beginModelSettingsChange(State clicked, boolean source, Consumer<Boolean> completion) {
@@ -4038,19 +4021,24 @@ public final class AIAssistantController {
     private void applyPrimarySettings(AIAssistantModelSettings proposed) throws Exception {
         requireModelOwner();
         if (selectedRemote != null) throw new IOException("远程会话不能修改本机主模型");
-        File localFile = resolvePrimaryModel(proposed);
-        String key = "";
-        if (!proposed.isLocal()) {
+        JSONObject previous = committedModelConfiguration;
+        boolean retiredDefault = AIAssistantModelSettings.retired(proposed.model());
+        final JSONObject next;
+        if (retiredDefault) {
+            // The user is changing permissions on another session. Keep the account's
+            // retired ID and reuse the store configuration without acquiring a paid key.
+            if (previous == null) throw new IOException("会话存储尚未准备好");
+            next = new JSONObject(previous.toString()).put("policy", proposed.policy).put("session", selected);
+        } else {
             if (testEndpoint == null && cloudKey(proposed).isEmpty()) refreshAccountModelKeys();
             requireModelOwner();
-            key = cloudKey(proposed);
+            String key = cloudKey(proposed);
             if (key.isEmpty()) throw new IOException("请先登录已开通模型服务的账号");
+            next = primaryModelConfiguration(proposed, key);
         }
-        JSONObject next = primaryModelConfiguration(proposed, localFile, key);
-        JSONObject previous = committedModelConfiguration;
         // The core's configure operation rejects any running session, then validates before
         // replacing the Agent. Persist only after that gate; preserve the exact previous request
-        // in memory so a disk failure rolls back local paths and provider as well as policy.
+        // in memory so a disk failure rolls back provider as well as policy.
         AIAssistantModelSettingsStore.apply(new File(root, "settings.json"), proposed,
             this::ownsModelConfiguration, () -> invokeNativeAgent(next), () -> {
                 requireModelOwner();
@@ -4065,7 +4053,7 @@ public final class AIAssistantController {
             });
         requireModelOwner();
         committedModelConfiguration = next;
-        bindPrimarySettings(proposed, next);
+        bindPrimarySettings(proposed, retiredDefault ? null : next);
         ready = true;
         error = "";
         refresh(true);

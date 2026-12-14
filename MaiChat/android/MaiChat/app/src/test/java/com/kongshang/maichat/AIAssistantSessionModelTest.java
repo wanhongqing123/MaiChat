@@ -7,6 +7,53 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AIAssistantSessionModelTest {
+    private static final String LEGACY_LOCAL = "local:builtin-qwen3.5-2b-q4_k_m";
+
+    @Test public void oldSessionCannotBorrowTheDefaultEndpointOrRewriteHistory() throws Exception {
+        for (String id : new String[]{LEGACY_LOCAL, "particle-ai/particle-1:free"}) {
+            JSONObject snapshot = new JSONObject().put("sessions", new JSONArray()
+                .put(new JSONObject().put("id", "a").put("model", id)))
+                .put("messages", new JSONArray().put(new JSONObject().put("text", "keep me")));
+            String before = snapshot.toString();
+            AIAssistantController.State value = new AIAssistantController.State(snapshot, null, "a",
+                "https://api.deepseek.com", "deepseek-flash", "on-request", "", "", "", 0, false, true);
+            assertEquals(id, value.model);
+            assertEquals("", value.baseUrl);
+            assertEquals(before, value.data.toString());
+            assertEquals("set_model", AIAssistantSessionModels.selection("a", "gpt-6.3-astra", "xhigh").getString("op"));
+            assertEquals(before, snapshot.toString());
+        }
+    }
+
+    @Test public void openAiModelAndEffortRequireOwnerConfirmation() throws Exception {
+        JSONObject target = owner("pc", "login", "session");
+        for (String model : AIAssistantModelSettings.OPENAI.keySet()) {
+            for (String effort : new String[]{"low", "medium", "high", "xhigh", "max"}) {
+                AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
+                JSONObject action = AIAssistantSessionModels.Remote.request(model, effort);
+                assertEquals(model, action.getString("model"));
+                assertEquals(effort, action.getString("reasoningEffort"));
+                AIAssistantSessionModels.Remote.Ticket ticket = cache.begin(target, model, effort);
+                assertFalse(cache.project(target).has("model"));
+                assertTrue(cache.accept(ticket, receipt("session", model, effort)));
+                assertEquals(model, cache.project(target).getString("model"));
+                assertEquals(effort, cache.project(target).getString("reasoningEffort"));
+            }
+        }
+    }
+
+    @Test public void retiredOwnerMetadataDisplacesStaleChoiceWithoutAllowingSelection() throws Exception {
+        for (String id : new String[]{"local:old", "particle-ai/particle-1:free"}) {
+            AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
+            JSONObject target = owner("pc", "login", "old");
+            assertTrue(cache.accept(cache.begin(target, null), receipt("old", "deepseek-flash", "high")));
+            assertTrue(cache.accept(cache.begin(target, null), receipt("old", id, "high").put("wire", "")));
+            assertEquals(id, cache.project(target).getString("model"));
+            assertThrows(IllegalArgumentException.class, () -> cache.begin(target, id));
+            assertThrows(IllegalArgumentException.class, () -> AIAssistantSessionModels.selection("", id, null));
+        }
+    }
+
     @Test public void cloudReceiptsRejectForeignWireBeforeCommittingTheRequestedPair() throws Exception {
         for (String wire : new String[]{"unsupported_wire", "local"}) {
             AIAssistantSessionModels.Remote cache = new AIAssistantSessionModels.Remote();
@@ -34,15 +81,15 @@ public final class AIAssistantSessionModelTest {
                 receipt("local-session", "anthropic/claude-fable-5.2", "medium")));
             try {
                 cache.accept(cache.begin(owner, null),
-                    receipt("local-session", AIAssistantSessionModels.LOCAL, "high").put("wire", wire));
+                    receipt("local-session", LEGACY_LOCAL, "high").put("wire", wire));
                 fail("A local model ACK must use its local wire");
             } catch (IllegalStateException expected) { }
             assertEquals("anthropic/claude-fable-5.2", cache.project(owner).getString("model"));
             assertEquals("medium", cache.project(owner).getString("reasoningEffort"));
             assertEquals("responses", cache.project(owner).getString("wire"));
             assertTrue(cache.accept(cache.begin(owner, null),
-                receipt("local-session", AIAssistantSessionModels.LOCAL, "high").put("wire", "local")));
-            assertEquals(AIAssistantSessionModels.LOCAL, cache.project(owner).getString("model"));
+                receipt("local-session", LEGACY_LOCAL, "high").put("wire", "local")));
+            assertEquals(LEGACY_LOCAL, cache.project(owner).getString("model"));
             assertEquals("local", cache.project(owner).getString("wire"));
         }
     }
@@ -153,9 +200,9 @@ public final class AIAssistantSessionModelTest {
     }
 
     @Test public void emptyPageMakesOneExplicitSessionAndOmittedEffortStaysOmitted() throws Exception {
-        JSONObject created = AIAssistantSessionModels.selection("", AIAssistantSessionModels.LOCAL, null);
+        JSONObject created = AIAssistantSessionModels.selection("", "gpt-6.2-sol", null);
         assertEquals("create", created.getString("op"));
-        assertEquals(AIAssistantSessionModels.LOCAL, created.getString("model"));
+        assertEquals("gpt-6.2-sol", created.getString("model"));
         assertFalse(created.has("reasoningEffort"));
         assertEquals("", AIAssistantSessionModels.selection("a", "glm-5.4", "")
             .getString("reasoningEffort"));
@@ -178,8 +225,8 @@ public final class AIAssistantSessionModelTest {
     @Test public void sessionHistoryProjectionPreservesLocalAndEmptyEffortInheritsOnlyDefault() throws Exception {
         JSONObject snapshot = new JSONObject().put("defaultReasoningEffort", "max")
             .put("sessions", new JSONArray().put(new JSONObject().put("id", "local")
-                .put("model", AIAssistantSessionModels.LOCAL).put("reasoningEffort", "")));
-        assertEquals(AIAssistantSessionModels.LOCAL, state(snapshot, "local").model);
+                .put("model", LEGACY_LOCAL).put("reasoningEffort", "")));
+        assertEquals(LEGACY_LOCAL, state(snapshot, "local").model);
         assertEquals("max", state(snapshot, "local").reasoningEffort);
         assertEquals("deepseek-flash", state(snapshot, "").model);
     }
@@ -260,7 +307,7 @@ public final class AIAssistantSessionModelTest {
         assertEquals(2, AIAssistantSessionModels.Remote.request("deepseek-v4-pro", null).length());
         assertEquals(1, AIAssistantSessionModels.Remote.request(null, null).length());
         try {
-            AIAssistantSessionModels.Remote.request(AIAssistantSessionModels.LOCAL, "high");
+            AIAssistantSessionModels.Remote.request(LEGACY_LOCAL, "high");
             fail("Remote viewer must not send local preparation or paths");
         } catch (IllegalArgumentException expected) { }
     }

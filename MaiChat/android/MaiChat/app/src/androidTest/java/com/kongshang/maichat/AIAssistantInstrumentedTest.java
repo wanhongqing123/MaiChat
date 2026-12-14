@@ -1051,8 +1051,10 @@ public class AIAssistantInstrumentedTest {
             for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro"})
                 assertNotNull("Missing exact main-model choice: " + model,
                     awaitExactSystemText(model, 3_000));
-            assertNotNull(awaitExactSystemText("本地模型", 3_000));
-            assertNull(awaitExactSystemText("简单", 300));
+            assertNull(awaitExactSystemText("本地模型", 300));
+            assertNull(awaitExactSystemText("Particle-1（免费）", 300));
+            assertNotNull(awaitExactSystemText("GPT-6.3 Astra", 3_000));
+            assertNull(awaitExactSystemText("低", 300));
             Bitmap screenshot = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
             assertNotNull(screenshot);
             File output = new File(InstrumentationRegistry.getInstrumentation().getTargetContext()
@@ -1061,7 +1063,7 @@ public class AIAssistantInstrumentedTest {
                 assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream));
             } finally { screenshot.recycle(); }
             assertTrue(clickNodeOrParent(awaitExactSystemText("思考强度", 3_000)));
-            assertNotNull(awaitExactSystemText("简单", 3_000));
+            assertNotNull(awaitExactSystemText("低", 3_000));
             assertNull(awaitExactSystemText("glm-5.4", 300));
         }
     }
@@ -1092,10 +1094,12 @@ public class AIAssistantInstrumentedTest {
             for (String model : new String[]{"glm-5.4", "glm-5.3-flash", "deepseek-flash", "deepseek-v4-pro"})
                 assertNotNull(awaitExactSystemText(model, 3_000));
             assertNull(awaitExactSystemText("本地模型", 300));
+            assertNull(awaitExactSystemText("Particle-1（免费）", 300));
+            assertNotNull(awaitExactSystemText("GPT-6.3 Astra", 3_000));
             assertNull(awaitExactSystemText("操作权限", 300));
             assertNull(awaitExactSystemText("清空当前对话", 300));
             assertTrue(clickNodeOrParent(awaitExactSystemText("思考强度", 3_000)));
-            assertNotNull(awaitExactSystemText("简单", 3_000));
+            assertNotNull(awaitExactSystemText("低", 3_000));
             assertNull(awaitExactSystemText("glm-5.4", 300));
             scenario.onActivity(activity -> assertEquals("fixture remote draft",
                 activity.panel.composer.getText().toString()));
@@ -1111,9 +1115,9 @@ public class AIAssistantInstrumentedTest {
             AccessibilityNodeInfo effort = awaitExactSystemText("思考强度", 3_000);
             assertNotNull(effort);
             assertTrue(clickNodeOrParent(effort));
-            assertNotNull(awaitExactSystemText("简单", 3_000));
-            assertNotNull(awaitExactSystemText("标准", 3_000));
-            assertNotNull(awaitExactSystemText("深度", 3_000));
+            assertNotNull(awaitExactSystemText("低", 3_000));
+            assertNotNull(awaitExactSystemText("高", 3_000));
+            assertNotNull(awaitExactSystemText("最高", 3_000));
             assertNull(awaitExactSystemText("glm-5.4", 500));
             Bitmap screenshot = InstrumentationRegistry.getInstrumentation()
                 .getUiAutomation().takeScreenshot();
@@ -1123,7 +1127,7 @@ public class AIAssistantInstrumentedTest {
             try (FileOutputStream stream = new FileOutputStream(output)) {
                 assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, stream));
             } finally { screenshot.recycle(); }
-            assertTrue(clickNodeOrParent(awaitExactSystemText("深度", 3_000)));
+            assertTrue(clickNodeOrParent(awaitExactSystemText("最高", 3_000)));
             await(scenario, panel -> panel.controller.reasoningEffort().equals("max"));
         }
     }
