@@ -2201,7 +2201,7 @@ void MainWindow::buildUi() {
   addContactButton_->setToolTip(QStringLiteral("添加"));
   addContactButton_->setAccessibleName(QStringLiteral("添加会话或好友"));
   addContactButton_->setAccessibleDescription(
-      QStringLiteral("发起群聊、添加朋友或处理好友申请"));
+      QStringLiteral("发起群聊、添加朋友、连接 Codex 好友或处理好友申请"));
   addContactButton_->setCursor(Qt::PointingHandCursor);
   // 消息顶栏只保留一个加号，好友申请在同一菜单中处理，避免重复占用标题空间。
   conversationHeader->addStretch(1);
@@ -3576,6 +3576,39 @@ void MainWindow::bindSignals() {
     QAction* addFriend = menu->addAction(
         makeLineIcon(LineIconKind::Add, kMenuIconColor), QStringLiteral("添加朋友"));
     addFriend->setObjectName(QStringLiteral("addFriendAction"));
+    // Virtual contacts point to authenticated shared rooms. Display names
+    // never become account credentials or a routing key.
+    auto* codexFriends = menu->addMenu(makeLineIcon(LineIconKind::Connector, kMenuIconColor),
+                                       QStringLiteral("连接 Codex 好友"));
+    codexFriends->setObjectName("codexFriendsMenu");
+    applyMessageContextMenuStyle(*codexFriends);
+    for (const auto& value : std::as_const(remoteAgentSessions_)) {
+      const auto room = value.toObject();
+      const auto id = room.value("id").toString();
+      if (!id.startsWith("hcx_")) continue;
+      auto label = room.value("device_name").toString() + " · " + room.value("title").toString();
+      if (!room.value("online").toBool()) label += QStringLiteral("（离线）");
+      auto* choice = codexFriends->addAction(label.replace("&", "&&"));
+      connect(choice, &QAction::triggered, this, [this, room] {
+        if (accountDisconnectPending_ || !sessionSync_ || !agentSessions_) return;
+        for (const auto& value : std::as_const(remoteAgentSessions_)) {
+          const auto current = value.toObject();
+          if (room["id"] != current["id"] || room["device_slot"] != current["device_slot"] ||
+              room["login_session_id"] != current["login_session_id"]) continue;
+          contentStack_->setCurrentWidget(agentPage_);
+          agentSessions_->setCurrentRemote(current);
+          openRemoteConversation(current);
+          return;
+        }
+        showToast(QStringLiteral("此会话已停止共享，请刷新列表"), 13, 2500);
+      });
+    }
+    if (codexFriends->isEmpty()) {
+      codexFriends->addAction(QStringLiteral("暂无其他设备共享的会话"))->setEnabled(false);
+    }
+    codexFriends->addSeparator();
+    connect(codexFriends->addAction(QStringLiteral("打开本机连接器")), &QAction::triggered,
+            connectorNavButton_, &QPushButton::click);
     menu->addSeparator();
     QAction* requests = menu->addAction(
         makeLineIcon(LineIconKind::Messages, kMenuIconColor), QStringLiteral("好友申请"));
@@ -3672,6 +3705,7 @@ void MainWindow::bindSignals() {
     if (accountDisconnectPending_) return;
     if (!connectorPage_) {
       connectorPage_ = new HostCodexPage(app_.chatState().ownerUserId(), contentStack_);
+      connectorPage_->setSessionSync(sessionSync_);
       contentStack_->addWidget(connectorPage_);
     }
     contentStack_->setCurrentWidget(connectorPage_);
@@ -4800,8 +4834,13 @@ void MainWindow::prepareDesktopSessionSync() {
 
 void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordinator) {
   sessionSync_ = coordinator;
+  if (connectorPage_) connectorPage_->setSessionSync(coordinator);
   if (!sessionSync_) return;
-  const QString accountRoot = accountAgentDirectory(app_.chatState().ownerUserId());
+  const auto owner = app_.chatState().ownerUserId();
+  sessionSync_->setConversationOwner(owner, [window = QPointer<MainWindow>(this), owner] {
+    return window && !window->accountDisconnectPending_ && window->app_.chatState().ownerUserId() == owner;
+  });
+  const QString accountRoot = accountAgentDirectory(owner);
   sessionSync_->setDefaultWorkspaceDirectory(
       accountRoot.isEmpty() ? QString() :
           QDir(accountRoot).filePath(QStringLiteral("Workspace")));
@@ -4839,6 +4878,21 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
     if (guard && guard->agentRemotePanel_) guard->agentRemotePanel_->receivePayload(session, kind, payload);
   });
   wireRemoteAgentPanel();
+}
+
+void MainWindow::openRemoteConversation(const QJsonObject& session) {
+  if (!sessionSync_) {
+    showToast(QStringLiteral("设备同步服务尚未连接"), 13, 2500);
+    return;
+  }
+  codexRestorePending_ = false;
+  codexFirstInput_.clear();
+  codexRequestedModel_.clear();
+  codexCreatePending_ = false;
+  codexOpenPending_ = false;
+  if (codexPanel_) codexPanel_->detachSource();
+  agentPanelStack_->setCurrentWidget(agentRemotePanel_);
+  agentRemotePanel_->openSession(session);
 }
 
 void MainWindow::wireRemoteAgentPanel() {
@@ -5124,21 +5178,7 @@ void MainWindow::rebuildAgentPage() {
     agentSplitter->setSizes(QList<int>() << UiZoom::s(300) << UiZoom::s(980));
   }
 
-  connect(agentSessions_, &AgentSessionList::remoteSelected, agentRemotePanel_,
-          [this](const QJsonObject& session) {
-            if (!sessionSync_) {
-              showToast(QStringLiteral("设备同步服务尚未连接"), 13, 2500);
-              return;
-            }
-            codexRestorePending_ = false;
-            codexFirstInput_.clear();
-            codexRequestedModel_.clear();
-            codexCreatePending_ = false;
-            codexOpenPending_ = false;
-            if (codexPanel_) codexPanel_->detachSource();
-            agentPanelStack_->setCurrentWidget(agentRemotePanel_);
-            agentRemotePanel_->openSession(session);
-          });
+  connect(agentSessions_, &AgentSessionList::remoteSelected, this, &MainWindow::openRemoteConversation);
   connect(agentSessions_, &AgentSessionList::newSessionRequested, this, &MainWindow::chooseCodexDirectory);
   connect(agentSessions_, &AgentSessionList::remoteCreateRequested, this,
           [this](const QJsonObject& device) {

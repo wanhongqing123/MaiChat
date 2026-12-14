@@ -1,3 +1,4 @@
+#include "connector/HostCodexSource.h"
 #include "agent/DesktopSessionSyncChannel.h"
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
@@ -279,6 +280,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow(tool.c_str()) << QString::fromStdString(tool) << "allow";
     if (qEnvironmentVariableIsSet("MAICHAT_OWNED_SYNC_UI"))
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
+    QTest::newRow("sync-connector") << "maichat_send_text" << "sync-connector";
     QTest::newRow("sync-actions") << "maichat_send_text" << "sync-actions";
     QTest::newRow("session-delete-self") << "session_delete" << "management-self";
     QTest::newRow("session-delete-unknown") << "session_delete" << "management-unknown";
@@ -677,6 +679,114 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         const QString id = results.value(creation).value("session_id").toString();
         QTRY_VERIFY(listed.contains(id));
         QVERIFY(sessions.isEmpty());
+        if (mode == "sync-connector") {
+            // Use a real connection and device mailbox with an owned external
+            // CLI fixture. The embedded room must survive every presence update.
+            auto exe = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
+            if (exe.isEmpty()) exe = QCoreApplication::applicationDirPath() + "/host_codex_connector_test"
+#ifdef Q_OS_WIN
+                ".exe"
+#endif
+                ;
+            QVERIFY(QFileInfo::exists(exe));
+            HostCodexConnection host("owned-owner");
+            QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+            host.connectHost(exe,false);
+            QTRY_VERIFY(!catalog.empty());
+            host.selectThread("host-thread");
+            QTRY_VERIFY(host.session("host-thread"));
+            const auto session = host.session("host-thread");
+            auto local = session->port(MaiConversationSession::Access::Local);
+            MaiConversationBinding binding;
+            const auto scope = binding.activate(session->identity());
+            int visibleInputs = 0, approvals = 0, receipts = 0, completed = 0, localPages = 0;
+            local->open(scope, [&](const MaiConversationEvent& event) {
+                if (auto* m = std::get_if<MaiConversationMessage>(&event.body))
+                    visibleInputs += m->role == MaiConversationRole::User;
+                approvals += std::holds_alternative<MaiConversationApproval>(event.body);
+                receipts += std::holds_alternative<MaiConversationInputReceipt>(event.body);
+                completed += std::holds_alternative<MaiConversationTurnOutcome>(event.body);
+                localPages += std::holds_alternative<MaiConversationHistoryResult>(event.body);
+            });
+            QCOMPARE(listed.size(), 1);
+            sync.setConversationOwner("other-owner", [] { return true; });
+            QVERIFY(sync.shareConversation(session, "other").isEmpty());
+            sync.setConversationOwner("owned-owner", [&] { return sameOwner.load(); });
+            const auto shared = sync.shareConversation(session, "Project");
+            QVERIFY(shared.startsWith("hcx_") && shared != "host-thread");
+            QVERIFY(!host.releaseIdleThread("host-thread"));
+            QTRY_VERIFY(listed.contains(shared) && listed.contains(id));
+            QCOMPARE(listed.size(), 2);
+            QTRY_VERIFY_WITH_TIMEOUT(!rooms.value(shared)["messages"].toArray().isEmpty(), 5000);
+            QCOMPARE(localPages, 0);
+            const QJsonObject prompt{{"action", "prompt"}, {"requestId", "trusted-input"}, {"text", "remote text"}};
+            auto offline = issue(shared, prompt);
+            QTRY_VERIFY(results.contains(offline));
+            QVERIFY(!results[offline]["ok"].toBool());
+            sync.acceptDevices({QJsonObject{{"device_slot", "ios_phone"},
+                                            {"login_session_id", "phone"},
+                                            {"device_id", "owned-mobile"},
+                                            {"online", true}}});
+            const auto first = issue(shared, prompt);
+            QTRY_VERIFY_WITH_TIMEOUT(results.contains(first), 5000);
+            QVERIFY(results[first]["ok"].toBool());
+            QTRY_COMPARE(approvals, 1);
+            QCOMPARE(visibleInputs, 1);
+            QCOMPARE(receipts, 0);
+            QTRY_VERIFY(messages.contains(results[first]["user_message_id"].toString()));
+            sync.connectionLost();
+            sync.connectionReady();
+            sync.acceptDevices({QJsonObject{{"device_slot", "ios_phone"},
+                                            {"login_session_id", "phone"},
+                                            {"device_id", "owned-mobile"},
+                                            {"online", true}}});
+            QTRY_VERIFY(listed.contains(shared) && listed.contains(id));
+            const auto duplicate = issue(shared, prompt);
+            QTRY_COMPARE(results.value(duplicate), results.value(first));
+            // A retry through a different port reuses the original input
+            // receipt, even if transport-specific delivery IDs differ.
+            local->dispatch({scope, "trusted-input", MaiConversationSend{"remote text"}});
+            QTRY_COMPARE(receipts, 1);
+            QCOMPARE(visibleInputs, 1);
+            auto changed = prompt;
+            changed["text"] = "changed";
+            const auto conflict = issue(shared, changed);
+            QTRY_VERIFY(results.contains(conflict));
+            QVERIFY(!results[conflict]["ok"].toBool());
+            QTRY_VERIFY(!rooms[shared]["permissions"].toArray().empty());
+            const auto ticket = rooms[shared]["permissions"].toArray()[0].toObject()["id"].toString();
+            const auto stale = issue(shared, {{"action", "stop"}, {"turnId", "wrong-turn"}});
+            QTRY_VERIFY(results.contains(stale));
+            QVERIFY(!results[stale]["ok"].toBool());
+            const auto allow = issue(shared, {{"action", "permission"}, {"decision", "approved"}, {"id", ticket}});
+            QTRY_VERIFY(results[allow]["ok"].toBool());
+            QTRY_COMPARE(completed, 1);
+            const auto replay = issue(shared, {{"action", "permission"}, {"decision", "approved"}, {"id", ticket}});
+            QTRY_VERIFY(results.contains(replay));
+            QVERIFY(!results[replay]["ok"].toBool());
+            QTRY_VERIFY(!rooms[shared]["busy"].toBool() && rooms[shared]["permissions"].toArray().isEmpty());
+            const auto forbidden =
+                issue("session_lifecycle", {{"action", "session_delete"}, {"target_session_id", shared}});
+            QTRY_VERIFY(results.contains(forbidden));
+            QVERIFY(!results[forbidden]["ok"].toBool());
+            sync.unshareConversation(shared);
+            QTRY_VERIFY(!listed.contains(shared) && listed.contains(id));
+            QCOMPARE(deleted, 1);
+            QVERIFY(!session->hasRemotePorts());
+            const auto revoked = issue(shared, prompt);
+            QTRY_VERIFY(results.contains(revoked));
+            QVERIFY(!results[revoked]["ok"].toBool());
+            const auto nextRoom = sync.shareConversation(session, "Project");
+            QVERIFY(!nextRoom.isEmpty() && nextRoom != shared);
+            const auto expired = issue(shared, prompt);
+            QTRY_VERIFY(results.contains(expired));
+            QVERIFY(!results[expired]["ok"].toBool());
+            sync.unshareConversation(nextRoom);
+            QVERIFY(local->capabilities().send);
+            QCOMPARE(requests.load(), 0);
+            host.disconnectHost();
+            return;
+        }
         const auto model = issue(id, {{"action", "get_session"}});
         QTRY_COMPARE(results.value(model).value("model").toString(), QString("owned-host-model"));
         const QJsonObject prompt{{"action", "prompt"}, {"requestId", "owned-phone-input"},

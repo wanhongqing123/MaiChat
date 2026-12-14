@@ -23,6 +23,7 @@
 class AgentController;
 class DesktopCodexBackend;
 class DesktopCodexSyncHost;
+class MaiConversationSession;
 class DesktopSessionSyncHost;
 struct DesktopSessionRoom;
 struct MaiCloudDriveCancel;
@@ -42,6 +43,13 @@ public:
     ~DesktopSessionSyncCoordinator() override;
 
     void setCodexBackend(DesktopCodexBackend* backend);
+    // Connection ownership is supplied by the signed-in host, never by
+    // a remote client or by credentials for a particular model backend.
+    void setConversationOwner(const QString& account, std::function<bool()> current);
+    // Only call for a thread explicitly shared by the local account owner.
+    QString shareConversation(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
+    void unshareConversation(const QString& room);
+    bool isShared(const QString& room) const;
     void start();
     void connectionReady();
     void connectionLost();
@@ -122,6 +130,8 @@ private:
 
     friend class DesktopCodexSyncHost;
     std::unique_ptr<DesktopCodexSyncHost> codex_;
+    QString conversationAccount_;
+    std::function<bool()> conversationCurrent_;
     bool connected_ = false;
     Requester requester_;
     AgentProvider agentProvider_;

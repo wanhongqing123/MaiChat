@@ -282,8 +282,10 @@ class HostCodexConnectorTest final : public QObject {
             s.createThread(home.path());
         QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
         MaiConversationScope scope{{"host-codex", "test", selection.front().front().toString().toStdString()}, 1};
-        auto src = s.source(QString::fromStdString(scope.identity.conversationId));
-        QVERIFY(src);
+        const auto nativeId = QString::fromStdString(scope.identity.conversationId);
+        const auto session = s.session(nativeId);
+        QVERIFY(session);
+        auto src = session->port(MaiConversationSession::Access::Local);
         if (qEnvironmentVariableIsSet("MAICHAT_ISOLATED_PARALLEL")) {
             // One real server, two native threads. The fixture holds A's
             // response until B has finished; sequential dispatch cannot pass.
@@ -306,13 +308,13 @@ class HostCodexConnectorTest final : public QObject {
             QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 2, 10000);
             const auto id = selection.back().front().toString();
             QVERIFY(id.toStdString() != scope.identity.conversationId);
-            auto second = s.source(id);
+            auto second = s.session(id)->port(MaiConversationSession::Access::SameAccount);
             QVERIFY(second);
             MaiConversationScope other{{"host-codex", "test", id.toStdString()}, 2};
             second->open(other, [&](const auto& event) { observe(event, answerB, endedB); });
             second->dispatch({other, "second", MaiConversationSend{"owned-concurrent-B"}});
             QTRY_VERIFY_WITH_TIMEOUT(endedB, 12000);
-            QVERIFY(!endedA && src->busy() && !second->busy());
+            QVERIFY(!endedA && s.source(nativeId)->busy() && !s.source(id)->busy());
             QCOMPARE(answerB, std::string("Answer B"));
             QFile release(root + "/release");
             QVERIFY(release.open(QIODevice::WriteOnly));
@@ -325,6 +327,8 @@ class HostCodexConnectorTest final : public QObject {
         }
         bool deltas = false, initial = false, failed = false;
         bool receipt = false, answer = false, terminal = false, history = false, live = false;
+        bool observed = false;
+        int foreignReplies = 0;
         src->open(scope, [&](const MaiConversationEvent& e) {
             if (auto* d = std::get_if<MaiConversationTextDelta>(&e.body)) deltas |= d->text == "The loopback answer";
             if (auto* m = std::get_if<MaiConversationMessage>(&e.body))
@@ -338,6 +342,14 @@ class HostCodexConnectorTest final : public QObject {
                 if (h->requestId == "history") history = !h->messages.empty();
             }
             failed |= std::holds_alternative<MaiConversationFailure>(e.body);
+        });
+        auto viewer = session->port(MaiConversationSession::Access::ReadOnly);
+        MaiConversationBinding client;
+        viewer->open(client.activate(scope.identity), [&](const MaiConversationEvent& event) {
+            if (const auto* m = std::get_if<MaiConversationMessage>(&event.body))
+                observed |= m->role == MaiConversationRole::Assistant && m->parts[0].text == "The loopback answer";
+            if (std::holds_alternative<MaiConversationHistoryResult>(event.body) ||
+                std::holds_alternative<MaiConversationInputReceipt>(event.body)) ++foreignReplies;
         });
         src->dispatch({scope, "snapshot", MaiConversationHistoryRead{}});
         if (!attach)
@@ -355,7 +367,8 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(receipt, !attach);
         src->dispatch({scope, "history", MaiConversationHistoryRead{}});
         QTRY_VERIFY(history);
-        QVERIFY(initial);
+        QVERIFY(initial && observed);
+        QCOMPARE(foreignReplies, 0);
         QVERIFY(!failed);
         s.disconnectHost();
     }

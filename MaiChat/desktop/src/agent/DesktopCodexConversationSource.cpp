@@ -197,8 +197,7 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
             using Body = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<Body, MaiConversationSend>) {
                 supported = value.attachmentIds.empty() && value.quotedMessageId.empty();
-                request.insert("command", "send");
-                request.insert("text", text(value.text));
+                // The typed input is dispatched below, without channel JSON.
             } else if constexpr (std::is_same_v<Body, MaiConversationInterrupt>) {
                 // Current native interrupt is session-wide. A conditional turn stop
                 // cannot safely be weakened to stop whichever turn is current.
@@ -261,7 +260,10 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
         command.body);
     if (!supported) {
         publish(MaiConversationFailure{command.requestId, "not_supported", "Operation unavailable for this source"});
-    } else if ((!runtime_ || !runtime_->dispatch(request))) {
+    } else if (const auto* input = std::get_if<MaiConversationSend>(&command.body)) {
+        if (!runtime_ || !runtime_->sendInput(text(thread_), text(command.requestId), *input))
+            publish(MaiConversationFailure{command.requestId, "not_queued", "Backend input was not queued"});
+    } else if (!runtime_ || !runtime_->dispatch(request)) {
         publish(MaiConversationFailure{command.requestId, "not_queued", "Backend request was not queued"});
     }
 }

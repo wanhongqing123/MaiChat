@@ -1,5 +1,5 @@
 #pragma once
-#include "MaiConversationProtocol.h"
+#include "MaiConversationSession.h"
 #include "connector/HostCodexTransport.h"
 #include <QHash>
 #include <QJsonArray>
@@ -21,6 +21,8 @@ class HostCodexConnection final : public QObject {
     void selectThread(const QString& id);
     void createThread(const QString& directory);
     std::shared_ptr<HostCodexSource> source(const QString& id) const { return sources_.value(id); }
+    // Each channel receives a distinct view on one native subscription.
+    std::shared_ptr<MaiConversationSession> session(const QString& id) const { return sessions_.value(id); }
     bool hasActiveThreads() const;
     bool releaseIdleThread(const QString& id);
   signals:
@@ -41,6 +43,7 @@ class HostCodexConnection final : public QObject {
     quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
     QHash<QString, Reply> requests_;
     QHash<QString, std::shared_ptr<HostCodexSource>> sources_;
+    QHash<QString, std::shared_ptr<MaiConversationSession>> sessions_;
     std::vector<MaiConversationModelOption> models_;
     void rpc(const QString& method, QJsonObject params, Reply reply);
     void receive(const QJsonObject&);
@@ -73,6 +76,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QHash<QString, QStringList> questions_;
     QSet<QString> liveItems_;
     quint64 turnRevision_ = 0;
+    qint64 turnStarted_ = 0;
+    QHash<QString, int> itemOrder_;
     MaiConversationScope scope_;
     EventHandler handler_;
     void rpc(const QString& method, QJsonObject params, HostCodexConnection::Reply reply);

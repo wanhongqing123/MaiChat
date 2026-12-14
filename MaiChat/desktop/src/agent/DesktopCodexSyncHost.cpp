@@ -62,8 +62,13 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
 }
 }  // namespace
 
-DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync, DesktopCodexBackend& backend)
-    : sync_(sync), backend_(&backend) {
+DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync) : sync_(sync) {
+    for (auto* timer : {&historyTimer_, &flushTimer_}) timer->setSingleShot(true);
+    connect(&historyTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::readNext);
+    connect(&flushTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::flush);
+}
+void DesktopCodexSyncHost::attach(DesktopCodexBackend& backend) {
+    backend_ = &backend;
     backend.observingSync_ = true;
     // The Codex account owns its own schedule namespace. A serialized worker
     // shares the existing durable task state machine without opening MaiAgent.
@@ -72,9 +77,9 @@ DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync, 
     poll_.start(1000);
     connect(&backend, &DesktopCodexBackend::syncEvent, this, &DesktopCodexSyncHost::observe);
     connect(&backend, &DesktopCodexBackend::sessionsChanged, this, &DesktopCodexSyncHost::publishPresence);
-    for (auto* timer : {&historyTimer_, &flushTimer_}) timer->setSingleShot(true);
-    connect(&historyTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::readNext);
-    connect(&flushTimer_, &QTimer::timeout, this, &DesktopCodexSyncHost::flush);
+}
+void DesktopCodexSyncHost::revokeShares() {
+    for (const auto& room : shared_.keys()) unshare(room);
 }
 DesktopCodexSyncHost::~DesktopCodexSyncHost() {
     if (backend_) {
@@ -84,13 +89,162 @@ DesktopCodexSyncHost::~DesktopCodexSyncHost() {
 }
 DesktopCodexBackend* DesktopCodexSyncHost::backend() const { return backend_; }
 bool DesktopCodexSyncHost::valid() const {
-    return sync_.connected_ && sync_.started_ && ownerActive();
+    return sync_.connected_ && sync_.started_ && (ownerActive() || canShare());
+}
+bool DesktopCodexSyncHost::canShare() const {
+    return !sync_.conversationAccount_.isEmpty() && sync_.conversationCurrent_ && sync_.conversationCurrent_() &&
+        (!backend_ || backend_->account() == sync_.conversationAccount_);
 }
 bool DesktopCodexSyncHost::ownerActive() const {
-    return backend_ && backend_->isReady() &&
-        backend_->runtime_->supportsSessionSync() && backend_->configuration_.hostToolsOwnerValid &&
-        backend_->configuration_.hostToolsOwnerValid();
+    return backend_ && backend_->isReady() && backend_->runtime_->supportsSessionSync() &&
+           backend_->configuration_.hostToolsOwnerValid && backend_->configuration_.hostToolsOwnerValid();
 }
+// This adapter translates the existing authenticated device mailbox into
+// typed conversation commands. No transport may choose an arbitrary local
+// thread or pass a provider request through to the CLI.
+QString DesktopCodexSyncHost::share(const std::shared_ptr<MaiConversationSession>& session, const QString& name) {
+    if (!valid() || !canShare() || !session ||
+        session->identity().accountId != sync_.conversationAccount_.toStdString() ||
+        session->identity().backendId != "host-codex" || session->identity().conversationId.empty())
+        return {};
+    for (auto it = shared_.cbegin(); it != shared_.cend(); ++it)
+        if (it.value()->session.lock() == session) return it.key();
+    if (shared_.size() >= 200) return {};
+    const auto id = "hcx_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto channel = std::make_shared<Shared>();
+    channel->scope = channel->binding.activate(session->identity());
+    channel->session = session;
+    channel->port = session->port(MaiConversationSession::Access::SameAccount);
+    if (!channel->port->capabilities().send) return {};
+    auto title = name.simplified().left(96);
+    title.remove(QRegularExpression(QStringLiteral("[\x00-\x1f\x7f-\x9f]")));
+    if (!title.isEmpty() && title.back().isHighSurrogate()) title.chop(1);
+    channel->title = QStringLiteral("Codex · ") + (title.isEmpty() ? tr("新对话") : title);
+    channel->updated = QDateTime::currentMSecsSinceEpoch();
+    shared_.insert(id, channel);
+    rooms_[id].opened = true;
+    const QPointer<DesktopCodexSyncHost> guard(this);
+    channel->port->open(channel->scope, [guard, id](MaiConversationEvent event) {
+        if (guard) guard->relayEvent(id, std::move(event));
+    });
+    publishPresence();
+    return id;
+}
+
+void DesktopCodexSyncHost::unshare(const QString& id) {
+    const auto channel = shared_.take(id);
+    if (!channel) return;
+    channel->binding.invalidate();
+    channel->port->close();
+    listed_.remove(id);
+    dirtyRooms_.remove(id);
+    rooms_.remove(id);
+    if (readingRoom_ == id) {
+        reading_.clear();
+        readingRoom_.clear();
+        historyTimer_.start(0);
+    }
+    for (const auto& key : pending_.keys())
+        if (pending_.value(key).room == id) finish(key, failure(tr("此会话已停止共享")));
+    sync_.finishDeletedRoom(id);
+    // Revoke local access first. Only the temporary display room is removed;
+    // the original host history and running task remain untouched.
+    if (valid()) {
+        publishPresence();
+        sync_.requester_("session-sync/room-delete", "POST", {{"session_id", id}}, [](const auto&, const auto&) {});
+    }
+}
+
+void DesktopCodexSyncHost::relayCommand(const QString& id) {
+    const auto pending = pending_.value(id);
+    const auto channel = shared_.value(pending.room);
+    if (!channel || channel->session.expired()) return finish(id, failure(tr("共享已失效")));
+    const auto op = pending.operation;
+    const auto kind = op["command"].toString();
+    auto request = id;
+    MaiConversationCommandBody body;
+    if (kind == "send") {
+        request = pending.envelope["payload"].toObject()["requestId"].toString();
+        if (channel->inputs.contains(request)) return finish(id, failure(tr("消息仍在处理中")));
+        channel->inputs.insert(request, id);
+        body = MaiConversationSend{op["text"].toString().toStdString(), {}, {}};
+    } else if (kind == "interrupt") {
+        body = MaiConversationInterrupt{op["expected_turn_id"].toString().toStdString()};
+    } else if (kind == "decide_approval") {
+        body = MaiConversationPermissionDecision{op["approval_id"].toString().toStdString(),
+                                                 op["choice_key"].toString().toStdString()};
+    } else if (kind == "answer_question") {
+        body =
+            MaiConversationQuestionAnswer{op["question_id"].toString().toStdString(),
+                                          {{pending.envelope["payload"].toObject()["text"].toString().toStdString()}}};
+    } else if (kind == "model_configuration") {
+        return finish(id, {{"ok", true},
+                           {"session", pending.room},
+                           {"model", channel->model},
+                           {"reasoningEffort", channel->effort},
+                           {"wire", "responses"}});
+    } else
+        return finish(id, failure(tr("不支持此会话操作")));
+    channel->port->dispatch({channel->scope, request.toStdString(), std::move(body)});
+}
+
+void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent event) {
+    const auto channel = shared_.value(room);
+    if (!channel || !channel->binding.deliver(event) || !canShare()) return;
+    auto& body = event.body;
+    if (const auto* model = std::get_if<MaiConversationModelState>(&body)) {
+        channel->model = text(model->modelId);
+        channel->effort = text(model->effort);
+        return;
+    }
+    if (const auto* page = std::get_if<MaiConversationHistoryResult>(&body)) {
+        const auto request = text(page->requestId);
+        if (readingRoom_ == room && reading_ == request) observe(room, "history_page", request, {event}, {});
+        return;
+    }
+    if (const auto* failed = std::get_if<MaiConversationFailure>(&body)) {
+        const auto request = text(failed->requestId);
+        if (readingRoom_ == room && reading_ == request) return observe(room, "error", request, {}, "history_failed");
+        const auto ticket = channel->inputs.value(request, request);
+        if (pending_.contains(ticket) && pending_.value(ticket).room == room)
+            finish(ticket, failure(tr("宿主机未确认此操作，请先核对会话")));
+        return;
+    }
+    if (const auto* msg = std::get_if<MaiConversationMessage>(&body)) {
+        channel->updated = QDateTime::currentMSecsSinceEpoch();
+        if (msg->role == MaiConversationRole::User) {
+            channel->receipts.insert(text(msg->id), new QJsonObject{{"ok", true},
+                                                                    {"accepted", true},
+                                                                    {"user_message_id", displayId(*msg)},
+                                                                    {"turnId", text(msg->turnId)}});
+        }
+    }
+    if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&body)) {
+        const auto ticket = channel->inputs.value(text(receipt->requestId));
+        if (ticket.isEmpty()) return;
+        const auto* result = channel->receipts.object(text(receipt->messageId));
+        return finish(ticket, result ? *result : failure(tr("未找到输入回执，请查看会话")));
+    }
+    // Live updates share the same bounded projection and publication queues
+    // as embedded conversations. Only the issuing device gets command_result.
+    observe(room, "core_event", {}, {event}, {});
+    const auto* activity = std::get_if<MaiConversationActivity>(&body);
+    const auto* permission = std::get_if<MaiConversationApprovalRemoved>(&body);
+    const auto* question = std::get_if<MaiConversationQuestionRemoved>(&body);
+    if (!permission && !question && (!activity || activity->running)) return;
+    for (const auto& key : pending_.keys()) {
+        const auto command = pending_.value(key);
+        if (command.room != room) continue;
+        const auto& op = command.operation;
+        if (permission && op["approval_id"] == text(permission->permissionId)) return finish(key, {{"ok", true}});
+        if (question && op["question_id"] == text(question->questionId))
+            return finish(key, {{"ok", true}, {"question_id", text(question->questionId)}});
+        if (activity && !activity->running && op["command"] == "interrupt" &&
+            op["expected_turn_id"] == text(activity->turnId))
+            return finish(key, {{"ok", true}});
+    }
+}
+
 void DesktopCodexSyncHost::disconnected() {
     publishing_ = refresh_ = false;
     // A fresh login needs a complete first page, even for rows that were
@@ -107,20 +261,32 @@ void DesktopCodexSyncHost::disconnected() {
     for (auto& command : pending_) command.login.clear();
 }
 void DesktopCodexSyncHost::publishPresence() {
-    if (!valid() || !backend_->catalogLoaded_) return;
+    if (!valid()) return;
+    const bool native = ownerActive();
+    if (native && !backend_->catalogLoaded_) return;
+    if (!native && shared_.isEmpty() && backend_ && !backend_->catalogLoaded_) return;
     if (publishing_) { refresh_ = true; return; }
     QJsonArray sessions;
     QSet<QString> ids;
     // Never truncate the published catalog in the middle of a page reload.
-    if (backend_->hasMoreSessions() && backend_->sessions().size() < 200) {
+    if (native && backend_->hasMoreSessions() && backend_->sessions().size() < 200) {
         backend_->loadMoreSessions();
         return;
     }
-    auto entries = backend_->sessions();
+    // Presence replaces this device's entire directory on the service.
+    // Both sources must be published together, never by competing timers.
+    for (auto it = shared_.cbegin(); canShare() && it != shared_.cend(); ++it) {
+        const auto& room = rooms_[it.key()];
+        sessions.append(QJsonObject{{"id",it.key()},{"title",it.value()->title},
+            {"updated_at",it.value()->updated},{"busy",!room.turn.isEmpty()},{"turnId",room.turn}});
+        ids.insert(it.key());
+    }
+    auto entries = native ? backend_->sessions() : std::vector<MaiConversationSessionInfo>{};
     std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
         return a.updatedMillis > b.updatedMillis;
     });
     for (const auto& entry : entries) {
+        if (sessions.size() >= 200) break;
         const QString id = text(entry.id);
         if (!validId(id) || ids.contains(id)) continue;
         QString title = text(entry.title).simplified().left(100);
@@ -149,6 +315,10 @@ void DesktopCodexSyncHost::publishPresence() {
                 self.listed_ = ids;
                 for (const auto& item : sessions) {
                     const auto id = item.toObject().value("id").toString();
+                    if (id.startsWith("hcx_") && !self.shared_.contains(id)) {
+                        self.listed_.remove(id);
+                        continue;
+                    }
                     if (!self.sync_.initiallyPublishedSessions_.contains(id)) {
                         self.sync_.initiallyPublishedSessions_.insert(id);
                         self.dirtyRooms_.insert(id);
@@ -189,6 +359,11 @@ void DesktopCodexSyncHost::readNext() {
         if (cursor.isEmpty()) rooms_[thread].liveIds.clear();
         readingRoom_ = thread;
         reading_ = nextRequest();
+        if (auto share = shared_.value(thread); share && canShare()) {
+            share->port->dispatch({share->scope,reading_.toStdString(),MaiConversationHistoryRead{cursor.toStdString(),20}});
+            return;
+        }
+        if (thread.startsWith("hcx_") || !ownerActive()) { reading_.clear(); continue; }
         if (backend_->runtime_->dispatch({{"command", "sync_history"}, {"request_id", reading_},
                 {"thread_id", thread}, {"cursor", cursor.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(cursor)}, {"limit", 20}}))
             return;
@@ -202,7 +377,7 @@ void DesktopCodexSyncHost::flush() {
     const auto dirty = std::exchange(dirtyRooms_, {});
     int budget = 20;
     for (const auto& thread : dirty) {
-        if (!listed_.contains(thread)) continue;
+        if (!listed_.contains(thread) || (shared_.contains(thread) ? !canShare() : !ownerActive())) continue;
         auto& room = rooms_[thread];
         for (const auto& message : std::as_const(room.streaming)) {
             const auto row = messageJson(thread, message);
@@ -263,6 +438,25 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
             return sync_.acknowledge(envelope.value("id").toInt());
     }
     const auto reject = [&](const QString& why) { sync_.respondToCommand(envelope, failure(why)); };
+    // A wire ID is never a native ID. Fail closed on revoked rooms, stale
+    // senders and unsupported lifecycle requests before consulting receipts.
+    if (thread.startsWith("hcx_")) {
+        if (!canShare() || !shared_.contains(thread) || !listed_.contains(thread) || lifecycle)
+            return reject(tr("此共享会话不可用"));
+        bool current = false;
+        for (const auto& d : std::as_const(sync_.remoteDevices_)) {
+            const auto row = d.toObject();
+            if (row["device_slot"] == sender && row["login_session_id"] == login && row["online"].toBool())
+                current = true;
+        }
+        if (!current) return reject(tr("请重新连接所属设备"));
+        if (action != "prompt" && action != "steer" && action != "stop" && action != "permission" &&
+            action != "answer" && action != "get_session")
+            return reject(tr("请在所属电脑执行此操作"));
+        if (!payload["attachments"].toArray().isEmpty() || !payload["quoteMessageId"].toString().isEmpty())
+            return reject(tr("连接器当前仅支持发送文字"));
+    } else if (!ownerActive())
+        return reject(tr("所属会话服务尚未就绪"));
     // Authenticate via the existing account channel. Bind retries to the
     // sender's login and stable input request, even after transport ID changes.
     const bool input = action == "prompt" || action == "steer";
@@ -353,7 +547,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
         for (const auto& item : approval.choices) {
             using Kind = MaiConversationPermissionChoiceKind;
             if ((answer == "approved" && item.kind == Kind::Approve) ||
-                (answer == "denied" && item.kind == Kind::Reject && item.title == "Deny")) {
+                (answer == "denied" && item.kind == Kind::Reject && (item.title == "Deny" || (shared_.contains(thread) && item.key == "decline")))) {
                 choice = text(item.key);
                 break;
             }
@@ -406,6 +600,10 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
         });
         return;
     }
+    if (auto share=shared_.value(command.room)) {
+        const auto input=command.envelope.value("payload").toObject().value("requestId").toString();
+        if(share->inputs.value(input)==id) share->inputs.remove(input);
+    }
     if (command.key.isEmpty()) return;
     results_.insert(command.key, {command.fingerprint, result});
     resultOrder_.enqueue(command.key);
@@ -416,7 +614,7 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
 
 void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, const QString& request,
                                    const std::vector<MaiConversationEvent>& events, const QString& detail) {
-    if (!backend_ || !backend_->isReady()) return;
+    if (shared_.contains(thread) ? !canShare() : !ownerActive()) return;
     if (!reading_.isEmpty() && reading_ == request && thread == readingRoom_) {
         reading_.clear();
         if (!valid() || !listed_.contains(thread)) {
@@ -635,10 +833,11 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
     if (found == pending_.end()) return;
     auto& command = *found;
     const auto thread = command.room;
-    if (!ownerActive() || (command.task.isEmpty() && (!valid() || command.login.isEmpty() ||
+    if ((shared_.contains(thread) ? !canShare() : !ownerActive()) || (command.task.isEmpty() && (!valid() || command.login.isEmpty() ||
         sync_.localLoginSession_ != command.login ||
         (thread != "session_lifecycle" && !listed_.contains(thread)))))
         return finish(id, failure(tr("设备连接已变化")));
+    if (thread.startsWith("hcx_")) return relayCommand(id);
     auto operation = command.operation;
     if (command.resuming) {
         operation = {{"command", "resume"}, {"request_id", id}, {"thread_id", thread}};
@@ -660,7 +859,7 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
             QString body = operation.value("text").toString();
             if (!command.preview.isEmpty())
                 body.prepend("> " + QString(command.preview).replace("\n", "\n> ") + "\n\n");
-            QJsonArray images;
+            QStringList images;
             for (const auto& value : std::as_const(command.attachments)) {
                 const auto file = value.toObject();
                 const auto path = file.value("path").toString();
@@ -668,8 +867,12 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
                 body += "\n[" + tr("附件") + "] " + ref;
                 if (file.value("kind") == "image") images.append(path);
             }
-            operation.insert("text", body);
-            if (!images.isEmpty()) operation.insert("images", images);
+            const auto mode = operation.value("idle_only").toBool() ? DesktopCodexRuntime::Admission::IdleOnly
+                                                                     : DesktopCodexRuntime::Admission::Interactive;
+            if (!backend_->runtime_->sendInput(thread, id, MaiConversationSend{body.toStdString(), {}, {}}, mode,
+                                                operation.value("expected_turn_id").toString(), images))
+                finish(id, failure(tr("电脑未能受理请求")));
+            return;
         }
     }
     if (!backend_->runtime_->dispatch(operation))
@@ -678,7 +881,7 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
 
 void DesktopCodexSyncHost::resolveFiles(const QString& id, const QString& workspace) {
     const auto command = pending_.value(id);
-    if (!valid() || command.login.isEmpty() || command.login != sync_.localLoginSession_ ||
+    if (!ownerActive() || !valid() || command.login.isEmpty() || command.login != sync_.localLoginSession_ ||
         !sync_.attachmentAccessProvider_ || workspace.isEmpty())
         return finish(id, failure(tr("附件空间不可用")));
     const auto access = sync_.attachmentAccessProvider_();
@@ -713,7 +916,7 @@ void DesktopCodexSyncHost::deleted(const QString& thread) {
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/room-delete", "POST", {{"session_id", thread}},
         [guard, room](const QJsonObject&, const QString& error) {
-            if (!error.isEmpty() || !guard || !guard->valid() ||
+            if (!error.isEmpty() || !guard || !guard->valid() || !guard->ownerActive() ||
                 guard->sync_.localLoginSession_ != room.login || !guard->sync_.attachmentAccessProvider_) return;
             const auto access = guard->sync_.attachmentAccessProvider_();
             if (!access.accountId.isEmpty() && access.accountId == guard->backend_->account())
@@ -724,7 +927,7 @@ void DesktopCodexSyncHost::deleted(const QString& thread) {
 void DesktopCodexSyncHost::manageTasks(const QString& id) {
     if (!pending_.contains(id)) return;
     const auto command = pending_.value(id);
-    if (!valid() || command.login != sync_.localLoginSession_ || !listed_.contains(command.room))
+    if (!ownerActive() || !valid() || command.login != sync_.localLoginSession_ || !listed_.contains(command.room))
         return finish(id, failure(tr("会话已失效")));
     if (!store_) {
         pollTasks();

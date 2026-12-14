@@ -1,4 +1,6 @@
 #include "agent/DesktopCodexRuntime.h"
+#include "MaiConversationProtocol.h"
+#include <QJsonArray>
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -208,6 +210,20 @@ bool DesktopCodexRuntime::supportsPermissionSettings() const {
 }
 bool DesktopCodexRuntime::supportsApprovals() const {
     return state_ && !closing_ && state_->runtime && state_->runtime->supports(8);
+}
+
+bool DesktopCodexRuntime::sendInput(const QString& thread, const QString& request, const MaiConversationSend& input,
+                                   Admission admission, const QString& expectedTurn, const QStringList& resolvedImages) {
+    // Keep the host's atomic idle/turn checks. Transport metadata is not a
+    // source of executable flags or file paths.
+    if (thread.isEmpty() || request.isEmpty() || !input.attachmentIds.empty() || !input.quotedMessageId.empty() ||
+        (admission == Admission::IdleOnly && !expectedTurn.isEmpty())) return false;
+    QJsonObject command{{"command", "send"}, {"request_id", request}, {"thread_id", thread},
+                        {"text", QString::fromStdString(input.text)}};
+    if (admission == Admission::IdleOnly) command.insert("idle_only", true);
+    if (!expectedTurn.isEmpty()) command.insert("expected_turn_id", expectedTurn);
+    if (!resolvedImages.isEmpty()) command.insert("images", QJsonArray::fromStringList(resolvedImages));
+    return dispatch(command);
 }
 
 bool DesktopCodexRuntime::dispatch(const QJsonObject& command) {

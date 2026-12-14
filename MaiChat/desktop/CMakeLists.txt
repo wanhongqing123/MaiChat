@@ -2104,6 +2104,7 @@ target_link_libraries(host_codex_connector_test PRIVATE maichat_host_connector Q
 add_test(NAME host_codex_connector_test COMMAND host_codex_connector_test)
 
 add_executable(desktop_codex_host_tools_test tests/DesktopCodexHostToolsTest.cpp)
+add_dependencies(desktop_codex_host_tools_test host_codex_connector_test)
 target_link_libraries(desktop_codex_host_tools_test PRIVATE remote_im_desktop_ui Qt6::Test)
 target_include_directories(desktop_codex_host_tools_test PRIVATE ../../MaiAgent/third_party/httplib)
 add_test(NAME desktop_codex_host_tools_test COMMAND desktop_codex_host_tools_test)

@@ -103,6 +103,8 @@ void HostCodexConnection::disconnectHost() { reset(tr("未连接")); }
 void HostCodexConnection::reset(const QString& reason) {
     transport_.stop();
     ++generation_;
+    for (const auto& session : std::as_const(sessions_)) session->shutdown();
+    sessions_.clear();
     for (const auto& src : std::as_const(sources_)) {
         src->close();
         src->connection_.clear();
@@ -160,6 +162,10 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params) {
             sources_.insert(
                 id, std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, r, !params.contains("threadId"))));
         }
+        if (!sessions_.contains(id)) {
+            MaiConversationIdentity identity{"host-codex", bytes(account_), bytes(id)};
+            sessions_.insert(id, std::make_shared<MaiConversationSession>(identity, source(id)));
+        }
         emit selected(id, title(row));
     });
 }
@@ -172,7 +178,8 @@ bool HostCodexConnection::hasActiveThreads() const {
 
 bool HostCodexConnection::releaseIdleThread(const QString& id) {
     const auto src = source(id);
-    if (!src || src->busy() || src->fresh_) return false;
+    if (!src || src->busy() || src->fresh_ || (session(id) && session(id)->hasRemotePorts())) return false;
+    if (auto routed = sessions_.take(id)) routed->shutdown();
     src->close();
     src->connection_.clear();
     sources_.remove(id);
@@ -232,7 +239,9 @@ MaiConversationCapabilities HostCodexSource::capabilities() const {
     return caps;
 }
 void HostCodexSource::publish(MaiConversationEventBody body) {
-    if (handler_) handler_({scope_, ++sequence_, std::move(body)});
+    // A subscriber may close its session in response to a delivery.
+    auto callback = handler_;
+    if (callback) callback({scope_, ++sequence_, std::move(body)});
 }
 void HostCodexSource::publishModels(const std::string& request) {
     if (connection_ && !connection_->models_.empty())
@@ -268,6 +277,8 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     outcome_.clear();
     fresh_ = false;
     turn_ = id;
+    turnStarted_ = started > 0 ? started : QDateTime::currentMSecsSinceEpoch();
+    itemOrder_.clear();
     publish(MaiConversationActivity{bytes(id), true, started});
     notice_.clear();
     changed();
@@ -294,10 +305,13 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
                 const bool running = t["status"] == "inProgress";
                 // A slow snapshot must not restart an already completed turn.
                 if (first && running && turn_.isEmpty() && revision == turnRevision_) updateTurn(turn, start);
+                int offset = 0;
                 for (auto item : t["items"].toArray()) {
+                    const auto itemId = value(item.toObject(), "id");
+                    if (running && turn_ == turn) itemOrder_.insert(itemId, offset);
                     if (running && turn_ == turn && item.toObject()["type"] == "agentMessage")
                         liveItems_.insert(value(item.toObject(), "id"));
-                    auto m = project(item.toObject(), turn, start, !running, t["completedAt"].toInteger() * 1000);
+                    auto m = project(item.toObject(), turn, start + offset++, !running, t["completedAt"].toInteger() * 1000);
                     if (m) page.messages.push_back(std::move(*m));
                 }
             }
@@ -511,7 +525,13 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         const auto item = p["item"].toObject();
         const auto turn = value(p, "turnId");
         if (!turn_.isEmpty() && turn != turn_) return;
-        auto row = project(item, turn, QDateTime::currentMSecsSinceEpoch(), method == "item/completed");
+        // A streamed item and its completed/replayed version must upsert
+        // the same room message. Codex timestamps turns in seconds.
+        const auto itemId = value(item, "id");
+        if (!itemOrder_.contains(itemId)) itemOrder_.insert(itemId, int(itemOrder_.size()));
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto row = project(item, turn, turnStarted_ ? turnStarted_ + itemOrder_.value(itemId) : now,
+                           method == "item/completed", now);
         if (!row) return;
         if (method == "item/started")
             liveItems_.insert(value(item, "id"));
@@ -525,7 +545,10 @@ void HostCodexSource::receive(const QJsonObject& msg) {
                 if (!preview.isEmpty()) emit connection_->titleChanged(thread_, preview);
                 needsTitle_ = false;
             }
-            publish(MaiConversationInputReceipt{bytes(std::exchange(pendingInput_, {})), row->id});
+            auto receipt = MaiConversationInputReceipt{bytes(std::exchange(pendingInput_, {})), row->id};
+            publish(std::move(*row));
+            publish(std::move(receipt));
+            return;
         }
         publish(std::move(*row));
     } else if (method == "item/agentMessage/delta" && p["turnId"] == turn_) {

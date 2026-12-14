@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 #include <cstdint>
 #include <memory>
 #include <map>
@@ -11,6 +12,8 @@
 
 #include "MaiCodexCredentialBridge.h"
 #include <CodexAgent/Runtime.h>
+
+struct MaiConversationSend;
 
 // Desktop module loading belongs on an existing I/O worker. The loaded module
 // keeps the native code resident until all borrowed callback contexts retire.
@@ -40,6 +43,12 @@ public:
     using CredentialRoutes = codex_agent::Runtime::CredentialRoutes;
     bool startRouted(QJsonObject options, CredentialRoutes credentials);
     bool supportsModelConfiguration() const;
+    // All plain inputs cross this boundary after the caller has checked
+    // account, scope and any channel-specific binding or attachment grants.
+    enum class Admission { Interactive, IdleOnly };
+    bool sendInput(const QString& thread, const QString& request, const MaiConversationSend& input,
+                   Admission admission = Admission::Interactive, const QString& expectedTurn = {},
+                   const QStringList& resolvedImages = {});
     bool dispatch(const QJsonObject& command);
     int submit(const QJsonObject& command);
     bool supportsHostTools() const;

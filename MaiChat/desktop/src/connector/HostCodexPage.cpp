@@ -1,5 +1,6 @@
 #include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
+#include "agent/DesktopSessionSyncCoordinator.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
@@ -14,6 +15,21 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <utility>
+
+HostCodexPage::~HostCodexPage() { revokeShares(); }
+
+void HostCodexPage::revokeShares() {
+    const auto active = std::exchange(shares_, {});
+    if (sync_)
+        for (const auto& id : active)
+            sync_->unshareConversation(id);
+}
+
+void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
+    if (sync_ == sync) return;
+    revokeShares();
+    sync_ = sync;
+}
 
 HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(parent) {
     setObjectName("hostCodexPage");
@@ -33,7 +49,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     heading->setObjectName("connectorHeading");
     form->addWidget(heading);
     auto* intro =
-        new QLabel(tr("使用这台电脑上的 Codex 账号、配置和工作目录。会话保存在本机，当前不向其他设备同步。"), card);
+        new QLabel(tr("使用这台电脑上的 Codex 账号、配置和工作目录。会话默认仅在本机。你可以单独选择要共享给自己其他设备的会话。"), card);
     intro->setWordWrap(true);
     intro->setObjectName("connectorHint");
     form->addWidget(intro);
@@ -114,6 +130,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* more = new QPushButton(tr("加载更多"), sidebar);
     more->hide();
     side->addWidget(more);
+    auto* share = new QPushButton(tr("共享到我的设备"),sidebar);
+    share->setObjectName("hostCodexShare");
+    share->hide();
+    side->addWidget(share);
     auto* end = new QPushButton(tr("断开连接"), sidebar);
     end->setObjectName("hostCodexDisconnect");
     side->addWidget(end);
@@ -125,6 +145,26 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     notice->setObjectName("hostCodexNotice");
     notice->hide();
     body->addWidget(notice);
+    // Sharing is per thread and explicit. Do not auto-export the host's
+    // native catalog, or let an incoming message create a grant.
+    auto* confirm = new QWidget(detail);
+    auto* prompt = new QVBoxLayout(confirm);
+    auto* description = new QLabel(tr("允许同一 MaiChat 账号的其他设备查看此会话历史、发送文字、停止任务和处理审批？"
+                                      "同步服务会保存展示消息。断开 Codex 或停止共享后，其他设备不能再操作此会话。"),
+                                   confirm);
+    description->setWordWrap(true);
+    prompt->addWidget(description);
+    auto* buttons = new QHBoxLayout;
+    auto* cancel = new QPushButton(tr("取消"), confirm);
+    auto* allow = new QPushButton(tr("确认共享此会话"), confirm);
+    allow->setObjectName("hostCodexShareConfirm");
+    buttons->addStretch();
+    buttons->addWidget(cancel);
+    buttons->addWidget(allow);
+    prompt->addLayout(buttons);
+    body->addWidget(confirm);
+    confirm->hide();
+    connect(cancel, &QPushButton::clicked, confirm, &QWidget::hide);
     auto* pages = new QStackedWidget(detail);
     body->addWidget(pages, 1);
     auto* empty = new QLabel(tr("选择本机会话，或新建对话并选择工作目录"), pages);
@@ -149,6 +189,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     });
     connect(end, &QPushButton::clicked, connection, &HostCodexConnection::disconnectHost);
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
+        revokeShares();
+        confirm->hide();
+        share->hide();
         start->setEnabled(true);
         status->setText(ready ? QString() : reason);
         notice->hide();
@@ -173,16 +216,47 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             if (list->item(i)->data(Qt::UserRole) == id) return list->item(i);
         return nullptr;
     };
-    const auto render = [connection](QListWidgetItem* item) {
+    const auto render = [this, connection](QListWidgetItem* item) {
         const auto session = connection->source(item->data(Qt::UserRole).toString());
         const auto status = session ? session->statusText() : QString();
         const auto name = item->data(Qt::UserRole + 1).toString();
-        item->setText(status.isEmpty() ? name : status + " · " + name);
+        const auto shared = sync_ && sync_->isShared(shares_.value(item->data(Qt::UserRole).toString()));
+        item->setText((shared ? tr("共享 · ") : QString()) + (status.isEmpty() ? name : status + " · " + name));
     };
     const auto showNotice = [notice](const QString& message) {
         notice->setText(message);
         notice->setVisible(!message.isEmpty());
     };
+    const auto updateShare = [=] {
+        const auto id = recent_.value(0);
+        share->setVisible(!id.isEmpty());
+        share->setText(sync_ && sync_->isShared(shares_.value(id)) ? tr("停止共享此会话") : tr("共享到我的设备"));
+        if (auto* item = findRow(id)) render(item);
+    };
+    connect(share, &QPushButton::clicked, this, [=] {
+        const auto id = recent_.value(0);
+        if (!sync_ || id.isEmpty()) return showNotice(tr("设备同步服务尚未连接"));
+        if (sync_->isShared(shares_.value(id))) {
+            sync_->unshareConversation(shares_.take(id));
+            showNotice({});
+            updateShare();
+            return;
+        }
+        confirm->setProperty("thread", id);
+        confirm->show();
+    });
+    connect(allow, &QPushButton::clicked, this, [=] {
+        confirm->hide();
+        const auto id = confirm->property("thread").toString();
+        auto* item = findRow(id);
+        if (!sync_ || id.isEmpty() || id != recent_.value(0) || !item || views_.value(id) != pages->currentWidget())
+            return;
+        const auto room = sync_->shareConversation(connection->session(id), item->data(Qt::UserRole + 1).toString());
+        if (room.isEmpty()) return showNotice(tr("暂时无法共享，请检查设备同步连接后重试"));
+        shares_.insert(id, room);
+        showNotice({});
+        updateShare();
+    });
     connect(connection, &HostCodexConnection::notice, this, showNotice);
     connect(connection, &HostCodexConnection::titleChanged, this, [=](const QString& id, const QString& title) {
         if (auto* item = findRow(id)) {
@@ -200,6 +274,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         list->setEnabled(!opening);
         // A failed resume must not leave the new title selected over
         // the old composer. Only a confirmed thread takes input.
+        confirm->hide();
+        share->setEnabled(!opening);
         pages->setEnabled(!opening);
         if (!opening && !recent_.isEmpty()) list->setCurrentItem(findRow(recent_.front()));
         updateDisconnect();
@@ -262,13 +338,16 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             view = new ConversationSourceView(pages);
             views_.insert(id, view);
             pages->addWidget(view);
-            view->setSource(src, {"host-codex", account.toStdString(), id.toStdString()});
+            const auto session = connection->session(id);
+            view->setSource(session->port(MaiConversationSession::Access::Local), session->identity());
             view->setTitle(QStringLiteral("Codex"));
         }
         pages->setCurrentWidget(view);
         showNotice(src->noticeText());
         recent_.removeAll(id);
         recent_.prepend(id);
+        confirm->hide();
+        updateShare();
         // Drop only cold, persisted, idle views. Never evict an active
         // subscription, outstanding approval or an unsent draft.
         for (int i = recent_.size() - 1; i >= 5; --i) {
@@ -290,10 +369,10 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         #connectorHint { color:#707070; font-size:14px; }
         #hostCodexNotice,#hostCodexStatus { color:#b54708; padding:6px; }
         #hostCodexProgram,#hostCodexSocket,#hostCodexMode { border:1px solid #dedede;border-radius:8px;padding:9px; }
-        #hostCodexBrowse,#hostCodexConnect,#hostCodexNew,#hostCodexDisconnect { border-radius:8px;background:#f0f0f0;padding:10px; }
+        #hostCodexBrowse,#hostCodexConnect,#hostCodexNew,#hostCodexShare,#hostCodexDisconnect { border-radius:8px;background:#f0f0f0;padding:10px; }
         #hostCodexConnect { background:#1677df;color:white;font-weight:600; }
         #hostCodexConnect:hover { background:#1467c7; }
-        #hostCodexBrowse:hover,#hostCodexNew:hover,#hostCodexDisconnect:hover {background:#e8e8e8;}
+        #hostCodexShare:hover,#hostCodexBrowse:hover,#hostCodexNew:hover,#hostCodexDisconnect:hover {background:#e8e8e8;}
         #hostCodexThreads { border:none;background:transparent;outline:0; }
         #hostCodexThreads::item { border-radius:8px;padding:10px 8px; }
         #hostCodexThreads::item:selected { background:#eaeaea; color:#171717; }

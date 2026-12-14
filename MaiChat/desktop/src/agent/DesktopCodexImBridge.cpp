@@ -154,11 +154,8 @@ void DesktopCodexImBridge::pump(const QString& thread) {
     const auto content = texts_.take(lease.input.inputId);
     const auto request = "im-bound-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!eligible(text(lease.input.binding.peerId)) || content.isEmpty() ||
-        !backend_.runtime_->dispatch({{"command", "send"},
-                                      {"request_id", request},
-                                      {"thread_id", thread},
-                                      {"idle_only", true},
-                                      {"text", content}})) {
+        !backend_.runtime_->sendInput(thread, request, MaiConversationSend{content.toStdString(), {}, {}},
+                                      DesktopCodexRuntime::Admission::IdleOnly)) {
         router_.releaseReservation(lease.token, scope_, workspace, false);
         return;
     }

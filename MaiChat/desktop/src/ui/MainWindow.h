@@ -173,6 +173,7 @@ private:
     // Windows 窗口控制固定在独立顶部标题栏，与业务页标题及滚动区域分开。
     void updateWindowCaptionControls();
     void toggleWindowMaximized();
+    void openRemoteConversation(const QJsonObject& session);
     void wireRemoteAgentPanel();
     void buildUi();
     void applyStyle();

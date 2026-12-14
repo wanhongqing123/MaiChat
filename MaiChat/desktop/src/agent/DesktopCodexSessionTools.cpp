@@ -110,6 +110,12 @@ void DesktopCodexBackend::dispatchSessionTool(const QString& id, const std::shar
         return;
     }
     job->request = operationId();
+    if (command.value("command") == "send") {
+        const MaiConversationSend input{command.value("text").toString().toStdString(), {}, {}};
+        if (!runtime_->sendInput(job->target, job->request, input))
+            finishSessionTool(id, {}, "Session input not queued");
+        return;
+    }
     command.insert("request_id", job->request);
     if (!job->target.isEmpty()) command.insert("thread_id", job->target);
     if (!runtime_->dispatch(command)) finishSessionTool(id, {}, "Session action not queued");

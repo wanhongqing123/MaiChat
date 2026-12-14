@@ -463,12 +463,36 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     return host_.get();
 }
 
+void DesktopSessionSyncCoordinator::setConversationOwner(const QString& account, std::function<bool()> current) {
+    if (account != conversationAccount_ && codex_) codex_->revokeShares();
+    conversationAccount_ = account;
+    conversationCurrent_ = std::move(current);
+}
 void DesktopSessionSyncCoordinator::setCodexBackend(DesktopCodexBackend* backend) {
     if (codex_ && codex_->backend() == backend && backend) return;
-    codex_.reset();
-    if (!backend) return;
-    codex_ = std::make_unique<DesktopCodexSyncHost>(*this, *backend);
+    if (backend && codex_ && !codex_->backend() && backend->account() == conversationAccount_) {
+        codex_->attach(*backend);
+    } else {
+        if (codex_) codex_->revokeShares();
+        codex_.reset();
+        if (!backend) return;
+        codex_ = std::make_unique<DesktopCodexSyncHost>(*this);
+        codex_->attach(*backend);
+    }
     if (connected_ && started_) publishPresence();
+}
+
+QString DesktopSessionSyncCoordinator::shareConversation(const std::shared_ptr<MaiConversationSession>& session,
+                                                          const QString& title) {
+    if (!codex_ && connected_ && started_ && conversationCurrent_ && conversationCurrent_() && !host_)
+        codex_ = std::make_unique<DesktopCodexSyncHost>(*this);
+    return codex_ ? codex_->share(session, title) : QString();
+}
+void DesktopSessionSyncCoordinator::unshareConversation(const QString& room) {
+    if (codex_) codex_->unshare(room);
+}
+bool DesktopSessionSyncCoordinator::isShared(const QString& room) const {
+    return codex_ && codex_->isShared(room);
 }
 
 void DesktopSessionSyncCoordinator::publishPresence() {

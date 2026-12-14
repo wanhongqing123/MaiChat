@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MaiConversationProtocol.h"
+#include "MaiConversationSession.h"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -21,14 +21,34 @@ class DesktopSessionSyncCoordinator;
 // conversation store or another Codex engine.
 class DesktopCodexSyncHost final : public QObject {
 public:
-    DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync, DesktopCodexBackend& backend);
+    explicit DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync);
+    void attach(DesktopCodexBackend& backend);
+    void revokeShares();
     ~DesktopCodexSyncHost() override;
     DesktopCodexBackend* backend() const;
     void publishPresence();
     void disconnected();
     void handle(const QJsonObject& envelope);
+    QString share(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
+    void unshare(const QString& room);
+    bool isShared(const QString& room) const { return shared_.contains(room); }
 
 private:
+    // A new public room per grant prevents an old command from regaining
+    // authority when the user later shares the same native thread again.
+    struct Shared {
+        QString title, model, effort;
+        qint64 updated = 0;
+        std::weak_ptr<MaiConversationSession> session;
+        std::shared_ptr<MaiConversationSource> port;
+        MaiConversationBinding binding;
+        MaiConversationScope scope;
+        QCache<QString, QJsonObject> receipts{128};
+        QHash<QString,QString> inputs;
+    };
+    QHash<QString,std::shared_ptr<Shared>> shared_;
+    void relayEvent(const QString& room, MaiConversationEvent event);
+    void relayCommand(const QString& id);
     struct Room {
         QString turn;
         QHash<QString, MaiConversationApproval> approvals;
@@ -57,6 +77,7 @@ private:
     };
     bool valid() const;
     bool ownerActive() const;
+    bool canShare() const;
     void dispatchCommand(const QString& id);
     void resolveFiles(const QString& id, const QString& workspace);
     void manageTasks(const QString& id);

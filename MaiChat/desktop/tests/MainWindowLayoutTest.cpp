@@ -441,6 +441,7 @@ private slots:
     void addContactButtonRemainsVisibleWithoutSearch();
     void conversationHeaderNamesActions();
     void conversationAddMenuKeepsActionsAndAnchorsToButton();
+    void codexFriendOpensOnlyCurrentDeviceRoom();
     void selfAvatarOpensProfileSettings();
     void navigationTextIsLeftAlignedAndContactsDoNotShowMessagePreview();
     void sectionTitleFollowsSelectedNavigation();
@@ -2789,6 +2790,16 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     // Run the offline fixture against the actual view when built beside this test.
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (!fixture.isEmpty()) {
+        // A connector can share without launching the embedded engine.
+        QJsonArray sharedCatalog;
+        DesktopSessionSyncCoordinator sync(
+            [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+                if (path == "session-sync/presence") sharedCatalog = body["sessions"].toArray();
+                done({{"login_session_id", "owned-login"}}, {});
+            }, [] { return nullptr; }, nullptr, "fixture-desktop", "Fixture");
+        window.setSessionSyncCoordinator(&sync);
+        sync.start();
+        sync.connectionReady();
         panel->findChild<QLineEdit*>("hostCodexProgram")->setText(fixture);
         start->click();
         auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
@@ -2800,6 +2811,18 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
         auto* send = view->findChild<QPushButton*>("conversationSourceSend");
         QVERIFY(editor && send);
+        auto* share = panel->findChild<QPushButton*>("hostCodexShare");
+        auto* confirm = panel->findChild<QPushButton*>("hostCodexShareConfirm");
+        QVERIFY(share && confirm && share->isVisible() && !confirm->isVisible());
+        share->click();
+        QTRY_VERIFY(confirm->isVisible());
+        QVERIFY(sharedCatalog.isEmpty());
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".confirm.png"));
+        confirm->click();
+        QTRY_COMPARE(sharedCatalog.size(),1);
+        const auto room = sharedCatalog.first().toObject()["id"].toString();
+        QVERIFY(room.startsWith("hcx_") && !room.contains("host-thread"));
+        QVERIFY(!window.findChild<DesktopCodexBackend*>());
         editor->setPlainText("test input");
         QTRY_VERIFY(send->isEnabled());
         send->click();
@@ -2877,6 +2900,12 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QVERIFY(list->item(1)->text().contains("已停止"));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
+        QCOMPARE(sharedCatalog.size(),1);
+        QVERIFY(sync.isShared(room));
+        share->click();
+        QTRY_VERIFY(sharedCatalog.isEmpty());
+        QVERIFY(!sync.isShared(room));
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
@@ -5577,6 +5606,60 @@ void MainWindowLayoutTest::conversationHeaderNamesActions() {
     if (!full.isEmpty()) QVERIFY(window.grab().save(QString::fromUtf8(full)));
 }
 
+void MainWindowLayoutTest::codexFriendOpensOnlyCurrentDeviceRoom() {
+    RemoteIMApplication app("connector-fixture", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    QJsonObject lastHistory;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/history") lastHistory = body;
+            done({{"ok", true}, {"messages", QJsonArray{}}}, {});
+        },
+        [] { return nullptr; }, nullptr, "fixture-desktop", "Fixture");
+    window.setSessionSyncCoordinator(&sync);
+    window.resize(1160, 820);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QJsonObject room{{"device_slot", "windows"},    {"device_id", "owned-pc"}, {"device_name", "Windows"},
+                     {"login_session_id", "first"}, {"online", true},          {"id", "hcx_owned"},
+                     {"title", "Codex · Project"}};
+    auto other = room;
+    other.insert("id", "unrelated-native");
+    sync.acceptCatalog({room, other});
+    auto* add = window.findChild<QPushButton*>("addConversationButton");
+    QVERIFY(add);
+    add->click();
+    auto* menu = add->findChild<QMenu*>("conversationAddMenu");
+    QVERIFY(menu);
+    auto* friends = menu->findChild<QMenu*>("codexFriendsMenu");
+    QVERIFY(friends);
+    QCOMPARE(friends->actions().size(), 3);
+    QVERIFY(friends->actions().first()->text().contains("Project"));
+    const auto capture = qEnvironmentVariable("MAICHAT_CAPTURE_CODEX_FRIENDS");
+    if (!capture.isEmpty()) {
+        friends->popup(menu->pos());
+        QTRY_VERIFY(friends->isVisible());
+        QVERIFY(friends->grab().save(capture));
+    }
+    auto* action = friends->actions().first();
+    auto replaced = room;
+    replaced.insert("login_session_id", "replacement");
+    sync.acceptCatalog({replaced});
+    action->trigger();
+    QVERIFY(lastHistory.isEmpty());
+    sync.acceptCatalog({room});
+    action->trigger();
+    QTRY_COMPARE(lastHistory["session_id"].toString(), QString("hcx_owned"));
+    RemoteAgentPanel* remote = nullptr;
+    for (auto* stack : window.findChildren<QStackedWidget*>()) {
+        if (auto* current = dynamic_cast<RemoteAgentPanel*>(stack->currentWidget())) remote = current;
+    }
+    QVERIFY(remote && remote->isVisible());
+    QCOMPARE(remote->session()["id"].toString(),QString("hcx_owned"));
+    window.setSessionSyncCoordinator(nullptr);
+}
+
 void MainWindowLayoutTest::conversationAddMenuKeepsActionsAndAnchorsToButton() {
     ScopedMessageHeaderFont font;
     auto client = std::make_unique<FakeRemoteIMClient>();
@@ -5625,7 +5708,10 @@ void MainWindowLayoutTest::conversationAddMenuKeepsActionsAndAnchorsToButton() {
     auto* create = menu->findChild<QAction*>(QStringLiteral("createGroupAction"));
     auto* friendAction = menu->findChild<QAction*>(QStringLiteral("addFriendAction"));
     auto* requests = menu->findChild<QAction*>(QStringLiteral("friendRequestsAction"));
-    QVERIFY(create && friendAction && requests);
+    auto* codex = menu->findChild<QMenu*>("codexFriendsMenu");
+    QVERIFY(create && friendAction && requests && codex);
+    QCOMPARE(codex->title(), QString("连接 Codex 好友"));
+    QVERIFY(!codex->actions().first()->isEnabled());
     QVERIFY(!create->icon().isNull() && !friendAction->icon().isNull() && !requests->icon().isNull());
     const QPoint buttonBottomRight = add->mapToGlobal(QPoint(add->width() - 1, add->height()));
     const QRect available = add->screen()->availableGeometry();
