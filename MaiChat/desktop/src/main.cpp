@@ -22,6 +22,7 @@
 #include "app/RemoteIMApplication.h"
 #include "auth/DesktopAuthClient.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
+#include "agent/DesktopAgentIdentity.h"
 #include "agent/DesktopSessionSyncChannel.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "logging/AppLog.h"
@@ -48,6 +49,8 @@ QString messageDatabasePath(const QString& userId) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    if (!configureDesktopAgentIdentity(MAICHAT_VERSION))
+        qWarning("Could not initialize the desktop Agent product identity");
     // Qt 6 默认启用高 DPI；保留分数缩放，避免 150% 等比例被取整。
     QApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
