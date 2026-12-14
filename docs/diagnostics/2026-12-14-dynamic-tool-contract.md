@@ -28,3 +28,21 @@
 - Qt 离屏桌面工具 35、IM 工具 33、原生运行时 26，含初始化和清理，共 94 项通过，零失败、零跳过。云盘工具单测通过。云盘本地 TLS 用例两次分别在已结束上传的暂停和暂停状态观察处失败。将专用暂停样本的 PUT 在本机服务端有界等待，保留原客户端断言，生命周期连续三次通过。没有调整产品上传逻辑。
 - iOS 模拟器运行 MaiMobileToolProxyRoutingTests、MaiMobileToolHostBorrowTests、MaiMobileSessionIMTests（32 项）、MaiMobileSessionIMBindingToolTests，均通过，已恢复 MAICHAT_MOBILE_TESTS=OFF。
 - 诊断用例源码、脱敏结果及构建记录在本机 .cache/dynamic-contract-1214，临时探针程序已清理。未使用实际付费模型、真实账号或外部收件人。未验证 Windows、Android 或 iPhone 真机，未替换应用或发布版本。
+
+## Windows 与 Android 独立复核
+
+2026-12-14，主仓 `584017abb0073ef88cae753c60d63143bd490631`，与产品提交 `57d43d63d` 仅相差上述验收文档。CodexAgent `d0d4a970a53da2f7132959c80ed32a5592f44b6e`。使用隔离数据和本机回环服务，未接触用户会话、安装程序或发布资产。
+
+- Windows x64 Release 构建及部署检查通过。主程序 SHA-256 为 `803f9e8c68c1f666f5bc0cc54a40d83a918a2101cfddd41cfee60954e094d350`，加载的 DLL 为 `017cc6995b0baa413fb7d91580d0a4d1c0beab466263edb4a54820de4ea8a642`。Qt 离屏宿主工具 35、IM 工具 33、运行时 26，含初始化与清理，均无失败或跳过。`parallel-reads` 核对乱序返回的两项结果与各自调用 ID，`reuse-id-after-stop` 核对旧审批不能触发新一轮发信。云盘工具单测和本机 TLS 生命周期连续三轮均通过。
+- Android 隔离 Debug APK SHA-256 为 `61719c7f161c98bc52c4c9808c0d1ff9afef2c172cbd2b2a535dc8dfd7039074`。未安装 APK。在 PKD130 真机临时目录用 APK 中的原生库分别运行 arm64-v8a、armeabi-v7a 测试。两种 ABI 的 MaiMobileToolProxyRoutingTests、MaiMobileToolHostBorrowTests、MaiMobileSessionIMBindingToolTests 均通过。逐项核对 14 个共享工具的名称、说明、参数和审批声明，检查移动专属工具不进入共享目录、回调只释放一次。两种 ABI 均未打包本机 Codex。
+
+### 额外发现：会话 IM 排队和运行中补充输入
+
+扩展的 MaiMobileSessionIMTests 首次链接缺少包内未导出的 makeMaiMemoryStore，给该测试单独链接同次 NDK 构建的 MaiMemoryStore.cpp.o 后执行原用例。两种 ABI 均为 31 通过、1 失败，失败项为 `original readiness FIFO`。
+
+1. 接纳第一条输入 A，再接纳 B。先准备好 B 并推进一次，确认尚无模型调用，再准备好 A。
+2. 按原用例连续推进时，首份输出关联 B。忙碌期间的 pump 会调用 followup，从队首预约 B 并经 MaiSteerPrompt 送入当前轮。首条输入仍先入库，但首份输出未独立归给 A。
+3. 只在独立对照程序中改变推进时序。等待 A 所属轮空闲再推进，原先后顺序及回执断言通过。明确把第一轮保持在忙碌状态再推进，首份输出又关联 B。每种条件在两个 ABI 上各跑三次，结果一致。
+4. 取此前隔离包 304 的 arm64 库，仅校验和读取测试包库文件，未启动应用。原库 SHA-256 为 `1fa7786fa540cc56e7410fe3a6e7206dac23aca9c1eafa5fc12bfc2ebd3519c7`。三种时序各三次均得到相同结果，说明旧包已存在这一行为。工具注册链路通过，不能据此声称完整 Android 会话 IM 测试全过。本轮未改变补充输入语义或原断言。
+
+测试记录位于本机 `.cache/shared-tools-win-1214`，构建和原测试输出另见 `.cache/core-stream-failure-20261208/st14-*` 与 `.cache/android-video-scrub-20261201/st14-android-b1.log`。已按哈希核对并移除本轮真机和电脑上的临时探针及解包库。
