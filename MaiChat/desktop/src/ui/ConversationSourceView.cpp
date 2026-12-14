@@ -434,8 +434,10 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->controls->setWidgetResizable(true);
     state_->controls->setFrameShape(QFrame::NoFrame);
     state_->controls->setMaximumHeight(UiZoom::s(280));
+    state_->controls->viewport()->installEventFilter(this);
     auto* controlsHost = new QWidget(state_->controls);
     state_->questions = new QVBoxLayout(controlsHost);
+    state_->questions->setContentsMargins(UiZoom::s(12), 0, UiZoom::s(12), UiZoom::s(6));
     state_->controls->setWidget(controlsHost);
     state_->controls->hide();
     column->addWidget(state_->controls);
@@ -503,6 +505,14 @@ bool ConversationSourceView::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
         }
+    }
+    // Standalone approvals live outside the timeline. A vertical scrollbar
+    // can change their viewport width even when the parent did not resize.
+    if (state_->controls && watched == state_->controls->viewport() && event->type() == QEvent::Resize) {
+        const auto margins = state_->questions->contentsMargins();
+        const int available = qMax(1, state_->controls->viewport()->width() - margins.left() - margins.right());
+        for (const auto& key : std::as_const(state_->standaloneApprovals))
+            if (auto row = state_->approvalRows.value(key)) row->setAvailableWidth(available);
     }
     if (watched == state_->timeline->viewport() && event->type() == QEvent::Resize) {
         const int width =
@@ -1461,7 +1471,8 @@ void ConversationSourceView::showApproval(const MaiConversationApproval& approva
         presentation.message.id.clear();
         presentation.message.direction = RemoteIMMessageDirection::Incoming;
         presentation.permission = std::move(permission);
-        presentation.availableWidth = qMax(1, width() - 24);
+        const auto margins = state_->questions->contentsMargins();
+        presentation.availableWidth = qMax(1, state_->controls->viewport()->width() - margins.left() - margins.right());
         row = new ConversationMessageView(std::move(presentation), std::move(actions));
         state_->standaloneApprovals.insert(id);
         state_->questions->addWidget(row);

@@ -760,7 +760,8 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
         connect(fileButton, &QWidget::customContextMenuRequested, this,
                 [this, fileButton](const QPoint& position) { showMediaMenu(fileButton, position, MediaKind::File); });
         contentRow->addWidget(fileButton);
-    } else {
+    } else if (!hasPermission || !message.text.isEmpty() || !presentation_.logicalMessageId.isEmpty()) {
+        // 独立审批没有消息正文。空 Markdown 行会挤掉下方操作按钮。
         // 纯文本由 Markdown 视图统一排版；回复和转发仍引用这条消息的稳定标识。
         if (!outgoing && !hasQuote && !hasPermission && inlineDate && !message.hasApprovalDecision &&
             !message.hasToolFrame && !message.text.contains(QStringLiteral("```")))
@@ -1120,7 +1121,9 @@ void ConversationMessageView::rebuildPermissionControls() {
         details->setObjectName(QStringLiteral("approvalDescription"));
         details->setReadOnly(true);
         details->setPlainText(presentation_.permission->description);
-        details->setMaximumHeight(UiZoom::s(180));
+        // Standalone controls have their own bounded viewport. Keep the buttons
+        // outside the scrolling description even at enlarged text sizes.
+        details->setMaximumHeight(UiZoom::s(presentation_.logicalMessageId.isEmpty() ? 120 : 180));
         details->setMinimumHeight(UiZoom::s(60));
         UiZoom::setFont(details, UiZoom::TextRole::Body, details->font());
         column->addWidget(details);

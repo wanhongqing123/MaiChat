@@ -2764,6 +2764,9 @@ void MainWindowLayoutTest::accountKeysStayInMemoryAndRespectRevocation() {
 }
 
 void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
+    const auto previous = UiZoom::factor();
+    const auto restore = qScopeGuard([previous] { UiZoom::setFactor(previous); });
+    UiZoom::setFactor(qEnvironmentVariableIntValue("MAICHAT_CONNECTOR_ZOOM") == 150 ? 1.5 : 1.0);
     RemoteIMApplication app("connector-fixture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
     window.resize(1160, 820);
@@ -2805,6 +2808,23 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* retry = view->findChild<QPushButton*>("conversationLoadEarlier");
         QVERIFY(retry && !retry->isVisible());
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".live.png"));
+        auto* reject = view->findChild<QPushButton*>("approvalRejectButton");
+        QVERIFY(reject && reject->isVisible());
+        auto* area = reject->parentWidget();
+        while (area && !qobject_cast<QScrollArea*>(area)) area = area->parentWidget();
+        auto* scroll = qobject_cast<QScrollArea*>(area);
+        QVERIFY(scroll);
+        auto* viewport = scroll->viewport();
+        qInfo() << "approval geometry" << viewport->size() << scroll->widget()->size()
+                << reject->mapTo(viewport, QPoint(0,0)) << reject->size()
+                << scroll->horizontalScrollBar()->maximum() << scroll->verticalScrollBar()->maximum();
+        QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+        for (auto* button : scroll->findChildren<QPushButton*>()) {
+            if (!button->isVisible()) continue;
+            const QRect bounds(button->mapTo(viewport, QPoint()), button->size());
+            QVERIFY(viewport->rect().contains(bounds));
+            QCOMPARE(viewport->childAt(bounds.center()), button);
+        }
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
@@ -4860,10 +4880,11 @@ void MainWindowLayoutTest::cloudDriveNavigationUsesMainPageInRequestedOrder() {
     QVERIFY(QTest::qWaitForWindowExposed(&window));
 
     const QStringList names{QStringLiteral("messagesNavButton"), QStringLiteral("cloudNavButton"),
-                            QStringLiteral("agentNavButton"), QStringLiteral("contactsNavButton"),
+                            QStringLiteral("agentNavButton"), QStringLiteral("connectorNavButton"),
+                            QStringLiteral("contactsNavButton"),
                             QStringLiteral("settingsNavButton")};
     const QStringList labels{QStringLiteral("消息"), QStringLiteral("云盘"), QStringLiteral("创作中心"),
-                             QStringLiteral("好友列表"), QStringLiteral("我的")};
+                             QStringLiteral("连接器"), QStringLiteral("好友列表"), QStringLiteral("我的")};
     int previousTop = -1;
     for (int index = 0; index < names.size(); ++index) {
         auto* button = window.findChild<QPushButton*>(names.at(index));
@@ -4903,6 +4924,7 @@ void MainWindowLayoutTest::navigationUsesSelectedBlueGradientAndInactiveGray_dat
     QTest::newRow("messages") << QStringLiteral("messagesNavButton") << QStringLiteral("messagesPage");
     QTest::newRow("cloud") << QStringLiteral("cloudNavButton") << QStringLiteral("cloudDrivePage");
     QTest::newRow("creation") << QStringLiteral("agentNavButton") << QStringLiteral("agentPage");
+    QTest::newRow("connector") << QStringLiteral("connectorNavButton") << QStringLiteral("hostCodexPage");
     QTest::newRow("contacts") << QStringLiteral("contactsNavButton") << QStringLiteral("contactsPage");
     QTest::newRow("my") << QStringLiteral("settingsNavButton") << QStringLiteral("profilePage");
     QTest::newRow("preferences") << QStringLiteral("preferencesNavButton") << QStringLiteral("settingsPage");
@@ -4918,6 +4940,8 @@ void MainWindowLayoutTest::navigationUsesSelectedBlueGradientAndInactiveGray() {
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     auto* stack = window.findChild<QStackedWidget*>(QStringLiteral("contentStack"));
     auto* button = window.findChild<QPushButton*>(buttonName);
+    // The connector page is lazy. Opening it does not start the CLI.
+    if (button && buttonName == "connectorNavButton") button->click();
     auto* page = window.findChild<QWidget*>(pageName);
     QVERIFY(stack && button && page);
     // 通过真实页面切换驱动同一导航同步，避免为图标检查创建模型会话。
@@ -6057,7 +6081,8 @@ void MainWindowLayoutTest::everyNavButtonIsStyledConsistently() {
     // 这里断言每个导航按钮都出现在样式表里，且共用同一条左对齐规则。
     const QString styleSheet = window.styleSheet();
     const QStringList navObjectNames{QStringLiteral("messagesNavButton"), QStringLiteral("cloudNavButton"),
-                                     QStringLiteral("agentNavButton"), QStringLiteral("contactsNavButton"),
+                                     QStringLiteral("agentNavButton"), QStringLiteral("connectorNavButton"),
+                                     QStringLiteral("contactsNavButton"),
                                      QStringLiteral("settingsNavButton")};
 
     for (const QString& name : navObjectNames) {
