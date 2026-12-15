@@ -156,6 +156,17 @@ function openStore(filename) {
       PRIMARY KEY(left_user_id,right_user_id),
       CHECK(left_user_id < right_user_id)
     );
+    -- A new friendship must never inherit a deleted friendship's grants.
+    CREATE TABLE IF NOT EXISTS friend_session_grants (
+      owner_id TEXT NOT NULL, viewer_id TEXT NOT NULL,
+      left_user_id TEXT NOT NULL, right_user_id TEXT NOT NULL,
+      grant_id TEXT NOT NULL UNIQUE,
+      PRIMARY KEY(owner_id,viewer_id),
+      CHECK((owner_id=left_user_id AND viewer_id=right_user_id) OR
+            (owner_id=right_user_id AND viewer_id=left_user_id)),
+      FOREIGN KEY(left_user_id,right_user_id) REFERENCES friendships(left_user_id,right_user_id)
+        ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS friend_im_sync (
       left_user_id TEXT NOT NULL REFERENCES users(id),
       right_user_id TEXT NOT NULL REFERENCES users(id),

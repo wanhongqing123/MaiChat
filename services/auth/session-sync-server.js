@@ -147,7 +147,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
         const op = frame?.op;
         if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
             !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-              'room-delete', 'reauth'].includes(op) ||
+              'room-delete', 'friend-session', 'reauth'].includes(op) ||
             !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
           socket.close(1008, 'Invalid device request');
           return;
@@ -186,7 +186,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
           : `/v1/session-sync/${op === 'catalog' ? 'sessions' : op}`;
         const result = await call(method, path, frame.body);
         let response = { type:'response',id,status:result.statusCode,body:result.body };
-        if (op === 'history' && Buffer.byteLength(JSON.stringify(response)) > MAX_HISTORY_RESPONSE_BYTES) {
+        if ((op === 'history' || op === 'friend-session') && Buffer.byteLength(JSON.stringify(response)) > MAX_HISTORY_RESPONSE_BYTES) {
           // Preserve the request and the socket. Shortening the successful page
           // would make count-based clients falsely mark history as exhausted.
           response = { type:'response',id,status:413,body:{
@@ -245,6 +245,19 @@ function createAccountAuthorizer(origin, fetcher = fetch) {
   };
 }
 
+function createFriendAccess(origin, fetcher = fetch) {
+  return async (headers, request) => {
+    const response = await fetcher(`${origin}/v1/friends/session-access`, {
+      method:'POST', redirect:'error', signal:AbortSignal.timeout(5000),
+      headers:{Authorization:headers.authorization, 'Content-Type':'application/json'},
+      body:JSON.stringify(request)
+    });
+    if (response.status === 404) return null;
+    if (response.status !== 200) throw new Error('Friend access unavailable');
+    return response.json();
+  };
+}
+
 function start(env = process.env) {
   const dbPath = env.MAICHAT_SESSION_SYNC_DB_PATH;
   const port = Number(env.MAICHAT_SESSION_SYNC_PORT || 9102);
@@ -255,7 +268,8 @@ function start(env = process.env) {
     throw new Error('Session sync configuration is incomplete');
   const db = openSessionSyncStore(dbPath);
   const authorize = createAccountAuthorizer(`http://127.0.0.1:${authPort}`);
-  const service = createSessionSyncService({ db, authorize });
+  const friendAccess = createFriendAccess(`http://127.0.0.1:${authPort}`);
+  const service = createSessionSyncService({ db, authorize, friendAccess });
   const server = createServer(service, authorize);
   const maintenance = setInterval(() => service.cleanup(), 60_000);
   maintenance.unref();
@@ -266,4 +280,4 @@ function start(env = process.env) {
 
 if (require.main === module) start();
 
-module.exports = { createServer, attachWebSocket, createAccountAuthorizer, start };
+module.exports = { createServer, attachWebSocket, createAccountAuthorizer, createFriendAccess, start };

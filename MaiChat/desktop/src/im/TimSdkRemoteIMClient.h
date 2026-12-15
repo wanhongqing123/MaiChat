@@ -42,6 +42,7 @@ public:
     void decideFriendRequest(const QString& userId, bool accept,
                              RemoteIMCompletion completion) override;
     void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
+    void sendFriendSessionInput(const QString& peer, const QJsonObject& frame, RemoteIMCompletion completion) override;
     void sendActivity(const QString& peerId, const RemoteIMActivitySignal& signal,
                       RemoteIMCompletion completion) override;
     void sendTextWithQuote(const QString& peerId, const QString& text,
@@ -146,6 +147,7 @@ private:
     static QString compactJson(const QJsonObject& object);
 
     std::unique_ptr<TimSdkApi> api_;
+    void sendOnlineElement(const QString& peer, const QString& data, RemoteIMCompletion completion);
     struct MetadataIngress;
     std::shared_ptr<MetadataIngress> metadataIngress_;
     QByteArray attachmentCaPem_;

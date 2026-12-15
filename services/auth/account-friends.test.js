@@ -259,3 +259,28 @@ test('manual test ID is not bound if an unrelated Tencent IM account already exi
   assert.equal(setup.db.prepare('SELECT COUNT(*) AS count FROM users').get().count, 0);
   setup.db.close();
 });
+
+test('session grants use accepted friends and the bearer owner, not a claimed account', async () => {
+  const setup = fixture();
+  try {
+    const alice = await phoneAccount(setup,'13900000001');
+    const bob = await phoneAccount(setup,'13900000002');
+    const access = (user,peer,action,extra={}) => setup.call('POST','/v1/friends/session-access',
+      {action,peer_im_id:peer.user.im_user_id,...extra},user.access_token);
+    assert.equal((await access(alice,bob,'grant')).statusCode,404);
+    const req = await setup.call('POST','/v1/friends/requests',{account:bob.user.id},alice.access_token);
+    assert.equal((await access(bob,alice,'grant')).statusCode,404);
+    assert.equal((await setup.call('POST',`/v1/friends/requests/${req.body.request_id}/accept`,{},
+      bob.access_token)).statusCode,200);
+    assert.equal((await access(alice,bob,'grant',{owner:bob.user.id})).statusCode,400);
+    const granted = await access(alice,bob,'grant');
+    assert.equal(granted.statusCode,200);
+    assert.equal(granted.body.account,alice.user.id);
+    assert.ok(granted.body.outgoing);
+    const read = await access(bob,alice,'status');
+    assert.equal(read.body.incoming,granted.body.outgoing);
+    assert.equal(read.body.outgoing,null);
+    assert.equal((await access(alice,bob,'revoke')).body.outgoing,null);
+    assert.equal((await access(bob,alice,'status')).body.incoming,null);
+  } finally { setup.db.close(); }
+});

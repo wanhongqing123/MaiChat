@@ -1253,9 +1253,27 @@ void TimSdkRemoteIMClient::sendActivity(const QString& peerId,
         if (completion) completion(false, QStringLiteral("活动状态缺少接收人或有效 ID"));
         return;
     }
+    sendOnlineElement(cleanPeerId, activityData(signal), std::move(completion));
+}
+
+void TimSdkRemoteIMClient::sendFriendSessionInput(const QString& peer, const QJsonObject& frame,
+                                                RemoteIMCompletion completion) {
+    auto envelope = frame;
+    envelope.insert("namespace", "maichat-friend-session");
+    envelope.insert("version", 1);
+    const auto bytes = QJsonDocument(envelope).toJson(QJsonDocument::Compact);
+    if (!connected_ || peer.isEmpty() || peer == currentUserId_ || bytes.size() > 8192) {
+        if (completion) completion(false, QStringLiteral("请检查连接或缩短消息后重试"));
+        return;
+    }
+    sendOnlineElement(peer, QString::fromUtf8(bytes), std::move(completion));
+}
+
+void TimSdkRemoteIMClient::sendOnlineElement(const QString& cleanPeerId, const QString& data,
+                                           RemoteIMCompletion completion) {
     QJsonObject elem;
     elem[QStringLiteral("elem_type")] = kElemCustom;
-    elem[QStringLiteral("custom_elem_data")] = activityData(signal);
+    elem[QStringLiteral("custom_elem_data")] = data;
     elem[QStringLiteral("custom_elem_desc")] = QString();
     elem[QStringLiteral("custom_elem_ext")] = QString();
     QJsonObject message;
@@ -1799,6 +1817,22 @@ void TimSdkRemoteIMClient::handleIncomingMessage(const QJsonObject& message) {
     };
 
     const QJsonArray elems = message.value(QStringLiteral("message_elem_array")).toArray();
+    // Match only a single live C2C custom element. The authenticated SDK
+    // sender is authoritative. History, groups and plain text never dispatch.
+    if (elems.size() == 1 && elems.first().toObject().value("elem_type").toInt() == kElemCustom &&
+        message.value("message_conv_type").toInt() == kConversationTypeC2C) {
+        const auto bytes = elems.first().toObject().value("custom_elem_data").toString().toUtf8();
+        if (bytes.size() <= 8192 && bytes.contains("maichat-friend-session")) {
+            const auto frame = QJsonDocument::fromJson(bytes).object();
+            if (frame["namespace"] == "maichat-friend-session") {
+                const auto sender = message.value("message_sender").toString();
+                if (frame["version"].toInt() == 1 && !sender.isEmpty() && sender != currentUserId_ &&
+                    sender == message.value("message_conv_id").toString())
+                    emit friendSessionInputReceived(sender, frame);
+                return;
+            }
+        }
+    }
     QList<RemoteIMMessage> toolFrames;
     for (int index = 0; index < elems.size(); ++index) {
         const auto elem = elems.at(index).toObject();

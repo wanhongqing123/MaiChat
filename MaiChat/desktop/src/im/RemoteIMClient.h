@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QList>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <functional>
@@ -123,6 +124,11 @@ public:
         if (completion) completion(false, QStringLiteral("当前 IM 客户端不支持好友申请"));
     }
     virtual void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) = 0;
+    // Only a dedicated online custom element may carry a session input.
+    // Older clients must not fall back to sending a normal chat message.
+    virtual void sendFriendSessionInput(const QString&, const QJsonObject&, RemoteIMCompletion completion) {
+        if (completion) completion(false, QStringLiteral("当前客户端不支持好友会话"));
+    }
     virtual void sendActivity(const QString& peerId, const RemoteIMActivitySignal& signal,
                               RemoteIMCompletion completion) {
         Q_UNUSED(peerId);
@@ -281,6 +287,7 @@ signals:
     // Captured at raw SDK callback ingress, before queued Main parsing. A batch
     // completes only after every supported element's metadata signal returned.
     void liveMetadataBatchFinished(quint64 sequence, bool parsed, quint64 rawGeneration = 0);
+    void friendSessionInputReceived(const QString& peer, const QJsonObject& frame);
     void activityReceived(const QString& fromUserId, const RemoteIMActivitySignal& signal);
     void incomingText(const QString& fromUserId, const QString& text);
     void incomingImage(const QString& fromUserId, const QString& localPath, int width, int height, qint64 sizeBytes);

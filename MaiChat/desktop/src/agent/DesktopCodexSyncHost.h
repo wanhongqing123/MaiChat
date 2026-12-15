@@ -29,6 +29,8 @@ public:
     void publishPresence();
     void disconnected();
     void handle(const QJsonObject& envelope);
+    void submitFriendText(const QString& room, const QString& ticket, const QString& text,
+                          std::function<void(bool)> receipt);
     QString share(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
     void unshare(const QString& room);
     bool isShared(const QString& room) const { return shared_.contains(room); }
@@ -70,6 +72,7 @@ private:
         QString quote;
         QString preview;
         QString cursor;
+        std::function<void(bool)> friendReceipt;
     };
     struct Result {
         QByteArray fingerprint;

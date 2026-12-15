@@ -119,6 +119,7 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     // after reconnect, or consume its in-flight live-tool protection.
     latestRemoteHistoryRequests_.clear();
     localLoginSession_.clear();
+    friendSessionsAvailable_ = false;
     pendingAttachmentCleanupRooms_.clear();
     initiallyPublishedSessions_.clear();
     publishedMessageDigests_.clear();
@@ -255,6 +256,47 @@ QJsonObject DesktopSessionSyncCoordinator::matchingDevice(const QJsonObject& dev
             return entry;
     }
     return {};
+}
+
+void DesktopSessionSyncCoordinator::friendRequest(const QString& peer, QJsonObject body, Completion done) {
+    // Do not send an unknown operation to an older Sync server: it would close
+    // the entire device channel. A new login must advertise support again.
+    if (!started_ || !connected_ || !friendSessionsAvailable_ || localLoginSession_.isEmpty() ||
+        peer.isEmpty() || peer == conversationAccount_ || !conversationCurrent_ || !conversationCurrent_())
+        return done({}, tr("当前设备的好友会话服务尚未就绪"));
+    body.insert("peer_im_id", peer);
+    const auto epoch = publishEpoch_;
+    const auto login = localLoginSession_;
+    const auto owner = conversationAccount_;
+    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    requester_("session-sync/friend-session", "POST", body,
+               [guard, epoch, login, owner, done = std::move(done)](const QJsonObject& value, const QString& error) {
+        if (!guard || epoch != guard->publishEpoch_ || login != guard->localLoginSession_ ||
+            owner != guard->conversationAccount_ || !guard->conversationCurrent_ || !guard->conversationCurrent_())
+            return done({}, tr("账号或连接已变化"));
+        done(value, error);
+    });
+}
+
+void DesktopSessionSyncCoordinator::receiveFriendInput(const QString& peer, const QJsonObject& frame) {
+    const auto ticket = frame["ticket"].toString();
+    const auto room = frame["room"].toString();
+    const auto text = frame["text"].toString();
+    static const QRegularExpression roomFormat(QStringLiteral("^[0-9a-f]{64}$"));
+    if (!codex_ || !friendSessionsAvailable_ || frame["slot"].toString() != localRoom({}).slot ||
+        !roomFormat.match(room).hasMatch() || ticket.size() != 36 || QUuid(ticket).isNull() ||
+        text.trimmed().isEmpty() || text.toUtf8().size() > 4096) return;
+    const auto digest = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    QPointer<DesktopCodexSyncHost> host(codex_.get());
+    friendRequest(peer, {{"action","claim"},{"ticket",ticket},{"room",room},{"sha256",digest}},
+        [guard,host,peer,room,ticket,text](const QJsonObject& result, const QString& error) {
+            if (!guard || !host || !error.isEmpty() || result["session_id"].toString().isEmpty()) return;
+            host->submitFriendText(result["session_id"].toString(), ticket, text, [guard,peer,room,ticket](bool accepted) {
+                if (guard) guard->friendRequest(peer, {{"action","receipt"},{"room",room},
+                    {"ticket",ticket},{"accepted",accepted}}, [](const auto&, const auto&) {});
+            });
+        });
 }
 
 void DesktopSessionSyncCoordinator::requestRemoteHistory(const QJsonObject& session, const QString& before, int limit,
@@ -510,6 +552,7 @@ void DesktopSessionSyncCoordinator::publishPresence() {
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
+                   friendSessionsAvailable_ = response["friend_sessions"].toBool();
                    QSet<QString> currentIds;
                    for (const QJsonValue& value : sessions) {
                        const QString id = value.toObject().value(QStringLiteral("id")).toString();

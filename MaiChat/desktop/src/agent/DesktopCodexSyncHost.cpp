@@ -303,7 +303,7 @@ void DesktopCodexSyncHost::publishPresence() {
     const auto epoch = sync_.publishEpoch_;
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/presence", "POST",
-        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}},
+        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"friend_input", true}},
         [guard, ids, sessions, epoch](const QJsonObject& response, const QString& error) {
             if (!guard || guard->sync_.publishEpoch_ != epoch) return;
             auto& self = *guard;
@@ -312,6 +312,7 @@ void DesktopCodexSyncHost::publishPresence() {
             const auto login = response.value("login_session_id").toString();
             if (error.isEmpty() && validId(login)) {
                 self.sync_.localLoginSession_ = login;
+                self.sync_.friendSessionsAvailable_ = response["friend_sessions"].toBool();
                 self.listed_ = ids;
                 for (const auto& item : sessions) {
                     const auto id = item.toObject().value("id").toString();
@@ -412,6 +413,32 @@ void DesktopCodexSyncHost::flush() {
                                    {"permissions", permissions}, {"questions", questions}});
     }
     if (!dirtyRooms_.isEmpty()) flushTimer_.start(100);
+}
+
+// Accept only server-resolved, single-use text. No friend can select an
+// operation, supply attachments or answer a permission request through IM.
+void DesktopCodexSyncHost::submitFriendText(const QString& room, const QString& ticket, const QString& body,
+                                            std::function<void(bool)> receipt) {
+    if (!valid() || !listed_.contains(room) || !rooms_.contains(room) || !rooms_[room].turn.isEmpty() ||
+        pending_.size() >= 64 || body.trimmed().isEmpty() || body.toUtf8().size() > 4096 ||
+        (room.startsWith("hcx_") ? !canShare() || !shared_.contains(room) : !ownerActive()))
+        return receipt(false);
+    for (const auto& command : std::as_const(pending_))
+        if (command.room == room) return receipt(false);
+    const auto id = nextRequest();
+    Command command;
+    command.room = room;
+    command.login = sync_.localLoginSession_;
+    command.resuming = !shared_.contains(room) && !rooms_[room].opened;
+    command.envelope = {{"payload", QJsonObject{{"requestId", ticket}, {"action", "prompt"}}}};
+    command.operation = {{"command", "send"}, {"request_id", id}, {"thread_id", room},
+                         {"text", body}, {"idle_only", true}};
+    command.friendReceipt = std::move(receipt);
+    pending_.insert(id, command);
+    dispatchCommand(id);
+    QTimer::singleShot(30000, this, [this, id] {
+        if (pending_.contains(id)) finish(id, failure(tr("未收到会话回执")));
+    });
 }
 
 void DesktopCodexSyncHost::handle(const QJsonObject& envelope) {
@@ -603,6 +630,11 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
     if (auto share=shared_.value(command.room)) {
         const auto input=command.envelope.value("payload").toObject().value("requestId").toString();
         if(share->inputs.value(input)==id) share->inputs.remove(input);
+    }
+    if (command.friendReceipt) {
+        if (valid() && !command.login.isEmpty() && command.login == sync_.localLoginSession_)
+            command.friendReceipt(result["ok"].toBool() && !result["user_message_id"].toString().isEmpty());
+        return;
     }
     if (command.key.isEmpty()) return;
     results_.insert(command.key, {command.fingerprint, result});

@@ -459,3 +459,92 @@ test('WebSocket refreshes its bearer without dropping the device connection', as
     }
   }
 });
+
+test('friend access is directional, revocable and bound to one IM input and login', async () => {
+  const { openStore } = require('./store');
+  const { createFriendService } = require('./friends');
+  const accounts = openStore(':memory:');
+  const db = openSessionSyncStore(':memory:');
+  let time = Date.now();
+  const now = () => time;
+  const friends = createFriendService({db:accounts, now});
+  const users = ['alice','bob','eve'];
+  for (const user of users)
+    accounts.prepare('INSERT INTO users(id,account_id,im_user_id,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run(user, user+'Account',user+'IM',now(),now());
+  const add = () => accounts.prepare('INSERT INTO friendships VALUES(?,?,?)').run('alice','bob',now());
+  add();
+  const who = h => h.authorization.slice(7);
+  const authorize = async h => ({accountId:who(h)+'Account',slot:'mac',loginSessionId:who(h)+'Login'});
+  const friendAccess = async (h,body) => {
+    const user = who(h);
+    const res = friends.handle('POST','/v1/friends/session-access',body,{user_id:user,account_id:user+'Account'});
+    return res.statusCode === 200 ? res.body : null;
+  };
+  const service = createSessionSyncService({db, authorize, friendAccess, now});
+  const server = createServer(service,authorize);
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const url = `ws://127.0.0.1:${server.address().port}/v1/session-sync/ws`;
+  const clients = users.map(u => connected(url,u));
+  const [a,b,e] = clients;
+  let n=0;
+  const op = (c,action,extra={}) => c.request(String(++n),'friend-session',
+    {action,peer_im_id:c===a?'bobIM':'aliceIM',...extra});
+  try {
+    await Promise.all(clients.map(c => once(c.socket,'open')));
+    const sessions = ['first','second'].map((id,i)=>({id,title:'Conversation '+i,updated_at:now()-i}));
+    for (const c of clients) {
+      const presence = await c.request('start','presence',{device_id:'desktop',name:'Desk',
+        sessions:c===a?sessions:[],friend_input:true});
+      assert.equal(presence.body.friend_sessions,true);
+    }
+    const posted = await a.request('write','publish',{session_id:'first',messages:[
+      {id:'msg1',role:'assistant',parts:[{kind:'text',text:'display'},{kind:'tool',input:'private'}]},
+      {id:'msg2',role:'system',parts:[{kind:'text',text:'private'}]}],permissions:[{id:'private'}]});
+    assert.equal(posted.status,200);
+    assert.deepEqual((await op(b,'catalog')).body.sessions,[]);
+    assert.equal((await op(e,'grant')).status,404);
+    assert.equal((await op(a,'grant')).body.sharing,true);
+    assert.equal((await op(a,'catalog')).body.allowed,false);
+    assert.equal((await b.request('own','catalog')).body.sessions.length,0);
+    const catalog = (await op(b,'catalog')).body;
+    assert.equal(catalog.sessions.length,2);
+    const {room,writable} = catalog.sessions[0];
+    assert.equal(writable,true);
+    assert.ok(!JSON.stringify(catalog).includes('aliceLogin'));
+    assert.equal((await op(b,'history',{room:'first'})).status,404);
+    const history = await op(b,'history',{room});
+    assert.deepEqual(history.body.messages,[{id:'msg1',role:'assistant',text:'display'}]);
+    assert.ok(!JSON.stringify(history).includes('private'));
+    assert.equal((await op(e,'history',{room})).status,404);
+    const sha256 = 'd'.repeat(64);
+    const prepare = async () => (await op(b,'prepare',{room,sha256})).body.ticket;
+    const ticket = await prepare();
+    const input = {room,ticket,sha256};
+    assert.equal((await op(a,'claim',{...input,sha256:'b'.repeat(64)})).status,409);
+    assert.equal((await op(a,'claim',{...input,room:catalog.sessions[1].room})).status,409);
+    assert.equal((await op(a,'claim',input)).body.session_id,'first');
+    assert.equal((await op(a,'claim',input)).status,409);
+    assert.equal((await op(b,'result',input)).body.state,'claimed');
+    assert.equal((await op(a,'receipt',{...input,accepted:true})).status,200);
+    assert.equal((await op(b,'result',input)).body.state,'accepted');
+    const pending = await prepare();
+    await op(a,'revoke');
+    assert.equal((await op(b,'history',{room})).status,404);
+    await op(a,'grant');
+    assert.equal((await op(a,'claim',{...input,ticket:pending})).status,404);
+    const newRoom = (await op(b,'catalog')).body.sessions[0].room;
+    assert.notEqual(newRoom,room);
+    const fresh = (await op(b,'prepare',{room:newRoom,sha256})).body.ticket;
+    time+=61000;
+    assert.equal((await op(a,'claim',{room:newRoom,sha256,ticket:fresh})).status,409);
+    assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
+    add();
+    assert.equal((await op(b,'catalog')).body.allowed,false);
+  } finally {
+    await Promise.all(clients.map(c => {const closed=once(c.socket,'close');c.socket.terminate();return closed;}));
+    await new Promise(resolve => server.close(resolve));
+    await new Promise(resolve => setTimeout(resolve,20));
+    db.close(); accounts.close();
+  }
+});

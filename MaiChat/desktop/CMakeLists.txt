@@ -592,6 +592,8 @@ add_library(remote_im_desktop_ui
   src/ui/LoginDialog.cpp
   src/ui/MainWindow.h
   src/ui/MainWindow.cpp
+  src/ui/FriendSessionsDialog.cpp
+  src/ui/FriendSessionsDialog.h
   src/connector/HostCodexPage.h
   src/connector/HostCodexPage.cpp
   src/MaiChatTools/DesktopRemoteSessionTools.h

@@ -17,6 +17,7 @@
 namespace {
 
 QString requestOperation(const QString& path, const QByteArray& method) {
+    if (method == "POST" && path == "session-sync/friend-session") return "friend-session";
     if (method == "POST" && path == QStringLiteral("session-sync/presence")) return QStringLiteral("presence");
     if (method == "POST" && path == QStringLiteral("session-sync/send")) return QStringLiteral("send");
     if (method == "POST" && path == QStringLiteral("session-sync/ack")) return QStringLiteral("ack");

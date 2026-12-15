@@ -33,6 +33,7 @@
 #include <QStyleOptionSlider>
 #include <QLayout>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QMessageBox>
 #include <QMenu>
 #include <QPushButton>
@@ -365,6 +366,7 @@ private slots:
     void windowsWindowShadowSeparatesTheOwnedBackdrop();
     void conversationSidebarUsesLighterBackground();
     void chatTitleCentersInPaneWithRemoteActions();
+    void friendSessionsOpenFromTitleAndStaySeparate();
     void conversationPreviewUsesPlainMarkdown_data();
     void conversationPreviewUsesPlainMarkdown();
     void composerUsesEmbeddedIconSendAction();
@@ -2029,6 +2031,76 @@ void MainWindowLayoutTest::windowsCaptionPreservesNativeWindowActions() {
 #else
     QSKIP("Windows custom caption; other platforms retain their native title bar.");
 #endif
+}
+
+void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
+    auto client = std::make_unique<FakeRemoteIMClient>();
+    auto* im = client.get();
+    RemoteIMApplication app("viewer", std::move(client));
+    app.addContact("peer", QStringLiteral("测试好友"));
+    app.connectToService(123, "owned-test");
+    QTRY_VERIFY(app.connectionReady());
+    im->emitIncomingText("peer", QStringLiteral("普通私聊"));
+    app.selectPeer("peer");
+    AgentController controller(AgentController::ModelConfig{}, QString());
+    bool sharing = true;
+    bool revoked = false;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/presence")
+                return done({{"login_session_id","viewer-login"},{"friend_sessions",true}}, {});
+            if (path != "session-sync/friend-session") return done({}, {});
+            QCOMPARE(body["peer_im_id"].toString(), QString("peer"));
+            const auto action = body["action"].toString();
+            if (action == "revoke") sharing = false;
+            if (action == "catalog" || action == "revoke") {
+                QJsonArray rows{
+                    QJsonObject{{"room","A"},{"device","Mac"},{"title",QStringLiteral("项目讨论")},{"writable",true}},
+                    QJsonObject{{"room","B"},{"device","Windows"},{"title",QStringLiteral("开发笔记")},{"writable",false}}};
+                return done({{"sharing",sharing},{"allowed",true},{"sessions",rows}}, {});
+            }
+            if (action == "history") {
+                if (revoked) return done({}, QStringLiteral("已撤销"));
+                const auto text = body["room"]=="A" ? QStringLiteral("构建已经完成。") : QStringLiteral("开发记录");
+                return done({{"messages",QJsonArray{QJsonObject{{"id","1"},{"role","assistant"},{"text",text}}}}}, {});
+            }
+            QFAIL("unexpected command");
+        }, [&] { return &controller; }, nullptr, "viewer-device","Test");
+    MainWindow window(app);
+    window.setSessionSyncCoordinator(&sync);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    sync.start();
+    sync.connectionReady();
+    auto* title = window.findChild<QLabel*>("chatTitle");
+    QVERIFY(title && title->isVisible());
+    QTest::mouseClick(title, Qt::LeftButton);
+    auto* dialog = window.findChild<QDialog*>("friendSessions");
+    QVERIFY(dialog && dialog->isVisible());
+    auto* list = dialog->findChild<QListWidget*>("friendSessionList");
+    auto* history = dialog->findChild<QPlainTextEdit*>("friendSessionHistory");
+    auto* input = dialog->findChild<QLineEdit*>("friendSessionInput");
+    auto* share = dialog->findChild<QPushButton*>("friendSessionShare");
+    QVERIFY(list && history && input && share);
+    QTRY_COMPARE(list->count(),2);
+    QTRY_VERIFY(history->toPlainText().contains(QStringLiteral("构建已经完成")));
+    input->setText(QStringLiteral("这条草稿只属于项目讨论"));
+    list->setCurrentRow(1);
+    QVERIFY(input->text().isEmpty() && !input->isEnabled());
+    list->setCurrentRow(0);
+    QCOMPARE(input->text(),QStringLiteral("这条草稿只属于项目讨论"));
+    share->click();
+    QVERIFY(!sharing);
+    if (const auto file = qEnvironmentVariable("MAICHAT_FRIEND_VIEW_CAPTURE"); !file.isEmpty()) {
+        QTest::qWait(100);
+        QVERIFY(dialog->grab().save(file));
+    }
+    revoked = true;
+    list->setCurrentRow(1);
+    QTRY_VERIFY(history->toPlainText().isEmpty() && !input->isEnabled());
+    QVERIFY(im->lastText().isEmpty());
+    dialog->close();
+    window.setSessionSyncCoordinator(nullptr);
 }
 
 void MainWindowLayoutTest::chatTitleCentersInPaneWithRemoteActions() {

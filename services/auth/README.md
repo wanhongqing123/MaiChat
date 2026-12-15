@@ -724,3 +724,13 @@ TRTC 身份为 `rd_` 加上 SHA256(`maichat-remote-v2` + NUL + 已认证 IM User
 过期或身份不匹配时不回退到账号级邀请或错误的 IM 签名。
 2026-11-27 已按窄部署流程上线该接口与独立 helper；Auth/Sync 保持健康，未改变签名环境或数据库 schema。
 线上源码摘要、未授权 401 与合成签发逻辑已核对；真实账号认证签发及完整跨设备进房仍需独立联调，不能以健康检查代替。
+
+### 好友会话
+
+桌面首版位于 v6.0.1 之后。部署顺序为账号服务、Session Sync（含 `friend-sessions.js`）、支持此功能的桌面端。现有同账号目录、历史与命令接口保持隔离。旧同步服务未在 presence 回执声明 `friend_sessions` 时，桌面端不会向它发送新操作。
+
+- 账号服务的 `POST /v1/friends/session-access` 要求有效登录。用 `peer_im_id` 定位已接受的好友，`action` 可取 `status`、`grant`、`revoke`。只允许登录用户授予对方访问自己的权限。授权覆盖账号当前及后续已发布的会话。双向共享需要双方分别授权。好友关系删除时级联撤销，重新添加不会恢复旧授权。
+- WSS 的 `friend-session` 操作每次核查好友与重授权代次。`catalog` 仅返回发布目录里的标题、设备、忙闲状态和不透明房间编号，最多每个设备 200 条。`history` 按 `before` 回读，每次扫描 8 条记录，只返回用户和助手文字，不返回工具字段、附件地址、审批或问答句柄。普通聊天、尚未同步的本地会话和未共享的外部连接器会话不会自动进入目录。
+- `prepare` 为在线且空闲的接收端签发一次性票据。正文以 UTF-8 计算 SHA-256，最多 4096 字节。专用 IM 单聊自定义帧包含 `namespace=maichat-friend-session`、`version=1`、`room`、`slot`、`ticket` 和 `text`。接收端以 SDK 发件人向 WSS 发起 `claim`，服务端核对双方、设备登录、房间、授权和摘要。成功后返回本机目标 ID，接收端只提交文字。普通 IM 文本不会进入此路径。
+- `receipt` 和 `result` 分别提交和读取目标会话接收状态。接收后任务仍可能失败或等待本机审批。撤销不会取消已受理任务。票据仅保留于单个同步进程内，60 秒过期，重启失效。网络结果不明确时不自动重发。首版不支持跨实例票据或离线排队。
+- 验证使用 `node --test account-friends.test.js session-sync*.test.js` 及桌面 `run_connector_session_sync.cjs`。后者模拟 IM 交付，使用真实本地 WSS 与隔离连接器。

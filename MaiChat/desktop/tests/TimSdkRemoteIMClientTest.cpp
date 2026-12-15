@@ -292,6 +292,7 @@ private slots:
     void staleInitialProfileCannotReplaceNewAvatar_data();
     void staleInitialProfileCannotReplaceNewAvatar();
     void activityUsesOnlineCustomTransportWithoutHistory();
+    void friendSessionUsesDedicatedLiveElements();
     void connectsThroughSdkAndSendsTextAndImage();
     void sendsApprovalDecisionAsV2CloudInteraction();
     void sendsMachineApprovalRequestAndResolutionAsV2CloudInteractions();
@@ -499,6 +500,35 @@ void TimSdkRemoteIMClientTest::staleInitialProfileCannotReplaceNewAvatar() {
     const int before = profiles.size();
     stale(0, {}, QString::fromUtf8(QJsonDocument(push).toJson(QJsonDocument::Compact)));
     QCOMPARE(profiles.size(), before);
+}
+
+void TimSdkRemoteIMClientTest::friendSessionUsesDedicatedLiveElements() {
+    auto api = std::make_unique<FakeTimSdkApi>();
+    auto* fake = api.get();
+    TimSdkRemoteIMClient client(std::move(api));
+    client.connectToService(123456, "owner", "test-sig", {});
+    QSignalSpy received(&client, &RemoteIMClient::friendSessionInputReceived);
+    client.sendFriendSessionInput("peer", {{"ticket","owned-ticket"},{"text","owned"}}, {});
+    auto wire = QJsonDocument::fromJson(fake->lastJsonMessage.toUtf8()).object();
+    QVERIFY(wire["message_is_online_msg"].toBool());
+    QVERIFY(wire["message_is_excluded_from_unread_count"].toBool());
+    wire["message_conv_type"] = 1;
+    wire["message_sender"] = "peer";
+    wire["message_conv_id"] = "peer";
+    const auto deliver = [&] { fake->emitPayload(QString::fromUtf8(QJsonDocument(QJsonArray{wire}).toJson())); };
+    deliver();
+    QCOMPARE(received.size(), 1);
+    QCOMPARE(received.first().first().toString(), "peer");
+    wire["message_conv_id"] = "other";
+    deliver();
+    wire["message_conv_id"] = "peer";
+    wire["message_is_from_self"] = true;
+    deliver();
+    wire["message_is_from_self"] = false;
+    const auto text = firstElement(fake->lastJsonMessage).value("custom_elem_data").toString();
+    wire["message_elem_array"] = QJsonArray{QJsonObject{{"elem_type",0},{"text_elem_content",text}}};
+    deliver();
+    QCOMPARE(received.size(), 1);
 }
 
 // 临时活动状态走在线自定义消息，不落入历史，也不能污染普通消息列表。

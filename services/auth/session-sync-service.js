@@ -2,6 +2,7 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 const nodePath = require('node:path');
+const { friendSessions } = require('./friend-sessions');
 
 const DEVICE_SLOTS = new Set(['ios_phone', 'android_phone', 'tablet', 'mac', 'windows']);
 const ONLINE_TIMEOUT_MS = 45_000;
@@ -120,7 +121,7 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, now = Date.now }) {
+function createSessionSyncService({ db, authorize, friendAccess, now = Date.now }) {
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
   const mailboxes = new Map();
@@ -163,7 +164,9 @@ function createSessionSyncService({ db, authorize, now = Date.now }) {
       if (!catalogListeners.size) catalogs.delete(principal.accountId);
     };
   }
+  const friends = friendSessions({db, access:friendAccess, now, current:isCurrent, onlineMs:ONLINE_TIMEOUT_MS});
   function markDisconnected(principal) {
+    friends.presence(principal, false);
     db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
       WHERE account_id=? AND to_slot=? AND to_login_session_id=?
         AND kind='event' AND acked_at IS NULL`).run(
@@ -403,6 +406,8 @@ function createSessionSyncService({ db, authorize, now = Date.now }) {
       if (image.expires_at <= now()) return reply(410,{error:'Image expired',error_code:'image_expired'});
       return image.state === 'ready' ? reply(200,{ok:true}) : reply(404,{error:'Session image not found'});
     }
+    if (method === 'POST' && url.pathname === '/v1/session-sync/friend-session')
+      return friends.handle(principal, headers, body);
     if (method === 'POST' && url.pathname === '/v1/session-sync/presence') {
       if (!validId(body.device_id, 64) || !validTitle(body.name) ||
           !body.name || !Array.isArray(body.sessions) ||
@@ -419,8 +424,12 @@ function createSessionSyncService({ db, authorize, now = Date.now }) {
       const previousLogin = updatePresence(principal, body);
       if (previousLogin && previousLogin !== principal.loginSessionId)
         wake(principal.accountId, principal.slot, previousLogin);
+      if (previousLogin && previousLogin !== principal.loginSessionId)
+        friends.presence({...principal,loginSessionId:previousLogin}, false);
+      friends.presence(principal, body.friend_input === true);
       publishCatalog(principal.accountId);
-      return reply(200, { online: true, login_session_id: principal.loginSessionId });
+      return reply(200, { online: true, login_session_id: principal.loginSessionId,
+        ...(friendAccess ? {friend_sessions:true} : {}) });
     }
     if (method === 'GET' && url.pathname === '/v1/session-sync/sessions') {
       const devices = db.prepare(`SELECT slot AS device_slot,name AS device_name,

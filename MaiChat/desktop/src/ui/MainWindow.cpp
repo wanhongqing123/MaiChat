@@ -4,6 +4,7 @@
 #include "ui/UiPalette.h"
 #include "connector/HostCodexPage.h"
 #include "ui/MainWindow.h"
+#include "ui/FriendSessionsDialog.h"
 #include "MaiCodexCredentialBridge.h"
 #include "ui/MessageContextMenu.h"
 #include "ui/ConversationHistoryTrigger.h"
@@ -1555,6 +1556,14 @@ MainWindow::MainWindow(
           updatePerformanceContext);
   connect(&app_, &RemoteIMApplication::connectionChanged, this,
           updatePerformanceContext);
+  // Only authenticated direct custom messages can request a friend input.
+  // The owner will resolve the ticket with Sync before touching a session.
+  connect(&app_.client(), &RemoteIMClient::friendSessionInputReceived, this,
+          [this](const QString& peer, const QJsonObject& frame) {
+    if (sessionSync_ && !accountDisconnectPending_ && app_.connectionReady() &&
+        app_.acceptedFriendsReady() && app_.isAcceptedFriend(peer))
+      sessionSync_->receiveFriendInput(peer, frame);
+  });
   auto *performanceTimer = new QTimer(this);
   performanceTimer->setInterval(250);
   auto clock = std::make_shared<QElapsedTimer>();
@@ -1855,6 +1864,23 @@ void MainWindow::setLogoutHandler(std::function<void()> handler) {
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == titleLabel_ &&
+      ((event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton &&
+        titleLabel_->rect().contains(static_cast<QMouseEvent*>(event)->position().toPoint())) ||
+       (event->type() == QEvent::KeyPress &&
+        (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Return ||
+         static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space)))) {
+    const auto peer = app_.chatState().selectedPeerId();
+    if (peer.isEmpty()) return false;
+    if (!sessionSync_ || accountDisconnectPending_ || !app_.connectionReady() ||
+        !app_.acceptedFriendsReady() || !app_.isAcceptedFriend(peer)) {
+      showToast(tr("请先连接账号并确认好友关系"), 13, 2500);
+      return true;
+    }
+    showFriendSessions(this, app_, *sessionSync_, peer, contactName(peer));
+    return true;
+  }
 #ifdef Q_OS_WIN
   if (windowCaptionControls_ && (event->type() == QEvent::Resize ||
       event->type() == QEvent::Move || event->type() == QEvent::LayoutRequest ||
@@ -2269,6 +2295,10 @@ void MainWindow::buildUi() {
   headerLayout->setColumnStretch(1, 1);
   titleLabel_ = new ChatTitleLabel(header);
   titleLabel_->setObjectName(QStringLiteral("chatTitle"));
+  titleLabel_->setToolTip(tr("好友会话"));
+  titleLabel_->setCursor(Qt::PointingHandCursor);
+  titleLabel_->setFocusPolicy(Qt::StrongFocus);
+  titleLabel_->installEventFilter(this);
   headerLayout->addWidget(titleLabel_, 0, 1);
   auto *headerActions = new QHBoxLayout;
   headerActions->setSpacing(UiZoom::s(12));

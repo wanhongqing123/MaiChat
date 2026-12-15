@@ -19,8 +19,10 @@ async function main() {
   const executable = name => path.join(bin, name + (win ? '.exe' : ''))
   const owner = randomUUID()
   const phone = randomUUID()
+  const visitor = randomUUID()
   const principals = new Map([
     [owner, { accountId: 'owned', slot: win ? 'windows' : 'mac', loginSessionId: 'desktop-login' }],
+    [visitor, { accountId: 'visitor', slot: 'windows', loginSessionId: 'visitor-login' }],
     [phone, { accountId: 'owned', slot: 'ios_phone', loginSessionId: 'phone-login' }]
   ])
   const authorize = async headers => principals.get(headers.authorization?.slice(7)) || null
@@ -35,7 +37,17 @@ async function main() {
     const cert = fs.readFileSync(certificate)
     db = openSessionSyncStore(':memory:')
     server = https.createServer({ key, cert })
-    attachWebSocket(server, createSessionSyncService({ db, authorize }), authorize)
+    // Isolated friend authority. The auth service has its own friendship tests.
+    const grant = randomUUID()
+    const friendAccess = async (headers, body) => {
+      const principal = await authorize(headers)
+      if (principal.accountId === 'visitor' && body.peer_im_id === 'owner-im')
+        return {account:'visitor',peer:'owned',incoming:grant}
+      if (principal.accountId === 'owned' && body.peer_im_id === 'visitor-im')
+        return {account:'owned',peer:'visitor',outgoing:grant}
+      return null
+    }
+    attachWebSocket(server, createSessionSyncService({ db, authorize, friendAccess }), authorize)
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const url = 'wss://127.0.0.1:' + server.address().port + '/v1/session-sync/ws'
@@ -52,7 +64,7 @@ async function main() {
       ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
       { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
     const done = once(child, 'close')
-    child.stdin.end(JSON.stringify({ url, owner, phone, ca: cert.toString('base64') }) + '\n')
+    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
   } finally {

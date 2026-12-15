@@ -15,6 +15,7 @@
 #include "storage/LocalMessageDatabase.h"
 
 #include <QFile>
+#include <QCryptographicHash>
 #include <QImage>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -242,6 +243,58 @@ void sharedConnectorOverWss() {
     viewer.sendRemoteCommand(room, prompt, [&](const auto&, const QString& error) { rejected = !error.isEmpty(); });
     QVERIFY(rejected);
     QVERIFY(local->capabilities().send);
+
+    // The friend has a separate account and can only address the opaque
+    // published room. Simulate delivery twice at the IM transport boundary.
+    DesktopSessionSyncChannel visitor(url, [&] { return config["visitor"].toString(); }, nullptr, ca);
+    bool online = false;
+    visitor.setConnectedHandler([&] {
+        visitor.request("session-sync/presence", "POST",
+            {{"device_id","visitor"},{"name","Visitor"},{"sessions",QJsonArray{}}},
+            [&](const auto&,const QString& error) { online = error.isEmpty(); });
+    });
+    visitor.start();
+    QTRY_VERIFY_WITH_TIMEOUT(online, 10000);
+    host.selectThread("second-thread");
+    QTRY_VERIFY(host.session("second-thread"));
+    auto second = host.session("second-thread");
+    auto secondPort = second->port(MaiConversationSession::Access::Local);
+    int friendInputs = 0;
+    MaiConversationBinding secondBinding;
+    secondPort->open(secondBinding.activate(second->identity()), [&](const MaiConversationEvent& event) {
+        if (auto* msg = std::get_if<MaiConversationMessage>(&event.body))
+            friendInputs += msg->role == MaiConversationRole::User;
+    });
+    const auto otherRoom = sync.shareConversation(second, "Friend project");
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.remoteSessions().size(), 1, 10000);
+    QJsonObject panel;
+    auto query = [&](QJsonObject data) {
+        panel = {};
+        data.insert("peer_im_id", "owner-im");
+        visitor.request("session-sync/friend-session","POST",data,[&](const QJsonObject& r,const QString& error) {
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            panel = r;
+        });
+    };
+    query({{"action","catalog"}});
+    QTRY_COMPARE(panel["sessions"].toArray().size(), 1);
+    const auto selected = panel["sessions"].toArray().first().toObject();
+    QVERIFY(selected["writable"].toBool() && selected["room"].toString() != otherRoom);
+    const QString value = "friend input";
+    const auto sha = QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
+    query({{"action","prepare"},{"room",selected["room"]},{"sha256",sha}});
+    QTRY_VERIFY(!panel["ticket"].toString().isEmpty());
+    const QJsonObject frame{{"room",selected["room"]},{"ticket",panel["ticket"]},{"slot",panel["slot"]},{"text",value}};
+    sync.receiveFriendInput("visitor-im", frame);
+    sync.receiveFriendInput("visitor-im", frame);
+    QTRY_COMPARE_WITH_TIMEOUT(friendInputs, 1, 10000);
+    QTest::qWait(300);
+    query({{"action","result"},{"room",selected["room"]},{"ticket",frame["ticket"]}});
+    QTRY_COMPARE(panel["state"].toString(),QString("accepted"));
+    QCOMPARE(friendInputs,1);
+    QCOMPARE(inputs,1);
+    sync.unshareConversation(otherRoom);
+    secondPort->close();
     host.disconnectHost();
     // Let the connector retire its pipe before the Qt event loop exits.
     QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);

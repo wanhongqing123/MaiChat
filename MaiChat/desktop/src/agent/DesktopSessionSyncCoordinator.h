@@ -60,6 +60,9 @@ public:
     void setDeviceHandler(DeviceHandler handler);
     void setPayloadHandler(PayloadHandler handler);
     void setAttachmentAccessProvider(AttachmentAccessProvider provider);
+    // Dedicated operation. Friend requests never enter the same-account mailbox.
+    void friendRequest(const QString& peer, QJsonObject body, Completion completion);
+    void receiveFriendInput(const QString& peer, const QJsonObject& frame);
     void requestRemoteHistory(const QJsonObject& session, const QString& before, int limit, Completion completion);
     void sendRemoteCommand(const QJsonObject& session, const QJsonObject& payload, Completion completion);
     void sendRemoteLifecycle(const QJsonObject& device, const QJsonObject& payload, Completion completion);
@@ -145,6 +148,7 @@ private:
     QString deviceId_;
     QString deviceName_;
     QString localLoginSession_;
+    bool friendSessionsAvailable_ = false;
     QSet<QString> pendingSnapshotSessions_;
     // 已接收事件的原消息可能被 steer 挤出最新页；每次最多点取二十条，不全量重扫。
     QHash<QString, QSet<QString>> pendingMessageUpdates_;

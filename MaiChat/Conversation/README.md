@@ -56,17 +56,25 @@ approval and non-secret single-question replies. Friend chats no longer
 forward incoming messages to an agent or send automatic session replies.
 Existing chat records and imported history remain readable.
 
-### Future friend access
+### Desktop friend access
 
-Friend access is a proposed separate capability. Session Sync could publish
-the owner's shared session directory to an authorized friend. An explicit
-account-wide grant could include all sessions. A message sent from a selected
-session could travel over IM as a structured command with the destination
-device, opaque room ID and stable request ID. The owner must validate the
-authenticated sender and current grant before issuing a port. An ordinary
-chat message must never become a session command. Revoking a grant must
-invalidate queued commands and subscriptions. IM delivery and acceptance
-by the destination session need separate receipts.
+Click the name in a direct chat to open the friend's published session list.
+Sharing is off by default. A grant is directional and covers the owner's
+current and future published sessions. The UI warns that submitted prompts
+use the target's permissions and quota. Revocation and friendship removal
+invalidate the grant. They leave chat history and native threads intact.
+
+Session Sync handles the catalog, text history, one-time input tickets and
+receipts. Online IM custom elements carry the prompt to the target slot.
+Ordinary chat text has no execution semantics. The receiver resolves the
+opaque room and ticket using the authenticated IM sender, then submits
+only text to an idle desktop conversation using the existing host queue.
+The viewer cannot issue an approval, switch models or delete sessions.
+Permissions for tools invoked by the owner's agent remain local.
+
+The first client is desktop-only. It needs the corresponding account and
+Session Sync services. See the [service contract](../../services/auth/README.md#好友会话).
+No fallback to normal IM is allowed on an unsupported client.
 
 ### Local end-to-end regression
 
@@ -79,5 +87,5 @@ node MaiChat/desktop/tests/run_connector_session_sync.cjs "$BUILD/bin"
 ```
 
 The runner starts the repository's Session Sync service with an in-memory
-database, a loopback-only TLS listener and two disposable login slots. It
+database, a loopback-only TLS listener and three disposable logins across two accounts. It
 uses the built connector fixture and never launches the user's Codex.
