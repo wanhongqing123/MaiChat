@@ -28,9 +28,9 @@ public:
     DesktopCodexBackend* backend() const;
     void publishPresence();
     void disconnected();
-    void handle(const QJsonObject& envelope);
-    void submitFriendText(const QString& room, const QString& ticket, const QString& text,
-                          std::function<void(bool)> receipt);
+    using Receipt = std::function<void(const QJsonObject&)>;
+    // Only the coordinator may attach a callback, after a single-use claim.
+    void handle(const QJsonObject& envelope, Receipt receipt = {});
     QString share(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
     void unshare(const QString& room);
     bool isShared(const QString& room) const { return shared_.contains(room); }
@@ -39,7 +39,8 @@ private:
     // A new public room per grant prevents an old command from regaining
     // authority when the user later shares the same native thread again.
     struct Shared {
-        QString title, model, effort;
+        QString title, model, effort, policy, threadId;
+        QJsonArray models;
         qint64 updated = 0;
         std::weak_ptr<MaiConversationSession> session;
         std::shared_ptr<MaiConversationSource> port;
@@ -49,10 +50,11 @@ private:
         QHash<QString,QString> inputs;
     };
     QHash<QString,std::shared_ptr<Shared>> shared_;
+    QHash<QString,QString> sharedBySession_;
     void relayEvent(const QString& room, MaiConversationEvent event);
     void relayCommand(const QString& id);
     struct Room {
-        QString turn;
+        QString turn, policy;
         QHash<QString, MaiConversationApproval> approvals;
         QHash<QString, MaiConversationQuestion> questions;
         QMap<QString, QJsonObject> dirty;
@@ -72,7 +74,7 @@ private:
         QString quote;
         QString preview;
         QString cursor;
-        std::function<void(bool)> friendReceipt;
+        Receipt friendReceipt;
     };
     struct Result {
         QByteArray fingerprint;
@@ -110,6 +112,6 @@ private:
     QHash<QString, Command> pending_;
     QHash<QString, Result> results_;
     QQueue<QString> resultOrder_;
-    QTimer flushTimer_, historyTimer_;
+    QTimer flushTimer_, historyTimer_, directoryTimer_;
     bool publishing_ = false, refresh_ = false;
 };

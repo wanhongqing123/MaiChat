@@ -1,5 +1,6 @@
 #include "agent/DesktopSessionSyncChannel.h"
 
+#include <algorithm>
 #include <QFile>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -215,12 +216,31 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     const QJsonObject frame{
         {QStringLiteral("id"), id}, {QStringLiteral("op"), operation}, {QStringLiteral("body"), body}};
     const QByteArray bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact);
-    if (bytes.isEmpty() || bytes.size() > 96 * 1024) {
+    QList<QByteArray> packets;
+    const auto rows = body["sessions"].toArray();
+    if (operation == "presence" && (rows.size() > 200 || bytes.size() > 96 * 1024)) {
+        // A directory replaces the previous snapshot only after the last
+        // chunk arrives. Never send a truncated ordinary presence.
+        auto page = body;
+        page.remove("sessions");
+        for (int first = 0; first < rows.size(); first += 80) {
+            QJsonArray slice;
+            for (int i = first; i < rows.size() && i < first + 80; ++i) slice.append(rows.at(i));
+            page.insert("page",first);
+            page.insert("rows",slice);
+            page.insert("final",first + slice.size() == rows.size());
+            packets.append(QJsonDocument(QJsonObject{{"id",id},{"op",operation},{"body",page}})
+                               .toJson(QJsonDocument::Compact));
+        }
+    } else packets.append(bytes);
+    if (packets.isEmpty() || rows.size() > 4096 || std::any_of(packets.cbegin(), packets.cend(),
+        [](const auto& packet) { return packet.isEmpty() || packet.size() > 96 * 1024; })) {
         completion({}, QStringLiteral("设备同步请求过大"));
         return;
     }
     pending_.insert(id, std::move(completion));
-    if (!socket_->send(bytes.toStdString())) {
+    for (const auto& packet : packets) {
+        if (socket_->send(packet.toStdString())) continue;
         const Completion failed = pending_.take(id);
         failed({}, QStringLiteral("设备同步连接中断"));
         return;
@@ -228,6 +248,7 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
     const bool historyRead = body.value(QStringLiteral("kind")) == QStringLiteral("history_request");
     QTimer::singleShot(15000, this, [this, id, historyRead] {
         if (!pending_.contains(id)) return;
+        directories_.remove(id);
         const Completion expired = pending_.take(id);
         expired({}, historyRead ? QStringLiteral("会话读取超时，请稍后重试")
                                 : QStringLiteral("操作状态未知，请先查看所属设备会话记录"));
@@ -250,8 +271,30 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
     if (event != MaiSessionSyncSocket::Event::Message) return;
     const QJsonDocument document = QJsonDocument::fromJson(bytes);
     if (!document.isObject()) return;
-    const QJsonObject frame = document.object();
+    QJsonObject frame = document.object();
     const QString type = frame.value(QStringLiteral("type")).toString();
+    const QString directoryId = frame["id"].toString();
+    if (type == "directory") {
+        if (!directoryId.isEmpty() && !pending_.contains(directoryId)) return;
+        auto& rows = directories_[directoryId];
+        if (frame["offset"].toInt(-1) == 0) rows = {};
+        const auto chunk = frame["sessions"].toArray();
+        if (frame["offset"].toInt(-1) != rows.size() || chunk.size() > 500 || rows.size() >= 32768)
+            return resetConnection(tr("会话目录分页异常"));
+        for (auto row : chunk) rows.append(row);
+        return;
+    }
+    if (frame.contains("directorySize")) {
+        if (!directoryId.isEmpty() && !pending_.contains(directoryId)) return;
+        const auto rows = directories_.take(directoryId);
+        if (frame["directorySize"].toInt(-1) != rows.size()) return resetConnection(tr("会话目录不完整"));
+        if (type == "catalog") frame.insert("sessions",rows);
+        else {
+            auto body = frame["body"].toObject();
+            body.insert("sessions",rows);
+            frame.insert("body",body);
+        }
+    }
     if (type == QStringLiteral("catalog")) {
         if (catalogHandler_) catalogHandler_(frame.value(QStringLiteral("sessions")).toArray());
         if (deviceHandler_) deviceHandler_(frame.value(QStringLiteral("devices")).toArray());
@@ -283,5 +326,6 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
 void DesktopSessionSyncChannel::failPending(const QString& error) {
     const auto pending = pending_;
     pending_.clear();
+    directories_.clear();
     for (const Completion& completion : pending) completion({}, error);
 }

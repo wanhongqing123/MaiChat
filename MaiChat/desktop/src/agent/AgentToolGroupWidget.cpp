@@ -20,7 +20,7 @@ bool isShellProcessTool(const QString& tool) {
     // ssh_exec is explicitly built-in by product decision: libssh2 creates no
     // local process. curl/openssl use in-process mai_*_execute entry points;
     // other host tools, including computer, also stay built-in.
-    static const QSet<QString> tools{QStringLiteral("exec_command"), QStringLiteral("write_stdin"),
+    static const QSet<QString> tools{QStringLiteral("commandExecution"), QStringLiteral("exec_command"), QStringLiteral("write_stdin"),
                                     QStringLiteral("shell"), QStringLiteral("shell_input"),
                                     QStringLiteral("desktop_process_start"),
                                     QStringLiteral("desktop_process_read"), QStringLiteral("desktop_process_write"),

@@ -1,4 +1,5 @@
 #include "ui/CreatorSurface.h"
+#include "MaiConversationProtocol.h"
 #include "agent/AgentContextUsagePresentation.h"
 
 #include <QLocale>
@@ -84,4 +85,28 @@ AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsag
 
 QString agentContextProgressStyle(int usedPercent) {
     return CreatorSurface::contextProgressStyle(usedPercent);
+}
+
+void formatCodexContextUsage(MaiConversationUsage& usage) {
+    // Reuse the desktop context format, including the shared display baseline.
+    MaiModelContextUsage snapshot;
+    const auto measured = [](std::int64_t value) {
+        return value < 0 ? MaiTokenUsageCount{}
+                         : MaiTokenUsageCount{std::size_t(value), MaiUsageValueSource::Provider};
+    };
+    snapshot.samplingValid = true;
+    snapshot.latestSampling.total = measured(usage.total);
+    snapshot.latestSampling.input = measured(usage.input);
+    snapshot.latestSampling.cachedInput = measured(usage.cached);
+    snapshot.latestSampling.output = measured(usage.output);
+    snapshot.latestSampling.reasoningOutput = measured(usage.reasoning);
+    snapshot.thread.total = measured(usage.cumulative);
+    if (usage.window > 0) {
+        snapshot.windowTokens = std::size_t(usage.window);
+        snapshot.windowSource = MaiContextWindowSource::Provider;
+    }
+    const auto projected = presentAgentContextUsage(snapshot);
+    usage.summary = projected.text.toStdString();
+    usage.detail = projected.detail.toStdString();
+    usage.usedPercent = projected.usedPercent.value_or(-1);
 }

@@ -34,10 +34,21 @@ struct MaiConversationSession::Port final : MaiConversationSource, std::enable_s
                                            std::holds_alternative<MaiConversationQuestionRemoved>(body)))
             return;
         if (access != Access::Local) {
+            // A local Shell disclosure may carry a command preview. Never
+            // export tool text through a display message or history page.
+            const auto redact = [](MaiConversationMessage& message) {
+                for (auto& part : message.parts)
+                    if (part.kind == MaiConversationPartKind::Tool) part.text.clear();
+            };
+            if (auto* row = std::get_if<MaiConversationMessage>(&body)) redact(*row);
+            if (auto* page = std::get_if<MaiConversationHistoryResult>(&body))
+                for (auto& row : page->messages) redact(row);
+            if (auto* live = std::get_if<MaiConversationLiveSnapshot>(&body))
+                for (auto& row : live->messages) redact(row);
             if (auto* q = std::get_if<MaiConversationQuestion>(&body))
                 for (const auto& field : q->fields)
                     if (field.secret) return;
-            if (std::holds_alternative<MaiConversationPermissionState>(body) ||
+            if ((access != Access::OwnerRelay && std::holds_alternative<MaiConversationPermissionState>(body)) ||
                 std::holds_alternative<MaiConversationToolPage>(body))
                 return;
         }
@@ -84,6 +95,8 @@ struct MaiConversationSession::State : std::enable_shared_from_this<State> {
         }
     }
     std::optional<MaiConversationModelState> model;
+    std::optional<MaiConversationUsage> usage;
+    std::optional<MaiConversationPermissionState> policy;
     std::optional<MaiConversationActivity> activity;
     std::map<std::string, MaiConversationApproval> approvals;
     std::map<std::string, MaiConversationQuestion> questions;
@@ -142,6 +155,11 @@ struct MaiConversationSession::State : std::enable_shared_from_this<State> {
         } else if (auto* state = std::get_if<MaiConversationModelState>(&body)) {
             model = *state;
             model->requestId.clear();
+        } else if (auto* measured = std::get_if<MaiConversationUsage>(&body)) {
+            usage = *measured;
+        } else if (auto* permissions = std::get_if<MaiConversationPermissionState>(&body)) {
+            policy = *permissions;
+            policy->requestId.clear();
         } else if (auto* running = std::get_if<MaiConversationActivity>(&body)) {
             if (running->running)
                 activity = *running;
@@ -207,7 +225,8 @@ MaiConversationCapabilities MaiConversationSession::Port::capabilities() const {
     auto s = owner.lock();
     if (!s || !s->source) return {};
     auto caps = s->source->capabilities();
-    if (access != Access::Local) caps.permissionSettings = caps.toolDetails = false;
+    if (access != Access::Local) caps.toolDetails = false;
+    if (access != Access::Local && access != Access::OwnerRelay) caps.permissionSettings = false;
     if (access == Access::ReadOnly)
         caps.send = caps.interrupt = caps.approvals = caps.questions = caps.modelSelection = false;
     return caps;
@@ -228,6 +247,9 @@ void MaiConversationSession::Port::open(const MaiConversationScope& incoming, Ev
     const auto keep = shared_from_this();
     deliver(capabilities());
     if (active == key && s->source && s->model) deliver(*s->model);
+    // A catalog observer may have opened the host before the local tab.
+    if (active == key && s->source && s->usage) deliver(*s->usage);
+    if (active == key && s->source && s->policy) deliver(*s->policy);
     if (active == key && s->source && s->activity) deliver(*s->activity);
     const auto approvals = s->approvals;
     const auto questions = s->questions;
@@ -251,7 +273,7 @@ void MaiConversationSession::Port::dispatch(MaiConversationCommand command) {
     const auto* send = std::get_if<MaiConversationSend>(&command.body);
     const bool history = std::holds_alternative<MaiConversationHistoryRead>(command.body);
     const bool tool = std::holds_alternative<MaiConversationToolRead>(command.body);
-    if (access != Access::Local && (tool || std::holds_alternative<MaiConversationPermissionSelect>(command.body) ||
+    if (access != Access::Local && (tool || (access != Access::OwnerRelay && std::holds_alternative<MaiConversationPermissionSelect>(command.body)) ||
                                     (access == Access::ReadOnly && !history)))
         return fail("permission_denied");
     if (access != Access::Local) {
@@ -262,7 +284,7 @@ void MaiConversationSession::Port::dispatch(MaiConversationCommand command) {
             const auto approval = s->approvals.find(choice->permissionId);
             if (approval == s->approvals.end() ||
                 std::none_of(approval->second.choices.begin(), approval->second.choices.end(), [&](const auto& item) {
-                    return item.key == choice->choiceKey && item.kind != MaiConversationPermissionChoiceKind::Remember;
+                    return item.key == choice->choiceKey && (access == Access::OwnerRelay || item.kind != MaiConversationPermissionChoiceKind::Remember);
                 }))
                 return fail("stale_approval");
         }

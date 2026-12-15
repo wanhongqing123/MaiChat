@@ -2,6 +2,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QTimer>
+#include <QJsonDocument>
 #include <QUuid>
 #include <algorithm>
 #include <utility>
@@ -42,13 +43,20 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
                kind == "dynamicToolCall" || kind == "webSearch" || kind == "collabAgentToolCall") {
         part.kind = MaiConversationPartKind::Tool;
         part.toolName = bytes(item["tool"].toString(kind));
+        // The local disclosure can show a short command preview. Other ports
+        // strip this text before any history or live message is delivered.
+        if (kind == "commandExecution") part.text = bytes(value(item,"command").simplified().left(180));
         const auto status = value(item, "status");
         using State = MaiConversationToolState;
         part.toolState = status == "failed" || status == "declined" ? State::Failed
                          : status == "completed"                    ? State::Completed
                          : done                                     ? State::Unknown
                                                                     : State::Running;
-        if (item["exitCode"].isDouble()) part.exitCode = item["exitCode"].toInt();
+        if (status == "interrupted" || status == "cancelled" || status == "canceled") part.toolState = State::Canceled;
+        if (item["exitCode"].isDouble()) {
+            part.exitCode = item["exitCode"].toInt();
+            if (*part.exitCode != 0 && part.toolState == State::Completed) part.toolState = State::Failed;
+        }
         if (item["durationMs"].isDouble()) part.durationMillis = item["durationMs"].toDouble();
     } else
         return {};
@@ -62,7 +70,8 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
     connect(&transport_, &HostCodexTransport::closed, this, &HostCodexConnection::reset);
     connect(&transport_, &HostCodexTransport::message, this, &HostCodexConnection::receive);
     connect(&transport_, &HostCodexTransport::connected, this, [this] {
-        rpc("initialize", {{"clientInfo", QJsonObject{{"name", "maichat_connector"}, {"version", "1.0.0"}}}},
+        rpc("initialize", {{"clientInfo", QJsonObject{{"name", "maichat_connector"}, {"version", "1.0.0"}}},
+                           {"capabilities", QJsonObject{{"experimentalApi",true}}}},
             [this](const QJsonObject&, bool ok) {
                 if (!ok || !transport_.send({{"method", "initialized"}}))
                     return reset(tr("Codex 初始化失败，请检查版本"));
@@ -138,9 +147,22 @@ void HostCodexConnection::refresh(const QString& cursor) {
     });
 }
 
+void HostCodexConnection::registerThread(const QJsonObject& entry) {
+    const auto id = value(entry, "id");
+    if (!ready_ || id.isEmpty() || sessions_.contains(id)) return;
+    auto src = std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, entry, false));
+    sources_.insert(id, src);
+    MaiConversationIdentity identity{"host-codex", bytes(account_), bytes(id)};
+    sessions_.insert(id, std::make_shared<MaiConversationSession>(identity, src));
+}
+
 void HostCodexConnection::selectThread(const QString& id) {
     if (id.isEmpty() || !ready_ || selecting_) return;
-    if (sources_.contains(id)) return emit selected(id, {});
+    if (auto src = source(id)) {
+        if (src->resumed_) return emit selected(id, {});
+        if (src->resuming_) return emit notice(tr("会话正在打开，请稍后再试"));
+        src->resuming_ = true;
+    }
     begin("thread/resume", {{"threadId", id}, {"excludeTurns", true}});
 }
 void HostCodexConnection::createThread(const QString& dir) {
@@ -153,19 +175,20 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params) {
     emit openingChanged(true);
     rpc(method, params, [this, params](const QJsonObject& r, bool ok) {
         selecting_ = false;
+        if (auto src = source(value(params, "threadId"))) src->resuming_ = false;
         emit openingChanged(false);
         const auto row = r["thread"].toObject();
         const auto id = value(row, "id");
         if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id))
             return emit notice(tr("未能打开该会话。若其他 Codex 正在使用它，请连接对应后台。"));
-        if (!sources_.contains(id)) {
-            sources_.insert(
-                id, std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, r, !params.contains("threadId"))));
-        }
-        if (!sessions_.contains(id)) {
-            MaiConversationIdentity identity{"host-codex", bytes(account_), bytes(id)};
-            sessions_.insert(id, std::make_shared<MaiConversationSession>(identity, source(id)));
-        }
+        registerThread(row);
+        auto src = source(id);
+        if (!src) return;
+        src->fresh_ = !params.contains("threadId");
+        src->needsTitle_ = src->fresh_ && title(row).isEmpty();
+        src->resumed_ = true;
+        src->settings(r);
+        src->publishSettings();
         emit selected(id, title(row));
     });
 }
@@ -219,7 +242,7 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexCo
                          if (self && self->connection_ && self->generation_ == token) reply(r, ok);
                      });
 }
-bool HostCodexSource::busy() const { return !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
+bool HostCodexSource::busy() const { return resuming_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
 QString HostCodexSource::statusText() const {
     if (!questions_.isEmpty()) return tr("等待回答");
     if (!approvals_.isEmpty()) return tr("等待审批");
@@ -235,6 +258,7 @@ MaiConversationCapabilities HostCodexSource::capabilities() const {
     MaiConversationCapabilities caps;
     caps.send = caps.interrupt = caps.history = caps.approvals = connection_ && connection_->ready_;
     caps.questions = connection_ && connection_->ready_;
+    caps.toolDetails = caps.permissionSettings = caps.send && resumed_;
     caps.modelSelection = connection_ && !connection_->models_.empty();
     return caps;
 }
@@ -255,8 +279,7 @@ void HostCodexSource::open(const MaiConversationScope& scope, EventHandler handl
     scope_ = scope;
     sequence_ = 0;
     handler_ = std::move(handler);
-    publish(capabilities());
-    publishModels();
+    publishSettings();
 }
 void HostCodexSource::close() {
     ++generation_;
@@ -264,6 +287,9 @@ void HostCodexSource::close() {
     approvals_.clear();
     questions_.clear();
     liveItems_.clear();
+    shells_.clear();
+    policyRequest_.clear();
+    requestedPolicy_.reset();
     turn_.clear();
     pendingInput_.clear();
 }
@@ -283,6 +309,74 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     notice_.clear();
     changed();
 }
+void HostCodexSource::settings(const QJsonObject& v) {
+    if (v["model"].isString()) model_ = value(v, "model");
+    if (v["reasoningEffort"].isString()) effort_ = value(v, "reasoningEffort");
+    if (v["effort"].isString()) effort_ = value(v, "effort");
+    const auto approval = value(v, "approvalPolicy");
+    const auto sandbox = (v.contains("sandboxPolicy") ? v["sandboxPolicy"] : v["sandbox"]).toObject();
+    const auto type = value(sandbox, "type");
+    policy_.reset();
+    // Never turn an unknown or constrained profile into a Full Access checkmark.
+    if (type == "dangerFullAccess" && approval == "never") policy_ = Policy::FullAccess;
+    if (type == "readOnly" && approval == "untrusted") policy_ = Policy::Ask;
+    if ((type == "readOnly" || type == "workspaceWrite") && approval == "on-request")
+        policy_ = Policy::Assisted;
+}
+
+void HostCodexSource::publishSettings() {
+    publish(capabilities());
+    publishModels();
+    if (resumed_) publish(MaiConversationPermissionState{{}, policy_});
+    if (usage_) publish(*usage_);
+}
+
+// Keep raw command details in this thread's bounded cache. Only a local
+// ToolRead with the original turn and part can recover a field.
+void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMessage& message, bool history) {
+    if (!resumed_ || item["type"] != "commandExecution") return;
+    auto& part = message.parts.front();
+    const auto key = text(message.id);
+    const auto* prior = shells_.object(key);
+    if (prior && history) return;
+    auto* data = new Shell;
+    data->command = item["command"].isString() ? value(item,"command").toUtf8() : prior ? prior->command : QByteArray{};
+    data->directory = item["cwd"].isString() ? value(item,"cwd").toUtf8() : prior ? prior->directory : QByteArray{};
+    data->output = value(item,"aggregatedOutput").toUtf8();
+    if (data->output.isEmpty() && prior) data->output = prior->output;
+    data->finished = part.toolState != MaiConversationToolState::Running;
+    // Bound each display field independently and never cut a UTF-8 scalar.
+    for (auto* field : {&data->command, &data->directory, &data->output}) {
+        if (field->size() <= 256 * 1024) continue;
+        int n = 256 * 1024 - 64;
+        while ((field->at(n) & 0xc0) == 0x80) --n;
+        field->truncate(n);
+        field->append(tr("\n…（内容过长，已截断）").toUtf8());
+    }
+    const int cost = int(data->command.size() + data->directory.size() + data->output.size()) + 256;
+    shells_.insert(key, data, cost);
+}
+
+void HostCodexSource::readShell(const std::string& request, const MaiConversationToolRead& read) {
+    const auto* data = shells_.object(text(read.messageId));
+    using Field = MaiConversationToolField;
+    if (!data || read.turnId.empty() || read.partId.empty() || read.messageId != read.turnId + "/" + read.partId)
+        return publish(MaiConversationFailure{request, "tool_unavailable", bytes(tr("此命令的详情不可用"))});
+    const auto& content = read.field == Field::Input ? data->command :
+                          read.field == Field::WorkingDirectory ? data->directory :
+                          read.field == Field::Output ? data->output : QByteArray{};
+    bool ok = true;
+    const auto offset = read.cursor.empty() ? 0 : text(read.cursor).toInt(&ok);
+    if (!ok || offset < 0 || offset > content.size() ||
+        (offset < content.size() && (content.at(offset) & 0xc0) == 0x80))
+        return publish(MaiConversationFailure{request, "invalid_cursor", {}});
+    auto end = qMin(int(content.size()), offset + int(std::clamp(read.maxBytes, 4u, 65536u)));
+    while (end < content.size() && (content.at(end) & 0xc0) == 0x80) --end;
+    const bool more = end < content.size();
+    publish(MaiConversationToolPage{request, read.messageId, read.partId, read.field,
+        content.mid(offset,end-offset).toStdString(),more ? std::to_string(end) : std::string{},more});
+}
+
 void HostCodexSource::history(const MaiConversationCommand& command, const MaiConversationHistoryRead& read) {
     // Codex materializes the turn store on first input. Querying an empty
     // new thread before then produces a missing-history error.
@@ -312,7 +406,10 @@ void HostCodexSource::history(const MaiConversationCommand& command, const MaiCo
                     if (running && turn_ == turn && item.toObject()["type"] == "agentMessage")
                         liveItems_.insert(value(item.toObject(), "id"));
                     auto m = project(item.toObject(), turn, start + offset++, !running, t["completedAt"].toInteger() * 1000);
-                    if (m) page.messages.push_back(std::move(*m));
+                    if (m) {
+                        rememberShell(item.toObject(), *m, true);
+                        page.messages.push_back(std::move(*m));
+                    }
                 }
             }
             publish(std::move(page));
@@ -327,7 +424,49 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         return;
     const auto request = cmd.requestId;
     if (auto* read = std::get_if<MaiConversationHistoryRead>(&cmd.body)) return history(cmd, *read);
+    if (auto* read = std::get_if<MaiConversationToolRead>(&cmd.body)) return readShell(request, *read);
+    if (!resumed_ && (std::holds_alternative<MaiConversationSend>(cmd.body) ||
+                      std::holds_alternative<MaiConversationPermissionSelect>(cmd.body) ||
+                      std::holds_alternative<MaiConversationModelSelect>(cmd.body))) {
+        if (resuming_) return failure(request, tr("正在打开该会话"));
+        resuming_ = true;
+        rpc("thread/resume", {{"threadId",thread_},{"excludeTurns",true}},
+            [this,request,cmd](const QJsonObject& result, bool ok) {
+                resuming_ = false;
+                if (!ok || result["thread"].toObject()["id"] != thread_)
+                    return failure(request,tr("宿主未能打开会话，请检查占用状态"));
+                resumed_ = true;
+                settings(result);
+                publishSettings();
+                if (!turn_.isEmpty()) return failure(request,tr("目标会话正在运行"));
+                dispatch(cmd);
+            });
+        return;
+    }
+    if (auto* choice = std::get_if<MaiConversationPermissionSelect>(&cmd.body)) {
+        if (!resumed_ || busy()) return failure(request, tr("请先等待当前任务完成"));
+        const bool full = choice->policy == Policy::FullAccess;
+        const auto approval = full ? "never" : choice->policy == Policy::Ask ? "untrusted" : "on-request";
+        const QJsonObject sandbox = full ? QJsonObject{{"type","dangerFullAccess"}}
+            : QJsonObject{{"type","readOnly"},{"networkAccess",false}};
+        policyRequest_ = request;
+        requestedPolicy_ = choice->policy;
+        // A successful RPC is empty. Confirm the effective policy from the
+        // thread-specific notification, not from the user's requested value.
+        const auto reject = [this, request] {
+            if (policyRequest_ != request) return;
+            policyRequest_.clear();
+            requestedPolicy_.reset();
+            failure(request, tr("宿主未确认权限设置，请检查 Codex 版本或策略限制"));
+        };
+        rpc("thread/settings/update", {{"threadId", thread_},{"approvalPolicy",approval},
+            {"approvalsReviewer","user"},{"sandboxPolicy",sandbox}},
+            [reject](const auto&,bool ok) { if (!ok) reject(); });
+        QTimer::singleShot(10000,this,reject);
+        return;
+    }
     if (auto* send = std::get_if<MaiConversationSend>(&cmd.body)) {
+        if (!policyRequest_.empty()) return failure(request, tr("正在切换权限"));
         if (!pendingInput_.isEmpty() || send->text.empty() || !send->attachmentIds.empty() ||
             !send->quotedMessageId.empty())
             return failure(request, tr("当前会话暂时无法发送"));
@@ -475,8 +614,54 @@ void HostCodexSource::approval(const QJsonObject& msg) {
 
 void HostCodexSource::receive(const QJsonObject& msg) {
     const auto p = msg["params"].toObject();
-    if (!handler_ || value(p, "threadId") != thread_ || thread_.isEmpty()) return;
+    if (value(p, "threadId") != thread_ || thread_.isEmpty()) return;
     const auto method = value(msg, "method");
+    if (method == "thread/tokenUsage/updated") {
+        const auto usage = p["tokenUsage"].toObject();
+        const auto last = usage["last"].toObject();
+        MaiConversationUsage data;
+        data.total = last["totalTokens"].toInteger(-1);
+        if (data.total < 0) return;
+        data.window = usage["modelContextWindow"].toInteger();
+        data.input = last["inputTokens"].toInteger(-1);
+        data.cached = last["cachedInputTokens"].toInteger(-1);
+        data.output = last["outputTokens"].toInteger(-1);
+        data.reasoning = last["reasoningOutputTokens"].toInteger(-1);
+        data.cumulative = usage["total"].toObject()["totalTokens"].toInteger(-1);
+        if (connection_->formatUsage) connection_->formatUsage(data);
+        usage_ = data;
+        return publish(data);
+    }
+    if (!handler_) return;
+    if (method == "thread/settings/updated") {
+        const auto effective = p["threadSettings"].toObject();
+        if (!effective.contains("approvalPolicy")) return;
+        settings(effective);
+        const auto request = std::exchange(policyRequest_, {});
+        if (requestedPolicy_ && policy_ != requestedPolicy_)
+            failure(request,tr("宿主策略与请求的权限不同"));
+        requestedPolicy_.reset();
+        publish(MaiConversationPermissionState{request,policy_});
+        return;
+    }
+    if (method == "item/commandExecution/outputDelta" && !turn_.isEmpty() && p["turnId"] == turn_) {
+        const auto key = turn_ + "/" + value(p, "itemId");
+        if (const auto* prior = shells_.object(key); prior && !prior->finished && prior->output.size() < 256 * 1024) {
+            // Take ownership before appending so repeated deltas do not
+            // copy the entire output buffer. Account for the new cache cost.
+            auto* next = shells_.take(key);
+            auto chunk = value(p,"delta").toUtf8();
+            int budget = 256 * 1024 - int(next->output.size());
+            if (chunk.size() > budget) {
+                while (budget > 0 && (chunk.at(budget) & 0xc0) == 0x80) --budget;
+                chunk.truncate(budget);
+                chunk.append(tr("\n…（内容过长，已截断）").toUtf8());
+            }
+            next->output += chunk;
+            shells_.insert(key, next, int(next->command.size()+next->directory.size()+next->output.size())+256);
+        }
+        return;
+    }
     const auto t = p["turn"].toObject();
     if (method == "turn/started" && !value(t, "id").isEmpty()) {
         updateTurn(value(t, "id"), t["startedAt"].toInteger() * 1000);
@@ -533,6 +718,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         auto row = project(item, turn, turnStarted_ ? turnStarted_ + itemOrder_.value(itemId) : now,
                            method == "item/completed", now);
         if (!row) return;
+        rememberShell(item, *row, false);
         if (method == "item/started")
             liveItems_.insert(value(item, "id"));
         else
@@ -555,12 +741,5 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         const auto id = value(p, "itemId");
         if (!id.isEmpty() && liveItems_.contains(id))
             publish(MaiConversationTextDelta{bytes(turn_ + "/" + id), bytes(id), bytes(value(p, "delta"))});
-    } else if (method == "thread/tokenUsage/updated") {
-        const auto usage = p["tokenUsage"].toObject();
-        auto last = usage["last"].toObject();
-        MaiConversationUsage data;
-        data.total = last["totalTokens"].toInteger();
-        data.window = usage["modelContextWindow"].toInteger();
-        if (data.window > 0) publish(data);
     }
 }

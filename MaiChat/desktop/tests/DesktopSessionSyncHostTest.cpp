@@ -339,6 +339,7 @@ private slots:
     void temporaryImageLocalTlsCachesAcrossExpiryAndOwnerOffline();
     void assistantToolImagePublishesPendingWhileTheTurnIsStillRunning();
     void appliesRemotePromptToTheExistingLocalSession();
+    void friendUsesOwnerSession();
     void remoteHostReadsAndPersistsOnlyTheTargetSessionModel();
     void remoteTaskManagementUsesOrdinaryAsyncOwnerStore();
     void coordinatorTaskCommandAcknowledgesOnlyFinalOwnerResult();
@@ -2527,6 +2528,43 @@ void DesktopSessionSyncHostTest::malformedImportedHistorySnapshotFailsToSafePlac
     QCOMPARE(parts.first().toObject().value(QStringLiteral("kind")).toString(), QStringLiteral("text"));
     QVERIFY(!parts.first().toObject().value(QStringLiteral("text")).toString().isEmpty());
     QVERIFY(!QJsonDocument(shown).toJson(QJsonDocument::Compact).contains("INTERNAL-UNAVAILABLE-WRAPPER"));
+}
+
+void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
+    AgentController controller(AgentController::ModelConfig{}, {});
+    const auto id = controller.createSession({}, "Original");
+    QVERIFY(!id.isEmpty());
+    int claimed = 0, accepted = 0;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/presence") {
+                QCOMPARE(body["friend_controls"].toString(), QString("mai"));
+                return done({{"login_session_id","test-owner"},{"friend_sessions",true}}, {});
+            }
+            if (body["action"] == "claim") {
+                ++claimed;
+                return done({{"session_id",id}}, {});
+            }
+            if (body["action"] == "receipt" && body["accepted"].toBool()) ++accepted;
+            done({},{});
+        }, [&] { return &controller; },nullptr,"owner-device","Desk");
+    sync.setConversationOwner("owner",[]{ return true; });
+    sync.start();
+    sync.connectionReady();
+    auto issue = [&](const QJsonObject& operation) {
+        sync.receiveFriendInput("peer",{{"room",QString(64,'a')},{"slot",sync.localRoom(id).slot},
+            {"ticket",QUuid::createUuid().toString(QUuid::WithoutBraces)},{"operation",operation}});
+    };
+    issue({{"action","session_delete"},{"target_session_id","different"}});
+    QCOMPARE(claimed,0);
+    issue({{"action","rename"},{"title","Updated"}});
+    QCOMPARE(accepted,1);
+    DesktopSessionSyncHost view(controller);
+    QCOMPARE(view.rootSessions().first().toObject()["title"].toString(),QString("Updated"));
+    issue({{"action","prompt"},{"text","test input"}});
+    QCOMPARE(accepted,2);
+    QVERIFY(QJsonDocument(view.historyPage(id,{},20)).toJson().contains("test input"));
 }
 
 void DesktopSessionSyncHostTest::appliesRemotePromptToTheExistingLocalSession() {

@@ -10,7 +10,9 @@ const ENVELOPE_LIFETIME_MS = 10 * 60_000;
 const ATTACHMENT_COMMAND_LIFETIME_MS = 2 * 60 * 60_000;
 const EVENT_RETRY_MS = 30_000;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
-const MAX_SESSIONS = 200;
+// The per-device safety bound applies to an assembled directory. Each
+// incoming WebSocket frame still has the original 96 KiB budget.
+const MAX_SESSIONS = 4096;
 const MAX_PENDING = 1000;
 const RECEIPT_LIFETIME_MS = 30 * 24 * 60 * 60_000;
 // Match the existing clients' complete publish-body budget. Image receipts and
@@ -426,7 +428,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         wake(principal.accountId, principal.slot, previousLogin);
       if (previousLogin && previousLogin !== principal.loginSessionId)
         friends.presence({...principal,loginSessionId:previousLogin}, false);
-      friends.presence(principal, body.friend_input === true);
+      friends.presence(principal, body.friend_input === true,
+        ['mai','codex'].includes(body.friend_controls) ? body.friend_controls : '');
       publishCatalog(principal.accountId);
       return reply(200, { online: true, login_session_id: principal.loginSessionId,
         ...(friendAccess ? {friend_sessions:true} : {}) });

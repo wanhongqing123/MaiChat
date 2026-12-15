@@ -47,7 +47,7 @@ public:
     // Connection ownership is supplied by the signed-in host, never by
     // a remote client or by credentials for a particular model backend.
     void setConversationOwner(const QString& account, std::function<bool()> current);
-    // Only call for a thread explicitly shared by the local account owner.
+    // Register connected host threads without claiming a writer or resuming them.
     QString shareConversation(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
     void unshareConversation(const QString& room);
     bool isShared(const QString& room) const;
@@ -65,6 +65,8 @@ public:
     // Warm only newly accepted peers. The initial login never scans all friends.
     void updateAcceptedFriends(const QSet<QString>& peers);
     void friendRequest(const QString& peer, QJsonObject body, Completion completion);
+    // Structured controls and ordinary prompts use distinct digest domains.
+    static QString friendDigest(const QJsonObject& frame);
     void receiveFriendInput(const QString& peer, const QJsonObject& frame);
     void requestRemoteHistory(const QJsonObject& session, const QString& before, int limit, Completion completion);
     void sendRemoteCommand(const QJsonObject& session, const QJsonObject& payload, Completion completion);

@@ -3,18 +3,21 @@
 const { createHash, randomUUID } = require('node:crypto');
 
 // Accepted friends can access each other’s published directories. This path
-// never accepts the same-account command envelope or returns action handles.
+// binds each IM action to a room and both current logins. Only its owner
+// resolves the opaque room to a backend session and validates live controls.
 function friendSessions({db, access, now, current, onlineMs}) {
   const reply = (statusCode, body) => ({statusCode, body});
   const missing = () => reply(404, {error:'好友关系或会话已失效'});
   const expired = () => reply(409, {error:'会话或设备已变化，请刷新'});
-  const receivers = new Set();
+  const receivers = new Map();
   const tickets = new Map();
   const deviceKey = p => JSON.stringify([p.accountId, p.slot, p.loginSessionId]);
-  const sessionRows = db.prepare(`SELECT s.session_id,s.slot,s.login_session_id,s.title,s.updated_at,s.busy,
+  const sessionRows = db.prepare(`SELECT s.session_id,s.slot,s.login_session_id,s.title,s.updated_at,s.busy,s.turn_id,
     d.name,d.last_seen FROM sync_sessions s JOIN sync_devices d
     ON d.account_id=s.account_id AND d.slot=s.slot AND d.login_session_id=s.login_session_id
     WHERE s.account_id=? ORDER BY s.updated_at DESC`);
+  const state = db.prepare(`SELECT permissions,questions FROM sync_room_state
+    WHERE account_id=? AND owner_slot=? AND session_id=?`);
   const history = db.prepare(`SELECT message_id,payload FROM sync_room_messages WHERE account_id=?
     AND owner_slot=? AND session_id=? AND message_id<? ORDER BY message_id DESC LIMIT 9`);
   const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -22,7 +25,7 @@ function friendSessions({db, access, now, current, onlineMs}) {
     return sessionRows.all(account).map(row => {
       const device = {accountId:account,slot:row.slot,loginSessionId:row.login_session_id};
       const online = row.last_seen > now() - onlineMs;
-      return {id:row.session_id, device, public:{
+      return {id:row.session_id, device, turn:row.turn_id, public:{
         room:digest([friendship, deviceKey(device), row.session_id]), title:row.title, device:row.name,
         slot:row.slot, updated_at:row.updated_at, busy:!!row.busy, online,
         writable:online && receivers.has(deviceKey(device))
@@ -30,13 +33,15 @@ function friendSessions({db, access, now, current, onlineMs}) {
     });
   }
 
-  function presence(principal, enabled) {
+  function presence(principal, enabled, controls) {
     const key = deviceKey(principal);
-    if (enabled) receivers.add(key);
+    if (enabled) receivers.set(key, controls);
     else receivers.delete(key);
   }
 
-  // Text travels exclusively in an IM custom element. Only a short-lived
+  // An accepted delete removes its own catalog entry before the receipt
+  // arrives. Verify terminal receipts against the original owner login.
+  // The command or text travels exclusively in an IM custom element. Only a short-lived
   // proof is kept in memory. Restart, re-login and re-adding a friend invalidate it.
   async function handle(principal, headers, body) {
     if (!access || !current(principal)) return expired();
@@ -60,14 +65,39 @@ function friendSessions({db, access, now, current, onlineMs}) {
     const receiving = action === 'claim' || action === 'receipt';
     const owner = receiving ? principal.accountId : rights.peer;
     const viewer = receiving ? rights.peer : principal.accountId;
+    for (const [key,item] of tickets) if (item.until <= now()) tickets.delete(key);
+    const item = tickets.get(body.ticket);
+    if (action === 'result' || action === 'receipt') {
+      if (!item || item.owner !== owner || item.viewer !== viewer || item.friendship !== friendship ||
+          item.room !== body.room || !current(item.sender) || !current(item.receiver)) return expired();
+      if (action === 'result') {
+        if (deviceKey(item.sender) !== deviceKey(principal)) return expired();
+        return reply(200, {state:item.state, settings:item.settings});
+      }
+      if (deviceKey(item.receiver) !== deviceKey(principal) || item.state !== 'claimed' ||
+          typeof body.accepted !== 'boolean') return expired();
+      item.state = body.accepted ? 'accepted' : 'rejected';
+      if (body.accepted && body.settings && typeof body.settings.model === 'string') {
+        const {model,reasoningEffort,models,policy} = body.settings;
+        const settings = {model,reasoningEffort,models,policy};
+        if (Buffer.byteLength(JSON.stringify(settings)) <= 32768) item.settings = settings;
+      }
+      return reply(200, {ok:true});
+    }
     const room = directory(owner, friendship).find(row => row.public.room === body.room);
     if (!room) return missing();
     if (action === 'history') {
       const before = body.before ?? '';
       if (typeof before !== 'string' || before.length > 128) return expired();
       const rows = history.all(owner, room.device.slot, room.id, before || '\uffff');
-      // Only user-visible text is shared. Never export attachment URLs,
-      // model settings, private tool data, questions or pending approvals.
+      // Project only the fields used by the session controls. Never send
+      // account credentials, raw device identifiers or attachment URLs.
+      const controls = room.public.writable && receivers.get(deviceKey(room.device));
+      const live = controls && state.get(owner,room.device.slot,room.id);
+      const permissions = live ? JSON.parse(live.permissions).filter(p => p?.id && p.tool)
+        .map(({id,tool,input,allowForSession,choices}) => ({id,tool,input,allowForSession,choices})) : [];
+      const questions = live ? JSON.parse(live.questions).filter(q => q?.id && q.question)
+        .map(({id,question,options}) => ({id,question,options})) : [];
       const messages = [];
       for (const {message_id, payload} of rows.slice(0,8)) {
         const m = JSON.parse(payload);
@@ -76,37 +106,26 @@ function friendSessions({db, access, now, current, onlineMs}) {
           .map(p => p.text).join('\n');
         if (text) messages.push({id:message_id,role:m.role,text});
       }
-      return reply(200, {messages, writable:room.public.writable, before:rows.length > 8 ? rows[7].message_id : '', busy:room.public.busy});
+      return reply(200, {messages, permissions, questions, controls:controls || '', connector:room.id.startsWith('hcx_'),
+        turnId:controls ? room.turn : '', writable:room.public.writable, before:rows.length > 8 ? rows[7].message_id : '', busy:room.public.busy});
     }
 
-    for (const [key,item] of tickets) if (item.until <= now()) tickets.delete(key);
     if (action === 'prepare') {
-      if (!room.public.writable || room.public.busy) return expired();
+      if (!room.public.writable || (room.public.busy && !receivers.get(deviceKey(room.device)))) return expired();
       if (typeof body.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(body.sha256))
         return reply(400, {error:'输入校验失败'});
       if (tickets.size >= 4096 || [...tickets.values()].filter(t => t.viewer === viewer).length >= 64)
         return reply(429, {error:'请稍后再发送'});
       const ticket = randomUUID();
-      tickets.set(ticket, {owner,viewer,friendship,room:body.room,sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},sha256:body.sha256,
+      tickets.set(ticket, {owner,viewer,friendship,receiver:room.device,room:body.room,sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},sha256:body.sha256,
         state:'waiting',until:now()+60000});
       return reply(200, {ticket,slot:room.device.slot});
     }
-    const item = tickets.get(body.ticket);
     if (!item || item.owner !== owner || item.viewer !== viewer || item.friendship !== friendship ||
-        item.room !== body.room || !current(item.sender)) return expired();
-    if (action === 'result') {
-      if (deviceKey(item.sender) !== deviceKey(principal)) return expired();
-      return reply(200, {state:item.state});
-    }
-    if (deviceKey(room.device) !== deviceKey(principal)) return expired();
-    if (action === 'claim') {
-      if (item.state !== 'waiting' || body.sha256 !== item.sha256 || !room.public.writable) return expired();
-      item.state = 'claimed';
-      return reply(200, {session_id:room.id});
-    }
-    if (item.state !== 'claimed' || typeof body.accepted !== 'boolean') return expired();
-    item.state = body.accepted ? 'accepted' : 'rejected';
-    return reply(200, {ok:true});
+        item.room !== body.room || !current(item.sender) || deviceKey(room.device) !== deviceKey(principal) ||
+        item.state !== 'waiting' || body.sha256 !== item.sha256 || !room.public.writable) return expired();
+    item.state = 'claimed';
+    return reply(200, {session_id:room.id});
   }
   return {presence,handle};
 }

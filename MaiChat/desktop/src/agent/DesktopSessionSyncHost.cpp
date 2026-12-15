@@ -792,6 +792,12 @@ QJsonObject DesktopSessionSyncHost::applyCommand(const QString& sessionId, const
         if (decision != QStringLiteral("denied") && decision != QStringLiteral("approved") &&
             decision != QStringLiteral("approved_for_session"))
             return failure(QStringLiteral("权限决定无效"));
+        // Approval handles are global to the controller. Bind the live
+        // request to this room before either device can decide it.
+        bool pending = false;
+        for (const auto& request : controller_.agent().listPendingPermissions())
+            if (request.sessionId == session.id && text(request.id) == id) pending = true;
+        if (!pending) return failure(QStringLiteral("此审批已失效"));
         const bool ok = decision == QStringLiteral("denied")                 ? controller_.denyPermission(id)
                         : decision == QStringLiteral("approved")             ? controller_.approvePermission(id)
                         : decision == QStringLiteral("approved_for_session") ? controller_.approvePermission(id, true)

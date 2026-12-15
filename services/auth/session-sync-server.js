@@ -79,6 +79,19 @@ function attachWebSocket(server, service, authorize = async () => null) {
     sockets.set(route, socket);
     let alive = true;
     let announced = false;
+    let directory;
+    // Each socket handles requests serially. Split large directories on row
+    // boundaries, never expose a partial directory to a desktop observer.
+    function sendDirectory(frame, rows) {
+      if (rows.length <= 500 || Buffer.byteLength(JSON.stringify(frame)) <= MAX_HISTORY_RESPONSE_BYTES)
+        return send(socket,frame);
+      const id = frame.id || '';
+      for (let offset=0; offset<rows.length; offset+=500) {
+        if (!send(socket,{type:'directory',id,offset,sessions:rows.slice(offset,offset+500)})) return false;
+      }
+      return send(socket, {...frame, directorySize:rows.length, ...(frame.body ?
+        {body:{...frame.body,sessions:[]}} : {sessions:[]})});
+    }
     let pushing = false;
     let pushAgain = false;
     let windowStarted = Date.now();
@@ -90,8 +103,8 @@ function attachWebSocket(server, service, authorize = async () => null) {
       const result = await call('GET', '/v1/session-sync/sessions');
       if (socket.readyState !== WebSocket.OPEN) return;
       if (result.statusCode !== 200) { socket.close(1008, 'Account session expired'); return; }
-      send(socket, { type: 'catalog', sessions: result.body.sessions,
-        devices: result.body.devices });
+      sendDirectory({type:'catalog',sessions:result.body.sessions,
+        devices:result.body.devices},result.body.sessions);
     }
     async function pushInbox() {
       if (!announced) return;
@@ -152,6 +165,22 @@ function attachWebSocket(server, service, authorize = async () => null) {
           socket.close(1008, 'Invalid device request');
           return;
         }
+        if (op === 'presence' && frame.body.page !== undefined) {
+          // All pages share one response ID and socket. Older servers reject
+          // these packets (no sessions field) instead of replacing the catalog.
+          const {page,rows,final} = frame.body;
+          if (page === 0) directory = {id,rows:[]};
+          if (directory?.id !== id || !Array.isArray(rows) || rows.length < 1 ||
+              page !== directory.rows.length || page+rows.length > 4096 || typeof final !== 'boolean') {
+            directory = undefined;
+            send(socket,{type:'response',id,status:400,body:{error:'Invalid directory page'}});
+            return;
+          }
+          directory.rows.push(...rows);
+          if (!final) return;
+          frame.body.sessions = directory.rows;
+        }
+        directory = undefined;
         if (op === 'reauth') {
           const token = frame.body.access_token;
           if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -186,6 +215,11 @@ function attachWebSocket(server, service, authorize = async () => null) {
           : `/v1/session-sync/${op === 'catalog' ? 'sessions' : op}`;
         const result = await call(method, path, frame.body);
         let response = { type:'response',id,status:result.statusCode,body:result.body };
+        if (result.statusCode === 200 && (op === 'catalog' || (op === 'friend-session' &&
+            frame.body.action === 'catalog')) && Array.isArray(result.body.sessions)) {
+          sendDirectory(response,result.body.sessions);
+          return;
+        }
         if ((op === 'history' || op === 'friend-session') && Buffer.byteLength(JSON.stringify(response)) > MAX_HISTORY_RESPONSE_BYTES) {
           // Preserve the request and the socket. Shortening the successful page
           // would make count-based clients falsely mark history as exhausted.

@@ -49,12 +49,13 @@ Supply a posting function when the underlying source emits on worker threads.
 - Close a port to detach its observer. Only the owner shuts down the session.
   Do not automatically resend after an unknown result or expired receipt.
 
-The desktop connector exports only explicitly selected threads. Session Sync
-uses a fresh opaque room ID for each grant. Revocation leaves the native
-thread intact. Its device channel carries text, task state, stop, single-use
-approval and non-secret single-question replies. Friend chats no longer
-forward incoming messages to an agent or send automatic session replies.
-Existing chat records and imported history remain readable.
+The desktop connector registers the host's catalog when connected. Each
+thread has a temporary opaque Sync room. Catalog and history reads do not
+resume a writer. Opening a thread, sending input or changing settings may
+resume it. Disconnecting revokes the rooms without deleting native history.
+The authenticated adapter holds an `OwnerRelay` port for session settings
+and decisions. Raw Shell fields remain on the local port. Ordinary IM chats
+do not forward messages to an agent or receive automatic session replies.
 
 ### Desktop friend access
 
@@ -66,13 +67,17 @@ directory. It updates automatically, retaining the selected room and its draft.
 Removing a friend invalidates the room IDs and pending tickets. It leaves chat
 history, native threads and already accepted tasks intact.
 
-Session Sync handles the catalog, text history, one-time input tickets and
-receipts. Online IM custom elements carry the prompt to the target slot.
-Ordinary chat text has no execution semantics. The receiver resolves the
-opaque room and ticket using the authenticated IM sender, then submits
-only text to an idle desktop conversation using the existing host queue.
-The viewer cannot issue an approval, switch models or delete sessions.
-Permissions for tools invoked by the owner's agent remain local.
+Session Sync carries the catalog, text history, pending approvals and
+non-secret single-field questions. IM carries an online custom element with
+either literal text or a typed session action. The receiving application
+claims a single-use ticket with the authenticated IM sender before using
+the owner's normal session handler. The claim determines the target even
+for lifecycle commands. Ordinary chat text has no execution semantics.
+
+A friend can continue or stop work, answer a question, decide an approval
+and change settings supported by the host. The owner's credentials stay
+on that device. Session policy applies to both parties. A change affects
+the original thread. Removing a friendship does not undo accepted work.
 
 The first client is desktop-only. It needs the corresponding account and
 Session Sync services. See the [service contract](../../services/auth/README.md#好友会话).

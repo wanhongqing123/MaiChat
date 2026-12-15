@@ -38,14 +38,28 @@ int fixture() {
             reply({});
         else if (method == "thread/list")
             reply({{"data", QJsonArray{thread, second}}});
-        else if (method == "thread/resume" || method == "thread/start")
-            reply({{"thread", other ? second : thread}, {"model", "fixture"}});
+        else if (method == "thread/resume" || method == "thread/start") {
+            reply({{"thread", other ? second : thread}, {"model", "fixture"},
+                   {"approvalPolicy","untrusted"}, {"sandbox",QJsonObject{{"type","readOnly"}}}});
+            notify("thread/tokenUsage/updated", {{"tokenUsage", QJsonObject{
+                {"last", QJsonObject{{"totalTokens",other ? 18000 : 37800},{"inputTokens",37000},{"outputTokens",800}}},
+                {"total", QJsonObject{{"totalTokens",130000}}},{"modelContextWindow",997500}}}});
+        } else if (method == "thread/settings/update") {
+            reply({});
+            notify("thread/settings/updated", {{"threadSettings",p}});
+        }
         else if (method == "model/list")
             reply({{"data", QJsonArray{QJsonObject{{"model", "fixture"}, {"displayName", "Test"}}}}});
         else if (method == "thread/turns/list") {
             QJsonObject item{{"id", "prev"}, {"type", "agentMessage"}, {"text", "saved answer"}};
             QJsonObject old{
                 {"id", "older"}, {"status", "completed"}, {"items", QJsonArray{item}}, {"startedAt", 1699999000}};
+            if (qEnvironmentVariableIsSet("MAICHAT_HOST_SHELL_SAMPLE")) {
+                QJsonObject shell{{"id","git-call"},{"type","commandExecution"},{"status","completed"},
+                    {"command","git rev-parse --show-toplevel\ngit branch --show-current"},
+                    {"cwd","/work/project"},{"aggregatedOutput","/work/project\nmain\n"},{"exitCode",0},{"durationMs",100}};
+                old.insert("items",QJsonArray{item,shell});
+            }
             if (p["cursor"] == "opaque")
                 reply({{"data", QJsonArray{}}});
             else

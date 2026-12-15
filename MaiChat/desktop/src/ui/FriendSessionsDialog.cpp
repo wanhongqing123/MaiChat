@@ -3,7 +3,9 @@
 #include "app/RemoteIMApplication.h"
 #include "ui/UiZoom.h"
 
-#include <QCryptographicHash>
+#include <QComboBox>
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -16,7 +18,7 @@
 #include <QVBoxLayout>
 
 namespace {
-// A scoped viewer. Friend rooms have no model, approval or lifecycle controls.
+// Session controls are issued against the selected room and its live request IDs.
 // Text is rendered literally and is never resolved as a local path or HTML.
 class FriendSessionsDialog final : public QDialog {
 public:
@@ -37,6 +39,9 @@ public:
         title->setObjectName("friendTitle");
         header->addWidget(title, 1);
         refresh_ = new QPushButton(tr("刷新"), this);
+        settings_ = new QPushButton(tr("会话设置"), this);
+        settings_->setObjectName("friendSessionSettings");
+        header->addWidget(settings_);
         header->addWidget(refresh_);
         layout->addLayout(header);
         auto* content = new QHBoxLayout;
@@ -53,6 +58,14 @@ public:
         history_->setObjectName("friendSessionHistory");
         history_->setReadOnly(true);
         right->addWidget(history_, 1);
+        pending_ = new QPlainTextEdit(this);
+        pending_->setReadOnly(true);
+        pending_->setMaximumHeight(UiZoom::s(110));
+        right->addWidget(pending_);
+        choices_ = new QWidget(this);
+        auto* choices = new QHBoxLayout(choices_);
+        choices->setContentsMargins(0,0,0,0);
+        right->addWidget(choices_);
         status_ = new QLabel(this);
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
@@ -66,6 +79,9 @@ public:
         send_ = new QPushButton(tr("发送"), this);
         send_->setObjectName("friendSessionSend");
         composer->addWidget(edit_, 1);
+        stop_ = new QPushButton(tr("停止"), this);
+        stop_->setObjectName("friendSessionStop");
+        composer->addWidget(stop_);
         composer->addWidget(send_);
         right->addLayout(composer);
         content->addLayout(right, 2);
@@ -85,12 +101,17 @@ public:
         connect(&sync, &QObject::destroyed, this, &QDialog::reject);
         connect(&app_, &RemoteIMApplication::connectionChanged, this, &QDialog::reject);
         connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] { if (!valid()) reject(); });
+        connect(stop_, &QPushButton::clicked, this, [this] {
+            if (!turn_.isEmpty()) issue({{"action","stop"},{"turnId",turn_}});
+        });
+        connect(settings_, &QPushButton::clicked, this, [this] { issue({{"action","get_session"}}); });
+        updateInput();
         connect(refresh_, &QPushButton::clicked, this, [this] { catalog(); });
         connect(list_, &QListWidget::currentRowChanged, this, [this](int row) {
             if (row < 0) return;
             if (!room_.isEmpty()) drafts_[room_] = edit_->text();
             ++revision_;
-            writable_ = false;
+            resetControls();
             updateInput();
             status_->setText(tr("正在读取会话…"));
             room_ = rooms_.at(row).toObject()["room"].toString();
@@ -129,15 +150,73 @@ private:
     }
     void updateInput() {
         const bool ready = !busy_ && writable_ && !room_.isEmpty();
+        stop_->setVisible(writable_ && !turn_.isEmpty());
+        stop_->setEnabled(ready);
+        settings_->setVisible(writable_ && !backend_.isEmpty());
+        settings_->setEnabled(ready && turn_.isEmpty());
+        choices_->setEnabled(ready);
+        pending_->setVisible(!prompt_.isEmpty());
+        choices_->setVisible(!prompt_.isEmpty() && choices_->layout()->count() > 0);
+        send_->setText(!question_.isEmpty() ? tr("回答") : turn_.isEmpty() ? tr("发送") : tr("补充"));
         edit_->setEnabled(ready);
         send_->setEnabled(ready && !edit_->text().trimmed().isEmpty());
         list_->setEnabled(!busy_);
         refresh_->setEnabled(!busy_ && !listing_);
     }
+    void resetControls() {
+        writable_ = false;
+        backend_.clear();
+        turn_.clear();
+        question_.clear();
+        prompt_ = {};
+        pending_->clear();
+    }
+
+    // Render only live owner-provided choices. Do not infer approval from
+    // a chat message, and never carry a handle across a room change.
+    void showPrompt(const QJsonObject& next, bool question) {
+        if (next == prompt_) return;
+        prompt_ = next;
+        question_ = question ? next["id"].toString() : QString();
+        auto* row = choices_->layout();
+        while (row->count()) {
+            auto* item = row->takeAt(0);
+            item->widget()->hide();
+            item->widget()->deleteLater();
+            delete item;
+        }
+        if (next.isEmpty()) return;
+        const auto id = next["id"].toString();
+        pending_->setPlainText(question ? next["question"].toString() :
+            next["tool"].toString() + "\n" + next["input"].toString());
+        auto add = [this,row,id,question](const QString& label,const QString& field,const QString& value) {
+            auto* button = new QPushButton(label,choices_);
+            button->setAutoDefault(false);
+            row->addWidget(button);
+            connect(button,&QPushButton::clicked,this,[this,id,question,field,value] {
+                if (prompt_["id"] != id) return;
+                issue({{"action",question ? "answer" : "permission"},{"id",id},{field,value}});
+            });
+        };
+        if (question) {
+            for (const auto& option : next["options"].toArray())
+                add(option.toString(),"text",option.toString());
+            choices_->setVisible(row->count() > 0);
+        } else if (!next["choices"].toArray().isEmpty()) {
+            for (const auto& value : next["choices"].toArray()) {
+                const auto choice = value.toObject();
+                add(choice["title"].toString(),"choice",choice["key"].toString());
+            }
+        } else {
+            add(tr("允许一次"),"decision","approved");
+            if (next["allowForSession"].toBool()) add(tr("本会话允许"),"decision","approved_for_session");
+            add(tr("拒绝"),"decision","denied");
+        }
+    }
     void clearRooms() {
         ++revision_;
         reading_ = false;
-        writable_ = false;
+        resetControls();
         if (!room_.isEmpty()) drafts_[room_] = edit_->text();
         room_.clear();
         edit_->clear();
@@ -199,9 +278,16 @@ private:
                     return updateInput();
                 }
                 const bool available = result["writable"].toBool(rooms_.at(list_->currentRow()).toObject()["writable"].toBool());
-                writable_ = available && !result["busy"].toBool();
+                backend_ = result["controls"].toString();
+                if (backend_ == "codex" && result["connector"].toBool()) backend_ = "connector";
+                turn_ = result["turnId"].toString();
+                writable_ = available && (!result["busy"].toBool() || !backend_.isEmpty());
+                const auto approvals = result["permissions"].toArray();
+                const auto questions = result["questions"].toArray();
+                showPrompt(approvals.isEmpty() ? questions.at(0).toObject() : approvals.first().toObject(),
+                           approvals.isEmpty() && !questions.isEmpty());
                 if (!busy_) status_->setText(!available ? tr("只读 · 目标设备离线或不支持接收")
-                    : writable_ ? tr("消息将在好友设备上执行") : tr("会话正在执行任务"));
+                    : result["busy"].toBool() ? tr("正在执行") : QString());
                 if (!before.isEmpty() || messages_.isEmpty()) before_ = result["before"].toString();
                 older_->setVisible(!before_.isEmpty());
                 older_->setEnabled(true);
@@ -222,34 +308,57 @@ private:
                 updateInput();
             });
     }
-    void finishSend(const QString& notice, bool accepted = false) {
-        if (accepted) {
+    void finishSend(const QString& notice, bool accepted = false, const QJsonObject& settings = {}) {
+        busy_ = false;
+        older_->setEnabled(true);
+        status_->setText(notice);
+        if (accepted && sendingDraft_) {
             edit_->clear();
             drafts_.remove(room_);
-            read({});
         }
-        busy_ = false;
-        status_->setText(notice);
         updateInput();
+        if (!accepted) return;
+        if (operation_ == "get_session") return showSettings(settings);
+        if (operation_ == "session_delete") {
+            const auto removed = room_;
+            clearRooms();
+            drafts_.remove(removed);
+        }
+        if (operation_ == "session_delete" || operation_ == "rename") return catalog();
+        read({});
     }
     void submit() {
         const auto text = edit_->text().trimmed();
         if (!valid() || !send_->isEnabled() || text.isEmpty()) return;
         if (text.toUtf8().size() > 4096) return finishSend(tr("消息过长，请缩短后发送"));
+        if (!question_.isEmpty()) issue({{"action","answer"},{"id",question_},{"text",text}}, true);
+        else if (!turn_.isEmpty()) issue({{"action","steer"},{"turnId",turn_},{"text",text}}, true);
+        else issue({{"action","prompt"},{"text",text}},true);
+    }
+
+    void issue(const QJsonObject& op, bool draft = false) {
+        if (!valid() || busy_ || !writable_ || room_.isEmpty()) return;
+        operation_ = op["action"].toString();
+        sendingDraft_ = draft;
+        // Old text-only receivers must never interpret a control as a prompt.
+        QJsonObject frame{{"room",room_}};
+        if (operation_ == "prompt") frame.insert("text",op["text"]);
+        else frame.insert("operation",op);
         busy_ = true;
         ++revision_;
         reading_ = false;
         older_->setEnabled(false);
         updateInput();
-        const auto digest = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto digest = DesktopSessionSyncCoordinator::friendDigest(frame);
         status_->setText(tr("正在发送…"));
         sync_->friendRequest(peer_, {{"action","prepare"},{"room",room_},{"sha256",digest}},
-            [this,guard=QPointer(this),text](const QJsonObject& result,const QString& error) {
+            [this,guard=QPointer(this),frame](const QJsonObject& result,const QString& error) mutable {
                 if (!guard || !valid()) return;
                 const auto ticket = result["ticket"].toString();
                 if (!error.isEmpty() || ticket.isEmpty()) return finishSend(error.isEmpty() ? tr("会话不可用") : error);
-                app_.client().sendFriendSessionInput(peer_, {{"room",room_},{"text",text},{"ticket",ticket},
-                    {"slot",result["slot"]}}, [this,guard,ticket](bool ok,const QString& reason) {
+                frame.insert("ticket",ticket);
+                frame.insert("slot",result["slot"]);
+                app_.client().sendFriendSessionInput(peer_, frame, [this,guard,ticket](bool ok,const QString& reason) {
                         if (!guard || !valid()) return;
                         if (!ok) return finishSend(reason);
                         status_->setText(tr("已发出，等待会话接收…"));
@@ -257,13 +366,96 @@ private:
                     });
             });
     }
+    void showSettings(const QJsonObject& data) {
+        // A modal child keeps the selection stable. Also check the room after
+        // nested dialogs, since the owner can remove a session at any time.
+        auto* panel = new QDialog(this);
+        panel->setObjectName("friendSessionControls");
+        panel->setAttribute(Qt::WA_DeleteOnClose);
+        panel->setWindowTitle(tr("会话设置"));
+        auto* layout = new QVBoxLayout(panel);
+        const auto room = room_;
+        auto apply = [this,guard=QPointer(this),panel=QPointer(panel),room](const QJsonObject& op) {
+            if (!guard || !panel || room != room_ || !valid() || !panel->isVisible()) return;
+            panel->accept();
+            issue(op);
+        };
+        auto button = [&](const QString& label,auto callback) {
+            auto* b = new QPushButton(label,panel);
+            b->setAutoDefault(false);
+            layout->addWidget(b);
+            connect(b,&QPushButton::clicked,panel,callback);
+        };
+        auto* model = new QComboBox(panel);
+        model->setPlaceholderText(tr("选择模型"));
+        const auto models = data["models"].toArray();
+        model->setEditable(models.isEmpty());
+        for (auto value : models) {
+            const auto row = value.toObject();
+            const auto title = row["title"].toString();
+            model->addItem(title.isEmpty() ? row["id"].toString() : title, row["id"].toString());
+        }
+        if (models.isEmpty()) model->setEditText(data["model"].toString());
+        else model->setCurrentIndex(model->findData(data["model"].toString()));
+        layout->addWidget(model);
+        auto* effort = new QComboBox(panel);
+        auto load = [model,models,effort,data] {
+            effort->clear();
+            effort->addItem(tr("默认思考强度"),QString());
+            for (auto value : models.at(model->currentIndex()).toObject()["efforts"].toArray())
+                effort->addItem(value.toString(),value.toString());
+            if (model->currentData().toString() == data["model"].toString())
+                effort->setCurrentIndex(qMax(0,effort->findData(data["reasoningEffort"].toString())));
+            effort->setVisible(effort->count() > 1);
+        };
+        layout->addWidget(effort);
+        connect(model,&QComboBox::currentIndexChanged,panel,load);
+        load();
+        button(tr("应用模型"),[model,effort,apply] {
+            const QString id = model->isEditable() ? model->currentText() : model->currentData().toString();
+            if (id.isEmpty()) return;
+            QJsonObject op{{"action","set_model"},{"model",id}};
+            if (effort->count() > 1) op.insert("reasoningEffort",effort->currentData().toString());
+            apply(op);
+        });
+        if (backend_ != "mai") {
+            auto* policy = new QComboBox(panel);
+            policy->setObjectName("friendSessionPolicy");
+            policy->setPlaceholderText(tr("操作权限"));
+            policy->addItem(tr("请求批准"),"ask");
+            policy->addItem(tr("帮我批准"),"assisted");
+            policy->addItem(tr("完全访问"),"full_access");
+            policy->setCurrentIndex(policy->findData(data["policy"].toString()));
+            layout->addWidget(policy);
+            button(tr("应用权限"),[policy,apply] {
+                if (policy->currentIndex() >= 0)
+                    apply({{"action","set_permission"},{"policy",policy->currentData().toString()}});
+            });
+        }
+        if (backend_ != "connector") {
+            button(tr("重命名"),[panel,apply] {
+                const auto title = QInputDialog::getText(panel,tr("重命名"),tr("会话名称")).trimmed();
+                if (!title.isEmpty()) apply({{"action","rename"},{"title",title}});
+            });
+            button(tr("更改工作目录"),[panel,apply] {
+                const auto path = QInputDialog::getText(panel,tr("工作目录"),tr("好友设备上的绝对路径"));
+                if (!path.isEmpty()) apply({{"action","session_set_workspace"},{"workspace_path",path}});
+            });
+            button(tr("删除会话"),[panel,apply] {
+                if (QMessageBox::question(panel,tr("删除会话"),tr("也将从好友的设备上删除这条会话。确定删除？"),
+                    QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) == QMessageBox::Yes)
+                    apply({{"action","session_delete"}});
+            });
+        }
+        panel->open();
+    }
     void checkReceipt(const QString& ticket, int remaining) {
         QTimer::singleShot(1000, this, [this,ticket,remaining] {
             if (!valid()) return reject();
             sync_->friendRequest(peer_, {{"action","result"},{"room",room_},{"ticket",ticket}},
                 [this,guard=QPointer(this),ticket,remaining](const QJsonObject& result,const QString& error) {
                     if (!guard || !valid()) return;
-                    if (result["state"] == "accepted") return finishSend(tr("目标会话已接收"), true);
+                    if (result["state"] == "accepted") return finishSend({}, true, result["settings"].toObject());
                     if (result["state"] == "rejected") return finishSend(tr("目标会话未接收，请刷新"));
                     if (!error.isEmpty() || remaining == 1) return finishSend(tr("未取得回执，请先核对会话记录"));
                     checkReceipt(ticket, remaining - 1);
@@ -275,7 +467,12 @@ private:
     QPointer<DesktopSessionSyncCoordinator> sync_;
     const QString peer_;
     const quint64 generation_;
-    QPushButton *refresh_, *older_, *send_;
+    QPushButton *refresh_, *older_, *send_, *stop_, *settings_;
+    QPlainTextEdit* pending_;
+    QWidget* choices_;
+    QJsonObject prompt_;
+    QString backend_, turn_, question_, operation_;
+    bool sendingDraft_ = false;
     QLineEdit* edit_;
     QPlainTextEdit* history_;
     QListWidget* list_;

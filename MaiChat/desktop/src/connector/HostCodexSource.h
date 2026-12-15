@@ -2,6 +2,7 @@
 #include "MaiConversationSession.h"
 #include "connector/HostCodexTransport.h"
 #include <QHash>
+#include <QCache>
 #include <QJsonArray>
 #include <QPointer>
 #include <QSet>
@@ -15,6 +16,10 @@ class HostCodexConnection final : public QObject {
     Q_OBJECT
   public:
     explicit HostCodexConnection(QString account, QObject* parent = nullptr);
+    // Register a catalog record without opening a native writer. The host
+    // can serve paged history before the first local or remote input.
+    void registerThread(const QJsonObject& entry);
+    std::function<void(MaiConversationUsage&)> formatUsage;
     void connectHost(const QString& program, bool attach, const QString& socket = {});
     void disconnectHost();
     void refresh(const QString& cursor = {});
@@ -71,6 +76,21 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     const QString thread_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
+    bool resumed_ = false, resuming_ = false;
+    using Policy = MaiConversationPermissionPolicy;
+    std::optional<Policy> policy_;
+    std::string policyRequest_;
+    std::optional<Policy> requestedPolicy_;
+    std::optional<MaiConversationUsage> usage_;
+    void settings(const QJsonObject& values);
+    void publishSettings();
+    struct Shell {
+        QByteArray command, directory, output;
+        bool finished = false;
+    };
+    QCache<QString, Shell> shells_{4 * 1024 * 1024};
+    void rememberShell(const QJsonObject& item, MaiConversationMessage& message, bool history);
+    void readShell(const std::string& request, const MaiConversationToolRead& read);
     quint64 generation_ = 0, sequence_ = 0;
     QHash<QString, QJsonValue> approvals_;
     QHash<QString, QStringList> questions_;

@@ -193,6 +193,11 @@ void RemoteIMToolCardWidget::applyPresentation(const ConversationToolPresentatio
     const QString name = value.displayName.isEmpty() ? agentToolDisplayName(value.toolName) : value.displayName;
     fullTitle_ =
         (name.isEmpty() ? QStringLiteral("工具调用") : name) + QStringLiteral(" · ") + agentToolStateText(value.state);
+    if (value.toolName == "commandExecution") {
+        const auto prefix = value.state == "running" ? tr("正在运行") : tr("已运行");
+        fullTitle_ = value.displayName.isEmpty() || value.displayName == "commandExecution"
+            ? tr("Shell · %1").arg(agentToolStateText(value.state)) : prefix + " " + value.displayName;
+    }
     refreshSummary();
     applyDetail(detail_, value);
     updateGeometry();

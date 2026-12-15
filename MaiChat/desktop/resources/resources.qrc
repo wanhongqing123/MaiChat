@@ -30,7 +30,7 @@
     <file alias="face_detection_yunet_2023mar.onnx">../../MobileAgentAdapter/models/face_detection_yunet_2023mar.onnx</file>
     <file alias="human_segmentation_pphumanseg_2023mar.onnx">../../MobileAgentAdapter/models/human_segmentation_pphumanseg_2023mar.onnx</file>
   </qresource>
-  <!-- Tabler Icons v3.x (MIT) plus MaiChat's creative-studio and player icons. -->
+  <!-- Tabler Icons v3.x (MIT) plus MaiChat's creative-studio, connector and player icons. -->
   <qresource prefix="/maichat/models/ocr">
     <file alias="det.onnx">../../Media/data/ocr/det.onnx</file>
     <file alias="rec.onnx">../../Media/data/ocr/rec.onnx</file>
@@ -42,6 +42,8 @@
     <file alias="message-circle.svg">icons/tabler/message-circle.svg</file>
     <file alias="cloud.svg">icons/cloud.svg</file>
     <file alias="cloud-filled.svg">icons/cloud-filled.svg</file>
+    <file alias="connector.svg">icons/connector.svg</file>
+    <file alias="connector-filled.svg">icons/connector-filled.svg</file>
     <file alias="creative-studio.svg">icons/creative-studio.svg</file>
     <file alias="users.svg">icons/tabler/users.svg</file>
     <file alias="device-desktop.svg">icons/tabler/device-desktop.svg</file>

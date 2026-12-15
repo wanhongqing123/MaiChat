@@ -495,12 +495,14 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     const sessions = ['first','second'].map((id,i)=>({id,title:'Conversation '+i,updated_at:now()-i}));
     for (const c of clients) {
       const presence = await c.request('start','presence',{device_id:'desktop',name:'Desk',
-        sessions:c===a?sessions:[{id:'other',title:'Other conversation',updated_at:now()}],friend_input:true});
+        sessions:c===a?sessions:[{id:'other',title:'Other conversation',updated_at:now()}],friend_input:true,friend_controls:'codex'});
       assert.equal(presence.body.friend_sessions,true);
     }
     const posted = await a.request('write','publish',{session_id:'first',messages:[
       {id:'msg1',role:'assistant',parts:[{kind:'text',text:'display'},{kind:'tool',input:'private'}]},
-      {id:'msg2',role:'system',parts:[{kind:'text',text:'private'}]}],permissions:[{id:'private'}]});
+      {id:'msg2',role:'system',parts:[{kind:'text',text:'private'}]}],busy:true,turnId:'running',permissions:[{id:'private'},
+        {id:'permission',tool:'Shell',input:'git status',secret:'private'}],
+        questions:[{id:'q',question:'Proceed?',sessionId:'private'}]});
     assert.equal(posted.status,200);
     assert.equal((await op(e,'catalog')).status,404);
     const reverse = (await op(a,'catalog')).body.sessions[0];
@@ -517,6 +519,10 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     const history = await op(b,'history',{room});
     assert.deepEqual(history.body.messages,[{id:'msg1',role:'assistant',text:'display'}]);
     assert.ok(!JSON.stringify(history).includes('private'));
+    assert.equal(history.body.controls,'codex');
+    assert.equal(history.body.turnId,'running');
+    assert.deepEqual(history.body.permissions,[{id:'permission',tool:'Shell',input:'git status'}]);
+    assert.deepEqual(history.body.questions,[{id:'q',question:'Proceed?'}]);
     assert.equal((await op(e,'history',{room})).status,404);
     const sha256 = 'd'.repeat(64);
     const reverseTicket = (await op(a,'prepare',{room:reverse.room,sha256})).body.ticket;
@@ -549,6 +555,15 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
     add();
     assert.equal((await op(b,'catalog')).body.sessions.length,2);
+    // A torn or out-of-order snapshot must leave the prior directory intact.
+    const rows = Array.from({length:245},(_,i)=>({id:'room'+i,title:'Thread '+i,updated_at:now()}));
+    const page = {name:'Desktop',device_id:'desktop',page:0,rows:rows.slice(0,100),final:false};
+    a.socket.send(JSON.stringify({id:'torn',op:'presence',body:page}));
+    assert.equal((await a.request('torn','presence',{...page,page:105,final:true})).status,400);
+    assert.equal((await op(b,'catalog')).body.sessions.length,2);
+    a.socket.send(JSON.stringify({id:'whole',op:'presence',body:page}));
+    assert.equal((await a.request('whole','presence',{...page,page:100,rows:rows.slice(100),final:true})).status,200);
+    assert.equal((await op(b,'catalog')).body.sessions.length,rows.length);
   } finally {
     await Promise.all(clients.map(c => {const closed=once(c.socket,'close');c.socket.terminate();return closed;}));
     await new Promise(resolve => server.close(resolve));

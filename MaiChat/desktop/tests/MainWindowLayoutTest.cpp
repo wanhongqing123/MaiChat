@@ -2080,6 +2080,10 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
                 QJsonArray messages{QJsonObject{{"id","1"},{"role","assistant"},{"text",text}}};
                 if (received && body["room"] == "A")
                     messages.prepend(QJsonObject{{"id","2"},{"role","assistant"},{"text","owned reply"}});
+                if (received && body["room"] == "A")
+                    return done({{"messages",messages},{"controls","codex"},{"busy",true},{"turnId","live-turn"},
+                                 {"permissions",QJsonArray{QJsonObject{{"id","approval-id"},{"tool","Shell"},
+                                     {"input","git status"}}}}}, {});
                 return done({{"messages",messages}}, {});
             }
             if (action == "prepare") {
@@ -2153,6 +2157,18 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     QCOMPARE(input->text(), draft);
     QTRY_VERIFY(input->text().isEmpty());
     QTRY_VERIFY(history->toPlainText().contains("owned reply"));
+    auto* stop = dialog->findChild<QPushButton*>("friendSessionStop");
+    QVERIFY(stop && stop->isVisible() && stop->isEnabled());
+    QVERIFY(dialog->findChild<QPushButton*>("friendSessionSettings")->isVisible());
+    input->setText("keep this draft");
+    stop->click();
+    QCOMPARE(sent.size(),2);
+    const auto control = sent.last().at(1).toJsonObject();
+    QVERIFY(!control.contains("text"));
+    QCOMPARE(control["operation"].toObject()["action"].toString(),QString("stop"));
+    QCOMPARE(control["operation"].toObject()["turnId"].toString(),QString("live-turn"));
+    QTRY_VERIFY(stop->isEnabled());
+    QCOMPARE(input->text(),QString("keep this draft"));
     QPointer<QDialog> shown(dialog);
     app.deleteContact("peer");
     QTRY_VERIFY(!shown || !shown->isVisible());
@@ -2963,7 +2979,20 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     QVERIFY(connector && creator && contacts);
     QVERIFY(creator->y() < connector->y() && connector->y() < contacts->y());
     QVERIFY(!window.findChild<QWidget*>("hostCodexPage"));
+    // The plug body, like the contacts glyph, fills on selection. Testing
+    // just the selected property misses a fallback to a recolored outline.
+    const auto plugCenter = [connector] {
+        const auto icon = connector->icon().pixmap(48,48).toImage();
+        return icon.pixelColor(icon.width()/2,icon.height()/2);
+    };
+    QCOMPARE(plugCenter().alpha(), 0);
     connector->click();
+    QVERIFY(plugCenter().alpha() > 240 && plugCenter().blue() > plugCenter().red());
+    contacts->click();
+    QTRY_VERIFY(contacts->property("selected").toBool());
+    QCOMPARE(plugCenter().alpha(), 0);
+    connector->click();
+    QVERIFY(plugCenter().alpha() > 240);
     QTRY_VERIFY(connector->property("selected").toBool());
     auto* panel = window.findChild<QWidget*>("hostCodexPage");
     QVERIFY(panel && panel->isVisible() && !window.findChild<DesktopCodexBackend*>());
@@ -3023,15 +3052,40 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
         auto* send = view->findChild<QPushButton*>("conversationSourceSend");
         QVERIFY(editor && send);
-        auto* share = panel->findChild<QPushButton*>("hostCodexShare");
-        auto* confirm = panel->findChild<QPushButton*>("hostCodexShareConfirm");
-        QVERIFY(share && confirm && share->isVisible() && !confirm->isVisible());
-        share->click();
-        QTRY_VERIFY(confirm->isVisible());
-        QVERIFY(sharedCatalog.isEmpty());
-        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".confirm.png"));
-        confirm->click();
-        QTRY_COMPARE(sharedCatalog.size(),1);
+        if (qEnvironmentVariableIsSet("MAICHAT_HOST_SHELL_SAMPLE")) {
+            QTRY_VERIFY(view->findChild<RemoteIMToolCardWidget*>());
+            auto* card = view->findChild<RemoteIMToolCardWidget*>();
+            card->disclosureButton()->click();
+            QTest::qWait(120);
+            if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".shell.png"));
+            const auto fields = [&] { return card->presentation().fields; };
+            QTRY_COMPARE(fields().value(ConversationToolField::Output).text, QString("/work/project\nmain\n"));
+            QCOMPARE(fields().value(ConversationToolField::WorkingDirectory).text, QString("/work/project"));
+            QVERIFY(!fields().value(ConversationToolField::Error).visible);
+            auto* copy = card->findChild<QPushButton*>("hostShellCopy");
+            QVERIFY(copy && copy->isVisible() && copy->isEnabled());
+            if (QGuiApplication::platformName() == "offscreen") {
+                copy->click();
+                QCOMPARE(QApplication::clipboard()->text(),QString("git rev-parse --show-toplevel\ngit branch --show-current"));
+            }
+            auto* usage = view->findChild<QLabel*>("agentContextStatus");
+            QTRY_VERIFY(usage && usage->text().contains("37.8K"));
+            auto* more = view->findChild<QPushButton*>("conversationSourceMore");
+            auto* picker = view->findChild<QPushButton*>("conversationPolicyPicker");
+            QVERIFY(more && picker);
+            more->click();
+            QVERIFY(picker->isVisible() && picker->isEnabled());
+            picker->click();
+            if (!shot.isEmpty()) QVERIFY(picker->window()->grab().save(shot + ".policy.png"));
+            auto* full = view->findChild<QPushButton*>("conversationPolicyOption-full");
+            QVERIFY(full && full->isVisible());
+            full->click();
+            QTRY_VERIFY(full->isChecked() && picker->isEnabled());
+            card->disclosureButton()->click();
+        }
+        QVERIFY(!panel->findChild<QPushButton*>("hostCodexShare"));
+        QVERIFY(!panel->findChild<QPushButton*>("hostCodexShareConfirm"));
+        QTRY_COMPARE(sharedCatalog.size(),2);
         const auto room = sharedCatalog.first().toObject()["id"].toString();
         QVERIFY(room.startsWith("hcx_") && !room.contains("host-thread"));
         QVERIFY(!window.findChild<DesktopCodexBackend*>());
@@ -3112,17 +3166,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QVERIFY(list->item(1)->text().contains("已停止"));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
-        QCOMPARE(sharedCatalog.size(),1);
+        QCOMPARE(sharedCatalog.size(),2);
         QVERIFY(sync.isShared(room));
-        share->click();
-        QTRY_VERIFY(sharedCatalog.isEmpty());
-        QVERIFY(!sync.isShared(room));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
         window.prepareForAccountDisconnect([] {});
         QTRY_VERIFY(!window.findChild<QWidget*>("hostCodexPage"));
+        QVERIFY(!sync.isShared(room));
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
         return;
     }

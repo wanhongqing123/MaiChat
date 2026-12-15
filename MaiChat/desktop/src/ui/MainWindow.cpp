@@ -1094,6 +1094,10 @@ QString navIconResource(LineIconKind kind) {
     return QStringLiteral(":/maichat/icons/cloud.svg");
   case LineIconKind::Assistant:
     return QStringLiteral(":/maichat/icons/creative-studio.svg");
+  case LineIconKind::Connector:
+    // Use the same outline/filled pair as the other rail items. The
+    // add-contact menu continues to use the neutral painter outline.
+    return QStringLiteral(":/maichat/icons/connector.svg");
   case LineIconKind::Contacts:
     return QStringLiteral(":/maichat/icons/users.svg");
   case LineIconKind::Screen:
@@ -7118,7 +7122,7 @@ void MainWindow::openFriendRequestsDialog() {
       return;
     }
     status->setWordWrap(true);
-    status->setText(QStringLiteral("成为好友后，双方可查看已同步会话的文字历史，并向对方的在线电脑发送任务。"));
+    status->setText(QStringLiteral("成为好友后，双方都能查看和操作彼此的已同步会话，包括审批、修改权限和删除会话。"));
     for (const RemoteIMFriendRequest& request : requests) {
       auto* row = new QFrame(target);
       auto* rowLayout = new QHBoxLayout(row);

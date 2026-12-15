@@ -82,6 +82,7 @@ ConversationToolPresentation toolPresentation(const MaiConversationMessage& mess
     tool.detailSummary = conversationExecutionSummary(part.durationMillis, part.exitCode);
     tool.displayName = part.toolName == "exec_command" || part.toolName == "write_stdin" ? QStringLiteral("Shell")
                                                                                          : text(part.toolName);
+    if (tool.toolName == "commandExecution") tool.displayName = text(part.text);
     switch (part.toolState) {
         case MaiConversationToolState::Pending: tool.state = "pending"; break;
         case MaiConversationToolState::Running: tool.state = "running"; break;
@@ -138,6 +139,7 @@ struct ConversationSourceView::State {
     QWidget* policyOptions = nullptr;
     QLabel* policyValue = nullptr;
     std::optional<MaiConversationPermissionPolicy> currentPolicy;
+    bool hostPolicyKnown = false;
     std::string pendingPolicy;
     MarkdownView* timeline = nullptr;
     ComposerTextEdit* editor = nullptr;
@@ -502,7 +504,7 @@ void ConversationSourceView::refreshComposer() {
     state_->policy->setVisible(localDraft || state_->capabilities.permissionSettings);
     state_->provider->setVisible(state_->capabilities.modelSelection && !state_->activeProvider.isEmpty());
     state_->provider->setEnabled(models && !state_->activeProvider.isEmpty());
-    state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && state_->currentPolicy.has_value() &&
+    state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && (state_->currentPolicy.has_value() || state_->hostPolicyKnown) &&
                                state_->approvalRows.isEmpty() && state_->questionRows.isEmpty());
     if (!state_->policy->isEnabled()) state_->policyOptions->hide();
     state_->model->setVisible(state_->capabilities.modelSelection);
@@ -818,6 +820,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->pendingModel.clear();
     state_->modelState = {};
     state_->currentPolicy.reset();
+    state_->hostPolicyKnown = false;
     state_->pendingPolicy.clear();
     state_->policyValue->setText(tr("读取中…"));
     state_->policy->setProperty("selectedValue", QString());
@@ -948,16 +951,20 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                 qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
             if (part.kind == MaiConversationPartKind::Tool) {
                 auto tool = toolPresentation(message, part);
-                if (state_->capabilities.toolDetails) {
+                const bool host = state_->scope.identity.backendId == "host-codex";
+                const bool shell = tool.toolName == "commandExecution";
+                if (state_->capabilities.toolDetails && (!host || shell)) {
                     for (auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
                                        ConversationToolField::Output, ConversationToolField::Error}) {
                         ConversationToolFieldPresentation value;
-                        value.visible = field != ConversationToolField::WorkingDirectory || tool.displayName == "Shell";
+                        value.visible = shell ? field != ConversationToolField::Error :
+                            field != ConversationToolField::WorkingDirectory || tool.displayName == "Shell";
                         value.canLoad = value.visible;
                         value.button = tr("读取");
                         tool.fields.insert(field, value);
                     }
                 }
+                if (host && !shell) tool.note = tr("宿主未提供此工具的详细信息");
                 state_->tools.insert(key, {tool, {}, {}, part.toolState});
                 presentation.tool = std::move(tool);
                 if (deferTool) {
@@ -1009,7 +1016,8 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             auto updated = toolPresentation(message, part);
             updated.expanded = stored.presentation.expanded;
             updated.fields = stored.presentation.fields;
-            if (stored.status != part.toolState) {
+            const bool changed = stored.status != part.toolState;
+            if (changed) {
                 // A newly persisted revision must be read from its beginning;
                 // old in-flight pages cannot overwrite the completed tool.
                 for (auto it = state_->toolRequests.begin(); it != state_->toolRequests.end();)
@@ -1029,6 +1037,12 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
             stored.status = part.toolState;
             stored.presentation = std::move(updated);
             refreshTool(key);
+            if (changed && stored.presentation.expanded && stored.presentation.toolName == "commandExecution") {
+                const auto tool = stored.presentation;
+                for (const auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
+                                         ConversationToolField::Output})
+                    loadToolField({tool.messageId, tool.partId, field});
+            }
         }
     }
 }
@@ -1054,7 +1068,8 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
         for (const auto field : {ConversationToolField::Input, ConversationToolField::WorkingDirectory,
                                  ConversationToolField::Output, ConversationToolField::Error}) {
             if (!owner || !owner->state_->binding.accepts(scope)) return;
-            if (field == ConversationToolField::WorkingDirectory && value.displayName != "Shell") continue;
+            if (field == ConversationToolField::WorkingDirectory && value.displayName != "Shell" &&
+                value.toolName != "commandExecution") continue;
             const auto slice = value.fields.value(field);
             if (slice.visible && slice.text.isEmpty() && slice.canLoad && slice.enabled &&
                 tool->cursors.value(field).empty())
@@ -1343,6 +1358,8 @@ void ConversationSourceView::loadToolField(const ConversationToolFieldRequest& r
                  : request.field == ConversationToolField::WorkingDirectory ? MaiConversationToolField::WorkingDirectory
                  : request.field == ConversationToolField::Error            ? MaiConversationToolField::Error
                                                                             : MaiConversationToolField::Output;
+    if (tool->presentation.toolName == "commandExecution" && read.field == MaiConversationToolField::Input)
+        read.maxBytes = 65536;
     read.cursor = tool->cursors.value(request.field);
     field->enabled = false;
     field->button = tr("读取中…");
@@ -1612,7 +1629,8 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         }
         state_->pendingPolicy.clear();
         state_->currentPolicy = policy->policy;
-        QString selected = tr("当前策略不可调整");
+        state_->hostPolicyKnown = state_->scope.identity.backendId == "host-codex";
+        QString selected = state_->hostPolicyKnown ? tr("宿主自定义") : tr("当前策略不可调整");
         for (auto* option : state_->policyOptions->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly)) {
             const auto value = static_cast<MaiConversationPermissionPolicy>(option->property("policy").toInt());
             option->setChecked(value == state_->currentPolicy);
@@ -1679,7 +1697,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             field.text += text(page->text);
             tool->cursors[target.field] = page->nextCursor;
             field.canLoad = page->hasMore;
-            if (target.field == ConversationToolField::Error)
+            if (target.field == ConversationToolField::Error || tool->presentation.toolName == "commandExecution")
                 field.visible = !field.text.isEmpty() || field.canLoad;
             field.button = page->hasMore ? tr("继续读取") : QString();
         }

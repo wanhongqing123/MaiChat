@@ -50,6 +50,7 @@ private:
     QTimer retryTimer_;
     QTimer tokenTimer_;
     QHash<QString, Completion> pending_;
+    QHash<QString, QJsonArray> directories_;
     CatalogHandler catalogHandler_;
     DeviceHandler deviceHandler_;
     InboxHandler inboxHandler_;

@@ -19,3 +19,7 @@ AgentContextUsagePresentation presentAgentContextUsage(const MaiModelContextUsag
 
 // Desktop local and remote headers share the same visual usage thresholds.
 QString agentContextProgressStyle(int usedPercent);
+
+// Both Codex transports carry provider measurements in the same protocol.
+struct MaiConversationUsage;
+void formatCodexContextUsage(MaiConversationUsage& usage);

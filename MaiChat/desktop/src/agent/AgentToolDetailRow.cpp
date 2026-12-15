@@ -11,6 +11,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
+#include <QFontDatabase>
 #include "widgets/ActionPopup.h"
 
 #include "agent/AgentToolGroupWidget.h"
@@ -129,6 +130,25 @@ void AgentToolDetailRow::ensureFields() {
     note_->setTextFormat(Qt::PlainText);
     note_->setWordWrap(true);
     UiZoom::setFont(note_, UiZoom::TextRole::Detail, note_->font());
+    const bool shell = tool_.value("tool") == "commandExecution";
+    if (shell) {
+        auto* header = new QHBoxLayout;
+        auto* name = new QLabel(QStringLiteral("Shell"),body_);
+        UiZoom::setStyle(name,QStringLiteral("color:#606368;font-size:@detail;"));
+        header->addWidget(name);
+        header->addStretch();
+        auto* copy = new QPushButton(tr("复制命令"),body_);
+        copy->setObjectName("hostShellCopy");
+        copy->setCursor(Qt::PointingHandCursor);
+        UiZoom::setStyle(copy,QStringLiteral("QPushButton{border:none;background:transparent;color:#666;font-size:@metadata;} QPushButton:hover{color:#1677df;}"));
+        connect(copy,&QPushButton::clicked,this,[this] {
+            if (current_ && !current_()) return;
+            const auto* field = texts_.value("input");
+            if (field && !field->text().isEmpty()) QApplication::clipboard()->setText(field->text());
+        });
+        header->addWidget(copy);
+        fieldsLayout->addLayout(header);
+    }
     fieldsLayout->addWidget(note_);
     for (const QString& field : displayFields()) {
         auto* section = new QWidget(body_);
@@ -142,6 +162,7 @@ void AgentToolDetailRow::ensureFields() {
         UiZoom::setFont(label, UiZoom::TextRole::Detail, label->font());
         UiPalette::setStyleSheet(label, QStringLiteral("color:#737373;background:transparent;"));
         layout->addWidget(label);
+        if (shell) label->hide();
         auto* text = new SourceToolLabel(section);
         // A source may have been rebound while collapsed. New fields use the
         // current owner guard/actions, just like already-materialized fields.
@@ -154,6 +175,11 @@ void AgentToolDetailRow::ensureFields() {
         text->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         text->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         UiZoom::setFont(text, UiZoom::TextRole::Detail, text->font());
+        if (shell) {
+            auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            fixed.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Detail));
+            text->setFont(fixed);
+        }
         UiPalette::setStyleSheet(text, QStringLiteral("color:#525252;background:transparent;"));
         layout->addWidget(text);
         auto* more = new QPushButton(section);
@@ -168,6 +194,14 @@ void AgentToolDetailRow::ensureFields() {
         QObject::connect(more, &QPushButton::clicked, this, [this, field] {
             if (activated) activated(tool_, field);
         });
+    }
+    if (shell) {
+        auto* footer = new QLabel(body_);
+        footer->setObjectName("hostShellStatus");
+        footer->setAlignment(Qt::AlignRight);
+        footer->setTextFormat(Qt::PlainText);
+        UiZoom::setStyle(footer,QStringLiteral("color:#72767c;font-size:@metadata;"));
+        fieldsLayout->addWidget(footer);
     }
     body_->hide();
     static_cast<QVBoxLayout*>(layout())->addWidget(body_);
@@ -253,6 +287,15 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
         return;
     }
     body_->setVisible(expanded);
+    if (auto* footer = body_->findChild<QLabel*>("hostShellStatus")) {
+        metadata_->hide();
+        const auto input = presentation.fields.value(ConversationToolField::Input);
+        body_->setToolTip(presentation.fields.value(ConversationToolField::WorkingDirectory).text.toHtmlEscaped());
+        auto* copy = body_->findChild<QPushButton*>("hostShellCopy");
+        copy->setEnabled(!input.text.isEmpty() && !input.canLoad);
+        const auto status = presentation.state == "completed" ? tr("✓ 成功") : agentToolStateText(presentation.state);
+        footer->setText(presentation.detailSummary.isEmpty() ? status : presentation.detailSummary + "    " + status);
+    }
     note_->setText(presentation.note);
     note_->setVisible(!presentation.note.isEmpty());
     for (const QString& field : displayFields()) {
@@ -260,7 +303,11 @@ void AgentToolDetailRow::refresh(const ConversationToolPresentation& presentatio
         const auto value = presentation.fields.value(*kind);
         QLabel* text = texts_.value(field);
         // 普通IM可以省略没有内容的区段；远端Session未指定时保留既有分页占位。
-        text->parentWidget()->setVisible(value.visible);
+        const bool shell = presentation.toolName == "commandExecution";
+        text->parentWidget()->setVisible(value.visible && (!shell || (presentation.fields.contains(*kind) &&
+            (!value.text.isEmpty() || value.canLoad))));
+        if (shell && *kind == ConversationToolField::WorkingDirectory)
+            text->parentWidget()->setVisible(false);
         const QString content = value.text;
         if (text->text() != content) {
             // 增量追加不应打断用户正在复制的既有片段；终态真正改写该片段时才清除选择。
