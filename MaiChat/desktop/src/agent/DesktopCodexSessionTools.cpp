@@ -37,9 +37,15 @@ bool only(const QJsonObject& args, const QStringList& fields) {
         if (!fields.contains(name)) return false;
     return true;
 }
-bool isSessionWrite(const QString& name) {
+// The native host defers any tool marked for approval, even in Full Access.
+// Use the same explicit policy at registration and execution. Never infer
+// permission from a name prefix or from an argument supplied by the model.
+bool needsSessionApproval(const QString& name) {
     return name != "session_history" && name != "session_status" && name != "session_list" &&
-           name != "maichat_session_task_list" && name != "maichat_remote_session_list";
+           name != "session_rename" && name != "session_create" && name != "session_set_workspace" &&
+           name != "maichat_remote_session_create" && name != "maichat_remote_session_set_workspace" &&
+           name != "maichat_session_attachment_open" && name != "maichat_session_task_list" &&
+           name != "maichat_remote_session_list";
 }
 }  // namespace
 
@@ -73,8 +79,7 @@ void DesktopCodexBackend::appendSessionTools(std::vector<MaiSharedToolSpec>& fun
             }
             const auto* tool = registry.findForModel(spec.name);
             if (!tool) continue;
-            const bool require = isSessionWrite(name) || tool->requiresApproval("{}") ||
-                                 tool->requiresPerCallApproval("{}") || tool->requiresPaidApproval("{}");
+            const bool require = needsSessionApproval(name) || tool->requiresPaidApproval("{}");
             functions.push_back({std::move(spec), require});
         }
     };
@@ -131,8 +136,8 @@ bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_
         finishSessionTool(id, {}, why);
         return true;
     };
-    if (context.turnId.empty() || context.callId.empty() || (isSessionWrite(name) && !authorized))
-        return reject("A live approved session call is required");
+    if (context.turnId.empty() || context.callId.empty() || (needsSessionApproval(name) && !authorized))
+        return reject("Session call is missing its live identity or required approval");
     job->operation = name;
     job->arguments = args;
     job->target = job->thread;
@@ -269,8 +274,7 @@ void DesktopCodexBackend::executeSessionOperation(const QString& id, const std::
         auto* tool = (task ? &tasks : registry.get())->findForModel(name.toStdString(), context.model);
         const auto raw = QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString();
         if (!tool || job->cancel->load() ||
-            (!authorized &&
-             (tool->requiresApproval(raw) || tool->requiresPaidApproval(raw) || tool->requiresPerCallApproval(raw))))
+            (!authorized && (needsSessionApproval(name) || tool->requiresPaidApproval(raw))))
             return MaiToolResult::failure(MaiErrorCode::Canceled, "Session tool is not authorized");
         return tool->execute(raw, context);
     }));

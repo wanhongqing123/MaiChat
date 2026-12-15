@@ -539,8 +539,8 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
         job->result = {{"command", "complete_host_tool"}, {"request_id", id}, {"thread_id", thread},
                        {"tool_id", id}, {"success", false}};
         const auto title = arguments.value("title").toString().trimmed();
-        if (!authorized || context.turnId.empty() || context.callId.empty() || job->cancel->load()) {
-            job->result.insert("output", "A live approval is required to rename this conversation.");
+        if (context.turnId.empty() || context.callId.empty() || job->cancel->load()) {
+            job->result.insert("output", "A live tool call is required to rename this conversation.");
         } else if (arguments.size() != 1 || maiValidateSessionTitle(arguments.value("title").toString().toStdString()) ||
                    title.isEmpty()) {
             job->result.insert("output", "Supply only a nonblank single-line title up to 120 characters.");

@@ -409,7 +409,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow(name) << QString::fromLatin1(name) << "management";
     QTest::newRow("rename-current") << "session_rename" << "rename";
     QTest::newRow("rename-reject-target") << "session_rename" << "rename-invalid";
-    QTest::newRow("rename-denied") << "session_rename" << "deny";
+    QTest::newRow("rename-full-access") << "session_rename" << "rename-full";
     QTest::newRow("parallel-reads") << "maichat_cloud_drive_list_media" << "parallel";
     QTest::newRow("reuse-id-after-stop") << "maichat_send_text" << "reuse-id";
     QTest::newRow("stop-before-approval") << "maichat_send_text" << "stop";
@@ -1143,7 +1143,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     source->open(scope, observe);
     QTRY_VERIFY(source->capabilities().send);
     // Even unrestricted native execution cannot authorize account-side writes.
-    if (mode == "allow" && source->capabilities().permissionSettings) {
+    if ((mode == "allow" && source->capabilities().permissionSettings) || mode == "rename-full") {
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::Ask);
         source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::FullAccess}});
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::FullAccess);
@@ -1158,9 +1158,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QCOMPARE(requests.load(), 1);
         return;
     }
-    const bool writes = (management && tool != "maichat_remote_session_list" && tool != "maichat_session_task_list") || tool == "session_create" || tool == "session_rename" || tool == "maichat_send_text" || tool == "maichat_send_media" ||
-                        tool == "maichat_reply_message" || tool == "maichat_cloud_drive_upload_media";
-    if (writes) {
+    const bool needsApproval = tool == "session_delete" || tool == "session_send_input" ||
+        tool == "maichat_remote_session_delete" || tool == "maichat_session_im_binding" ||
+        (tool.startsWith("maichat_session_task_") && tool != "maichat_session_task_list") ||
+        tool == "maichat_send_text" || tool == "maichat_send_media" || tool == "maichat_reply_message" ||
+        tool == "maichat_cloud_drive_upload_media";
+    if (needsApproval) {
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);
         QVERIFY(fixture.fake->lastText().isEmpty() && fixture.fake->lastFilePath().isEmpty());
         QCOMPARE(fixture.cloudCalls.load(), 0u);
@@ -1230,6 +1233,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 {scope, "owned-approval",
                  MaiConversationPermissionDecision{approval.permissionId, mode == "deny" ? "deny" : "allow"}});
         }
+    } else {
+        QTRY_VERIFY_WITH_TIMEOUT(sawResult.load() || !approval.permissionId.empty(), 15000);
+        QVERIFY(approval.permissionId.empty() && !approvalClosed);
     }
     QTRY_VERIFY_WITH_TIMEOUT(sawResult.load(), 15000);
     QVERIFY(correct.load());
@@ -1246,7 +1252,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         }
         if (tool == "session_set_workspace") {
             const auto target = mode == "management-current" ? thread : other;
-            QTRY_COMPARE(QFileInfo(backend->workspaceFor(target)).canonicalFilePath(), nextWorkspace.path());
+            // On macOS a temporary directory under /var resolves to /private/var.
+            const auto expectedPath = QFileInfo(nextWorkspace.path()).canonicalFilePath();
+            QVERIFY(!expectedPath.isEmpty());
+            QTRY_COMPARE(QFileInfo(backend->workspaceFor(target)).canonicalFilePath(), expectedPath);
         }
         if (tool == "session_send_input") QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 10000);
         if (tool == "maichat_session_im_binding") {
@@ -1287,7 +1296,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             return false;
         };
         QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
-        QTRY_COMPARE(hasNewTitle(), mode == "rename");
+        QTRY_COMPARE(hasNewTitle(), mode == "rename" || mode == "rename-full");
         QCOMPARE(sessions.size(), 1);
         QCOMPARE(QFileInfo(backend->workspaceFor(thread)).canonicalFilePath(),
                  QFileInfo(fixture.workspace.path()).canonicalFilePath());
@@ -1300,7 +1309,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         backend->start();
         QTRY_COMPARE_WITH_TIMEOUT(backend->sessions().size(), std::size_t(1), 15000);
         QCOMPARE(backend->sessions().front().id, thread.toStdString());
-        QCOMPARE(hasNewTitle(), mode == "rename");
+        QCOMPARE(hasNewTitle(), mode == "rename" || mode == "rename-full");
         QCOMPARE(requests.load(), 2);
     }
     if (mode == "deny")

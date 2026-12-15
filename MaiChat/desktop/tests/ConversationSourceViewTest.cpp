@@ -77,9 +77,10 @@ class ConversationSourceViewTest final : public QObject {
 private slots:
     void selectedPageSurvivesFourInactivePageAdmission();
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
+    void toolRowsOmitTimeButKeepTextTimestamps();
     void foldedHistoryConsumesOneSlotAcrossSourceCursors();
     void historyContinuationRejectsCyclesAndOldSources();
-    void permissionSelectionIsConfirmedAndScoped();
+    void permissionSelectionIsDirectAndScoped();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -140,6 +141,7 @@ void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors
             MaiConversationMessage m;
             m.id = "history-" + std::to_string(i);
             m.turnId = "turn";
+            m.createdMillis = 1700000000000 + i * 1000;
             const bool tool = i >= 4 && i <= 70;
             MaiConversationPart part;
             part.id = m.id;
@@ -178,6 +180,8 @@ void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors
     const auto rows = sourceRows(view);
     QCOMPARE(rows.front()->logicalMessageId(), QString("history-4"));
     QCOMPARE(rows.back()->logicalMessageId(), QString("history-109"));
+    // Both the initially visible tool and deferred pages omit the time footer.
+    for (int i = 0; i < 67; ++i) QVERIFY(!rows.at(i)->findChild<QLabel*>("messageTimeLabel"));
     toggle->click();
     auto* more = view.findChild<QPushButton*>("conversationLoadEarlier");
     QVERIFY(more && more->isHidden());
@@ -199,6 +203,42 @@ void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors
     QVERIFY(!timeline->orderedWidgets().at(5)->property("showMessageDivider").toBool());
     QCOMPARE(source->commands.size(), size_t(3));
     QVERIFY(more->isHidden());
+}
+
+void ConversationSourceViewTest::toolRowsOmitTimeButKeepTextTimestamps() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(760, 500);
+    view.show();
+    view.setSource(source, {"codex", "account", "thread"});
+    MaiConversationMessage message;
+    message.id = "rename";
+    message.turnId = "turn";
+    message.createdMillis = 1700000000000;
+    message.parts.push_back({"before", MaiConversationPartKind::Text, "正在修改会话名称。"});
+    MaiConversationPart part;
+    part.kind = MaiConversationPartKind::Tool;
+    part.id = "rename-call";
+    part.toolName = "session_rename";
+    part.toolState = MaiConversationToolState::Running;
+    message.parts.push_back(part);
+    source->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), 2);
+    auto* row = sourceRows(view).at(1);
+    const bool runningTime = row->findChild<QLabel*>("messageTimeLabel") != nullptr;
+    message.parts.back().toolState = MaiConversationToolState::Completed;
+    message.parts.push_back({"after", MaiConversationPartKind::Text, "已将会话改名为「代码茶馆」。"});
+    source->emitEvent(message);
+    QTRY_COMPARE(sourceRows(view).size(), 3);
+    QCoreApplication::processEvents();
+    if (const auto path = qEnvironmentVariable("MAICHAT_RENAME_CAPTURE"); !path.isEmpty())
+        QVERIFY(view.grab().save(path));
+    QVERIFY(!runningTime);
+    QVERIFY(!row->findChild<QLabel*>("messageTimeLabel"));
+    for (auto* item : {sourceRows(view).front(), sourceRows(view).back()}) {
+        auto* body = item->findChild<MarkdownLabel*>("messageMarkdownView");
+        QVERIFY(body && !body->property("messageTimestamp").toString().isEmpty());
+    }
 }
 
 void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclosure() {
@@ -276,7 +316,7 @@ void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclos
     QCOMPARE(source->commands.size(), std::size_t(4));
 }
 
-void ConversationSourceViewTest::permissionSelectionIsConfirmedAndScoped() {
+void ConversationSourceViewTest::permissionSelectionIsDirectAndScoped() {
     using Policy = MaiConversationPermissionPolicy;
     auto source = std::make_shared<OwnedSource>();
     source->settings = true;
@@ -288,22 +328,18 @@ void ConversationSourceViewTest::permissionSelectionIsConfirmedAndScoped() {
     auto* more = view.findChild<QPushButton*>("conversationSourceMore");
     auto* full = view.findChild<QPushButton*>("conversationPolicyOption-full");
     auto* ask = view.findChild<QPushButton*>("conversationPolicyOption-ask");
-    auto* confirm = view.findChild<QPushButton*>("conversationPolicyConfirm");
-    auto* cancel = view.findChild<QPushButton*>("conversationPolicyCancel");
     auto* send = view.findChild<QPushButton*>("conversationSourceSend");
     auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
-    QVERIFY(picker && more && full && ask && confirm && cancel && send && editor);
+    QVERIFY(picker && more && full && ask && send && editor);
     source->emitEvent(MaiConversationPermissionState{"initial", Policy::Ask});
     QTRY_VERIFY(picker->isEnabled() && more->isEnabled() && ask->isChecked());
     editor->setPlainText("draft");
     more->click();
     picker->click();
+    QVERIFY(!view.findChild<QWidget*>("conversationPolicyWarning"));
+    QVERIFY(!view.findChild<QWidget*>("conversationPolicyConfirm"));
     full->click();
-    QVERIFY(confirm->isVisible() && !full->isChecked() && source->commands.empty());
-    cancel->click();
-    QVERIFY(!confirm->isVisible() && source->commands.empty());
-    full->click();
-    confirm->click();
+    QVERIFY(!full->isVisible() && !full->isChecked());
     QCOMPARE(source->commands.size(), std::size_t(1));
     const auto id = source->commands.back().requestId;
     QVERIFY(std::get<MaiConversationPermissionSelect>(source->commands.back().body).policy == Policy::FullAccess);
@@ -336,9 +372,9 @@ void ConversationSourceViewTest::permissionSelectionIsConfirmedAndScoped() {
     view.setSource(std::make_shared<OwnedSource>(), {"owned", "other", "thread"});
     stale({scope, 100, MaiConversationPermissionState{"stale", Policy::FullAccess}});
     QCoreApplication::processEvents();
-    confirm->click();
+    full->click(); // A hidden option cannot send to the replacement source.
     QVERIFY(picker->isHidden() && !picker->isEnabled() && !full->isChecked());
-    QCOMPARE(source->commands.size(), std::size_t(2));
+    QCOMPARE(source->commands.size(), std::size_t(3));
 }
 
 void ConversationSourceViewTest::modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody() {

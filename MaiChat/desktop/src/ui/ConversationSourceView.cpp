@@ -136,7 +136,6 @@ struct ConversationSourceView::State {
     std::string pendingModel;
     QPushButton* policy = nullptr;
     QWidget* policyOptions = nullptr;
-    QWidget* confirmAccess = nullptr;
     QLabel* policyValue = nullptr;
     std::optional<MaiConversationPermissionPolicy> currentPolicy;
     std::string pendingPolicy;
@@ -307,7 +306,6 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             state_->modelScroll->hide();
             state_->effortOptions->hide();
             state_->policyOptions->hide();
-            state_->confirmAccess->hide();
             options->setVisible(expand);
             CreatorSurface::position(state_->panel, state_->more);
         });
@@ -334,51 +332,12 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             option->setChecked(state_->currentPolicy == policy);
             if (!state_->policy->isEnabled() || !option->isVisible()) return;
             if (state_->currentPolicy == policy) { state_->panel->hide(); return; }
-            if (policy == Policy::FullAccess) {
-                state_->confirmAccess->show();
-                CreatorSurface::position(state_->panel, state_->more);
-                return;
-            }
             selectPolicy(policy);
         });
     };
     addPolicy(Policy::Ask, "ask", tr("请求批准"), tr("修改文件和执行不受信任的命令前询问。"));
     addPolicy(Policy::Assisted, "assisted", tr("帮我批准"), tr("允许沙盒内操作。普通文件修改可按文件授权到本次会话。"));
-    addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网。"));
-    // A transient confirmation belongs only to this visible menu and binding.
-    auto* confirm = new QWidget(state_->policyOptions);
-    state_->confirmAccess = confirm;
-    auto* confirmation = new QVBoxLayout(confirm);
-    auto* warning = new QLabel(tr("此会话可直接执行命令、读写文件和联网，重开后仍生效。发消息和上传仍需确认。"), confirm);
-    warning->setObjectName("conversationPolicyWarning");
-    warning->setWordWrap(true);
-    UiZoom::setStyle(warning, QStringLiteral("QLabel{color:#525252;font-size: @metadata;}"));
-    // Size the wrapped text at the actual popup width before adjustSize().
-    // Qt otherwise estimates at a wider width and clips the final line.
-    const auto available = panel->width() - actions->contentsMargins().left() - actions->contentsMargins().right()
-                         - confirmation->contentsMargins().left() - confirmation->contentsMargins().right();
-    warning->ensurePolished();
-    warning->setMinimumHeight(warning->heightForWidth(available));
-    confirmation->addWidget(warning);
-    auto* buttons = new QHBoxLayout;
-    auto* cancel = new QPushButton(tr("取消"), confirm);
-    cancel->setObjectName("conversationPolicyCancel");
-    auto* allow = new QPushButton(tr("确认完全访问"), confirm);
-    allow->setObjectName("conversationPolicyConfirm");
-    for (auto* button : {cancel, allow}) {
-        button->setFixedHeight(UiZoom::s(36));
-        buttons->addWidget(button);
-    }
-    confirmation->addLayout(buttons);
-    state_->policyOptions->layout()->addWidget(confirm);
-    confirm->hide();
-    connect(cancel, &QPushButton::clicked, this, [this] {
-        state_->confirmAccess->hide();
-        CreatorSurface::position(state_->panel, state_->more);
-    });
-    connect(allow, &QPushButton::clicked, this, [this] {
-        if (state_->confirmAccess->isVisible()) selectPolicy(Policy::FullAccess);
-    });
+    addPolicy(Policy::FullAccess, "full", tr("完全访问"), tr("允许当前会话在沙盒外执行命令、读写文件和联网，重开后仍生效。"));
     divider(state_->policy);
     state_->clear = new QPushButton(tr("清空当前对话"), panel);
     state_->clear->setObjectName("agentClearConversation");
@@ -397,7 +356,6 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
-        state_->confirmAccess->hide();
         CreatorSurface::position(state_->panel, state_->more);
         state_->panel->show();
         state_->panel->raise();
@@ -546,10 +504,7 @@ void ConversationSourceView::refreshComposer() {
     state_->provider->setEnabled(models && !state_->activeProvider.isEmpty());
     state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && state_->currentPolicy.has_value() &&
                                state_->approvalRows.isEmpty() && state_->questionRows.isEmpty());
-    if (!state_->policy->isEnabled()) {
-        state_->policyOptions->hide();
-        state_->confirmAccess->hide();
-    }
+    if (!state_->policy->isEnabled()) state_->policyOptions->hide();
     state_->model->setVisible(state_->capabilities.modelSelection);
     state_->effort->setVisible(localDraft || (!state_->draftMode && state_->capabilities.modelSelection &&
                                (state_->effortOptions->layout()->count() > 1 || !state_->modelState.effort.empty())));
@@ -739,7 +694,6 @@ void ConversationSourceView::closeBinding() {
     state_->modelScroll->hide();
     state_->effortOptions->hide();
     state_->policyOptions->hide();
-    state_->confirmAccess->hide();
     if (state_->welcome) state_->welcome->hide();
     state_->providerOptions->hide();
     state_->provider->setEnabled(false);
@@ -983,7 +937,9 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         const auto key = rowKey(message.id, part.id);
         auto row = state_->rows.value(key);
         const bool deferred = !row && state_->rows.contains(key);
-        const auto timestamp = message.createdMillis > 0
+        // Like IM, tool disclosures carry their own status and duration. A
+        // separate timestamp would add a blank footer below every tool.
+        const auto timestamp = part.kind == MaiConversationPartKind::Text && message.createdMillis > 0
                                    ? QDateTime::fromMSecsSinceEpoch(message.createdMillis).toString("HH:mm")
                                    : QString();
         if (!row) {
