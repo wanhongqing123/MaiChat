@@ -3,6 +3,10 @@
 #include "connector/HostCodexSource.h"
 #include <QCoreApplication>
 #include <QFile>
+#ifdef Q_OS_WIN
+#include <QDir>
+#include <QScopeGuard>
+#endif
 #include <QTemporaryDir>
 #include <QJsonDocument>
 #include <QSignalSpy>
@@ -113,6 +117,35 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(QFileInfo(expected).isExecutable());
         QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(expected));
     }
+#ifdef Q_OS_WIN
+    void windowsStoreDiscovery() {
+        // Only opt in on machines with a known Store CLI. Exercise discovery
+        // without running any CLI or changing PATH outside this test process.
+        const auto expected = QDir::fromNativeSeparators(qEnvironmentVariable("MAICHAT_EXPECT_HOST_CLI"));
+        if (!expected.contains("/WindowsApps/", Qt::CaseInsensitive)) QSKIP("Requires a WindowsApps CLI");
+        QVERIFY(QFileInfo(expected).isExecutable());
+        QTemporaryDir bin;
+        QVERIFY(bin.isValid());
+        const auto oldPath = qgetenv("PATH");
+        const auto restore = qScopeGuard([oldPath] { qputenv("PATH", oldPath); });
+        QVERIFY(qputenv("PATH", bin.path().toUtf8()));
+        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(expected));
+
+        // npm must still beat the Store fallback, and a direct executable wins both.
+#ifdef Q_PROCESSOR_ARM_64
+        const auto vendor = "aarch64-pc-windows-msvc";
+#else
+        const auto vendor = "x86_64-pc-windows-msvc";
+#endif
+        const auto npm = bin.filePath(QString("node_modules/@openai/codex/vendor/%1/bin/codex.exe").arg(vendor));
+        QVERIFY(QDir().mkpath(QFileInfo(npm).absolutePath()));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), npm));
+        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(npm));
+        const auto direct = bin.filePath("codex.exe");
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), direct));
+        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(direct));
+    }
+#endif
     void missingProgram() {
         HostCodexConnection s("owner");
         QSignalSpy changed(&s, &HostCodexConnection::connectedChanged);

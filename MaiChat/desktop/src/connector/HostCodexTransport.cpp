@@ -7,6 +7,11 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <appmodel.h>
+#include <vector>
+#endif
 
 namespace {
 constexpr int maxFrame = 16 * 1024 * 1024;
@@ -91,6 +96,28 @@ QString HostCodexTransport::locate() {
         QFileInfo f(candidate);
         if (f.isAbsolute() && f.isFile() && f.isExecutable()) return f.absoluteFilePath();
     }
+#ifdef Q_OS_WIN
+    // A Store install may have no execution alias. Resolve the current user's
+    // registered package only after PATH and npm, without scanning WindowsApps.
+    constexpr auto family = L"OpenAI.Codex_2p2nqsd0c76g0";
+    UINT32 count = 0, chars = 0;
+    if (FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &count, nullptr, &chars, nullptr, nullptr) !=
+            ERROR_INSUFFICIENT_BUFFER || !count || !chars)
+        return {};
+    std::vector<PWSTR> names(count);
+    std::vector<wchar_t> buffer(chars);
+    if (FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &count, names.data(), &chars, buffer.data(), nullptr) !=
+        ERROR_SUCCESS)
+        return {};
+    for (UINT32 i = 0; i < count; ++i) {
+        UINT32 length = 0;
+        if (GetPackagePathByFullName(names[i], &length, nullptr) != ERROR_INSUFFICIENT_BUFFER || !length) continue;
+        std::vector<wchar_t> path(length);
+        if (GetPackagePathByFullName(names[i], &length, path.data()) != ERROR_SUCCESS) continue;
+        const QFileInfo cli(QDir(QString::fromWCharArray(path.data())), QStringLiteral("app/resources/codex.exe"));
+        if (cli.isAbsolute() && cli.isFile() && cli.isExecutable()) return cli.absoluteFilePath();
+    }
+#endif
     return {};
 }
 
