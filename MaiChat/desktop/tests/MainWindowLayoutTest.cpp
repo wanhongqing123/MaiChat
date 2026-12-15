@@ -364,6 +364,7 @@ private slots:
     void windowsWindowBoundaryDoesNotConsumeLayoutOrInput();
     void windowsWindowShadowSeparatesTheOwnedBackdrop();
     void conversationSidebarUsesLighterBackground();
+    void chatTitleCentersInPaneWithRemoteActions();
     void conversationPreviewUsesPlainMarkdown_data();
     void conversationPreviewUsesPlainMarkdown();
     void composerUsesEmbeddedIconSendAction();
@@ -2028,6 +2029,58 @@ void MainWindowLayoutTest::windowsCaptionPreservesNativeWindowActions() {
 #else
     QSKIP("Windows custom caption; other platforms retain their native title bar.");
 #endif
+}
+
+void MainWindowLayoutTest::chatTitleCentersInPaneWithRemoteActions() {
+    const auto previous = UiZoom::factor();
+    const auto restore = qScopeGuard([previous] { UiZoom::setFactor(previous); });
+    const auto capture = qEnvironmentVariable("MAICHAT_CHAT_TITLE_CAPTURE");
+    for (const int zoom : {100, 150}) {
+        UiZoom::setFactor(zoom / 100.0);
+        RemoteIMApplication app("title-fixture", std::make_unique<FakeRemoteIMClient>());
+        const QString name = QStringLiteral("测试-桌面助手");
+        const QString longName = QStringLiteral("开发讨论组-").repeated(16);
+        app.addContact("short-peer", name);
+        app.addContact("long-peer", longName);
+        app.chatState().receiveText("short-peer", QStringLiteral("消息已收到。"));
+        app.chatState().receiveText("long-peer", QStringLiteral("测试长昵称。"));
+        app.selectPeer("short-peer");
+        MainWindow window(app);
+        window.resize(UiZoom::s(1120), UiZoom::s(720));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* header = window.findChild<QWidget*>("chatHeader");
+        auto* title = window.findChild<QLabel*>("chatTitle");
+        auto* remote = window.findChild<QPushButton*>("remoteDesktopButton");
+        auto* back = window.findChild<QPushButton*>("remoteViewerReturnButton");
+        QVERIFY(header && title && remote && back && remote->isVisible());
+        QTRY_COMPARE(title->text(), name);
+        const auto centered = [&] {
+            const int x = title->mapTo(header, title->rect().center()).x();
+            return qAbs(x - header->rect().center().x()) <= 1;
+        };
+        if (!capture.isEmpty()) QVERIFY(window.grab().save(capture + QString::number(zoom) + ".png"));
+        QVERIFY(title->alignment().testFlag(Qt::AlignHCenter));
+        QVERIFY(centered());
+        QCOMPARE(title->font().pixelSize(), UiZoom::textPixels(UiZoom::TextRole::Body));
+        window.resize(window.minimumSize());
+        app.selectPeer("long-peer");
+        QTRY_COMPARE(title->text(), longName);
+        back->show();
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(centered());
+        QVERIFY(title->fontMetrics().horizontalAdvance(longName) > title->width());
+        for (auto* button : {remote, back}) {
+            QVERIFY(button->isVisible());
+            QVERIFY(title->mapTo(header, title->rect().topRight()).x() < button->mapTo(header, QPoint()).x());
+            QCOMPARE(header->childAt(button->mapTo(header, button->rect().center())), button);
+        }
+        if (!capture.isEmpty()) QVERIFY(header->grab().save(capture + QString::number(zoom) + "-long.png"));
+        back->hide();
+        app.selectPeer("short-peer");
+        QTRY_COMPARE(title->text(), name);
+        QTRY_VERIFY(centered());
+    }
 }
 
 void MainWindowLayoutTest::conversationSidebarUsesLighterBackground() {

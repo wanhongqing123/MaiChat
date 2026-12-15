@@ -59,6 +59,7 @@
 #include <QFontInfo>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
+#include <QGridLayout>
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
@@ -1171,6 +1172,34 @@ void applyNavButtonIcon(QPushButton *button, bool selected) {
   button->setIcon(QIcon(glyph));
 }
 
+// 只在绘制时省略长昵称，切换好友或调整宽度后仍可读取完整名称。
+class ChatTitleLabel final : public QLabel {
+public:
+  explicit ChatTitleLabel(QWidget *parent) : QLabel(parent) {
+    setTextFormat(Qt::PlainText);
+    setAlignment(Qt::AlignCenter);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    painter.setPen(palette().color(QPalette::WindowText));
+    painter.drawText(contentsRect(), int(alignment()) | Qt::TextSingleLine,
+                     fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+  }
+};
+
+// 两侧为两个远程按钮预留相同宽度，返回按钮显隐时标题仍对齐整个聊天区。
+void sizeChatHeader(QGridLayout *layout) {
+  const int gap = UiZoom::s(12);
+  const int side = 2 * UiZoom::s(28) + 2 * gap;
+  layout->setContentsMargins(UiZoom::s(28), UiZoom::s(8), UiZoom::s(28), UiZoom::s(8));
+  layout->setHorizontalSpacing(0);
+  layout->setColumnMinimumWidth(0, side);
+  layout->setColumnMinimumWidth(2, side);
+}
+
 // 聊天标题栏使用飞书式无边框图标按钮。
 QPushButton *makeHeaderIconButton(LineIconKind kind, const QString &tooltip,
                                   QWidget *parent) {
@@ -2235,19 +2264,23 @@ void MainWindow::buildUi() {
   auto *header = new QWidget(chatContentPane);
   header->setObjectName(QStringLiteral("chatHeader"));
   header->setFixedHeight(UiZoom::s(44));
-  auto *headerLayout = new QHBoxLayout(header);
-  headerLayout->setContentsMargins(28, 8, 28, 8);
-  headerLayout->setSpacing(12);
-  titleLabel_ = new QLabel(header);
+  auto *headerLayout = new QGridLayout(header);
+  sizeChatHeader(headerLayout);
+  headerLayout->setColumnStretch(1, 1);
+  titleLabel_ = new ChatTitleLabel(header);
   titleLabel_->setObjectName(QStringLiteral("chatTitle"));
-  headerLayout->addWidget(titleLabel_, 1);
+  headerLayout->addWidget(titleLabel_, 0, 1);
+  auto *headerActions = new QHBoxLayout;
+  headerActions->setSpacing(UiZoom::s(12));
+  headerActions->addStretch();
+  headerLayout->addLayout(headerActions, 0, 2);
   // 远程桌面入口：跟着当前会话走——正在跟谁聊天就远程谁，无需另选设备。
   remoteDesktopButton_ = makeHeaderIconButton(
       LineIconKind::Screen, QStringLiteral("远程桌面"), header);
   remoteDesktopButton_->setObjectName(QStringLiteral("remoteDesktopButton"));
   connect(remoteDesktopButton_, &QPushButton::clicked, this,
           &MainWindow::requestRemoteDesktop);
-  headerLayout->addWidget(remoteDesktopButton_);
+  headerActions->addWidget(remoteDesktopButton_);
   remoteViewerReturnButton_ = makeHeaderIconButton(
       LineIconKind::Screen, QStringLiteral("查看远程画面"), header);
   remoteViewerReturnButton_->setObjectName(
@@ -2255,7 +2288,7 @@ void MainWindow::buildUi() {
   remoteViewerReturnButton_->hide();
   connect(remoteViewerReturnButton_, &QPushButton::clicked, this,
           &MainWindow::showRemotePage);
-  headerLayout->addWidget(remoteViewerReturnButton_);
+  headerActions->addWidget(remoteViewerReturnButton_);
   // The removed peer-diagnostics action was the only More item. Local log
   // troubleshooting now belongs to Creation; retain the independent remote desktop action.
 
@@ -3379,7 +3412,7 @@ void MainWindow::applyStyle() {
         }
         #chatTitle {
             color: #171717;
-            font-size: @title;
+            font-size: @body;
             font-weight: 600;
         }
         #messageScroll, #messageContainer {
@@ -8126,8 +8159,7 @@ void MainWindow::applyScaledFixedGeometry() {
   setMinimumSize(UiZoom::s(980), UiZoom::s(640));
   if (auto *header = findChild<QWidget *>(QStringLiteral("chatHeader"))) {
     header->setFixedHeight(UiZoom::s(44));
-    header->layout()->setContentsMargins(UiZoom::s(28), UiZoom::s(8),
-                                         UiZoom::s(28), UiZoom::s(8));
+    sizeChatHeader(static_cast<QGridLayout *>(header->layout()));
   }
   if (auto *toolbar = findChild<QWidget *>(QStringLiteral("conversationToolbar"))) {
     toolbar->setFixedHeight(UiZoom::s(44) - 1);
