@@ -86,6 +86,9 @@ struct AIAssistantView: View {
     @State private var remoteDeleteTarget: AIRemoteSession?
     @State private var editRemoteTarget: AIRemoteSession?
     @State private var remoteEditText = ""
+    @State private var connectorTarget: AIRemoteDevice?
+    @State private var connectorWorkspace = ""
+    @State private var showConnectorCreate = false
     @State private var editingWorkspace = false
     @State private var showRemoteEdit = false
     // GestureState 会在 onEnded 前清零，不能用它保存待提交的方向/位移。
@@ -422,6 +425,24 @@ struct AIAssistantView: View {
         .confirmationDialog("清空当前对话的所有消息？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空消息", role: .destructive) { Task { await model.action("clear") } }
         }
+        .alert("新建 Codex 对话", isPresented: $showConnectorCreate) {
+            TextField("工作目录（可选）", text: $connectorWorkspace)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("取消", role: .cancel) { connectorTarget = nil }
+            Button("新建") {
+                guard let device = connectorTarget else { return }
+                connectorTarget = nil
+                let path = connectorWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    if await model.createRemoteSession(on: device, workspacePath: path, connector: true) != nil {
+                        collapsedSessionDevices.remove(device.id)
+                        closeSessionDrawer()
+                    }
+                }
+            }
+        } message: {
+            Text("在“\(connectorTarget?.deviceName ?? "电脑")”的 Codex 连接器中新建。填入该电脑上的绝对路径，留空使用默认工作目录。")
+        }
         .alert(editingWorkspace ? "更换工作目录" : "重命名对话", isPresented: $showRemoteEdit) {
             TextField(editingWorkspace ? "电脑上的绝对路径" : "对话名称", text: $remoteEditText)
                 .textInputAutocapitalization(.never)
@@ -681,6 +702,25 @@ struct AIAssistantView: View {
             .accessibilityLabel("\(title)，\(status ?? "本机")，\(count) 个对话")
             .accessibilityIdentifier("ai-session-device-\(id)")
             if let device {
+                // The terminal and plus have distinct targets even on a
+                // computer that hosts both native and connector sessions.
+                if ["mac", "windows"].contains(device.deviceSlot) {
+                    Button {
+                        guard !sessionActionsBlocked else { return }
+                        connectorWorkspace = ""
+                        connectorTarget = device
+                        showConnectorCreate = true
+                    } label: {
+                        Image(systemName: "terminal")
+                            .font(AppTypography.symbol(size: 15, weight: .semibold))
+                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppAppearance.accent)
+                    .disabled(!device.online || model.remoteSessionMutationInProgress)
+                    .accessibilityLabel("在\(title)上新建 Codex 对话")
+                    .accessibilityIdentifier("ai-remote-connector-create-\(id)")
+                }
                 Button {
                     guard !sessionActionsBlocked else { return }
                     Task {
@@ -691,7 +731,7 @@ struct AIAssistantView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(AppTypography.symbol(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(AppAppearance.accent)
@@ -700,7 +740,7 @@ struct AIAssistantView: View {
                 .accessibilityIdentifier("ai-remote-create-\(id)")
             }
         }
-        .frame(height: 34)
+        .frame(height: device == nil ? 34 : 40)
     }
 
     private func emptyDraftRow() -> some View {
@@ -807,39 +847,43 @@ struct AIAssistantView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("ai-remote-conversation-\(session.id)")
-            Menu {
-                if ["mac", "windows"].contains(session.deviceSlot) {
-                    Button {
+            // Native rename, workspace and delete commands cannot target
+            // a host connector room. Keep its owner-provided title.
+            if !session.sessionID.hasPrefix("hcx_") {
+                Menu {
+                    if ["mac", "windows"].contains(session.deviceSlot) {
+                        Button {
+                            guard !sessionActionsBlocked else { return }
+                            editRemoteTarget = session
+                            editingWorkspace = false
+                            remoteEditText = session.title
+                            showRemoteEdit = true
+                        } label: { Label("重命名对话", systemImage: "pencil") }
+                        Button {
+                            guard !sessionActionsBlocked else { return }
+                            editRemoteTarget = session
+                            editingWorkspace = true
+                            remoteEditText = ""
+                            showRemoteEdit = true
+                        } label: { Label("更换工作目录", systemImage: "folder") }
+                    }
+                    Button(role: .destructive) {
                         guard !sessionActionsBlocked else { return }
-                        editRemoteTarget = session
-                        editingWorkspace = false
-                        remoteEditText = session.title
-                        showRemoteEdit = true
-                    } label: { Label("重命名对话", systemImage: "pencil") }
-                    Button {
-                        guard !sessionActionsBlocked else { return }
-                        editRemoteTarget = session
-                        editingWorkspace = true
-                        remoteEditText = ""
-                        showRemoteEdit = true
-                    } label: { Label("更换工作目录", systemImage: "folder") }
-                }
-                Button(role: .destructive) {
-                    guard !sessionActionsBlocked else { return }
-                    remoteDeleteTarget = session
-                    confirmRemoteDelete = true
+                        remoteDeleteTarget = session
+                        confirmRemoteDelete = true
+                    } label: {
+                        Label("删除对话", systemImage: "trash")
+                    }
                 } label: {
-                    Label("删除对话", systemImage: "trash")
+                    Image(systemName: "ellipsis")
+                        .font(AppTypography.symbol(size: 15, weight: .medium))
+                        .foregroundStyle(AppAppearance.secondary)
+                        .frame(width: 36, height: 44)
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(AppTypography.symbol(size: 15, weight: .medium))
-                    .foregroundStyle(AppAppearance.secondary)
-                    .frame(width: 36, height: 44)
+                .disabled(!session.online || session.busy || model.remoteSessionMutationInProgress)
+                .accessibilityLabel("更多操作：\(session.displayTitle)")
+                .accessibilityIdentifier("ai-remote-delete-\(session.id)")
             }
-            .disabled(!session.online || session.busy || model.remoteSessionMutationInProgress)
-            .accessibilityLabel("更多操作：\(session.displayTitle)")
-            .accessibilityIdentifier("ai-remote-delete-\(session.id)")
         }
         .foregroundStyle(AppAppearance.text)
         .padding(.leading, 34).padding(.trailing, 4)
@@ -910,6 +954,9 @@ struct AIAssistantView: View {
                 // 只禁用目录控件，ScrollView 与外层侧滑识别仍保留，纵向浏览不会被中断。
                 .disabled(sessionActionsBlocked)
             }
+            // Keep the scroll identifier off the inset's new-chat button.
+            // Otherwise its accessibility frame can cover every device action.
+            .accessibilityIdentifier("ai-session-drawer")
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 16) {
                     AppText("对话").font(AppTypography.title)
@@ -935,6 +982,7 @@ struct AIAssistantView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityElement(children: .contain)
                 .disabled(sessionActionsBlocked)
                 .foregroundStyle(AppAppearance.text)
                 // 横屏两栏并排，目录与正文共用顶栏高度，分隔线才能连续。
@@ -944,7 +992,6 @@ struct AIAssistantView: View {
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
         .background(AppAppearance.page, ignoresSafeAreaEdges: [])
-        .accessibilityIdentifier("ai-session-drawer")
     }
 }
 

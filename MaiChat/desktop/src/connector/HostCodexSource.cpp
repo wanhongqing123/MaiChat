@@ -1,5 +1,6 @@
 #include "connector/HostCodexSource.h"
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QTimer>
 #include <QJsonDocument>
@@ -37,7 +38,9 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
         m.delivery = MaiConversationDelivery::Sent;
         for (const auto& v : item["content"].toArray()) {
             auto p = v.toObject();
-            part.text += p["type"] == "text" ? bytes(value(p, "text")) : "[attachment]";
+            if (p["type"] == "text") part.text += bytes(value(p, "text"));
+            else if (p["type"] == "image" || p["type"] == "localImage") part.text += bytes(QObject::tr("[图片]"));
+            else part.text += "[attachment]";
         }
     } else if (kind == "agentMessage") {
         part.text = bytes(value(item, "text"));
@@ -45,9 +48,12 @@ std::optional<MaiConversationMessage> project(const QJsonObject& item, const QSt
                kind == "dynamicToolCall" || kind == "webSearch" || kind == "collabAgentToolCall") {
         part.kind = MaiConversationPartKind::Tool;
         part.toolName = bytes(item["tool"].toString(kind));
-        // The local disclosure can show a short command preview. Other ports
-        // strip this text before any history or live message is delivered.
-        if (kind == "commandExecution") part.text = bytes(value(item,"command").simplified().left(180));
+        // Only a short label travels with the row. The complete fields stay
+        // in the per-thread cache and are read when a disclosure opens.
+        if (kind == "commandExecution") {
+            part.toolName = "commandExecution";
+            part.text = bytes(value(item,"command").simplified().left(180));
+        }
         const auto status = value(item, "status");
         using State = MaiConversationToolState;
         part.toolState = status == "failed" || status == "declined" ? State::Failed
@@ -179,33 +185,47 @@ void HostCodexConnection::selectThread(const QString& id) {
     }
     begin("thread/resume", {{"threadId", id}, {"excludeTurns", true}});
 }
-void HostCodexConnection::createThread(const QString& dir) {
-    if (QDir::isAbsolutePath(dir) && QDir(dir).exists()) begin("thread/start", {{"cwd", dir}});
+void HostCodexConnection::createThread(const QString& dir, Created remote) {
+    if (!QDir::isAbsolutePath(dir) || !QDir(dir).exists()) {
+        if (remote) remote({});
+        return;
+    }
+    begin("thread/start", {{"cwd", dir}}, std::move(remote));
 }
 
-void HostCodexConnection::begin(QString method, const QJsonObject& params) {
-    if (!ready_ || selecting_) return;
+void HostCodexConnection::begin(QString method, const QJsonObject& params, Created remote) {
+    if (!ready_ || selecting_) {
+        if (remote) remote({});
+        return;
+    }
     selecting_ = true;
     emit openingChanged(true);
-    rpc(method, params, [this, params](const QJsonObject& r, bool ok) {
+    rpc(method, params, [this, params, remote = std::move(remote)](const QJsonObject& r, bool ok) {
         selecting_ = false;
         if (auto src = source(value(params, "threadId"))) src->resuming_ = false;
         emit openingChanged(false);
         const auto row = r["thread"].toObject();
         const auto id = value(row, "id");
-        if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id))
+        if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id)) {
+            if (remote) return remote({});
             return emit notice(tr("未能打开该会话。若其他 Codex 正在使用它，请连接对应后台。"));
+        }
         // A successful local start is authoritative even before its first
         // turn persists. An arbitrary resume must never confer ownership.
         if (!params.contains("threadId")) catalogIds_.insert(id);
         registerThread(row);
         auto src = source(id);
-        if (!src) return;
+        if (!src) { if (remote) remote({}); return; }
         src->fresh_ = !params.contains("threadId");
         src->needsTitle_ = src->fresh_ && title(row).isEmpty();
         src->resumed_ = true;
         src->settings(r);
         src->publishSettings();
+        // A phone opening a new room must not steal the desktop draft.
+        if (remote) {
+            emit catalogPage(QJsonArray{row}, {}, true);
+            return remote(id);
+        }
         emit selected(id, title(row));
     });
 }
@@ -275,7 +295,8 @@ MaiConversationCapabilities HostCodexSource::capabilities() const {
     MaiConversationCapabilities caps;
     caps.send = caps.interrupt = caps.history = caps.approvals = connection_ && connection_->ready_;
     caps.questions = connection_ && connection_->ready_;
-    caps.toolDetails = caps.permissionSettings = caps.send && resumed_;
+    caps.toolDetails = caps.send;
+    caps.permissionSettings = caps.send && resumed_;
     caps.modelSelection = connection_ && !connection_->models_.empty();
     return caps;
 }
@@ -348,20 +369,38 @@ void HostCodexSource::publishSettings() {
     if (usage_) publish(*usage_);
 }
 
-// Keep raw command details in this thread's bounded cache. Only a local
-// ToolRead with the original turn and part can recover a field.
+// All three transmitted fields and the execution phase form one revision.
+std::string HostCodexSource::Shell::revision() const {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray::number(int(state)));
+    for (const auto* field : {&command, &directory, &output}) {
+        hash.addData(":" + QByteArray::number(field->size()) + ":");
+        hash.addData(*field);
+    }
+    return hash.result().toHex().toStdString();
+}
+
+// Shared history may be read before the local user selects this thread.
+// Cache command records without resuming or changing the active turn.
 void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMessage& message, bool history) {
-    if (!resumed_ || item["type"] != "commandExecution") return;
+    if (item["type"] != "commandExecution") return;
     auto& part = message.parts.front();
     const auto key = text(message.id);
     const auto* prior = shells_.object(key);
-    if (prior && history) return;
+    if (prior && history && (prior->state != MaiConversationToolState::Running ||
+                             part.toolState == MaiConversationToolState::Running)) {
+        part.detailRevision = prior->revision();
+        part.toolState = prior->state;
+        part.text = bytes(QString::fromUtf8(prior->command).simplified().left(180));
+        return;
+    }
     auto* data = new Shell;
     data->command = item["command"].isString() ? value(item,"command").toUtf8() : prior ? prior->command : QByteArray{};
     data->directory = item["cwd"].isString() ? value(item,"cwd").toUtf8() : prior ? prior->directory : QByteArray{};
     data->output = value(item,"aggregatedOutput").toUtf8();
     if (data->output.isEmpty() && prior) data->output = prior->output;
-    data->finished = part.toolState != MaiConversationToolState::Running;
+    if (part.text.empty()) part.text = bytes(QString::fromUtf8(data->command).simplified().left(180));
+    data->state = part.toolState;
     // Bound each display field independently and never cut a UTF-8 scalar.
     for (auto* field : {&data->command, &data->directory, &data->output}) {
         if (field->size() <= 256 * 1024) continue;
@@ -371,6 +410,7 @@ void HostCodexSource::rememberShell(const QJsonObject& item, MaiConversationMess
         field->append(tr("\n…（内容过长，已截断）").toUtf8());
     }
     const int cost = int(data->command.size() + data->directory.size() + data->output.size()) + 256;
+    part.detailRevision = data->revision();
     shells_.insert(key, data, cost);
 }
 
@@ -379,19 +419,29 @@ void HostCodexSource::readShell(const std::string& request, const MaiConversatio
     using Field = MaiConversationToolField;
     if (!data || read.turnId.empty() || read.partId.empty() || read.messageId != read.turnId + "/" + read.partId)
         return publish(MaiConversationFailure{request, "tool_unavailable", bytes(tr("此命令的详情不可用"))});
-    const auto& content = read.field == Field::Input ? data->command :
-                          read.field == Field::WorkingDirectory ? data->directory :
-                          read.field == Field::Output ? data->output : QByteArray{};
+    QByteArray content;
+    if (read.field == Field::Input) {
+        content = read.structuredInput
+            ? QJsonDocument(QJsonObject{{"cmd", QString::fromUtf8(data->command)},
+                                        {"workdir", QString::fromUtf8(data->directory)}}).toJson(QJsonDocument::Compact)
+            : data->command;
+    } else if (read.field == Field::WorkingDirectory) content = data->directory;
+    else if (read.field == Field::Output) content = data->output;
+    // Codex aggregates stderr into output. Do not manufacture a separate error.
     bool ok = true;
     const auto offset = read.cursor.empty() ? 0 : text(read.cursor).toInt(&ok);
     if (!ok || offset < 0 || offset > content.size() ||
         (offset < content.size() && (content.at(offset) & 0xc0) == 0x80))
         return publish(MaiConversationFailure{request, "invalid_cursor", {}});
-    auto end = qMin(int(content.size()), offset + int(std::clamp(read.maxBytes, 4u, 65536u)));
+    auto end = qMin(int(content.size()), offset + int(std::clamp(read.maxBytes, 1u, 65536u)));
     while (end < content.size() && (content.at(end) & 0xc0) == 0x80) --end;
     const bool more = end < content.size();
-    publish(MaiConversationToolPage{request, read.messageId, read.partId, read.field,
-        content.mid(offset,end-offset).toStdString(),more ? std::to_string(end) : std::string{},more});
+    if (more && offset == end) return publish(MaiConversationFailure{request, "invalid_cursor", {}});
+    MaiConversationToolPage page{request, read.messageId, read.partId, read.field,
+        content.mid(offset,end-offset).toStdString(),more ? std::to_string(end) : std::string{},more};
+    page.totalBytes = content.size();
+    if (read.structuredInput) page.revision = data->revision();
+    publish(std::move(page));
 }
 
 void HostCodexSource::history(const MaiConversationCommand& command, const MaiConversationHistoryRead& read) {
@@ -484,16 +534,26 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
     }
     if (auto* send = std::get_if<MaiConversationSend>(&cmd.body)) {
         if (!policyRequest_.empty()) return failure(request, tr("正在切换权限"));
-        if (!pendingInput_.isEmpty() || send->text.empty() || !send->attachmentIds.empty() ||
+        if (!pendingInput_.isEmpty() || (send->text.empty() && send->attachmentIds.empty()) ||
             !send->quotedMessageId.empty())
             return failure(request, tr("当前会话暂时无法发送"));
+        // Use the same typed input for start and steer. Never forward a
+        // clipboard filename or allow an attachment to select a host file.
+        QJsonArray input;
+        for (const auto& url : send->attachmentIds) {
+            if (url.rfind("data:image/png;base64,", 0) != 0 && url.rfind("data:image/jpeg;base64,", 0) != 0 &&
+                url.rfind("data:image/webp;base64,", 0) != 0 && url.rfind("data:image/gif;base64,", 0) != 0)
+                return failure(request, tr("图片格式无效"));
+            input.append(QJsonObject{{"type", "image"}, {"url", text(url)}});
+        }
+        if (!send->text.empty()) input.append(QJsonObject{{"type", "text"}, {"text", text(send->text)}});
         const bool steer = !turn_.isEmpty();
         pendingInput_ = text(request);
         notice_.clear();
         changed();
         QJsonObject p{{"threadId", thread_},
                       {"clientUserMessageId", pendingInput_},
-                      {"input", QJsonArray{QJsonObject{{"type", "text"}, {"text", text(send->text)}}}}};
+                      {"input", input}};
         if (steer)
             p["expectedTurnId"] = turn_;
         else {
@@ -663,7 +723,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
     }
     if (method == "item/commandExecution/outputDelta" && !turn_.isEmpty() && p["turnId"] == turn_) {
         const auto key = turn_ + "/" + value(p, "itemId");
-        if (const auto* prior = shells_.object(key); prior && !prior->finished && prior->output.size() < 256 * 1024) {
+        if (const auto* prior = shells_.object(key); prior && prior->state == MaiConversationToolState::Running && prior->output.size() < 256 * 1024) {
             // Take ownership before appending so repeated deltas do not
             // copy the entire output buffer. Account for the new cache cost.
             auto* next = shells_.take(key);

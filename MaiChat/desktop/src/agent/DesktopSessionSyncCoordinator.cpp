@@ -598,6 +598,15 @@ void DesktopSessionSyncCoordinator::setConversationOwner(const QString& account,
     conversationAccount_ = account;
     conversationCurrent_ = std::move(current);
 }
+void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler) {
+    connectorCreate_ = std::move(handler);
+    // A newly connected CLI with an empty catalog can still create its first room.
+    if (connectorCreate_ && !codex_ && !host_ && conversationCurrent_ && conversationCurrent_()) {
+        codex_ = std::make_unique<DesktopCodexSyncHost>(*this);
+        publishPresence();
+    }
+}
+
 void DesktopSessionSyncCoordinator::setCodexBackend(DesktopCodexBackend* backend) {
     if (codex_ && codex_->backend() == backend && backend) return;
     if (backend && codex_ && !codex_->backend() && backend->account() == conversationAccount_) {
@@ -735,6 +744,12 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     const QString fromLogin = envelope.value(QStringLiteral("from_login_session_id")).toString();
     if (id <= 0 || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
     DesktopSessionSyncHost* current = host();
+    // An explicitly targeted create must never fall through to the native agent.
+    if (kind == "command" && session == "session_lifecycle" && !codex_ &&
+        envelope["payload"].toObject()["backend"] == "host-codex") {
+        respondToCommand(envelope, {{"ok", false}, {"error", tr("请先在所属电脑连接 Codex")}});
+        return;
+    }
     if (kind == QStringLiteral("command") && codex_) {
         if (connected_ && started_) codex_->handle(envelope);
         return;

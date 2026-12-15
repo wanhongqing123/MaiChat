@@ -2966,6 +2966,10 @@ void RemoteAgentPanel::renderMessages() {
                     for (const QString& name : {QStringLiteral("callId"), QStringLiteral("detailRevision"),
                                                  QStringLiteral("detailsAvailable")})
                         if (part.contains(name)) tool.insert(name, part.value(name));
+                    // Only connector commands carry a display label. Full
+                    // parameters and output remain versioned, on-demand reads.
+                    if (tool["tool"] == "commandExecution")
+                        tool.insert("commandPreview", part["text"].toString());
                     // New snapshots contain no full fields. Legacy inline data
                     // stays readable, with an explicit completeness boundary.
                     if (!part.value(QStringLiteral("detailsAvailable")).toBool())

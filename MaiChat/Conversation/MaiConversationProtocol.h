@@ -56,6 +56,8 @@ struct MaiConversationPart {
     // Original execution facts only. Missing values must never imply success.
     std::optional<double> durationMillis;
     std::optional<int> exitCode;
+    // Identifies a read-only snapshot without embedding its output.
+    std::string detailRevision;
 };
 
 struct MaiConversationQuote {
@@ -135,6 +137,9 @@ struct MaiConversationToolRead {
     std::string cursor;
     unsigned maxBytes = 8192;
     std::string turnId;  // Original owning turn; never inferred from a tool/call ID.
+    // The owner relay combines the command and directory for the existing
+    // three-field remote protocol. Local views read them independently.
+    bool structuredInput = false;
 };
 
 using MaiConversationCommandBody =
@@ -171,6 +176,8 @@ struct MaiConversationToolPage {
     std::string text;
     std::string nextCursor;
     bool hasMore = false;
+    std::string revision;
+    std::uint64_t totalBytes = 0;
 };
 enum class MaiConversationPermissionChoiceKind { Approve, Remember, Reject };
 struct MaiConversationPermissionChoice {

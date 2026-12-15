@@ -87,6 +87,8 @@ public struct ConversationMessagePresentation: Identifiable, Equatable, Sendable
         // Only the captured IM source uses local display pages. Core field
         // continuation remains owned by its actual backend and revision cursor.
         public var capturedOutputPages: [String]
+        // A short, owner-provided label. The full command is a paged field.
+        public var commandPreview: String? = nil
         public var sourceRevision: String
         public init(partID: String, name: String, status: String, running: Bool = false,
                     failed: Bool = false, pending: Bool = false, completed: Bool = false,

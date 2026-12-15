@@ -13,7 +13,7 @@ class MaiConversationSession final {
 public:
     using Post = std::function<void(std::function<void()>)>;
     // OwnerRelay is held only by the host's authenticated command adapter.
-    // It may change session settings but never exports local tool pages.
+    // Only a connector owner relay can request scoped command pages.
     enum class Access { Local, SameAccount, ReadOnly, OwnerRelay };
     MaiConversationSession(MaiConversationIdentity identity, std::shared_ptr<MaiConversationSource> source,
                            Post postToOwner = {});

@@ -1,6 +1,7 @@
 #include "connector/HostCodexPage.h"
 #include "connector/HostCodexSource.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
+#include "agent/RemoteAgentPanel.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include <QTimer>
 #include "ui/ConversationSourceView.h"
@@ -20,6 +21,44 @@
 #include <utility>
 
 namespace {
+// Use the desktop toolbar grid for crisp, neutral icons with a larger hit
+// target. Keep disconnect away from the frequently used catalog actions.
+enum class SidebarAction { Computer, Refresh, New, Disconnect };
+QPushButton* sidebarAction(QWidget* parent, SidebarAction action, const QString& name, const QString& label) {
+    QPixmap pixels(96, 96);
+    pixels.fill(Qt::transparent);
+    QPainter painter(&pixels);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setWindow(0, 0, 24, 24);
+    painter.setPen(QPen(UiPalette::secondary(), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (action == SidebarAction::Computer) {
+        painter.drawRoundedRect(QRectF(2, 4, 20, 13), 2, 2);
+        painter.drawLine(12, 17, 12, 21);
+        painter.drawLine(8, 21, 16, 21);
+    } else if (action == SidebarAction::Refresh) {
+        painter.drawArc(QRectF(4, 4, 16, 16), 40 * 16, 280 * 16);
+        painter.drawPolyline(QPolygonF{{19, 4}, {19, 10}, {13, 10}});
+    } else if (action == SidebarAction::New) {
+        painter.drawLine(12, 4, 12, 20);
+        painter.drawLine(4, 12, 20, 12);
+    } else {
+        painter.drawArc(QRectF(4, 5, 16, 16), 130 * 16, 280 * 16);
+        painter.drawLine(12, 3, 12, 12);
+    }
+    painter.end();
+    auto* button = new QPushButton(parent);
+    button->setObjectName(name);
+    button->setProperty("connectorAction", true);
+    button->setIcon(QIcon(pixels));
+    button->setIconSize(QSize(UiZoom::s(21), UiZoom::s(21)));
+    button->setFixedSize(UiZoom::s(32), UiZoom::s(32));
+    button->setToolTip(label);
+    button->setAccessibleName(label);
+    button->setFocusPolicy(Qt::StrongFocus);
+    button->setCursor(Qt::PointingHandCursor);
+    return button;
+}
+
 // Draw in logical coordinates so the terminal mark stays sharp on both
 // Retina displays and desktops with fractional scaling.
 class TerminalMark final : public QWidget {
@@ -44,7 +83,26 @@ class TerminalMark final : public QWidget {
 };
 } // namespace
 
-HostCodexPage::~HostCodexPage() { revokeShares(); }
+HostCodexPage::~HostCodexPage() { setSessionSync(nullptr); }
+
+void HostCodexPage::setRemoteSessions(const QJsonArray& rows) {
+    updateRemoteRows_(rows);
+}
+
+void HostCodexPage::bindCreation() {
+    if (!sync_) return;
+    if (!connection_->ready()) return sync_->setConnectorCreateHandler({});
+    const QPointer<HostCodexPage> owner(this);
+    sync_->setConnectorCreateHandler([owner](const QString& dir, std::function<void(QString)> done) {
+        if (!owner || !owner->sync_) return done({});
+        const auto sync = owner->sync_;
+        owner->connection_->createThread(dir, [owner, sync, done = std::move(done)](const QString& id) {
+            // The catalog signal registers the very same session before this
+            // callback. A replaced account cannot publish the old request.
+            done(owner && sync && owner->sync_ == sync ? owner->shares_.value(id) : QString());
+        });
+    });
+}
 
 void HostCodexPage::revokeShares() {
     const auto active = std::exchange(shares_, {});
@@ -55,20 +113,22 @@ void HostCodexPage::revokeShares() {
 
 void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     if (sync_ == sync) return;
+    if (sync_) sync_->setConnectorCreateHandler({});
     revokeShares();
     sync_ = sync;
+    bindCreation();
+    setRemoteSessions(sync_ ? sync_->remoteSessions() : QJsonArray{});
 }
 
 HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(parent) {
     setObjectName("hostCodexPage");
     auto* connection = new HostCodexConnection(account, this);
+    connection_ = connection;
     connection->formatUsage = formatCodexContextUsage;
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    auto* stack = new QStackedWidget(this);
-    layout->addWidget(stack);
-    auto* welcome = new QWidget(stack);
+    auto* welcome = new QWidget(this);
     auto* center = new QVBoxLayout(welcome);
     auto* card = new QWidget(welcome);
     card->setMaximumWidth(UiZoom::s(332));
@@ -159,26 +219,21 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     center->addStretch();
     center->addLayout(centered);
     center->addStretch();
-    stack->addWidget(welcome);
-
-    auto* split = new QSplitter(Qt::Horizontal, stack);
+    auto* split = new QSplitter(Qt::Horizontal, this);
     split->setChildrenCollapsible(false);
     split->setHandleWidth(1);
     auto* sidebar = new QWidget(split);
     sidebar->setObjectName("hostCodexSidebar");
     auto* side = new QVBoxLayout(sidebar);
     auto* bar = new QHBoxLayout;
-    auto* label = new QLabel(tr("本机 Codex"), sidebar);
-    label->setObjectName("connectorTitle");
-    auto* reload = new QPushButton(tr("刷新"), sidebar);
-    reload->setObjectName("hostCodexRefresh");
-    bar->addWidget(label);
+    auto* local = sidebarAction(sidebar, SidebarAction::Computer, "hostCodexLocal", tr("本机 Codex"));
+    auto* reload = sidebarAction(sidebar, SidebarAction::Refresh, "hostCodexRefresh", tr("刷新"));
+    auto* add = sidebarAction(sidebar, SidebarAction::New, "hostCodexNew", tr("新建对话"));
+    bar->addWidget(local);
     bar->addStretch();
     bar->addWidget(reload);
+    bar->addWidget(add);
     side->addLayout(bar);
-    auto* add = new QPushButton(tr("＋  新建对话"), sidebar);
-    add->setObjectName("hostCodexNew");
-    side->addWidget(add);
     auto* list = new QListWidget(sidebar);
     list->setObjectName("hostCodexThreads");
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -187,9 +242,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* more = new QPushButton(tr("加载更多"), sidebar);
     more->hide();
     side->addWidget(more);
-    auto* end = new QPushButton(tr("断开连接"), sidebar);
-    end->setObjectName("hostCodexDisconnect");
-    side->addWidget(end);
+    auto* remoteList = new QListWidget(sidebar);
+    remoteList->setObjectName("hostCodexRemoteThreads");
+    remoteList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    remoteList->setTextElideMode(Qt::ElideRight);
+    remoteList->hide();
+    side->addWidget(remoteList, 1);
+    auto* end = sidebarAction(sidebar, SidebarAction::Disconnect, "hostCodexDisconnect", tr("断开连接"));
+    side->addWidget(end, 0, Qt::AlignRight);
     auto* detail = new QWidget(split);
     auto* body = new QVBoxLayout(detail);
     body->setContentsMargins(0, 0, 0, 0);
@@ -209,7 +269,76 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     split->addWidget(detail);
     split->setStretchFactor(1, 1);
     split->setSizes({UiZoom::s(265), UiZoom::s(820)});
-    stack->addWidget(split);
+    layout->addWidget(split);
+    pages->addWidget(welcome);
+    pages->setCurrentWidget(welcome);
+    sidebar->hide();
+    const auto refreshSidebar = [=] {
+        const bool ready = connection->ready();
+        sidebar->setVisible(ready || remoteList->count() > 0);
+        for (auto* button : {add, reload, end}) button->setVisible(ready);
+        list->setVisible(ready);
+        remoteList->setVisible(remoteList->count() > 0);
+        // A short local list should not push the next device halfway down
+        // the sidebar. Both lists scroll independently when they grow.
+        list->setMaximumHeight(remoteList->count()
+            ? qMax(1, list->sizeHintForRow(0)) * list->count() : QWIDGETSIZE_MAX);
+    };
+    connect(local, &QPushButton::clicked, this, [=] {
+        remoteList->clearSelection();
+        auto* current = views_.value(list->currentItem() ? list->currentItem()->data(Qt::UserRole).toString() : QString());
+        if (current) {
+            list->currentItem()->setSelected(true);
+            pages->setCurrentWidget(current);
+        }
+        else pages->setCurrentWidget(connection->ready() ? static_cast<QWidget*>(empty) : welcome);
+    });
+    // Never put a remote ID in the local CLI catalog. Each row is tied to
+    // a device login and a room, including when the local CLI is disconnected.
+    updateRemoteRows_ = [=](const QJsonArray& rows) {
+        const auto current = remote_ ? remote_->session() : QJsonObject{};
+        const bool viewingRemote = remote_ && pages->currentWidget() == remote_;
+        bool found = false;
+        remoteList->clear();
+        for (const auto& value : rows) {
+            const auto row = value.toObject();
+            if (!row["id"].toString().startsWith("hcx_")) continue;
+            auto name = row["title"].toString();
+            if (name.startsWith("Codex · ")) name.remove(0, 8);
+            const auto title = row["device_name"].toString() + " · " + name;
+            auto* item = new QListWidgetItem(title, remoteList);
+            item->setToolTip(title);
+            item->setData(Qt::UserRole, row);
+            if (!row["online"].toBool()) item->setForeground(UiPalette::secondary());
+            if (remote_ && current["id"] == row["id"] && current["device_slot"] == row["device_slot"] &&
+                current["login_session_id"] == row["login_session_id"]) {
+                found = true;
+                remote_->updateSession(row);
+                if (viewingRemote) remoteList->setCurrentItem(item);
+            }
+        }
+        if (!found && remote_ && !current.isEmpty()) {
+            auto offline = current;
+            offline["online"] = false;
+            remote_->updateSession(offline);
+            if (viewingRemote) local->click();
+        }
+        refreshSidebar();
+    };
+    const auto openRemote = [=](QListWidgetItem* item) {
+        if (!sync_ || !makeRemotePanel) return;
+        const auto row = item->data(Qt::UserRole).toJsonObject();
+        if (!remote_) {
+            remote_ = makeRemotePanel(pages);
+            pages->addWidget(remote_);
+        }
+        list->clearSelection();
+        notice->hide();
+        pages->setCurrentWidget(remote_);
+        remote_->openSession(row);
+    };
+    connect(remoteList, &QListWidget::itemClicked, this, openRemote);
+    connect(remoteList, &QListWidget::itemActivated, this, openRemote);
 
     connect(start, &QPushButton::clicked, this, [=] {
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
@@ -238,7 +367,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         list->clear();
         more->hide();
         pages->setEnabled(true);
-        pages->setCurrentIndex(0);
+        if (pages->currentWidget() != remote_) pages->setCurrentWidget(ready ? static_cast<QWidget*>(empty) : welcome);
         for (auto* view : std::as_const(views_)) {
             view->detachSource();
             pages->removeWidget(view);
@@ -246,7 +375,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         views_.clear();
         recent_.clear();
-        stack->setCurrentIndex(ready ? 1 : 0);
+        refreshSidebar();
+        bindCreation();
         add->setEnabled(true);
         list->setEnabled(true);
         end->setEnabled(true);
@@ -298,7 +428,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     });
     // Register display-only catalog records. Reading their paged history
     // does not resume a thread or lock it against another Codex client.
-    const auto syncRows = [this, list, connection] {
+    const auto syncRows = [this, list, connection, refreshSidebar] {
+        refreshSidebar();
         if (!sync_) return;
         for (int i = 0; i < list->count(); ++i) {
             const auto* item = list->item(i);
@@ -326,7 +457,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 if (!append) more->setProperty("cursor", QString());
                 if (!append)
                     for (int i = list->count() - 1; i >= 0; --i)
-                        if (!views_.contains(list->item(i)->data(Qt::UserRole).toString())) delete list->takeItem(i);
+                        if (const auto id = list->item(i)->data(Qt::UserRole).toString();
+                            !views_.contains(id) && !(connection->source(id) && connection->source(id)->fresh()))
+                            delete list->takeItem(i);
                 for (auto v : rows) {
                     const auto r = v.toObject();
                     const auto id = r["id"].toString();
@@ -357,7 +490,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 if (sync_ && cursor.isEmpty()) {
                     for (const auto& id : shares_.keys()) {
                         auto source = connection->source(id);
-                        if (findRow(id) || (source && source->busy())) continue;
+                        if (findRow(id) || (source && (source->busy() || source->fresh()))) continue;
                         sync_->unshareConversation(shares_.take(id));
                         connection->releaseIdleThread(id);
                     }
@@ -392,7 +525,15 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             const auto session = connection->session(id);
             view->setSource(session->port(MaiConversationSession::Access::Local), session->identity());
             view->setTitle(QStringLiteral("Codex"));
+            view->enableInlineImages();
+            connect(view, &ConversationSourceView::attachRequested, view, [view] {
+                QPointer<ConversationSourceView> owner(view);
+                const auto files = QFileDialog::getOpenFileNames(view, tr("选择图片"), {},
+                    tr("图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.heic *.heif)"));
+                if (owner) owner->appendImageFiles(files);
+            });
         }
+        remoteList->clearSelection();
         pages->setCurrentWidget(view);
         showNotice(src->noticeText());
         recent_.removeAll(id);
@@ -431,13 +572,14 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     UiPalette::setStyleSheet(this, QStringLiteral(R"(
         #hostCodexPage { background:#ffffff; }
         #hostCodexSidebar { background:#fafafa; }
-        #connectorTitle { font-size:17px;font-weight:600; }
         #connectorHint { color:#707070; font-size:14px; }
         #hostCodexNotice { color:#b54708; padding:6px; }
-        #hostCodexNew,#hostCodexDisconnect { border-radius:8px;background:#f0f0f0;padding:10px; }
-        #hostCodexNew:hover,#hostCodexDisconnect:hover {background:#e8e8e8;}
-        #hostCodexThreads { border:none;background:transparent;outline:0; }
-        #hostCodexThreads::item { border-radius:8px;padding:10px 8px; }
-        #hostCodexThreads::item:selected { background:#eaeaea; color:#171717; }
+        QPushButton[connectorAction="true"] { border:none; border-radius:7px; background:transparent; padding:0; }
+        QPushButton[connectorAction="true"]:hover, QPushButton[connectorAction="true"]:focus { background:#eaeaea; }
+        QPushButton[connectorAction="true"]:pressed { background:#dedede; }
+        #hostCodexThreads, #hostCodexRemoteThreads { border:none;background:transparent;outline:0; }
+        #hostCodexRemoteThreads { border-top:1px solid #dedede; padding-top:4px; }
+        #hostCodexThreads::item, #hostCodexRemoteThreads::item { border-radius:8px;padding:10px 8px; }
+        #hostCodexThreads::item:selected, #hostCodexRemoteThreads::item:selected { background:#eaeaea; color:#171717; }
     )"));
 }

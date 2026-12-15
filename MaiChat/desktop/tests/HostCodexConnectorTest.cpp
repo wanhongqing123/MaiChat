@@ -47,6 +47,13 @@ int fixture() {
             else
                 reply({{"data", QJsonArray{foreign,thread,similar,legacy,second}}});
         }
+        else if (method == "thread/start" && qEnvironmentVariableIsSet("MAICHAT_PHONE_CREATE")) {
+            auto created = second;
+            created["id"] = "phone-thread";
+            created["name"] = "Phone";
+            created["cwd"] = p["cwd"];
+            reply({{"thread", created}, {"model", "fixture"}});
+        }
         else if (method == "thread/resume" || method == "thread/start") {
             reply({{"thread", other ? second : thread}, {"model", "fixture"},
                    {"approvalPolicy","untrusted"}, {"sandbox",QJsonObject{{"type","readOnly"}}}});
@@ -74,6 +81,14 @@ int fixture() {
             else
                 reply({{"data", QJsonArray{old}}, {"nextCursor", "opaque"}});
         } else if (method == "turn/start") {
+            if (qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE") && !other) {
+                const auto input = p["input"].toArray();
+                const auto image = input.at(0).toObject();
+                const auto url = image["url"].toString();
+                if (image["type"] != "image" || !url.startsWith("data:image/png;base64,") ||
+                    !QByteArray::fromBase64(url.section(',', 1).toLatin1()).startsWith("\x89PNG") ||
+                    input.at(1).toObject()["text"] != "test input") return 91;
+            }
             auto running = turn;
             running["id"] = turnId;
             reply({{"turn", running}});
@@ -433,7 +448,9 @@ class HostCodexConnectorTest final : public QObject {
         });
         src->dispatch({scope, "snapshot", MaiConversationHistoryRead{}});
         if (!attach)
-            src->dispatch({scope, "probe", MaiConversationSend{"ping"}});
+            // The loopback supplier verifies Codex actually received pixels.
+            src->dispatch({scope, "probe", MaiConversationSend{"ping", {
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}});
         else {
             QTRY_VERIFY(initial && live);
             QFile release(root + "/release");

@@ -1278,7 +1278,7 @@ public struct ToolCallDisplayFields: Equatable, Sendable {
         let original = input ?? ""
         let args = Self.object(original)
         let receipt = Self.object(output ?? "")
-        let shell = ["shell", "exec_command"].contains(toolName)
+        let shell = ["shell", "exec_command", "commandExecution"].contains(toolName)
         // 仅已知命令工具的完整对象有 cmd/workdir 语义；其它工具保留原参数格式。
         if shell, let args, let command = args["cmd"] as? String {
             var rest = args
@@ -1286,10 +1286,11 @@ public struct ToolCallDisplayFields: Equatable, Sendable {
             rest.removeValue(forKey: "workdir")
             parameters = command + (rest.isEmpty ? "" : "\n\n" + Self.display(rest))
         } else { parameters = original }
-        let observed = shell ? Self.nonempty(receipt?["initial_working_directory"]) : nil
+        // Connector stdout is unstructured, even if the command printed JSON.
+        let observed = shell && toolName != "commandExecution" ? Self.nonempty(receipt?["initial_working_directory"]) : nil
         let requested = shell ? Self.nonempty(args?["workdir"]) : nil
         workingDirectory = observed ?? requested
-        directoryIsRequested = observed == nil && requested != nil
+        directoryIsRequested = toolName != "commandExecution" && observed == nil && requested != nil
         error = ""
         metadata = ""
     }

@@ -2622,11 +2622,8 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
         auto* entries = window.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
         auto* remoteHeader = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeader"));
         auto* remoteDivider = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeaderDivider"));
-        QVERIFY(leftDivider && localHeader && entries && remoteHeader && remoteDivider);
-        QCOMPARE(leftDivider->mapTo(&window, leftDivider->rect().bottomLeft()).y(),
-                 localHeader->mapTo(&window, localHeader->rect().bottomLeft()).y());
-        QCOMPARE(entries->mapTo(&window, QPoint()).y(),
-                 localHeader->mapTo(&window, QPoint(0, localHeader->height())).y());
+        QVERIFY(!leftDivider && localHeader && entries && remoteHeader && remoteDivider);
+        QCOMPARE(entries->mapTo(&window, QPoint()).y(), localHeader->mapTo(&window, QPoint()).y());
         QCOMPARE(remoteHeader->height() + remoteDivider->height(), localHeader->height());
     }
     if (name == QStringLiteral("contentSplitter")) {
@@ -3013,15 +3010,38 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (!fixture.isEmpty()) {
         // A connector can share without launching the embedded engine.
+        QJsonObject createResult;
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
         QJsonArray sharedCatalog;
         DesktopSessionSyncCoordinator sync(
             [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+                if (path == "session-sync/send" && body["session_id"] == "session_lifecycle")
+                    createResult = body["payload"].toObject()["result"].toObject();
                 if (path == "session-sync/presence") sharedCatalog = body["sessions"].toArray();
                 done({{"login_session_id", "owned-login"}}, {});
             }, [] { return nullptr; }, nullptr, "fixture-desktop", "Fixture");
         window.setSessionSyncCoordinator(&sync);
         sync.start();
         sync.connectionReady();
+        sync.setDefaultWorkspaceDirectory(workspace.path());
+        const QJsonObject remote{{"device_slot", "windows"}, {"device_name", "Office PC"},
+            {"device_id", "owned-pc"}, {"login_session_id", "pc-login"}, {"id", "hcx_pc"},
+            {"title", "Codex · Project"}, {"online", true}};
+        auto* otherList = panel->findChild<QListWidget*>("hostCodexRemoteThreads");
+        auto* local = panel->findChild<QPushButton*>("hostCodexLocal");
+        QVERIFY(otherList && local && local->text().isEmpty() && !local->icon().isNull());
+        sync.acceptCatalog({remote, QJsonObject{{"id","ordinary"}}});
+        QTRY_VERIFY(otherList->isVisible() && otherList->count() == 1);
+        QTest::mouseClick(otherList->viewport(), Qt::LeftButton, {},
+                          otherList->visualItemRect(otherList->item(0)).center());
+        QTRY_VERIFY(!start->isVisible());
+        local->click();
+        QTRY_VERIFY(start->isVisible());
+        sync.acceptCatalog({});
+        QTRY_VERIFY(!otherList->isVisible());
+        qputenv("MAICHAT_PHONE_CREATE", "1");
+
 #ifdef Q_OS_MACOS
         if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_TEST_MISSING")) {
             QVERIFY(HostCodexTransport::locate().isEmpty());
@@ -3052,10 +3072,17 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         qputenv("MAICHAT_TEST_EXTERNAL_PAGE", "1");
         start->click();
         auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
+        qunsetenv("MAICHAT_PHONE_CREATE");
         QTRY_COMPARE(list->count(), 2);
         QCOMPARE(list->item(0)->data(Qt::UserRole).toString(),QString("host-thread"));
         QCOMPARE(list->item(1)->data(Qt::UserRole).toString(),QString("second-thread"));
         QTRY_COMPARE(sharedCatalog.size(),2);
+        for (auto name : {"hostCodexRefresh", "hostCodexNew", "hostCodexDisconnect"}) {
+            auto* action = panel->findChild<QPushButton*>(name);
+            QVERIFY(action && action->isVisible() && action->text().isEmpty() && !action->icon().isNull());
+            QVERIFY(!action->accessibleName().isEmpty() && action->accessibleName() == action->toolTip());
+            QCOMPARE(action->width(), action->height());
+        }
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".catalog.png"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
@@ -3101,10 +3128,22 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto room = sharedCatalog.first().toObject()["id"].toString();
         QVERIFY(room.startsWith("hcx_") && !room.contains("host-thread"));
         QVERIFY(!window.findChild<DesktopCodexBackend*>());
+        auto* attachImage = view->findChild<QPushButton*>("conversationSourceAttach");
+        QVERIFY(attachImage && attachImage->isVisible());
+        auto* strip = view->findChild<QScrollArea*>("creatorImageStrip");
+        QVERIFY(strip);
+        if (QGuiApplication::platformName() == "offscreen") {
+            QImage sample(96, 72, QImage::Format_RGB32);
+            sample.fill(Qt::blue);
+            QApplication::clipboard()->setImage(sample);
+            editor->paste();
+            QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+            if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".image.png"));
+        }
         editor->setPlainText("test input");
         QTRY_VERIFY(send->isEnabled());
         send->click();
-        QTRY_VERIFY(editor->toPlainText().isEmpty());
+        QTRY_VERIFY(editor->toPlainText().isEmpty() && !strip->isVisible());
         // A pending approval belongs to its thread. It must not lock the
         // navigation rail or prevent starting another independent conversation.
         QVERIFY(list->isEnabled());
@@ -3156,7 +3195,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".parallel.png"));
         auto* refresh = panel->findChild<QPushButton*>("hostCodexRefresh");
         QVERIFY(refresh);
-        refresh->click();
+        QTest::mouseMove(refresh);
+        QTest::qWait(60);
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".hover.png"));
+        QTest::mouseClick(refresh, Qt::LeftButton);
         clickThread(0);
         QTRY_VERIFY(view->isVisible() && reject->isVisible());
         QCOMPARE(editor->toPlainText(), QString("A draft"));
@@ -3181,9 +3223,53 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(sharedCatalog.size(),2);
         QVERIFY(sync.isShared(room));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
+        // A phone requests a connector thread, not an embedded one. It
+        // receives the newly published room without changing the active editor.
+        sync.acceptDevices({QJsonObject{{"device_slot","ios_phone"},{"device_id","owned-phone"},
+                                       {"login_session_id","owned-mobile"},{"online",true}}});
+        const QJsonObject create{{"kind","command"},{"session_id","session_lifecycle"},{"id",11},
+            {"from_slot","ios_phone"},{"from_login_session_id","owned-mobile"},{"client_message_id","create-phone"},
+            {"payload",QJsonObject{{"action","session_create"},{"backend","host-codex"}}}};
+        sync.acceptInbox({create});
+        QTRY_VERIFY_WITH_TIMEOUT(!createResult.isEmpty(),5000);
+        QVERIFY2(createResult["ok"].toBool(),qPrintable(createResult["error"].toString()));
+        const auto phoneRoom = createResult["session_id"].toString();
+        QVERIFY(phoneRoom.startsWith("hcx_") && sync.isShared(phoneRoom));
+        QCOMPARE(sharedCatalog.size(),3);
+        QCOMPARE(list->count(),3);
+        auto repeat = create;
+        repeat["id"] = 12;
+        createResult = {};
+        sync.acceptInbox({repeat});
+        QTRY_COMPARE(createResult["session_id"].toString(), phoneRoom);
+        QCOMPARE(list->count(),3);
+        QCOMPARE(editor->toPlainText(),QString("A draft"));
+        QVERIFY(view->isVisible());
+        refresh->click();
+        QTest::qWait(150);
+        QCOMPARE(list->count(),3);
+        QVERIFY(sync.isShared(phoneRoom));
+        sync.acceptCatalog({remote});
+        QTRY_VERIFY(otherList->isVisible());
+        QTRY_VERIFY(otherList->y() - list->y() <= list->sizeHintForRow(0)*list->count() + UiZoom::s(30));
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".devices.png"));
+        QTest::mouseClick(otherList->viewport(), Qt::LeftButton, {},
+                          otherList->visualItemRect(otherList->item(0)).center());
+        QTRY_VERIFY(!view->isVisible());
+        local->click();
+        QTRY_VERIFY(view->isVisible());
+        QCOMPARE(editor->toPlainText(), QString("A draft"));
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
+        panel->findChild<QPushButton*>("hostCodexDisconnect")->click();
+        QTRY_VERIFY(start->isVisible());
+        repeat["id"] = 13;
+        repeat["client_message_id"] = "disconnected-create";
+        createResult = {};
+        sync.acceptInbox({repeat});
+        QTRY_VERIFY(!createResult.isEmpty());
+        QVERIFY(!createResult["ok"].toBool());
         window.prepareForAccountDisconnect([] {});
         QTRY_VERIFY(!window.findChild<QWidget*>("hostCodexPage"));
         QVERIFY(!sync.isShared(room));
@@ -3565,8 +3651,8 @@ void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader() {
     QVERIFY(!sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
     QCOMPARE(create->parentWidget(), rows->viewport());
     auto* divider = sidebar.findChild<QWidget*>(QStringLiteral("agentSessionHeaderDivider"));
-    QVERIFY(divider);
-    QCOMPARE(rows->geometry().top(), divider->geometry().bottom() + 1);
+    QVERIFY(!divider);
+    QCOMPARE(rows->geometry().top(), 0);
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 3).toString(), QStringLiteral("local"));
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 5).toInt(), 0);
     QCOMPARE(create->text(), QStringLiteral("+"));

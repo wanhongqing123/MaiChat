@@ -47,6 +47,8 @@ def run(test, codex, attach, parallel):
                 if self.path != "/v1/responses":
                     return self.send_error(404)
                 body = self.rfile.read(int(self.headers.get("content-length", "0")))
+                if not attach and not parallel and (b"input_image" not in body or b"data:image/" not in body):
+                    return self.send_error(400, "Missing image input")
                 second = parallel and b"owned-concurrent-B" in body
                 if parallel and ((b"owned-concurrent-A" in body) == second):
                     return self.send_error(400)  # Mixed or missing thread input

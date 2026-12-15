@@ -65,7 +65,7 @@ const QStringList& AgentToolDetailRow::displayFields() {
 }
 namespace {
 bool commandTool(const QString& tool) {
-    return tool == QStringLiteral("shell") || tool == QStringLiteral("exec_command");
+    return tool == QStringLiteral("shell") || tool == QStringLiteral("exec_command") || tool == "commandExecution";
 }
 QJsonObject completeObject(const QString& text) {
     QJsonParseError error;
@@ -85,6 +85,9 @@ QString AgentToolDetailRow::parametersText(const QString& tool, const QString& i
 
 QString AgentToolDetailRow::workingDirectoryText(const QString& tool, const QString& input, const QString& output) {
     if (!commandTool(tool)) return QStringLiteral("未提供");
+    // The connector supplies the command's actual cwd; the command's stdout
+    // is arbitrary text and cannot override it with a JSON-looking line.
+    if (tool == "commandExecution") return completeObject(input)["workdir"].toString();
     const QString observed = completeObject(output).value(QStringLiteral("initial_working_directory")).toString();
     if (!observed.isEmpty()) return observed;
     const QString requested = completeObject(input).value(QStringLiteral("workdir")).toString();
@@ -228,6 +231,8 @@ ConversationToolPresentation AgentToolDetailRow::project(const QJsonObject& tool
     result.partId = tool.value(QStringLiteral("id")).toString();
     result.toolName = tool.value(QStringLiteral("tool")).toString();
     result.displayName = agentToolDisplayName(result.toolName);
+    if (result.toolName == "commandExecution" && !tool["commandPreview"].toString().isEmpty())
+        result.displayName = tool["commandPreview"].toString();
     result.state = presentation.contains(QStringLiteral("state"))
                        ? presentation.value(QStringLiteral("state")).toString()
                        : tool.value(QStringLiteral("state")).toString();

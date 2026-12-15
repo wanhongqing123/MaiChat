@@ -6,6 +6,7 @@
 #include "ui/ConversationImageInput.h"
 #include "ui/DesktopRasterImage.h"
 #include <QFutureWatcher>
+#include <QBuffer>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QUrl>
 #include <QPixmap>
@@ -220,6 +221,7 @@ struct ConversationSourceView::State {
     QScrollArea* imageStrip = nullptr;
     QHBoxLayout* thumbnails = nullptr;
     std::function<bool(const QString&)> canSendImages;
+    bool inlineImages = false;
     int loadingImages = 0;
     quint64 composerGeneration = 0;
     quint64 imageRevision = 0, submittedRevision = 0;
@@ -727,6 +729,14 @@ void ConversationSourceView::enableFileReferences(std::function<bool(const QStri
     state_->attach->show();
 }
 
+// External Codex accepts an image data URL, not a local workspace path.
+void ConversationSourceView::enableInlineImages() {
+    state_->inlineImages = true;
+    state_->attach->setAccessibleName(tr("选择图片"));
+    state_->attach->setToolTip(state_->attach->accessibleName());
+    state_->attach->show();
+}
+
 void ConversationSourceView::inputNotice(const QString& message) {
     state_->status->setText(message);
     state_->status->setVisible(!message.isEmpty());
@@ -1124,7 +1134,7 @@ void ConversationSourceView::sendText() {
     const auto value = state_->editor->toPlainText();
     if (value.trimmed().isEmpty() && state_->images.isEmpty()) return;
     auto* receiver = dynamic_cast<ConversationImageInput*>(state_->source.get());
-    if (!state_->images.isEmpty() && !receiver) return inputNotice(tr("此会话暂不支持图片"));
+    if (!state_->images.isEmpty() && !receiver && !state_->inlineImages) return inputNotice(tr("此会话暂不支持图片"));
     state_->submittedRevision = state_->imageRevision;
     state_->pendingInput = bytes(QUuid::createUuid().toString(QUuid::WithoutBraces));
     state_->pendingInputTurn.clear();
@@ -1145,11 +1155,41 @@ void ConversationSourceView::sendText() {
     refreshComposer();
     // Native history exposes text only. Keep a readable image indicator
     // without passing a private path in the message text.
-    const auto body = state_->images.isEmpty() ? value :
+    const auto body = state_->images.isEmpty() || state_->inlineImages ? value :
         tr("[图片 × %1]").arg(state_->images.size()) + (value.isEmpty() ? QString() : "\n" + value);
     MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(body),{}, {}}};
     if (state_->images.isEmpty()) state_->source->dispatch(std::move(command));
-    else receiver->dispatchImages(std::move(command),state_->images);
+    else if (receiver) receiver->dispatchImages(std::move(command),state_->images);
+    else {
+        // Encode an immutable copy off the UI thread. A late result cannot
+        // consume the next draft or reach a different conversation.
+        using Images = std::vector<std::string>;
+        auto* watcher = new QFutureWatcher<Images>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this,
+                [this, watcher, command = std::move(command), generation = state_->composerGeneration]() mutable {
+            watcher->deleteLater();
+            if (generation != state_->composerGeneration || !state_->source ||
+                state_->pendingInput != command.requestId) return;
+            auto images = watcher->future().takeResult();
+            if (images.empty()) {
+                state_->pendingInput.clear();
+                refreshComposer();
+                updateTurnNotice();
+                return inputNotice(tr("无法编码图片，请重新选择"));
+            }
+            std::get<MaiConversationSend>(command.body).attachmentIds = std::move(images);
+            state_->source->dispatch(std::move(command));
+        });
+        watcher->setFuture(QtConcurrent::run([images = state_->images] {
+            Images urls;
+            for (const auto& image : images) {
+                QBuffer buffer;
+                if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) return Images{};
+                urls.push_back("data:image/png;base64," + buffer.data().toBase64().toStdString());
+            }
+            return urls;
+        }));
+    }
 }
 void ConversationSourceView::upsert(const MaiConversationMessage& message, bool fromHistory, bool deferTool) {
     // A store read can finish after a newer live event. History fills missing

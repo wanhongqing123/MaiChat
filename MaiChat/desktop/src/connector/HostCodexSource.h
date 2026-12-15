@@ -24,7 +24,9 @@ class HostCodexConnection final : public QObject {
     void disconnectHost();
     void refresh(const QString& cursor = {});
     void selectThread(const QString& id);
-    void createThread(const QString& directory);
+    using Created = std::function<void(const QString&)>;
+    void createThread(const QString& directory, Created remote = {});
+    bool ready() const { return ready_; }
     std::shared_ptr<HostCodexSource> source(const QString& id) const { return sources_.value(id); }
     // Each channel receives a distinct view on one native subscription.
     std::shared_ptr<MaiConversationSession> session(const QString& id) const { return sessions_.value(id); }
@@ -55,7 +57,7 @@ class HostCodexConnection final : public QObject {
     std::vector<MaiConversationModelOption> models_;
     void rpc(const QString& method, QJsonObject params, Reply reply);
     void receive(const QJsonObject&);
-    void begin(QString method, const QJsonObject& params);
+    void begin(QString method, const QJsonObject& params, Created remote = {});
     void reset(const QString& reason);
 };
 
@@ -69,6 +71,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     void dispatch(MaiConversationCommand) override;
     void close() override;
     bool busy() const;
+    // An unprompted remote creation has no persisted thread/list row yet.
+    bool fresh() const { return fresh_; }
     QString statusText() const;
     QString noticeText() const { return notice_; }
 
@@ -89,7 +93,8 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     void publishSettings();
     struct Shell {
         QByteArray command, directory, output;
-        bool finished = false;
+        std::string revision() const;
+        MaiConversationToolState state = MaiConversationToolState::Unknown;
     };
     QCache<QString, Shell> shells_{4 * 1024 * 1024};
     void rememberShell(const QJsonObject& item, MaiConversationMessage& message, bool history);

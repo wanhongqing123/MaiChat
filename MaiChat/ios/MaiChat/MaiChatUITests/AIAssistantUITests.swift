@@ -1024,6 +1024,39 @@ final class AIAssistantUITests: XCTestCase {
         return app
     }
 
+    // Use the owned desktop sync test's actual wire row and field replies.
+    @MainActor func testConnectorCommandAndDeviceActions() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--connector-command-test"]
+        app.launch()
+        defer { app.terminate() }
+        let policy = app.staticTexts["tool-detail-policy"]
+        XCTAssertTrue(policy.waitForExistence(timeout: 15))
+        if policy.label == "缺少桌面样本" { throw XCTSkip("请先放入 connector-command.json") }
+        continueAfterFailure = false
+        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch --show-current")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 10), policy.label)
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
+        command.tap()
+        let directory = app.staticTexts.matching(NSPredicate(format: "label == %@", "/work/project")).firstMatch
+        XCTAssertTrue(directory.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "/work/project\nmain")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 3")
+        let expanded = XCTAttachment(screenshot: app.screenshot())
+        expanded.name = "connector-details"; expanded.lifetime = .keepAlways; add(expanded)
+        app.buttons["对话列表"].tap()
+        let create = app.buttons["ai-remote-connector-create-mac:owned-detail-device"]
+        XCTAssertTrue(create.waitForExistence(timeout: 6))
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == YES AND enabled == YES"), object: create)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 6), .completed)
+        XCTAssertTrue(app.buttons["ai-remote-create-mac:owned-detail-device"].exists)
+        let list = XCTAttachment(screenshot: app.screenshot())
+        list.name = "connector-device"; list.lifetime = .keepAlways; add(list)
+        create.tap()
+        XCTAssertTrue(app.alerts["新建 Codex 对话"].waitForExistence(timeout: 5))
+        app.alerts.buttons["取消"].tap()
+    }
+
     @MainActor func testRemoteToolDetailsReadStoredFieldsWhenExpanded() throws {
         let app = try launchRemoteToolDetailFixture()
         defer { app.terminate() }

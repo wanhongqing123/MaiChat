@@ -44,6 +44,8 @@ public:
     ~DesktopSessionSyncCoordinator() override;
 
     void setCodexBackend(DesktopCodexBackend* backend);
+    using ConnectorCreate = std::function<void(const QString&, std::function<void(QString)>)>;
+    void setConnectorCreateHandler(ConnectorCreate handler);
     // Connection ownership is supplied by the signed-in host, never by
     // a remote client or by credentials for a particular model backend.
     void setConversationOwner(const QString& account, std::function<bool()> current);
@@ -144,6 +146,7 @@ private:
     Requester requester_;
     AgentProvider agentProvider_;
     QPointer<AgentController> agent_;
+    ConnectorCreate connectorCreate_;
     std::unique_ptr<DesktopSessionSyncHost> host_;
     QTimer presenceTimer_;
     QTimer snapshotTimer_;

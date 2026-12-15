@@ -28,6 +28,7 @@ public:
     // chooser as the local source. This layer never opens an Agent store.
     void setWelcome(QWidget* welcome);
     void enableFileReferences(std::function<bool(const QString&)> canSendImages = {});
+    void enableInlineImages();
     void appendImageFiles(const QStringList& paths);
     // Only the local owner can offer new threads on another provider or
     // clear persisted history. A remote source controls its own choices.

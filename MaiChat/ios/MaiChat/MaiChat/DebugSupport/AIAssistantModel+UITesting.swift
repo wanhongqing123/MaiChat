@@ -72,6 +72,45 @@ extension AIAssistantModel {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-tool-details-ui-test") else { return }
         uiTestSupport.toolDetailPolicyResult = "运行中"
         do {
+            // Replay the actual desktop test publisher's row and read receipts
+            // through the normal iOS decoding and owner validation paths.
+            if ProcessInfo.processInfo.arguments.contains("--connector-command-test") {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("connector-command.json")
+                guard FileManager.default.fileExists(atPath: file.path) else {
+                    uiTestSupport.toolDetailPolicyResult = "缺少桌面样本"
+                    return
+                }
+                let sample = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+                guard let row = sample?["message"] as? [String: Any], let room = row["sessionId"] as? String,
+                      let pages = sample?["pages"] as? [String: [String: Any]] else { throw CancellationError() }
+                uiTestSupport.screenFrameAccountID = "owned-tool-detail-account"
+                let remote = AIRemoteSession(sessionID: room, title: "Codex", updatedAt: 1, busy: false, deviceSlot: "mac",
+                    deviceName: "Mac", deviceID: "owned-detail-device", loginSessionID: "owned-detail-login", online: true)
+                uiTestSupport.toolDetailCommandHandler = { [weak self] owner, id, query in
+                    guard let self, var result = pages[query.field.rawValue] else { throw CancellationError() }
+                    self.uiTestSupport.toolDetailCommandCount += 1
+                    result["requestId"] = query.requestID
+                    await self.deliverToolDetailUITestReceipt(owner: owner, id: id, result: result)
+                }
+                applyUITestMutation(.remoteSessions([remote]))
+                let data = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": [row], "busy": false])
+                applyUITestMutation(.remoteImagePage(data, remote))
+                guard let message = messages.first, let part = message.parts.first, let owner = remoteImageOwner else {
+                    throw CancellationError()
+                }
+                if runChecks {
+                    await loadRemoteToolDetails(owner: owner, messageID: message.id, part: part)
+                    let details = remoteToolDetailState(owner: owner, messageID: message.id, partID: part.id)
+                    let tool = AICreatorMessageProjection.tool(part, details: details)
+                    guard tool.commandPreview?.contains("git branch") == true,
+                          tool.fields[.input]?.text.contains("git branch") == true,
+                          tool.fields[.workingDirectory]?.text == "/work/project",
+                          tool.fields[.output]?.text == "/work/project\nmain\n" else { throw CancellationError() }
+                }
+                ready = true; configured = true; historyLoaded = true
+                uiTestSupport.toolDetailPolicyResult = "连接器命令通过"
+                return
+            }
             let manifest = try JSONSerialization.jsonObject(with: await prepareToolDetailUITestBackend()) as? [String: Any]
             guard let rooms = manifest?["rooms"] as? [[String: Any]], rooms.count == 2 else { throw CancellationError() }
             uiTestSupport.screenFrameAccountID = "owned-tool-detail-account"

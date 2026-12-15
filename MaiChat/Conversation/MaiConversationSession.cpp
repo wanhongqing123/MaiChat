@@ -26,6 +26,9 @@ struct MaiConversationSession::Port final : MaiConversationSource, std::enable_s
     void open(const MaiConversationScope&, EventHandler) override;
     void dispatch(MaiConversationCommand command) override;
     void close() override;
+    bool connectorRelay() const {
+        return access == Access::OwnerRelay && scope.identity.backendId == "host-codex";
+    }
     void deliver(MaiConversationEventBody body) {
         // Even a read-only subscriber must not gain a live approval handle.
         if (access == Access::ReadOnly && (std::holds_alternative<MaiConversationApproval>(body) ||
@@ -34,11 +37,12 @@ struct MaiConversationSession::Port final : MaiConversationSource, std::enable_s
                                            std::holds_alternative<MaiConversationQuestionRemoved>(body)))
             return;
         if (access != Access::Local) {
-            // A local Shell disclosure may carry a command preview. Never
-            // export tool text through a display message or history page.
-            const auto redact = [](MaiConversationMessage& message) {
+            // Only the authenticated connector adapter receives the short
+            // command label. Actual fields are routed to the requesting port.
+            const auto redact = [this](MaiConversationMessage& message) {
                 for (auto& part : message.parts)
-                    if (part.kind == MaiConversationPartKind::Tool) part.text.clear();
+                    if (part.kind == MaiConversationPartKind::Tool &&
+                        !(connectorRelay() && part.toolName == "commandExecution")) part.text.clear();
             };
             if (auto* row = std::get_if<MaiConversationMessage>(&body)) redact(*row);
             if (auto* page = std::get_if<MaiConversationHistoryResult>(&body))
@@ -49,7 +53,7 @@ struct MaiConversationSession::Port final : MaiConversationSource, std::enable_s
                 for (const auto& field : q->fields)
                     if (field.secret) return;
             if ((access != Access::OwnerRelay && std::holds_alternative<MaiConversationPermissionState>(body)) ||
-                std::holds_alternative<MaiConversationToolPage>(body))
+                (!connectorRelay() && std::holds_alternative<MaiConversationToolPage>(body)))
                 return;
         }
         auto callback = handler;
@@ -225,7 +229,7 @@ MaiConversationCapabilities MaiConversationSession::Port::capabilities() const {
     auto s = owner.lock();
     if (!s || !s->source) return {};
     auto caps = s->source->capabilities();
-    if (access != Access::Local) caps.toolDetails = false;
+    if (access != Access::Local && !connectorRelay()) caps.toolDetails = false;
     if (access != Access::Local && access != Access::OwnerRelay) caps.permissionSettings = false;
     if (access == Access::ReadOnly)
         caps.send = caps.interrupt = caps.approvals = caps.questions = caps.modelSelection = false;
@@ -273,7 +277,7 @@ void MaiConversationSession::Port::dispatch(MaiConversationCommand command) {
     const auto* send = std::get_if<MaiConversationSend>(&command.body);
     const bool history = std::holds_alternative<MaiConversationHistoryRead>(command.body);
     const bool tool = std::holds_alternative<MaiConversationToolRead>(command.body);
-    if (access != Access::Local && (tool || (access != Access::OwnerRelay && std::holds_alternative<MaiConversationPermissionSelect>(command.body)) ||
+    if (access != Access::Local && ((tool && !connectorRelay()) || (access != Access::OwnerRelay && std::holds_alternative<MaiConversationPermissionSelect>(command.body)) ||
                                     (access == Access::ReadOnly && !history)))
         return fail("permission_denied");
     if (access != Access::Local) {

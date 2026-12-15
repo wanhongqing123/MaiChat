@@ -243,26 +243,8 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
 
-    // Device groups begin below the same toolbar boundary as their conversation.
-    auto* toolbar = new QWidget(this);
-    toolbar->setObjectName(QStringLiteral("agentSessionToolbar"));
-    toolbar->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
-    auto* tools = new QHBoxLayout(toolbar);
-    tools->setContentsMargins(UiZoom::s(8), 0, UiZoom::s(8), 0);
-    // Local creation starts at the device header. Keep this title aligned
-    // with the conversation header and leave remote device buttons scoped.
-    auto* title = new QLabel(QStringLiteral("对话"), toolbar);
-    UiZoom::setFont(title, UiZoom::TextRole::Title, title->font());
-    tools->addSpacing(UiZoom::s(8));
-    tools->addWidget(title);
-    tools->addStretch();
-    column->addWidget(toolbar);
-    auto* divider = new QFrame(this);
-    divider->setObjectName(QStringLiteral("agentSessionHeaderDivider"));
-    divider->setFixedHeight(qMax(1, UiZoom::s(1)));
-    UiPalette::setStyleSheet(divider, QStringLiteral("background:#dedede;border:0;"));
-    column->addWidget(divider);
-
+    // The first device header owns creation and starts at the top of
+    // the sidebar. No separate title strip above the device groups.
     // ---- 会话 ----
     runtime_->list = new QListWidget(this);
     runtime_->list->setObjectName(QStringLiteral("agentSessionEntries"));

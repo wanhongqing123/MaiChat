@@ -3776,6 +3776,17 @@ void MainWindow::bindSignals() {
     if (accountDisconnectPending_) return;
     if (!connectorPage_) {
       connectorPage_ = new HostCodexPage(app_.chatState().ownerUserId(), contentStack_);
+      connectorPage_->makeRemotePanel = [this](QWidget* parent) {
+        auto* panel = new RemoteAgentPanel(parent, QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
+            .filePath(QStringLiteral("remote-connector-outbox.json")));
+        panel->setConversationHostBinder([guard = QPointer<MainWindow>(this)](
+            ConversationMessageView* row, ConversationMessageView::Actions actions,
+            ConversationMessageView::ForwardPreparer prepare) {
+          if (guard) guard->bindConversationHostActions(row, std::move(actions), std::move(prepare));
+        });
+        wireRemoteAgentPanel(panel);
+        return panel;
+      };
       connectorPage_->setSessionSync(sessionSync_);
       contentStack_->addWidget(connectorPage_);
     }
@@ -4924,6 +4935,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   sessionSync_->setCatalogHandler([guard](const QJsonArray& sessions) {
     if (!guard) return;
     guard->remoteAgentSessions_ = sessions;
+    if (guard->connectorPage_) guard->connectorPage_->setRemoteSessions(sessions);
     if (guard->agentSessions_) guard->agentSessions_->setRemoteSessions(sessions);
     if (!guard->agentRemotePanel_ || !guard->agentPanelStack_ ||
         guard->agentPanelStack_->currentWidget() != guard->agentRemotePanel_) return;
@@ -4948,6 +4960,9 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   sessionSync_->setPayloadHandler([guard](const QJsonObject& session, const QString& kind,
                                           const QJsonObject& payload) {
     if (guard && guard->agentRemotePanel_) guard->agentRemotePanel_->receivePayload(session, kind, payload);
+    if (guard && guard->connectorPage_ && guard->connectorPage_->remotePanel() &&
+        session["id"].toString().startsWith("hcx_"))
+      guard->connectorPage_->remotePanel()->receivePayload(session, kind, payload);
   });
   wireRemoteAgentPanel();
 }
@@ -4967,13 +4982,17 @@ void MainWindow::openRemoteConversation(const QJsonObject& session) {
   agentRemotePanel_->openSession(session);
 }
 
-void MainWindow::wireRemoteAgentPanel() {
-  if (!agentRemotePanel_ || !sessionSync_) return;
+void MainWindow::wireRemoteAgentPanel(RemoteAgentPanel* target) {
+  if (!target) {
+    if (connectorPage_ && connectorPage_->remotePanel()) wireRemoteAgentPanel(connectorPage_->remotePanel());
+    target = agentRemotePanel_;
+  }
+  if (!target || !sessionSync_) return;
   // Bind read-only tool pages to this account/controller lifetime as well as
   // the remote slot/login/session, so replaced callbacks cannot fill new pages.
-  agentRemotePanel_->setToolDetailScope(app_.chatState().ownerUserId(), agentControllerGeneration_);
-  QPointer<RemoteAgentPanel> panel(agentRemotePanel_);
-  agentRemotePanel_->setHistoryHandler([this, panel](const QJsonObject& session, const QString& before, int limit,
+  target->setToolDetailScope(app_.chatState().ownerUserId(), agentControllerGeneration_);
+  QPointer<RemoteAgentPanel> panel(target);
+  target->setHistoryHandler([this, panel](const QJsonObject& session, const QString& before, int limit,
                                                       RemoteAgentPanel::Completion completion) {
     sessionSync_->requestRemoteHistory(session, before, limit,
                                        [panel, completion = std::move(completion)](const QJsonObject&,
@@ -4981,7 +5000,7 @@ void MainWindow::wireRemoteAgentPanel() {
       if (panel) completion(error);
     });
   });
-  agentRemotePanel_->setCommandHandler([this, panel](const QJsonObject& session, const QJsonObject& payload,
+  target->setCommandHandler([this, panel](const QJsonObject& session, const QJsonObject& payload,
                                                       RemoteAgentPanel::Completion completion) {
     QJsonObject wire = payload;
     const QJsonArray localFiles = wire.take(QStringLiteral("local_files")).toArray();
@@ -5031,10 +5050,10 @@ void MainWindow::wireRemoteAgentPanel() {
   });
   // Resolve current account access when an image is requested, including after
   // the existing provider is replaced during authentication refresh.
-  agentRemotePanel_->setImageAccessProvider([this] {
+  target->setImageAccessProvider([this] {
     return videoCircleAccessProvider_ ? videoCircleAccessProvider_() : DesktopVideoCircleAccess{};
   });
-  agentRemotePanel_->setDownloadHandler([this, panel](const QJsonObject& session,
+  target->setDownloadHandler([this, panel](const QJsonObject& session,
       const QString& id, RemoteAgentPanel::DownloadCompletion completion) {
     const DesktopVideoCircleAccess access = videoCircleAccessProvider_ ?
         videoCircleAccessProvider_() : DesktopVideoCircleAccess{};
@@ -8221,12 +8240,10 @@ void MainWindow::applyScaledFixedGeometry() {
   }
   for (auto* header : findChildren<QWidget*>(QStringLiteral("agentHeader")))
     header->setFixedHeight(UiZoom::s(54));
-  for (const char* name : {"remoteAgentHeader", "agentSessionToolbar"})
-    for (auto* header : findChildren<QWidget*>(QString::fromLatin1(name)))
-      header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
-  for (const char* name : {"remoteAgentHeaderDivider", "agentSessionHeaderDivider"})
-    for (auto* divider : findChildren<QWidget*>(QString::fromLatin1(name)))
-      divider->setFixedHeight(qMax(1, UiZoom::s(1)));
+  for (auto* header : findChildren<QWidget*>(QStringLiteral("remoteAgentHeader")))
+    header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
+  for (auto* divider : findChildren<QWidget*>(QStringLiteral("remoteAgentHeaderDivider")))
+    divider->setFixedHeight(qMax(1, UiZoom::s(1)));
 #ifdef Q_OS_WIN
   for (const char* name : {"profileHeader", "settingsHeader"}) {
     if (auto* header = findChild<QWidget*>(QString::fromLatin1(name))) {

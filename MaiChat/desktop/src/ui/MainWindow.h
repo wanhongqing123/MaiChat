@@ -174,7 +174,7 @@ private:
     void updateWindowCaptionControls();
     void toggleWindowMaximized();
     void openRemoteConversation(const QJsonObject& session);
-    void wireRemoteAgentPanel();
+    void wireRemoteAgentPanel(RemoteAgentPanel* target = nullptr);
     void buildUi();
     void applyStyle();
     void bindSignals();

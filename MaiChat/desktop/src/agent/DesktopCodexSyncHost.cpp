@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QFile>
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
 #include "agent/DesktopSessionAttachments.h"
@@ -51,6 +52,17 @@ QString displayId(const MaiConversationMessage& message) {
     return QStringLiteral("cx%1_%2_%3").arg(message.createdMillis, 16, 10, QChar('0'))
         .arg(message.role == MaiConversationRole::User ? 0 : 1).arg(QString::fromLatin1(digest));
 }
+// Replies, including errors, have to match the viewer’s exact read request.
+QJsonObject detailResult(const QJsonObject& envelope, QJsonObject result) {
+    const auto payload = envelope["payload"].toObject();
+    if (payload["action"] != "get_tool_detail") return result;
+    for (const auto* field : {"requestId", "messageId", "partId", "field"})
+        result.insert(field, payload[field].toString().left(128));
+    result.insert("sessionId", envelope["session_id"].toString());
+    result.insert("offset", payload["offset"].toInteger());
+    return result;
+}
+
 QJsonObject messageJson(const QString& thread, const MaiConversationMessage& message) {
     const QString id = displayId(message);
     QJsonArray parts;
@@ -62,7 +74,13 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
         } else if (part.kind == MaiConversationPartKind::Tool) {
             entry.insert("kind", "tool");
             entry.insert("tool", text(part.toolName));
-            entry.insert("detailsAvailable", false);
+            const bool shell = thread.startsWith("hcx_") && part.toolName == "commandExecution" &&
+                               !part.detailRevision.empty();
+            entry.insert("detailsAvailable", shell);
+            if (shell) {
+                entry.insert("text", text(part.text));
+                entry.insert("detailRevision", text(part.detailRevision));
+            }
             using State = MaiConversationToolState;
             entry.insert("state", part.toolState == State::Completed ? "completed" :
                 part.toolState == State::Failed ? "error" : part.toolState == State::Canceled ? "canceled" : "running");
@@ -192,11 +210,25 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     const auto kind = op["command"].toString();
     auto request = id;
     MaiConversationCommandBody body;
-    if (kind == "send") {
+    if (kind == "get_tool_detail") {
+        const auto payload = pending.envelope["payload"].toObject();
+        const auto message = payload["messageId"].toString();
+        const auto* target = channel->shells.object(message);
+        if (!target || payload["partId"] != message)
+            return finish(id, failure(tr("找不到此命令，请重新打开会话")));
+        auto read = target->read;
+        const auto field = payload["field"].toString();
+        read.field = field == "input" ? MaiConversationToolField::Input :
+                     field == "output" ? MaiConversationToolField::Output : MaiConversationToolField::Error;
+        read.structuredInput = true;
+        read.maxBytes = payload["limit"].toInt();
+        read.cursor = std::to_string(payload["offset"].toInteger());
+        body = std::move(read);
+    } else if (kind == "send") {
         request = pending.envelope["payload"].toObject()["requestId"].toString();
         if (channel->inputs.contains(request)) return finish(id, failure(tr("消息仍在处理中")));
         channel->inputs.insert(request, id);
-        body = MaiConversationSend{op["text"].toString().toStdString(), {}, {}};
+        body = MaiConversationSend{op["text"].toString().toStdString(), pending.connectorImages, {}};
     } else if (kind == "interrupt") {
         body = MaiConversationInterrupt{op["expected_turn_id"].toString().toStdString()};
     } else if (kind == "decide_approval") {
@@ -246,6 +278,26 @@ void DesktopCodexSyncHost::relayEvent(const QString& room, MaiConversationEvent 
         if (pending_.value(id).room == room && pending_.value(id).operation["command"] == "select_permission_policy")
             finish(id, {{"ok",channel->policy == pending_.value(id).operation["policy"].toString()}});
         return;
+    }
+    if (const auto* page = std::get_if<MaiConversationToolPage>(&body)) {
+        const auto id = text(page->requestId);
+        const auto pending = pending_.value(id);
+        if (pending.room != room || pending.operation["command"] != "get_tool_detail") return;
+        const auto query = pending.envelope["payload"].toObject();
+        const auto* target = channel->shells.object(query["messageId"].toString());
+        const auto field = page->field == MaiConversationToolField::Input ? "input" :
+                           page->field == MaiConversationToolField::Output ? "output" : "error";
+        if (!target || target->read.messageId != page->messageId || target->read.partId != page->partId ||
+            query["field"] != field || page->revision.empty())
+            return finish(id, failure(tr("命令详情已失效")));
+        const auto revision = text(page->revision);
+        if (query.contains("detailRevision") && query["detailRevision"] != revision)
+            return finish(id, {{"ok", false}, {"errorCode", "busy"}, {"error", tr("命令详情已更新")}});
+        return finish(id, {{"ok", true}, {"tool", "commandExecution"}, {"state", target->state},
+                           {"detailRevision", revision}, {"text", text(page->text)}, {"textIsValidUtf8", true},
+                           {"sourceBytesRead", qint64(page->text.size())}, {"totalBytes", qint64(page->totalBytes)},
+                           {"nextOffset", page->hasMore ? text(page->nextCursor).toLongLong() : 0},
+                           {"hasMore", page->hasMore}});
     }
     if (const auto* page = std::get_if<MaiConversationHistoryResult>(&body)) {
         const auto request = text(page->requestId);
@@ -471,8 +523,8 @@ void DesktopCodexSyncHost::flush() {
 // from the network can select this path. Both senders use the same live room.
 void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) {
     const auto respond = [&](const QJsonObject& result) {
-        if (receipt) receipt(result);
-        else sync_.respondToCommand(envelope, result);
+        if (receipt) receipt(detailResult(envelope, result));
+        else sync_.respondToCommand(envelope, detailResult(envelope, result));
     };
     const auto reject = [&](const QString& why) { respond(failure(why)); };
     // Never send a response through a revoked or replaced owner's mailbox.
@@ -481,6 +533,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     const auto payload = envelope.value("payload").toObject();
     const auto action = payload.value("action").toString();
     const bool lifecycle = channel == "session_lifecycle";
+    const bool connectorCreate = lifecycle && action == "session_create" && payload["backend"] == "host-codex";
     const bool target = action == "session_delete" || action == "session_set_workspace";
     const auto thread = target ? payload.value("target_session_id").toString() : channel;
     if (lifecycle != (target || action == "session_create") || thread.isEmpty())
@@ -512,11 +565,21 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         }
         if (!current) return reject(tr("请重新连接所属设备"));
         if (action != "prompt" && action != "steer" && action != "stop" && action != "permission" &&
-            action != "answer" && action != "get_session" &&
+            action != "answer" && action != "get_session" && action != "get_tool_detail" &&
             !(receipt && (action == "set_model" || action == "set_permission")))
             return reject(tr("请在所属电脑执行此操作"));
-        if (!payload["attachments"].toArray().isEmpty() || !payload["quoteMessageId"].toString().isEmpty())
-            return reject(tr("连接器当前仅支持发送文字"));
+        if (!payload["quoteMessageId"].toString().isEmpty())
+            return reject(tr("连接器暂不支持引用消息"));
+    } else if (connectorCreate) {
+        if (!canShare() || receipt || !sync_.connectorCreate_)
+            return reject(tr("请先在所属电脑连接 Codex"));
+        bool online = false;
+        for (const auto& entry : std::as_const(sync_.remoteDevices_)) {
+            const auto device = entry.toObject();
+            if (device["device_slot"] == sender && device["login_session_id"] == login && device["online"].toBool())
+                online = true;
+        }
+        if (!online) return reject(tr("请重新连接所属设备"));
     } else if (!ownerActive()) {
         if (backend_ && backend_->configuration_.hostToolsOwnerValid &&
             !backend_->configuration_.hostToolsOwnerValid()) return;
@@ -555,7 +618,14 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
                 return reject(tr("请等待当前会话操作完成"));
         }
     }
-    if (create) {
+    if (connectorCreate) {
+        const auto dir = path.isEmpty() ? sync_.defaultWorkspaceDirectory_ : path;
+        if (!QDir::isAbsolutePath(dir) || QDir(dir).isRoot() ||
+            (path.isEmpty() && !QDir().mkpath(dir)) || !QFileInfo(dir).isDir())
+            return reject(tr("请选择所属电脑上已有的工作目录"));
+        operation = {{"command", "connector_create"}, {"workspace", dir}};
+    } else if (create) {
+        if (payload.contains("backend")) return reject(tr("此设备不支持所选会话类型"));
         operation = {{"command", "start"}, {"request_id", id}};
         if (!path.isEmpty()) operation.insert("workspace", path);
     } else if (target || action == "rename") {
@@ -641,6 +711,18 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
             return reject(tr("当前不能切换权限"));
         operation.insert("command", "select_permission_policy");
         operation.insert("policy",policy);
+    } else if (action == "get_tool_detail" && shared_.contains(thread)) {
+        const auto field = payload["field"].toString();
+        const auto offset = payload["offset"].toInteger(-1);
+        const auto limit = payload["limit"].toInt();
+        static const QRegularExpression digest("^[0-9a-f]{64}$");
+        if (!validId(original) || !validId(payload["messageId"].toString()) ||
+            (field != "input" && field != "output" && field != "error") ||
+            offset < 0 || offset > INT_MAX || limit < 1 || limit > 4096 ||
+            ((offset || payload.contains("detailRevision")) &&
+             !digest.match(payload["detailRevision"].toString()).hasMatch()))
+            return reject(tr("命令详情请求无效"));
+        operation.insert("command", "get_tool_detail");
     } else if (action == "get_session" || action == "set_model") {
         operation.insert("command", "model_configuration");
         if (action == "set_model") {
@@ -680,6 +762,15 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
     if (auto share=shared_.value(command.room)) {
         const auto input=command.envelope.value("payload").toObject().value("requestId").toString();
         if(share->inputs.value(input)==id) share->inputs.remove(input);
+    }
+    // Reads are private, revision-bound responses. Never retain their bytes
+    // in the mutation receipt cache or replay them after a room is revoked.
+    if (command.operation["command"] == "get_tool_detail") {
+        if (!valid() || command.login != sync_.localLoginSession_ || !isShared(command.room)) return;
+        const auto response = detailResult(command.envelope, result);
+        if (command.friendReceipt) command.friendReceipt(response);
+        else sync_.respondToCommand(command.envelope, response);
+        return;
     }
     if (command.friendReceipt) {
         if (valid() && !command.login.isEmpty() && command.login == sync_.localLoginSession_)
@@ -790,6 +881,16 @@ void DesktopCodexSyncHost::observe(const QString& thread, const QString& kind, c
         if (const auto* original = inputParts_.object(thread + ":" + key))
             row.insert("parts", *original);
         if (history && room.liveIds.contains(key)) return;
+        if (auto channel = shared_.value(thread); channel && message.parts.size() == 1 &&
+            message.parts.front().kind == MaiConversationPartKind::Tool &&
+            message.parts.front().toolName == "commandExecution") {
+            auto* target = new Shared::ShellTarget;
+            target->read.messageId = message.id;
+            target->read.turnId = message.turnId;
+            target->read.partId = message.parts.front().id;
+            target->state = row["parts"].toArray().first().toObject()["state"].toString();
+            channel->shells.insert(key, target);
+        }
         for (const auto& part : message.parts) {
             if (part.kind != MaiConversationPartKind::Text || part.text.empty()) continue;
             auto* preview = new QString(text(part.text).left(2000));
@@ -934,11 +1035,62 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
     if (found == pending_.end()) return;
     auto& command = *found;
     const auto thread = command.room;
+    if (command.operation["command"] == "connector_create") {
+        // Return only a new, published room bound to this account and login.
+        const QPointer<DesktopCodexSyncHost> guard(this);
+        sync_.connectorCreate_(command.operation["workspace"].toString(), [guard, id](const QString& room) {
+            if (!guard || !guard->pending_.contains(id)) return;
+            auto& pending = guard->pending_[id];
+            if (!guard->valid() || !guard->canShare() || pending.login != guard->sync_.localLoginSession_ ||
+                !guard->isShared(room)) return guard->finish(id, failure(tr("连接器新建对话失败，请检查连接和工作目录")));
+            pending.createdThread = room;
+            guard->publishPresence();
+        });
+        return;
+    }
     if ((shared_.contains(thread) ? !canShare() : !ownerActive()) || (command.task.isEmpty() && (!valid() || command.login.isEmpty() ||
         sync_.localLoginSession_ != command.login ||
         (thread != "session_lifecycle" && !listed_.contains(thread)))))
         return finish(id, failure(tr("设备连接已变化")));
-    if (thread.startsWith("hcx_")) return relayCommand(id);
+    if (thread.startsWith("hcx_")) {
+        const auto refs = command.envelope["payload"].toObject()["attachments"].toArray();
+        if (command.operation["command"] != "send" || refs.isEmpty() || !command.connectorImages.empty())
+            return relayCommand(id);
+        // The viewer can only submit references to this room. Read verified
+        // attachments off-thread and recheck login and grant before dispatch.
+        const auto access = sync_.attachmentAccessProvider_ ? sync_.attachmentAccessProvider_() : DesktopVideoCircleAccess{};
+        if (!access.isValid() || access.accountId != sync_.conversationAccount_)
+            return finish(id, failure(tr("无法读取会话图片")));
+        using Images = std::vector<std::string>;
+        auto* watcher = new QFutureWatcher<Images>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, thread, account = access.accountId] {
+            watcher->deleteLater();
+            if (!pending_.contains(id)) return;
+            auto images = watcher->future().takeResult();
+            if (images.empty() || !isShared(thread) || account != sync_.conversationAccount_)
+                return finish(id, failure(tr("连接器仅支持可读取的 PNG、JPEG、WebP 或 GIF 图片")));
+            pending_[id].connectorImages = std::move(images);
+            dispatchCommand(id);
+        });
+        watcher->setFuture(QtConcurrent::run([access, room = sync_.localRoom(thread), refs] {
+            Images images;
+            for (const auto& ref : refs) {
+                const auto file = DesktopSessionAttachments::download(access, room, ref.toObject()["attachment_id"].toString());
+                if (!file.ok()) return Images{};
+                const auto mime = file.metadata["content_type"].toString();
+                QFile data(file.path);
+                QByteArray bytes;
+                if (file.metadata["media_type"] == "image" && data.open(QIODevice::ReadOnly))
+                    bytes = data.readAll();
+                data.close();
+                data.remove();
+                if (bytes.isEmpty()) return Images{};
+                images.push_back("data:" + mime.toStdString() + ";base64," + bytes.toBase64().toStdString());
+            }
+            return images;
+        }));
+        return;
+    }
     auto operation = command.operation;
     if (command.resuming) {
         operation = {{"command", "resume"}, {"request_id", id}, {"thread_id", thread}};

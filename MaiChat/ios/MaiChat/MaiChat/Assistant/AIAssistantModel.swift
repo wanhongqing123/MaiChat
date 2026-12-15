@@ -5448,7 +5448,9 @@ final class AIAssistantModel: ObservableObject {
 
     func createRemoteSession(on device: AIRemoteDevice,
                              workspacePath: String? = nil,
-                             selectOnSuccess: Bool = true) async -> String? {
+                             selectOnSuccess: Bool = true,
+                             connector: Bool = false) async -> String? {
+        if connector && !["mac", "windows"].contains(device.deviceSlot) { return nil }
         guard !remoteSessionMutationInProgress, remoteDeviceIsOnline(device) else {
             showTransientError("所属设备离线，无法新建对话")
             return nil
@@ -5456,13 +5458,20 @@ final class AIAssistantModel: ObservableObject {
         remoteSessionMutationInProgress = true
         defer { remoteSessionMutationInProgress = false }
         var payload: [String: Any] = ["action": "session_create"]
+        if connector { payload["backend"] = "host-codex" }
         if let workspacePath, !workspacePath.isEmpty {
             payload["workspace_path"] = workspacePath
         }
-        let fingerprint = "create:\(device.deviceSlot):\(device.loginSessionID):\(workspacePath ?? "")"
+        // An uncertain native creation cannot consume a connector retry.
+        let kind = connector ? "host-codex" : "native"
+        let fingerprint = "create:\(kind):\(device.deviceSlot):\(device.loginSessionID):\(workspacePath ?? "")"
         do {
             let createdID = try await sendLifecycle(to: device.deviceSlot,
                 login: device.loginSessionID, payload: payload, fingerprint: fingerprint)
+            if connector && !createdID.hasPrefix("hcx_") {
+                showTransientError("所属电脑没有返回 Codex 连接器会话，请更新桌面端")
+                return nil
+            }
             guard selectOnSuccess else { return createdID }
             for _ in 0..<20 {
                 if let session = remoteSessions.first(where: {

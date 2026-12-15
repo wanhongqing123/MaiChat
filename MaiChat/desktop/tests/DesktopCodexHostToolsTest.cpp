@@ -195,6 +195,7 @@ void sharedConnectorOverWss() {
                       [&](const auto&, const QString& error) { registered = error.isEmpty(); });
     });
     phone.setCatalogHandler([&](const auto& rows) { viewer.acceptCatalog(rows); });
+    phone.setDeviceHandler([&](const auto& devices) { viewer.acceptDevices(devices); });
     phone.setInboxHandler([&](const auto& inbox) { viewer.acceptInbox(inbox); });
     viewer.setPayloadHandler([&](const QJsonObject&, const QString& kind, const QJsonObject& packet) {
         if (kind != "event") return;
@@ -353,6 +354,31 @@ void sharedConnectorOverWss() {
     QTRY_COMPARE(info["sessions"].toArray().size(),230);
     sync.unshareConversation(otherRoom);
     secondPort->close();
+
+    // Same-account phone lifecycle messages travel through the real service.
+    // The connector start callback must publish the new room before success.
+    QTemporaryDir workspace;
+    QVERIFY(workspace.isValid());
+    sync.setDefaultWorkspaceDirectory(workspace.path());
+    sync.setConnectorCreateHandler([&](const QString& path, std::function<void(QString)> done) {
+        QCOMPARE(path, workspace.path());
+        host.createThread(path, [&, done = std::move(done)](const QString& native) {
+            done(sync.shareConversation(host.session(native), "From phone"));
+        });
+    });
+    QTRY_VERIFY(!viewer.remoteDevices().isEmpty());
+    QJsonObject created;
+    QString createError;
+    viewer.sendRemoteLifecycle(room,
+        {{"action","session_create"},{"backend","host-codex"}},
+        [&](const QJsonObject& result, const QString& error) { created = result; createError = error; });
+    QTRY_VERIFY_WITH_TIMEOUT(!created.isEmpty() || !createError.isEmpty(), 10000);
+    QVERIFY2(createError.isEmpty(), qPrintable(createError));
+    const auto createdId = created["session_id"].toString();
+    QVERIFY(createdId.startsWith("hcx_") && sync.isShared(createdId));
+    QTRY_VERIFY_WITH_TIMEOUT(viewer.remoteSessions().size() == 1 &&
+        viewer.remoteSessions().first().toObject()["id"] == createdId, 10000);
+    sync.unshareConversation(createdId);
     host.disconnectHost();
     // Let the connector retire its pipe before the Qt event loop exits.
     QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().isEmpty(), 5000);
@@ -917,9 +943,11 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
 #endif
                 ;
             QVERIFY(QFileInfo::exists(exe));
+            qputenv("MAICHAT_HOST_SHELL_SAMPLE", "1");
             HostCodexConnection host("owned-owner");
             QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
             host.connectHost(exe,false);
+            qunsetenv("MAICHAT_HOST_SHELL_SAMPLE");
             QTRY_VERIFY(!catalog.empty());
             host.selectThread("host-thread");
             QTRY_VERIFY(host.session("host-thread"));
@@ -955,6 +983,61 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                                             {"login_session_id", "phone"},
                                             {"device_id", "owned-mobile"},
                                             {"online", true}}});
+            // The phone gets a compact label, then reads each field using
+            // only the opaque IDs from its published row.
+            QJsonObject shell;
+            for (const auto& row : std::as_const(messages)) {
+                if (row["sessionId"] == shared &&
+                    row["parts"].toArray().at(0).toObject()["tool"] == "commandExecution") shell = row;
+            }
+            const auto part = shell["parts"].toArray().at(0).toObject();
+            QVERIFY(part["detailsAvailable"].toBool());
+            QVERIFY(part["text"].toString().contains("git branch --show-current"));
+            QVERIFY(!QJsonDocument(shell).toJson().contains("/work/project"));
+            QJsonObject query{{"action", "get_tool_detail"}, {"requestId", "phone-detail"},
+                              {"messageId", shell["id"]}, {"partId", part["id"]},
+                              {"field", "input"}, {"offset", 0}, {"limit", 4096}};
+            QJsonObject pages;
+            for (const auto* field : {"input", "output", "error"}) {
+                query["field"] = field;
+                const auto ticket = issue(shared, query);
+                QTRY_VERIFY(results.contains(ticket));
+                const auto page = results[ticket];
+                QVERIFY2(page["ok"].toBool(), qPrintable(page["error"].toString()));
+                QCOMPARE(page["sessionId"], shared);
+                QCOMPARE(page["messageId"], shell["id"]);
+                QCOMPARE(page["partId"], part["id"]);
+                QCOMPARE(page["field"].toString(), QString(field));
+                QCOMPARE(page["detailRevision"].toString().size(), 64);
+                query["detailRevision"] = page["detailRevision"];
+                pages.insert(field, page);
+            }
+            const auto args = QJsonDocument::fromJson(pages["input"].toObject()["text"].toString().toUtf8()).object();
+            QCOMPARE(args["cmd"].toString(), QString("git rev-parse --show-toplevel\ngit branch --show-current"));
+            QCOMPARE(args["workdir"].toString(), QString("/work/project"));
+            QCOMPARE(pages["output"].toObject()["text"].toString(), QString("/work/project\nmain\n"));
+            QCOMPARE(pages["error"].toObject()["text"].toString(), QString());
+            const auto sample = qEnvironmentVariable("MAICHAT_CONNECTOR_DETAIL_SAMPLE");
+            if (!sample.isEmpty()) {
+                QFile file(sample);
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                file.write(QJsonDocument(QJsonObject{{"message",shell},{"pages",pages}}).toJson());
+            }
+            query["field"] = "output";
+            query["limit"] = 5;
+            query["offset"] = 6;
+            const auto chunk = issue(shared, query);
+            QTRY_VERIFY(results.contains(chunk));
+            QCOMPARE(results[chunk]["text"].toString(), QString("proje"));
+            QCOMPARE(results[chunk]["nextOffset"].toInt(), 11);
+            query["detailRevision"] = QString(64, '0');
+            const auto staleDetail = issue(shared, query);
+            QTRY_COMPARE(results[staleDetail]["errorCode"].toString(), QString("busy"));
+            query["partId"] = "other";
+            const auto wrong = issue(shared, query);
+            QTRY_VERIFY(results.contains(wrong));
+            QVERIFY(!results[wrong]["ok"].toBool());
+            QCOMPARE(visibleInputs, 0);
             const auto first = issue(shared, prompt);
             QTRY_VERIFY_WITH_TIMEOUT(results.contains(first), 5000);
             QVERIFY(results[first]["ok"].toBool());

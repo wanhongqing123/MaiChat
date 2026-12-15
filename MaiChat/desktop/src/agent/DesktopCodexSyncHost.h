@@ -47,6 +47,12 @@ private:
         MaiConversationBinding binding;
         MaiConversationScope scope;
         QCache<QString, QJsonObject> receipts{128};
+        // Only resolve opaque display IDs previously published in this room.
+        struct ShellTarget {
+            MaiConversationToolRead read;
+            QString state;
+        };
+        QCache<QString, ShellTarget> shells{4096};
         QHash<QString,QString> inputs;
     };
     QHash<QString,std::shared_ptr<Shared>> shared_;
@@ -75,6 +81,7 @@ private:
         QString preview;
         QString cursor;
         Receipt friendReceipt;
+        std::vector<std::string> connectorImages;
     };
     struct Result {
         QByteArray fingerprint;

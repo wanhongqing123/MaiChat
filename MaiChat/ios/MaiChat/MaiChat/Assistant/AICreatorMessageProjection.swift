@@ -181,6 +181,11 @@ enum AICreatorMessageProjection {
             let tools = run.compactMap { index -> ConversationMessagePresentation.Tool? in
                 if case .tool(let tool) = result[index].value.content { return tool }; return nil
             }
+            // One shell command already has a complete disclosure row.
+            if tools.count == 1, tools.first?.commandPreview != nil {
+                run.removeAll(keepingCapacity: true)
+                return
+            }
             let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
                 : tools.contains { $0.failed } ? "有失败"
                 : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
@@ -237,11 +242,15 @@ enum AICreatorMessageProjection {
                     invalidUTF8: field.containsInvalidUtf8, rawBase64Pages: field.rawBase64Pages)
             }
         }
-        return .init(partID: part.id, name: part.tool ?? "工具",
+        var result = ConversationMessagePresentation.Tool(partID: part.id, name: part.tool ?? "工具",
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
                 : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : state,
             running: running, failed: failed, pending: state == "pending", completed: state == "completed",
             directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity)
+        if part.tool == "commandExecution", let command = part.text, !command.isEmpty {
+            result.commandPreview = command
+        }
+        return result
     }
 
     static func prepareMedia(path: String, type: String, name: String? = nil,
