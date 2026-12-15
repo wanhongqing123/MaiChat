@@ -1,5 +1,8 @@
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexRuntime.h"
+#include "agent/DesktopSessionAttachments.h"
+#include <QDir>
+#include <QTemporaryFile>
 #include "agent/DesktopAccountModelClient.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include "MaiCodexConversationProjection.h"
@@ -99,6 +102,7 @@ void DesktopCodexConversationSource::requestLiveControls() {
         publish(MaiConversationPermissionState{{}, std::nullopt});
 }
 void DesktopCodexConversationSource::close() {
+    imageRequest_.clear();
     Q_ASSERT(thread() == QThread::currentThread());
     ++activation_;
     handler_ = {};
@@ -159,9 +163,63 @@ void DesktopCodexConversationSource::publish(MaiConversationEventBody body) {
         handler({scope_, ++sequence_, std::move(body)});
     }
 }
+void DesktopCodexConversationSource::dispatchImages(MaiConversationCommand command, QList<QImage> images) {
+    if (!handler_ || !same(command.scope,scope_) || command.requestId.empty()) return;
+    const auto* input = std::get_if<MaiConversationSend>(&command.body);
+    const auto root = workspace_ ? workspace_() : QString();
+    if (!input || !input->attachmentIds.empty() || !input->quotedMessageId.empty() ||
+        images.isEmpty() || images.size() > 10 || root.isEmpty() || !imageRequest_.empty() ||
+        !runtime_ || deliveryFailed_ || waitingSnapshot_)
+        return publish(MaiConversationFailure{command.requestId,"image_unavailable",{}});
+    // Preparing images can outlive a selection. Only a still-bound source
+    // can admit them, and every rejected preparation removes its own files.
+    struct Batch {
+        QStringList paths;
+        bool admitted = false;
+        ~Batch() {
+            if (!admitted) for (const auto& file : paths) QFile::remove(file);
+        }
+    };
+    using Prepared = std::shared_ptr<Batch>;
+    auto* watcher = new QFutureWatcher<Prepared>(this);
+    imageRequest_ = command.requestId;
+    connect(watcher,&QFutureWatcherBase::finished,this,
+            [this,watcher,command = std::move(command),root,count = images.size(),activation = activation_] {
+        auto prepared = watcher->result();
+        watcher->deleteLater();
+        if (!handler_ || activation != activation_ || !same(command.scope,scope_) ||
+            imageRequest_ != command.requestId) return;
+        imageRequest_.clear();
+        if (deliveryFailed_ || !runtime_ || !workspace_ || workspace_() != root ||
+            prepared->paths.size() != count)
+            return publish(MaiConversationFailure{command.requestId,"image_unavailable",{}});
+        prepared->admitted = runtime_->sendInput(text(thread_),text(command.requestId),
+            std::get<MaiConversationSend>(command.body),DesktopCodexRuntime::Admission::Interactive,
+            {},prepared->paths);
+        if (!prepared->admitted) publish(MaiConversationFailure{command.requestId,"not_queued",{}});
+    });
+    watcher->setFuture(QtConcurrent::run([root, images = std::move(images)] {
+        auto result = std::make_shared<Batch>();
+        const auto dir = DesktopSessionAttachments::attachmentDirectory(root);
+        if (dir.isEmpty()) return result;
+        for (const auto& image : images) {
+            QTemporaryFile file(QDir(dir).filePath("image-XXXXXXXXXXXX.png"));
+            if (!file.open() || !image.save(&file,"PNG") || !file.flush() ||
+                QFileInfo(file).canonicalPath() != dir) return result;
+            result->paths.append(file.fileName());
+            file.setAutoRemove(false);
+        }
+        return result;
+    }));
+}
+
 void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
     Q_ASSERT(thread() == QThread::currentThread());
     if (!handler_ || !same(command.scope, scope_) || command.requestId.empty()) return;
+    if (!imageRequest_.empty() && std::holds_alternative<MaiConversationInterrupt>(command.body)) {
+        publish(MaiConversationFailure{std::exchange(imageRequest_,{}),"image_cancelled",{}});
+        return;
+    }
     if (deliveryFailed_ && !std::holds_alternative<MaiConversationInterrupt>(command.body)) {
         publish(MaiConversationFailure{command.requestId, "source_resync_required", "Backend delivery unavailable"});
         return;
@@ -249,14 +307,6 @@ void DesktopCodexConversationSource::dispatch(MaiConversationCommand command) {
 }
 void DesktopCodexConversationSource::enqueue(const QByteArray& bytes) {
     if (!handler_ || deliveryFailed_) return;
-    if (bytes.size() < 0 || pendingBytes_ + std::size_t(bytes.size()) > 8 * 1024 * 1024 || pending_.size() >= 128) {
-        ++activation_;
-        deliveryFailed_ = true;
-        pending_.clear();
-        pendingBytes_ = 0;
-        publish(MaiConversationFailure{{}, "source_resync_required", "Source delivery budget exceeded"});
-        return;
-    }
     pendingBytes_ += std::size_t(bytes.size());
     pending_.push_back(bytes);
     parseNext();
@@ -264,15 +314,13 @@ void DesktopCodexConversationSource::enqueue(const QByteArray& bytes) {
 void DesktopCodexConversationSource::parseNext() {
     if (parsing_ || pending_.empty() || !handler_) return;
     parsing_ = true;
-    auto bytes = std::move(pending_.front());
-    pending_.pop_front();
-    pendingBytes_ -= std::size_t(bytes.size());
+    auto batch = takeCodexBatch(pending_, pendingBytes_);
     const auto scope = scope_;
     const auto activation = activation_;
     auto* watcher = new QFutureWatcher<std::vector<MaiConversationEvent>>(this);
     connect(watcher, &QFutureWatcher<std::vector<MaiConversationEvent>>::finished, this,
             [this, watcher, scope, activation] {
-                const auto events = watcher->result();
+                const auto events = watcher->future().takeResult();
                 watcher->deleteLater();
                 parsing_ = false;
                 if (activation == activation_ && same(scope, scope_) && handler_) {
@@ -326,12 +374,17 @@ void DesktopCodexConversationSource::parseNext() {
                 }
                 parseNext();
             });
-    watcher->setFuture(QtConcurrent::run([bytes = std::move(bytes), scope] {
-        auto events = maiProjectCodexConversationEvent(scope, std::string_view(bytes.constData(), std::size_t(bytes.size())));
-        // Background history failures belong to the owner, not the active editor.
-        if (!events.empty()) {
-            if (const auto* failure = std::get_if<MaiConversationFailure>(&events.front().body);
-                failure && failure->requestId.rfind("sync-", 0) == 0) events.clear();
+    watcher->setFuture(QtConcurrent::run([batch = std::move(batch), scope] {
+        std::vector<MaiConversationEvent> events;
+        for (const auto& bytes : batch) {
+            auto projected = maiProjectCodexConversationEvent(scope,
+                std::string_view(bytes.constData(), std::size_t(bytes.size())));
+            for (auto& event : projected) {
+                // A passive history read reports only to the sync owner.
+                if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body);
+                    failure && failure->requestId.rfind("sync-", 0) == 0) continue;
+                events.push_back(std::move(event));
+            }
         }
         return events;
     }));

@@ -136,7 +136,7 @@ ShutdownQueue* queue() {
 
 struct DesktopCodexRuntime::State {
     // Only delivery scheduling touches Qt. Engine ownership, credentials and
-    // queue budgets are shared with non-Qt hosts in CodexAgent/cpp.
+    // ordered delivery are shared with non-Qt hosts in CodexAgent/cpp.
     struct Context {
         std::mutex mutex;
         DesktopCodexRuntime* owner = nullptr;
@@ -253,7 +253,8 @@ void DesktopCodexRuntime::receive() {
     if (closing_ || !state_ || !state_->runtime) return;
     const auto batch = state_->runtime->takeEvents();
     if (batch.overflow) {
-        emit errorCode(QStringLiteral("codex_delivery_budget_exceeded"));
+        qWarning("[codex] native callback data lost");
+        emit errorCode(QStringLiteral("codex_callback_data_lost"));
         return;
     }
     const QPointer<DesktopCodexRuntime> owner(this);

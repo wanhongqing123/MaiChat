@@ -27,7 +27,8 @@ public:
     // The application supplies the same welcome surface and actual workspace
     // chooser as the local source. This layer never opens an Agent store.
     void setWelcome(QWidget* welcome);
-    void enableFileReferences();
+    void enableFileReferences(std::function<bool(const QString&)> canSendImages = {});
+    void appendImageFiles(const QStringList& paths);
     // Only the local owner can offer new threads on another provider or
     // clear persisted history. A remote source controls its own choices.
     void setLocalCatalog(std::vector<MaiConversationModelOption> catalog);
@@ -54,12 +55,19 @@ private:
     std::unique_ptr<State> state_;
     void receive(MaiConversationEvent event);
     void sendText();
+    void appendImage(const QImage& image);
+    void refreshImages();
+    void inputNotice(const QString& message);
     std::string dispatch(MaiConversationCommandBody body);
     void upsert(const MaiConversationMessage& message, bool fromHistory = false, bool deferTool = false);
     void materializeTool(const QString& key);
     void readOlder();
     bool acceptHistory(MaiConversationHistoryResult page);
     void showQuestion(const MaiConversationQuestion& question);
+    void presentQuestion();
+    void answerQuestion();
+    void closeQuestion(const std::string& id);
+    void questionLine(const QString& value, bool outgoing);
     void selectPolicy(MaiConversationPermissionPolicy policy);
     void refreshComposer();
     void showUsage(const MaiConversationUsage&);

@@ -1,9 +1,11 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ConversationImageInput.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include "markdown/MarkdownLabel.h"
 #include "markdown/MarkdownView.h"
 #include <QScrollBar>
+#include <QScrollArea>
 #include <QWheelEvent>
 #include <QSplitter>
 #include "ui/UiZoom.h"
@@ -11,7 +13,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QLineEdit>
-#include <QComboBox>
+#include <QClipboard>
+#include <QTemporaryDir>
 #include <QGroupBox>
 #include <QLabel>
 #include <QSignalSpy>
@@ -33,7 +36,7 @@ static QList<ConversationMessageView*> sourceRows(QWidget& view) {
             if (row->logicalMessageId().isEmpty()) result.push_back(row);
     return result;
 }
-class OwnedSource final : public MaiConversationSource {
+class OwnedSource final : public MaiConversationSource, public ConversationImageInput {
 public:
     MaiConversationScope scope;
     EventHandler handler;
@@ -62,6 +65,11 @@ public:
         sequence = 0;
         emitEvent(capabilities());
     }
+    QList<QImage> submittedImages;
+    void dispatchImages(MaiConversationCommand command, QList<QImage> images) override {
+        submittedImages = std::move(images);
+        dispatch(std::move(command));
+    }
     void dispatch(MaiConversationCommand command) override {
         commands.push_back(std::move(command));
     }
@@ -88,6 +96,11 @@ private slots:
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
     void queuedWorkerDeliveryCannotUseADeletedView();
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
+    void pastedImageStaysInItsDraft();
+    void firstImageOnlyAndFileSelection();
+    void multipleQuestionsKeepOrderAndSecretsPrivate();
+    void toolActivityEndsOnlyAfterTheLastRunningItem();
+    void backgroundFailureDoesNotInterruptLiveAnswer();
     void equalPartIdsFromDifferentMessagesRemainSeparate();
     void draftSubmissionWaitsForTheChosenModel();
     void failedTurnRestoresComposerWithoutEndingAnotherTurn();
@@ -651,32 +664,173 @@ void ConversationSourceViewTest::questionKeepsItsOriginalChoiceAndCanRetryAfterF
     MaiConversationQuestion question;
     question.questionId = "original-live-reply";
     question.fields.push_back(
-        {"original-field", "", "Owned question", {{"Choice A", ""}, {"Choice B", ""}}, true, true});
+        {"original-field", "", "这个会话要改成什么名字？", {{"u3player", ""}, {"Apollo", ""}}, true, false});
+    view.resize(820,560);
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    editor->setPlainText("草稿");
     source->emitEvent(question);
-    QTRY_COMPARE(view.findChildren<QGroupBox*>().size(), qsizetype(1));
-    auto* form = view.findChild<QGroupBox*>();
-    auto* choices = form->findChild<QComboBox*>();
-    auto* other = form->findChild<QLineEdit*>();
-    auto* answer = form->findChild<QPushButton*>();
-    QVERIFY(choices && other && answer);
-    QCOMPARE(other->echoMode(), QLineEdit::Password);
-    choices->setCurrentIndex(2);
-    QVERIFY(other->isEnabled());
-    other->setText("Old other text");
-    choices->setCurrentIndex(1);
-    QVERIFY(!other->isEnabled());
-    answer->click();
+    QTest::qWait(100);
+    if (auto file = qEnvironmentVariable("MAICHAT_QUESTION_CAPTURE"); !file.isEmpty())
+        QVERIFY(view.grab().save(file));
+    QCOMPARE(view.findChildren<QGroupBox*>().size(), qsizetype(0));
+    QCOMPARE(sourceRows(view).size(),1);
+    QVERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText("Apollo");
+    QTest::keyClick(editor, Qt::Key_Return);
     QCOMPARE(source->commands.size(), std::size_t(1));
     const auto& sent = std::get<MaiConversationQuestionAnswer>(source->commands.back().body);
     QCOMPARE(sent.questionId, question.questionId);
-    QCOMPARE(sent.answers.front().front(), std::string("Choice B"));
-    QVERIFY(!answer->isEnabled());
+    QCOMPARE(sent.answers.front().front(), std::string("Apollo"));
+    QVERIFY(!send->isEnabled());
     source->emitEvent(MaiConversationFailure{source->commands.back().requestId, "not_queued", "Owned failure"});
-    QTRY_VERIFY(answer->isEnabled());
+    QTRY_VERIFY(send->isEnabled());
+    QCOMPARE(editor->toPlainText(),QString("Apollo"));
+    send->click();
     source->emitEvent(MaiConversationQuestionRemoved{question.questionId});
-    QTRY_COMPARE(view.findChildren<QGroupBox*>().size(), qsizetype(0));
-    QCOMPARE(source->commands.size(), std::size_t(1));
+    QTRY_COMPARE(editor->toPlainText(),QString("草稿"));
+    QCOMPARE(source->commands.size(), std::size_t(2));
 }
+void ConversationSourceViewTest::backgroundFailureDoesNotInterruptLiveAnswer() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source, {"codex", "account", "thread"});
+    view.show();
+    auto* status = view.findChild<QLabel*>("conversationSourceStatus");
+    source->emitEvent(MaiConversationActivity{"turn",true});
+    source->emitEvent(MaiConversationFailure{"other-request","codex_request_failed",{}});
+    QTest::qWait(70);
+    QVERIFY(status->isHidden());
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    editor->setPlainText("keep");
+    QTest::keyClick(editor,Qt::Key_Return);
+    QVERIFY(!source->commands.empty());
+    source->emitEvent(MaiConversationFailure{source->commands.back().requestId,"not_queued",{}});
+    QTRY_VERIFY(status->isVisible());
+    QCOMPARE(editor->toPlainText(),QString("keep"));
+}
+void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
+    if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses isolated clipboard");
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(820,560);
+    view.enableFileReferences();
+    view.setSource(source, {"codex", "account", "thread"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    QImage sample(120,80,QImage::Format_RGB32);
+    sample.fill(Qt::blue);
+    QApplication::clipboard()->setImage(sample);
+    editor->paste();
+    QTest::qWait(120);
+    if (auto file = qEnvironmentVariable("MAICHAT_PASTE_CAPTURE"); !file.isEmpty())
+        QVERIFY(view.grab().save(file));
+    QVERIFY(send->isEnabled());
+    QCOMPARE(source->commands.size(),0u);
+    view.setSource(std::make_shared<OwnedSource>(), {"codex","account","second"});
+    QTRY_VERIFY(!send->isEnabled());
+    view.setSource(source, {"codex","account","thread"});
+    QTRY_VERIFY(send->isEnabled());
+    auto* remove = view.findChild<QPushButton*>("removeDraftImage");
+    QVERIFY(remove && remove->isVisible());
+    remove->click();
+    QVERIFY(!send->isEnabled());
+}
+void ConversationSourceViewTest::firstImageOnlyAndFileSelection() {
+    QTemporaryDir folder;
+    QImage sample(90,60,QImage::Format_RGB32);
+    sample.fill(Qt::green);
+    const auto path = folder.filePath("fixture.png");
+    QVERIFY(sample.save(path));
+    ConversationSourceView view;
+    view.resize(820,560);
+    bool vision = false;
+    view.enableFileReferences([&](const QString&) { return vision; });
+    view.show();
+    MaiConversationModelState model{"","owned-one","high",{{"owned-one",{"low","high"}}}};
+    view.beginDraft({"codex","account",{}},model);
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
+    QSignalSpy requested(&view,&ConversationSourceView::draftRequested);
+    view.appendImageFiles({path});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    send->click();
+    QCOMPARE(requested.size(),0);
+    QVERIFY(strip->isVisible());
+    vision = true;
+    send->click();
+    QCOMPARE(requested.size(),1);
+    auto source = std::make_shared<OwnedSource>();
+    source->models = true;
+    view.acceptDraft(source,{"codex","account","new-thread"},"owned-one",requested.first()[1].toString());
+    source->emitEvent(model);
+    QTRY_COMPARE(source->commands.size(),1u);
+    QCOMPARE(source->submittedImages.size(),1);
+    source->emitEvent(MaiConversationFailure{source->commands.front().requestId,"not_queued",{}});
+    QTRY_VERIFY(strip->isVisible() && send->isEnabled());
+    send->click();
+    QCOMPARE(source->commands.size(),2u);
+    source->emitEvent(MaiConversationInputReceipt{source->commands.back().requestId,"stored"});
+    QTRY_VERIFY(!strip->isVisible());
+}
+void ConversationSourceViewTest::toolActivityEndsOnlyAfterTheLastRunningItem() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source,{"owned","account","A"});
+    view.show();
+    source->emitEvent(MaiConversationActivity{"turn",true});
+    auto tool = [&](const std::string& id, MaiConversationToolState status) {
+        MaiConversationMessage item;
+        item.turnId = "turn";
+        item.id = id;
+        item.parts.push_back({id,MaiConversationPartKind::Tool,{},"exec_command",status});
+        source->emitEvent(item);
+    };
+    tool("A",MaiConversationToolState::Running);
+    tool("B",MaiConversationToolState::Running);
+    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
+    auto* line = view.findChild<QLabel*>("agentThinkingCard");
+    QTRY_VERIFY(line->text().startsWith(QStringLiteral("正在使用工具")));
+    tool("B",MaiConversationToolState::Completed);
+    QCoreApplication::processEvents();
+    QVERIFY(line->text().startsWith(QStringLiteral("正在使用工具")));
+    tool("A",MaiConversationToolState::Failed);
+    QTRY_VERIFY(line->text().startsWith(QStringLiteral("正在执行")));
+    source->emitEvent(MaiConversationActivity{"turn",false});
+    auto* timeline = view.findChild<MarkdownView*>();
+    QTRY_VERIFY(!timeline->contains("creator-turn-notice"));
+}
+void ConversationSourceViewTest::multipleQuestionsKeepOrderAndSecretsPrivate() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.setSource(source,{"owned","account","A"});
+    view.show();
+    MaiConversationQuestion q;
+    q.questionId = "q";
+    q.fields = {{"one","","Pick",{{"A",""},{"B",""}},false,false},{"two","","Private",{},true,true}};
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* secret = view.findChild<QLineEdit*>();
+    source->emitEvent(q);
+    source->emitEvent(q);
+    QTRY_COMPARE(sourceRows(view).size(),1);
+    editor->setPlainText("2");
+    QTest::keyClick(editor,Qt::Key_Return);
+    QVERIFY(secret->isVisible() && secret->echoMode()==QLineEdit::Password && editor->isHidden());
+    secret->setText("private-test");
+    QTest::keyClick(secret,Qt::Key_Return);
+    QCOMPARE(source->commands.size(),1u);
+    const auto& response = std::get<MaiConversationQuestionAnswer>(source->commands[0].body);
+    QCOMPARE(response.answers.size(),2u);
+    QCOMPARE(response.answers[0][0],std::string("B"));
+    QCOMPARE(response.answers[1][0],std::string("private-test"));
+    source->emitEvent(MaiConversationQuestionRemoved{"q"});
+    QTRY_VERIFY(editor->isVisible() && secret->text().isEmpty());
+    for (auto* label : view.findChildren<MarkdownLabel*>())
+        QVERIFY(!label->markdown().contains("private-test"));
+}
+
 void ConversationSourceViewTest::equalPartIdsFromDifferentMessagesRemainSeparate() {
     auto source = std::make_shared<OwnedSource>();
     ConversationSourceView view;

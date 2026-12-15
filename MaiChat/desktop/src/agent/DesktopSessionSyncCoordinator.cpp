@@ -543,11 +543,8 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     if (!current) return nullptr;
     host_ = std::make_unique<DesktopSessionSyncHost>(*current);
     host_->setDefaultWorkspaceDirectory(defaultWorkspaceDirectory_);
-    connect(current, &AgentController::textDelta, this,
-            [this](const QString& session, const QString& message, const QString&, const QString&) {
-                scheduleSnapshot(session, message);
-            });
-    connect(current, &AgentController::reasoningDelta, this,
+    // Publish each committed answer, independently of tool and turn state.
+    connect(current, &AgentController::textCommitted, this,
             [this](const QString& session, const QString& message, const QString&, const QString&) {
                 scheduleSnapshot(session, message);
             });

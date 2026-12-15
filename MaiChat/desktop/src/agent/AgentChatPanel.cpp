@@ -1266,7 +1266,6 @@ struct AgentChatPanel::ConversationState {
     QHash<QString, QString> toolRowItems;
     QHash<QString, bool> toolRunExpanded;
     QHash<QString, qint64> messageTimes;
-    QSet<QString> dirtyAnswers;
     QHash<QString, QByteArray> messageFingerprints;
     quint64 retainedSourceBytes = 0;
     QHash<QString, QStringList> messageShapes;
@@ -1408,11 +1407,6 @@ struct AgentChatPanel::Runtime : AgentChatPanel::ConversationState {
     QHash<QString, QTextDocumentFragment> composerDrafts;
     // UI acknowledgement survives page eviction, but never changes Core history.
     QHash<QString, QString> dismissedFailureTurns;
-    // 每来一个 delta 就重排一次是 O(n^2)：一段 3000 字的回答会重排几百次。
-    // 攒一小会儿再刷，肉眼看不出延迟，CPU 差一个数量级。
-    // **定时器只有一个**，不是每条回答一个——原来那版是每个 AnswerView 自带一个。
-    QTimer* flushTimer = nullptr;
-
     // 提示行（错误、说明）的 id 要唯一，它们不对应任何消息。
     int noticeSerial = 0;
 
@@ -2030,11 +2024,6 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
     runtime_->welcomeView = welcomeView;
     conversationLayers->addWidget(runtime_->welcomeView);
 
-    runtime_->flushTimer = new QTimer(this);
-    runtime_->flushTimer->setSingleShot(true);
-    runtime_->flushTimer->setInterval(90);
-    connect(runtime_->flushTimer, &QTimer::timeout, this, [this] { flushAnswers(); });
-
     connect(runtime_->view, &MarkdownView::linkActivated, this,
             [](const QString& href) { QDesktopServices::openUrl(QUrl(href)); });
 
@@ -2506,14 +2495,24 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
                 if (runtime_->pendingThinking) runtime_->pendingThinking->setCaption({});
                 if (!runtime_->controller->agent().isBusy(toUtf8(sessionId))) clearPendingThinking();
             });
+    // 子任务卡保留实时摘要。主对话只在 Core 确认一条完整正文后读取它，
+    // 同一轮后续工具和其他正文各按自己的事件显示。
     connect(&controller, &AgentController::textDelta, this,
-            [this](const QString& sessionId, const QString& messageId, const QString& partId, const QString& delta) {
-                if (!isCurrentSession(sessionId)) {
-                    noteOtherSession(sessionId, delta, partId);
-                    return;
-                }
-                clearPendingThinking();
-                appendAnswerDelta(messageId, partId, delta);
+            [this](const QString& sessionId, const QString&, const QString& partId, const QString& delta) {
+                if (!isCurrentSession(sessionId)) noteOtherSession(sessionId, delta, partId);
+            });
+    connect(&controller, &AgentController::textCommitted, this,
+            [this](const QString& sessionId, const QString& messageId, const QString&, const QString&) {
+                if (!isCurrentSession(sessionId)) return;
+                requestHistoryRead(0, {}, {messageId}, [this,sessionId,messageId] {
+                    MaiSession session;
+                    MaiMessage message;
+                    if (!isCurrentSession(sessionId) || !readSession(sessionId,session) ||
+                        !readMessage(sessionId,messageId,message)) return;
+                    const bool following = runtime_->view->isAtBottom();
+                    appendStoredMessage(message,session);
+                    if (following) scrollToBottom();
+                });
             });
     connect(&controller, &AgentController::userMessageAdded, this,
             [this](const QString& sessionId, const QString& messageId) {
@@ -2566,7 +2565,6 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
             refreshTaskEntry();
             refreshTurnFailureNotice();
             emit sessionListChanged();
-            flushAnswers();
             MaiSession current;
             if (readSession(runtime_->sessionId, current)) {
                 for (const QString& id : runtime_->loadedMessageIds) refreshMessageTimestamp(id);
@@ -2598,7 +2596,6 @@ AgentChatPanel::AgentChatPanel(AgentController& controller, QWidget* parent)
                     clearPendingThinking();
                     setRunning(false);
                     refreshTaskEntry();
-                    flushAnswers();
                     refreshTurnFailureNotice(&message);
                 });
             });
@@ -3082,7 +3079,6 @@ void AgentChatPanel::createSessionInDirectory(const QString& directory) {
 // ── 重画 ────────────────────────────────────────────────────────
 
 void AgentChatPanel::saveConversationPage() {
-    flushAnswers();
     // Retaining a page must not retain audible playback. The player keeps its
     // position, and returning to this conversation never starts it implicitly.
     for (auto* player : runtime_->view->viewport()->findChildren<DesktopAudioPlayback*>()) {
@@ -3149,7 +3145,6 @@ void AgentChatPanel::reloadFromStore() {
     // Only a cold or invalidated page is destroyed. Normal session switches use
     // takePage/restorePage and retain the documents, layouts and embedded cards.
     cancelHistoryRead();
-    runtime_->flushTimer->stop();
     runtime_->view->clear();
     static_cast<ConversationState&>(*runtime_) = ConversationState();
     runtime_->pendingQuestionId.clear();
@@ -3446,10 +3441,9 @@ bool AgentChatPanel::appendStoredMessage(const MaiMessage& message, const MaiSes
     for (const MaiMessagePart& part : message.parts) {
         const QString partId = fromUtf8(part.id);
         if (const auto* text = std::get_if<MaiTextPart>(&part.body)) {
-            const QString stored = fromUtf8(text->text);
-            const QString live =
-                message.completed == 0 ? runtime_->controller->livePartText(runtime_->sessionId, partId) : QString();
-            const QString content = live.isEmpty() ? stored : live;
+            // A history refresh during a turn must not reveal a half-written item.
+            if (part.modelDraft || text->text.empty()) continue;
+            const QString content = fromUtf8(text->text);
             textFragments.push_back(content);
             if (message.completed == 0 && !content.isEmpty()) activeAssistantHasVisibleActivity = true;
             runtime_->answers.insert(partId, content);
@@ -3625,7 +3619,6 @@ void AgentChatPanel::projectPendingHistory() {
 void AgentChatPanel::applyPendingHistory() {
     if (runtime_->pendingHistoryIds.isEmpty()) return;
     ConversationLoadProfile profile("fill");
-    flushAnswers();
     const QString sessionId = runtime_->sessionId;
     const quint64 generation = runtime_->historyGeneration;
     MaiSession session;
@@ -3807,40 +3800,6 @@ void AgentChatPanel::appendStoredUserMessage(const MaiMessage& message, const Ma
         positionQuestionTranscript();
     }
     updateWelcomeVisibility();
-}
-
-// 流式期间往某条回答后面追加。第一段到的时候先把条目建出来，
-// 用户立刻看得见有东西在长；后面的靠定时器攒着批量刷。
-void AgentChatPanel::appendAnswerDelta(const QString& messageId, const QString& partId, const QString& delta) {
-    runtime_->unfinishedMessages.insert(messageId);
-    QString& source = runtime_->answers[partId];
-    const bool isNew = source.isEmpty() && !runtime_->view->contains(partId);
-    source += delta;
-    if (isNew) {
-        ConversationMessageView::Presentation row;
-        row.logicalMessageId = messageId;
-        row.message.id = partId;
-        row.message.text = source;
-        putSharedMessageRow(partId, runtime_->sessionId, std::move(row));
-        updateWelcomeVisibility();
-        scrollToBottom();
-        return;
-    }
-    runtime_->dirtyAnswers.insert(partId);
-    if (!runtime_->flushTimer->isActive()) runtime_->flushTimer->start();
-}
-
-void AgentChatPanel::flushAnswers() {
-    runtime_->flushTimer->stop();
-    if (runtime_->dirtyAnswers.isEmpty()) return;
-    const bool wasAtBottom = runtime_->view->isAtBottom();
-    for (const QString& partId : runtime_->dirtyAnswers) {
-        if (const auto row = runtime_->messageRows.value(partId).row)
-            row->updateText(runtime_->answers.value(partId));
-    }
-    runtime_->dirtyAnswers.clear();
-    // 正在看历史的时候不要把人拽回底部。
-    if (wasAtBottom) runtime_->view->scrollToBottom();
 }
 
 void AgentChatPanel::putSharedMessageRow(const QString& itemId, const QString& owner,

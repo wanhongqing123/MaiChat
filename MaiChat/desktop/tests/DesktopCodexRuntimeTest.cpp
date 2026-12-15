@@ -10,7 +10,8 @@
 #include "markdown/MarkdownLabel.h"
 #include <QPushButton>
 #include <QRegularExpression>
-#include <QComboBox>
+#include <QClipboard>
+#include <QApplication>
 #include <QPlainTextEdit>
 #include <algorithm>
 #include <condition_variable>
@@ -55,11 +56,12 @@ private slots:
     void actualModuleProjectsHostAuthenticatedSupplierAnswer_data();
     void actualModuleProjectsHostAuthenticatedSupplierAnswer();
     void nativeFileApprovalIsScopedAndRevocable();
-    void sourceBudgetRejectsPartialTranscriptUntilReopened();
+    void sourceDrainsLargeBacklogInOrder();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
     void historyResultDoesNotCrossReopen();
     void transcriptResyncFailureStillRoutesAnExplicitStop();
     void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
+    void sharedWorkspaceBurstKeepsBothSessionsUsable() { exerciseOwnedStream(false,true); }
     void openAiRouteFailure_data();
     void openAiRouteFailure();
     void nativeOverloadFinishesOrResumes_data();
@@ -419,6 +421,22 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             rawBody.contains("owned-qt-supplier-key") || rawBody.contains("owned-qt-refreshed-key") ||
             rawBody.contains("owned-login-poison") || rawBody.contains("owned-env-must-not-be-used"))
             correctRequest.store(false);
+        if (routedModels) {
+            bool gotPixels = false;
+            for (auto item : body["input"].toArray())
+                for (auto part : item.toObject()["content"].toArray()) {
+                    const auto content = part.toObject();
+                    const auto url = content["image_url"].toString();
+                    if (content["type"] == "input_image" && url.startsWith("data:image/") &&
+                        QByteArray::fromBase64(url.section(',',1).toLatin1()).size() > 20) gotPixels = true;
+                }
+            qInfo("loopback image present=%d text=%d staged-reference=%d",gotPixels,
+                  rawBody.contains("Owned Qt prompt"),rawBody.contains(".maichat/session-attachments"));
+            // Core may include its generated LocalImage tag. Never reveal
+            // the selected file name or send a path in place of the pixels.
+            if (!gotPixels || !rawBody.contains("Owned Qt prompt") || rawBody.contains("private-original.png"))
+                correctRequest = false;
+        }
         if (recoverAfterUnauthorized && index == 0) {
             response.status = 401;
             response.set_content(
@@ -582,6 +600,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     if (routedModels) {
         auto second = nativeOptions.value("model").toObject();
         second.insert("id", "owned-qt-model-second");
+        second.insert("supports_images",true);
         second.insert("reasoning_efforts", QJsonArray{"low", "high"});
         auto other = second;
         other.insert("id", "owned-qt-other");
@@ -612,7 +631,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     std::vector<MaiConversationToolPage> toolPages;
     MaiConversationMessage originalTool;
     std::unique_ptr<ConversationSourceView> approvalUi;
-    if (requestApproval) {
+    if (requestApproval || requestQuestion) {
         approvalUi = std::make_unique<ConversationSourceView>();
         approvalUi->resize(900, 700);
         approvalUi->show();
@@ -653,8 +672,10 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         modelUi = std::make_unique<ConversationSourceView>();
         modelUi->resize(1000, 720);
         modelUi->show();
-        modelUi->setSource(std::make_shared<DesktopCodexConversationSource>(*runtime, "owned", nativeThread),
-                           {"codex", "owned", nativeThread});
+        auto local = std::make_shared<DesktopCodexConversationSource>(*runtime, "owned", nativeThread);
+        local->setImageWorkspace([&workspace] { return workspace.path(); });
+        modelUi->enableFileReferences();
+        modelUi->setSource(local, {"codex", "owned", nativeThread});
         auto* picker = modelUi->findChild<QPushButton*>("conversationModelPicker");
         auto* effort = modelUi->findChild<QPushButton*>("conversationEffortPicker");
         auto* editor = modelUi->findChild<ComposerTextEdit*>("conversationSourceComposer");
@@ -675,6 +696,17 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         effortOption->click();
         QTRY_VERIFY_WITH_TIMEOUT(effort->isEnabled() && effort->property("selectedValue").toString() == "low", 5000);
         QCOMPARE(editor->toPlainText(), QString("Owned draft survives model selection"));
+        QImage picture(160,100,QImage::Format_RGB32);
+        picture.fill(Qt::blue);
+        if (QGuiApplication::platformName() == "offscreen") {
+            QApplication::clipboard()->setImage(picture);
+            editor->paste();
+        } else {
+            const auto file = home.filePath("private-original.png");
+            QVERIFY(picture.save(file));
+            modelUi->appendImageFiles({file});
+        }
+        QTRY_VERIFY(modelUi->findChild<QLabel*>("draftImageThumbnail"));
         editor->setPlainText("Owned Qt prompt");
         auto* send = modelUi->findChild<QPushButton*>("conversationSourceSend");
         QVERIFY(send);
@@ -702,7 +734,10 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         QVERIFY(question.questionId != "owned-ask-call");
         QCOMPARE(question.fields.size(), std::size_t(1));
         QCOMPARE(question.fields.front().id, std::string("owned-field"));
-        source.dispatch({scope, "owned-answer", MaiConversationQuestionAnswer{question.questionId, {{"Owned B"}}}});
+        auto* editor = approvalUi->findChild<ComposerTextEdit*>("conversationSourceComposer");
+        QTRY_VERIFY(editor->placeholderText().contains(QStringLiteral("回答")));
+        editor->setPlainText("2");
+        QTest::keyClick(editor, Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(questionClosed, 15000);
     }
     QTRY_VERIFY_WITH_TIMEOUT(completed, 20000);
@@ -914,7 +949,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     backend.reset();
     QTRY_COMPARE_WITH_TIMEOUT(DesktopCodexRuntime::pendingShutdownCount(), std::size_t(0), 15000);
 }
-void DesktopCodexRuntimeTest::sourceBudgetRejectsPartialTranscriptUntilReopened() {
+void DesktopCodexRuntimeTest::sourceDrainsLargeBacklogInOrder() {
     QFile fixture(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE));
     QVERIFY(fixture.open(QIODevice::ReadOnly));
     const auto packets = QJsonDocument::fromJson(fixture.readAll()).array();
@@ -939,21 +974,11 @@ void DesktopCodexRuntimeTest::sourceBudgetRejectsPartialTranscriptUntilReopened(
             ++failures;
         }
     });
-    // Deliberately withhold the host event loop while a real item is being
-    // projected. A lost delivery must invalidate even its pending result.
+    // Each event is valid individually. The adapter must not drop the
+    // transcript because their combined size exceeds an old queue limit.
     for (int i = 0; i < 12; ++i) runtime.eventReady(bytes);
-    QCOMPARE(failures, 1);
-    QTest::qWait(100);
-    QCOMPARE(messages, 0);
-    source.dispatch({scope, "owned-after-overflow", MaiConversationSend{"Owned", {}, {}}});
-    QCOMPARE(failures, 2);
-    source.open({{"codex", "owned", nativeThread}, 2}, [&](MaiConversationEvent event) {
-        QCOMPARE(event.scope.generation, std::uint64_t(2));
-        if (std::holds_alternative<MaiConversationMessage>(event.body)) ++messages;
-    });
-    packet.remove("owned_padding");
-    runtime.eventReady(QJsonDocument(packet).toJson(QJsonDocument::Compact));
-    QTRY_COMPARE_WITH_TIMEOUT(messages, 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(messages, 12, 5000);
+    QCOMPARE(failures, 0);
 }
 void DesktopCodexRuntimeTest::nativeResyncFailureInvalidatesLaterCoreEvents() {
     QFile fixture(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE));
@@ -1065,6 +1090,9 @@ void DesktopCodexRuntimeTest::openAiRouteFailure() {
 void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, int statusCode, QString expected) {
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned native library");
+    const bool burst = !overload && advice;
+    const auto middle = burst ? QString("middle ").repeated(512) : QString("middle ");
+    const auto completeText = QString("Owned prefix ") + middle + "tail";
     struct Gate {
         std::mutex mutex;
         std::condition_variable changed;
@@ -1144,6 +1172,10 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
                                       {"output_index", 0},
                                       {"content_index", 0},
                                       {"delta", "middle "}}};
+                if (burst) {
+                    const QJsonValue delta = events.first();
+                    for (int n = 1; n < 512; ++n) events.append(delta);
+                }
             } else {
                 events = {QJsonObject{{"type", "response.output_text.delta"},
                                       {"item_id", "owned-stream-item"},
@@ -1156,7 +1188,7 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
                                                            {"role", "assistant"},
                                                            {"content", QJsonArray{QJsonObject{
                                                                            {"type", "output_text"},
-                                                                           {"text", "Owned prefix middle tail"}}}}}}},
+                                                                           {"text", completeText}}}}}}},
                           QJsonObject{{"type", "response.completed"},
                                       {"response", QJsonObject{{"id", "owned-stream-response"},
                                           {"usage", QJsonObject{{"input_tokens", 39000}, {"output_tokens", 600},
@@ -1352,24 +1384,44 @@ void DesktopCodexRuntimeTest::exerciseOwnedStream(bool overload, bool advice, in
                     return row->findChild<MarkdownLabel*>("messageMarkdownView");
         return nullptr;
     };
-    QTRY_VERIFY_WITH_TIMEOUT(body() && body()->markdown() == "Owned prefix ", 15000);
+    const auto written = [&] {
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        return gate.written;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(written() >= 1 && view.findChild<QLabel*>("agentThinkingCard"), 15000);
+    QVERIFY(!body());
     QVERIFY(backend->createSession());
     QTRY_COMPARE_WITH_TIMEOUT(started.size(), 2, 15000);
     const auto b = started.back().front().toString();
     QVERIFY(a != b);
+    QCOMPARE(backend->workspaceFor(a),backend->workspaceFor(b));
     view.setSource(backend->source(b), {"codex", "owned", b.toStdString()});
+    QSignalSpy backendErrors(backend.get(), &DesktopCodexBackend::failed);
     allow(2);
-    QTRY_VERIFY_WITH_TIMEOUT(middleObserved, 15000);
+    // Model a UI busy laying out a long answer. Both native threads must
+    // remain selectable after hundreds of tiny deltas on the other thread.
+    if (burst) QThread::msleep(650);
+    QTRY_VERIFY_WITH_TIMEOUT(written() >= 2, 10000);
+    QVERIFY2(!backend->hasFailed(),backendErrors.isEmpty() ? "failed" :
+             qPrintable(backendErrors.first().first().toString()));
     QVERIFY(backend->resumeSession(a));
     QTRY_COMPARE_WITH_TIMEOUT(started.size(), 3, 15000);
     view.setSource(backend->source(a), {"codex", "owned", a.toStdString()});
-    const auto hasAwayText = [&] { return body() && body()->markdown() == "Owned prefix middle "; };
+    // On reopening during generation, only the turn activity should appear.
+    QTRY_VERIFY(view.findChild<QLabel*>("agentThinkingCard"));
     QTest::qWait(250);
     if (const auto capture = qEnvironmentVariable("MAICHAT_OWNED_STREAM_REOPEN_CAPTURE"); !capture.isEmpty())
         QVERIFY(view.grab().save(capture));
-    QTRY_VERIFY_WITH_TIMEOUT(hasAwayText(), 1500);
+    QVERIFY(!body());
+    QVERIFY(!middleObserved);
     allow(3);
-    QTRY_VERIFY_WITH_TIMEOUT(body() && body()->markdown() == "Owned prefix middle tail", 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(body() && body()->markdown() == completeText, 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,5000);
+    if (burst) {
+        QVERIFY(backend->resumeSession(b));
+        QTRY_COMPARE_WITH_TIMEOUT(started.size(),4,5000);
+        QVERIFY(backend->isReady());
+    }
     QCOMPARE(requests.load(), 1);
 }
 QTEST_MAIN(DesktopCodexRuntimeTest)

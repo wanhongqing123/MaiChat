@@ -30,6 +30,8 @@ struct DesktopSessionAttachmentResult {
 // Synchronous adapter; callers run upload/download on a worker thread.
 class DesktopSessionAttachments final {
 public:
+    // All images pass the same canonical workspace and no-symlink checks.
+    static QString attachmentDirectory(const QString& workspace);
     // Both desktop owners resolve opaque room references on a worker.
     static QPair<QJsonArray, QString> resolve(const DesktopVideoCircleAccess& access,
         const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,

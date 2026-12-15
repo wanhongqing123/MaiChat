@@ -192,9 +192,6 @@ private:
     void removeComposerMedia(const QString& resourceName);
     void updateComposerPlaceholder();
 
-    // 流式期间往某条回答后面追加。攒一小会儿再刷进视图，
-    // 每个 delta 都重排是 O(n^2)。
-    void appendAnswerDelta(const QString& messageId, const QString& partId, const QString& delta);
     void putSharedMessageRow(const QString& itemId, const QString& owner,
                              ConversationMessageView::Presentation presentation,
                              bool ordinary = true, const QString& sourcePartId = {});
@@ -205,7 +202,6 @@ private:
     void refreshMessageTimestamp(const QString& messageId);
     void jumpToSourceMessage(const QString& messageId);
     void recordMessageItem(const QString& messageId, const QString& itemId);
-    void flushAnswers();
 
     // 流式期间按 partId 找（或建）对应的部件，只追加不重画。
     void startPendingThinking();

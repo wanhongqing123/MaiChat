@@ -161,6 +161,7 @@ QJsonObject serializeMessage(const MaiMessage& message, bool busy, const std::st
     const auto history = maiProjectIMHistoryForDisplay(message);
     if (history.state == MaiIMHistoryDisplayState::NotImported) {
         for (const auto& part : message.parts) {
+            if (part.modelDraft) continue;
             const auto* reasoning = std::get_if<MaiReasoningPart>(&part.body);
             // 空文本续接载体只留在模型 owner 的存储中，不生成远端空思考卡。
             if (reasoning && reasoning->continuation && reasoning->text.empty()) continue;
@@ -514,12 +515,7 @@ QJsonObject DesktopSessionSyncHost::messageUpdate(const QString& sessionId, cons
         !controller_.agent().getMessage(session.id, messageId.toStdString(), message))
         return {};
     const bool busy = controller_.agent().isBusy(session.id);
-    if (busy && message.isInProgress())
-        for (auto& part : message.parts)
-            if (auto* body = std::get_if<MaiTextPart>(&part.body)) {
-                const auto live = controller_.livePartText(sessionId, text(part.id)).toUtf8().toStdString();
-                if (live.size() > body->text.size()) body->text = live;
-            }
+    // Only persisted, committed text belongs in a peer's timeline.
     return decorateImages(serializeMessage(message, busy, session.id), sessionId);
 }
 

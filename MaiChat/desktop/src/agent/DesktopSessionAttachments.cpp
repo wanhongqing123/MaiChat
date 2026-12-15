@@ -452,16 +452,25 @@ DesktopSessionAttachmentResult DesktopSessionAttachments::cleanupRoom(
     return parse(&raw);
 }
 
+QString DesktopSessionAttachments::attachmentDirectory(const QString& workspace) {
+    if (!QDir::isAbsolutePath(workspace)) return {};
+    const QString directory = QDir(workspace).filePath(QStringLiteral(".maichat/session-attachments"));
+    const auto root = QFileInfo(workspace).canonicalFilePath();
+    if (root.isEmpty() ||
+        QFileInfo(QDir(workspace).filePath(".maichat")).isSymLink() || QFileInfo(directory).isSymLink() ||
+        !QDir().mkpath(directory) ||
+        QFileInfo(directory).canonicalFilePath() != QDir(root).filePath(".maichat/session-attachments"))
+        return {};
+    return QFileInfo(directory).canonicalFilePath();
+}
+
 QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideoCircleAccess& access,
     const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
     const QString& retryNamespace) {
     QJsonArray resolved;
-    const QString directory = QDir(workspace).filePath(QStringLiteral(".maichat/session-attachments"));
     const auto root = QFileInfo(workspace).canonicalFilePath();
-    if (root.isEmpty() || references.isEmpty() || references.size() > 10 ||
-        QFileInfo(QDir(workspace).filePath(".maichat")).isSymLink() || QFileInfo(directory).isSymLink() ||
-        !QDir().mkpath(directory) ||
-        QFileInfo(directory).canonicalFilePath() != QDir(root).filePath(".maichat/session-attachments"))
+    const auto directory = references.isEmpty() || references.size() > 10 ? QString() : attachmentDirectory(workspace);
+    if (directory.isEmpty())
         return QPair<QJsonArray, QString>{{}, QStringLiteral("工作目录无法保存会话附件")};
     for (const QJsonValue& value : references) {
         const QString id = value.toObject().value(QStringLiteral("attachment_id")).toString();

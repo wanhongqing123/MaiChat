@@ -1,5 +1,6 @@
 #pragma once
 #include "MaiConversationProtocol.h"
+#include "ui/ConversationImageInput.h"
 #include <QObject>
 #include <QPointer>
 #include "agent/DesktopCodexRuntime.h"
@@ -14,7 +15,7 @@
 // The runtime must belong to that same thread; deleting it makes sends fail.
 // open binds an already authenticated account and original native thread ID.
 // Delivery overflow fails closed until the owner resynchronizes/reopens the source.
-class DesktopCodexConversationSource final : public QObject, public MaiConversationSource {
+class DesktopCodexConversationSource final : public QObject, public MaiConversationSource, public ConversationImageInput {
     Q_OBJECT
 public:
     DesktopCodexConversationSource(DesktopCodexRuntime& runtime, std::string account, std::string nativeThread,
@@ -23,6 +24,8 @@ public:
     MaiConversationCapabilities capabilities() const override;
     void open(const MaiConversationScope&, EventHandler) override;
     void dispatch(MaiConversationCommand) override;
+    void dispatchImages(MaiConversationCommand, QList<QImage>) override;
+    void setImageWorkspace(std::function<QString()> provider) { workspace_ = std::move(provider); }
     // Detaches observation only. Switching a view does not interrupt an Agent.
     void close() override;
     // Account-owned last measurement. A fresh native sample always takes precedence.
@@ -30,6 +33,8 @@ public:
 
 private:
     QPointer<DesktopCodexRuntime> runtime_;
+    std::function<QString()> workspace_;
+    std::string imageRequest_;
     std::string account_, thread_;
     MaiConversationScope scope_;
     std::optional<MaiConversationUsage> lastUsage_;

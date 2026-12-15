@@ -890,6 +890,7 @@ private slots:
     void importedHistoryUnavailableNeverShowsInternalEnvelope();
     void ordinaryHistoryLookalikeRemainsLiveUserText();
     void remotePromptAppearsInOpenOwnerSession();
+    void answerIsDisplayedOnlyWhenCommitted();
     void localPromptKeepsOneBubbleAfterUserMessageEvent();
 };
 
@@ -1506,6 +1507,40 @@ void AgentPanelSessionTest::welcomeToolRowsOnlyAppendSessionDrafts() {
     QVERIFY(welcome->isVisibleTo(&panel));
 }
 
+void AgentPanelSessionTest::answerIsDisplayedOnlyWhenCommitted() {
+    class Delayed final : public MaiModelClient {
+    public:
+        QSemaphore gate;
+        MaiError stream(const MaiModelRequest&, const MaiStreamSink& sink, const std::atomic<bool>&) override {
+            sink.onText("First ");
+            gate.tryAcquire(1,5000);
+            sink.onText("second");
+            return {};
+        }
+        MaiWireApi wireApi() const override { return MaiWireApi::Responses; }
+    };
+    auto worker = std::make_unique<Delayed>();
+    auto* model = worker.get();
+    AgentController controller(std::move(worker),QString());
+    QTemporaryDir folder;
+    AgentChatPanel panel(controller);
+    panel.resize(850,620);
+    panel.show();
+    const auto session = controller.createSession(folder.path());
+    panel.openSession(session);
+    auto* view = panel.findChild<MarkdownView*>();
+    QSignalSpy delta(&controller,&AgentController::textDelta);
+    QSignalSpy complete(&controller,&AgentController::textCommitted);
+    QVERIFY(controller.sendPrompt(session,"owned request"));
+    QTRY_VERIFY(!delta.isEmpty());
+    const auto id = delta.first().at(2).toString();
+    QTest::qWait(140);
+    QVERIFY(!view->contains(id));
+    model->gate.release();
+    QTRY_VERIFY(!complete.isEmpty());
+    QTRY_VERIFY(view->contains(id));
+}
+
 void AgentPanelSessionTest::remotePromptAppearsInOpenOwnerSession() {
     QTemporaryDir workspace;
     QVERIFY(workspace.isValid());
@@ -1532,7 +1567,9 @@ void AgentPanelSessionTest::remotePromptAppearsInOpenOwnerSession() {
     QVERIFY(result.value(QStringLiteral("ok")).toBool());
     const QString userId = result.value(QStringLiteral("user_message_id")).toString();
     QTRY_VERIFY_WITH_TIMEOUT(controlled->entered(), 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->contains(userId), 1000);
+    // Shared rows are mounted under a part ID. Compare the logical owner
+    // when the backend returns the user message ID.
+    QTRY_VERIFY_WITH_TIMEOUT(CreatorMessageRowTestHelpers::message(*view,userId), 1000);
     QTRY_COMPARE_WITH_TIMEOUT(accepted.count(), 1, 1000);
     QCOMPARE(output.count(), 0);
     QCOMPARE(editor->toPlainText(), QStringLiteral("Owned unsent local draft"));
@@ -1583,7 +1620,7 @@ void AgentPanelSessionTest::localPromptKeepsOneBubbleAfterUserMessageEvent() {
     QCOMPARE(messages.size(), std::size_t(2));
     const QString userId = QString::fromStdString(messages.back().id);
     QCOMPARE(messages.back().role, MaiRole::User);
-    QTRY_VERIFY_WITH_TIMEOUT(view->contains(userId), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(CreatorMessageRowTestHelpers::message(*view,userId), 3000);
     QCoreApplication::processEvents();  // Deliver queued MessageUpdated after the local button path.
     QVERIFY(view->contains(CreatorMessageRowTestHelpers::tailItem(*view, userId)));
     QVERIFY(!view->contains(QStringLiteral("local-1")));
@@ -1595,7 +1632,7 @@ void AgentPanelSessionTest::localPromptKeepsOneBubbleAfterUserMessageEvent() {
     const QString otherSession = controller.createSession(QDir::currentPath());
     panel.openSession(otherSession);
     panel.openSession(sessionId);
-    QVERIFY(view->contains(userId));
+    QTRY_VERIFY(CreatorMessageRowTestHelpers::message(*view,userId));
     view->selectAll();
     QCOMPARE(CreatorMessageRowTestHelpers::documentText(*view).count(QStringLiteral("本机消息")),
              1);

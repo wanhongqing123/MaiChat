@@ -67,6 +67,8 @@ const std::vector<MaiConversationSessionInfo>& DesktopCodexBackend::sessions() c
 }
 void DesktopCodexBackend::fail(const QString& code) {
     if (failed_) return;
+    qWarning("[codex] backend unavailable code=%s queued=%zu bytes=%zu",
+             qPrintable(code), pending_.size(), pendingBytes_);
     cancelHostTools();
     failed_ = true;
     ready_ = false;
@@ -122,6 +124,9 @@ void DesktopCodexBackend::start() {
         connect(runtime_.get(), &DesktopCodexRuntime::aboutToInterrupt, this, &DesktopCodexBackend::cancelHostTools);
         connect(runtime_.get(), &DesktopCodexRuntime::eventReady, this, &DesktopCodexBackend::enqueue);
         connect(runtime_.get(), &DesktopCodexRuntime::errorCode, this, &DesktopCodexBackend::fail);
+        // The timeline follows turn activity and completed messages, as IM
+        // does. Avoid serializing and reparsing a Markdown table per token.
+        configuration_.options.insert("completed_agent_messages_only", true);
         const bool started = configuration_.credentialRoutes.empty()
                                  ? runtime_->start(configuration_.options, configuration_.credentials)
                                  : runtime_->startRouted(configuration_.options, configuration_.credentialRoutes);
@@ -192,7 +197,10 @@ bool DesktopCodexBackend::createSession(const QString& model, const QString& wor
     return false;
 }
 bool DesktopCodexBackend::resumeSession(const QString& thread) {
-    if (!isReady() || thread.isEmpty() || !pendingSessionRequest_.isEmpty()) return false;
+    if (!isReady() || thread.isEmpty() || !pendingSessionRequest_.isEmpty()) {
+        qWarning("[codex] resume rejected ready=%d failed=%d pending=%d", isReady(), failed_, openingSession());
+        return false;
+    }
     pendingSessionRequest_ = requestId();
     if (runtime_->dispatch({{"command", "resume"}, {"request_id", pendingSessionRequest_}, {"thread_id", thread}}))
         return true;
@@ -230,15 +238,14 @@ std::shared_ptr<MaiConversationSource> DesktopCodexBackend::source(const QString
     if (!isReady() || thread.isEmpty()) return {};
     auto result = std::make_shared<DesktopCodexConversationSource>(
         *runtime_, configuration_.account.toStdString(), thread.toStdString());
+    result->setImageWorkspace([owner = QPointer(this), thread] {
+        return owner && owner->isReady() ? owner->workspaceFor(thread) : QString();
+    });
     if (usageByThread_.contains(thread)) result->setLastUsage(usageByThread_.value(thread));
     return result;
 }
 void DesktopCodexBackend::enqueue(const QByteArray& event) {
     if (failed_) return;
-    if (pending_.size() >= 128 || pendingBytes_ + std::size_t(event.size()) > 8 * 1024 * 1024) {
-        fail(QStringLiteral("codex_catalog_resync_required"));
-        return;
-    }
     pendingBytes_ += std::size_t(event.size());
     pending_.push_back(event);
     parseNext();
@@ -246,58 +253,69 @@ void DesktopCodexBackend::enqueue(const QByteArray& event) {
 void DesktopCodexBackend::parseNext() {
     if (parsing_ || pending_.empty() || failed_) return;
     parsing_ = true;
-    auto event = std::move(pending_.front());
-    pending_.pop_front();
-    pendingBytes_ -= std::size_t(event.size());
-    auto* watcher = new QFutureWatcher<Metadata>(this);
+    auto batch = takeCodexBatch(pending_,pendingBytes_);
+    auto* watcher = new QFutureWatcher<std::vector<Metadata>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
-        auto metadata = watcher->result();
+        auto decoded = watcher->future().takeResult();
         watcher->deleteLater();
-        parsing_ = false;
         QPointer<DesktopCodexBackend> guard(this);
-        if (!failed_) apply(std::move(metadata));
-        if (guard) parseNext();
+        for (auto& event : decoded) {
+            if (failed_) break;
+            apply(std::move(event));
+            if (!guard) return;
+        }
+        parsing_ = false;
+        parseNext();
     });
-    watcher->setFuture(QtConcurrent::run([event = std::move(event), sync = observingSync_ || bool(configuration_.sharedTools), account = account()] {
-        Metadata result;
-        const auto value = QJsonDocument::fromJson(event).object();
-        result.kind = value.value("kind").toString();
-        result.request = value.value("request_id").toString();
-        result.thread = value.value("thread_id").toString();
-        if (result.kind == "core_event")
-            result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
-        if ((sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
-            !result.thread.isEmpty() &&
-            (result.kind != "history_page" || result.request.startsWith("sync-"))) {
-            MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
-            result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
-        }
-        if (result.kind == "history_page" && result.request.startsWith("session-tool-"))
-            result.page = value.value("payload").toObject();
-        if (result.kind == "session_settings")
-            result.workspace = value.value("payload").toObject().value("workspace").toString();
-        if (result.kind == "session_started") {
-            const auto payload = value.value("payload").toObject();
-            result.model = payload.value("model").toString();
-            result.workspace = payload.value("cwd").toString();
-            result.title = payload.value("thread_name").toString();
-        }
-        if (result.kind == "error") result.error = value.value("payload").toString();
-        if (result.kind == "host_tool_request") result.tool = value.value("payload").toObject();
-        if (result.kind == "host_tool_closed") result.toolId = value.value("payload").toString();
-        if (result.kind == "catalog") {
-            const auto payload = value.value("payload").toObject();
-            result.cursor = payload.value("next_cursor").toString();
-            const auto rows = payload.value("items").toArray();
-            for (const auto& row : rows) {
-                const auto entry = row.toObject();
-                result.sessions.push_back({entry.value("id").toString().toStdString(),
-                                           entry.value("title").toString().toStdString(),
-                                           entry.value("model").toString().toStdString(), entry.value("updated_at_ms").toInteger()});
-            }
-        }
-        return result;
+    watcher->setFuture(QtConcurrent::run([batch = std::move(batch),
+        sync = observingSync_ || bool(configuration_.sharedTools), account = account()] {
+        std::vector<Metadata> results;
+        results.reserve(batch.size());
+        for (const auto& event : batch) results.push_back(decodeMetadata(event,sync,account));
+        return results;
     }));
+}
+
+DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
+        const QByteArray& event, bool sync, const QString& account) {
+    Metadata result;
+    const auto value = QJsonDocument::fromJson(event).object();
+    result.kind = value.value("kind").toString();
+    result.request = value.value("request_id").toString();
+    result.thread = value.value("thread_id").toString();
+    if (result.kind == "core_event")
+        result.eventType = value.value("payload").toObject().value("msg").toObject().value("type").toString();
+    if ((sync || result.eventType == "token_count" || result.kind == "model_configuration") &&
+        !result.thread.isEmpty() &&
+        (result.kind != "history_page" || result.request.startsWith("sync-"))) {
+        MaiConversationScope scope{{"codex", account.toStdString(), result.thread.toStdString()}, 1};
+        result.events = maiProjectCodexConversationEvent(scope, std::string_view(event.constData(), event.size()));
+    }
+    if (result.kind == "history_page" && result.request.startsWith("session-tool-"))
+        result.page = value.value("payload").toObject();
+    if (result.kind == "session_settings")
+        result.workspace = value.value("payload").toObject().value("workspace").toString();
+    if (result.kind == "session_started") {
+        const auto payload = value.value("payload").toObject();
+        result.model = payload.value("model").toString();
+        result.workspace = payload.value("cwd").toString();
+        result.title = payload.value("thread_name").toString();
+    }
+    if (result.kind == "error") result.error = value.value("payload").toString();
+    if (result.kind == "host_tool_request") result.tool = value.value("payload").toObject();
+    if (result.kind == "host_tool_closed") result.toolId = value.value("payload").toString();
+    if (result.kind == "catalog") {
+        const auto payload = value.value("payload").toObject();
+        result.cursor = payload.value("next_cursor").toString();
+        const auto rows = payload.value("items").toArray();
+        for (const auto& row : rows) {
+            const auto entry = row.toObject();
+            result.sessions.push_back({entry.value("id").toString().toStdString(),
+                                       entry.value("title").toString().toStdString(),
+                                       entry.value("model").toString().toStdString(), entry.value("updated_at_ms").toInteger()});
+        }
+    }
+    return result;
 }
 void DesktopCodexBackend::apply(Metadata value) {
     // Use only the original native settings snapshot, never another thread's directory.

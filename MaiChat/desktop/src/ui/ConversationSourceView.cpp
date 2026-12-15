@@ -3,6 +3,12 @@
 #include "MaiTimelinePage.h"
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ConversationImageInput.h"
+#include "ui/DesktopRasterImage.h"
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QUrl>
+#include <QPixmap>
 #include "ui/ComposerResizeSplitter.h"
 #include "ui/CreatorSurface.h"
 #include "model/RemoteIMToolCardPresentation.h"
@@ -18,9 +24,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QLineEdit>
-#include <QComboBox>
 #include <QSignalBlocker>
-#include <QGroupBox>
 #include <QPointer>
 #include <QDateTime>
 #include <QScrollBar>
@@ -150,8 +154,13 @@ struct ConversationSourceView::State {
     bool hasMore = false;
     QVBoxLayout* questions = nullptr;
     QScrollArea* controls = nullptr;
-    QHash<QString, QPointer<QWidget>> questionRows;
-    QHash<QString, QPointer<QPushButton>> pendingQuestions;
+    // Only live source events can bind replies. A rendered history row
+    // (including a retained question) can never bind a new answer.
+    QList<MaiConversationQuestion> prompts;
+    std::vector<std::vector<std::string>> answers;
+    QString savedDraft, placeholder;
+    std::string pendingAnswer, pendingStop;
+    QLineEdit* secret = nullptr;
     QHash<QString, QPointer<ConversationMessageView>> approvalRows;
     QHash<QString, QString> pendingApprovals;
     QSet<QString> standaloneApprovals;
@@ -202,7 +211,20 @@ struct ConversationSourceView::State {
     // Command admission and Core events arrive independently. These IDs belong
     // only to the single outstanding submission, never to another retained page.
     std::string pendingInputTurn, terminalBeforeBinding;
-    std::map<std::tuple<std::string, std::string, std::string>, QString> drafts;
+    struct Draft {
+        QString text;
+        QList<QImage> images;
+    };
+    std::map<PageKey, Draft> drafts;
+    QList<QImage> images;
+    QScrollArea* imageStrip = nullptr;
+    QHBoxLayout* thumbnails = nullptr;
+    std::function<bool(const QString&)> canSendImages;
+    int loadingImages = 0;
+    quint64 composerGeneration = 0;
+    quint64 imageRevision = 0, submittedRevision = 0;
+    QList<qint64> sentImages;
+    bool firstSubmission = false;
 };
 ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent), state_(std::make_unique<State>()) {
     state_->delivery->owner = this;
@@ -404,17 +426,44 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     state_->status = new QLabel(this);
     state_->status->setObjectName("conversationSourceStatus");
     state_->status->setWordWrap(true);
+    state_->status->setTextFormat(Qt::PlainText);
     state_->status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     column->addWidget(state_->status);
     auto* composer = new QWidget(this);
     auto* composerLayout = new QVBoxLayout(composer);
     composerLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(2), UiZoom::s(12), UiZoom::s(8));
+    state_->imageStrip = new QScrollArea(composer);
+    state_->imageStrip->setObjectName("creatorImageStrip");
+    state_->imageStrip->setStyleSheet("QScrollArea#creatorImageStrip { background:transparent; }");
+    state_->imageStrip->setFrameShape(QFrame::NoFrame);
+    state_->imageStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    state_->imageStrip->setFixedHeight(UiZoom::s(82));
+    state_->imageStrip->setWidgetResizable(true);
+    auto* strip = new QWidget(state_->imageStrip);
+    state_->thumbnails = new QHBoxLayout(strip);
+    state_->thumbnails->setSizeConstraint(QLayout::SetMinAndMaxSize);
+    state_->thumbnails->setAlignment(Qt::AlignLeft);
+    state_->thumbnails->setContentsMargins(0,0,0,0);
+    state_->imageStrip->setWidget(strip);
+    strip->setAutoFillBackground(false);
+    state_->imageStrip->viewport()->setAutoFillBackground(false);
+    state_->imageStrip->hide();
+    composerLayout->addWidget(state_->imageStrip);
     state_->editor = new ComposerTextEdit(composer);
     state_->editor->setObjectName("conversationSourceComposer");
     state_->editor->installEventFilter(this);
     CreatorSurface::editor(state_->editor);
     composer->setMinimumHeight(UiZoom::s(112));
     composerLayout->addWidget(state_->editor, 1);
+    state_->placeholder = state_->editor->placeholderText();
+    // Secret replies cannot go through the plain-text document, its undo
+    // buffer or the cached drafts. Use a masked replacement only for them.
+    state_->secret = new QLineEdit(composer);
+    state_->secret->setEchoMode(QLineEdit::Password);
+    state_->secret->setPlaceholderText(tr("输入私密回答，按回车发送"));
+    state_->secret->hide();
+    composerLayout->addWidget(state_->secret);
+    connect(state_->secret, &QLineEdit::returnPressed, this, &ConversationSourceView::answerQuestion);
     auto* splitter = CreatorSurface::splitter(this, surface, composer);
     splitter->setObjectName("conversationSourceSplitter");
     layout->addWidget(splitter, 1);
@@ -437,12 +486,25 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     connect(state_->editor, &QTextEdit::textChanged, this, &ConversationSourceView::refreshComposer);
     state_->editor->setMimeHandler([this](const QMimeData* mime) {
         if (!mime || (!mime->hasUrls() && !mime->hasImage())) return false;
-        state_->status->setText(tr("请用左下角加号选择工作区文件"));
-        state_->status->show();
+        if (state_->attach->isHidden()) {
+            inputNotice(tr("此会话暂不支持图片"));
+            return true;
+        }
+        if (!state_->prompts.isEmpty()) {
+            inputNotice(tr("请先用文字回答当前问题"));
+            return true;
+        }
+        QStringList paths;
+        for (const auto& url : mime->urls())
+            if (url.isLocalFile()) paths.append(url.toLocalFile());
+        if (!paths.isEmpty()) appendImageFiles(paths);
+        else if (mime->hasImage()) appendImage(qvariant_cast<QImage>(mime->imageData()));
+        else if (mime->hasText()) return false;
+        else inputNotice(tr("请粘贴图片或选择本地图片文件"));
         return true;
     });
     connect(state_->send, &QPushButton::clicked, this, &ConversationSourceView::sendText);
-    connect(state_->stop, &QPushButton::clicked, this, [this] { dispatch(MaiConversationInterrupt{}); });
+    connect(state_->stop, &QPushButton::clicked, this, [this] { state_->pendingStop = dispatch(MaiConversationInterrupt{}); });
     connect(state_->older, &QPushButton::clicked, this,
             [this] { readOlder(); });
 }
@@ -496,7 +558,17 @@ void ConversationSourceView::refreshComposer() {
                           state_->clearingThread == text(state_->scope.identity.conversationId);
     state_->send->setEnabled(!clearing && (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
                              state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
-                             !state_->editor->toPlainText().trimmed().isEmpty());
+                             !state_->loadingImages &&
+                             (!state_->images.isEmpty() || !state_->editor->toPlainText().trimmed().isEmpty()));
+    if (!state_->prompts.isEmpty()) {
+        state_->send->setEnabled(!clearing && state_->source && state_->capabilities.questions &&
+            state_->pendingAnswer.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
+    }
+    state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingImages);
+    const bool imagesVisible = !state_->images.isEmpty() && state_->prompts.isEmpty();
+    state_->imageStrip->setVisible(imagesVisible);
+    // Reserve the editor and its action bar even at the lowest splitter position.
+    state_->imageStrip->parentWidget()->setMinimumHeight(UiZoom::s(imagesVisible ? 204 : 112));
     const bool idle = !clearing && (state_->draftMode || state_->source) && state_->capabilities.send && !state_->running &&
                       state_->pendingInput.empty() && state_->pendingModel.empty() && state_->pendingPolicy.empty();
     const bool models = idle && state_->capabilities.modelSelection;
@@ -505,7 +577,7 @@ void ConversationSourceView::refreshComposer() {
     state_->provider->setVisible(state_->capabilities.modelSelection && !state_->activeProvider.isEmpty());
     state_->provider->setEnabled(models && !state_->activeProvider.isEmpty());
     state_->policy->setEnabled(idle && state_->capabilities.permissionSettings && (state_->currentPolicy.has_value() || state_->hostPolicyKnown) &&
-                               state_->approvalRows.isEmpty() && state_->questionRows.isEmpty());
+                               state_->approvalRows.isEmpty() && state_->prompts.isEmpty());
     if (!state_->policy->isEnabled()) state_->policyOptions->hide();
     state_->model->setVisible(state_->capabilities.modelSelection);
     state_->effort->setVisible(localDraft || (!state_->draftMode && state_->capabilities.modelSelection &&
@@ -545,12 +617,24 @@ void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
 // A transient row follows the actual transcript. It never enters stored or retained history.
 void ConversationSourceView::updateTurnNotice(const QString& failure) {
     const bool executing = failure.isEmpty() && (state_->running || !state_->pendingInput.empty()) &&
-        state_->questionRows.isEmpty() && state_->approvalRows.isEmpty();
+        state_->prompts.isEmpty() && state_->approvalRows.isEmpty();
+    // Several tools can run concurrently. Keep the tool activity until
+    // the last running item on this turn finishes, as in the IM timeline.
+    const bool toolActive = executing && !state_->activeTurn.empty() &&
+        std::any_of(state_->messages.begin(),state_->messages.end(),[this](const auto& entry) {
+            const auto& message = entry.second;
+            return message.turnId == state_->activeTurn &&
+                std::any_of(message.parts.begin(),message.parts.end(),[](const auto& part) {
+                    return part.kind == MaiConversationPartKind::Tool &&
+                           part.toolState == MaiConversationToolState::Running;
+                });
+        });
+    const auto title = toolActive ? tr("正在使用工具") : tr("正在执行");
     const QString key = QStringLiteral("creator-turn-notice");
     if (state_->turnNotice) {
         if (executing) {
             if (auto* line = dynamic_cast<ConversationActivityLine*>(state_->turnNotice.data())) {
-                line->setStart(state_->taskStarted);
+                line->setActivity(title,state_->taskStarted);
                 return;
             }
         }
@@ -559,7 +643,7 @@ void ConversationSourceView::updateTurnNotice(const QString& failure) {
         state_->turnNotice = nullptr;
     }
     if (executing) {
-        auto* line = new ConversationActivityLine(state_->taskStarted);
+        auto* line = new ConversationActivityLine(state_->taskStarted,state_->taskStarted,title);
         line->setObjectName("agentThinkingCard");
         state_->turnNotice = line;
     } else if (!failure.isEmpty()) {
@@ -608,6 +692,10 @@ void ConversationSourceView::applyActivity(const MaiConversationActivity& activi
         state_->activeTurn = activity.turnId;
         state_->running = true;
     } else if (state_->activeTurn.empty() || state_->activeTurn == activity.turnId) {
+        state_->pendingStop.clear();
+        const auto prompts = state_->prompts;
+        for (const auto& question : prompts)
+            if (question.turnId == activity.turnId) closeQuestion(question.questionId);
         state_->running = false;
         if (state_->pendingInput.empty()) state_->taskStarted = 0;
     }
@@ -632,7 +720,97 @@ void ConversationSourceView::setWelcome(QWidget* welcome) {
     state_->welcome = welcome;
     if (welcome) { state_->layers->addWidget(welcome); welcome->hide(); }
 }
-void ConversationSourceView::enableFileReferences() { state_->attach->show(); }
+void ConversationSourceView::enableFileReferences(std::function<bool(const QString&)> canSendImages) {
+    state_->canSendImages = std::move(canSendImages);
+    state_->attach->setAccessibleName(tr("选择图片或工作区文件"));
+    state_->attach->setToolTip(state_->attach->accessibleName());
+    state_->attach->show();
+}
+
+void ConversationSourceView::inputNotice(const QString& message) {
+    state_->status->setText(message);
+    state_->status->setVisible(!message.isEmpty());
+}
+
+void ConversationSourceView::appendImage(const QImage& image) {
+    if (image.isNull()) return inputNotice(tr("无法读取这张图片"));
+    // The native Send command accepts at most ten local images.
+    if (state_->images.size() >= 10) return inputNotice(tr("每次最多发送 10 张图片"));
+    state_->images.append(image);
+    ++state_->imageRevision;
+    inputNotice({});
+    refreshImages();
+    state_->editor->setFocus();
+}
+
+void ConversationSourceView::appendImageFiles(const QStringList& paths) {
+    if (paths.isEmpty() || state_->attach->isHidden() || !state_->prompts.isEmpty()) return;
+    if (paths.size() + state_->images.size() + state_->loadingImages > 10)
+        return inputNotice(tr("每次最多发送 10 张图片"));
+    // Do not read compressed files on the GUI thread. A late result must
+    // never attach itself to the next session, even in the same directory.
+    // A blank draft has no thread binding yet. Track the composer itself
+    // so a pending load can complete there but cannot cross a switch.
+    const auto generation = state_->composerGeneration;
+    state_->loadingImages += paths.size();
+    refreshComposer();
+    inputNotice(tr("正在读取图片…"));
+    auto* watcher = new QFutureWatcher<QList<QImage>>(this);
+    connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,generation,count=paths.size()] {
+        const auto images = watcher->future().takeResult();
+        watcher->deleteLater();
+        if (generation != state_->composerGeneration) return;
+        state_->loadingImages -= count;
+        refreshComposer();
+        if (images.size() != count) return inputNotice(tr("图片读取失败，请检查文件后重新选择"));
+        for (const auto& image : images) appendImage(image);
+    });
+    watcher->setFuture(QtConcurrent::run([paths] {
+        QList<QImage> images;
+        for (const auto& path : paths) {
+            const auto image = desktopReadRasterFile(path).image;
+            if (image.isNull()) return QList<QImage>{};
+            images.append(image);
+        }
+        return images;
+    }));
+}
+
+void ConversationSourceView::refreshImages() {
+    auto* strip = state_->thumbnails;
+    while (strip->count()) {
+        auto* item = strip->takeAt(0);
+        item->widget()->hide();
+        item->widget()->deleteLater();
+        delete item;
+    }
+    for (qsizetype i=0; i<state_->images.size(); ++i) {
+        const auto& image = state_->images.at(i);
+        auto* preview = new QLabel(state_->imageStrip->widget());
+        preview->setObjectName("draftImageThumbnail");
+        preview->setFixedSize(UiZoom::s(76),UiZoom::s(64));
+        preview->setAlignment(Qt::AlignCenter);
+        auto scaled = QPixmap::fromImage(image.scaled(preview->size()*2,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        scaled.setDevicePixelRatio(2);
+        preview->setPixmap(scaled);
+        auto* remove = new QPushButton(QStringLiteral("×"),preview);
+        remove->setObjectName("removeDraftImage");
+        remove->setAccessibleName(tr("移除第 %1 张图片").arg(i+1));
+        remove->setFixedSize(UiZoom::s(20),UiZoom::s(20));
+        remove->move(preview->width()-remove->width(),0);
+        UiZoom::setStyle(remove,QStringLiteral("background:#373737;color:white;border:0;border-radius:10px;"));
+        connect(remove,&QPushButton::clicked,this,[this,i,revision=state_->imageRevision] {
+            if (state_->imageRevision != revision) return;
+            state_->images.removeAt(i);
+            ++state_->imageRevision;
+            refreshImages();
+        });
+        strip->addWidget(preview);
+    }
+    refreshComposer();
+}
+
+
 void ConversationSourceView::appendDraft(const QString& value) {
     if (value.isEmpty() || (!state_->source && !state_->draftMode)) return;
     auto* edit = state_->editor;
@@ -663,18 +841,25 @@ void ConversationSourceView::beginDraft(MaiConversationIdentity owner, const Mai
     state_->editor->setFocus();
 }
 bool ConversationSourceView::isDraft() const { return state_->draftMode; }
-bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty(); }
+bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty() || !state_->images.isEmpty() || state_->loadingImages; }
 void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> source,
                                          MaiConversationIdentity identity, const QString& requestedModel,
                                          const QString& submittedText) {
     if (!state_->draftMode || identity.accountId != state_->scope.identity.accountId ||
         identity.conversationId.empty() || !source) return;
     const auto draft = state_->editor->toPlainText();
+    const auto images = state_->images;
+    const bool unchanged = state_->imageRevision == state_->submittedRevision && !state_->loadingImages;
     state_->draftMode = false; // move, do not duplicate this blank-page draft
     state_->drafts.erase({state_->scope.identity.backendId, state_->scope.identity.accountId, {}});
     setSource(std::move(source), std::move(identity));
     state_->editor->setPlainText(draft);
-    if (!submittedText.isEmpty() && draft == submittedText) {
+    state_->images = images;
+    refreshImages();
+    if ((!submittedText.isEmpty() || (!submittedText.isNull() && !images.isEmpty())) &&
+        draft == submittedText && unchanged) {
+        state_->firstSubmission = true;
+        state_->submittedRevision = state_->imageRevision;
         state_->firstText = submittedText;
         state_->firstModel = requestedModel;
     }
@@ -685,9 +870,25 @@ void ConversationSourceView::detachSource() {
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
 void ConversationSourceView::closeBinding() {
+    ++state_->composerGeneration;
+    if (!state_->prompts.isEmpty()) {
+        state_->editor->setPlainText(state_->savedDraft);
+        for (const auto& q : state_->prompts)
+            for (size_t i = 0; i < q.fields.size(); ++i)
+                removeMessage("question/" + q.questionId + "/" + std::to_string(i));
+    }
+    state_->prompts.clear();
+    state_->answers.clear();
+    state_->pendingAnswer.clear();
+    state_->pendingStop.clear();
+    state_->editor->setReadOnly(false);
+    state_->secret->clear();
+    state_->secret->hide();
+    state_->editor->show();
+    state_->editor->setPlaceholderText(state_->placeholder);
     if (state_->draftMode) {
         const auto& id = state_->scope.identity;
-        state_->drafts[{id.backendId, id.accountId, {}}] = state_->editor->toPlainText();
+        state_->drafts[{id.backendId, id.accountId, {}}] = {state_->editor->toPlainText(),state_->images};
     }
     state_->draftMode = false;
     state_->firstText.clear();
@@ -704,22 +905,25 @@ void ConversationSourceView::closeBinding() {
     if (state_->source) {
         const auto& identity = state_->scope.identity;
         state_->drafts[{identity.backendId, identity.accountId, identity.conversationId}] =
-            state_->editor->toPlainText();
+            {state_->editor->toPlainText(),state_->images};
         while (state_->drafts.size() > 8) state_->drafts.erase(state_->drafts.begin());
     }
     if (state_->turnNotice) {
         state_->timeline->removeItem("creator-turn-notice");
         state_->turnNotice = nullptr;
     }
+    ++state_->imageRevision;
+    state_->submittedRevision = state_->imageRevision;
+    state_->sentImages.clear();
+    state_->firstSubmission = false;
+    state_->loadingImages = 0;
+    state_->images.clear();
+    refreshImages();
     state_->historyTrigger->reset();
     state_->history.reset();
     state_->binding.invalidate();
     if (state_->source) state_->source->close();
     state_->source.reset();
-    for (const auto& row : state_->questionRows)
-        if (row) delete row;
-    state_->questionRows.clear();
-    state_->pendingQuestions.clear();
     const auto approvals = state_->approvalRows.keys();
     for (const auto& id : approvals) closeApproval(bytes(id));
     state_->pendingApprovals.clear();
@@ -795,10 +999,6 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->groups.clear();
     state_->toolRequests.clear();
     state_->liveMessages.clear();
-    for (const auto& row : state_->questionRows)
-        if (row) delete row;
-    state_->questionRows.clear();
-    state_->pendingQuestions.clear();
     state_->cursor.clear();
     state_->hasMore = false;
     state_->remainder.clear();
@@ -842,7 +1042,10 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->scope = state_->binding.activate(std::move(identity));
     state_->source = std::move(source);
     const auto& selected = state_->scope.identity;
-    state_->editor->setPlainText(state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}]);
+    const auto draft = state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}];
+    state_->editor->setPlainText(draft.text);
+    state_->images = draft.images;
+    refreshImages();
     if (!state_->source) return;
     state_->restoringHistory = false;
     if (requested) {
@@ -902,20 +1105,33 @@ std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
 void ConversationSourceView::sendText() {
     if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
         return;
+    if (!state_->prompts.isEmpty()) return answerQuestion();
+    if (state_->loadingImages) return;
+    state_->firstSubmission = false;
+    const auto model = text(state_->modelState.modelId);
+    if (!state_->images.isEmpty() && state_->canSendImages && !state_->canSendImages(model))
+        return inputNotice(tr("当前模型仅支持文字，请切换到支持图片的模型"));
     if (state_->draftMode) {
-        const auto draft = state_->editor->toPlainText();
-        if (!draft.trimmed().isEmpty()) emit draftRequested(text(state_->modelState.modelId), draft);
+        auto draft = state_->editor->toPlainText();
+        if (draft.isNull()) draft = QStringLiteral("");
+        state_->submittedRevision = state_->imageRevision;
+        if (!draft.trimmed().isEmpty() || !state_->images.isEmpty()) emit draftRequested(model, draft);
         return;
     }
     state_->firstText.clear();
     if (!state_->source || !state_->capabilities.send || !state_->pendingInput.empty() ||
         !state_->pendingModel.empty() || !state_->pendingPolicy.empty()) return;
     const auto value = state_->editor->toPlainText();
-    if (value.trimmed().isEmpty()) return;
+    if (value.trimmed().isEmpty() && state_->images.isEmpty()) return;
+    auto* receiver = dynamic_cast<ConversationImageInput*>(state_->source.get());
+    if (!state_->images.isEmpty() && !receiver) return inputNotice(tr("此会话暂不支持图片"));
+    state_->submittedRevision = state_->imageRevision;
     state_->pendingInput = bytes(QUuid::createUuid().toString(QUuid::WithoutBraces));
     state_->pendingInputTurn.clear();
     state_->terminalBeforeBinding.clear();
     state_->pendingDraft = value;
+    state_->sentImages.clear();
+    for (const auto& image : std::as_const(state_->images)) state_->sentImages.append(image.cacheKey());
     if (!state_->running) {
         state_->taskStarted = QDateTime::currentMSecsSinceEpoch();
     }
@@ -927,7 +1143,13 @@ void ConversationSourceView::sendText() {
     state_->status->clear();
     state_->status->hide();
     refreshComposer();
-    state_->source->dispatch({state_->scope, state_->pendingInput, MaiConversationSend{bytes(value), {}, {}}});
+    // Native history exposes text only. Keep a readable image indicator
+    // without passing a private path in the message text.
+    const auto body = state_->images.isEmpty() ? value :
+        tr("[图片 × %1]").arg(state_->images.size()) + (value.isEmpty() ? QString() : "\n" + value);
+    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(body),{}, {}}};
+    if (state_->images.isEmpty()) state_->source->dispatch(std::move(command));
+    else receiver->dispatchImages(std::move(command),state_->images);
 }
 void ConversationSourceView::upsert(const MaiConversationMessage& message, bool fromHistory, bool deferTool) {
     // A store read can finish after a newer live event. History fills missing
@@ -1110,7 +1332,7 @@ void ConversationSourceView::setClearingThread(const QString& thread) {
 bool ConversationSourceView::canClearHistory() const {
     return state_->clearingThread.isEmpty() && !state_->catalog.empty() && state_->source && !state_->draftMode && !state_->running &&
            state_->capabilities.send && state_->pendingInput.empty() && state_->pendingModel.empty() &&
-           state_->pendingPolicy.empty() && state_->approvalRows.isEmpty() && state_->questionRows.isEmpty() &&
+           state_->pendingPolicy.empty() && state_->approvalRows.isEmpty() && state_->prompts.isEmpty() &&
            !state_->order.isEmpty();
 }
 
@@ -1391,7 +1613,7 @@ void ConversationSourceView::closeApproval(const std::string& id) {
 }
 void ConversationSourceView::refreshLiveControls() {
     refreshComposer();
-    state_->controls->setVisible(!state_->questionRows.isEmpty() || !state_->standaloneApprovals.isEmpty());
+    state_->controls->setVisible(!state_->standaloneApprovals.isEmpty());
 }
 void ConversationSourceView::showApproval(const MaiConversationApproval& approval) {
     if (!state_->capabilities.approvals) return;
@@ -1454,70 +1676,101 @@ void ConversationSourceView::showApproval(const MaiConversationApproval& approva
     refreshLiveControls();
 }
 void ConversationSourceView::showQuestion(const MaiConversationQuestion& question) {
-    if (!state_->capabilities.questions) return;
-    const auto id = text(question.questionId);
-    if (state_->questionRows.value(id)) return;
-    auto* box = new QGroupBox(tr("需要你的回答"), this);
-    auto* form = new QVBoxLayout(box);
-    struct Input {
-        QPointer<QComboBox> choices;
-        QPointer<QLineEdit> text;
-    };
-    auto inputs = std::make_shared<QVector<Input>>();
-    for (const auto& field : question.fields) {
-        auto* label = new QLabel(text(field.prompt), box);
-        label->setWordWrap(true);
-        label->setTextFormat(Qt::PlainText);
-        form->addWidget(label);
-        Input input;
-        if (!field.options.empty()) {
-            input.choices = new QComboBox(box);
-            for (const auto& option : field.options) {
-                input.choices->addItem(text(option.label));
-                input.choices->setItemData(input.choices->count() - 1, text(option.description), Qt::ToolTipRole);
-            }
-            if (field.allowOther) input.choices->addItem(tr("其他"));
-            form->addWidget(input.choices);
-        }
-        if (field.options.empty() || field.allowOther) {
-            input.text = new QLineEdit(box);
-            if (field.secret) input.text->setEchoMode(QLineEdit::Password);
-            form->addWidget(input.text);
-            if (input.choices) {
-                input.text->setEnabled(false);
-                const auto otherIndex = int(field.options.size());
-                connect(input.choices, &QComboBox::currentIndexChanged, input.text,
-                        [editor = input.text, otherIndex](int index) {
-                            if (editor) editor->setEnabled(index == otherIndex);
-                        });
-            }
-        }
-        inputs->push_back(input);
-    }
-    auto* answer = new QPushButton(tr("提交回答"), box);
-    form->addWidget(answer);
-    const auto scope = state_->scope;
-    connect(answer, &QPushButton::clicked, this, [this, scope, question, inputs, answer] {
-        if (!state_->binding.accepts(scope) || !state_->questionRows.value(text(question.questionId))) return;
-        MaiConversationQuestionAnswer response;
-        response.questionId = question.questionId;
-        for (const auto& input : *inputs) {
-            const auto value = input.text && input.text->isEnabled() ? input.text->text()
-                               : input.choices                       ? input.choices->currentText()
-                                                                     : QString();
-            response.answers.push_back({bytes(value)});
-        }
-        answer->setEnabled(false);
-        const auto request = dispatch(std::move(response));
-        if (!request.empty())
-            state_->pendingQuestions.insert(text(request), answer);
-        else
-            answer->setEnabled(true);
-    });
-    state_->questionRows.insert(id, box);
-    state_->questions->addWidget(box);
-    refreshLiveControls();
+    if (!state_->capabilities.questions || question.questionId.empty() || question.fields.empty()) return;
+    for (const auto& live : state_->prompts)
+        if (live.questionId == question.questionId) return;
+    state_->prompts.append(question);
+    if (state_->prompts.size() != 1) return;
+    state_->savedDraft = state_->editor->toPlainText();
+    presentQuestion();
 }
+
+void ConversationSourceView::questionLine(const QString& value, bool outgoing) {
+    // Presentation-only lines. The original question ID is sent separately
+    // and the reply never starts a second user turn.
+    MaiConversationMessage line;
+    line.id = std::string(outgoing ? "reply/" : "question/") +
+        state_->prompts.front().questionId + "/" + std::to_string(state_->answers.size());
+    if (outgoing) {
+        line.role = MaiConversationRole::User;
+        line.direction = MaiConversationDirection::Outgoing;
+        line.delivery = MaiConversationDelivery::Sent;
+    }
+    line.createdMillis = line.completedMillis = QDateTime::currentMSecsSinceEpoch();
+    line.parts.push_back({line.id, MaiConversationPartKind::Text, bytes(value)});
+    upsert(line);
+}
+
+void ConversationSourceView::presentQuestion() {
+    const auto& field = state_->prompts.front().fields.at(state_->answers.size());
+    QString body = text(field.prompt);
+    for (size_t i = 0; i < field.options.size(); ++i) {
+        const auto& option = field.options[i];
+        body += QStringLiteral("\n\n%1. %2").arg(i + 1).arg(text(option.label));
+        if (!option.description.empty()) body += QStringLiteral(" — ") + text(option.description);
+    }
+    questionLine(body, false);
+    state_->editor->clear();
+    state_->editor->setPlaceholderText(field.options.empty() ? tr("输入回答…") : tr("输入回答或选项编号…"));
+    state_->editor->setVisible(!field.secret);
+    state_->secret->clear();
+    state_->secret->setVisible(field.secret);
+    state_->secret->setEnabled(true);
+    if (field.secret) state_->secret->setFocus();
+    else state_->editor->setFocus();
+    refreshLiveControls();
+    updateTurnNotice();
+    state_->timeline->scrollToBottom();
+}
+
+void ConversationSourceView::answerQuestion() {
+    if (state_->prompts.isEmpty() || !state_->pendingAnswer.empty() || !state_->source ||
+        !state_->capabilities.questions) return;
+    const auto& question = state_->prompts.front();
+    const auto& field = question.fields.at(state_->answers.size());
+    auto value = field.secret ? state_->secret->text() : state_->editor->toPlainText().trimmed();
+    if (value.isEmpty()) return;
+    bool number = false;
+    const unsigned index = value.toUInt(&number);
+    if (!field.secret && number && index && index <= field.options.size())
+        value = text(field.options[index - 1].label);
+    state_->status->clear();
+    state_->status->hide();
+    if (state_->answers.size() + 1 < question.fields.size()) {
+        if (!field.secret) questionLine(value, true);
+        state_->answers.push_back({bytes(value)});
+        return presentQuestion();
+    }
+    MaiConversationQuestionAnswer response{question.questionId, state_->answers};
+    response.answers.push_back({bytes(value)});
+    state_->pendingAnswer = dispatch(std::move(response));
+    state_->editor->setReadOnly(true);
+    state_->secret->setEnabled(false);
+    refreshComposer();
+}
+
+void ConversationSourceView::closeQuestion(const std::string& id) {
+    for (qsizetype i = 0; i < state_->prompts.size(); ++i) {
+        if (state_->prompts.at(i).questionId != id) continue;
+        if (i) { state_->prompts.removeAt(i); return; }
+        if (!state_->pendingAnswer.empty() && state_->secret->isHidden())
+            questionLine(state_->editor->toPlainText(), true);
+        state_->prompts.removeFirst();
+        state_->answers.clear();
+        state_->pendingAnswer.clear();
+        state_->editor->setReadOnly(false);
+        if (!state_->prompts.isEmpty()) return presentQuestion();
+        state_->secret->clear();
+        state_->secret->hide();
+        state_->editor->show();
+        state_->editor->setPlaceholderText(state_->placeholder);
+        state_->editor->setPlainText(std::exchange(state_->savedDraft, QString()));
+        state_->editor->moveCursor(QTextCursor::End);
+        refreshLiveControls();
+        return;
+    }
+}
+
 void ConversationSourceView::readOlder() {
     if (!state_->source || !state_->pendingHistory.empty() || !state_->capabilities.history) return;
     if (state_->remainder.empty()) {
@@ -1612,8 +1865,8 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         showModelState(*model);
         // Only an unchanged, explicitly submitted draft can cross the asynchronous
         // create boundary, and only after its original model has been confirmed.
-        if (!state_->firstText.isEmpty()) {
-            const bool submit = state_->firstText == state_->editor->toPlainText() &&
+        if (std::exchange(state_->firstSubmission,false)) {
+            const bool submit = state_->submittedRevision == state_->imageRevision && state_->firstText == state_->editor->toPlainText() &&
                 state_->firstModel == text(model->modelId) && state_->capabilities.send && !state_->running;
             state_->firstText.clear();
             if (submit) sendText();
@@ -1642,8 +1895,10 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         refreshComposer();
     } else if (const auto* message = std::get_if<MaiConversationMessage>(&event.body)) {
         upsert(*message);
+        if (state_->running && message->turnId == state_->activeTurn) updateTurnNotice();
     } else if (const auto* removed = std::get_if<MaiConversationMessageRemoved>(&event.body)) {
         removeMessage(removed->messageId);
+        if (state_->running) updateTurnNotice();
     } else if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
         state_->timeline->beginBatchUpdates();
         for (const auto& id : snapshot->removedMessageIds) removeMessage(id);
@@ -1715,7 +1970,19 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         return;
     } else if (const auto* receipt = std::get_if<MaiConversationInputReceipt>(&event.body)) {
         if (!state_->pendingInput.empty() && receipt->requestId == state_->pendingInput) {
-            if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
+            if (state_->prompts.isEmpty()) {
+                if (state_->editor->toPlainText() == state_->pendingDraft) state_->editor->clear();
+            } else if (state_->savedDraft == state_->pendingDraft) state_->savedDraft.clear();
+            // A new paste while waiting for the receipt belongs to the next
+            // draft. Remove only the images included in this submission.
+            if (!state_->sentImages.isEmpty()) {
+                state_->images.removeIf([this](const QImage& image) {
+                    return state_->sentImages.removeOne(image.cacheKey());
+                });
+                state_->sentImages.clear();
+                ++state_->imageRevision;
+                refreshImages();
+            }
             state_->pendingInput.clear();
             state_->status->clear();
             state_->status->hide();
@@ -1729,13 +1996,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
     } else if (const auto* question = std::get_if<MaiConversationQuestion>(&event.body)) {
         showQuestion(*question);
     } else if (const auto* closed = std::get_if<MaiConversationQuestionRemoved>(&event.body)) {
-        if (auto row = state_->questionRows.take(text(closed->questionId))) delete row;
-        for (auto it = state_->pendingQuestions.begin(); it != state_->pendingQuestions.end();)
-            if (!it.value())
-                it = state_->pendingQuestions.erase(it);
-            else
-                ++it;
-        refreshLiveControls();
+        closeQuestion(closed->questionId);
     } else if (const auto* outcome = std::get_if<MaiConversationTurnOutcome>(&event.body)) {
         // A terminal event without a user item releases only its own submission.
         // Leave the editor untouched: there is no receipt proving it was stored.
@@ -1756,6 +2017,17 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         emit turnFinished();
         return;
     } else if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body)) {
+        // Runtime events fan out to every subscriber on the thread. A
+        // failed background read or another client's action is not a failed
+        // composer submission. Keep terminal and resync errors authoritative.
+        const auto& request = failure->requestId;
+        const bool resync = failure->code == "source_resync_required";
+        if (!resync && !request.empty() && request != state_->pendingInput &&
+            request != state_->pendingModel && request != state_->pendingPolicy &&
+            request != state_->pendingHistory && request != state_->pendingAnswer &&
+            request != state_->pendingStop && !state_->pendingApprovals.contains(text(request)) &&
+            !state_->toolRequests.contains(text(request))) return;
+        state_->firstSubmission = false;
         state_->firstText.clear();
         if (failure->requestId.empty() && state_->running && failure->code != "source_resync_required") {
             // A later untyped event must not erase a specific rejection for this turn.
@@ -1768,7 +2040,12 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->pendingPolicy.clear();
             refreshComposer();
         }
-        if (!state_->pendingModel.empty() && state_->pendingModel == failure->requestId) {
+        const bool modelFailed = !request.empty() && request == state_->pendingModel;
+        const bool stopFailed = !request.empty() && request == state_->pendingStop;
+        const bool historyFailed = !request.empty() && request == state_->pendingHistory;
+        const bool detailFailed = state_->toolRequests.contains(text(request));
+        if (stopFailed) state_->pendingStop.clear();
+        if (modelFailed) {
             state_->pendingModel.clear();
             showModelState(state_->modelState);
         }
@@ -1798,7 +2075,13 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->older->setEnabled(true);
             state_->older->show();
         }
-        if (auto answer = state_->pendingQuestions.take(text(failure->requestId))) answer->setEnabled(true);
+        const bool answerFailed = !request.empty() && request == state_->pendingAnswer;
+        if (answerFailed) {
+            state_->pendingAnswer.clear();
+            state_->editor->setReadOnly(false);
+            state_->secret->setEnabled(true);
+            refreshComposer();
+        }
         if (failure->code == "source_resync_required") {
             state_->pendingInput.clear();
             state_->capabilities.send = false;
@@ -1809,12 +2092,28 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
             state_->stop->setEnabled(state_->capabilities.interrupt);
             state_->stop->setVisible(state_->capabilities.interrupt);
         }
-        if (failure->requestId == state_->pendingInput) {
+        const bool inputFailed = !request.empty() && request == state_->pendingInput;
+        if (inputFailed) {
             state_->pendingInput.clear();
             refreshComposer();
         }
-        updateTurnNotice();
-        state_->status->setText(policyFailed ? tr("权限未能切换，请检查会话状态或策略限制") : tr("操作未完成，请重试"));
+        if (resync) {
+            if (state_->turnNotice) {
+                state_->timeline->removeItem("creator-turn-notice");
+                state_->turnNotice = nullptr;
+            }
+        } else updateTurnNotice();
+        state_->status->setText(failure->code == "image_unavailable" ? tr("无法保存图片，请检查会话工作目录") :
+                                failure->code == "image_cancelled" ? tr("已取消图片发送") :
+                                resync ? tr("会话同步中断，请重新打开对话") :
+                                answerFailed ? tr("回答未提交，请重试") :
+                                inputFailed ? tr("消息未发送，请重试") :
+                                policyFailed ? tr("权限未能切换，请检查会话状态或策略限制") :
+                                modelFailed ? tr("模型设置未生效，请重试") :
+                                stopFailed ? tr("未能停止当前任务") :
+                                historyFailed ? tr("未能载入历史消息") :
+                                detailFailed ? tr("未能读取工具详情") :
+                                !approval.isEmpty() ? tr("审批未提交，请重试") : tr("会话状态异常，请重新打开对话"));
         state_->status->show();
         if (state_->welcome) state_->welcome->hide();
         emit sourceError(text(failure->code));
@@ -1833,7 +2132,7 @@ void ConversationSourceView::receive(MaiConversationEvent event) {
         refreshToolGroups();
     if (state_->welcome) {
         const bool empty = !state_->turnNotice && state_->capabilities.send && state_->pendingInput.empty() && state_->rows.isEmpty() && !state_->running && state_->pendingHistory.empty() &&
-            state_->questionRows.isEmpty() && state_->approvalRows.isEmpty() && state_->status->text().isEmpty();
+            state_->prompts.isEmpty() && state_->approvalRows.isEmpty() && state_->status->text().isEmpty();
         state_->welcome->setVisible(empty);
         if (empty) state_->welcome->raise();
     }

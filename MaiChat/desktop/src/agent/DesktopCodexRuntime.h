@@ -8,12 +8,26 @@
 #include <cstdint>
 #include <memory>
 #include <map>
+#include <deque>
 #include <string>
 
 #include "MaiCodexCredentialBridge.h"
 #include <CodexAgent/Runtime.h>
 
 struct MaiConversationSend;
+
+// Slice work into turns of the event loop. These are scheduling hints:
+// all remaining events stay queued and one large event always makes progress.
+inline std::vector<QByteArray> takeCodexBatch(std::deque<QByteArray>& pending, std::size_t& bytes) {
+    std::vector<QByteArray> result;
+    const auto before = bytes;
+    while (!pending.empty() && result.size() < 64 && before - bytes < 256 * 1024) {
+        bytes -= std::size_t(pending.front().size());
+        result.emplace_back(std::move(pending.front()));
+        pending.pop_front();
+    }
+    return result;
+}
 
 // Desktop module loading belongs on an existing I/O worker. The loaded module
 // keeps the native code resident until all borrowed callback contexts retire.

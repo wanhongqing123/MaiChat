@@ -27,6 +27,28 @@ The standalone CMake build exercises queued stale callbacks and a real source
 message containing text/tool/media/quote fragments. Native UI, backend runtime
 and cross-platform acceptance remain separate controls.
 
+## Desktop Creator
+
+The embedded Codex backend requests `completed_agent_messages_only`. Assistant
+commentary and final text arrive on individual completed items. Tool items keep
+their own start and finish states. Turns supply activity, cancellation and
+completion without resending the answer. Reopening a thread uses its snapshot
+and ordinary history. The desktop MaiAgent panel displays committed text parts.
+The separate external CLI connector keeps its own transport.
+
+The desktop C++ queues retain pending events across slow UI iterations.
+Projection work is batched in order. A batch size affects scheduling only.
+Native per-command validation and failure reporting remain in effect.
+
+Only live question events redirect the composer to an answer. Text history
+has no request authority. Masked fields stay outside ordinary drafts. Local
+image input uses owned pixels and a session workspace verified by the host.
+The model must accept images. Upon submission the host makes a local PNG
+under `.maichat/session-attachments` and passes it as native LocalImage.
+The native model request can include a generated local image reference.
+Text history shows the image count. The original clipboard path is never
+accepted as an attachment ID.
+
 ## Multiple clients on one session
 
 `MaiConversationSession` opens its source once and issues a separate

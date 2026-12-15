@@ -5123,9 +5123,12 @@ void MainWindow::rebuildAgentPage() {
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
-  // A native text prompt can name files already in its own workspace.
-  // Never grant a new root or silently copy an arbitrary local path.
-  codexPanel_->enableFileReferences();
+  // Image pixels are attached to the active session only on Send. Ordinary
+  // file references remain relative to its existing workspace.
+  codexPanel_->enableFileReferences([](const QString& model) {
+    const auto info = maiCloudModelInfo(model.toStdString());
+    return !info || info->supportsImages;
+  });
   codexPanel_->setLocalCatalog(desktopCreatorModels().choices);
   connect(codexPanel_, &ConversationSourceView::newProviderRequested, agentPanelStack_,
           [this](const QString& model) {
@@ -5180,12 +5183,16 @@ void MainWindow::rebuildAgentPage() {
         : codexBackend_ ? codexBackend_->workspaceFor(QString::fromStdString(source.conversationId)) : QString();
     const auto root = QFileInfo(workspace.isEmpty() ? QDir(accountAgentDirectory(owner)).filePath("Workspace")
                                                    : workspace).canonicalFilePath();
-    if (root.isEmpty()) return;
-    const auto path = QFileDialog::getOpenFileName(this, tr("选择工作区文件"), root);
-    if (!guard || !panel || path.isEmpty() || accountDisconnectPending_ || generation != agentControllerGeneration_ ||
+    const auto paths = QFileDialog::getOpenFileNames(this, tr("选择图片或工作区文件"), root);
+    if (!guard || !panel || paths.isEmpty() || accountDisconnectPending_ || generation != agentControllerGeneration_ ||
         app_.chatState().ownerUserId() != owner || panel->identity().conversationId != source.conversationId ||
         agentPanelStack_->currentWidget() != panel.data()) return;
-    const auto file = QFileInfo(path).canonicalFilePath();
+    if (paths.size() > 1 || desktopInspectRasterFile(paths.first()).width > 0) {
+      panel->appendImageFiles(paths);
+      return;
+    }
+    if (root.isEmpty()) return;
+    const auto file = QFileInfo(paths.first()).canonicalFilePath();
     const auto relative = QDir(root).relativeFilePath(file);
     if (!QFileInfo(file).isFile() || QDir::isAbsolutePath(relative) || relative.startsWith("../") ||
         relative.contains('\n') || relative.contains('\r')) {

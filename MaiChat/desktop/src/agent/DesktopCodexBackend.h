@@ -98,6 +98,7 @@ private:
     bool dispatchSessionAction();
     void enqueue(const QByteArray& event);
     void parseNext();
+    static Metadata decodeMetadata(const QByteArray& event, bool sync, const QString& account);
     void apply(Metadata metadata);
     void fail(const QString& code);
     struct ToolJob {
