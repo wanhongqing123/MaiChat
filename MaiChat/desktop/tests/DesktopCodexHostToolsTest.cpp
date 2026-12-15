@@ -3,7 +3,7 @@
 #include "agent/DesktopSessionAttachments.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/DesktopCodexBackend.h"
-#include "agent/DesktopCodexImBridge.h"
+#include "MaiChatTools/DesktopRemoteSessionTools.h"
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
 #include <QPushButton>
@@ -402,7 +402,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
     for (const auto* name : {"session_status", "session_list", "session_history", "session_create"})
         QTest::newRow(name) << QString::fromLatin1(name) << "session";
     for (const auto* name : {"session_delete","session_send_input","session_set_workspace",
-                             "maichat_session_im_binding", "maichat_remote_session_list", "maichat_remote_session_create",
+                             "maichat_remote_session_list", "maichat_remote_session_create",
                              "maichat_remote_session_delete", "maichat_remote_session_set_workspace",
                              "maichat_session_task_create", "maichat_session_task_list",
                              "maichat_session_task_update", "maichat_session_task_cancel", "maichat_session_attachment_open"})
@@ -498,10 +498,6 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     if (tool == "maichat_session_task_list") expected = "tasks";
     if (tool == "maichat_session_task_cancel") expected = "canceled";
     if (tool == "maichat_session_task_update") expected = "Updated task";
-    if (tool == "maichat_session_im_binding") {
-        args = {{"action","bind"},{"peer_id","owned-peer"}};
-        expected = "bound";
-    }
     if (tool == "maichat_session_task_create") {
         args = {{"title","Owned future task"},{"instruction","Owned scheduled content"},
                 {"execute_at",QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate)}};
@@ -568,7 +564,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             }
             hostNames.insert(name);
         }
-        if (management && (!sessionFunctions.contains(tool) || sessionFunctions.size() != 18))
+        if (sessionFunctions.contains("maichat_session_im_binding")) correct.store(false);
+        if (management && (!sessionFunctions.contains(tool) || sessionFunctions.size() != 17))
             correct.store(false);
         if (!renameDeclared || hostNames.size() != 14 || hostNames.contains("maichat_broadcast_text")) correct.store(false);
         const int index = requests.fetch_add(1);
@@ -643,6 +640,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                       {"model", QJsonObject{{"id", "owned-host-model"},
                                             {"wire_api", "responses"},
                                             {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)}}}};
+    if (management) config.sessionTools = std::make_shared<MaiToolRegistry>();
     auto backend = std::make_unique<DesktopCodexBackend>(config);
     const auto cleanup = qScopeGuard([&] {
         backend.reset();
@@ -676,9 +674,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             done({{"login_session_id","owned-login"}}, {});
         }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
     receiver = &localSync;
-    DesktopCodexImBridge* bindings = nullptr;
     if (management) {
-        bindings = new DesktopCodexImBridge(*fixture.app, *backend, [&] { return &localSync; });
+        registerDesktopRemoteSessionTools(*config.sessionTools, backend.get(), [&] { return &localSync; });
         localSync.setCodexBackend(backend.get());
         localSync.start();
         localSync.connectionReady();
@@ -1080,7 +1077,6 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QString other;
     if (management) {
         QTRY_VERIFY(!backend->sessions().empty());
-        if (tool == "maichat_session_im_binding") args.insert("session_id",thread);
         if (tool.startsWith("maichat_remote_session_")) {
             const QJsonObject device{{"device_slot","windows"},{"device_name","Owned Windows"},
                 {"device_id","desktop-owned"},{"login_session_id","owned-desktop-login"},{"online",true}};
@@ -1263,28 +1259,6 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             QTRY_COMPARE(QFileInfo(backend->workspaceFor(target)).canonicalFilePath(), expectedPath);
         }
         if (tool == "session_send_input") QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 10000);
-        if (tool == "maichat_session_im_binding") {
-            QCOMPARE(bindings->boundSession("owned-peer"), thread);
-            RemoteIMMessage msg;
-            msg.fromUserId = "owned-peer";
-            msg.toUserId = "owned-owner";
-            msg.text = "Owned incoming";
-            msg.origin = RemoteIMMessageOrigin::Machine;
-            emit fixture.fake->liveMessagesReceived({msg});
-            QTest::qWait(120);
-            QCOMPARE(requests.load(), 2);
-            msg.id = "owned-human";
-            msg.origin = RemoteIMMessageOrigin::Human;
-            emit fixture.fake->liveMessagesReceived({msg});
-            QTRY_COMPARE_WITH_TIMEOUT(requests.load(), 3, 10000);
-            QTRY_COMPARE_WITH_TIMEOUT(fixture.fake->lastText(), QString("owned-host-finished"), 10000);
-            bindings->unbind("owned-peer");
-            QVERIFY(bindings->bindings().isEmpty());
-            msg.id = "after-unbind";
-            emit fixture.fake->liveMessagesReceived({msg});
-            QTest::qWait(150);
-            QCOMPARE(requests.load(), 3);
-        }
         localSync.setCodexBackend(nullptr);
     }
     if (tool == "session_create") {

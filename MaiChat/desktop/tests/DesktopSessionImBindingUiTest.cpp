@@ -20,7 +20,6 @@
 #include <memory>
 
 #include "agent/AgentController.h"
-#include "agent/DesktopSessionImBridge.h"
 #include "agent/AgentChatPanel.h"
 #include "app/RemoteIMApplication.h"
 #include "im/FakeRemoteIMClient.h"
@@ -88,7 +87,8 @@ private slots:
             f.show();
             QVERIFY(QTest::qWaitForWindowExposed(f.window.get()));
             QVERIFY(!f.window->findChild<AgentController*>());
-            QVERIFY(!f.window->findChild<DesktopSessionImBridge*>());
+            for (auto* object : f.window->findChildren<QObject*>())
+                QVERIFY(!object->inherits("DesktopSessionImBridge"));
             QVERIFY(!f.window->findChild<QPushButton*>("composerSessionBindingButton"));
             auto* editor = f.window->findChild<QTextEdit*>("messageEditor");
             QVERIFY(editor);

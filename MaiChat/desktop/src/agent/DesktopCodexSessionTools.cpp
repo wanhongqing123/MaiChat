@@ -69,8 +69,6 @@ void DesktopCodexBackend::appendSessionTools(std::vector<MaiSharedToolSpec>& fun
                 spec.description =
                     "Send user-requested text to another local root from session_list. A user_message_id confirms "
                     "acceptance only. Keep request_id unchanged on retry. Only recent receipts in this login are cached.";
-            } else if (name == "maichat_session_im_binding") {
-                spec.description += " Desktop bindings forward new friend text only and expire on disconnect.";
             }
             const auto* tool = registry.findForModel(spec.name);
             if (!tool) continue;
@@ -79,7 +77,12 @@ void DesktopCodexBackend::appendSessionTools(std::vector<MaiSharedToolSpec>& fun
         }
     };
     append(definitions);
-    if (configuration_.sessionTools) append(*configuration_.sessionTools);
+    if (configuration_.sessionTools) {
+        // Attachment access is scoped to the calling session and account.
+        configuration_.sharedTools->addProxies(
+            *configuration_.sessionTools, [](const std::string& name) { return name == "maichat_session_attachment_open"; });
+        append(*configuration_.sessionTools);
+    }
 }
 
 void DesktopCodexBackend::finishSessionTool(const QString& id, const QJsonObject& result, const QString& error) {
@@ -139,20 +142,6 @@ bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_
         finishSessionTool(id, {}, "No confirmed session result. Inspect the target before retrying.");
     });
     if (task || platform) {
-        // A cold binding must see the original workspace and reuse its
-        // owner, without navigating to the conversation or synthesizing IDs.
-        if (name == "maichat_session_im_binding" && args["action"] == "bind") {
-            const auto target = args["session_id"].toString();
-            if (std::none_of(sessions_.begin(), sessions_.end(),
-                             [&](const auto& row) { return row.id == target.toStdString(); }))
-                return reject("Binding target is not a local root");
-            if (!workspaces_.contains(target)) {
-                job->target = target;
-                job->bindingContext = context;
-                dispatchSessionTool(id, job, {{"command", "resume"}});
-                return true;
-            }
-        }
         executeSessionOperation(id, job, context);
         return true;
     }
@@ -368,13 +357,6 @@ void DesktopCodexBackend::sessionMetadata(const Metadata& value) {
         }
         if (thread != job->target) return;
         if (value.kind == "session_started") {
-            if (job->bindingContext) {
-                const auto context = *job->bindingContext;
-                job->bindingContext.reset();
-                job->request.clear();
-                // Resuming a cold target cannot grant permission to the original call.
-                return executeSessionOperation(id, job, context);
-            }
             if (job->operation == "session_send_input")
                 return dispatchSessionTool(id, job, {{"command", "send"}, {"text", args["text"]}});
             if (job->operation == "session_delete")

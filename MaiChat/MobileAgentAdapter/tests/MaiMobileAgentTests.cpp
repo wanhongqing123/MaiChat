@@ -6,6 +6,8 @@
 #include "MaiFileSystem.h"
 #include "MaiIdGenerator.h"
 #include "MaiMobileAgent.h"
+#include "MaiAgent.h"
+#include "MaiMobileSessionIM.h"
 #include "MaiResponsesFixture.h"
 #include "MaiMobileHostTools.h"
 #include "MaiImageFilter.h"
@@ -1364,102 +1366,35 @@ static void toolOutputRegistrationContract() {
     std::puts("PASS: Mobile configure advertises tool_output_read; Runner reads same-session saved output");
 }
 
-// 按真实调用顺序检查输入和可观察结果，失败时保留定位所需的上下文。
-// 真正经过 C ABI 的无模型调用合同；只用自有内存 SQLite 和临时工作目录。
-// 入站仅入队，立即 takeover 后再 pump，不能连到 dummy 模型地址或发真实 IM。
+// A stale client cannot restore a binding or deliver a message after upgrade.
 static void sessionIMCabiContract() {
     const auto workspace = MaiFileSystem::temporaryDirectory().append(
         MaiFilePath::fromUtf8(MaiIdGenerator::generate("mobile_session_im_cabi_")));
     CHECK(!MaiFileSystem::createDirectories(workspace));
-    const std::string historyPath = workspace.append(MaiFilePath::fromUtf8("owned-im.db")).toUtf8();
-    sqlite3* history = nullptr;
-    CHECK(sqlite3_open(historyPath.c_str(), &history) == SQLITE_OK);
-    CHECK(sqlite3_exec(history,
-        "PRAGMA journal_mode=WAL; CREATE TABLE messages(id TEXT PRIMARY KEY,from_user TEXT,to_user TEXT,"
-        "peer TEXT,direction INTEGER,status INTEGER,text TEXT,created_at INTEGER,"
-        "caption_above INTEGER DEFAULT 0,has_image INTEGER DEFAULT 0,image_path TEXT DEFAULT '',"
-        "image_w INTEGER DEFAULT 0,image_h INTEGER DEFAULT 0,image_bytes INTEGER DEFAULT 0,"
-        "has_voice INTEGER DEFAULT 0,voice_path TEXT DEFAULT '',voice_seconds INTEGER DEFAULT 0,"
-        "has_file INTEGER DEFAULT 0,file_path TEXT DEFAULT '',file_name TEXT DEFAULT '',"
-        "file_mime TEXT DEFAULT '',file_bytes INTEGER DEFAULT 0,has_video INTEGER DEFAULT 0,"
-        "video_path TEXT DEFAULT '',video_name TEXT DEFAULT '',video_cover TEXT DEFAULT '',"
-        "video_seconds INTEGER DEFAULT 0,video_bytes INTEGER DEFAULT 0,"
-        "quote_msg_id TEXT DEFAULT '',quote_sender TEXT DEFAULT '',quote_digest TEXT DEFAULT '',quote_kind TEXT DEFAULT '');",
-        nullptr, nullptr, nullptr) == SQLITE_OK);
-    sqlite3_close(history);
     void* mobile = maiMobileAgentCreate();
-    CHECK(mobile != nullptr);
-    const auto cleanup = [&] {
-        maiMobileAgentDestroy(mobile);
-        MaiFileSystem::removeRecursively(workspace);
-    };
+    CHECK(mobile);
     try {
         CHECK(call(mobile, {{"op", "configure"}, {"database", ":memory:"}, {"workspace", workspace.toUtf8()},
                             {"baseUrl", "http://127.0.0.1:1"}, {"apiKey", "owned-unused"}, {"model", "test"}})["ok"] == true);
-        const auto activated = call(mobile, {{"op", "im_session_binding"}, {"action", "activate"},
-            {"sdk_app_id", "100"}, {"owner_id", "owned-account"}, {"auth_generation", "1"},
-            {"friends", Json::array({"owned-peer"})},
-            {"history_source", {{"profile", "desktop"}, {"path", historyPath}, {"provenance", "owner_only_legacy"}}}});
-        CHECK(activated["ok"] == true && activated["has_bindings"] == false);
-        const auto scope = activated.at("scope");
-        const auto bridge = activated.at("bridge_id");
-        const auto request = [&](Json values) {
-            values["op"] = "im_session_binding";
-            values["scope"] = scope;
-            values["bridge_id"] = bridge;
-            return call(mobile, values);
-        };
         const std::string session = call(mobile, {{"op", "create"}}).at("id");
-        const auto bound = request({{"action", "bind"}, {"peer_id", "owned-peer"}, {"session_id", session},
-                                    {"expected_workspace_key", MaiFileSystem::resolve(workspace).toUtf8()}});
-        CHECK(bound["ok"] == true && bound["has_bindings"] == true);
-        CHECK(bound["bindings"].size() == 1);
-        const auto epoch = bound["bindings"][0].at("epoch");
-        CHECK(bound["history_tasks"].size() == 1);
-        const auto task = bound["history_tasks"][0];
-        const auto snapshot = callIMHistorySnapshot({{"action", "open"}, {"task", task}});
-        CHECK(snapshot["ok"] == true);
-        const auto snapshotId = snapshot.at("snapshot_id");
-        CHECK(request({{"action", "history_opened"}, {"task", task}, {"snapshot_id", snapshotId}})["ok"] == true);
-        const auto page = callIMHistorySnapshot({{"action", "read"}, {"snapshot_id", snapshotId}});
-        CHECK(page["ok"] == true && page["records"].empty() && page["has_more"] == false);
-        CHECK(request({{"action", "history_chunk"}, {"task", task}, {"page", page}})["page_accepted"] == true);
-        CHECK(callIMHistorySnapshot({{"action", "close"}, {"snapshot_id", snapshotId}})["ok"] == true);
-        CHECK(request({{"action", "list"}})["bindings"][0]["history_state"] == "ready");
-        Json input{{"action", "admit"}, {"bridge_id", bridge}, {"scope", scope}, {"peer_id", "owned-peer"},
-            {"message_id", "owned-live-message"}, {"sender_id", "owned-peer"}, {"recipient_id", "owned-account"},
-            {"expected_binding_epoch", epoch}, {"expected_session_id", session}, {"origin", "human"},
-            {"live", true}, {"group", false}, {"control_frame", false}, {"has_content", true}};
-        const auto admitted = callSessionIMControl(input);
-        CHECK(admitted["ok"] == true && admitted["accepted"] == true);
-        CHECK(sqlite3_open(historyPath.c_str(), &history) == SQLITE_OK);
-        CHECK(sqlite3_exec(history,
-            "INSERT INTO messages(id,from_user,to_user,peer,direction,status,text,created_at) "
-            "VALUES('owned-live-message','owned-peer','owned-account','owned-peer',0,1,"
-            "'owned input, never submitted',1);", nullptr, nullptr, nullptr) == SQLITE_OK);
-        sqlite3_close(history);
-        CHECK(callSessionIMControl({{"action", "persisted_input"}, {"bridge_id", bridge}, {"scope", scope},
-            {"input_id", admitted.at("input_id")}, {"inserted", true}, {"source_row_id", "owned-live-message"}})["ok"] == true);
-        input["action"] = "receive";
-        input["input_id"] = admitted.at("input_id");
-        input["text"] = "owned input, never submitted";
-        input.erase("has_content");
-        CHECK(request(input)["accepted"] == true);
-        CHECK(request({{"action", "list"}})["pending_count"] == 1);
-        const auto revoked = callSessionIMControl({{"action", "takeover"}, {"bridge_id", bridge},
-            {"scope", scope}, {"session_id", session}});
-        CHECK(revoked["ok"] == true);
-        const auto pumped = request({{"action", "pump"}});
-        CHECK(pumped["ok"] == true && pumped["has_bindings"] == false && pumped["pending_count"] == 0);
-        CHECK(pumped["deliveries"].empty());
+        for (const auto* action : {"activate", "bind", "restore", "input", "pump"}) {
+            const auto result = call(mobile, {{"op", "im_session_binding"}, {"action", action}, {"session", session},
+                {"session_id", session}, {"peer_id", "owned-peer"}, {"owner_id", "owned-account"}});
+            CHECK(result.at("ok") == false && !result.contains("deliveries"));
+        }
+        for (const auto* action : {"admit", "persisted_input", "claim", "ack"})
+            CHECK(callSessionIMControl({{"action", action}}).at("errorCode") == "unsupported");
+        CHECK(callIMHistorySnapshot({{"action", "open"}}).at("errorCode") == "unsupported");
         CHECK(call(mobile, {{"op", "messages_page"}, {"session", session}, {"limit", 1}})["messages"].empty());
         CHECK(call(mobile, {{"op", "suggest_replies"}, {"messages", Json::array({{{"text", "unused"}}})}})["errorCode"] == "invalid_input");
     } catch (...) {
-        cleanup();
+        maiMobileAgentDestroy(mobile);
+        MaiFileSystem::removeRecursively(workspace);
         throw;
     }
-    cleanup();
-    std::puts("PASS: Session IM C ABI scope, live admission and immediate no-handle takeover without model or SDK calls");
+    maiMobileAgentDestroy(mobile);
+    MaiFileSystem::removeRecursively(workspace);
+    std::puts("PASS: Session binding and automatic replies are disabled");
 }
 
 // 消费正常 configure/send 发出的真实模型请求，只连接自有环回 SSE 端点。
@@ -1714,30 +1649,43 @@ static void importedHistoryDisplayContract() {
     try {
         CHECK(call(mobile, config).at("ok") == true);
         session = call(mobile, {{"op", "create"}}).at("id");
-        const auto activated = call(mobile, {{"op", "im_session_binding"}, {"action", "activate"},
-            {"sdk_app_id", "100"}, {"owner_id", "owned-owner"}, {"auth_generation", "1"},
-            {"friends", Json::array({"owned-peer"})},
-            {"history_source", {{"profile", "desktop"}, {"path", historyPath}, {"provenance", "owner_only_legacy"}}}});
-        CHECK(activated.at("ok") == true);
-        const auto request = [&](Json value) {
-            value["op"] = "im_session_binding";
-            value["scope"] = activated.at("scope");
-            value["bridge_id"] = activated.at("bridge_id");
-            return call(mobile, value);
-        };
-        const auto bound = request({{"action", "bind"}, {"peer_id", "owned-peer"}, {"session_id", session},
-            {"expected_workspace_key", MaiFileSystem::resolve(directory).toUtf8()}});
-        CHECK(bound.at("ok") == true && bound.at("history_tasks").size() == 1);
-        const auto task = bound.at("history_tasks").front();
-        const auto opened = callIMHistorySnapshot({{"action", "open"}, {"task", task}});
-        CHECK(opened.at("ok") == true);
-        const auto snapshot = opened.at("snapshot_id");
-        CHECK(request({{"action", "history_opened"}, {"task", task}, {"snapshot_id", snapshot}}).at("ok") == true);
-        const auto page = callIMHistorySnapshot({{"action", "read"}, {"snapshot_id", snapshot}});
-        CHECK(page.at("ok") == true && page.at("records").size() == 1 && page.at("has_more") == false);
-        CHECK(request({{"action", "history_chunk"}, {"task", task}, {"page", page}}).at("page_accepted") == true);
-        CHECK(callIMHistorySnapshot({{"action", "close"}, {"snapshot_id", snapshot}}).at("ok") == true);
-        CHECK(request({{"action", "list"}}).at("bindings").front().at("history_state") == "ready");
+        maiMobileAgentDestroy(mobile);
+        mobile = nullptr;
+        {
+            // Seed one historical message through the pre-upgrade fixture.
+            // Production can display it but cannot activate this relay.
+            auto store = makeMaiCurrentSessionStore(database);
+            CHECK(store);
+            MaiAgent agent(std::move(store.value()), nullptr, nullptr);
+            MaiMobileSessionIM legacy(agent, directory.toUtf8());
+            const auto legacyRequest = [&](const Json& value) { return Json::parse(legacy.request(value.dump())); };
+            const auto legacySnapshot = [](const Json& value) { return Json::parse(MaiMobileSessionIM::historySnapshot(value.dump())); };
+            const auto activated = legacyRequest({{"action", "activate"},
+                {"sdk_app_id", "100"}, {"owner_id", "owned-owner"}, {"auth_generation", "1"},
+                {"friends", Json::array({"owned-peer"})},
+                {"history_source", {{"profile", "desktop"}, {"path", historyPath}, {"provenance", "owner_only_legacy"}}}});
+            CHECK(activated.at("ok") == true);
+            const auto request = [&](Json value) {
+                value["scope"] = activated.at("scope");
+                value["bridge_id"] = activated.at("bridge_id");
+                return legacyRequest(value);
+            };
+            const auto bound = request({{"action", "bind"}, {"peer_id", "owned-peer"}, {"session_id", session},
+                {"expected_workspace_key", MaiFileSystem::resolve(directory).toUtf8()}});
+            CHECK(bound.at("ok") == true && bound.at("history_tasks").size() == 1);
+            const auto task = bound.at("history_tasks").front();
+            const auto opened = legacySnapshot({{"action", "open"}, {"task", task}});
+            CHECK(opened.at("ok") == true);
+            const auto snapshot = opened.at("snapshot_id");
+            CHECK(request({{"action", "history_opened"}, {"task", task}, {"snapshot_id", snapshot}}).at("ok") == true);
+            const auto page = legacySnapshot({{"action", "read"}, {"snapshot_id", snapshot}});
+            CHECK(page.at("ok") == true && page.at("records").size() == 1 && page.at("has_more") == false);
+            CHECK(request({{"action", "history_chunk"}, {"task", task}, {"page", page}}).at("page_accepted") == true);
+            CHECK(legacySnapshot({{"action", "close"}, {"snapshot_id", snapshot}}).at("ok") == true);
+            CHECK(request({{"action", "list"}}).at("bindings").front().at("history_state") == "ready");
+        }
+        mobile = maiMobileAgentCreate();
+        CHECK(mobile && call(mobile, config).at("ok") == true);
         verify();
         maiMobileAgentDestroy(mobile);
         mobile = maiMobileAgentCreate();
@@ -2145,6 +2093,7 @@ int main(int argc, char** argv) {
                 CHECK(!tool["parameters"]["properties"].contains("tty"));
             }
             if (tool["name"] == "apply_patch") hasApplyPatch = true;
+            CHECK(tool["name"] != "maichat_session_im_binding");
             if (tool["name"] == "session_list") hasSessionList = true;
             if (tool["name"] == "session_create") hasSessionCreate = true;
             if (tool["name"] == "session_delete") hasSessionDelete = true;

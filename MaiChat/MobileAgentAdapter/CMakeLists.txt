@@ -255,8 +255,6 @@ add_library(maichat_mobile STATIC
   ../MaiChatTools/MaiMobileToolInvocation.cpp
   ../MaiChatTools/MaiSharedToolService.cpp
   MaiMobileModelRetryState.cpp
-  MaiMobileSessionIM.cpp
-  MaiMobileSessionIMBindingTool.cpp
   MaiAppStorageBridge.cpp
   MaiLocalInference.cpp
   ../SessionSync/MaiSessionSyncSocket.cpp
@@ -447,13 +445,18 @@ if(MAICHAT_MOBILE_TESTS)
   target_include_directories(MaiMobileModelRetryStateTests PRIVATE . ../../MaiAgent/include)
   add_test(NAME MaiMobileModelRetryStateTests COMMAND MaiMobileModelRetryStateTests)
   foreach(mobile_test MaiMobileAgentTests MaiMobileSteeringTests MaiMobileSessionModelTests
-                      MaiMobileSessionIMTests MaiMobileSessionIMBindingToolTests)
+                      MaiMobileSessionIMTests)
     add_executable(${mobile_test} tests/${mobile_test}.cpp)
     # 测试直接建立自有 SQLite 历史库；头文件与正常 Core 的随附引擎保持一致，
     # 仅向测试目标公开此 include，不添加第二份库或改变生产后端。
     target_include_directories(${mobile_test} PRIVATE
       ../../MaiAgent/third_party/httplib ../../MaiAgent/third_party/nlohmann
       ../../MaiAgent/third_party/sqlite)
+    # Only regression fixtures can create legacy bindings to seed pre-upgrade history.
+    if(mobile_test STREQUAL "MaiMobileSessionIMTests" OR mobile_test STREQUAL "MaiMobileAgentTests")
+      target_sources(${mobile_test} PRIVATE MaiMobileSessionIM.cpp)
+      target_link_libraries(${mobile_test} PRIVATE mai_session_im mai_im_history)
+    endif()
     target_link_libraries(${mobile_test} PRIVATE maichat_mobile maiagent)
     add_test(NAME ${mobile_test} COMMAND ${mobile_test})
   endforeach()
@@ -463,7 +466,7 @@ if(MAICHAT_MOBILE_TESTS)
     target_link_options(MaiAndroidFileApiTests PRIVATE "-Wl,--wrap=dlsym")
     add_test(NAME MaiAndroidFileApiTests COMMAND MaiAndroidFileApiTests)
     foreach(mobile_test MaiMobileAgentTests MaiMobileSteeringTests MaiMobileSessionModelTests
-                        MaiMobileSessionIMTests MaiMobileSessionIMBindingToolTests)
+                        MaiMobileSessionIMTests)
       target_link_libraries(${mobile_test} PRIVATE android log jnigraphics)
     endforeach()
     add_executable(MaiCvVideoAnalysisTests

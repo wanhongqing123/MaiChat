@@ -4,8 +4,6 @@
 #include "MaiMobileToolHostState.h"
 #include "MaiMobileToolHost.h"
 #include "MaiMobileModelRetryState.h"
-#include "MaiMobileSessionIM.h"
-#include "MaiMobileSessionIMBindingTool.h"
 #include "MaiMobileHostTools.h"
 #include "MaiCloudDriveTools.h"
 #include "MaiQrCode.h"
@@ -562,8 +560,6 @@ struct MaiMobileAgent {
     const std::shared_ptr<MaiMobileToolHostState> ordinaryToolHost = std::make_shared<MaiMobileToolHostState>();
     std::shared_ptr<MaiMobileToolHostState> sharedToolHost = ordinaryToolHost;
     std::shared_ptr<MaiMobileHostDispatcher> hostTools = ordinaryToolHost->dispatcher;
-    // 工具工作线程只取 owned shared_ptr；configure/destroy 先撤授权，再等待旧 Agent 退出。
-    std::shared_ptr<MaiMobileSessionIM> sessionIM;
     MaiMobileAgentChangeHandler changeHandler = nullptr;
     std::shared_ptr<MaiSessionScheduleStore> scheduleStore;
     std::unique_ptr<MaiSessionScheduleRunner> scheduleRunner;
@@ -582,8 +578,6 @@ struct MaiMobileAgent {
 
     ~MaiMobileAgent() {
         stopSchedulePolling();
-        auto previous = std::atomic_exchange(&sessionIM, std::shared_ptr<MaiMobileSessionIM>{});
-        if (previous) previous->invalidate();
         agent.reset();
     }
 
@@ -968,20 +962,6 @@ struct MaiMobileAgent {
                 return requestPrivatePdfPassword(dispatcher, cancel);
             }));
         maiMobileAddAgentToolProxies(*tools, ordinaryToolHost, sharedToolHost);
-        tools->add(
-            makeMaiMobileSessionIMBindingTool([this](const std::string& arguments, const MaiToolContext& context) {
-                const auto routing = std::atomic_load(&sessionIM);
-                if (!routing) {
-                    MaiToolExecution execution;
-                    execution.status = MaiToolExecutionStatus::NotStarted;
-                    execution.started = false;
-                    execution.effectStatus = MaiToolEffectStatus::None;
-                    return MaiToolResult::failure(MaiErrorCode::NotConfigured,
-                                                  "The local Session binding runtime is unavailable.")
-                        .withExecution(std::move(execution));
-                }
-                return routing->executeBindingTool(arguments, context);
-            }));
         registerMaiQrCodeTools(*tools);
 #if defined(__ANDROID__)
         const std::string scheduleDevice = request.value("scheduleDeviceName", "Android");
@@ -1077,8 +1057,6 @@ struct MaiMobileAgent {
             startSchedulePolling();
             throw std::runtime_error("Stop active tasks before changing the model.");
         }
-        auto previousRouting = std::atomic_exchange(&sessionIM, std::shared_ptr<MaiMobileSessionIM>{});
-        if (previousRouting) previousRouting->invalidate();
         agent.reset();
         scheduleRunner.reset();
         scheduleStore = nextScheduleStore;
@@ -1104,18 +1082,6 @@ struct MaiMobileAgent {
         localRouteState = std::move(nextLocalState);
         fileAccessRoot = options.fileAccessRoot;
         configured = !model.empty();
-        auto routing =
-            std::make_shared<MaiMobileSessionIM>(*agent, workspace, [this](const std::string& selectedModel) {
-                requireConfiguredModel(selectedModel.empty() ? model : selectedModel);
-            });
-        routing->setInputValidator([this](const std::string& selectedModel, bool hasVision) {
-            requireSupportedInput(selectedModel.empty() ? model : selectedModel, hasVision);
-        });
-        // 只复制 immutable 函数指针并唤醒既有 worker；迟到通知不捕获 backend raw this。
-        routing->setChangeHandler([handler = changeHandler](const std::string& sessionId) {
-            if (handler != nullptr) handler(sessionId.c_str());
-        });
-        std::atomic_store(&sessionIM, std::move(routing));
         dirty = true;
         structureChanged = true;
         cachedSession.clear();
@@ -1853,13 +1819,6 @@ struct MaiMobileAgent {
             return response;
         }
         if (!agent) throw std::runtime_error("Agent is not initialized.");
-        if (op == "im_session_binding") {
-            const auto routing = std::atomic_load(&sessionIM);
-            if (!routing)
-                throw NativeOperationFailure(
-                    {MaiErrorCode::NotConfigured, "The local Session binding runtime is unavailable."});
-            return Json::parse(routing->request(r.dump()));
-        }
         if (op == "pin_input_file") {
             // 图片转换留在平台；转换后的私有临时文件统一由 C++ 交付到稳定路径。
             // 同一请求/附件跨传输重试不换路径，避免接收凭据因随机导入文件名而冲突。
@@ -2009,8 +1968,6 @@ struct MaiMobileAgent {
             if (r.contains("model")) requireConfiguredModel(selectedModel);
             id = result(agent->submit(MaiCreateSession{workspace, "", selectedModel, effort}));
         } else if (op == "send" || op == "steer" || op == "enqueue") {
-            // 所有普通手动入口都先撤回该 Session 的自动回复授权；路由自身直接使用 MaiSendPrompt。
-            if (const auto routing = std::atomic_load(&sessionIM)) routing->revokeSession(session);
             const auto target = requireSession(session);
             const auto selectedModel = target.model.empty() ? model : target.model;
             requireConfiguredModel(selectedModel);
@@ -2074,7 +2031,6 @@ struct MaiMobileAgent {
                 if (!previous.empty() && previous.front().role == MaiRole::User) acceptedUserId = previous.front().id;
             }
         } else if (op == "stop") {
-            if (const auto routing = std::atomic_load(&sessionIM)) routing->revokeSession(session);
             // 可选轮次来自点击时的所有者快照；兼容旧调用，但不能让迟到取消影响新任务。
             if (r.contains("turnId") && !r["turnId"].is_string())
                 throw NativeOperationFailure(
@@ -2083,10 +2039,8 @@ struct MaiMobileAgent {
             result(agent->interruptTurn(session, expectedTurn));
             if (scheduleRunner) scheduleRunner->finish(session, "Interrupted by user");
         } else if (op == "delete") {
-            if (const auto routing = std::atomic_load(&sessionIM)) routing->revokeSession(session);
             result(agent->submit(MaiDeleteSession{session}));
         } else if (op == "clear") {
-            if (const auto routing = std::atomic_load(&sessionIM)) routing->revokeSession(session);
             result(agent->submit(MaiClearMessages{session}));
         } else if (op == "rename")
             result(agent->submit(MaiUpdateSession{session, r.at("title"), "", ""}));
@@ -2233,27 +2187,14 @@ void maiMobileAgentFree(char* response) {
     std::free(response);
 }
 
-char* maiMobileSessionIMControl(const char* request) {
-    try {
-        if (request == nullptr || std::strlen(request) > 256 * 1024)
-            return ownedResponse(R"({"ok":false,"errorCode":"invalid_input","error":"Invalid Session IM control."})");
-        return ownedResponse(MaiMobileSessionIM::control(request));
-    } catch (...) {
-        // 控制请求不泄漏 owned delivery 正文或路径；失败即禁止派发，不跨 C ABI 抛异常。
-        return ownedResponse(R"({"ok":false,"errorCode":"internal","error":"Session IM control failed."})");
-    }
+// Keep the platform ABI stable for late callbacks. No binding, delivery or
+// history-import authority survives, and these calls never open stored data.
+char* maiMobileSessionIMControl(const char*) {
+    return ownedResponse(R"({"ok":false,"errorCode":"unsupported","error":"Session binding is disabled."})");
 }
 
-char* maiMobileIMHistorySnapshot(const char* request) {
-    try {
-        if (request == nullptr || std::strlen(request) > 1024 * 1024)
-            return ownedResponse(
-                R"({"ok":false,"errorCode":"invalid_input","error":"Invalid history snapshot request."})");
-        // 调用者须使用既有 I/O 准备 worker；这里不经过普通 Agent 请求队列或宿主工具回调。
-        return ownedResponse(MaiMobileSessionIM::historySnapshot(request));
-    } catch (...) {
-        return ownedResponse(R"({"ok":false,"errorCode":"internal","error":"History snapshot operation failed."})");
-    }
+char* maiMobileIMHistorySnapshot(const char*) {
+    return ownedResponse(R"({"ok":false,"errorCode":"unsupported","error":"Session binding is disabled."})");
 }
 
 extern "C" int maiMobileAgentAttachToolHost(void* handle, void* host) {

@@ -28,7 +28,7 @@ public:
         std::shared_ptr<MaiCodexCredentialBridge> credentials;
         DesktopCodexRuntime::CredentialRoutes credentialRoutes;
         std::shared_ptr<MaiSharedToolService> sharedTools;
-        // Explicit platform services for remote devices and IM bindings.
+        // Same-account remote devices, independent of friend messages.
         std::shared_ptr<MaiToolRegistry> sessionTools;
         // Host-loop-only check against the installed account owner. Never
         // evaluate Qt/platform account state from a tool worker.
@@ -68,7 +68,6 @@ signals:
 
 private:
     friend class DesktopCodexSyncHost;
-    friend class DesktopCodexImBridge;
     struct Metadata {
         QString kind, request, thread, error, cursor, eventType, model, title;
         std::vector<MaiConversationSessionInfo> sessions;
@@ -110,7 +109,6 @@ private:
         bool approvalGranted = false; // Original native decision, including across an asynchronous resume.
         QString operation, target, request, inputKey;
         QJsonObject arguments;
-        std::optional<MaiToolContext> bindingContext;
     };
     std::map<QString, std::shared_ptr<ToolJob>> toolJobs_;
     std::shared_ptr<MaiSessionScheduleStore> scheduleStore_;

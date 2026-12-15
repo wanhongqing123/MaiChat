@@ -174,7 +174,7 @@
 #include "agent/RemoteIMToolCardWidget.h"
 #include "agent/AgentSessionList.h"
 #include "agent/DesktopCodexBackend.h"
-#include "agent/DesktopCodexImBridge.h"
+#include "MaiChatTools/DesktopRemoteSessionTools.h"
 #include "MaiSharedToolService.h"
 #include "agent/DesktopAccountModelClient.h"
 #include "widgets/ActionPopup.h"
@@ -5514,11 +5514,18 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
                     {"model", modelValue(*info)}, {"model_routes", additional}};
   codexRestorePending_ = !createSession && agentPanelStack_->currentWidget() == codexPanel_ && codexPanel_->isDraft() &&
       codexDraftDirectory_.isEmpty() && !codexPanel_->hasDraftText();
+  // 同账号设备操作只走 Session Sync。普通好友消息不再进入创作会话。
+  config.sessionTools = std::make_shared<MaiToolRegistry>();
+  const auto tools = config.sessionTools;
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);
-  new DesktopCodexImBridge(app_, *codexBackend_, [toolOwner, owner]() -> DesktopSessionSyncCoordinator* {
-    if (!toolOwner || toolOwner->accountDisconnectPending_ || toolOwner->app_.chatState().ownerUserId() != owner)
+  const QPointer<DesktopCodexBackend> engine(codexBackend_);
+  registerDesktopRemoteSessionTools(*tools, codexBackend_, [toolOwner, owner, engine]() -> DesktopSessionSyncCoordinator* {
+    if (!toolOwner || !engine || !engine->isReady() || toolOwner->codexBackend_ != engine ||
+        toolOwner->accountDisconnectPending_ || !toolOwner->app_.connectionReady() ||
+        toolOwner->app_.chatState().ownerUserId() != owner)
       return nullptr;
-    return toolOwner->sessionSync_;
+    const auto account = toolOwner->app_.client().currentAccount();
+    return account.isValid() && account.ownerUserId == owner ? toolOwner->sessionSync_ : nullptr;
   });
   connect(codexBackend_, &DesktopCodexBackend::readyChanged, this, [this](bool ready) {
     if (ready && codexCreatePending_ && !accountDisconnectPending_ &&

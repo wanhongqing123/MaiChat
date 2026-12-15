@@ -594,12 +594,6 @@ add_library(remote_im_desktop_ui
   src/ui/MainWindow.cpp
   src/connector/HostCodexPage.h
   src/connector/HostCodexPage.cpp
-  src/agent/DesktopCodexImBridge.h
-  src/agent/DesktopCodexImBridge.cpp
-  src/agent/DesktopSessionImBridge.h
-  src/agent/DesktopSessionImBridge.cpp
-  src/MaiChatTools/DesktopSessionImBindingTools.h
-  src/MaiChatTools/DesktopSessionImBindingTools.cpp
   src/MaiChatTools/DesktopRemoteSessionTools.h
   src/MaiChatTools/DesktopRemoteSessionTools.cpp
   src/MaiChatTools/DesktopCloudDriveTools.h
@@ -2187,7 +2181,9 @@ target_compile_definitions(add_contact_dialog_test PRIVATE
 add_executable(main_window_layout_test tests/MainWindowLayoutTest.cpp)
 target_link_libraries(main_window_layout_test PRIVATE remote_im_desktop_ui remote_im_desktop_app remote_im_core Qt6::Widgets Qt6::Test)
 
-add_executable(desktop_session_im_bridge_test tests/DesktopSessionImBridgeTest.cpp)
+# Only the legacy regression fixture instantiates the old IM relay.
+add_executable(desktop_session_im_bridge_test tests/DesktopSessionImBridgeTest.cpp
+  src/agent/DesktopSessionImBridge.h src/agent/DesktopSessionImBridge.cpp)
 target_compile_definitions(desktop_session_im_bridge_test PRIVATE
   MAICHAT_SESSION_IM_VIDEO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../MaiAgent/Graphics/tests/fixtures/tiny-red.mp4")
 target_link_libraries(desktop_session_im_bridge_test PRIVATE
@@ -2198,11 +2194,6 @@ add_executable(desktop_session_im_binding_ui_test tests/DesktopSessionImBindingU
 target_link_libraries(desktop_session_im_binding_ui_test PRIVATE
   remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent Qt6::Widgets Qt6::Test)
 add_test(NAME desktop_session_im_binding_ui_test COMMAND desktop_session_im_binding_ui_test)
-
-add_executable(desktop_session_im_binding_tools_test tests/DesktopSessionImBindingToolsTest.cpp)
-target_link_libraries(desktop_session_im_binding_tools_test PRIVATE
-  remote_im_desktop_ui remote_im_desktop_app remote_im_core maichat_agent Qt6::Widgets Qt6::Test)
-add_test(NAME desktop_session_im_binding_tools_test COMMAND desktop_session_im_binding_tools_test)
 
 # Live QA probe uses a throwaway account and an isolated app identity. It is not part of ctest or normal builds.
 if(APPLE)
@@ -2316,14 +2307,6 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
       --cmake "${CMAKE_COMMAND}" --ninja "${CMAKE_MAKE_PROGRAM}" --compiler "${CMAKE_CXX_COMPILER}")
 endif()
 
-# 移动模型入口的参数/审批适配不依赖平台 SDK，复用普通 MaiAgent 库做本机定点验证。
-add_executable(mobile_session_im_binding_tool_test
-  ../MobileAgentAdapter/tests/MaiMobileSessionIMBindingToolTests.cpp
-  ../MobileAgentAdapter/MaiMobileSessionIMBindingTool.cpp)
-target_include_directories(mobile_session_im_binding_tool_test PRIVATE
-  ../MobileAgentAdapter ../../MaiAgent/include ../../MaiAgent/third_party/nlohmann)
-target_link_libraries(mobile_session_im_binding_tool_test PRIVATE maiagent)
-add_test(NAME mobile_session_im_binding_tool_test COMMAND mobile_session_im_binding_tool_test)
 add_executable(mobile_session_im_test
   ../MobileAgentAdapter/tests/MaiMobileSessionIMTests.cpp
   ../MobileAgentAdapter/MaiMobileSessionIM.cpp)

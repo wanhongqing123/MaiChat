@@ -27,15 +27,15 @@ MaiAgent 和 CodexAgent 共用账号工具的函数名、说明、输入参数�
 ## 回归入口
 
 - 桌面 `DesktopCodexHostToolsTest` 与 `MaiChatHostToolsTest`，使用当前构建的原生库。
-- 移动端 `MaiMobileToolProxyRoutingTests`、`MaiMobileToolHostBorrowTests`、`MaiMobileSessionIMTests`、`MaiMobileSessionIMBindingToolTests`。
+- 移动端 `MaiMobileToolProxyRoutingTests`、`MaiMobileToolHostBorrowTests`、`MaiMobileAgentTests --session-im-binding-only`、`MaiMobileAgentTests --history-display-only`。
 
 ## 会话工具与账号工具分开注册
 
 桌面使用 Codex 原生 `DynamicToolSpec` 声明函数，适配层接收调用事件并通过 `Op::DynamicToolResult` 返回结果。新增业务函数在宿主注册和执行，无需往 Codex Core 写分支。桌面不为原生线程再创建一个 MaiAgent 会话，也不改写原生线程 ID。
 
-`DesktopCodexBackend::appendSessionTools` 从共享注册表取得声明。宿主按当前登录、调用线程、轮次、工具调用和审批结果派发。会话工具与 14 个账号工具分别注册。配置完整的桌面端有以下 18 个会话函数。
+`DesktopCodexBackend::appendSessionTools` 从共享注册表取得声明。宿主按当前登录、调用线程、轮次、工具调用和审批结果派发。会话工具与 14 个账号工具分别注册。配置完整的桌面端有以下 17 个会话函数。
 
-所有会话工具在「请求批准」「帮我批准」「完全访问」下都不触发工具审批，包括删除历史、跨会话输入、跨设备操作、定时任务管理和 IM 绑定。桌面 CodexAgent 和 MaiAgent 使用工具本身的审批声明。执行前仍校验调用、账号、目标归属、参数和取消状态。跨会话输入或定时任务触发的新一轮对话，按目标会话的权限处理后续工具调用。
+所有会话工具在「请求批准」「帮我批准」「完全访问」下都不触发工具审批，包括删除历史、跨会话输入、跨设备操作和定时任务管理。桌面 CodexAgent 和 MaiAgent 使用工具本身的审批声明。执行前仍校验调用、账号、目标归属、参数和取消状态。跨会话输入或定时任务触发的新一轮对话，按目标会话的权限处理后续工具调用。
 
 | 能力 | 函数 | 桌面执行边界 |
 | --- | --- | --- |
@@ -48,7 +48,6 @@ MaiAgent 和 CodexAgent 共用账号工具的函数名、说明、输入参数�
 | 设置目录 | `session_set_workspace` | 使用本机绝对路径。当前会话只报告已排队，轮次取消时丢弃，其他会话等待原生回执 |
 | 跨设备 | `maichat_remote_session_` 加 list、create、delete、set_workspace | 复用 DesktopSessionSyncCoordinator，由所属设备处理并返回结果 |
 | 定时任务 | `maichat_session_task_` 加 list、create、update、cancel | 复用 DesktopCodexSyncHost 正在轮询的任务库，未就绪时返回失败 |
-| IM 绑定 | `maichat_session_im_binding` | 支持 list、bind、unbind。通过 MaiSessionIMRouter 将已绑定好友的新入库人类文本交给本地会话，仅将该轮最终文本回复原好友。断连、解绑、删除、清空或目录改变均撤销绑定。无历史回放和自动附件转发 |
 | 会话附件 | `maichat_session_attachment_open` | 复用附件工具，按调用会话及当前账号验证访问权限 |
 
-接入时在 `DesktopCodexHostToolsTest` 检查发送给回环模型的声明、审批及真实调用结果。默认使用「请求批准」，可用 `MAICHAT_TEST_SESSION_POLICY=assisted` 或 `full` 重跑会话用例。远端会话 ID 不可用作本机操作的授权。绑定的自动回复只针对有效绑定产生的新输入，普通 IM 发送和上传维持原审批策略。
+接入时在 `DesktopCodexHostToolsTest` 检查发送给回环模型的声明、审批及真实调用结果。默认使用「请求批准」，可用 `MAICHAT_TEST_SESSION_POLICY=assisted` 或 `full` 重跑会话用例。远端会话 ID 不可用作本机操作的授权。普通 IM 发送和上传维持原审批策略。好友消息只进入 IM，不自动转入创作会话或自动回复。旧绑定不再恢复，已存聊天与已导入的会话历史仍可查看。
