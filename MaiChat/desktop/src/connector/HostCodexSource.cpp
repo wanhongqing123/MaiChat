@@ -8,6 +8,8 @@
 #include <utility>
 
 namespace {
+// Codex records clientInfo.name at creation. Keep this stable across releases.
+const auto kConnectorName = QStringLiteral("maichat_connector");
 std::string bytes(const QString& s) { return s.toStdString(); }
 QString text(const std::string& s) { return QString::fromStdString(s); }
 QString uuid() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
@@ -70,7 +72,7 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
     connect(&transport_, &HostCodexTransport::closed, this, &HostCodexConnection::reset);
     connect(&transport_, &HostCodexTransport::message, this, &HostCodexConnection::receive);
     connect(&transport_, &HostCodexTransport::connected, this, [this] {
-        rpc("initialize", {{"clientInfo", QJsonObject{{"name", "maichat_connector"}, {"version", "1.0.0"}}},
+        rpc("initialize", {{"clientInfo", QJsonObject{{"name", kConnectorName}, {"version", "1.0.0"}}},
                            {"capabilities", QJsonObject{{"experimentalApi",true}}}},
             [this](const QJsonObject&, bool ok) {
                 if (!ok || !transport_.send({{"method", "initialized"}}))
@@ -114,6 +116,7 @@ void HostCodexConnection::reset(const QString& reason) {
     ++generation_;
     for (const auto& session : std::as_const(sessions_)) session->shutdown();
     sessions_.clear();
+    catalogIds_.clear();
     for (const auto& src : std::as_const(sources_)) {
         src->close();
         src->connection_.clear();
@@ -143,13 +146,24 @@ void HostCodexConnection::refresh(const QString& cursor) {
     rpc("thread/list", params, [this, token, cursor](const QJsonObject& r, bool ok) {
         if (token != catalog_) return;
         if (!ok) return emit notice(tr("未能读取本机 Codex 会话"));
-        emit catalogPage(r["data"].toArray(), value(r, "nextCursor"), !cursor.isEmpty());
+        // The local app-server rejects thread/list.originators. Filter each
+        // page before the UI or Session Sync sees any third-party metadata.
+        if (cursor.isEmpty()) catalogIds_.clear();
+        QJsonArray rows;
+        for (const auto& item : r["data"].toArray()) {
+            const auto row = item.toObject();
+            const auto id = value(row, "id");
+            if (id.isEmpty() || row["originator"] != kConnectorName) continue;
+            catalogIds_.insert(id);
+            rows.append(row);
+        }
+        emit catalogPage(rows, value(r, "nextCursor"), !cursor.isEmpty());
     });
 }
 
 void HostCodexConnection::registerThread(const QJsonObject& entry) {
     const auto id = value(entry, "id");
-    if (!ready_ || id.isEmpty() || sessions_.contains(id)) return;
+    if (!ready_ || !catalogIds_.contains(id) || sessions_.contains(id)) return;
     auto src = std::shared_ptr<HostCodexSource>(new HostCodexSource(this, id, entry, false));
     sources_.insert(id, src);
     MaiConversationIdentity identity{"host-codex", bytes(account_), bytes(id)};
@@ -157,7 +171,7 @@ void HostCodexConnection::registerThread(const QJsonObject& entry) {
 }
 
 void HostCodexConnection::selectThread(const QString& id) {
-    if (id.isEmpty() || !ready_ || selecting_) return;
+    if (!ready_ || selecting_ || (!catalogIds_.contains(id) && !sessions_.contains(id))) return;
     if (auto src = source(id)) {
         if (src->resumed_) return emit selected(id, {});
         if (src->resuming_) return emit notice(tr("会话正在打开，请稍后再试"));
@@ -181,6 +195,9 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params) {
         const auto id = value(row, "id");
         if (!ok || id.isEmpty() || (params.contains("threadId") && params["threadId"] != id))
             return emit notice(tr("未能打开该会话。若其他 Codex 正在使用它，请连接对应后台。"));
+        // A successful local start is authoritative even before its first
+        // turn persists. An arbitrary resume must never confer ownership.
+        if (!params.contains("threadId")) catalogIds_.insert(id);
         registerThread(row);
         auto src = source(id);
         if (!src) return;

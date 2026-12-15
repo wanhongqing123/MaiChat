@@ -49,8 +49,11 @@ Supply a posting function when the underlying source emits on worker threads.
 - Close a port to detach its observer. Only the owner shuts down the session.
   Do not automatically resend after an unknown result or expired receipt.
 
-The desktop connector registers the host's catalog when connected. Each
-thread has a temporary opaque Sync room. Catalog and history reads do not
+The desktop connector lists and syncs only threads with a recorded
+`originator` of `maichat_connector`. A successful local start also admits
+the new thread immediately. Titles, previews and previous resumes do not
+identify the creator. A filtered page can be empty even when older matches
+exist. Each admitted thread has a temporary opaque Sync room. Catalog and history reads do not
 resume a writer. Opening a thread, sending input or changing settings may
 resume it. Disconnecting revokes the rooms without deleting native history.
 The authenticated adapter holds an `OwnerRelay` port for session settings

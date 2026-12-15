@@ -46,6 +46,9 @@ class HostCodexConnection final : public QObject {
     QString account_;
     bool ready_ = false, selecting_ = false;
     quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
+    // Scope catalog admission to this connection. Never infer the creator
+    // from a thread's title, working directory or a previous resume.
+    QSet<QString> catalogIds_;
     QHash<QString, Reply> requests_;
     QHash<QString, std::shared_ptr<HostCodexSource>> sources_;
     QHash<QString, std::shared_ptr<MaiConversationSession>> sessions_;

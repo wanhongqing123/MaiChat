@@ -18,8 +18,13 @@ int fixture() {
     const auto send = [](const QJsonObject& o) {
         std::cout << QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString() << std::endl;
     };
-    const QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}};
-    const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}};
+    const QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}, {"originator", "maichat_connector"}};
+    const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}, {"originator", "maichat_connector"}};
+    // Same display name and source as an owned thread. Neither is evidence
+    // that this client created it. A legacy record may have no originator.
+    const QJsonObject foreign{{"id","external"},{"name","Fixture"},{"originator","codex_app"}};
+    const QJsonObject legacy{{"id","unknown"},{"preview","MaiChat connection test"}};
+    const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     for (std::string line; std::getline(std::cin, line);) {
         const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
@@ -36,8 +41,12 @@ int fixture() {
         };
         if (method == "initialize")
             reply({});
-        else if (method == "thread/list")
-            reply({{"data", QJsonArray{thread, second}}});
+        else if (method == "thread/list") {
+            if (qEnvironmentVariableIsSet("MAICHAT_TEST_EXTERNAL_PAGE") && !p.contains("cursor"))
+                reply({{"data", QJsonArray{foreign,legacy}},{"nextCursor","older-threads"}});
+            else
+                reply({{"data", QJsonArray{foreign,thread,similar,legacy,second}}});
+        }
         else if (method == "thread/resume" || method == "thread/start") {
             reply({{"thread", other ? second : thread}, {"model", "fixture"},
                    {"approvalPolicy","untrusted"}, {"sandbox",QJsonObject{{"type","readOnly"}}}});
@@ -166,6 +175,22 @@ class HostCodexConnectorTest final : public QObject {
         s.connectHost("relative", false);
         QCOMPARE(changed.size(), 1);
         QVERIFY(!changed.front().first().toBool());
+    }
+    void onlyMaiChatThreadsReachCatalog() {
+        HostCodexConnection host("owner");
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
+        QSignalSpy opening(&host, &HostCodexConnection::openingChanged);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        const auto rows = catalog.first().first().toJsonArray();
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows.at(0).toObject()["id"].toString(), QString("host-thread"));
+        QCOMPARE(rows.at(1).toObject()["id"].toString(), QString("second-thread"));
+        host.registerThread({{"id","external"},{"originator","codex_app"}});
+        host.selectThread("external");
+        QVERIFY(!host.session("external"));
+        QCOMPARE(opening.size(), 0);
+        host.disconnectHost();
     }
     void independentHostRoundTrip() {
         HostCodexConnection s("owner");
@@ -425,6 +450,16 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(initial && observed);
         QCOMPARE(foreignReplies, 0);
         QVERIFY(!failed);
+        s.disconnectHost();
+        // The creator must survive a new catalog lookup with no in-memory
+        // record of the successful start.
+        rows.clear();
+        s.connectHost(program, attach, socket);
+        QTRY_VERIFY_WITH_TIMEOUT(!rows.isEmpty(), 16000);
+        const auto restored = rows.front().front().toJsonArray();
+        QCOMPARE(restored.size(), 1);
+        QCOMPARE(restored.first().toObject()["id"].toString(), nativeId);
+        QCOMPARE(restored.first().toObject()["originator"].toString(), QString("maichat_connector"));
         s.disconnectHost();
     }
 };

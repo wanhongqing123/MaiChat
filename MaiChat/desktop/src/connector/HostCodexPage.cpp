@@ -80,7 +80,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     heading->setObjectName("connectorHeading");
     heading->setAlignment(Qt::AlignCenter);
     form->addWidget(heading);
-    auto* scope = new QLabel(tr("连接后，你的其他设备和好友都能查看和操作这些会话"), card);
+    auto* scope = new QLabel(tr("你的其他设备和好友可查看和操作在这里创建的会话"), card);
     scope->setAlignment(Qt::AlignCenter);
     scope->setWordWrap(true);
     scope->setObjectName("connectorHint");
@@ -200,7 +200,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     body->addWidget(notice);
     auto* pages = new QStackedWidget(detail);
     body->addWidget(pages, 1);
-    auto* empty = new QLabel(tr("选择本机会话，或新建对话并选择工作目录"), pages);
+    auto* empty = new QLabel(tr("选择 MaiChat 创建的会话，或新建对话"), pages);
     empty->setAlignment(Qt::AlignCenter);
     empty->setWordWrap(true);
     empty->setObjectName("connectorHint");
@@ -342,8 +342,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                     render(item);
                 }
                 syncRows();
-                if (!cursor.isEmpty() && !rows.isEmpty() &&
-                    cursor != more->property("cursor").toString()) {
+                // A whole host page may belong to other clients. The cursor
+                // still points to older MaiChat conversations.
+                if (!cursor.isEmpty() && cursor != more->property("cursor").toString()) {
                     more->setProperty("cursor", cursor);
                     more->hide();
                     connection->refresh(cursor);

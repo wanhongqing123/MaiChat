@@ -3042,9 +3042,21 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
 #else
         program->setText(fixture);
 #endif
+        // The first page contains only external threads. The connector
+        // must still reach the second page before displaying or syncing it.
+        const auto previousPage = qgetenv("MAICHAT_TEST_EXTERNAL_PAGE");
+        const auto restorePage = qScopeGuard([previousPage] {
+            if (previousPage.isNull()) qunsetenv("MAICHAT_TEST_EXTERNAL_PAGE");
+            else qputenv("MAICHAT_TEST_EXTERNAL_PAGE", previousPage);
+        });
+        qputenv("MAICHAT_TEST_EXTERNAL_PAGE", "1");
         start->click();
         auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
         QTRY_COMPARE(list->count(), 2);
+        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(),QString("host-thread"));
+        QCOMPARE(list->item(1)->data(Qt::UserRole).toString(),QString("second-thread"));
+        QTRY_COMPARE(sharedCatalog.size(),2);
+        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".catalog.png"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
