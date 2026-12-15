@@ -52,10 +52,21 @@ Supply a posting function when the underlying source emits on worker threads.
 The desktop connector exports only explicitly selected threads. Session Sync
 uses a fresh opaque room ID for each grant. Revocation leaves the native
 thread intact. Its device channel carries text, task state, stop, single-use
-approval and non-secret single-question replies. The existing IM integration
-retains its own contact binding and origin checks. The new room is not a
-Tencent IM identity. A future LAN channel will need its own authenticated
-transport, pairing and reconnection policy before it can receive a port.
+approval and non-secret single-question replies. Friend chats no longer
+forward incoming messages to an agent or send automatic session replies.
+Existing chat records and imported history remain readable.
+
+### Future friend access
+
+Friend access is a proposed separate capability. Session Sync could publish
+the owner's shared session directory to an authorized friend. An explicit
+account-wide grant could include all sessions. A message sent from a selected
+session could travel over IM as a structured command with the destination
+device, opaque room ID and stable request ID. The owner must validate the
+authenticated sender and current grant before issuing a port. An ordinary
+chat message must never become a session command. Revoking a grant must
+invalidate queued commands and subscriptions. IM delivery and acceptance
+by the destination session need separate receipts.
 
 ### Local end-to-end regression
 
