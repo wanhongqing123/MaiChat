@@ -67,7 +67,7 @@ public final class RemoteIMAutomaticHistoryTest {
     public static final class OwnedClient {
         @Implementation protected void __constructor__(Context context, TencentIMClient.Listener listener,
                 MaiChatAttachmentDownload.Transport downloads, TencentIMClient.SelfProfileSdk profiles,
-                TencentIMClient.MachineSdk messages) { }
+                TencentIMClient.ActivitySdk messages) { }
         @Implementation protected void clearHistory(String peer, TencentIMClient.OperationCompletion completion) {
             completion.onSuccess();
         }

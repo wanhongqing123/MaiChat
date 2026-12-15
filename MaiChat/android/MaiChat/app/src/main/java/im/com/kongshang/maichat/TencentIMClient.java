@@ -43,52 +43,15 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class TencentIMClient {
-    /** 只携带最初 live 消息的宿主身份和媒体就绪条件；不承载路由、重试或发送队列。 */
-    public interface LiveAdmission {
-        void persisted(boolean inserted);
-        default void metadataPersisted(RemoteIMIngress.Stored stored) { persisted(stored.inserted); }
-        default void persistenceFailed() { abandoned(); }
-        void mediaReady(RemoteIMMessage message);
-        default void abandoned() { persisted(false); }
-        default void abandoned(String reason) { abandoned(); }
-    }
-    public interface LiveAuthority {
-        LiveAdmission admit(String sender, String recipient, String messageId,
-            RemoteIMOrigin origin, boolean controlFrame, boolean hasContent);
-        default LiveAdmission approvalDecision(String sender, String recipient, String messageId,
-                RemoteIMOrigin origin, RemoteIMApprovalDecision decision) { return null; }
-    }
-
     /** 原始 SDK 身份、实际 DB 首写回执与后续就绪回调共用的票据；不持有路由队列。 */
-    public static final class IncomingTicket implements LiveAdmission {
+    public static final class IncomingTicket {
         public final RemoteIMIngress.Metadata metadata;
         public final java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> stored;
-        private final LiveAdmission binding;
-        private final java.util.function.BooleanSupplier current;
-        IncomingTicket(RemoteIMIngress.Metadata metadata, RemoteIMIngress.Registration registration, LiveAdmission binding,
-                java.util.function.BooleanSupplier current) {
-            this.metadata = metadata; this.stored = registration.persisted; this.binding = binding; this.current = current;
+        // Delivery is scoped to the IM history row. No agent receives a copy.
+        IncomingTicket(RemoteIMIngress.Metadata metadata, RemoteIMIngress.Registration registration) {
+            this.metadata = metadata;
+            this.stored = registration.persisted;
         }
-        @Override public void persisted(boolean ignored) { /* 兼容普通就绪回调；首写资格只能由 metadataPersisted 的事务回执决定。 */ }
-        @Override public void metadataPersisted(RemoteIMIngress.Stored record) {
-            try {
-                if (binding != null) {
-                    if (record.isCurrent() && current.getAsBoolean()) binding.metadataPersisted(record); else binding.abandoned("canceled");
-                }
-            }
-            finally { stored.complete(record); }
-        }
-        @Override public void persistenceFailed() {
-            if (binding != null) binding.persistenceFailed();
-        }
-        @Override public void mediaReady(RemoteIMMessage message) {
-            RemoteIMIngress.Stored receipt = stored.getNow(null);
-            if (binding != null) {
-                if (receipt != null && receipt.isCurrent() && current.getAsBoolean()) binding.mediaReady(message);
-                else binding.abandoned("canceled");
-            }
-        }
-        @Override public void abandoned() { if (binding != null) binding.abandoned(); }
     }
     public enum ConnectionState {
         DISCONNECTED,
@@ -106,10 +69,7 @@ public final class TencentIMClient {
     public interface Listener {
         void onConnectionStateChanged(ConnectionState state, String detail);
         void onIncomingMessage(RemoteIMMessage message);
-        default LiveAdmission captureLiveAdmission(String sender, String recipient, String messageId,
-                RemoteIMOrigin origin, boolean controlFrame, boolean hasContent) { return null; }
-        default LiveAuthority captureLiveAuthority() { return this::captureLiveAdmission; }
-        default void onIncomingMessage(RemoteIMMessage message, LiveAdmission admission) {
+        default void onIncomingMessage(RemoteIMMessage message, IncomingTicket ticket) {
             onIncomingMessage(message);
         }
         default java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> persistRawMetadata(RemoteIMIngress.Metadata metadata) {
@@ -118,7 +78,7 @@ public final class TencentIMClient {
         }
         default void onRawPersistenceFailure(RemoteIMIngress.Scope scope) { }
         default void onIncomingActivity(String sender, String recipient, RemoteIMActivitySignal signal) { }
-        // 非活动 CUSTOM 保留原始字节，独立于普通消息、Agent admission 与媒体准备。
+        // Keep custom tool frames separate from ordinary IM storage and media downloads.
         default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
                 String remoteId, long createdAtMillis) { }
         default void onIncomingToolFrame(RemoteIMIngress.Scope scope, String peer, byte[] raw,
@@ -148,11 +108,9 @@ public final class TencentIMClient {
     }
 
     /** 普通 SDK 传输适配，可由离线宿主提供；不包含绑定、重试或模型策略。 */
-    interface MachineSdk {
-        V2TIMMessage create(RemoteIMMessage source, String exactBody);
-        void send(V2TIMMessage message, String peer, String metadata, V2TIMSendCallback<V2TIMMessage> completion);
-        default V2TIMMessage createActivity(byte[] signal) { throw new UnsupportedOperationException("No activity transport"); }
-        default void sendActivity(V2TIMMessage message, String peer) { throw new UnsupportedOperationException("No activity transport"); }
+    interface ActivitySdk {
+        V2TIMMessage createActivity(byte[] signal);
+        void sendActivity(V2TIMMessage message, String peer);
     }
 
     public interface OperationCompletion {
@@ -225,7 +183,7 @@ public final class TencentIMClient {
     private volatile MaiChatAttachmentDownload.Scope mediaScope = new MaiChatAttachmentDownload.Scope();
     private final Listener listener;
     private final SelfProfileSdk selfProfileSdk;
-    private final MachineSdk machineSdk;
+    private final ActivitySdk activitySdk;
     private final java.util.concurrent.atomic.AtomicLong selfProfileEpoch =
         new java.util.concurrent.atomic.AtomicLong();
     private final RemoteIMIngress.Tracker ingress = new RemoteIMIngress.Tracker();
@@ -245,7 +203,6 @@ public final class TencentIMClient {
             else ticket.stored.whenComplete((record, failure) -> {
                 if (failure == null) sdkHandler.post(() -> {
                     if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(message, ticket, toolGuard);
-                    else ticket.abandoned();
                 });
             });
         }
@@ -346,54 +303,24 @@ public final class TencentIMClient {
 
     TencentIMClient(Context context, Listener listener,
                     MaiChatAttachmentDownload.Transport mediaDownloader, SelfProfileSdk profileSdk) {
-        this(context, listener, mediaDownloader, profileSdk, ordinaryMachineSdk());
+        this(context, listener, mediaDownloader, profileSdk, ordinaryActivitySdk());
     }
 
     TencentIMClient(Context context, Listener listener,
-            MaiChatAttachmentDownload.Transport mediaDownloader, SelfProfileSdk profileSdk, MachineSdk machineSdk) {
+            MaiChatAttachmentDownload.Transport mediaDownloader, SelfProfileSdk profileSdk, ActivitySdk activitySdk) {
         sdkThread.start(); sdkHandler = new android.os.Handler(sdkThread.getLooper());
         this.context = context.getApplicationContext();
         this.listener = listener;
         this.selfProfileSdk = profileSdk;
-        this.machineSdk = machineSdk;
+        this.activitySdk = activitySdk;
         this.mediaDownloader = mediaDownloader;
         // 收到的媒体必须落在持久目录：放缓存目录的话，系统清缓存或用户手动清除之后，
         // 聊天记录里的图片视频就永远打不开了。
         this.mediaPaths = RemoteIMMediaPaths.forApp(context);
     }
 
-    private static MachineSdk ordinaryMachineSdk() {
-        return new MachineSdk() {
-            @Override public V2TIMMessage create(RemoteIMMessage source, String exactBody) {
-                V2TIMMessage message;
-                V2TIMElem attachment;
-                if (source.imageAttachment() != null) {
-                    message = V2TIMManager.getMessageManager().createImageMessage(source.imageAttachment().localPath());
-                    attachment = message == null ? null : message.getImageElem();
-                } else if (source.videoAttachment() != null) {
-                    RemoteIMVideoAttachment video = source.videoAttachment();
-                    String path = video.localPath(); int dot = path.lastIndexOf('.');
-                    message = V2TIMManager.getMessageManager().createVideoMessage(path,
-                        dot < 0 ? "mp4" : path.substring(dot + 1), video.durationSeconds(), video.coverPath());
-                    attachment = message == null ? null : message.getVideoElem();
-                } else if (source.fileAttachment() != null) {
-                    RemoteIMFileAttachment file = source.fileAttachment();
-                    message = V2TIMManager.getMessageManager().createFileMessage(file.localPath(), file.fileName());
-                    attachment = message == null ? null : message.getFileElem();
-                } else return V2TIMManager.getMessageManager().createTextMessage(exactBody);
-                if (attachment != null && !exactBody.isEmpty()) {
-                    V2TIMMessage caption = V2TIMManager.getMessageManager().createTextMessage(exactBody);
-                    if (caption == null || caption.getTextElem() == null) throw new IllegalStateException("媒体说明创建失败");
-                    attachment.appendElem(caption.getTextElem());
-                }
-                return message;
-            }
-            @Override public void send(V2TIMMessage message, String peer, String metadata,
-                    V2TIMSendCallback<V2TIMMessage> completion) {
-                message.setCloudCustomData(metadata);
-                V2TIMManager.getMessageManager().sendMessage(message, peer, null,
-                    V2TIMMessage.V2TIM_PRIORITY_DEFAULT, false, null, completion);
-            }
+    private static ActivitySdk ordinaryActivitySdk() {
+        return new ActivitySdk() {
             @Override public V2TIMMessage createActivity(byte[] signal) {
                 return V2TIMManager.getMessageManager().createCustomMessage(signal);
             }
@@ -405,7 +332,7 @@ public final class TencentIMClient {
         };
     }
 
-    public long sessionIMLoginEpoch() { return selfProfileEpoch.get(); }
+    public long ingressLoginEpoch() { return selfProfileEpoch.get(); }
 
     public boolean isIngressScopeCurrent(RemoteIMIngress.Scope scope) {
         Integer sdk = initializedSdkAppId;
@@ -429,21 +356,15 @@ public final class TencentIMClient {
         return ingress.fence(scope, () -> isIngressScopeCurrent(scope));
     }
 
-    public void publishIngressState(Runnable publication) { ingress.publish(publication); }
-
     private IncomingTicket captureRawIncoming(V2TIMMessage sdkMessage) {
         Integer sdk = initializedSdkAppId;
         RemoteIMIngress.Scope scope = sdk == null ? null : new RemoteIMIngress.Scope(sdk, currentUserId, selfProfileEpoch.get());
         if (sdkMessage == null || scope == null || scope.sdkAppId <= 0 || scope.ownerId.isEmpty() || !isIngressScopeCurrent(scope)) return null;
         RemoteIMIngress.Registration registration;
-        LiveAuthority authority;
         synchronized (ingress) {
             if (!isIngressScopeCurrent(scope)) return null;
             registration = ingress.register(scope);
-            // 与 provisional 投影发布和 fence 捕获同一临界区，解析/DB/Native admit 均留在区外。
-            authority = listener.captureLiveAuthority();
         }
-        LiveAdmission binding = null;
         try {
             IncomingElementParts parts = incomingElementParts(sdkMessage);
             if (!clean(sdkMessage.getGroupID()).isEmpty() || sdkMessage.isSelf()
@@ -497,20 +418,16 @@ public final class TencentIMClient {
                 RemoteIMMessage.Direction.INCOMING, RemoteIMMessage.Status.RECEIVED, createdAt, image, voice, file, video, protocol.origin());
             initial.setQuote(protocol.quote()); initial.setCaptionAbove(protocol.captionAbove());
             RemoteIMIngress.Metadata metadata = new RemoteIMIngress.Metadata(scope, registration.sequence, initial);
-            binding = protocol.approvalDecision() != null
-                ? authority.approvalDecision(sender, scope.ownerId, remoteId, protocol.origin(), protocol.approvalDecision())
-                : authority.admit(sender, scope.ownerId, remoteId, protocol.origin(), protocol.approvalRequest() != null, content);
-            IncomingTicket ticket = new IncomingTicket(metadata, registration, binding, () -> isIngressScopeCurrent(scope));
+            IncomingTicket ticket = new IncomingTicket(metadata, registration);
             listener.persistRawMetadata(metadata).whenComplete((record, failure) -> {
                 if (failure != null || record == null || record.sourceRowId.isEmpty() || !isIngressScopeCurrent(scope)) {
                     if (failure == null) failure = new java.util.concurrent.CancellationException("SDK 入站已变化");
-                    ticket.persistenceFailed(); registration.persisted.completeExceptionally(failure);
+                    registration.persisted.completeExceptionally(failure);
                     if (!(failure instanceof java.util.concurrent.CancellationException)) listener.onRawPersistenceFailure(scope);
-                } else ticket.metadataPersisted(record);
+                } else registration.persisted.complete(record);
             });
             return ticket;
         } catch (Exception failure) {
-            if (binding != null) binding.persistenceFailed();
             registration.persisted.completeExceptionally(failure); listener.onRawPersistenceFailure(scope);
             throw new IllegalStateException("Raw incoming metadata was not persisted", failure);
         }
@@ -521,9 +438,9 @@ public final class TencentIMClient {
             safeFileName(remoteId, UUID.randomUUID().toString()) + "." + extension);
     }
 
-    private File incomingMediaFile(LiveAdmission admission, String kind, String remoteId, String extension) {
-        if (!(admission instanceof IncomingTicket)) return mediaFile(kind, remoteId, extension);
-        RemoteIMMessage initial = ((IncomingTicket) admission).metadata.message();
+    private File incomingMediaFile(IncomingTicket ticket, String kind, String remoteId, String extension) {
+        if (ticket == null) return mediaFile(kind, remoteId, extension);
+        RemoteIMMessage initial = ticket.metadata.message();
         String path = kind.equals(RemoteIMMediaPaths.IMAGES) && initial.imageAttachment() != null ? initial.imageAttachment().localPath()
             : kind.equals(RemoteIMMediaPaths.VOICES) && initial.voiceAttachment() != null ? initial.voiceAttachment().localPath()
             : kind.equals(RemoteIMMediaPaths.VIDEOS) && initial.videoAttachment() != null ? initial.videoAttachment().localPath()
@@ -533,62 +450,6 @@ public final class TencentIMClient {
         try { mediaPaths.directory(RemoteIMMediaPaths.INCOMING, kind); }
         catch (IOException failed) { /* 普通下载回调报告失败；不能把目标改到另一个目录。 */ }
         return new File(path);
-    }
-
-    /** claim 在线程内紧贴实际 SDK create/send；异步准备期间改号、好友移除或接管均不能发送。 */
-    public void sendSessionIM(String owner, long loginEpoch, java.util.function.BooleanSupplier current,
-            java.util.function.BooleanSupplier claim, RemoteIMMessage source, String exactBody,
-            Runnable sending, Runnable dispatched, SendCompletion completion) {
-        AtomicBoolean finished = new AtomicBoolean();
-        AtomicBoolean acknowledged = new AtomicBoolean();
-        Runnable acknowledge = () -> { if (acknowledged.compareAndSet(false, true)) dispatched.run(); };
-        Runnable dispatch = () -> {
-            try {
-                if (!current.getAsBoolean() || !selfProfileIdentityMatches(owner, loginEpoch)
-                        || source.origin() != RemoteIMOrigin.MACHINE || !claim.getAsBoolean()) {
-                    if (finished.compareAndSet(false, true)) completion.onError(-1, "会话绑定发送已失效"); return;
-                }
-                if (!source.fromUserId().equals(owner) || source.toUserId().isEmpty())
-                    throw new IllegalArgumentException("Mismatched machine source");
-                String metadata = RemoteIMProtocolMetadata.encode(RemoteIMOrigin.MACHINE);
-                if (source.approvalRequest() != null || source.approvalDecision() != null) {
-                    if (source.imageAttachment() != null || source.voiceAttachment() != null
-                            || source.fileAttachment() != null || source.videoAttachment() != null
-                            || source.approvalRequest() != null && source.approvalDecision() != null)
-                        throw new IllegalArgumentException("Approval must be one text interaction");
-                    metadata = source.approvalRequest() != null
-                        ? RemoteIMProtocolMetadata.encodeApprovalRequest(source.approvalRequest())
-                        : RemoteIMProtocolMetadata.encodeApprovalResolved(source.approvalDecision());
-                }
-                V2TIMMessage message = machineSdk.create(source, exactBody);
-                if (message == null || !current.getAsBoolean() || !selfProfileIdentityMatches(owner, loginEpoch)) {
-                    if (finished.compareAndSet(false, true)) completion.onError(-1, "登录身份或媒体已变化"); return;
-                }
-                sending.run();
-                machineSdk.send(message, source.toUserId(), metadata,
-                    new V2TIMSendCallback<V2TIMMessage>() {
-                        @Override public void onProgress(int progress) { }
-                        @Override public void onSuccess(V2TIMMessage returned) {
-                            if (!finished.compareAndSet(false, true)) return;
-                            V2TIMMessage receipt = returned == null ? message : returned;
-                            String id = clean(receipt.getMsgID()); long seconds = receipt.getTimestamp();
-                            if (!current.getAsBoolean() || !selfProfileIdentityMatches(owner, loginEpoch)
-                                    || id.isEmpty() || seconds <= 0 || seconds > Long.MAX_VALUE / 1000)
-                                completion.onError(-2, "SDK 发送结果未知，未自动重发");
-                            else completion.onSuccess(id, seconds * 1000L);
-                        }
-                        @Override public void onError(int code, String description) {
-                            if (finished.compareAndSet(false, true)) completion.onError(code, safeError(description, "发送失败"));
-                        }
-                    });
-            } catch (Exception | LinkageError failure) {
-                if (finished.compareAndSet(false, true)) completion.onError(-1, "SDK 发送未完成");
-            } finally { acknowledge.run(); }
-        };
-        if (closed || !sdkHandler.post(dispatch)) {
-            if (finished.compareAndSet(false, true)) completion.onError(-1, "IM 已关闭");
-            acknowledge.run();
-        }
     }
 
     public void connect(int sdkAppId, String userId, String userSig) {
@@ -1201,27 +1062,9 @@ public final class TencentIMClient {
             sdkHandler.post(() -> sendActivity(peerId, signal)); return;
         }
         if (currentUserId.isEmpty() || clean(peerId).isEmpty()) return;
-        V2TIMMessage message = machineSdk.createActivity(signal.encode());
+        V2TIMMessage message = activitySdk.createActivity(signal.encode());
         if (message == null) return;
-        machineSdk.sendActivity(message, clean(peerId));
-    }
-
-    /** 绑定活动与普通输入共用在线自定义协议；授权在排队后的 SDK 边界复查，不持久化。 */
-    public void sendSessionIMActivity(String owner, long loginEpoch, java.util.function.BooleanSupplier current,
-            java.util.function.BooleanSupplier claim, String peer, RemoteIMActivitySignal signal, Runnable dispatched) {
-        AtomicBoolean acknowledged = new AtomicBoolean();
-        Runnable ack = () -> { if (acknowledged.compareAndSet(false, true)) dispatched.run(); };
-        Runnable dispatch = () -> {
-            try {
-                if (signal == null || clean(peer).isEmpty() || !current.getAsBoolean()
-                        || !selfProfileIdentityMatches(owner, loginEpoch) || !claim.getAsBoolean()) return;
-                V2TIMMessage message = machineSdk.createActivity(signal.encode());
-                if (message == null || !current.getAsBoolean() || !selfProfileIdentityMatches(owner, loginEpoch)) return;
-                machineSdk.sendActivity(message, peer);
-            } catch (Exception | LinkageError failed) { /* 活动租约过期即收起；不伪造远端状态或自动重发。 */ }
-            finally { ack.run(); }
-        };
-        if (closed || !sdkHandler.post(dispatch)) ack.run();
+        activitySdk.sendActivity(message, clean(peerId));
     }
 
     private void send(
@@ -1457,7 +1300,6 @@ public final class TencentIMClient {
         else ticket.stored.whenComplete((record, failure) -> {
             if (failure == null) sdkHandler.post(() -> {
                 if (record.isCurrent() && isIngressScopeCurrent(ticket.metadata.scope)) handleIncomingMessage(sdkMessage, ticket, toolGuard);
-                else ticket.abandoned("canceled");
             });
         });
     }
@@ -1511,36 +1353,34 @@ public final class TencentIMClient {
             RemoteIMProtocolMetadata.decodeMetadata(sdkMessage.getCloudCustomData());
         RemoteIMOrigin origin = metadata.origin();
         IncomingElementParts parts = incomingElementParts(sdkMessage);
-        // 必须在下载前捕获最初绑定 epoch，不能把旧图片/视频的迟到回调交给后来重新绑定的会话。
-        LiveAdmission admission = ticket;
 
         // 先遍历完整消息元素链再决定分支。文字排在前面的多元素消息仍可能有附件；
         // 只看 getTextElem() 就返回会静默丢失该附件。
         if (parts.image != null) {
             downloadImage(
                 sdkMessage, parts.image, fromUserId, recipientUserId, createdAt, origin,
-                parts.caption, metadata.captionAbove(), metadata.quote(), admission
+                parts.caption, metadata.captionAbove(), metadata.quote(), ticket
             );
             return;
         }
         if (parts.sound != null) {
             downloadVoice(
                 sdkMessage, parts.sound, fromUserId, recipientUserId, createdAt, origin,
-                metadata.quote(), admission
+                metadata.quote(), ticket
             );
             return;
         }
         if (parts.video != null) {
             downloadVideo(
                 sdkMessage, parts.video, fromUserId, recipientUserId, createdAt, origin,
-                parts.caption, metadata.captionAbove(), metadata.quote(), admission
+                parts.caption, metadata.captionAbove(), metadata.quote(), ticket
             );
             return;
         }
         if (parts.file != null) {
             downloadFile(
                 sdkMessage, parts.file, fromUserId, recipientUserId, createdAt, origin,
-                parts.caption, metadata.captionAbove(), metadata.quote(), admission
+                parts.caption, metadata.captionAbove(), metadata.quote(), ticket
             );
             return;
         }
@@ -1568,7 +1408,7 @@ public final class TencentIMClient {
                 metadata.approvalDecision()
             );
             incoming.setQuote(metadata.quote());
-            deliverIncoming(incoming, admission);
+            listener.onIncomingMessage(incoming, ticket);
             return;
         }
         // 一个分支都没命中就说明这类消息 Android 端根本不认，而且原来是悄悄丢掉的。
@@ -1581,10 +1421,6 @@ public final class TencentIMClient {
             + " <- no branch matched; this message type is not implemented");
     }
 
-    private void deliverIncoming(RemoteIMMessage message, LiveAdmission admission) {
-        listener.onIncomingMessage(message, admission);
-        if (admission != null) admission.mediaReady(message.snapshot());
-    }
 
     static final class IncomingElementParts {
         String caption = "";
@@ -1633,14 +1469,13 @@ public final class TencentIMClient {
         String caption,
         boolean captionAbove,
         RemoteIMQuote quote,
-        LiveAdmission admission
+        IncomingTicket ticket
     ) {
         V2TIMImageElem.V2TIMImage selected = null;
         for (V2TIMImageElem.V2TIMImage image : elem.getImageList()) {
             if (selected == null || imageScore(image) > imageScore(selected)) selected = image;
         }
         if (selected == null) {
-            if (admission != null) admission.abandoned();
             Log.w(TAG, "recv image: elem carries no image entry; dropped id="
                 + clean(message.getMsgID()));
             return;
@@ -1650,12 +1485,12 @@ public final class TencentIMClient {
         String messageId = clean(message.getMsgID());
         if (messageId.isEmpty()) messageId = mediaId;
         String imageUrl = selected.getUrl();
-        File target = incomingMediaFile(admission, RemoteIMMediaPaths.IMAGES, mediaId, extension(imageUrl, "jpg"));
+        File target = incomingMediaFile(ticket, RemoteIMMediaPaths.IMAGES, mediaId, extension(imageUrl, "jpg"));
         V2TIMImageElem.V2TIMImage image = selected;
         String finalMessageId = messageId;
         MaiChatAttachmentDownload.Scope scope = mediaScope;
         downloadMedia(imageUrl, target, MaiChatAttachmentDownload.MAX_IMAGE_BYTES,
-            recipientUserId, scope, admission, result -> {
+            recipientUserId, scope, result -> {
                 if (result.ok()) {
                     RemoteIMImageAttachment attachment = new RemoteIMImageAttachment(
                         target.getAbsolutePath(), image.getWidth(), image.getHeight(), image.getSize());
@@ -1666,10 +1501,9 @@ public final class TencentIMClient {
                         createdAt, attachment, null, null, null, origin);
                     incoming.setCaptionAbove(!caption.isEmpty() && captionAbove);
                     incoming.setQuote(quote);
-                    deliverIncoming(incoming, admission);
+                    listener.onIncomingMessage(incoming, ticket);
                 } else {
                     logMediaFailure("image", result);
-                    if (admission != null) admission.abandoned();
                 }
         });
     }
@@ -1682,24 +1516,23 @@ public final class TencentIMClient {
         long createdAt,
         RemoteIMOrigin origin,
         RemoteIMQuote quote,
-        LiveAdmission admission
+        IncomingTicket ticket
     ) {
         String mediaId = clean(elem.getUUID());
         if (mediaId.isEmpty()) mediaId = clean(message.getMsgID());
         String messageId = clean(message.getMsgID());
         if (messageId.isEmpty()) messageId = mediaId;
-        File target = incomingMediaFile(admission, RemoteIMMediaPaths.VOICES, mediaId, "m4a");
+        File target = incomingMediaFile(ticket, RemoteIMMediaPaths.VOICES, mediaId, "m4a");
         int duration = Math.max(1, elem.getDuration());
         String finalMessageId = messageId;
         MaiChatAttachmentDownload.Scope scope = mediaScope;
         elem.getUrl(new V2TIMValueCallback<String>() {
             @Override public void onSuccess(String url) {
-                if (!isCurrentDownload(recipientUserId, scope)) { if (admission != null) admission.abandoned(); return; }
+                if (!isCurrentDownload(recipientUserId, scope)) return;
                 downloadMedia(url, target, MaiChatAttachmentDownload.MAX_VOICE_BYTES,
-                    recipientUserId, scope, admission, result -> {
+                    recipientUserId, scope, result -> {
                         if (!result.ok()) {
                             logMediaFailure("voice", result);
-                    if (admission != null) admission.abandoned();
                             return;
                         }
                         RemoteIMMessage incoming = new RemoteIMMessage(
@@ -1710,11 +1543,10 @@ public final class TencentIMClient {
                             new RemoteIMVoiceAttachment(target.getAbsolutePath(), duration),
                             null, null, origin);
                         incoming.setQuote(quote);
-                        deliverIncoming(incoming, admission);
+                        listener.onIncomingMessage(incoming, ticket);
                 });
             }
             @Override public void onError(int code, String description) {
-                if (admission != null) admission.abandoned();
                 if (isCurrentDownload(recipientUserId, scope))
                     Log.w(TAG, "voice URL failed: code=" + code + " " + description);
             }
@@ -1731,7 +1563,7 @@ public final class TencentIMClient {
         String caption,
         boolean captionAbove,
         RemoteIMQuote quote,
-        LiveAdmission admission
+        IncomingTicket ticket
     ) {
         String mediaId = clean(elem.getVideoUUID());
         if (mediaId.isEmpty()) mediaId = clean(message.getMsgID());
@@ -1739,8 +1571,8 @@ public final class TencentIMClient {
         if (messageId.isEmpty()) messageId = mediaId;
         final String finalMessageId = messageId;
 
-        final File videoTarget = incomingMediaFile(admission, RemoteIMMediaPaths.VIDEOS, mediaId, extension(elem.getVideoPath(), "mp4"));
-        final File coverTarget = incomingMediaFile(admission, RemoteIMMediaPaths.VIDEO_COVERS, mediaId + "-cover", "jpg");
+        final File videoTarget = incomingMediaFile(ticket, RemoteIMMediaPaths.VIDEOS, mediaId, extension(elem.getVideoPath(), "mp4"));
+        final File coverTarget = incomingMediaFile(ticket, RemoteIMMediaPaths.VIDEO_COVERS, mediaId + "-cover", "jpg");
 
         final int duration = Math.max(0, (int) elem.getDuration());
         final int width = Math.max(0, elem.getSnapshotWidth());
@@ -1756,9 +1588,9 @@ public final class TencentIMClient {
 
         elem.getSnapshotUrl(new V2TIMValueCallback<String>() {
             @Override public void onSuccess(String url) {
-                if (!isCurrentDownload(recipientUserId, scope)) { if (admission != null) admission.abandoned(); return; }
+                if (!isCurrentDownload(recipientUserId, scope)) return;
                 downloadMedia(url, coverTarget, MaiChatAttachmentDownload.MAX_VIDEO_COVER_BYTES,
-                    recipientUserId, scope, admission, result -> {
+                    recipientUserId, scope, result -> {
                         if (!result.ok()) {
                             logMediaFailure("video cover", result);
                             return;
@@ -1767,7 +1599,7 @@ public final class TencentIMClient {
                         emitVideoMessage(finalMessageId, fromUserId, recipientUserId, createdAt, origin,
                             videoTarget.getAbsolutePath(), coverTarget.getAbsolutePath(),
                             duration, width, height, sizeBytes, caption, captionAbove, quote,
-                            delivered.compareAndSet(false, true), admission, false);
+                            delivered.compareAndSet(false, true), ticket);
                 });
             }
             @Override public void onError(int code, String description) {
@@ -1778,23 +1610,21 @@ public final class TencentIMClient {
 
         elem.getVideoUrl(new V2TIMValueCallback<String>() {
             @Override public void onSuccess(String url) {
-                if (!isCurrentDownload(recipientUserId, scope)) { if (admission != null) admission.abandoned(); return; }
+                if (!isCurrentDownload(recipientUserId, scope)) return;
                 downloadMedia(url, videoTarget, MaiChatAttachmentDownload.MAX_VIDEO_BYTES,
-                    recipientUserId, scope, admission, result -> {
+                    recipientUserId, scope, result -> {
                         if (result.ok()) {
                             emitVideoMessage(finalMessageId, fromUserId, recipientUserId, createdAt, origin,
                                 videoTarget.getAbsolutePath(),
                                 coverDownloaded.get() ? coverTarget.getAbsolutePath() : "",
                                 duration, width, height, sizeBytes, caption, captionAbove, quote,
-                                delivered.compareAndSet(false, true), admission, true);
+                                delivered.compareAndSet(false, true), ticket);
                         } else {
                             logMediaFailure("video", result);
-                    if (admission != null) admission.abandoned();
                         }
                 });
             }
             @Override public void onError(int code, String description) {
-                if (admission != null) admission.abandoned();
                 if (isCurrentDownload(recipientUserId, scope))
                     Log.w(TAG, "video URL failed: code=" + code + " " + description);
             }
@@ -1817,8 +1647,7 @@ public final class TencentIMClient {
         boolean captionAbove,
         RemoteIMQuote quote,
         boolean initial,
-        LiveAdmission admission,
-        boolean mediaReady
+        IncomingTicket ticket
     ) {
         RemoteIMVideoAttachment attachment = new RemoteIMVideoAttachment(
             videoPath, coverPath, duration, width, height, sizeBytes
@@ -1840,9 +1669,8 @@ public final class TencentIMClient {
         );
         incoming.setCaptionAbove(!caption.isEmpty() && captionAbove);
         incoming.setQuote(quote);
-        if (initial || admission instanceof IncomingTicket) listener.onIncomingMessage(incoming, admission);
+        if (initial || ticket != null) listener.onIncomingMessage(incoming, ticket);
         else listener.onVideoMediaUpdated(fromUserId, recipientUserId, remoteId, attachment);
-        if (mediaReady && admission != null) admission.mediaReady(incoming.snapshot());
     }
 
     private void downloadFile(
@@ -1855,7 +1683,7 @@ public final class TencentIMClient {
         String caption,
         boolean captionAbove,
         RemoteIMQuote quote,
-        LiveAdmission admission
+        IncomingTicket ticket
     ) {
         String mediaId = clean(elem.getUUID());
         if (mediaId.isEmpty()) mediaId = clean(message.getMsgID());
@@ -1870,17 +1698,16 @@ public final class TencentIMClient {
             Log.w(TAG, "Diagnostic attachment exceeds the protocol size limit");
             return;
         }
-        File target = incomingMediaFile(admission, RemoteIMMediaPaths.FILES, mediaId, extension(fileName, "bin"));
+        File target = incomingMediaFile(ticket, RemoteIMMediaPaths.FILES, mediaId, extension(fileName, "bin"));
         String finalMessageId = messageId;
         MaiChatAttachmentDownload.Scope scope = mediaScope;
         elem.getUrl(new V2TIMValueCallback<String>() {
             @Override public void onSuccess(String url) {
-                if (!isCurrentDownload(recipientUserId, scope)) { if (admission != null) admission.abandoned(); return; }
+                if (!isCurrentDownload(recipientUserId, scope)) return;
                 downloadMedia(url, target, maximumBytes,
-                    recipientUserId, scope, admission, result -> {
+                    recipientUserId, scope, result -> {
                         if (!result.ok()) {
                             logMediaFailure("file", result);
-                    if (admission != null) admission.abandoned();
                             return;
                         }
                         RemoteIMFileAttachment attachment = new RemoteIMFileAttachment(
@@ -1892,11 +1719,10 @@ public final class TencentIMClient {
                             createdAt, null, null, attachment, null, origin);
                         incoming.setCaptionAbove(!caption.isEmpty() && captionAbove);
                         incoming.setQuote(quote);
-                        deliverIncoming(incoming, admission);
+                        listener.onIncomingMessage(incoming, ticket);
                 });
             }
             @Override public void onError(int code, String description) {
-                if (admission != null) admission.abandoned();
                 if (isCurrentDownload(recipientUserId, scope))
                     Log.w(TAG, "file URL failed: code=" + code + " " + description);
             }
@@ -1909,13 +1735,12 @@ public final class TencentIMClient {
     }
 
     private void downloadMedia(String url, File target, long maximumBytes, String account,
-                               MaiChatAttachmentDownload.Scope scope, LiveAdmission admission,
+                               MaiChatAttachmentDownload.Scope scope,
                                MaiChatAttachmentDownload.Completion completion) {
-        if (!isCurrentDownload(account, scope)) { if (admission != null) admission.abandoned(); return; }
+        if (!isCurrentDownload(account, scope)) return;
         mediaDownloader.download(url, target, maximumBytes, scope, result ->
             sdkHandler.post(() -> {
                 if (isCurrentDownload(account, scope)) completion.finished(result);
-                else if (admission != null) admission.abandoned();
             }));
     }
 

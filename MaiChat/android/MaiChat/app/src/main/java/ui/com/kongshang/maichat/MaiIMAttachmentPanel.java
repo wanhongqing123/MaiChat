@@ -1,4 +1,4 @@
-// 文件作用：IM 编辑器下方的两行附件动作；仅呈现和分派，不读取媒体或启动录音。
+// IM attachment actions are local choices only. The host handles permissions.
 package com.kongshang.maichat;
 
 import android.content.Context;
@@ -16,7 +16,7 @@ import java.util.function.Consumer;
 
 /** Mirrors the iOS IM attachment grid; the host owns dismissal, permissions and account checks. */
 public final class MaiIMAttachmentPanel extends LinearLayout {
-    public enum Action { ALBUM, CAMERA, FILE, VOICE_INPUT, SESSION_BINDING }
+    public enum Action { ALBUM, CAMERA, FILE, VOICE_INPUT }
 
     private final EnumMap<Action, View> tiles = new EnumMap<>(Action.class);
     private final Consumer<Action> listener;
@@ -33,31 +33,18 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
         setBackgroundColor(MaiChatTheme.GROUPED_PAGE);
         // Cell margins complete the iOS 18dp outer inset and 12dp column spacing.
         setPadding(dp(12), dp(18), dp(12), dp(20));
-        addView(row(Action.ALBUM, Action.CAMERA, Action.FILE, Action.VOICE_INPUT),
+        addView(row(),
             new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        LayoutParams second = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        second.topMargin = dp(14);
-        addView(row(Action.SESSION_BINDING), second);
     }
 
-    private LinearLayout row(Action... actions) {
+    private LinearLayout row() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);
         row.setGravity(Gravity.TOP);
         row.setBaselineAligned(false);
-        for (int column = 0; column < 4; column++) {
-            View cell;
-            if (column < actions.length) {
-                cell = tile(actions[column]);
-            } else {
-                cell = new View(getContext());
-                cell.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            }
-            // A plain spacer View uses the full AT_MOST height by default;
-            // keep empty cells at zero height so the panel cannot consume the
-            // conversation viewport when measured by its weighted parent.
-            LayoutParams params = new LayoutParams(0,
-                column < actions.length ? LayoutParams.WRAP_CONTENT : 0, 1);
+        for (Action action : Action.values()) {
+            View cell = tile(action);
+            LayoutParams params = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
             params.setMargins(dp(6), 0, dp(6), 0);
             row.addView(cell, params);
         }
@@ -121,7 +108,6 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
             case CAMERA: return "拍摄";
             case FILE: return "文件";
             case VOICE_INPUT: return "语音输入";
-            case SESSION_BINDING: return "绑定会话";
             default: throw new IllegalArgumentException("Unknown IM attachment action");
         }
     }
@@ -132,7 +118,6 @@ public final class MaiIMAttachmentPanel extends LinearLayout {
             case CAMERA: return R.drawable.ic_feature_camera;
             case FILE: return R.drawable.ic_ai_file;
             case VOICE_INPUT: return R.drawable.ic_im_attachment_voice;
-            case SESSION_BINDING: return R.drawable.ic_ai_sparkles;
             default: throw new IllegalArgumentException("Unknown IM attachment action");
         }
     }

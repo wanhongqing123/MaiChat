@@ -17,13 +17,12 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 34)
 public class TencentIMToolIngressTest {
     @Test public void customToolDataKeepsRawBytesAndCapturedSdkLoginIdentity() throws Exception {
-        AtomicInteger ordinary = new AtomicInteger(), admission = new AtomicInteger(), persistence = new AtomicInteger();
+        AtomicInteger ordinary = new AtomicInteger(), persistence = new AtomicInteger();
         AtomicReference<Object[]> received = new AtomicReference<>();
         TencentIMClient.Listener listener = (TencentIMClient.Listener) Proxy.newProxyInstance(
             TencentIMClient.Listener.class.getClassLoader(), new Class<?>[]{TencentIMClient.Listener.class}, (p,m,args) -> {
                 if (m.getName().equals("onIncomingToolFrame")) received.set(args);
                 if (m.getName().equals("onIncomingMessage")) ordinary.incrementAndGet();
-                if (m.getName().equals("captureLiveAdmission")) admission.incrementAndGet();
                 if (m.getName().equals("persistRawMetadata")) persistence.incrementAndGet();
                 if (m.getName().equals("captureToolFrameGuard")) return (java.util.function.BooleanSupplier) () -> true;
                 return null;
@@ -39,7 +38,7 @@ public class TencentIMToolIngressTest {
             assertEquals(123, scope.sdkAppId); assertEquals("owner", scope.ownerId);
             assertEquals("peer", received.get()[1]); assertArrayEquals(raw, (byte[]) received.get()[2]);
             assertEquals("sdk-tool", received.get()[3]); assertEquals(0, ordinary.get());
-            assertEquals(0, admission.get()); assertEquals(0, persistence.get());
+            assertEquals(0, persistence.get());
         } finally { client.destroy(); }
     }
 

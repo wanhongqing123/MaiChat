@@ -103,11 +103,43 @@ public class AndroidIMIngressTest {
         }
     }
 
-    @Test public void rawBeforeBindMetadataFenceCompletesWhileSdkHandlerAndDownloadAreHeld() throws Exception {
+    @Test public void legacyFriendRuleLeavesIncomingTextInHistoryOnly() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            AtomicBoolean published = new AtomicBoolean(false);
+            android.content.SharedPreferences legacy = fixture.context.getSharedPreferences("session-im-bindings", Context.MODE_PRIVATE);
+            String rule = "[{\"peer_id\":\"peer\",\"session_id\":\"owned-old\"}]";
+            assertTrue(legacy.edit().putString("123|owner", rule).commit());
+            RawListener listener = new RawListener(fixture);
+            TencentIMClient client = client(fixture.context, listener);
+            listener.client = client;
+            try {
+                V2TIMAdvancedMsgListener ingress = (V2TIMAdvancedMsgListener) field(client, "messageListener");
+                ingress.onRecvNewMessage(new Message(null, new CountDownLatch(0), new CountDownLatch(0)) {
+                    @Override public int getElemType() { return V2TIM_ELEM_TYPE_TEXT; }
+                    @Override public V2TIMTextElem getTextElem() {
+                        return new V2TIMTextElem() {
+                            @Override public String getText() { return "normal incoming text"; }
+                            @Override public V2TIMElem getNextElem() { return null; }
+                        };
+                    }
+                });
+                assertTrue(listener.enriched.await(2, TimeUnit.SECONDS));
+                assertEquals(1, fixture.count());
+                assertEquals("normal incoming text", listener.metadata.get().message().text());
+                assertEquals(rule, legacy.getString("123|owner", ""));
+                assertFalse(java.util.Arrays.stream(TencentIMClient.Listener.class.getDeclaredMethods())
+                    .anyMatch(method -> method.getName().startsWith("captureLive")));
+            } finally {
+                set(client, "initializedSdkAppId", null);
+                client.destroy();
+                legacy.edit().remove("123|owner").commit();
+            }
+        }
+    }
+
+    @Test public void rawMetadataPersistsBeforeSdkDownloadWithoutAnAgent() throws Exception {
+        try (Fixture fixture = new Fixture()) {
             CountDownLatch sdkRelease = new CountDownLatch(1), sdkHeld = new CountDownLatch(1), parsed = new CountDownLatch(1), parseRelease = new CountDownLatch(1);
-            RawListener listener = new RawListener(fixture, published);
+            RawListener listener = new RawListener(fixture);
             TencentIMClient client = client(fixture.context, listener);
             listener.client = client;
             ExecutorService rawCallback = Executors.newSingleThreadExecutor();
@@ -118,12 +150,11 @@ public class AndroidIMIngressTest {
                 V2TIMAdvancedMsgListener ingress = (V2TIMAdvancedMsgListener) field(client, "messageListener");
                 Future<?> arrival = rawCallback.submit(() -> ingress.onRecvNewMessage(new Message(file, parsed, parseRelease)));
                 assertTrue(parsed.await(2, TimeUnit.SECONDS));
-                client.publishIngressState(() -> published.set(true));
-                RemoteIMIngress.Fence fence = client.captureIngressFence(new RemoteIMIngress.Scope(123, "owner", client.sessionIMLoginEpoch()))
+                RemoteIMIngress.Fence fence = client.captureIngressFence(new RemoteIMIngress.Scope(123, "owner", client.ingressLoginEpoch()))
                     .afterWriter(() -> fixture.writer.fence(() -> true));
                 assertEquals(1, fence.sequence); assertFalse(fence.await().isDone());
                 parseRelease.countDown(); arrival.get(2, TimeUnit.SECONDS); fence.await().get(2, TimeUnit.SECONDS);
-                assertEquals(0, file.lookups.get()); assertEquals(0, listener.live.get());
+                assertEquals(0, file.lookups.get());
                 assertEquals(1, fixture.count());
                 String initialId = fixture.id();
                 assertNotNull(listener.metadata.get()); assertFalse(new File(listener.metadata.get().message().fileAttachment().localPath()).exists());
@@ -145,7 +176,8 @@ public class AndroidIMIngressTest {
     }
     private static final class Fixture implements AutoCloseable {
         final Context context = ApplicationProvider.getApplicationContext();
-        final String name = "owned-ingress-" + UUID.randomUUID() + ".db";
+        // Keep sqlite4java's -wal and -journal paths below MAX_PATH on Windows.
+        final String name = "in-" + UUID.randomUUID().toString().substring(0, 8) + ".db";
         final AndroidChatHistoryStore store = new AndroidChatHistoryStore(context, name);
         final ExecutorService io = Executors.newSingleThreadExecutor();
         final AndroidIMIngressWriter writer = new AndroidIMIngressWriter(store, io);
@@ -154,29 +186,15 @@ public class AndroidIMIngressTest {
         @Override public void close() throws Exception { io.shutdown(); assertTrue(io.awaitTermination(3, TimeUnit.SECONDS)); store.close(); context.deleteDatabase(name); }
     }
     private static final class RawListener implements TencentIMClient.Listener {
-        final Fixture fixture; final AtomicBoolean published;
-        final AtomicInteger live = new AtomicInteger();
+        final Fixture fixture;
         final AtomicReference<RemoteIMIngress.Metadata> metadata = new AtomicReference<>();
         final CountDownLatch enriched = new CountDownLatch(1);
         TencentIMClient client;
-        RawListener(Fixture fixture, AtomicBoolean published) { this.fixture = fixture; this.published = published; }
-        @Override public TencentIMClient.LiveAuthority captureLiveAuthority() {
-            boolean atArrival = published.get();
-            return (sender, recipient, id, origin, control, content) -> {
-                if (!atArrival) return null; live.incrementAndGet();
-                return new TencentIMClient.LiveAdmission() {
-                    @Override public void persisted(boolean inserted) { fail("UI cache cannot grant live eligibility"); }
-                    @Override public void metadataPersisted(RemoteIMIngress.Stored row) { assertTrue(row.inserted); }
-                    @Override public void mediaReady(RemoteIMMessage message) { }
-                    @Override public void abandoned() { }
-                };
-            };
-        }
+        RawListener(Fixture fixture) { this.fixture = fixture; }
         @Override public CompletableFuture<RemoteIMIngress.Stored> persistRawMetadata(RemoteIMIngress.Metadata value) {
             metadata.set(value); return fixture.writer.initial(value, () -> client.isIngressScopeCurrent(value.scope));
         }
-        @Override public void onIncomingMessage(RemoteIMMessage message, TencentIMClient.LiveAdmission admission) {
-            TencentIMClient.IncomingTicket ticket = (TencentIMClient.IncomingTicket) admission;
+        @Override public void onIncomingMessage(RemoteIMMessage message, TencentIMClient.IncomingTicket ticket) {
             ticket.stored.thenCompose(row -> fixture.writer.enrich(ticket.metadata, row, message, row::isCurrent))
                 .whenComplete((ready, failed) -> { assertNull(failed); enriched.countDown(); });
         }
@@ -208,7 +226,7 @@ public class AndroidIMIngressTest {
         @Override public V2TIMElem getNextElem() { return null; }
         @Override public void getUrl(V2TIMValueCallback<String> callback) { lookups.incrementAndGet(); url = callback; requested.countDown(); }
     }
-    private static final class Message extends V2TIMMessage {
+    private static class Message extends V2TIMMessage {
         final FileElement file; final CountDownLatch parsed, release;
         Message(FileElement file, CountDownLatch parsed, CountDownLatch release) { this.file = file; this.parsed = parsed; this.release = release; }
         @Override public int getElemType() { return V2TIM_ELEM_TYPE_FILE; }
@@ -217,7 +235,7 @@ public class AndroidIMIngressTest {
         @Override public String getUserID() { return "peer"; }
         @Override public String getGroupID() { return ""; }
         @Override public boolean isSelf() { return false; }
-        @Override public String getMsgID() { return "raw-before-bind"; }
+        @Override public String getMsgID() { return "raw-before-download"; }
         @Override public long getTimestamp() { return 10; }
         @Override public String getCloudCustomData() { return RemoteIMProtocolMetadata.encode(RemoteIMOrigin.HUMAN); }
     }

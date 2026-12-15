@@ -17,7 +17,7 @@ import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-public final class RemoteIMSessionController implements MaiSessionIMBindingService.Host {
+public final class RemoteIMSessionController {
     static final String FALLBACK_OWNER_USER_ID = "android-user";
     static final String DEFAULT_CONTACT_USER_ID = "mac-office";
     private static final long SESSION_CHECK_INTERVAL_MS = 30_000L;
@@ -168,9 +168,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     // 工具 writer 在落库前读取同一个撤销代际；主线程清空历史后不能由迟到片段复活。
     private final Map<String, Integer> peerEpochs = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<String> acceptedFriendUserIds = new java.util.HashSet<>();
-    private volatile java.util.Set<String> bindingFriendSnapshot = Collections.emptySet();
-    private volatile boolean acceptedFriendsLoaded;
-    private volatile MaiSessionIMBindingService sessionIMBindings;
     private final java.util.Set<String> pendingFriendSyncUserIds = new java.util.HashSet<>();
     private final Map<String, String> friendAccountByIm = new HashMap<>();
     private final Map<String, String> friendDisplayByIm = new HashMap<>();
@@ -369,7 +366,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         knownToolScope = "";
         historyStore.setToolScope("");
         acceptedFriendUserIds.clear();
-        bindingFriendSnapshot = Collections.emptySet(); acceptedFriendsLoaded = false;
         pendingFriendSyncUserIds.clear();
         friendAccountByIm.clear();
         friendDisplayByIm.clear();
@@ -1630,7 +1626,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                 List<MaiChatAuthClient.FriendInfo> friends = authClient.friends();
                 runOnMain(() -> {
                     if (generation != accountGeneration || requiresLogin()) return;
-                    acceptedFriendsLoaded = true;
                     List<String> added = new ArrayList<>();
                     acceptedFriendUserIds.clear();
                     pendingFriendSyncUserIds.clear();
@@ -1992,78 +1987,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             throw error;
         }
         return message;
-    }
-
-    /** 独立临时活动通道；只把原 signal 发给 SDK，完整授权 envelope 仅交回 Native。 */
-    @Override public void activity(JSONObject value, MaiSessionIMBindingService.Backend backend) {
-        JSONObject owned = MaiSessionIMBindingService.copy(value), scope = owned.optJSONObject("scope");
-        String peer = owned.optString("peer_id"); int generation = accountGeneration;
-        Runnable ack = () -> backend.control(MaiSessionIMBindingService.activityControl("ack_activity", owned));
-        java.util.function.BooleanSupplier current = () -> generation == accountGeneration && current(scope, peer);
-        if (!current.getAsBoolean() || client == null) { ack.run(); return; }
-        JSONObject signalValue = owned.optJSONObject("signal");
-        RemoteIMActivitySignal signal = signalValue == null ? null
-            : RemoteIMActivitySignal.decode(signalValue.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        client.sendSessionIMActivity(scope.optString("owner_id"), client.sessionIMLoginEpoch(), current,
-            () -> { JSONObject claim = backend.control(MaiSessionIMBindingService.activityControl("claim_activity", owned));
-                return claim.optBoolean("ok") && claim.optBoolean("allowed"); }, peer, signal, ack);
-    }
-
-    /** SDK 交付适配：Native claim/dispatch ack 与网络回执分开，绝不重发不确定结果。 */
-    @Override public void delivery(JSONObject value, MaiSessionIMBindingService.Backend backend) {
-        JSONObject owned = MaiSessionIMBindingService.copy(value);
-        JSONObject scope = owned.optJSONObject("scope");
-        String peer = owned.optString("peer_id");
-        int generation = accountGeneration;
-        java.util.concurrent.atomic.AtomicBoolean acknowledged = new java.util.concurrent.atomic.AtomicBoolean();
-        Runnable ack = () -> {
-            if (acknowledged.compareAndSet(false, true)) backend.control(AIAssistantController.controlDelivery("ack", owned));
-        };
-        java.util.function.BooleanSupplier current = () -> generation == accountGeneration && current(scope, peer);
-        if (!current.getAsBoolean() || client == null) { ack.run(); return; }
-        long sdkEpoch = client.sessionIMLoginEpoch();
-        try {
-            ioExecutor.execute(() -> MaiSessionIMOutgoing.prepareAndDispatch(appContext, owned, current, ack,
-                error -> runHistoryCompletion(() -> { if (current.getAsBoolean()) reportError(error); }), prepared -> {
-                java.util.concurrent.atomic.AtomicBoolean issued = new java.util.concurrent.atomic.AtomicBoolean();
-                client.sendSessionIM(scope.optString("owner_id"), sdkEpoch, current,
-                    () -> {
-                        JSONObject claim = backend.control(AIAssistantController.controlDelivery("claim", owned));
-                        return claim.optBoolean("ok") && claim.optBoolean("allowed");
-                    }, prepared.message, prepared.exactBody,
-                    () -> {
-                        issued.set(true);
-                        runHistoryCompletion(() -> {
-                            if (!current.getAsBoolean()) return;
-                            chatState.mergeMessages(Collections.singletonList(prepared.message));
-                            persistMessage(prepared.message); notifyStateChanged();
-                        });
-                    }, ack,
-                    new TencentIMClient.SendCompletion() {
-                        @Override public void onSuccess(String remoteId, long createdAtMillis) {
-                            runHistoryCompletion(() -> {
-                                if (!current.getAsBoolean()) return;
-                                RemoteIMMessage source = prepared.message;
-                                RemoteIMMessage sent = new RemoteIMMessage(source.id(), remoteId, source.fromUserId(),
-                                    source.toUserId(), source.text(), RemoteIMMessage.Direction.OUTGOING, RemoteIMMessage.Status.SENT,
-                                    createdAtMillis, source.imageAttachment(), null, source.fileAttachment(), source.videoAttachment(),
-                                    RemoteIMOrigin.MACHINE, source.approvalRequest(), source.approvalDecision());
-                                chatState.updateMessageDelivery(source.id(), remoteId);
-                                persistMessage(sent); notifyStateChanged();
-                            });
-                        }
-                        @Override public void onError(int code, String error) {
-                            if (!issued.get()) { prepared.discard(); return; }
-                            runHistoryCompletion(() -> {
-                                if (!current.getAsBoolean()) return;
-                                if (code != -2) chatState.updateMessageStatus(prepared.message.id(), RemoteIMMessage.Status.FAILED);
-                                persistMessage(prepared.message); notifyStateChanged();
-                                reportError(error);
-                            });
-                        }
-                    });
-            }));
-        } catch (java.util.concurrent.RejectedExecutionException closed) { ack.run(); }
     }
 
     public RemoteIMMessage sendImageMessage(
@@ -2695,7 +2618,7 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
 
     private void restoreToolHistory() {
         if (requiresLogin() || currentSdkAppId() <= 0) return;
-        RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(currentSdkAppId(), settings.loginUserId(), client.sessionIMLoginEpoch());
+        RemoteIMIngress.Scope scope = new RemoteIMIngress.Scope(currentSdkAppId(), settings.loginUserId(), client.ingressLoginEpoch());
         String stableScope = toolCardScopeKey(), visiblePeer = chatState.selectedPeerId();
         int generation = accountGeneration;
         Map<String, Integer> restoredPeerEpochs = new HashMap<>(peerEpochs);
@@ -2768,9 +2691,9 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             java.util.function.BooleanSupplier current = () -> !destroyed && !requiresLogin() && receipt.isCurrent()
                 && client != null && client.isIngressScopeCurrent(ticket.metadata.scope)
                 && settings.loginUserId().equals(ticket.metadata.scope.ownerId) && currentSdkAppId() == ticket.metadata.scope.sdkAppId;
-            if (!current.getAsBoolean()) { ticket.abandoned("canceled"); return; }
+            if (!current.getAsBoolean()) return;
             ingressWriter.enrich(ticket.metadata, receipt, incoming.snapshot(), current).whenComplete((ready, error) -> {
-                if (error != null) { ticket.abandoned("preparation_failed"); return; }
+                if (error != null) return;
                 runHistoryCompletion(() -> {
                     if (!current.getAsBoolean()) return;
                     if (chatState.enrichPersistedMessage(ready)) notifyStateChanged();
@@ -2779,41 +2702,26 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         });
     }
 
-    private void receive(RemoteIMMessage incoming, TencentIMClient.LiveAdmission admission) {
-        if (incoming != null && !incoming.toolCardJson().isEmpty()) {
-            if (admission != null) admission.abandoned(); return;
-        }
-        if (admission instanceof TencentIMClient.IncomingTicket) {
-            receiveTracked(incoming, (TencentIMClient.IncomingTicket) admission); return;
-        }
-        if (incoming == null || requiresLogin() || !chatState.ownerUserId().equals(incoming.toUserId())) {
-            if (admission != null) admission.abandoned(); return;
-        }
-        if (incoming.text() != null
-            && remoteDesktop != null
-            && remoteDesktop.handleIncomingText(incoming.fromUserId(), incoming.text())) {
-            if (admission != null) admission.abandoned();
+    private void receive(RemoteIMMessage incoming, TencentIMClient.IncomingTicket ticket) {
+        if (incoming == null || !incoming.toolCardJson().isEmpty()) return;
+        if (ticket != null) {
+            receiveTracked(incoming, ticket);
             return;
         }
+        if (requiresLogin() || !chatState.ownerUserId().equals(incoming.toUserId())) return;
+        if (incoming.text() != null && remoteDesktop != null
+                && remoteDesktop.handleIncomingText(incoming.fromUserId(), incoming.text())) return;
         String owner = chatState.ownerUserId();
         int generation = accountGeneration;
         int peerEpoch = peerEpochs.getOrDefault(incoming.fromUserId(), 0);
         RemoteIMActivitySignal replacedActivity = activities.get(incoming.fromUserId());
         enqueueIO(() -> {
-            boolean duplicate;
-            try { duplicate = !incoming.remoteId().isEmpty() && historyStore.containsRemoteId(owner, incoming.remoteId()); }
-            catch (Exception failed) {
-                if (admission != null) admission.abandoned();
-                throw failed;
-            }
+            boolean duplicate = !incoming.remoteId().isEmpty() && historyStore.containsRemoteId(owner, incoming.remoteId());
             runOnMain(() -> {
                 if (duplicate || generation != accountGeneration
                     || peerEpoch != peerEpochs.getOrDefault(incoming.fromUserId(), 0)
-                    || !incoming.remoteId().isEmpty() && chatState.messageWithRemoteId(incoming.remoteId()) != null) {
-                    if (admission != null) admission.abandoned(); return;
-                }
+                    || !incoming.remoteId().isEmpty() && chatState.messageWithRemoteId(incoming.remoteId()) != null) return;
                 applyIncomingMessage(incoming, replacedActivity);
-                if (admission != null) admission.persisted(acceptedFriendUserIds.contains(incoming.fromUserId()));
             });
         });
     }
@@ -3002,8 +2910,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
     }
 
     private void notifyStateChanged() {
-        if (mainHandler == null || Looper.myLooper() == Looper.getMainLooper()) publishSessionIMIdentity();
-        else mainHandler.post(this::publishSessionIMIdentity);
         if (listener == null) return;
         if (mainHandler == null) {
             listener.onStateChanged();
@@ -3019,62 +2925,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
         };
         if (Looper.myLooper() == Looper.getMainLooper()) schedule.run();
         else mainHandler.post(schedule);
-    }
-
-    private void publishSessionIMIdentity() {
-        bindingFriendSnapshot = Collections.unmodifiableSet(new java.util.HashSet<>(acceptedFriendUserIds));
-        MaiSessionIMBindingService target = sessionIMBindings;
-        if (target != null) target.updateAccount();
-    }
-
-    public void setSessionIMBindings(MaiSessionIMBindingService bindings) {
-        sessionIMBindings = bindings;
-        if (bindings != null) publishSessionIMIdentity();
-    }
-
-    public JSONObject activation() {
-        if (!productionMode || destroyed || requiresLogin() || !acceptedFriendsLoaded || currentSdkAppId() <= 0
-                || authClient.accountSessionGeneration() <= 0 || !client.isLoggedInAs(settings.loginUserId())) return null;
-        JSONObject value = new JSONObject();
-        MaiSessionIMBindingService.put(value, "sdk_app_id", Integer.toString(currentSdkAppId()));
-        MaiSessionIMBindingService.put(value, "owner_id", settings.loginUserId());
-        MaiSessionIMBindingService.put(value, "auth_generation", Long.toString(authClient.accountSessionGeneration()));
-        List<String> friends = new ArrayList<>(bindingFriendSnapshot);
-        Collections.sort(friends);
-        MaiSessionIMBindingService.put(value, "friends", new JSONArray(friends));
-        JSONObject source = new JSONObject();
-        MaiSessionIMBindingService.put(source, "profile", "android");
-        MaiSessionIMBindingService.put(source, "path", appContext.getDatabasePath(historyStore.getDatabaseName()).getAbsolutePath());
-        MaiSessionIMBindingService.put(source, "provenance", "owner_only_legacy");
-        MaiSessionIMBindingService.put(value, "history_source", source);
-        return value;
-    }
-
-    @Override public void publishIngressState(Runnable publication) {
-        if (client == null) publication.run(); else client.publishIngressState(publication);
-    }
-
-    @Override public RemoteIMIngress.Fence historyFence(JSONObject task) {
-        JSONObject scope = task.optJSONObject("scope"); String peer = task.optString("peer_id");
-        if (ingressWriter == null || client == null || !current(scope, peer))
-            throw new java.util.concurrent.CancellationException("历史绑定身份已变化");
-        int generation = accountGeneration; long epoch = client.sessionIMLoginEpoch();
-        RemoteIMIngress.Scope sdk = new RemoteIMIngress.Scope(currentSdkAppId(), settings.loginUserId(), epoch);
-        java.util.function.BooleanSupplier current = () -> generation == accountGeneration && current(scope, peer)
-            && client.isIngressScopeCurrent(sdk);
-        return client.captureIngressFence(sdk).afterWriter(() -> ingressWriter.fence(current)).requireCurrent(current);
-    }
-
-    public boolean current(JSONObject scope, String peer) {
-        return scope != null && productionMode && !destroyed && !requiresLogin() && acceptedFriendsLoaded
-            && settings.loginUserId().equals(scope.optString("owner_id"))
-            && Integer.toString(currentSdkAppId()).equals(scope.optString("sdk_app_id"))
-            && Long.toString(authClient.accountSessionGeneration()).equals(scope.optString("auth_generation"))
-            && (peer.isEmpty() || bindingFriendSnapshot.contains(peer));
-    }
-
-    @Override public void warning(String value) {
-        reportError(value == null ? "会话绑定处理未完成" : value.substring(0, Math.min(200, value.length())));
     }
 
     private void reportError(String message) {
@@ -3205,17 +3055,6 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
             runOnMain(() -> receive(message));
         }
 
-        @Override public TencentIMClient.LiveAdmission captureLiveAdmission(String sender, String recipient,
-                String messageId, RemoteIMOrigin origin, boolean controlFrame, boolean hasContent) {
-            MaiSessionIMBindingService target = sessionIMBindings;
-            return target == null ? null : target.capture(sender, recipient, messageId, origin, controlFrame, hasContent);
-        }
-
-        @Override public TencentIMClient.LiveAuthority captureLiveAuthority() {
-            MaiSessionIMBindingService target = sessionIMBindings;
-            return target == null ? (sender, recipient, id, origin, control, content) -> null : target.captureAuthority();
-        }
-
         @Override public java.util.concurrent.CompletableFuture<RemoteIMIngress.Stored> persistRawMetadata(RemoteIMIngress.Metadata metadata) {
             return persistRawIncoming(metadata);
         }
@@ -3225,8 +3064,8 @@ public final class RemoteIMSessionController implements MaiSessionIMBindingServi
                     && settings.loginUserId().equals(scope.ownerId)) reportError("本机消息元数据保存失败，请检查本机存储");
         }
 
-        @Override public void onIncomingMessage(RemoteIMMessage message, TencentIMClient.LiveAdmission admission) {
-            runOnMain(() -> receive(message, admission));
+        @Override public void onIncomingMessage(RemoteIMMessage message, TencentIMClient.IncomingTicket ticket) {
+            runOnMain(() -> receive(message, ticket));
         }
 
         @Override public void onGroupMembershipChanged() {

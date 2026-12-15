@@ -259,9 +259,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     private View.OnLayoutChangeListener groupAnchorLayout;
     private String activeFriendProfileUserId;
     private String draftText = "";
-    private MaiSessionIMBindingService sessionIMBindings;
-    private LinearLayout sessionIMBindingBar;
-    private AlertDialog sessionIMBindingDialog;
     private RemoteIMQuote pendingQuote;
     private String messageSearchTargetId;
     private boolean stickToLatestMessage = true;
@@ -405,12 +402,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         AIAssistantController.configureAccount(session.requiresLogin() ? "" : session.settings().loginUserId());
         maiChatHostTools = new MaiChatHostTools(this, session);
         AIAssistantController.shared(this).setHostToolHandler(maiChatHostTools::execute);
-        sessionIMBindings = new MaiSessionIMBindingService(this, session, () -> {
-            AIAssistantController controller = AIAssistantController.shared(this);
-            controller.setHostToolHandler(maiChatHostTools::execute);
-            return controller.sessionIMBackend();
-        }, () -> runOnUiThread(this::refreshSessionIMBindingBar));
-        session.setSessionIMBindings(sessionIMBindings);
         createMessageNotificationChannel();
         if (MaiChatPreferences.doNotDisturb(this)) cancelNewMessageNotifications();
         showInitialLogin = session.requiresLogin();
@@ -527,9 +518,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
     protected void onDestroy() {
         destroyed = true;
         if (networkRouter != null) networkRouter.close();
-        if (sessionIMBindingDialog != null) sessionIMBindingDialog.dismiss();
-        if (sessionIMBindings != null) sessionIMBindings.close();
-        if (session != null) session.setSessionIMBindings(null);
         clearAvatarSelection();
         closeSettingsSubpages();
         passwordRequests.cancelActive("identity_changed");
@@ -3383,12 +3371,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         wrapper.setClipToPadding(false);
         wrapper.setBackgroundColor(MaiChatTheme.PANEL);
 
-        sessionIMBindingBar = new LinearLayout(this);
-        sessionIMBindingBar.setOrientation(LinearLayout.HORIZONTAL);
-        sessionIMBindingBar.setGravity(Gravity.CENTER_VERTICAL);
-        wrapper.addView(sessionIMBindingBar, matchWrap());
-        refreshSessionIMBindingBar();
-
         if (pendingQuote != null) {
             wrapper.addView(pendingQuoteBar(pendingQuote), match(dp(42)));
         }
@@ -3541,7 +3523,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
                 case CAMERA: requestCamera(); break;
                 case FILE: openFilePicker(); break;
                 case VOICE_INPUT: setIMVoiceMode(true); break;
-                case SESSION_BINDING: showSessionIMBindingDialog(); break;
             }
         });
         imAttachmentPanel.setVisibility(View.GONE);
@@ -3549,51 +3530,6 @@ public final class MainActivity extends MaiChatBaseActivity implements RemoteIMS
         panelParams.setMargins(-dp(16), dp(10), -dp(16), -dp(10));
         wrapper.addView(imAttachmentPanel, panelParams);
         return wrapper;
-    }
-
-    private void showSessionIMBindingDialog() {
-        if (destroyed || sessionIMBindings == null || session == null || activeChatUserId == null || activeGroupId != null) return;
-        if (sessionIMBindingDialog != null && sessionIMBindingDialog.isShowing()) return;
-        rememberDraft(); hideKeyboard();
-        String peer = activeChatUserId, identity = session.passwordChangeIdentity();
-        java.util.function.BooleanSupplier current = () -> !destroyed && peer.equals(activeChatUserId)
-            && identity.equals(session.passwordChangeIdentity());
-        sessionIMBindingDialog = MaiSessionIMBindingDialog.show(this, sessionIMBindings.forPeer(peer), current,
-            this::refreshSessionIMBindingBar);
-    }
-
-    private void refreshSessionIMBindingBar() {
-        LinearLayout bar = sessionIMBindingBar;
-        if (bar == null || destroyed) return;
-        bar.removeAllViews();
-        JSONObject binding = sessionIMBindings == null || activeChatUserId == null || activeGroupId != null
-            ? null : sessionIMBindings.binding(activeChatUserId);
-        if (binding == null) { bar.setVisibility(View.GONE); return; }
-        bar.setVisibility(View.VISIBLE);
-        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
-        bar.setBackground(MaiChatTheme.rounded(MaiChatTheme.ACCENT_SOFT, 10, this));
-        ImageView icon = new ImageView(this); icon.setImageResource(R.drawable.ic_ai_sparkles);
-        icon.setColorFilter(MaiChatTheme.ACCENT);
-        bar.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        String title = binding.optString("session_title").trim();
-        String phase = binding.optString("history_state");
-        String prefix = phase.equals("ready") ? "已绑定：" : phase.equals("failed") ? "历史导入未完成：" : "正在导入历史：";
-        TextView label = MaiChatTheme.text(this, prefix + (title.isEmpty() ? "未命名会话" : title),
-            MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.ACCENT);
-        label.setSingleLine(true); label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setPadding(dp(8), 0, dp(8), 0); label.setOnClickListener(view -> showSessionIMBindingDialog());
-        bar.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView unbind = MaiChatTheme.text(this, "解除绑定", MaiChatTypographyTokens.Role.METADATA, MaiChatTheme.SECONDARY);
-        unbind.setContentDescription("解除会话绑定"); unbind.setPadding(dp(8), dp(8), 0, dp(8));
-        String peer = activeChatUserId, identity = session.passwordChangeIdentity();
-        unbind.setOnClickListener(view -> {
-            if (!peer.equals(activeChatUserId) || !identity.equals(session.passwordChangeIdentity())) return;
-            sessionIMBindings.forPeer(peer).unbind((value, error) -> {
-                if (destroyed || !peer.equals(activeChatUserId) || !identity.equals(session.passwordChangeIdentity())) return;
-                if (error != null) toast(error); else refreshSessionIMBindingBar();
-            });
-        });
-        bar.addView(unbind);
     }
 
     private void setIMVoiceMode(boolean enabled) {
