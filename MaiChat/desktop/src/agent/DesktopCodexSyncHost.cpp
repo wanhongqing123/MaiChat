@@ -403,7 +403,7 @@ void DesktopCodexSyncHost::publishPresence() {
     const auto epoch = sync_.publishEpoch_;
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/presence", "POST",
-        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"friend_input", true}, {"friend_controls","codex"}},
+        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
         [guard, ids, sessions, epoch](const QJsonObject& response, const QString& error) {
             if (!guard || guard->sync_.publishEpoch_ != epoch) return;
             auto& self = *guard;
@@ -412,7 +412,7 @@ void DesktopCodexSyncHost::publishPresence() {
             const auto login = response.value("login_session_id").toString();
             if (error.isEmpty() && validId(login)) {
                 self.sync_.localLoginSession_ = login;
-                self.sync_.friendSessionsAvailable_ = response["friend_sessions"].toBool();
+                self.sync_.friendSessionsAvailable_ = response["friend_wss"].toBool();
                 self.sync_.prefetchFriendCatalogs();
                 self.listed_ = ids;
                 for (const auto& item : sessions) {

@@ -42,9 +42,9 @@ async function main() {
     const friendAccess = async (headers, body) => {
       const principal = await authorize(headers)
       if (principal.accountId === 'visitor' && body.peer_im_id === 'owner-im')
-        return {account:'visitor',peer:'owned',friendship}
+        return {account:'visitor',actor:'visitor-im',peer:'owned',friendship}
       if (principal.accountId === 'owned' && body.peer_im_id === 'visitor-im')
-        return {account:'owned',peer:'visitor',friendship}
+        return {account:'owned',actor:'owner-im',peer:'visitor',friendship}
       return null
     }
     attachWebSocket(server, createSessionSyncService({ db, authorize, friendAccess }), authorize)

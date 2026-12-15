@@ -2058,11 +2058,11 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     int histories = 0;
     bool added = false;
     bool received = false;
-    QSignalSpy sent(im, &FakeRemoteIMClient::friendSessionInputSent);
+    QList<QJsonObject> sent;
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/presence")
-                return done({{"login_session_id","viewer-login"},{"friend_sessions",true}}, {});
+                return done({{"login_session_id","viewer-login"},{"friend_wss",true}}, {});
             if (path != "session-sync/friend-session") return done({}, {});
             QCOMPARE(body["peer_im_id"].toString(), QString("peer"));
             const auto action = body["action"].toString();
@@ -2086,13 +2086,18 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
                                      {"input","git status"}}}}}, {});
                 return done({{"messages",messages}}, {});
             }
-            if (action == "prepare") {
+            if (action == "send") {
                 QCOMPARE(body["room"].toString(), QString("A"));
-                QVERIFY(!body.contains("text"));
-                return done({{"ticket","test-ticket"},{"slot","mac"}}, {});
+                sent.append(body);
+                const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                const QJsonObject notice{{"ticket",ticket},{"room","A"},{"request_id",body["request_id"]}};
+                QTimer::singleShot(0,&sync,[&,ticket,notice] {
+                    sync.acceptInbox({QJsonObject{{"kind","friend_result"},{"from_slot","friend"},
+                        {"from_login_session_id",ticket},{"id",sent.size()},{"session_id","A"},{"payload",notice}}});
+                });
+                return done({{"ticket",ticket}}, {});
             }
             if (action == "result") {
-                QCOMPARE(body["ticket"].toString(), QString("test-ticket"));
                 received = true;
                 return done({{"state","accepted"}}, {});
             }
@@ -2150,10 +2155,9 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     const auto draft = input->text();
     send->click();
     QCOMPARE(sent.size(), 1);
-    QCOMPARE(sent.first().first().toString(), QString("peer"));
-    const auto packet = sent.first().at(1).toJsonObject();
+    const auto packet = sent.first();
     QCOMPARE(packet["room"].toString(), QString("A"));
-    QCOMPARE(packet["text"].toString(), draft);
+    QCOMPARE(packet["operation"].toObject()["text"].toString(), draft);
     QCOMPARE(input->text(), draft);
     QTRY_VERIFY(input->text().isEmpty());
     QTRY_VERIFY(history->toPlainText().contains("owned reply"));
@@ -2163,7 +2167,7 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     input->setText("keep this draft");
     stop->click();
     QCOMPARE(sent.size(),2);
-    const auto control = sent.last().at(1).toJsonObject();
+    const auto control = sent.last();
     QVERIFY(!control.contains("text"));
     QCOMPARE(control["operation"].toObject()["action"].toString(),QString("stop"));
     QCOMPARE(control["operation"].toObject()["turnId"].toString(),QString("live-turn"));
@@ -3000,9 +3004,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     auto* attach = panel->findChild<QCheckBox*>("hostCodexMode");
     auto* socket = panel->findChild<QLineEdit*>("hostCodexSocket");
     auto* status = panel->findChild<QLabel*>("hostCodexStatus");
-    QVERIFY(advanced && program && attach && socket && status);
-    QVERIFY(advanced->isVisible() && !program->isVisible() && !attach->isVisible());
-    QVERIFY(program->text().isEmpty() && !attach->isChecked() && !status->isVisible());
+    QVERIFY(advanced && !program && attach && !socket && status);
+    QVERIFY(advanced->isVisible() && !attach->isVisible());
+    QVERIFY(!attach->isChecked() && !status->isVisible());
     QVERIFY(start->width() <= UiZoom::s(332));
     const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot));
@@ -3046,7 +3050,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_TEST_MISSING")) {
             QVERIFY(HostCodexTransport::locate().isEmpty());
             start->click();
-            QVERIFY(status->isVisible() && !program->isVisible() && start->isEnabled());
+            QVERIFY(status->isVisible() && start->isEnabled());
             if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".missing.png"));
         }
         // Exercise one-click discovery with a disposable executable name.
@@ -3058,9 +3062,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto restorePath = qScopeGuard([oldPath] { qputenv("PATH", oldPath); });
         qputenv("PATH", bin.path().toUtf8() + ":" + oldPath);
         QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(fixture));
-        QVERIFY(program->text().isEmpty());
 #else
-        program->setText(fixture);
+        // Run from an isolated staging folder with the fixture placed in
+        // the same relative location as the production CLI.
+        QCOMPARE(QFileInfo(HostCodexTransport::locate()), QFileInfo(fixture));
 #endif
         // The first page contains only external threads. The connector
         // must still reach the second page before displaying or syncing it.
@@ -3277,23 +3282,16 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         return;
     }
     advanced->click();
-    QTRY_VERIFY(program->isVisible() && attach->isVisible() && !socket->isVisible());
+    QTRY_VERIFY(attach->isVisible());
     attach->click();
-    QTRY_VERIFY(socket->isVisible());
+    QCOMPARE(start->text(),QString("连接后台"));
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".settings.png"));
-    socket->setText("test.sock");
     advanced->click();
-    QVERIFY(!socket->isVisible() && !program->isVisible());
+    QVERIFY(!attach->isVisible());
     advanced->click();
-    QCOMPARE(socket->text(), QString("test.sock"));
+    QVERIFY(attach->isChecked());
     attach->click();
-    QVERIFY(!socket->isVisible());
-    program->setText("invalid");
-    start->click();
-    QTRY_VERIFY(status->isVisible() && !status->text().isEmpty());
-    QVERIFY(start->isEnabled() && program->isEnabled());
-    program->clear();
-    QVERIFY(!status->isVisible());
+    QCOMPARE(start->text(),QString("连接"));
     contacts->click();
     QVERIFY(!connector->property("selected").toBool());
     QVERIFY(!panel->isVisible());

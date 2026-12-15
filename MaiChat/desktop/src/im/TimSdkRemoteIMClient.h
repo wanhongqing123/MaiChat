@@ -42,7 +42,6 @@ public:
     void decideFriendRequest(const QString& userId, bool accept,
                              RemoteIMCompletion completion) override;
     void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
-    void sendFriendSessionInput(const QString& peer, const QJsonObject& frame, RemoteIMCompletion completion) override;
     void sendActivity(const QString& peerId, const RemoteIMActivitySignal& signal,
                       RemoteIMCompletion completion) override;
     void sendTextWithQuote(const QString& peerId, const QString& text,

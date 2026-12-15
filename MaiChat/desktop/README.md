@@ -229,3 +229,27 @@ gh release create "$release_tag" "$release_dmg" "$release_checksums" \
 ```
 
 替换示例路径和提交后执行；不要将 `multi-ai-code` 等其他仓库作为发布目标。
+
+## Standalone Codex connector
+
+macOS discovers an installed Codex CLI when the user connects. Windows runs
+only `connector/codex.exe` next to MaiChat. Neither client asks for a binary
+or socket path. The optional attach mode uses the CLI's default local socket.
+
+The Windows x64 target builds the CLI separately from the in-process engine.
+Use a non-shallow checkout of the pinned CodexAgent submodule so the full
+pre-trim source commit recorded in `scripts/build-windows-connector.py` is
+available. The build requires Python 3.11+, Git, Rust 1.99.1 with the Windows
+MSVC target and the Codex build prerequisites. First builds need access to
+the locked Cargo dependencies and upstream checksum-verified V8 assets.
+Use a short build path. Cargo output and V8 downloads are reused under
+`<build>/cx`. The source-only check can also run on a Mac.
+
+```sh
+python3 scripts/build-windows-connector.py --cache build/cx --check-source
+```
+
+Build the regular `maichat` target before packaging. The CLI, code-mode host,
+execution server, two sandbox helpers, license, notice and hash manifest
+travel together in the portable ZIP and installer. Verify PE imports and
+run the staged copy without any system Codex directory on PATH.

@@ -77,6 +77,15 @@ foreach ($nativeName in 'codex_maichat_agent.dll', 'maichat-codex-helper.exe') {
     }
 }
 
+# Stage exactly the verified connector payload for both ZIP and NSIS.
+$connectorTarget = Join-Path $staging 'connector'
+New-Item -ItemType Directory -Force $connectorTarget | Out-Null
+foreach ($name in 'codex.exe','codex-code-mode-host.exe','codex-command-runner.exe',
+         'codex-windows-sandbox-setup.exe','codex-exec-server.exe','LICENSE','NOTICE','manifest.json') {
+    $source = Join-Path (Join-Path $exeDir 'connector') $name
+    Copy-Item -LiteralPath $source -Destination $connectorTarget -Force
+}
+
 # windeployqt 旁挂 Qt 运行时；--no-translations 减小体积
 # （应用界面文案为中文硬编码，不依赖 Qt 翻译文件）。
 # 注意：不用 --compiler-runtime——它依赖 vcvars 环境变量定位 VC 运行库，

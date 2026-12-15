@@ -137,6 +137,9 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     backfillTimer_.stop();
     backfillSessions_.clear();
     backfillBefore_.clear();
+    const auto friends = std::exchange(friendCommands_, {});
+    for (const auto& command : friends)
+        command.done({}, tr("设备连接中断，操作状态未知，请先查看会话记录"));
     const auto pending = pendingLifecycle_;
     pendingLifecycle_.clear();
     for (const PendingLifecycle& command : pending)
@@ -314,45 +317,55 @@ void DesktopSessionSyncCoordinator::friendRequest(const QString& peer, QJsonObje
     });
 }
 
-QString DesktopSessionSyncCoordinator::friendDigest(const QJsonObject& frame) {
-    // Keep v1 text literal, even if it happens to be valid command JSON.
-    const auto data = frame.contains("operation")
-        ? QByteArray("\0operation:", 11) + QJsonDocument(frame["operation"].toObject()).toJson(QJsonDocument::Compact)
-        : frame["text"].toString().toUtf8();
-    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+// The service resolves the opaque room and notifies the exact owner login
+// over the same Session Sync inbox used by ordinary remote conversations.
+void DesktopSessionSyncCoordinator::sendFriendCommand(const QString& peer, const QString& room,
+                                                      const QJsonObject& operation, Completion done) {
+    const auto request = newId();
+    friendCommands_.insert(request, {peer, room, localLoginSession_, std::move(done)});
+    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    QTimer::singleShot(60000, this, [this, request] {
+        if (auto command = friendCommands_.take(request); command.done)
+            command.done({}, tr("未取得回执，请先核对会话记录"));
+    });
+    friendRequest(peer, {{"action","send"},{"room",room},{"request_id",request},{"operation",operation}},
+        [guard, request](const QJsonObject& result, const QString& error) {
+            if (!guard || (error.isEmpty() && !result["ticket"].toString().isEmpty())) return;
+            if (auto command = guard->friendCommands_.take(request); command.done)
+                command.done({}, error.isEmpty() ? tr("会话不可用") : error);
+        });
 }
 
-void DesktopSessionSyncCoordinator::receiveFriendInput(const QString& peer, const QJsonObject& frame) {
-    const auto ticket = frame["ticket"].toString();
-    const auto room = frame["room"].toString();
+void DesktopSessionSyncCoordinator::receiveFriendResult(const QJsonObject& notice) {
+    const auto request = notice["request_id"].toString();
+    const auto command = friendCommands_.value(request);
+    if (!command.done || command.room != notice["room"] || command.login != localLoginSession_) return;
+    // Fetch once on the push. The server revalidates the friendship before
+    // returning settings, so no sensitive fields are stored in the inbox.
+    friendRequest(command.peer, {{"action","result"},{"room",command.room},{"ticket",notice["ticket"]}},
+        [guard = QPointer(this), request](const QJsonObject& result, const QString& error) {
+            if (!guard) return;
+            if (auto pending = guard->friendCommands_.take(request); pending.done)
+                pending.done(result,error);
+        });
+}
+
+void DesktopSessionSyncCoordinator::receiveFriendCommand(const QJsonObject& notice) {
+    const auto peer = notice["peer_im_id"].toString();
+    const auto ticket = notice["ticket"].toString();
+    const auto room = notice["room"].toString();
     static const QRegularExpression roomFormat(QStringLiteral("^[0-9a-f]{64}$"));
-    if (!friendSessionsAvailable_ || frame["slot"].toString() != localRoom({}).slot ||
-        !roomFormat.match(room).hasMatch() || ticket.size() != 36 || QUuid(ticket).isNull() ||
-        frame.contains("operation") == frame.contains("text")) return;
-    auto payload = frame["operation"].toObject();
-    if (frame.contains("text")) {
-        const auto text = frame["text"].toString();
-        if (text.trimmed().isEmpty() || text.toUtf8().size() > 4096 || text.contains(QChar::Null)) return;
-        payload = {{"action","prompt"},{"text",text}};
-    }
-    if (QJsonDocument(payload).toJson(QJsonDocument::Compact).size() > 7600) return;
-    const auto action = payload["action"].toString();
-    // Identities, credentials and resolved local files are never IM parameters.
-    static const QSet<QString> actions{"prompt","steer","stop","permission","answer","get_session",
-        "set_model","set_permission","rename","session_set_workspace","session_delete"};
-    static const QSet<QString> fields{"action","text","turnId","id","decision","model","reasoningEffort",
-        "policy","title","workspace_path","choice"};
-    if (!actions.contains(action)) return;
-    for (auto it = payload.begin(); it != payload.end(); ++it)
-        if (!fields.contains(it.key()) || !it.value().isString()) return;
-    payload.insert("requestId", ticket);
-    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    if (peer.isEmpty() || !roomFormat.match(room).hasMatch() ||
+        ticket.size() != 36 || QUuid(ticket).isNull()) return;
+    const QPointer<DesktopSessionSyncCoordinator> guard(this);
     const QPointer<DesktopCodexSyncHost> backend(codex_.get());
     const QPointer<AgentController> owner(agent_);
-    friendRequest(peer, {{"action","claim"},{"ticket",ticket},{"room",room},{"sha256",friendDigest(frame)}},
-        [guard,backend,owner,peer,room,ticket,payload,action](const QJsonObject& result, const QString& error) mutable {
+    friendRequest(peer, {{"action","claim"},{"ticket",ticket},{"room",room}},
+        [guard,backend,owner,peer,room,ticket](const QJsonObject& result, const QString& error) {
             const auto id = result["session_id"].toString();
             if (!guard || !error.isEmpty() || id.isEmpty() || id == "session_lifecycle") return;
+            auto payload = result["operation"].toObject();
+            const auto action = payload["action"].toString();
             const auto reply = [guard,peer,room,ticket,action](const QJsonObject& response) {
                 if (!guard) return;
                 const bool accepted = response["ok"].toBool();
@@ -365,6 +378,16 @@ void DesktopSessionSyncCoordinator::receiveFriendInput(const QString& peer, cons
                 }
                 guard->friendRequest(peer, receipt, [](const auto&, const auto&) {});
             };
+            // Only claim supplies the operation. Neither the notification
+            // nor an ordinary message may select a native thread or file.
+            static const QSet<QString> actions{"prompt","steer","stop","permission","answer","get_session",
+                "set_model","set_permission","rename","session_set_workspace","session_delete"};
+            static const QSet<QString> fields{"action","text","turnId","id","decision","model","reasoningEffort",
+                "policy","title","workspace_path","choice"};
+            if (!actions.contains(action)) return reply({});
+            for (auto it = payload.begin(); it != payload.end(); ++it)
+                if (!fields.contains(it.key()) || !it.value().isString()) return reply({});
+            payload.insert("requestId", ticket);
             const bool lifecycle = action == "session_delete" || action == "session_set_workspace";
             if (lifecycle) payload.insert("target_session_id", id);
             const auto target = lifecycle ? QStringLiteral("session_lifecycle") : id;
@@ -645,11 +668,11 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"friend_input",true}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
-                   friendSessionsAvailable_ = response["friend_sessions"].toBool();
+                   friendSessionsAvailable_ = response["friend_wss"].toBool();
                    prefetchFriendCatalogs();
                    QSet<QString> currentIds;
                    for (const QJsonValue& value : sessions) {
@@ -743,6 +766,16 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     const QString fromSlot = envelope.value(QStringLiteral("from_slot")).toString();
     const QString fromLogin = envelope.value(QStringLiteral("from_login_session_id")).toString();
     if (id <= 0 || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
+    if (kind == "friend_command" || kind == "friend_result") {
+        const auto notice = envelope["payload"].toObject();
+        if (fromSlot == "friend" && fromLogin == notice["ticket"] && session == notice["room"] &&
+            started_ && connected_ && friendSessionsAvailable_) {
+            if (kind == "friend_command") receiveFriendCommand(notice);
+            else receiveFriendResult(notice);
+        }
+        acknowledge(id);
+        return;
+    }
     DesktopSessionSyncHost* current = host();
     // An explicitly targeted create must never fall through to the native agent.
     if (kind == "command" && session == "session_lifecycle" && !codex_ &&

@@ -1564,14 +1564,6 @@ MainWindow::MainWindow(
     if (sessionSync_ && app_.acceptedFriendsReady() && !accountDisconnectPending_)
       sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
   });
-  // Only authenticated direct custom messages can request a friend input.
-  // The owner will resolve the ticket with Sync before touching a session.
-  connect(&app_.client(), &RemoteIMClient::friendSessionInputReceived, this,
-          [this](const QString& peer, const QJsonObject& frame) {
-    if (sessionSync_ && !accountDisconnectPending_ && app_.connectionReady() &&
-        app_.acceptedFriendsReady() && app_.isAcceptedFriend(peer))
-      sessionSync_->receiveFriendInput(peer, frame);
-  });
   auto *performanceTimer = new QTimer(this);
   performanceTimer->setInterval(250);
   auto clock = std::make_shared<QElapsedTimer>();
@@ -1881,7 +1873,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
          static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space)))) {
     const auto peer = app_.chatState().selectedPeerId();
     if (peer.isEmpty()) return false;
-    if (!sessionSync_ || accountDisconnectPending_ || !app_.connectionReady() ||
+    if (!sessionSync_ || accountDisconnectPending_ ||
         !app_.acceptedFriendsReady() || !app_.isAcceptedFriend(peer)) {
       showToast(tr("请先连接账号并确认好友关系"), 13, 2500);
       return true;

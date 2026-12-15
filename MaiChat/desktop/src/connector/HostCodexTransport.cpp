@@ -7,12 +7,6 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <utility>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#include <appmodel.h>
-#include <vector>
-#endif
-
 namespace {
 constexpr int maxFrame = 16 * 1024 * 1024;
 }
@@ -55,25 +49,9 @@ HostCodexTransport::~HostCodexTransport() { stop(); }
 QString HostCodexTransport::locate() {
     QStringList candidates;
 #ifdef Q_OS_WIN
-    const QString arch =
-#ifdef Q_PROCESSOR_ARM_64
-        "arm64";
-#else
-        "x64";
-#endif
-    const auto triple = arch == "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
-    candidates << QStandardPaths::findExecutable("codex.exe");
-    for (const auto& root : qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts)) {
-        const auto base = root + "/node_modules/@openai/codex/";
-        const auto platform = "node_modules/@openai/codex-win32-" + arch + "/";
-        // npm can nest or hoist the platform package. The launcher also
-        // supports bundled vendor files. Older releases used codex/ instead of bin/.
-        const auto vendor = QString("vendor/%1/").arg(triple);
-        const auto bin = vendor + "bin/codex.exe";
-        const auto legacy = vendor + "codex/codex.exe";
-        candidates << base + platform + bin << root + "/" + platform + bin << base + bin
-                   << base + platform + legacy << base + legacy;
-    }
+    // Use only the packaged build. Never run a PATH shim, a Store alias
+    // or a different copy of Codex from the current working directory.
+    candidates << QDir(QCoreApplication::applicationDirPath()).filePath("connector/codex.exe");
 #else
     candidates << QStandardPaths::findExecutable("codex") << "/opt/homebrew/bin/codex" << "/usr/local/bin/codex"
                << "/Applications/Codex.app/Contents/Resources/codex" << QDir::homePath() + "/.local/bin/codex";
@@ -96,28 +74,7 @@ QString HostCodexTransport::locate() {
         QFileInfo f(candidate);
         if (f.isAbsolute() && f.isFile() && f.isExecutable()) return f.absoluteFilePath();
     }
-#ifdef Q_OS_WIN
-    // A Store install may have no execution alias. Resolve the current user's
-    // registered package only after PATH and npm, without scanning WindowsApps.
-    constexpr auto family = L"OpenAI.Codex_2p2nqsd0c76g0";
-    UINT32 count = 0, chars = 0;
-    if (FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &count, nullptr, &chars, nullptr, nullptr) !=
-            ERROR_INSUFFICIENT_BUFFER || !count || !chars)
-        return {};
-    std::vector<PWSTR> names(count);
-    std::vector<wchar_t> buffer(chars);
-    if (FindPackagesByPackageFamily(family, PACKAGE_FILTER_HEAD, &count, names.data(), &chars, buffer.data(), nullptr) !=
-        ERROR_SUCCESS)
-        return {};
-    for (UINT32 i = 0; i < count; ++i) {
-        UINT32 length = 0;
-        if (GetPackagePathByFullName(names[i], &length, nullptr) != ERROR_INSUFFICIENT_BUFFER || !length) continue;
-        std::vector<wchar_t> path(length);
-        if (GetPackagePathByFullName(names[i], &length, path.data()) != ERROR_SUCCESS) continue;
-        const QFileInfo cli(QDir(QString::fromWCharArray(path.data())), QStringLiteral("app/resources/codex.exe"));
-        if (cli.isAbsolute() && cli.isFile() && cli.isExecutable()) return cli.absoluteFilePath();
-    }
-#endif
+
     return {};
 }
 
@@ -130,7 +87,7 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
         || f.suffix().compare("exe", Qt::CaseInsensitive)
 #endif
     ) {
-        emit closed(tr("Codex 路径无效，清空后可自动查找"));
+        emit closed(tr("找不到可运行的 Codex，请检查安装"));
         return;
     }
     if (attach && !socketPath.isEmpty() && !QDir::isAbsolutePath(socketPath)) {

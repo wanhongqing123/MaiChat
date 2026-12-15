@@ -280,6 +280,7 @@ test('accepted friends immediately share a session epoch; requests and nonfriend
     assert.equal((await access(alice,bob,{action:'grant'})).statusCode,400);
     const relation = (await access(alice,bob)).body;
     assert.equal(relation.account,alice.user.id);
+    assert.equal(relation.actor,alice.user.im_user_id);
     assert.equal(relation.peer,bob.user.id);
     assert.ok(relation.friendship);
     assert.equal((await access(bob,alice)).body.friendship,relation.friendship);

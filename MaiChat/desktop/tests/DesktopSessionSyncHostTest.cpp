@@ -1777,8 +1777,12 @@ void DesktopSessionSyncHostTest::coordinatorPublishesUpdatedAssistantOutsideLate
                 }
             return false;
         };
-        QTRY_VERIFY_WITH_TIMEOUT(sawOldTail(), 5000);
+        // Session Sync publishes committed assistant items. Waiting for a
+        // partial delta here deadlocks the fixture before the item can finish.
+        QTest::qWait(250);
+        QVERIFY(!sawOldTail());
         gate->release = true;
+        QTRY_VERIFY_WITH_TIMEOUT(sawOldTail(), 5000);
         if (asksQuestion) {
             // 流式结束后在工具边界接收补充，尚未开始的问题工具应被取消，而不是等用户回答旧计划。
             // 取消回执仍须把已挤出最新页的原 assistant 更新发布回去。
@@ -2535,16 +2539,17 @@ void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
     const auto id = controller.createSession({}, "Original");
     QVERIFY(!id.isEmpty());
     int claimed = 0, accepted = 0;
+    QJsonObject operation;
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body,
             DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/presence") {
                 QCOMPARE(body["friend_controls"].toString(), QString("mai"));
-                return done({{"login_session_id","test-owner"},{"friend_sessions",true}}, {});
+                return done({{"login_session_id","test-owner"},{"friend_wss",true}}, {});
             }
             if (body["action"] == "claim") {
                 ++claimed;
-                return done({{"session_id",id}}, {});
+                return done({{"session_id",id},{"operation",operation}}, {});
             }
             if (body["action"] == "receipt" && body["accepted"].toBool()) ++accepted;
             done({},{});
@@ -2552,12 +2557,17 @@ void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
     sync.setConversationOwner("owner",[]{ return true; });
     sync.start();
     sync.connectionReady();
-    auto issue = [&](const QJsonObject& operation) {
-        sync.receiveFriendInput("peer",{{"room",QString(64,'a')},{"slot",sync.localRoom(id).slot},
-            {"ticket",QUuid::createUuid().toString(QUuid::WithoutBraces)},{"operation",operation}});
+    auto issue = [&](const QJsonObject& value) {
+        operation = value;
+        const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto room = QString(64,'a');
+        sync.acceptInbox({QJsonObject{{"id",claimed+1},{"kind","friend_command"},{"from_slot","friend"},
+            {"from_login_session_id",ticket},{"session_id",room},
+            {"payload",QJsonObject{{"ticket",ticket},{"room",room},{"peer_im_id","peer"}}}}});
     };
     issue({{"action","session_delete"},{"target_session_id","different"}});
-    QCOMPARE(claimed,0);
+    QCOMPARE(claimed,1);
+    QCOMPARE(accepted,0);
     issue({{"action","rename"},{"title","Updated"}});
     QCOMPARE(accepted,1);
     DesktopSessionSyncHost view(controller);

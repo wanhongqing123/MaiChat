@@ -24,7 +24,7 @@ class FriendSessionsDialog final : public QDialog {
 public:
     FriendSessionsDialog(QWidget* parent, RemoteIMApplication& app, DesktopSessionSyncCoordinator& sync,
                          QString peer, const QString& name)
-        : QDialog(parent), app_(app), sync_(&sync), peer_(std::move(peer)), generation_(app.connectionGeneration()) {
+        : QDialog(parent), app_(app), sync_(&sync), peer_(std::move(peer)), account_(app.chatState().ownerUserId()) {
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle(tr("好友会话"));
         setObjectName("friendSessions");
@@ -74,7 +74,8 @@ public:
         auto* composer = new QHBoxLayout;
         edit_ = new QLineEdit(this);
         edit_->setPlaceholderText(tr("发送到所选会话"));
-        edit_->setMaxLength(4096);
+        // Match the ordinary desktop remote prompt budget, including pasted text.
+        edit_->setMaxLength(16 * 1024);
         edit_->setObjectName("friendSessionInput");
         send_ = new QPushButton(tr("发送"), this);
         send_->setObjectName("friendSessionSend");
@@ -99,7 +100,6 @@ public:
             QListWidget::item:selected {background:#e8f3ff; color:#171717;}
         )"));
         connect(&sync, &QObject::destroyed, this, &QDialog::reject);
-        connect(&app_, &RemoteIMApplication::connectionChanged, this, &QDialog::reject);
         connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] { if (!valid()) reject(); });
         connect(stop_, &QPushButton::clicked, this, [this] {
             if (!turn_.isEmpty()) issue({{"action","stop"},{"turnId",turn_}});
@@ -145,7 +145,7 @@ public:
 
 private:
     bool valid() const {
-        return sync_ && app_.connectionReady() && app_.connectionGeneration() == generation_ &&
+        return sync_ && !account_.isEmpty() && app_.chatState().ownerUserId() == account_ &&
                app_.acceptedFriendsReady() && app_.isAcceptedFriend(peer_);
     }
     void updateInput() {
@@ -330,7 +330,7 @@ private:
     void submit() {
         const auto text = edit_->text().trimmed();
         if (!valid() || !send_->isEnabled() || text.isEmpty()) return;
-        if (text.toUtf8().size() > 4096) return finishSend(tr("消息过长，请缩短后发送"));
+        if (text.toUtf8().size() > 16 * 1024) return finishSend(tr("消息过长，请缩短后发送"));
         if (!question_.isEmpty()) issue({{"action","answer"},{"id",question_},{"text",text}}, true);
         else if (!turn_.isEmpty()) issue({{"action","steer"},{"turnId",turn_},{"text",text}}, true);
         else issue({{"action","prompt"},{"text",text}},true);
@@ -340,30 +340,18 @@ private:
         if (!valid() || busy_ || !writable_ || room_.isEmpty()) return;
         operation_ = op["action"].toString();
         sendingDraft_ = draft;
-        // Old text-only receivers must never interpret a control as a prompt.
-        QJsonObject frame{{"room",room_}};
-        if (operation_ == "prompt") frame.insert("text",op["text"]);
-        else frame.insert("operation",op);
         busy_ = true;
         ++revision_;
         reading_ = false;
         older_->setEnabled(false);
         updateInput();
-        const auto digest = DesktopSessionSyncCoordinator::friendDigest(frame);
-        status_->setText(tr("正在发送…"));
-        sync_->friendRequest(peer_, {{"action","prepare"},{"room",room_},{"sha256",digest}},
-            [this,guard=QPointer(this),frame](const QJsonObject& result,const QString& error) mutable {
+        status_->setText(tr("正在等待会话接收…"));
+        sync_->sendFriendCommand(peer_, room_, op,
+            [this, guard=QPointer(this)](const QJsonObject& result, const QString& error) {
                 if (!guard || !valid()) return;
-                const auto ticket = result["ticket"].toString();
-                if (!error.isEmpty() || ticket.isEmpty()) return finishSend(error.isEmpty() ? tr("会话不可用") : error);
-                frame.insert("ticket",ticket);
-                frame.insert("slot",result["slot"]);
-                app_.client().sendFriendSessionInput(peer_, frame, [this,guard,ticket](bool ok,const QString& reason) {
-                        if (!guard || !valid()) return;
-                        if (!ok) return finishSend(reason);
-                        status_->setText(tr("已发出，等待会话接收…"));
-                        checkReceipt(ticket, 12);
-                    });
+                if (!error.isEmpty()) return finishSend(error);
+                if (result["state"] == "accepted") return finishSend({}, true, result["settings"].toObject());
+                finishSend(tr("目标会话未接收，请刷新"));
             });
     }
     void showSettings(const QJsonObject& data) {
@@ -449,24 +437,10 @@ private:
         }
         panel->open();
     }
-    void checkReceipt(const QString& ticket, int remaining) {
-        QTimer::singleShot(1000, this, [this,ticket,remaining] {
-            if (!valid()) return reject();
-            sync_->friendRequest(peer_, {{"action","result"},{"room",room_},{"ticket",ticket}},
-                [this,guard=QPointer(this),ticket,remaining](const QJsonObject& result,const QString& error) {
-                    if (!guard || !valid()) return;
-                    if (result["state"] == "accepted") return finishSend({}, true, result["settings"].toObject());
-                    if (result["state"] == "rejected") return finishSend(tr("目标会话未接收，请刷新"));
-                    if (!error.isEmpty() || remaining == 1) return finishSend(tr("未取得回执，请先核对会话记录"));
-                    checkReceipt(ticket, remaining - 1);
-                });
-        });
-    }
-
     RemoteIMApplication& app_;
     QPointer<DesktopSessionSyncCoordinator> sync_;
     const QString peer_;
-    const quint64 generation_;
+    const QString account_;
     QPushButton *refresh_, *older_, *send_, *stop_, *settings_;
     QPlainTextEdit* pending_;
     QWidget* choices_;

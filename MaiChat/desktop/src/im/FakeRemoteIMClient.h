@@ -38,7 +38,6 @@ public:
     void emitIncomingGroupText(const QString& groupId, const QString& senderId,
                                const QString& text, const QString& messageId);
     void removeGroupForTest(const QString& groupId);
-    void sendFriendSessionInput(const QString& peer, const QJsonObject& frame, RemoteIMCompletion completion) override;
     void sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
     void sendMachineText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) override;
     void sendMachineTextWithQuote(const QString& peerId, const QString& text,
@@ -94,7 +93,6 @@ public:
                            qint64 sizeBytes);
 
 signals:
-    void friendSessionInputSent(const QString& peer, const QJsonObject& frame);
 
 private:
     void complete(RemoteIMCompletion completion);

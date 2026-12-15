@@ -3,9 +3,9 @@
 const { createHash, randomUUID } = require('node:crypto');
 
 // Accepted friends can access each other’s published directories. This path
-// binds each IM action to a room and both current logins. Only its owner
+// binds each WebSocket command to a room and both current logins. Only its owner
 // resolves the opaque room to a backend session and validates live controls.
-function friendSessions({db, access, now, current, onlineMs}) {
+function friendSessions({db, access, now, current, onlineMs, notify}) {
   const reply = (statusCode, body) => ({statusCode, body});
   const missing = () => reply(404, {error:'好友关系或会话已失效'});
   const expired = () => reply(409, {error:'会话或设备已变化，请刷新'});
@@ -39,15 +39,20 @@ function friendSessions({db, access, now, current, onlineMs}) {
     else receivers.delete(key);
   }
 
+  function cleanup() {
+    const timestamp = now();
+    for (const [key,item] of tickets) if (item.until <= timestamp) tickets.delete(key);
+  }
+
   // An accepted delete removes its own catalog entry before the receipt
   // arrives. Verify terminal receipts against the original owner login.
-  // The command or text travels exclusively in an IM custom element. Only a short-lived
-  // proof is kept in memory. Restart, re-login and re-adding a friend invalidate it.
+  // The WSS inbox carries a single-use reference. The command lives only
+  // until the authenticated owner claims it. Never parse chat text as JSON.
   async function handle(principal, headers, body) {
     if (!access || !current(principal)) return expired();
     if (!body || typeof body !== 'object' || Array.isArray(body)) return missing();
     const {action, peer_im_id:peer} = body;
-    if (!['catalog','history','prepare','claim','receipt','result'].includes(action) ||
+    if (!['catalog','history','send','claim','receipt','result'].includes(action) ||
         typeof peer !== 'string' || !peer || peer.length > 128)
       return reply(400, {error:'无效的好友会话请求'});
     let rights;
@@ -65,7 +70,7 @@ function friendSessions({db, access, now, current, onlineMs}) {
     const receiving = action === 'claim' || action === 'receipt';
     const owner = receiving ? principal.accountId : rights.peer;
     const viewer = receiving ? rights.peer : principal.accountId;
-    for (const [key,item] of tickets) if (item.until <= now()) tickets.delete(key);
+    cleanup();
     const item = tickets.get(body.ticket);
     if (action === 'result' || action === 'receipt') {
       if (!item || item.owner !== owner || item.viewer !== viewer || item.friendship !== friendship ||
@@ -82,6 +87,10 @@ function friendSessions({db, access, now, current, onlineMs}) {
         const settings = {model,reasoningEffort,models,policy};
         if (Buffer.byteLength(JSON.stringify(settings)) <= 32768) item.settings = settings;
       }
+      // Wake only the requesting login. Reading the result checks the
+      // current friendship again, including for a deleted conversation.
+      if (!notify(item.sender, 'friend_result', {ticket:body.ticket, room:item.room,
+          request_id:item.requestId}, item.until)) return reply(429, {error:'回执队列已满'});
       return reply(200, {ok:true});
     }
     const room = directory(owner, friendship).find(row => row.public.room === body.room);
@@ -110,24 +119,51 @@ function friendSessions({db, access, now, current, onlineMs}) {
         turnId:controls ? room.turn : '', writable:room.public.writable, before:rows.length > 8 ? rows[7].message_id : '', busy:room.public.busy});
     }
 
-    if (action === 'prepare') {
-      if (!room.public.writable || (room.public.busy && !receivers.get(deviceKey(room.device)))) return expired();
-      if (typeof body.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(body.sha256))
-        return reply(400, {error:'输入校验失败'});
-      if (tickets.size >= 4096 || [...tickets.values()].filter(t => t.viewer === viewer).length >= 64)
-        return reply(429, {error:'请稍后再发送'});
+    if (action === 'send') {
+      if (!room.public.writable || !rights.actor) return expired();
+      const {operation, request_id:requestId} = body;
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(requestId) ||
+          !operation || typeof operation !== 'object' || Array.isArray(operation) ||
+          !['prompt','steer','stop','permission','answer','get_session','set_model','set_permission',
+            'rename','session_set_workspace','session_delete'].includes(operation.action) ||
+          Object.entries(operation).some(([key,value]) => typeof value !== 'string' ||
+            !['action','text','turnId','id','decision','model','reasoningEffort','policy','title',
+              'workspace_path','choice'].includes(key)) ||
+          (['prompt','steer','answer'].includes(operation.action) &&
+            (!operation.text?.trim() || operation.text.includes('\0'))) ||
+          Buffer.byteLength(JSON.stringify(operation)) > 64 * 1024)
+        return reply(400, {error:'无效的会话操作'});
+      const fingerprint = digest([body.room, Object.entries(operation).sort()]);
+      let count = 0;
+      for (const [ticket, prior] of tickets) {
+        if (prior.viewer !== viewer) continue;
+        ++count;
+        if (deviceKey(prior.sender) !== deviceKey(principal) || prior.requestId !== requestId) continue;
+        if (prior.friendship !== friendship || prior.owner !== owner || prior.fingerprint !== fingerprint)
+          return expired();
+        return reply(200, {ticket, state:prior.state});
+      }
+      if (tickets.size >= 4096 || count >= 64) return reply(429, {error:'请稍后再发送'});
       const ticket = randomUUID();
-      tickets.set(ticket, {owner,viewer,friendship,receiver:room.device,room:body.room,sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},sha256:body.sha256,
-        state:'waiting',until:now()+60000});
-      return reply(200, {ticket,slot:room.device.slot});
+      const until = now() + 60000;
+      tickets.set(ticket, {owner,viewer,friendship,receiver:room.device,room:body.room,requestId,
+        sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},
+        fingerprint,operation,state:'waiting',until});
+      if (!notify(room.device, 'friend_command', {ticket, room:body.room, peer_im_id:rights.actor}, until)) {
+        tickets.delete(ticket);
+        return reply(429, {error:'目标设备队列已满'});
+      }
+      return reply(200, {ticket, state:'waiting'});
     }
     if (!item || item.owner !== owner || item.viewer !== viewer || item.friendship !== friendship ||
         item.room !== body.room || !current(item.sender) || deviceKey(room.device) !== deviceKey(principal) ||
-        item.state !== 'waiting' || body.sha256 !== item.sha256 || !room.public.writable) return expired();
+        item.state !== 'waiting' || !room.public.writable) return expired();
     item.state = 'claimed';
-    return reply(200, {session_id:room.id});
+    const operation = item.operation;
+    delete item.operation;
+    return reply(200, {session_id:room.id, operation});
   }
-  return {presence,handle};
+  return {presence,handle,cleanup};
 }
 
 module.exports = {friendSessions};

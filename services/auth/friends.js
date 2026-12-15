@@ -134,7 +134,11 @@ function createFriendService({ db, now, normalizePhone, lookupTimes }) {
       db.prepare('INSERT INTO friend_session_epochs(left_user_id,right_user_id,epoch) VALUES(?,?,?)')
         .run(left, right, friendship);
     }
-    return json(200, { account: session.account_id, peer: peer.account_id, friendship });
+    // The owner must be able to re-check this exact sender without trusting
+    // a name or account supplied by the sending device.
+    const actor = db.prepare('SELECT im_user_id FROM users WHERE id=? AND disabled_at IS NULL').get(owner);
+    if (!actor?.im_user_id) return json(404, { error: 'Friend unavailable' });
+    return json(200, { account: session.account_id, actor: actor.im_user_id, peer: peer.account_id, friendship });
   });
 
   function handle(method, path, body, session) {

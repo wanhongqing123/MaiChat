@@ -67,9 +67,7 @@ public:
     // Warm only newly accepted peers. The initial login never scans all friends.
     void updateAcceptedFriends(const QSet<QString>& peers);
     void friendRequest(const QString& peer, QJsonObject body, Completion completion);
-    // Structured controls and ordinary prompts use distinct digest domains.
-    static QString friendDigest(const QJsonObject& frame);
-    void receiveFriendInput(const QString& peer, const QJsonObject& frame);
+    void sendFriendCommand(const QString& peer, const QString& room, const QJsonObject& operation, Completion done);
     void requestRemoteHistory(const QJsonObject& session, const QString& before, int limit, Completion completion);
     void sendRemoteCommand(const QJsonObject& session, const QJsonObject& payload, Completion completion);
     void sendRemoteLifecycle(const QJsonObject& device, const QJsonObject& payload, Completion completion);
@@ -157,6 +155,10 @@ private:
     QString deviceName_;
     QString localLoginSession_;
     bool friendSessionsAvailable_ = false;
+    struct FriendCommand { QString peer, room, login; Completion done; };
+    QHash<QString, FriendCommand> friendCommands_;
+    void receiveFriendCommand(const QJsonObject& notice);
+    void receiveFriendResult(const QJsonObject& notice);
     std::optional<QSet<QString>> acceptedPeers_;
     QSet<QString> newPeers_;
     QHash<QString, QJsonObject> recentCatalogs_;

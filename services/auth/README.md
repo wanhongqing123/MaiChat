@@ -727,12 +727,12 @@ TRTC 身份为 `rd_` 加上 SHA256(`maichat-remote-v2` + NUL + 已认证 IM User
 
 ### 好友会话
 
-桌面首版位于 v6.0.1 之后。部署顺序为账号服务、Session Sync（含 `friend-sessions.js`）、支持此功能的桌面端。现有同账号目录、历史与命令接口保持隔离。旧同步服务未在 presence 回执声明 `friend_sessions` 时，桌面端不会向它发送新操作。
+先更新账号服务，再部署 Session Sync（含 `friend-sessions.js`），最后更新双方桌面端。新版桌面仅在 presence 回执声明 `friend_wss` 后使用好友会话。旧客户端未声明 WebSocket 接收能力时只读。普通 IM 消息和旧自定义帧均不能执行会话操作。
 
 - 账号服务的 `POST /v1/friends/session-access` 用登录账号和 `peer_im_id` 核对正式好友关系，仅支持 `action=status`。申请通过后双方自动互访，已有好友也适用，无需额外共享。待处理、被拒绝、仅存在于 IM 镜像或本地通讯录的关系没有访问权。删好友时关联编号级联失效，重新加好友时生成新编号，旧房间和未使用票据均失效。
 - 好友可查看并操作对方已同步的会话。双方共用原会话的权限和额度。在线桌面可处理发送、运行中补充、停止、审批、回答和切换模型。Codex 支持切换操作权限。内置会话还支持改名、更换工作目录和删除。更改影响原会话。旧客户端和移动端未声明接收能力时只显示已同步历史。上线前需向既有用户说明双向访问范围。
-- WSS 的 `friend-session` 每次请求都重新核实好友关系。`catalog` 给出标题、设备、状态和不透明房间号。`history` 按 `before` 每次扫描 8 条，返回用户、助手文字和在线主机的活动任务、审批和单项非密问题，不下发账号凭据、附件地址或原始工具输出。主机通过 `friend_input` 声明接收能力，`friend_controls` 区分 `mai` 与 `codex`。外部 Codex 连接期间自动登记，断开后撤销。
+- WSS 的 `friend-session` 每次请求都重新核实好友关系。`catalog` 给出标题、设备、状态和不透明房间号。`history` 按 `before` 每次扫描 8 条，返回用户、助手文字和在线主机的活动任务、审批和单项非密问题，不下发账号凭据、附件地址或原始工具输出。主机通过 `friend_transport=websocket` 声明接收能力，`friend_controls` 区分 `mai` 与 `codex`。外部 Codex 连接期间自动登记，断开后撤销。
 - 大目录的 `presence` 使用相同请求编号，按 `page` 行偏移传递 `rows`，最后一帧标记 `final=true`。只在整批校验后替换旧目录，按设备上限 4096 条。单帧仍限 96 KiB。超过 1 MiB 的目录响应先发带偏移的 `directory` 分段，最终响应的 `directorySize` 用于校验总数。
-- `prepare` 为在线接收端签发一次性票据。专用 IM 单聊帧含 `namespace=maichat-friend-session`、`version=1`、`room`、`slot`、`ticket`，以及二选一的 `text` 或 `operation`。文字按 UTF-8 计算 SHA-256，最长 4096 字节。操作使用零字节、ASCII 字符串 `operation:` 和紧凑的 Qt JSON 字节计算 SHA-256。接收端用 SDK 发件人发起 `claim`，服务端核对双方登录、房间、好友关系和摘要后解析本机目标。接收端核对活动任务和审批编号，普通聊天内容不触发执行。
-- `receipt` 和 `result` 分别提交和读取回执。读取会话设置时还返回可选模型、思考强度和会话策略。票据仅在单个同步进程内保留 60 秒，重启失效。网络结果不明确时不自动重发。删除会话后仍可凭原票据读取本次操作结果，删好友和更换登录后失效。
-- 验证使用 `node --test account-friends.test.js session-sync*.test.js` 及桌面 `run_connector_session_sync.cjs`。后者模拟 IM 交付，使用真实本地 WSS 与隔离连接器。
+- 发送方通过 `friend-session` 的 `send` 提交房间号、稳定的 `request_id` 和结构化 `operation`。服务向会话所属登录的 Session Sync 收件箱投递 `friend_command` 通知。通知仅携带房间、账号服务核实的发件人标识和一次性票据。接收方通过 `claim` 核对双方登录、好友关系和房间后取得本机目标和操作。当前会话处理器校验任务和审批编号，文字中的 JSON 只按文字处理。
+- 目标设备通过 `receipt` 回传处理状态。服务向原登录推送 `friend_result`，查看端收到后通过 `result` 取回回执和可选的会话设置。命令正文及设置不写入收件箱。票据仅在同步进程内有效 60 秒，删除会话后仍可回读本次结果，删除好友、登录变化、服务重启后失效。断连时不自动重发。
+- 用 `node --test account-friends.test.js session-sync*.test.js` 检查授权与协议。桌面 `tests/run_connector_session_sync.cjs` 使用本地 WSS、临时登录和隔离连接器，覆盖同账号和跨账号登录。

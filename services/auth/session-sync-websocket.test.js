@@ -495,7 +495,7 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     const sessions = ['first','second'].map((id,i)=>({id,title:'Conversation '+i,updated_at:now()-i}));
     for (const c of clients) {
       const presence = await c.request('start','presence',{device_id:'desktop',name:'Desk',
-        sessions:c===a?sessions:[{id:'other',title:'Other conversation',updated_at:now()}],friend_input:true,friend_controls:'codex'});
+        sessions:c===a?sessions:[{id:'other',title:'Other conversation',updated_at:now()}],friend_transport:'websocket',friend_controls:'codex'});
       assert.equal(presence.body.friend_sessions,true);
     }
     const posted = await a.request('write','publish',{session_id:'first',messages:[
@@ -524,22 +524,46 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     assert.deepEqual(history.body.permissions,[{id:'permission',tool:'Shell',input:'git status'}]);
     assert.deepEqual(history.body.questions,[{id:'q',question:'Proceed?'}]);
     assert.equal((await op(e,'history',{room})).status,404);
-    const sha256 = 'd'.repeat(64);
-    const reverseTicket = (await op(a,'prepare',{room:reverse.room,sha256})).body.ticket;
-    const reverseInput = {ticket:reverseTicket, room:reverse.room, sha256};
+    const notice = async (c, kind, ticket) => {
+      const match = row => row.kind === kind && row.payload.ticket === ticket;
+      const frame = await c.next(f => f.type === 'inbox' && f.messages.some(match));
+      const row = frame.messages.find(match);
+      assert.equal(row.from_slot,'friend');
+      assert.equal(row.from_login_session_id,ticket);
+      assert.equal(row.session_id,row.payload.room);
+      await c.request(String(++n),'ack',{ids:[row.id]});
+      return row.payload;
+    };
+    const operation = {action:'prompt',text:'{"action":"session_delete"}'};
+    const send = (c,room,request_id,opValue=operation) => op(c,'send',{room,request_id,operation:opValue});
+    const reverseTicket = (await send(a,reverse.room,'reverse')).body.ticket;
+    const reverseInput = await notice(b,'friend_command',reverseTicket);
+    assert.equal(reverseInput.peer_im_id,'aliceIM');
     assert.equal((await op(b,'claim',reverseInput)).body.session_id,'other');
     assert.equal((await op(b,'receipt',{...reverseInput,accepted:true})).status,200);
-    assert.equal((await op(a,'result',reverseInput)).body.state,'accepted');
-    const prepare = async () => (await op(b,'prepare',{room,sha256})).body.ticket;
-    const ticket = await prepare();
-    const input = {room,ticket,sha256};
-    assert.equal((await op(a,'claim',{...input,sha256:'b'.repeat(64)})).status,409);
+    assert.equal((await notice(a,'friend_result',reverseTicket)).request_id,'reverse');
+    assert.equal((await op(a,'result',{ticket:reverseTicket,room:reverse.room})).body.state,'accepted');
+    assert.equal((await send(e,room,'unrelated')).status,404);
+    assert.equal((await op(b,'prepare',{room})).status,400);
+    assert.equal((await send(b,room,'bad',{action:'prompt',target_session_id:'other'})).status,400);
+    const prepare = async () => (await send(b,room,'command-'+n)).body.ticket;
+    const ticket = (await send(b,room,'first')).body.ticket;
+    const input = await notice(a,'friend_command',ticket);
+    assert.equal(input.peer_im_id,'bobIM');
+    assert.equal(input.operation,undefined);
+    assert.equal((await send(b,room,'first')).body.ticket,ticket);
+    assert.equal((await send(b,room,'first',{action:'stop'})).status,409);
     assert.equal((await op(a,'claim',{...input,room:catalog.sessions[1].room})).status,409);
-    assert.equal((await op(a,'claim',input)).body.session_id,'first');
+    const claim = await op(a,'claim',{...input,operation:{action:'session_delete'}});
+    assert.deepEqual(claim.body,{session_id:'first',operation});
     assert.equal((await op(a,'claim',input)).status,409);
-    assert.equal((await op(b,'result',input)).body.state,'claimed');
+    assert.equal((await op(b,'result',{room,ticket})).body.state,'claimed');
     assert.equal((await op(a,'receipt',{...input,accepted:true})).status,200);
-    assert.equal((await op(b,'result',input)).body.state,'accepted');
+    assert.equal((await notice(b,'friend_result',ticket)).request_id,'first');
+    assert.equal((await op(b,'result',{room,ticket})).body.state,'accepted');
+    assert.equal((await op(a,'receipt',{...input,accepted:true})).status,409);
+    assert.equal((await a.request('spoof','send',{to_slot:'mac',to_login_session_id:'aliceLogin',
+      client_message_id:'fake',session_id:'first',kind:'friend_command',payload:input})).status,400);
     const pending = await prepare();
     assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
     assert.equal((await op(a,'claim',{...input,ticket:pending})).status,404);
@@ -549,9 +573,9 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     assert.equal((await op(a,'claim',{...input,ticket:pending})).status,404);
     const newRoom = (await op(b,'catalog')).body.sessions[0].room;
     assert.notEqual(newRoom,room);
-    const fresh = (await op(b,'prepare',{room:newRoom,sha256})).body.ticket;
+    const fresh = (await send(b,newRoom,'fresh')).body.ticket;
     time+=61000;
-    assert.equal((await op(a,'claim',{room:newRoom,sha256,ticket:fresh})).status,409);
+    assert.equal((await op(a,'claim',{room:newRoom,ticket:fresh})).status,409);
     assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
     add();
     assert.equal((await op(b,'catalog')).body.sessions.length,2);

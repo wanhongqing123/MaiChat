@@ -31,6 +31,23 @@ if ($hasNative) {
         $binaries += $native
     }
 }
+# Check the isolated CLI bundle before testing its PE dependencies. These
+# executables must be neighbors, independent of the user's PATH and npm.
+$connector = Join-Path $AppDir 'connector'
+if ($RequireCodex -or (Test-Path -LiteralPath $connector)) {
+    $manifest = Get-Content -LiteralPath (Join-Path $connector 'manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.target -ne 'x86_64-pc-windows-msvc' -or $manifest.commit -notmatch '^[0-9a-f]{40}$') {
+        throw "Invalid connector manifest in $connector"
+    }
+    foreach ($name in 'codex.exe','codex-code-mode-host.exe','codex-command-runner.exe',
+             'codex-windows-sandbox-setup.exe','codex-exec-server.exe') {
+        $program = Join-Path $connector $name
+        if ((Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash -ne $manifest.sha256.$name) {
+            throw "Connector hash mismatch: $program"
+        }
+        $binaries += $program
+    }
+}
 foreach ($runtimeName in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') {
     $runtime = Join-Path $AppDir $runtimeName
     if (Test-Path -LiteralPath $runtime -PathType Leaf) { $binaries += $runtime }

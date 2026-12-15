@@ -166,7 +166,23 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       if (!catalogListeners.size) catalogs.delete(principal.accountId);
     };
   }
-  const friends = friendSessions({db, access:friendAccess, now, current:isCurrent, onlineMs:ONLINE_TIMEOUT_MS});
+  // Only the service may enqueue these kinds. Ordinary send accepts command
+  // and event only. Do not persist cross-account command bodies or settings.
+  const enqueueFriend = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,
+    to_login_session_id,from_slot,from_login_session_id,client_message_id,session_id,
+    kind,payload,created_at,expires_at) VALUES(?,?,?,'friend',?,?,?,?,?,?,?)`);
+  const friendPending = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes
+    WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL`);
+  function notifyFriend(target, kind, payload, until) {
+    const login = [target.accountId, target.slot, target.loginSessionId];
+    if (friendPending.get(...login).count >= MAX_PENDING) return false;
+    enqueueFriend.run(...login, payload.ticket, payload.ticket, payload.room,
+      kind, JSON.stringify(payload), now(), until);
+    wake(...login);
+    return true;
+  }
+  const friends = friendSessions({db, access:friendAccess, now, current:isCurrent,
+    onlineMs:ONLINE_TIMEOUT_MS, notify:notifyFriend});
   function markDisconnected(principal) {
     friends.presence(principal, false);
     db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
@@ -192,6 +208,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     return rows.map(row => ({ ...row, payload: JSON.parse(row.payload) }));
   });
   function cleanup() {
+    friends.cleanup();
     db.prepare('DELETE FROM sync_envelopes WHERE expires_at<=? OR acked_at<=?')
       .run(now(), now() - 60_000);
     db.prepare('DELETE FROM sync_message_receipts WHERE created_at<=?')
@@ -428,11 +445,11 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         wake(principal.accountId, principal.slot, previousLogin);
       if (previousLogin && previousLogin !== principal.loginSessionId)
         friends.presence({...principal,loginSessionId:previousLogin}, false);
-      friends.presence(principal, body.friend_input === true,
+      friends.presence(principal, body.friend_transport === 'websocket',
         ['mai','codex'].includes(body.friend_controls) ? body.friend_controls : '');
       publishCatalog(principal.accountId);
       return reply(200, { online: true, login_session_id: principal.loginSessionId,
-        ...(friendAccess ? {friend_sessions:true} : {}) });
+        ...(friendAccess ? {friend_sessions:true,friend_wss:true} : {}) });
     }
     if (method === 'GET' && url.pathname === '/v1/session-sync/sessions') {
       const devices = db.prepare(`SELECT slot AS device_slot,name AS device_name,

@@ -1,3 +1,4 @@
+#include "agent/AgentController.h"
 #include "connector/HostCodexSource.h"
 #include "agent/DesktopSessionSyncChannel.h"
 #include "agent/DesktopSessionAttachments.h"
@@ -246,7 +247,7 @@ void sharedConnectorOverWss() {
     QVERIFY(local->capabilities().send);
 
     // The friend has a separate account and can only address the opaque
-    // published room. Simulate delivery twice at the IM transport boundary.
+    // published room through the authenticated device socket.
     DesktopSessionSyncChannel visitor(url, [&] { return config["visitor"].toString(); }, nullptr, ca);
     bool online = false;
     visitor.setConnectedHandler([&] {
@@ -285,43 +286,37 @@ void sharedConnectorOverWss() {
     QTRY_COMPARE(panel["sessions"].toArray().size(), 1);
     const auto selected = panel["sessions"].toArray().first().toObject();
     QVERIFY(selected["writable"].toBool() && selected["room"].toString() != otherRoom);
-    const QString value = "friend input";
-    const auto sha = QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(), QCryptographicHash::Sha256).toHex());
-    query({{"action","prepare"},{"room",selected["room"]},{"sha256",sha}});
-    QTRY_VERIFY(!panel["ticket"].toString().isEmpty());
-    const QJsonObject frame{{"room",selected["room"]},{"ticket",panel["ticket"]},{"slot",panel["slot"]},{"text",value}};
-    sync.receiveFriendInput("visitor-im", frame);
-    sync.receiveFriendInput("visitor-im", frame);
-    QTRY_COMPARE_WITH_TIMEOUT(friendInputs, 1, 10000);
-    QTest::qWait(300);
-    query({{"action","result"},{"room",selected["room"]},{"ticket",frame["ticket"]}});
-    QTRY_COMPARE(panel["state"].toString(),QString("accepted"));
+    // No IM client is constructed. Both the command and receipt must
+    // traverse the authenticated WebSocket inbox for these exact logins.
+    AgentController friendController(AgentController::ModelConfig{}, {});
+    DesktopSessionSyncCoordinator friendViewer(request(visitor), [&] { return &friendController; }, nullptr,
+                                                "visitor","Visitor");
+    friendViewer.setConversationOwner("visitor", [] { return true; });
+    visitor.setInboxHandler([&](const QJsonArray& inbox) { friendViewer.acceptInbox(inbox); });
+    friendViewer.start();
+    friendViewer.connectionReady();
+    QTRY_VERIFY(!friendViewer.localRoom("test").login.isEmpty());
+    auto control = [&](QJsonObject op, bool accepted = true) {
+        panel = {};
+        friendViewer.sendFriendCommand("owner-im", selected["room"].toString(), op,
+            [&](const auto& result,const QString& error) {
+                QVERIFY2(error.isEmpty(), qPrintable(error));
+                panel = result;
+            });
+        QTRY_COMPARE_WITH_TIMEOUT(panel["state"].toString(),accepted ? QString("accepted") : QString("rejected"),10000);
+    };
+    control({{"action","prompt"},{"text","friend input"}});
     QCOMPARE(friendInputs,1);
     QCOMPARE(inputs,1);
-    // Controls are bound to the same room, ticket and live turn. A modified
-    // packet and a replay cannot change the decision or execute twice.
-    auto control = [&](QJsonObject op, bool accepted = true) {
-        QJsonObject packet{{"room",selected["room"]},{"operation",op}};
-        query({{"action","prepare"},{"room",selected["room"]},
-               {"sha256",DesktopSessionSyncCoordinator::friendDigest(packet)}});
-        QTRY_VERIFY(!panel["ticket"].toString().isEmpty());
-        packet.insert("ticket",panel["ticket"]);
-        packet.insert("slot",panel["slot"]);
-        auto altered = packet;
-        altered["operation"] = QJsonObject{{"action","prompt"},{"text","forged"}};
-        sync.receiveFriendInput("visitor-im",altered);
-        sync.receiveFriendInput("visitor-im",packet);
-        sync.receiveFriendInput("visitor-im",packet);
-        for (int i = 0; i < 50; ++i) {
-            QTest::qWait(60);
-            query({{"action","result"},{"room",selected["room"]},{"ticket",packet["ticket"]}});
-            QTRY_VERIFY(!panel["state"].toString().isEmpty());
-            if (panel["state"] == "accepted" || panel["state"] == "rejected") break;
-        }
-        QCOMPARE(panel["state"].toString(),accepted ? QString("accepted") : QString("rejected"));
-    };
-    query({{"action","history"},{"room",selected["room"]}});
-    QTRY_VERIFY(panel["busy"].toBool());
+    // An admission receipt can now arrive before the coalesced snapshot.
+    // As in the UI, re-read until the owner has published the approval.
+    for (int attempt = 0; attempt < 24; ++attempt) {
+        query({{"action","history"},{"room",selected["room"]}});
+        QTRY_VERIFY(panel.contains("busy"));
+        if (panel["busy"].toBool() && !panel["permissions"].toArray().isEmpty()) break;
+        QTest::qWait(100);
+    }
+    QVERIFY(panel["busy"].toBool());
     QCOMPARE(panel["controls"].toString(),QString("codex"));
     const auto turn = panel["turnId"].toString();
     const auto approvals = panel["permissions"].toArray();
@@ -877,7 +872,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             [&](const QString& path, const QByteArray&, const QJsonObject& body,
                 DesktopSessionSyncCoordinator::Completion completion) {
                 if (path == "session-sync/friend-session") {
-                    if (body["action"] == "claim") return completion({{"session_id",friendTarget}}, {});
+                    if (body["action"] == "claim") return completion({{"session_id",friendTarget},{"operation",QJsonObject{{"action","get_session"}}}}, {});
                     if (body["action"] == "receipt") friendResponse = body;
                     return completion({}, {});
                 }
@@ -890,7 +885,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                         firstDirectory = std::move(completion);
                         return;
                     }
-                    return completion({{"login_session_id", "owned-login"},{"friend_sessions",true}}, {});
+                    return completion({{"login_session_id", "owned-login"},{"friend_wss",true}}, {});
                 }
                 if (path == "session-sync/room-delete") ++deleted;
                 if (path == "session-sync/send") {
@@ -928,7 +923,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             : start();
         QTRY_VERIFY_WITH_TIMEOUT(bool(firstDirectory), 10000);
         QVERIFY2(!results.contains(creation), "create replied before the directory was committed");
-        firstDirectory({{"login_session_id", "owned-login"},{"friend_sessions",true}}, {});
+        firstDirectory({{"login_session_id", "owned-login"},{"friend_wss",true}}, {});
         QTRY_VERIFY_WITH_TIMEOUT(results.value(creation).value("ok").toBool(), 10000);
         const QString id = results.value(creation).value("session_id").toString();
         QTRY_VERIFY(listed.contains(id));
@@ -1110,12 +1105,13 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             const auto rename = issue(id, {{"action", "rename"}, {"title", "Renamed test root"}});
             QTRY_VERIFY(results.value(rename).value("ok").toBool());
             QTRY_VERIFY(!backend->sessions().empty() && backend->sessions().front().title == "Renamed test root");
-            // Exercise the same embedded owner through an authenticated friend
-            // claim without transmitting a native thread ID in the IM frame.
+            // Resolve through the same WSS inbox as the connector.
             friendTarget = id;
-            sync.receiveFriendInput("visitor",{{"room",QString(64,'d')},{"slot",sync.localRoom(id).slot},
-                {"ticket",QUuid::createUuid().toString(QUuid::WithoutBraces)},
-                {"operation",QJsonObject{{"action","get_session"}}}});
+            const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const auto room = QString(64,'d');
+            sync.acceptInbox({QJsonObject{{"kind","friend_command"},{"from_slot","friend"},{"id",101},
+                {"from_login_session_id",ticket},{"session_id",room},
+                {"payload",QJsonObject{{"ticket",ticket},{"room",room},{"peer_im_id","visitor"}}}}});
             QTRY_VERIFY_WITH_TIMEOUT(friendResponse["accepted"].toBool(), 10000);
             QVERIFY(!friendResponse["settings"].toObject()["model"].toString().isEmpty());
             QTemporaryDir next;

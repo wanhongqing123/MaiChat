@@ -724,6 +724,7 @@ qt6_add_executable(maichat
 # 这个问题每次排障都要问一遍。
 target_compile_definitions(maichat PRIVATE MAICHAT_VERSION="${PROJECT_VERSION}")
 include(cmake/MaiCodexNative.cmake)
+include(cmake/MaiCodexConnectorWindows.cmake)
 if(MAICHAT_LOCAL_PREVIEW)
   target_compile_definitions(maichat PRIVATE MAICHAT_LOCAL_PREVIEW=1)
 endif()
