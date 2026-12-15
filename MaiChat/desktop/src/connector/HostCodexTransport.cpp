@@ -72,6 +72,20 @@ QString HostCodexTransport::locate() {
 #else
     candidates << QStandardPaths::findExecutable("codex") << "/opt/homebrew/bin/codex" << "/usr/local/bin/codex"
                << "/Applications/Codex.app/Contents/Resources/codex" << QDir::homePath() + "/.local/bin/codex";
+#ifdef Q_OS_MACOS
+    // Finder does not source shell profiles. Check user installations without
+    // executing startup scripts or walking the user's entire home directory.
+    const auto home = QDir::homePath();
+    candidates << home + "/Applications/Codex.app/Contents/Resources/codex" << home + "/.npm-global/bin/codex"
+               << home + "/.volta/bin/codex" << home + "/.real/.bin/node/bin/codex" << home + "/bin/codex";
+    const auto addVersions = [&](const QString& base, const QString& suffix) {
+        const QDir versions(home + base);
+        const auto entries = versions.entryList({"v[0-9]*"}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
+        for (const auto& entry : entries) candidates << versions.filePath(entry) + suffix;
+    };
+    addVersions("/.nvm/versions/node", "/bin/codex");
+    addVersions("/Library/Application Support/fnm/node-versions", "/installation/bin/codex");
+#endif
 #endif
     for (const auto& candidate : candidates) {
         QFileInfo f(candidate);
@@ -89,7 +103,7 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
         || f.suffix().compare("exe", Qt::CaseInsensitive)
 #endif
     ) {
-        emit closed(tr("请选择本机已安装的 Codex 可执行文件"));
+        emit closed(tr("Codex 路径无效，清空后可自动查找"));
         return;
     }
     if (attach && !socketPath.isEmpty() && !QDir::isAbsolutePath(socketPath)) {
@@ -103,7 +117,12 @@ void HostCodexTransport::start(const QString& executable, bool attach, const QSt
     for (auto k :
          {"CODEX_ORIGINATOR", "CODEX_SEND_CODEX_HEADERS", "CODEX_USER_AGENT", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"})
         env.remove(k);
-    env.insert("PATH", f.absolutePath() + QDir::listSeparator() + env.value("PATH"));
+    auto path = f.absolutePath() + QDir::listSeparator() + env.value("PATH");
+#ifdef Q_OS_MACOS
+    // npm launchers use /usr/bin/env node. Keep the chosen installation first.
+    path += ":/opt/homebrew/bin:/usr/local/bin";
+#endif
+    env.insert("PATH", path);
     p->setProcessEnvironment(env);
     p->setStandardErrorFile(QProcess::nullDevice());
     connect(p, &QProcess::errorOccurred, this, [this](auto) { fail(tr("无法连接 Codex，请检查安装路径和版本")); });

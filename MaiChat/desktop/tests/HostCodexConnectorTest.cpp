@@ -105,6 +105,14 @@ class HostCodexConnectorTest final : public QObject {
         // Allow the process pipes to drain before destroying the Qt event loop.
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(), 5000);
     }
+    void discoverInstalledCli() {
+        // Compare against the shell's known installation under a GUI-style
+        // PATH. Finding the program must not run it or open a user session.
+        const auto expected = qEnvironmentVariable("MAICHAT_EXPECT_HOST_CLI");
+        if (expected.isEmpty()) QSKIP("Requires a known Codex installation");
+        QVERIFY(QFileInfo(expected).isExecutable());
+        QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(expected));
+    }
     void missingProgram() {
         HostCodexConnection s("owner");
         QSignalSpy changed(&s, &HostCodexConnection::connectedChanged);

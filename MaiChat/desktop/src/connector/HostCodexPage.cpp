@@ -4,17 +4,43 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
-#include <QComboBox>
+#include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
 #include <QPushButton>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <utility>
+
+namespace {
+// Draw in logical coordinates so the terminal mark stays sharp on both
+// Retina displays and desktops with fractional scaling.
+class TerminalMark final : public QWidget {
+  public:
+    explicit TerminalMark(QWidget* parent) : QWidget(parent) { setFixedSize(UiZoom::s(68), UiZoom::s(68)); }
+
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setWindow(0, 0, 68, 68);
+        QLinearGradient blue(12, 0, 56, 68);
+        blue.setColorAt(0, QColor("#32a7ff"));
+        blue.setColorAt(1, QColor("#0863de"));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(blue);
+        painter.drawRoundedRect(QRectF(1, 1, 66, 66), 17, 17);
+        painter.setPen(QPen(Qt::white, 4.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(QPolygonF{{18, 23}, {29, 34}, {18, 45}});
+        painter.drawLine(34, 45, 49, 45);
+    }
+};
+} // namespace
 
 HostCodexPage::~HostCodexPage() { revokeShares(); }
 
@@ -42,59 +68,82 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* welcome = new QWidget(stack);
     auto* center = new QVBoxLayout(welcome);
     auto* card = new QWidget(welcome);
-    card->setMaximumWidth(UiZoom::s(508));
+    card->setMaximumWidth(UiZoom::s(332));
     auto* form = new QVBoxLayout(card);
-    form->setSpacing(UiZoom::s(14));
-    auto* heading = new QLabel(tr("连接本机 Codex"), card);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setSpacing(UiZoom::s(12));
+    form->addWidget(new TerminalMark(card), 0, Qt::AlignHCenter);
+    auto* heading = new QLabel(tr("本机 Codex"), card);
     heading->setObjectName("connectorHeading");
+    heading->setAlignment(Qt::AlignCenter);
     form->addWidget(heading);
-    auto* intro =
-        new QLabel(tr("使用这台电脑上的 Codex 账号、配置和工作目录。会话默认仅在本机。你可以单独选择要共享给自己其他设备的会话。"), card);
-    intro->setWordWrap(true);
-    intro->setObjectName("connectorHint");
-    form->addWidget(intro);
-    auto* mode = new QComboBox(card);
-    mode->setObjectName("hostCodexMode");
-    mode->addItem(tr("启动本机 Codex"));
-    mode->addItem(tr("连接已运行的 Codex 后台"));
-    form->addWidget(mode);
+    form->addSpacing(UiZoom::s(4));
+
+    // Empty means automatic. Resolve only on an explicit connect so a new
+    // installation is picked up on retry without recreating the page.
+    auto* settings = new QWidget(card);
+    auto* options = new QVBoxLayout(settings);
+    options->setContentsMargins(0, 0, 0, UiZoom::s(4));
+    options->setSpacing(UiZoom::s(10));
     auto* row = new QHBoxLayout;
-    auto* program = new QLineEdit(HostCodexTransport::locate(), card);
+    auto* program = new QLineEdit(settings);
     program->setObjectName("hostCodexProgram");
-    program->setPlaceholderText(tr("Codex 可执行文件路径"));
-    program->setCursorPosition(program->text().size());
-    auto* browse = new QPushButton(tr("选择文件"), card);
+    program->setAccessibleName(tr("Codex 程序路径"));
+    program->setPlaceholderText(tr("自动查找 Codex"));
+    program->setClearButtonEnabled(true);
+    auto* browse = new QPushButton(tr("浏览…"), settings);
     browse->setObjectName("hostCodexBrowse");
     connect(browse, &QPushButton::clicked, this, [this, program] {
-        auto path = QFileDialog::getOpenFileName(this, tr("选择 Codex 可执行文件"), program->text());
+        const auto path = QFileDialog::getOpenFileName(this, tr("选择 Codex 程序"), program->text());
         if (!path.isEmpty()) program->setText(path);
     });
     row->addWidget(program, 1);
     row->addWidget(browse);
-    form->addLayout(row);
-    auto* socket = new QLineEdit(card);
+    options->addLayout(row);
+    auto* attach = new QCheckBox(tr("连接已运行的后台"), settings);
+    attach->setObjectName("hostCodexMode");
+    options->addWidget(attach);
+    auto* socket = new QLineEdit(settings);
     socket->setObjectName("hostCodexSocket");
-    socket->setPlaceholderText(tr("本机套接字路径（留空使用 Codex 默认值）"));
+    socket->setPlaceholderText(tr("套接字路径（可选）"));
+    socket->setAccessibleName(tr("套接字路径"));
     socket->hide();
-    form->addWidget(socket);
-    auto* hint = new QLabel(card);
-    hint->setWordWrap(true);
-    hint->setObjectName("connectorHint");
-    const auto explain = [=](int index) {
-        socket->setVisible(index == 1);
-        hint->setText(index ? tr("需要支持 app-server proxy 的 Codex。只有同一个后台才能接续正在执行的任务。")
-                            : tr("可新建对话或继续已保存的对话。请先在终端登录 Codex。"));
-    };
-    explain(0);
-    connect(mode, &QComboBox::currentIndexChanged, this, explain);
-    form->addWidget(hint);
-    auto* start = new QPushButton(tr("连接 Codex"), card);
-    start->setObjectName("hostCodexConnect");
-    form->addWidget(start);
+    connect(attach, &QCheckBox::toggled, socket, &QWidget::setVisible);
+    options->addWidget(socket);
+    settings->hide();
+    form->addWidget(settings);
     auto* status = new QLabel(card);
     status->setObjectName("hostCodexStatus");
+    status->setAlignment(Qt::AlignCenter);
+    status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
+    status->hide();
     form->addWidget(status);
+    auto* start = new QPushButton(card);
+    start->setObjectName("hostCodexConnect");
+    start->setCursor(Qt::PointingHandCursor);
+    form->addWidget(start);
+    auto* advanced = new QPushButton(tr("高级设置"), card);
+    advanced->setObjectName("hostCodexAdvanced");
+    advanced->setCheckable(true);
+    advanced->setCursor(Qt::PointingHandCursor);
+    form->addWidget(advanced, 0, Qt::AlignHCenter);
+    connect(advanced, &QPushButton::toggled, this, [=](bool open) {
+        settings->setVisible(open);
+        advanced->setText(open ? tr("收起设置") : tr("高级设置"));
+    });
+    const auto showStatus = [status](const QString& message) {
+        status->setText(message);
+        status->setVisible(!message.isEmpty());
+    };
+    const auto resetAction = [=] {
+        showStatus({});
+        start->setText(attach->isChecked() ? tr("连接后台") : tr("连接"));
+    };
+    resetAction();
+    connect(program, &QLineEdit::textChanged, this, resetAction);
+    connect(socket, &QLineEdit::textChanged, this, resetAction);
+    connect(attach, &QCheckBox::toggled, this, resetAction);
     auto* centered = new QHBoxLayout;
     centered->addStretch(1);
     centered->addWidget(card, 6);
@@ -179,21 +228,30 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     stack->addWidget(split);
 
     connect(start, &QPushButton::clicked, this, [=] {
-        if (account.isEmpty()) {
-            status->setText(tr("请先登录 MaiChat"));
+        if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
+        auto path = program->text().trimmed();
+        if (path.isEmpty()) path = HostCodexTransport::locate();
+        if (path.isEmpty()) {
+            showStatus(tr("未找到 Codex，请安装后重试"));
+            start->setText(tr("重试连接"));
             return;
         }
-        start->setEnabled(false);
-        status->setText(tr("正在连接…"));
-        connection->connectHost(program->text().trimmed(), mode->currentIndex() == 1, socket->text().trimmed());
+        showStatus({});
+        card->setEnabled(false);
+        start->setText(tr("正在连接…"));
+        connection->connectHost(path, attach->isChecked(), socket->text().trimmed());
     });
-    connect(end, &QPushButton::clicked, connection, &HostCodexConnection::disconnectHost);
+    connect(end, &QPushButton::clicked, this, [=] {
+        connection->disconnectHost();
+        resetAction();
+    });
     connect(connection, &HostCodexConnection::connectedChanged, this, [=](bool ready, const QString& reason) {
         revokeShares();
         confirm->hide();
         share->hide();
-        start->setEnabled(true);
-        status->setText(ready ? QString() : reason);
+        card->setEnabled(true);
+        resetAction();
+        if (!ready) showStatus(reason);
         notice->hide();
         list->clear();
         more->hide();
@@ -265,7 +323,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
     });
     const auto updateDisconnect = [=] {
-        end->setEnabled(add->isEnabled() && (mode->currentIndex() == 1 || !connection->hasActiveThreads()));
+        end->setEnabled(add->isEnabled() && (attach->isChecked() || !connection->hasActiveThreads()));
     };
     // Only serialize native create/resume requests. Generating an answer,
     // steering and deciding approvals never block selection in another row.
@@ -361,18 +419,29 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             if (auto* oldRow = findRow(old)) render(oldRow);
         }
     });
+    UiZoom::setStyle(card, QStringLiteral(R"(
+        #connectorHeading { font-size:23px; font-weight:600; }
+        #hostCodexStatus { color:#b54708; font-size:14px; }
+        #hostCodexProgram,#hostCodexSocket { border:1px solid #dedede; border-radius:8px; padding:8px; font-size:14px; }
+        #hostCodexProgram:focus,#hostCodexSocket:focus { border-color:#1677df; }
+        #hostCodexMode { font-size:14px; spacing:7px; }
+        #hostCodexBrowse { border:none; border-radius:8px; background:#f0f0f0; padding:9px 12px; font-size:14px; }
+        #hostCodexBrowse:hover { background:#e8e8e8; }
+        #hostCodexConnect { border:none; border-radius:11px; padding:12px; background:#1677df; color:white; font-size:16px; font-weight:600; }
+        #hostCodexConnect:hover { background:#1467c7; }
+        #hostCodexConnect:pressed { background:#115cb5; }
+        #hostCodexConnect:disabled { background:#729ecd; }
+        #hostCodexAdvanced { background:transparent; border:none; color:#707070; padding:5px 10px; font-size:14px; }
+        #hostCodexAdvanced:hover,#hostCodexAdvanced:focus { color:#1677df; }
+    )"));
     UiPalette::setStyleSheet(this, QStringLiteral(R"(
         #hostCodexPage { background:#ffffff; }
         #hostCodexSidebar { background:#fafafa; }
-        #connectorHeading { font-size:24px;font-weight:600; }
         #connectorTitle { font-size:17px;font-weight:600; }
         #connectorHint { color:#707070; font-size:14px; }
-        #hostCodexNotice,#hostCodexStatus { color:#b54708; padding:6px; }
-        #hostCodexProgram,#hostCodexSocket,#hostCodexMode { border:1px solid #dedede;border-radius:8px;padding:9px; }
-        #hostCodexBrowse,#hostCodexConnect,#hostCodexNew,#hostCodexShare,#hostCodexDisconnect { border-radius:8px;background:#f0f0f0;padding:10px; }
-        #hostCodexConnect { background:#1677df;color:white;font-weight:600; }
-        #hostCodexConnect:hover { background:#1467c7; }
-        #hostCodexShare:hover,#hostCodexBrowse:hover,#hostCodexNew:hover,#hostCodexDisconnect:hover {background:#e8e8e8;}
+        #hostCodexNotice { color:#b54708; padding:6px; }
+        #hostCodexNew,#hostCodexShare,#hostCodexDisconnect { border-radius:8px;background:#f0f0f0;padding:10px; }
+        #hostCodexShare:hover,#hostCodexNew:hover,#hostCodexDisconnect:hover {background:#e8e8e8;}
         #hostCodexThreads { border:none;background:transparent;outline:0; }
         #hostCodexThreads::item { border-radius:8px;padding:10px 8px; }
         #hostCodexThreads::item:selected { background:#eaeaea; color:#171717; }

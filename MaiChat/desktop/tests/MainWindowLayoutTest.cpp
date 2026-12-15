@@ -2,6 +2,7 @@
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopAgentStoragePreparation.h"
 #include "agent/DesktopAccountModelClient.h"
+#include "connector/HostCodexTransport.h"
 #include <QToolButton>
 // 文件作用：验证桌面端主窗口消息、视频封面和状态提示的布局行为。
 // 运行边界：由测试进程驱动实际组件或替身，不作为正式 App 的用户入口。
@@ -2785,6 +2786,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     QVERIFY(panel && panel->isVisible() && !window.findChild<DesktopCodexBackend*>());
     auto* start = panel->findChild<QPushButton*>("hostCodexConnect");
     QVERIFY(start && start->isVisible());
+    auto* advanced = panel->findChild<QPushButton*>("hostCodexAdvanced");
+    auto* program = panel->findChild<QLineEdit*>("hostCodexProgram");
+    auto* attach = panel->findChild<QCheckBox*>("hostCodexMode");
+    auto* socket = panel->findChild<QLineEdit*>("hostCodexSocket");
+    auto* status = panel->findChild<QLabel*>("hostCodexStatus");
+    QVERIFY(advanced && program && attach && socket && status);
+    QVERIFY(advanced->isVisible() && !program->isVisible() && !attach->isVisible());
+    QVERIFY(program->text().isEmpty() && !attach->isChecked() && !status->isVisible());
+    QVERIFY(start->width() <= UiZoom::s(332));
     const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot));
     // Run the offline fixture against the actual view when built beside this test.
@@ -2800,7 +2810,26 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         window.setSessionSyncCoordinator(&sync);
         sync.start();
         sync.connectionReady();
-        panel->findChild<QLineEdit*>("hostCodexProgram")->setText(fixture);
+#ifdef Q_OS_MACOS
+        if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_TEST_MISSING")) {
+            QVERIFY(HostCodexTransport::locate().isEmpty());
+            start->click();
+            QVERIFY(status->isVisible() && !program->isVisible() && start->isEnabled());
+            if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".missing.png"));
+        }
+        // Exercise one-click discovery with a disposable executable name.
+        // Never let the test fall through to a real installation.
+        QTemporaryDir bin;
+        QVERIFY(bin.isValid());
+        QVERIFY(QFile::link(fixture, bin.filePath("codex")));
+        const auto oldPath = qgetenv("PATH");
+        const auto restorePath = qScopeGuard([oldPath] { qputenv("PATH", oldPath); });
+        qputenv("PATH", bin.path().toUtf8() + ":" + oldPath);
+        QVERIFY(QFileInfo(HostCodexTransport::locate()) == QFileInfo(fixture));
+        QVERIFY(program->text().isEmpty());
+#else
+        program->setText(fixture);
+#endif
         start->click();
         auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
         QTRY_COMPARE(list->count(), 2);
@@ -2914,9 +2943,24 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY_WITH_TIMEOUT(QCoreApplication::instance()->findChildren<QProcess*>().empty(),5000);
         return;
     }
-    panel->findChild<QLineEdit*>("hostCodexProgram")->setText("invalid");
+    advanced->click();
+    QTRY_VERIFY(program->isVisible() && attach->isVisible() && !socket->isVisible());
+    attach->click();
+    QTRY_VERIFY(socket->isVisible());
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".settings.png"));
+    socket->setText("test.sock");
+    advanced->click();
+    QVERIFY(!socket->isVisible() && !program->isVisible());
+    advanced->click();
+    QCOMPARE(socket->text(), QString("test.sock"));
+    attach->click();
+    QVERIFY(!socket->isVisible());
+    program->setText("invalid");
     start->click();
-    QTRY_VERIFY(!panel->findChild<QLabel*>("hostCodexStatus")->text().isEmpty());
+    QTRY_VERIFY(status->isVisible() && !status->text().isEmpty());
+    QVERIFY(start->isEnabled() && program->isEnabled());
+    program->clear();
+    QVERIFY(!status->isVisible());
     contacts->click();
     QVERIFY(!connector->property("selected").toBool());
     QVERIFY(!panel->isVisible());
