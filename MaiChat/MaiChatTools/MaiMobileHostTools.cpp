@@ -1285,12 +1285,18 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
     // 会话内视频预览和 IM 视频消息走同一个播放器；控制指令只操作当前打开的实例。
     // 创作中心打开视频时播放器固定在上半屏，下半屏继续输入自然语言控制当前视频。
     add("maichat_play_video",
+#if defined(MAICHAT_MOBILE_IOS)
+        "Open a workspace video or HTTP/HTTPS stream in MaiChat's FFplay/Graphics player. "
+        "Pass a direct URL as path to stream HLS (m3u8) without downloading the full video first. "
+        "Local m3u8 playlists can also reference HTTP and HTTPS streams. "
+#else
         "Open a video from the Agent workspace in MaiChat's FFplay/Graphics player. "
+#endif
         "The player occupies the upper part of the screen while chat stays usable below, so "
         "the user can ask for playback changes while it runs. Set start_seconds to begin at a "
         "specific source-media time, instead of opening then immediately seeking. "
         "IM video messages use the same player.",
-        // path 是当前 Agent 可访问的现有视频；start_seconds 是可选的原片绝对起播秒数。
+        // path 由对应平台校验。iOS 同时接受 HTTP(S) 直链。start_seconds 是原片绝对起播秒数。
         // 直接从指定位置打开比“先打开、立刻再调用 seek”更稳定。
         R"({"type":"object","properties":{"path":{"type":"string"},"start_seconds":{"type":"number","minimum":0}},)"
             R"("required":["path"],"additionalProperties":false})");

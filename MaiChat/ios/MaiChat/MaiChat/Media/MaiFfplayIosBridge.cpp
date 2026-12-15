@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <strings.h>
 #include <thread>
 
 #include <os/log.h>
@@ -98,6 +100,35 @@ int readVodAt(void* user, uint64_t offset, uint8_t* output, int capacity) {
         ? static_cast<int>(bytes) : -1;
 }
 
+bool isWebInput(const std::string& input) {
+    return !strncasecmp(input.c_str(), "http://", 7) ||
+           !strncasecmp(input.c_str(), "https://", 8);
+}
+
+bool isPlaylist(const std::string& path) {
+    const char* extension = std::strrchr(path.c_str(), '.');
+    return extension && (!strcasecmp(extension, ".m3u8") || !strcasecmp(extension, ".m3u"));
+}
+
+// A local shortcut may point at a remote master. HLS expects each variant
+// to be a media playlist, so opening that extra layer would reject the
+// remote master. Only unwrap a single web playlist, never segments, keys,
+// alternate audio tracks or multiple variants. FFplay still reads all media.
+std::string singleWebPlaylist(const std::string& path) {
+    std::ifstream file(path);
+    std::string line, target;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line == "#EXTM3U" || line == "#EXT-X-ENDLIST" ||
+            line.rfind("#EXT-X-STREAM-INF:", 0) == 0 || line.rfind("#EXTINF:", 0) == 0 ||
+            line.rfind("#EXT-X-VERSION:", 0) == 0) continue;
+        if (!target.empty() || !isWebInput(line) || line.find('\0') != std::string::npos ||
+            !isPlaylist(line.substr(0, line.find_first_of("?#")))) return {};
+        target = line;
+    }
+    return file.eof() ? target : std::string{};
+}
+
 MaiFfplayIosSession* startSession(uint64_t viewId, const char* path,
                                   MaiCloudVod* vod, double speed,
                                   int64_t startPositionUs) {
@@ -127,9 +158,17 @@ MaiFfplayIosSession* startSession(uint64_t viewId, const char* path,
             char hardwareDecode[] = "-hwaccel";
             char videoToolbox[] = "videotoolbox";
             std::string input = session->path;
+            // Avoid duplicate playlist fetches and the non-interruptible
+            // local HDR probe. Network streams use the ordinary FFplay path.
+            const bool playlist = !session->vod && !isWebInput(input) && isPlaylist(input);
+            if (playlist) {
+                auto target = singleWebPlaylist(input);
+                if (!target.empty()) input = std::move(target);
+            }
+            const bool remote = !session->vod && isWebInput(input);
             const bool hdrProbed = session->vod
                 ? maiFfplayProbeHdrSourceFromHost(&session->host, &session->sourceInfo)
-                : (input.find("://") == std::string::npos &&
+                : (!playlist && !remote && input.find("://") == std::string::npos &&
                    maiFfplayProbeHdrSource(input.c_str(), &session->sourceInfo));
             if (session->stopRequested) {
                 session->finished = true;
@@ -143,7 +182,17 @@ MaiFfplayIosSession* startSession(uint64_t viewId, const char* path,
                             session->host.present_native_frames,
                             session->sourceInfo.hlg, session->sourceInfo.has_ambient);
             }
-            if (session->host.present_native_frames) {
+            if (remote || playlist) {
+                // Scope protocol access to this play. Only a local playlist
+                // needs file for relative segments. Keep TLS verification
+                // and demuxer extension checks at their normal defaults.
+                char option[] = "-protocol_whitelist";
+                char localProtocols[] = "file,crypto,data,http,https,tls,tcp";
+                char remoteProtocols[] = "crypto,data,http,https,tls,tcp";
+                char* arguments[] = {name, option, remote ? remoteProtocols : localProtocols, &input[0]};
+                session->result = maiFfplayRunAtSpeed(&session->host, 4, arguments,
+                                                       session->speed, session->startPositionUs);
+            } else if (session->host.present_native_frames) {
                 char* arguments[] = {name, nativeRenderer, hardwareDecode,
                                      videoToolbox, &input[0]};
                 session->result = maiFfplayRunAtSpeed(&session->host, 5, arguments,

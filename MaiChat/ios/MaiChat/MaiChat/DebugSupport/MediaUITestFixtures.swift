@@ -182,6 +182,22 @@ struct MaiFfplayAgentDockUITestRoot: View {
     private func openVideoThroughAgentTool() async {
         AppDiagnosticLog.shared.install()
         AIMobileHostToolProvider.shared.appState = appState
+        #if targetEnvironment(simulator)
+        // Exercise the real tool and player with a disposable playlist or a
+        // direct stream. The test runner owns the workspace and HTTP server.
+        if let path = ProcessInfo.processInfo.environment["MAICHAT_FFPLAY_TEST_INPUT"] {
+            let workspace = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ffplay-agent-dock-test", isDirectory: true)
+            try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            AIAssistantModel.shared.installVideoToolTestWorkspace(workspace.path)
+            let data = try? JSONSerialization.data(withJSONObject: ["path": path])
+            guard let data else { return }
+            let result = await AIMobileHostToolProvider.shared.execute(
+                name: "maichat_play_video", argumentsJSON: String(decoding: data, as: UTF8.self))
+            commandResult = result.errorCode == nil ? "Agent 已打开视频" : "Agent 打开失败"
+            return
+        }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("--ffplay-agent-real-video-test") {
             let support = FileManager.default.urls(for: .applicationSupportDirectory,
                                                    in: .userDomainMask)[0]

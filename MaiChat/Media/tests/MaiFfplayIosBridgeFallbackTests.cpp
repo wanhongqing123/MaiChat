@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <string>
+#include <vector>
 
 #include "../../ios/MaiChat/MaiChat/Media/MaiFfplayIosBridge.h"
 #include "../FfplayCompat/MaiFfplayEntry.h"
@@ -17,6 +19,9 @@ enum class Scenario { NativeZeroFrames, NativeSuccess, NativeThenRgba,
                       SoftwareRgbaOnly, BothZeroFrames, StopNative };
 std::atomic<Scenario> scenario{Scenario::NativeZeroFrames};
 std::atomic<int> nativeRuns{0};
+std::atomic<int> probeRuns{0};
+// Read after the bridge has joined its worker.
+std::vector<std::string> inputArguments;
 std::atomic<int> softwareRuns{0};
 std::atomic<int> closeRequests{0};
 std::atomic<bool> allowPresentation{true};
@@ -34,6 +39,8 @@ bool waitFor(Predicate predicate) {
 void reset(Scenario selected) {
     scenario = selected;
     nativeRuns = 0;
+    probeRuns = 0;
+    inputArguments.clear();
     softwareRuns = 0;
     closeRequests = 0;
     allowPresentation = true;
@@ -64,6 +71,7 @@ int failed(const char* message) {
 }  // namespace
 
 extern "C" int maiFfplayProbeHdrSource(const char*, MaiFfplayHdrSourceInfo* info) {
+    ++probeRuns;
     *info = {};
     info->native_frame_eligible = scenario == Scenario::SoftwareRgbaOnly ? 0 : 1;
     info->hlg = info->native_frame_eligible;
@@ -81,8 +89,9 @@ extern "C" void mai_cloud_vod_interrupt_read(MaiCloudVod*) {}
 extern "C" int mai_cloud_vod_read_at(MaiCloudVod*, uint64_t, uint8_t*, size_t,
                                      size_t*, MaiCloudVodResult*) { return 0; }
 
-extern "C" int maiFfplayRunAtSpeed(const MaiFfplayHost* host, int argc, char**,
+extern "C" int maiFfplayRunAtSpeed(const MaiFfplayHost* host, int argc, char** argv,
                                     double, int64_t) {
+    inputArguments.assign(argv, argv + argc);
     if (argc == 5) {
         ++nativeRuns;
         if (scenario == Scenario::NativeSuccess) reportFrame(host);
@@ -136,6 +145,26 @@ extern "C" bool maiGraphicsPresenterSetHlgOutput(uint64_t, bool enabled,
 }
 
 int main() {
+    // Web input must not grant file access. Local playlists still need
+    // relative file reads, and a subsequent MP4 must use its original path.
+    for (const char* path : {"http://example.invalid/live.m3u8", "https://example.invalid/v.m3u8?a=1",
+                             "/tmp/maichat-fixture.M3U8", "/tmp/ordinary.mp4"}) {
+        reset(Scenario::SoftwareRgbaOnly);
+        auto* playback = maiFfplayIosStart(1, path);
+        if (!playback || !waitFor([&] { return maiFfplayIosHasFinished(playback) == 1; }))
+            return failed("input did not finish");
+        maiFfplayIosStop(playback);
+        const bool regular = std::strstr(path, ".mp4") != nullptr;
+        std::vector<std::string> expected{"ffplay"};
+        if (!regular) {
+            expected.emplace_back("-protocol_whitelist");
+            expected.emplace_back(path[0] == '/' ? "file,crypto,data,http,https,tls,tcp" :
+                                                    "crypto,data,http,https,tls,tcp");
+        }
+        expected.emplace_back(path);
+        if (inputArguments != expected || probeRuns != (regular ? 1 : 0))
+            return failed("unexpected input policy or redundant network probe");
+    }
     reset(Scenario::NativeZeroFrames);
     auto* session = maiFfplayIosStart(1, "/tmp/rotated-hlg.mov");
     if (!session || !waitFor([&] { return maiFfplayIosHasFinished(session) == 1; }))

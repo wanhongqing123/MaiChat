@@ -699,13 +699,21 @@ final class AIMobileHostToolProvider {
                   startSeconds <= Double(Int64.max) / 1_000_000 else {
                 return .failure(code: "invalid_input", message: "start_seconds must be a nonnegative source-media time")
             }
-            guard let source = AIAssistantPathPolicy.resolve(
-                path, workspacePath: AIAssistantModel.shared.workspacePath
-            ), FileManager.default.fileExists(atPath: source.path) else {
-                return .failure(code: "not_found", message: "video must be an accessible local file")
+            // Pass network input through to FFplay. Only local media go
+            // through the account workspace resolver and file checks.
+            let input: String
+            if let remote = MaiFfplayStream.url(path) {
+                input = remote.absoluteString
+            } else if !path.contains("://"), !path.contains("\u{0}"),
+                      let local = AIAssistantPathPolicy.resolve(
+                        path, workspacePath: AIAssistantModel.shared.workspacePath
+                      ), FileManager.default.fileExists(atPath: local.path) {
+                input = local.path
+            } else {
+                return .failure(code: "not_found", message: "provide an accessible video file or HTTP(S) URL")
             }
             appState.agentVideoPresentation = MaiFfplayPresentation(
-                path: source.path, startSeconds: startSeconds)
+                path: input, startSeconds: startSeconds)
             AppDiagnosticLog.shared.record(level: .info, category: "ffplay",
                 event: "video-open", fields: ["start_seconds": String(startSeconds)])
             return Self.jsonSuccess(["opened": true, "start_seconds": startSeconds])

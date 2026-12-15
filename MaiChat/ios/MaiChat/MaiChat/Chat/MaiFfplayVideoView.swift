@@ -50,6 +50,22 @@ final class MaiPlayerOrientation {
     }
 }
 
+// Only the two web schemes are valid remote playback inputs. Do not
+// reinterpret a workspace path as a URL or expose URL credentials in the UI.
+enum MaiFfplayStream {
+    static func url(_ value: String) -> URL? {
+        guard !value.contains("\u{0}"), !value.contains("\\"),
+              var parts = URLComponents(string: value),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil,
+              parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        parts.scheme = scheme
+        parts.fragment = nil
+        return parts.url
+    }
+}
+
 struct MaiMediaItem: Equatable {
     let kind: MaiMediaKind
     let path: String
@@ -545,7 +561,7 @@ final class MaiFfplayVideoController: UIViewController {
         metalView.isAccessibilityElement = true
         metalView.accessibilityTraits = .image
         metalView.accessibilityLabel = "视频画面"
-        metalView.accessibilityValue = URL(fileURLWithPath: path).lastPathComponent
+        metalView.accessibilityValue = MaiFfplayStream.url(path)?.lastPathComponent ?? URL(fileURLWithPath: path).lastPathComponent
         metalView.accessibilityIdentifier = "ffplay-video-surface"
         metalView.videoPath = path
         metalView.configureInitialSpeed(playbackSpeed)
@@ -625,7 +641,9 @@ final class MaiFfplayVideoController: UIViewController {
 
         let copyButton = actionButton("doc.on.doc", label: "复制文件路径",
                                       identifier: "ffplay-copy-path", action: #selector(copyPathTapped))
-        if vod != nil {
+        // These actions require a local media file. A network stream
+        // has no complete file to save or share.
+        if vod != nil || MaiFfplayStream.url(path) != nil {
             shareButton.isHidden = true
             saveButton.isHidden = true
             copyButton.isHidden = true
