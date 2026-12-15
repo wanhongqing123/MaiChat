@@ -11,7 +11,7 @@ class RemoteIMApplication;
 class DesktopCodexBackend;
 class DesktopSessionSyncCoordinator;
 
-// One bridge per authenticated engine. Only user-approved, live friend
+// One bridge per authenticated engine. Only explicitly bound, live friend
 // traffic is routed. A restored transcript cannot create a binding.
 class DesktopCodexImBridge final : public QObject {
 public:

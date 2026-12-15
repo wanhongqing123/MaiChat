@@ -976,6 +976,8 @@ static void modelToolUsesTheSameOrdinaryQueue() {
     context.partId = "prt_stable_input";
     const auto args =
         nlohmann::json{{"session_id", target}, {"text", "Input from another conversation"}}.dump();
+    CHECK(!tool->requiresApproval(args));
+    CHECK(!tool->requiresPerCallApproval(args));
     const auto sent = tool->execute(args, context);
     CHECK(!sent.hasError());
     CHECK(tool->execute(args, context).output() == sent.output());

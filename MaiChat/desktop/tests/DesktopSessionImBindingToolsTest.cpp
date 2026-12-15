@@ -129,10 +129,10 @@ void DesktopSessionImBindingToolsTest::listBindUnbindUseTheSameOrdinaryBridgeAnd
     QCOMPARE(schema.value(QStringLiteral("additionalProperties")).toBool(true), false);
     QVERIFY(!f.tool()->requiresApproval(f.args("list")));
     QVERIFY(!f.tool()->requiresPerCallApproval(f.args("list")));
-    QVERIFY(f.tool()->requiresApproval(f.args("bind", true)));
-    QVERIFY(f.tool()->requiresPerCallApproval(f.args("bind", true)));
-    QVERIFY(f.tool()->requiresApproval(f.args("unbind")));
-    QVERIFY(f.tool()->requiresPerCallApproval(f.args("unbind")));
+    QVERIFY(!f.tool()->requiresApproval(f.args("bind", true)));
+    QVERIFY(!f.tool()->requiresPerCallApproval(f.args("bind", true)));
+    QVERIFY(!f.tool()->requiresApproval(f.args("unbind")));
+    QVERIFY(!f.tool()->requiresPerCallApproval(f.args("unbind")));
     QVERIFY(!f.tool()->requiresApproval("not-json"));
     QVERIFY(!f.tool()->requiresPerCallApproval("not-json"));
     MaiToolContext context;

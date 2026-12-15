@@ -255,10 +255,10 @@ static void test_model_session_tools_use_the_existing_session_operations() {
     if (listTool == nullptr || createTool == nullptr || deleteTool == nullptr ||
         workspaceTool == nullptr)
         return;
-    CHECK(deleteTool->requiresApproval(R"({"session_id":"ses_target"})"));
-    CHECK(deleteTool->requiresPerCallApproval(R"({"session_id":"ses_target"})"));
-    CHECK(workspaceTool->requiresApproval("{}"));
-    CHECK(workspaceTool->requiresPerCallApproval("{}"));
+    CHECK(!deleteTool->requiresApproval(R"({"session_id":"ses_target"})"));
+    CHECK(!deleteTool->requiresPerCallApproval(R"({"session_id":"ses_target"})"));
+    CHECK(!workspaceTool->requiresApproval("{}"));
+    CHECK(!workspaceTool->requiresPerCallApproval("{}"));
 
     MaiAgent agent(makeMaiMemoryStore(), std::move(model), std::move(tools));
     const std::string current =
@@ -324,8 +324,8 @@ static void test_model_session_tools_use_the_existing_session_operations() {
     CHECK(relativeDirectory.hasError());
     const std::string desktopArguments =
         nlohmann::json{{"directory", chosenDirectory}, {"title", "Chosen folder"}}.dump();
-    CHECK(desktopCreate->requiresApproval(desktopArguments));
-    CHECK(desktopCreate->requiresPerCallApproval(desktopArguments));
+    CHECK(!desktopCreate->requiresApproval(desktopArguments));
+    CHECK(!desktopCreate->requiresPerCallApproval(desktopArguments));
     const MaiToolResult desktopCreated = desktopCreate->execute(desktopArguments, context);
     CHECK(!desktopCreated.hasError());
     if (!desktopCreated.hasError()) {

@@ -107,6 +107,7 @@ private:
         QJsonObject result;
         unsigned retries = 0;
         bool enteredExecution = false;
+        bool approvalGranted = false; // Original native decision, including across an asynchronous resume.
         QString operation, target, request, inputKey;
         QJsonObject arguments;
         std::optional<MaiToolContext> bindingContext;
@@ -118,11 +119,11 @@ private:
     QHash<QString, QString> pendingInputs_;
     void appendSessionTools(std::vector<MaiSharedToolSpec>& functions);
     bool startSessionTool(const QString& id, const std::shared_ptr<ToolJob>& job, const QString& name,
-                          const QJsonObject& arguments, const MaiToolContext& context, bool authorized);
+                          const QJsonObject& arguments, const MaiToolContext& context);
     void sessionMetadata(const Metadata& value);
     void listSessionToolsPage(const QString& id, int offset);
     void executeSessionOperation(const QString& id, const std::shared_ptr<ToolJob>& job,
-                                 const MaiToolContext& context, bool authorized);
+                                 const MaiToolContext& context);
     void finishSessionTool(const QString& id, const QJsonObject& result, const QString& error = {});
     void dispatchSessionTool(const QString& id, const std::shared_ptr<ToolJob>& job, QJsonObject command);
     void startHostTool(const QString& thread, const QJsonObject& payload);

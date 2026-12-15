@@ -56,7 +56,7 @@ void test_current_only_validation_and_noop() {
     MaiTool* rename = registry->find("session_rename");
     CHECK(rename != nullptr);
     if (!rename) return;
-    CHECK(rename->requiresApproval("{}"));
+    CHECK(!rename->requiresApproval("{}"));
     CHECK(!rename->requiresPerCallApproval("{}"));
     CHECK(!rename->requiresPaidApproval("{}"));
     CHECK(registry->find("session_set_workspace") == nullptr);

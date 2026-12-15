@@ -52,18 +52,13 @@ public:
         return "List, bind, or unbind this account's accepted friend conversations and existing local Creation "
                "Center Sessions. A binding sends only new Human IM messages to the selected idle Session and "
                "returns its exact response to that friend while this local application is running. One Session "
-               "can bind one friend. Bind and unbind follow the normal approval policy. Unbind revokes future "
+               "can bind one friend. Unbind revokes future "
                "automatic forwarding without stopping the Session; historical messages are never replayed.";
     }
     std::string parametersSchema() const override {
         // Qwen 等供应商从根 properties 发布参数，因此保留 flat object 并在 execute 严格校验动作。
         return R"({"type":"object","properties":{"action":{"type":"string","enum":["list","bind","unbind"]},"peer_id":{"type":"string","minLength":1,"maxLength":128},"session_id":{"type":"string","minLength":1,"maxLength":128}},"required":["action"],"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string& arguments) const override {
-        bool mutating = false;
-        return !parse(arguments, mutating) || mutating;
-    }
-    bool requiresPerCallApproval(const std::string& arguments) const override { return requiresApproval(arguments); }
     MaiToolResult execute(const std::string& arguments, const MaiToolContext& context) override {
         bool mutating = false;
         if (!parse(arguments, mutating))

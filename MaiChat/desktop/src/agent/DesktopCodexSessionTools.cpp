@@ -37,15 +37,10 @@ bool only(const QJsonObject& args, const QStringList& fields) {
         if (!fields.contains(name)) return false;
     return true;
 }
-// The native host defers any tool marked for approval, even in Full Access.
-// Use the same explicit policy at registration and execution. Never infer
-// permission from a name prefix or from an argument supplied by the model.
-bool needsSessionApproval(const QString& name) {
-    return name != "session_history" && name != "session_status" && name != "session_list" &&
-           name != "session_rename" && name != "session_create" && name != "session_set_workspace" &&
-           name != "maichat_remote_session_create" && name != "maichat_remote_session_set_workspace" &&
-           name != "maichat_session_attachment_open" && name != "maichat_session_task_list" &&
-           name != "maichat_remote_session_list";
+// Share MaiAgent's declarations at registration and dispatch. Session state
+// changes alone do not imply approval, and a paid tool still declares its gate.
+bool requiresToolApproval(const MaiTool& tool, const std::string& args) {
+    return tool.requiresApproval(args) || tool.requiresPerCallApproval(args) || tool.requiresPaidApproval(args);
 }
 }  // namespace
 
@@ -79,7 +74,7 @@ void DesktopCodexBackend::appendSessionTools(std::vector<MaiSharedToolSpec>& fun
             }
             const auto* tool = registry.findForModel(spec.name);
             if (!tool) continue;
-            const bool require = needsSessionApproval(name) || tool->requiresPaidApproval("{}");
+            const bool require = requiresToolApproval(*tool, "{}");
             functions.push_back({std::move(spec), require});
         }
     };
@@ -127,7 +122,7 @@ void DesktopCodexBackend::dispatchSessionTool(const QString& id, const std::shar
 }
 
 bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_ptr<ToolJob>& job, const QString& name,
-                                           const QJsonObject& args, const MaiToolContext& context, bool authorized) {
+                                           const QJsonObject& args, const MaiToolContext& context) {
     const auto registry = configuration_.sessionTools;
     const bool task = name.startsWith("maichat_session_task_");
     const bool platform = registry && registry->findForModel(name.toStdString(), context.model);
@@ -136,8 +131,7 @@ bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_
         finishSessionTool(id, {}, why);
         return true;
     };
-    if (context.turnId.empty() || context.callId.empty() || (needsSessionApproval(name) && !authorized))
-        return reject("Session call is missing its live identity or required approval");
+    if (context.turnId.empty() || context.callId.empty()) return reject("Session call is missing its live identity");
     job->operation = name;
     job->arguments = args;
     job->target = job->thread;
@@ -159,7 +153,7 @@ bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_
                 return true;
             }
         }
-        executeSessionOperation(id, job, context, authorized);
+        executeSessionOperation(id, job, context);
         return true;
     }
     if (name == "session_list") {
@@ -248,7 +242,7 @@ bool DesktopCodexBackend::startSessionTool(const QString& id, const std::shared_
 }
 
 void DesktopCodexBackend::executeSessionOperation(const QString& id, const std::shared_ptr<ToolJob>& job,
-                                                  const MaiToolContext& context, bool authorized) {
+                                                  const MaiToolContext& context) {
     if (job->cancel->load() || !configuration_.sharedTools->isActive() || !configuration_.hostToolsOwnerValid ||
         !configuration_.hostToolsOwnerValid())
         return finishSessionTool(id, {}, "The account changed before dispatch");
@@ -267,14 +261,14 @@ void DesktopCodexBackend::executeSessionOperation(const QString& id, const std::
         if (!output.isObject()) return finishSessionTool(id, {}, "Invalid session response");
         finishSessionTool(id, output.object());
     });
-    watcher->setFuture(QtConcurrent::run([registry, store, task, name, args, authorized, context, job] {
+    watcher->setFuture(QtConcurrent::run([registry, store, task, name, args, context, job] {
         MaiThread::setCurrentName("session-tool");
         MaiToolRegistry tasks;
         if (task) registerMaiSessionScheduleTools(tasks, store, deviceName().toStdString());
         auto* tool = (task ? &tasks : registry.get())->findForModel(name.toStdString(), context.model);
         const auto raw = QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString();
         if (!tool || job->cancel->load() ||
-            (!authorized && (needsSessionApproval(name) || tool->requiresPaidApproval(raw))))
+            (!job->approvalGranted && requiresToolApproval(*tool, raw)))
             return MaiToolResult::failure(MaiErrorCode::Canceled, "Session tool is not authorized");
         return tool->execute(raw, context);
     }));
@@ -378,8 +372,8 @@ void DesktopCodexBackend::sessionMetadata(const Metadata& value) {
                 const auto context = *job->bindingContext;
                 job->bindingContext.reset();
                 job->request.clear();
-                // The only entry to this resume is the authorized bind above.
-                return executeSessionOperation(id, job, context, true);
+                // Resuming a cold target cannot grant permission to the original call.
+                return executeSessionOperation(id, job, context);
             }
             if (job->operation == "session_send_input")
                 return dispatchSessionTool(id, job, {{"command", "send"}, {"text", args["text"]}});

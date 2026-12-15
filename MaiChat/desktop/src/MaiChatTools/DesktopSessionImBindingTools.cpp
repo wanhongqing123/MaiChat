@@ -148,8 +148,8 @@ public:
         return "List, bind, or unbind this account's friend conversations and existing local Creation Center Sessions. "
                "Binding forwards new Human-origin IM messages into that Session and replies back to the same friend. "
                "Use list to inspect current bindings; bind requires peer_id and session_id; unbind requires peer_id. "
-               "One Session can belong to only one friend binding. Bind and unbind follow the current Agent approval "
-               "policy. Unbind revokes automatic forwarding without stopping the Session. No old messages are replayed.";
+               "One Session can belong to only one friend binding. "
+               "Unbind revokes automatic forwarding without stopping the Session. No old messages are replayed.";
     }
     std::string parametersSchema() const override {
         // Providers inspect root properties when publishing tool parameters.
@@ -158,13 +158,6 @@ public:
                R"("peer_id":{"type":"string","minLength":1,"maxLength":128},)"
                R"("session_id":{"type":"string","minLength":1,"maxLength":128}},)"
                R"("required":["action"],"additionalProperties":false})";
-    }
-    bool requiresApproval(const std::string& arguments) const override {
-        Command command;
-        return parseCommand(arguments, command) && command.mutates();
-    }
-    bool requiresPerCallApproval(const std::string& arguments) const override {
-        return requiresApproval(arguments);
     }
     MaiToolResult execute(const std::string& arguments, const MaiToolContext& context) override {
         const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs_);

@@ -338,10 +338,10 @@ int main() {
         for (MaiTool* tool : {create, list, update, cancel})
             require(tool && nlohmann::json::parse(tool->parametersSchema()).is_object(),
                     "scheduled task schema is invalid");
-        require(create && list && update && cancel && create->requiresPerCallApproval("{}") &&
-                    !list->requiresApproval("{}") && update->requiresPerCallApproval("{}") &&
-                    cancel->requiresPerCallApproval("{}"),
-                "schedule approval contract is wrong");
+        for (MaiTool* tool : {create, list, update, cancel})
+            require(!tool->requiresApproval("{}") && !tool->requiresPerCallApproval("{}") &&
+                        !tool->requiresPaidApproval("{}"),
+                    "schedule management should not ask for tool approval");
         const auto repeatingToolTask = create->execute(
             nlohmann::json{{"title", "interval task"},
                            {"instruction", "check fixture"},

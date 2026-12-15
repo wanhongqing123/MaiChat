@@ -2081,10 +2081,10 @@ void DesktopSessionSyncHostTest::agentToolsReuseRemoteLifecycleCoordinator() {
     QVERIFY(!list->requiresApproval("{}"));
     QVERIFY(!create->requiresApproval("{}"));
     QVERIFY(!create->requiresPerCallApproval("{}"));
-    QVERIFY(remove->requiresApproval("{}"));
-    QVERIFY(remove->requiresPerCallApproval("{}"));
-    QVERIFY(workspace->requiresApproval("{}"));
-    QVERIFY(workspace->requiresPerCallApproval("{}"));
+    QVERIFY(!remove->requiresApproval("{}"));
+    QVERIFY(!remove->requiresPerCallApproval("{}"));
+    QVERIFY(!workspace->requiresApproval("{}"));
+    QVERIFY(!workspace->requiresPerCallApproval("{}"));
     MaiToolContext context;
     const MaiToolResult listed = list->execute("{}", context);
     QVERIFY(!listed.hasError());
@@ -2593,20 +2593,10 @@ void DesktopSessionSyncHostTest::remotePromptCreatesScheduledTaskOnItsOwner() {
         host.applyCommand(sessionId, {{QStringLiteral("action"), QStringLiteral("prompt")},
                                       {QStringLiteral("text"), QStringLiteral("五分钟后检查桌面构建")}});
     QVERIFY2(sent.value(QStringLiteral("ok")).toBool(), qPrintable(sent.value(QStringLiteral("error")).toString()));
-    QTRY_COMPARE_WITH_TIMEOUT(controller.agent().listPendingPermissions().size(), std::size_t(1), 5000);
-    const QJsonArray permissions = host.historyPage(sessionId, {}, 20).value(QStringLiteral("permissions")).toArray();
-    QCOMPARE(permissions.size(), 1);
-    QCOMPARE(permissions.first().toObject().value(QStringLiteral("tool")).toString(),
-             QStringLiteral("maichat_session_task_create"));
-    QVERIFY(opened.value()->list(sessionId.toStdString()).value().empty());
-    const QString permissionId = permissions.first().toObject().value(QStringLiteral("id")).toString();
-    QVERIFY(!permissionId.isEmpty());
-    const QJsonObject approved =
-        host.applyCommand(sessionId, {{QStringLiteral("action"), QStringLiteral("permission")},
-                                      {QStringLiteral("id"), permissionId},
-                                      {QStringLiteral("decision"), QStringLiteral("approved")}});
-    QVERIFY2(approved.value(QStringLiteral("ok")).toBool(),
-             qPrintable(approved.value(QStringLiteral("error")).toString()));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().listPendingPermissions().empty() ||
+                             !opened.value()->list(sessionId.toStdString()).value().empty(), 5000);
+    QVERIFY(controller.agent().listPendingPermissions().empty());
+    QVERIFY(host.historyPage(sessionId, {}, 20).value(QStringLiteral("permissions")).toArray().isEmpty());
     controller.agent().waitIdle();
     const auto tasks = opened.value()->list(sessionId.toStdString());
     QVERIFY(tasks.isOk());

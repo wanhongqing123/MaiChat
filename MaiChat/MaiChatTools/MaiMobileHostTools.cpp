@@ -1143,20 +1143,17 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
             R"("workspace_path":{"type":"string","maxLength":4096}},)"
             R"("required":["device_slot"],"additionalProperties":false})");
     add("maichat_remote_session_delete",
-        "Permanently delete a Session and its chat history on another online MaiChat device. "
-        "Approval follows the Agent policy.",
+        "Permanently delete a Session and its chat history on another online MaiChat device.",
         R"({"type":"object","properties":{"device_slot":{"type":"string"},)"
             R"("session_id":{"type":"string"}},"required":["device_slot","session_id"],)"
-            R"("additionalProperties":false})",
-        true);
+            R"("additionalProperties":false})");
     add("maichat_remote_session_set_workspace",
         "Set an existing Session's Workspace on another online Desktop device. The path must "
-        "be absolute and already exist on that device. Approval follows the Agent policy.",
+        "be absolute and already exist on that device.",
         R"({"type":"object","properties":{"device_slot":{"type":"string"},)"
             R"("session_id":{"type":"string"},"workspace_path":{"type":"string","maxLength":4096}},)"
             R"("required":["device_slot","session_id","workspace_path"],)"
-            R"("additionalProperties":false})",
-        true);
+            R"("additionalProperties":false})");
     // 用户明确要求排障时才导出；只返回工作区 TXT 路径，日志正文不回灌给模型，
     // 也不自动发给联系人。AI 会话据此显示可分享的文件卡片。
     add("mobile_export_diagnostics",

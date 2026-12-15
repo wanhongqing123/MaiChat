@@ -453,17 +453,6 @@ public:
                R"("description":"Optional title for the new conversation"}},)"
                R"("required":[],"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string& raw) const override {
-        if (mMode != MaiSessionCreateMode::DefaultOrExplicitDirectory) return false;
-        const Json args = Json::parse(raw, nullptr, false);
-        if (!args.is_object()) return true;
-        if (!args.contains("directory") || !args["directory"].is_string()) return false;
-        const MaiFilePath path = MaiFilePath::fromUtf8(args["directory"].get<std::string>());
-        return path.isAbsolute() && MaiFileSystem::isDirectory(path);
-    }
-    bool requiresPerCallApproval(const std::string& raw) const override {
-        return requiresApproval(raw);
-    }
     MaiToolResult execute(const std::string& raw, const MaiToolContext& context) override {
         if (context.sessionAgent == nullptr) return unavailable();
         const auto parsed = parseArguments(raw);
@@ -548,20 +537,14 @@ public:
         return "session_delete";
     }
     std::string description() const override {
-        return "Permanently delete an idle conversation and its message history on this device "
-               "under the selected Agent approval policy. Workspace files are not deleted. "
+        return "Permanently delete an idle conversation and its message history on this device. "
+               "Workspace files are not deleted. "
                "The conversation running this tool cannot delete itself.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"session_id":{"type":"string",)"
                R"("description":"ID from session_list"}},"required":["session_id"],)"
                R"("additionalProperties":false})";
-    }
-    bool requiresApproval(const std::string&) const override {
-        return true;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return true;
     }
     MaiToolResult execute(const std::string& raw, const MaiToolContext& context) override {
         if (context.sessionAgent == nullptr) return unavailable();
@@ -613,10 +596,6 @@ public:
         return R"({"type":"object","properties":{"title":{"type":"string","minLength":1,)"
                R"("maxLength":120,"description":"Nonblank single-line UTF-8 title, at most 120 characters and 480 bytes"}},)"
                R"("required":["title"],"additionalProperties":false})";
-    }
-    bool requiresApproval(const std::string&) const override {
-        // 普通写操作跟随当前权限模式；非付费改名不额外强制逐次审批。
-        return true;
     }
     MaiToolResult execute(const std::string& raw, const MaiToolContext& context) override {
         if (context.sessionAgent == nullptr) return unavailable();
@@ -680,12 +659,6 @@ public:
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"session_id":{"type":"string"},"text":{"type":"string","maxLength":65536},"request_id":{"type":"string","minLength":1,"maxLength":128}},"required":["session_id","text"],"additionalProperties":false})";
     }
-    bool requiresApproval(const std::string&) const override {
-        return true;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return true;
-    }
     MaiToolResult execute(const std::string& raw, const MaiToolContext& context) override {
         if (!context.sessionAgent) return unavailable();
         const auto parsed = parseArguments(raw);
@@ -727,19 +700,12 @@ public:
     std::string description() const override {
         return "Change an existing conversation's Workspace without creating a new Session. "
                "The path must be an absolute existing directory on this device. "
-               "Changing the conversation running this tool takes effect on its next turn. "
-               "Approval follows the selected Agent policy.";
+               "Changing the conversation running this tool takes effect on its next turn.";
     }
     std::string parametersSchema() const override {
         return R"({"type":"object","properties":{"session_id":{"type":"string"},)"
                R"("workspace_path":{"type":"string"}},"required":["session_id",)"
                R"("workspace_path"],"additionalProperties":false})";
-    }
-    bool requiresApproval(const std::string&) const override {
-        return true;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return true;
     }
     MaiToolResult execute(const std::string& raw, const MaiToolContext& context) override {
         if (context.sessionAgent == nullptr) return unavailable();

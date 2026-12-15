@@ -22,8 +22,8 @@ int main() {
         CHECK(!tool->requiresPerCallApproval(R"({"action":"list"})"));
         for (const char* arguments : {R"({"action":"bind","peer_id":"peer","session_id":"session"})",
                                       R"({"action":"unbind","peer_id":"peer"})"}) {
-            CHECK(tool->requiresApproval(arguments));
-            CHECK(tool->requiresPerCallApproval(arguments));
+            CHECK(!tool->requiresApproval(arguments));
+            CHECK(!tool->requiresPerCallApproval(arguments));
             canceled = true;
             const auto rejected = tool->execute(arguments, context);
             CHECK(rejected.error().code() == MaiErrorCode::Canceled);
@@ -39,8 +39,8 @@ int main() {
                                      R"({"action":"bind","peer_id":" peer","session_id":"session"})",
                                      R"({"action":"bind","peer_id":"peer","session_id":"../session"})",
                                      R"({"action":"bind","peer_id":"peer","session_id":"session","scope":{}})"}) {
-            CHECK(tool->requiresApproval(invalid));
-            CHECK(tool->requiresPerCallApproval(invalid));
+            CHECK(!tool->requiresApproval(invalid));
+            CHECK(!tool->requiresPerCallApproval(invalid));
             const auto rejected = tool->execute(invalid, context);
             CHECK(rejected.error().code() == MaiErrorCode::InvalidInput);
             CHECK(calls == 0);
@@ -50,7 +50,7 @@ int main() {
         CHECK(calls == 1 && listed.output() == R"({"action":"list"})");
         const auto unavailable = makeMaiMobileSessionIMBindingTool({})->execute(R"({"action":"list"})", context);
         CHECK(unavailable.error().code() == MaiErrorCode::NotConfigured);
-        std::puts("PASS: mobile binding tool strict actions, approval and pre-dispatch cancellation");
+        std::puts("PASS: mobile binding tool strict actions, no approval and pre-dispatch cancellation");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());

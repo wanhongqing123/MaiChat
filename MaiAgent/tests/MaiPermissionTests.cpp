@@ -820,48 +820,38 @@ void test_paid_approval_ignores_full_access_and_session_grants() {
     CHECK(recorder.count(MaiEventType::PermissionAsked) == 2);
 }
 
-void test_session_delete_needs_approval_before_removing_history() {
-    Workspace workspace;
-    auto store = makeMaiMemoryStore();
-    MaiSession target;
-    target.id = "ses_old_conversation";
-    target.title = "Old conversation";
-    target.directory = workspace.utf8Root();
-    store->putSession(target);
-    const std::string arguments = R"({"session_id":"ses_old_conversation"})";
-    auto model = std::make_unique<MaiFakeModelClient>(std::vector<MaiFakeModelClient::Turn>{
-        callTurn("session_delete", arguments, "delete_1"), sayTurn("Not deleted."),
-        callTurn("session_delete", arguments, "delete_2"), sayTurn("Deleted.")});
-    auto tools = std::make_unique<MaiToolRegistry>();
-    registerMaiBuiltinTools(*tools);
-    MaiAgent agent(std::move(store), std::move(model), std::move(tools));
-    const std::string current =
-        agent.submit(MaiCreateSession{workspace.utf8Root(), "Current", "test-model"}).value();
-
-    CHECK(agent.submit(MaiSendPrompt{current, "Delete the old conversation"}));
-    CHECK(waitFor([&] { return agent.listPendingPermissions().size() == 1; }));
-    MaiSession saved;
-    CHECK(agent.getSession(target.id, saved));
-    auto pending = agent.listPendingPermissions();
-    if (pending.size() == 1) {
-        CHECK(pending.front().toolName == "session_delete");
-        CHECK(!pending.front().allowForSession);
-        CHECK(agent.submit(MaiReplyPermission{pending.front().id, MaiPermissionDecision::Denied}));
+void test_session_delete_without_approval_in_all_modes() {
+    for (const auto policy : {MaiApprovalPolicy::OnRequest, MaiApprovalPolicy::UnlessTrusted,
+                              MaiApprovalPolicy::Never}) {
+        Workspace workspace;
+        auto store = makeMaiMemoryStore();
+        MaiSession target;
+        target.id = "ses_old_conversation";
+        target.title = "Old conversation";
+        target.directory = workspace.utf8Root();
+        store->putSession(target);
+        const std::string arguments = R"({"session_id":"ses_old_conversation"})";
+        auto model = std::make_unique<MaiFakeModelClient>(std::vector<MaiFakeModelClient::Turn>{
+            callTurn("session_delete", arguments, "delete_1"), sayTurn("Deleted.")});
+        auto tools = std::make_unique<MaiToolRegistry>();
+        registerMaiBuiltinTools(*tools);
+        MaiAgent::Options options;
+        options.approvalPolicy = policy;
+        MaiAgent agent(std::move(store), std::move(model), std::move(tools), options);
+        const std::string current =
+            agent.submit(MaiCreateSession{workspace.utf8Root(), "Current", "test-model"}).value();
+        CHECK(agent.submit(MaiSendPrompt{current, "Delete the old conversation"}));
+        MaiSession saved;
+        CHECK(waitFor([&] {
+            return !agent.listPendingPermissions().empty() || !agent.getSession(target.id, saved);
+        }));
+        const auto pending = agent.listPendingPermissions();
+        CHECK(pending.empty());
+        if (!pending.empty()) agent.submit(MaiInterrupt{current});
+        agent.waitIdle();
+        CHECK(!agent.getSession(target.id, saved));
+        CHECK(agent.getSession(current, saved));
     }
-    agent.waitIdle();
-    CHECK(agent.getSession(target.id, saved));
-
-    CHECK(agent.submit(MaiSendPrompt{current, "Delete the old conversation now"}));
-    CHECK(waitFor([&] { return agent.listPendingPermissions().size() == 1; }));
-    CHECK(agent.getSession(target.id, saved));
-    pending = agent.listPendingPermissions();
-    if (pending.size() == 1) {
-        CHECK(!pending.front().allowForSession);
-        CHECK(
-            agent.submit(MaiReplyPermission{pending.front().id, MaiPermissionDecision::Approved}));
-    }
-    agent.waitIdle();
-    CHECK(!agent.getSession(target.id, saved));
 }
 
 void test_interrupt_while_waiting_for_approval() {
@@ -961,7 +951,7 @@ int main() {
     test_full_access_bypasses_nonpaid_per_call_approval();
     std::printf("-> test_paid_approval_ignores_full_access_and_session_grants\n");
     test_paid_approval_ignores_full_access_and_session_grants();
-    test_session_delete_needs_approval_before_removing_history();
+    test_session_delete_without_approval_in_all_modes();
     std::printf("-> test_interrupt_while_waiting_for_approval\n");
     test_interrupt_while_waiting_for_approval();
     std::printf("-> test_reply_to_stale_permission_is_not_found\n");

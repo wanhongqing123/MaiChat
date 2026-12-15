@@ -78,13 +78,11 @@ public:
                    "absolute path on the target device.";
         case Kind::Delete:
             return "Permanently delete a Session and its chat history on another MaiChat device. "
-                   "Find its session_id with maichat_remote_session_list first. Approval "
-                   "follows the selected Agent policy.";
+                   "Find its session_id with maichat_remote_session_list first.";
         case Kind::SetWorkspace:
             return "Change an existing idle Session's Workspace on another online MaiChat device. "
                    "The path must already exist as an absolute directory on that device. "
-                   "The Session ID and chat history stay the same. "
-                   "Approval follows the selected Agent policy.";
+                   "The Session ID and chat history stay the same.";
         }
         return {};
     }
@@ -108,13 +106,6 @@ public:
                    R"("additionalProperties":false})";
         }
         return {};
-    }
-
-    bool requiresApproval(const std::string&) const override {
-        return kind_ == Kind::Delete || kind_ == Kind::SetWorkspace;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return kind_ == Kind::Delete || kind_ == Kind::SetWorkspace;
     }
 
     MaiToolResult execute(const std::string& argumentsJson, const MaiToolContext& context) override {

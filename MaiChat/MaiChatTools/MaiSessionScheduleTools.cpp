@@ -64,27 +64,25 @@ public:
     }
     std::string description() const override {
         // 创建/修改只作用于当前会话，间隔是固定整数秒而非日历规则；0 表示一次性。
-        // 重复任务完成后跳到未来锚点，不重叠或积压；审批仍需展示完整指令、时间、间隔和所属设备。
+        // 重复任务完成后跳到未来锚点，不重叠或积压。管理任务免审批，触发后的工具仍按各自策略执行。
         switch (action_) {
             case Action::Create:
                 return "Schedule this Session's Agent task once or at a fixed interval. "
                        "repeat_interval_seconds is 0 or 60..31622400. Use current_time; execute_at "
                        "needs ISO 8601 with a UTC offset. Owner App must be running, awake and online; "
                        "mobile suspension prevents punctual execution. Catch up once within 24h; older "
-                       "recurrences skip. No overlap/backlog. Approval covers full instruction, time, "
-                       "interval and device. Runs may use model quota; normal Agent permissions apply.";
+                       "recurrences skip. No overlap/backlog. Runs may use model quota; "
+                       "normal Agent permissions apply during execution.";
             case Action::List:
                 return "List scheduled and recent completed Agent tasks in this MaiChat Session, "
                        "including execution device and status.";
             case Action::Update:
                 return "Edit a not-yet-started task in this Session. List first; use task_id and "
                        "expected_revision. Omitted fields stay unchanged; repeat_interval_seconds=0 "
-                       "makes it one-shot. Approval covers the resulting full instruction, time and "
-                       "interval. Owner App must remain running, awake and online.";
+                       "makes it one-shot. Owner App must remain running, awake and online.";
             case Action::Cancel:
                 return "Cancel a not-yet-started Agent task in this Session. "
-                       "Approval follows the Agent policy; "
-                       "a started task must be stopped through the normal Session controls.";
+                       "A started task must be stopped through the normal Session controls.";
         }
         return {};
     }
@@ -119,13 +117,6 @@ public:
         }
         return {};
     }
-    bool requiresApproval(const std::string&) const override {
-        return action_ != Action::List;
-    }
-    bool requiresPerCallApproval(const std::string&) const override {
-        return action_ != Action::List;
-    }
-
     MaiToolResult execute(const std::string& argumentsJson, const MaiToolContext& context) override {
         if (!store_)
             return MaiToolResult::failure(MaiErrorCode::NotConfigured,

@@ -1143,7 +1143,14 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     source->open(scope, observe);
     QTRY_VERIFY(source->capabilities().send);
     // Even unrestricted native execution cannot authorize account-side writes.
-    if ((mode == "allow" && source->capabilities().permissionSettings) || mode == "rename-full") {
+    const bool session = management || mode == "session" || tool == "session_rename";
+    const auto testPolicy = qEnvironmentVariable("MAICHAT_TEST_SESSION_POLICY");
+    if (session && testPolicy == "assisted") {
+        QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::Ask);
+        source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::Assisted}});
+        QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::Assisted);
+    } else if ((mode == "allow" && source->capabilities().permissionSettings) || mode == "rename-full" ||
+               (session && testPolicy == "full")) {
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::Ask);
         source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::FullAccess}});
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::FullAccess);
@@ -1158,10 +1165,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         QCOMPARE(requests.load(), 1);
         return;
     }
-    const bool needsApproval = tool == "session_delete" || tool == "session_send_input" ||
-        tool == "maichat_remote_session_delete" || tool == "maichat_session_im_binding" ||
-        (tool.startsWith("maichat_session_task_") && tool != "maichat_session_task_list") ||
-        tool == "maichat_send_text" || tool == "maichat_send_media" || tool == "maichat_reply_message" ||
+    // Session calls never borrow an approval from the current permission mode.
+    const bool needsApproval = tool == "maichat_send_text" || tool == "maichat_send_media" || tool == "maichat_reply_message" ||
         tool == "maichat_cloud_drive_upload_media";
     if (needsApproval) {
         QTRY_VERIFY_WITH_TIMEOUT(!approval.permissionId.empty(), 15000);

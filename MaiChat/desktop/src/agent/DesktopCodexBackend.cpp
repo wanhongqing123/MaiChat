@@ -530,7 +530,7 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
     }
     context.root = workspaceFor(thread).toStdString();
     context.cancel = job->cancel.get();
-    const auto authorized = payload.value("approval_granted").toBool(false);
+    job->approvalGranted = payload.value("approval_granted").toBool(false);
     const auto name = payload.value("tool").toString().toStdString();
     const auto arguments = payload.value("arguments").toObject();
     if (name == "session_rename") {
@@ -563,7 +563,7 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
         submitHostToolResult(id, job);
         return;
     }
-    if (startSessionTool(id, job, QString::fromStdString(name), arguments, context, authorized)) return;
+    if (startSessionTool(id, job, QString::fromStdString(name), arguments, context)) return;
     const auto args = QJsonDocument(arguments).toJson(QJsonDocument::Compact).toStdString();
     auto* watcher = new QFutureWatcher<std::pair<bool, QString>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, job, id] {
@@ -582,11 +582,11 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
                        {"success", result.first},         {"output", result.second}};
         submitHostToolResult(id, job);
     });
-    watcher->setFuture(QtConcurrent::run([service, job, context, name, args, authorized] {
+    watcher->setFuture(QtConcurrent::run([service, job, context, name, args] {
         MaiThread::setCurrentName("codex-host-tool");
-        // Native only publishes host_tool_request after the original live
-        // approval has been consumed. Approval is never a model argument.
-        const auto result = service->executeCodex(name, args, context, [authorized] { return authorized; });
+        // Account writes still require the original native decision.
+        // Approval is never a model argument.
+        const auto result = service->executeCodex(name, args, context, [job] { return job->approvalGranted; });
         const std::string raw = result.hasError() ? result.error().message() : result.output();
         QString output = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
         if (raw.size() > 32768) {

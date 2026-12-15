@@ -1314,7 +1314,8 @@ static void toolOutputRegistrationContract() {
     maiMobileAgentDestroy(fixture.agent);
     fixture.agent = nullptr;
     {
-        auto store = makeMaiSqliteStore(database);
+        // Seed the same versioned session store opened by the mobile adapter.
+        auto store = makeMaiCurrentSessionStore(database);
         CHECK(store);
         MaiToolPart original;
         original.tool = "owned_recorded_tool";
@@ -1926,10 +1927,25 @@ static void sessionTaskManagementContract() {
     CHECK(call(fixture.agent, {{"op", "snapshot"}, {"session", owner}}).at("messages").empty());
 }
 
+// Check the production registrations without making a remote request.
+static void remoteSessionApprovalContract() {
+    MaiToolRegistry registry;
+    registerMaiChatHostTools(registry, makeMaiMobileHostDispatcher());
+    for (const auto* name : {"maichat_remote_session_list", "maichat_remote_session_create",
+                             "maichat_remote_session_delete", "maichat_remote_session_set_workspace"}) {
+        const auto* tool = registry.find(name);
+        CHECK(tool != nullptr);
+        CHECK(!tool->requiresApproval("{}"));
+        CHECK(!tool->requiresPerCallApproval("{}"));
+        CHECK(!tool->requiresPaidApproval("{}"));
+    }
+}
+
 int main(int argc, char** argv) {
     const bool tasksOnly = argc == 2 && std::strcmp(argv[1], "--session-task-management-only") == 0;
     if (argc == 1 || tasksOnly) {
         try {
+            remoteSessionApprovalContract();
             sessionTaskManagementContract();
         } catch (const std::exception& error) {
             std::fprintf(stderr, "FAIL: Mobile Session task management: %s\n", error.what());
@@ -2044,20 +2060,6 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (captureOnly) return 0;
-    MaiToolRegistry hostRegistry;
-    registerMaiChatHostTools(hostRegistry, makeMaiMobileHostDispatcher());
-    MaiTool* remoteList = hostRegistry.find("maichat_remote_session_list");
-    MaiTool* remoteCreate = hostRegistry.find("maichat_remote_session_create");
-    MaiTool* remoteDelete = hostRegistry.find("maichat_remote_session_delete");
-    MaiTool* remoteWorkspace = hostRegistry.find("maichat_remote_session_set_workspace");
-    CHECK(remoteList != nullptr && remoteCreate != nullptr && remoteDelete != nullptr &&
-          remoteWorkspace != nullptr);
-    CHECK(!remoteList->requiresApproval("{}"));
-    CHECK(!remoteCreate->requiresApproval("{}"));
-    CHECK(remoteDelete->requiresApproval("{}"));
-    CHECK(remoteDelete->requiresPerCallApproval("{}"));
-    CHECK(remoteWorkspace->requiresApproval("{}"));
-    CHECK(remoteWorkspace->requiresPerCallApproval("{}"));
 #if !defined(_WIN32)
     const unsigned char pixels[] = {255, 0, 0, 255, 0, 255, 0, 255};
     auto flipped = maiImageFilterRgba(pixels, 2, 1, 8,
