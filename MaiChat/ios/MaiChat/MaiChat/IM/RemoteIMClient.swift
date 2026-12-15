@@ -210,7 +210,6 @@ enum RemoteIMClientError: Error, LocalizedError {
 protocol RemoteIMClient: AnyObject {
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get set }
     var incomingPersistenceFence: IMIngressPersistenceFence? { get }
-    var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)? { get set }
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)? { get set }
     var onIncomingText: ((IncomingRemoteIMText) -> Void)? { get set }
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)? { get set }
@@ -231,10 +230,6 @@ protocol RemoteIMClient: AnyObject {
         origin: RemoteIMMessageOrigin,
         quote: RemoteIMQuote?
     ) async throws -> RemoteIMSendReceipt
-    func sendSessionReply(_ payload: IMSessionOutgoingPayload, to userID: String,
-                          permit: IMSessionDispatchPermit) async throws -> RemoteIMSendReceipt
-    func sendSessionActivity(_ signal: RemoteIMActivitySignal, to userID: String,
-                             permit: IMSessionActivityPermit) async throws
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup
     func joinedGroups() async throws -> [RemoteIMGroup]
     func sendGroupText(to groupID: String, text: String) async throws -> RemoteIMSendReceipt
@@ -288,20 +283,6 @@ extension RemoteIMClient {
 
     var onIncomingMetadata: ((IncomingRemoteIMMetadata) async -> RemoteIMMetadataReceipt?)? { get { nil } set {} }
     var incomingPersistenceFence: IMIngressPersistenceFence? { nil }
-    var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)? { get { nil } set {} }
-    func sendSessionReply(_ payload: IMSessionOutgoingPayload, to userID: String,
-                          permit: IMSessionDispatchPermit) async throws -> RemoteIMSendReceipt {
-        // 未提供真实派发边界的 SDK 不得提前 claim 后再转发成普通 Human 发送。
-        permit.acknowledge()
-        throw RemoteIMClientError.sdkNotIntegrated
-    }
-    func sendSessionActivity(_ signal: RemoteIMActivitySignal, to userID: String,
-                             permit: IMSessionActivityPermit) async throws {
-        // 每个 SDK 必须在真实发送边界 claim，不能先授权再异步转成无 permit 的普通发送。
-        permit.acknowledge()
-        throw RemoteIMClientError.sdkNotIntegrated
-    }
-
     var onSelfProfileChanged: ((RemoteIMUserProfile) -> Void)? {
         get { nil }
         set {}

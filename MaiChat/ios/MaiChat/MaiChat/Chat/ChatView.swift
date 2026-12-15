@@ -5770,7 +5770,6 @@ struct ComposerAttachmentPanel: View {
     let openCamera: () -> Void
     let openFile: () -> Void
     let openVoiceInput: () -> Void
-    let bindSession: (() -> Void)?
     var openMusic: (() -> Void)? = nil
     var openScreenShare: (() -> Void)? = nil
     var screenShareTitle = "共享屏幕"
@@ -5827,15 +5826,6 @@ struct ComposerAttachmentPanel: View {
                     enabled: canSendVoice,
                     action: openVoiceInput
                 )
-            }
-            if let bindSession {
-                actionButton(
-                    title: "绑定会话",
-                    systemImage: "sparkles",
-                    enabled: true,
-                    action: bindSession
-                )
-                .accessibilityIdentifier("im-session-binding-entry")
             }
         }
         .padding(.horizontal, 18)
@@ -5928,31 +5918,10 @@ private struct ComposerView: View {
     @State private var keyboardVisibleHeight = UIScreen.main.bounds.height
     @State private var composerEditingController = ComposerTextEditingController()
     @State private var composerEditMenuState: ComposerEditMenuState?
-    @State private var isSessionBindingPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                if let binding = appState.imSessionBinding(for: peerUserID) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "sparkles").foregroundStyle(AppAppearance.accent)
-                        Text(binding.isHistoryReady ? "已绑定：\(binding.displayTitle)" : "正在导入历史：\(binding.displayTitle)")
-                            .lineLimit(1)
-                            .accessibilityIdentifier("im-session-binding-status")
-                        Spacer(minLength: 8)
-                        Button("解除绑定") { Task { await appState.unbindIMSession(peer: peerUserID) } }
-                            .accessibilityIdentifier("im-session-binding-unbind")
-                    }
-                    .font(AppTypography.metadata)
-                    .padding(10)
-                    .background(AppAppearance.accentSoft, in: RoundedRectangle(cornerRadius: 10))
-                }
-                if appState.imSessionBinding(for: peerUserID) != nil,
-                   let error = appState.imSessionBindingError {
-                    Text(error).font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("im-session-binding-local-error")
-                }
                 if !isVoiceMode && !commandSuggestions.isEmpty {
                     RemoteIMSlashCommandBar(
                         commands: commandSuggestions,
@@ -5992,10 +5961,6 @@ private struct ComposerView: View {
                     openVoiceInput: {
                         setVoiceMode(true)
                     },
-                    bindSession: {
-                        isAttachmentPanelPresented = false
-                        isSessionBindingPresented = true
-                    },
                     usesWhiteIconTiles: true
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -6007,13 +5972,6 @@ private struct ComposerView: View {
                 composerFocusRequestGeneration &+= 1
             }
         }
-        .sheet(isPresented: $isSessionBindingPresented) {
-            AppSheetSurface {
-                IMSessionBindingPicker(peerID: peerUserID)
-                    .environmentObject(appState)
-            }
-        }
-        .onChange(of: peerUserID) { _ in isSessionBindingPresented = false }
         .remoteIMBarGeometryProbe("im-chat-composer-frame")
         .remoteIMBarBackground(edges: .bottom, opacity: RemoteIMStyle.conversationBarOpacity)
         .overlay(alignment: .top) {

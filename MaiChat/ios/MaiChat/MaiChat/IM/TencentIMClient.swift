@@ -149,7 +149,6 @@ final class TencentIMClient:
     var incomingPersistenceFence: IMIngressPersistenceFence? { persistenceFence }
     private nonisolated let persistenceFence = IMIngressPersistenceFence()
     private nonisolated let rawIngressLock = NSLock()
-    var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)?
     var onIncomingToolFrame: ((IncomingRemoteIMToolFrame) async -> RemoteIMToolFrameReceipt)?
     nonisolated private let toolPeerGeneration = ToolPeerGeneration()
     var onIncomingText: ((IncomingRemoteIMText) -> Void)?
@@ -485,44 +484,6 @@ final class TencentIMClient:
             metadata: ["content_bytes": String(text.lengthOfBytes(using: .utf8))],
             failureDescription: "send text failed"
         )
-    }
-
-    func sendSessionReply(_ payload: IMSessionOutgoingPayload, to userID: String,
-                          permit: IMSessionDispatchPermit) async throws -> RemoteIMSendReceipt {
-        guard userID == permit.delivery.peerID else { permit.acknowledge(); throw CancellationError() }
-        let loginGeneration = profileAccountSnapshot.load().generation
-        let kind: String
-        let prepared: PreparedSDKMessage?
-        switch payload {
-        case .text(let text):
-            kind = "text"
-            prepared = try await Self.makeMessage { V2TIMManager.sharedInstance().createTextMessage(text: text) }
-        case .image(let image, let text):
-            kind = "image"
-            prepared = try await Self.makeMessage {
-                let message = V2TIMManager.sharedInstance().createImageMessage(imagePath: image.fileURL.path)
-                return Self.attachCaption(text, to: message, firstElem: message?.imageElem)
-            }
-        case .video(let video, let text):
-            kind = "video"
-            prepared = try await Self.makeMessage {
-                let message = V2TIMManager.sharedInstance().createVideoMessage(videoFilePath: video.fileURL.path,
-                    type: video.fileType, duration: Int32(clamping: video.durationSeconds), snapshotPath: video.coverFileURL.path)
-                return Self.attachCaption(text, to: message, firstElem: message?.videoElem)
-            }
-        case .file(let file, let text):
-            kind = "file"
-            prepared = try await Self.makeMessage {
-                let message = V2TIMManager.sharedInstance().createFileMessage(filePath: file.fileURL.path, fileName: file.fileName)
-                return Self.attachCaption(text, to: message, firstElem: message?.fileElem)
-            }
-        }
-        guard let prepared else { permit.acknowledge(); throw RemoteIMClientError.operationFailed(
-            code: -1, description: "无法创建会话回复") }
-        return try await send(message: prepared, to: userID, kind: kind, origin: .machine,
-            cloudMetadata: RemoteIMCloudMetadata(origin: .machine, interaction: permit.delivery.interaction,
-                captionAbove: false),
-            metadata: [:], failureDescription: "会话回复发送失败", sessionPermit: permit, expectedLoginGeneration: loginGeneration)
     }
 
     func createGroup(name: String, memberUserIDs: [String]) async throws -> RemoteIMGroup {
@@ -928,19 +889,6 @@ final class TencentIMClient:
     }
 
     func sendActivity(to userID: String, signal: RemoteIMActivitySignal) async throws {
-        try await sendActivity(to: userID, signal: signal, sessionPermit: nil)
-    }
-
-    func sendSessionActivity(_ signal: RemoteIMActivitySignal, to userID: String,
-                             permit: IMSessionActivityPermit) async throws {
-        guard userID == permit.activity.peerID, signal == permit.activity.signal else {
-            permit.acknowledge(); throw CancellationError()
-        }
-        try await sendActivity(to: userID, signal: signal, sessionPermit: permit)
-    }
-
-    private func sendActivity(to userID: String, signal: RemoteIMActivitySignal,
-                              sessionPermit: IMSessionActivityPermit?) async throws {
         let loginGeneration = profileAccountSnapshot.load().generation
         guard let message = try await Self.makeMessage({
             V2TIMManager.sharedInstance().createCustomMessage(
@@ -960,11 +908,6 @@ final class TencentIMClient:
                       loginGeneration == self.profileAccountSnapshot.load().generation else {
                     continuation.resume(throwing: CancellationError()); return
                 }
-                guard sessionPermit == nil || sessionPermit!.claim(accountTag: message.account) else {
-                    sessionPermit?.acknowledge()
-                    continuation.resume(throwing: CancellationError()); return
-                }
-                defer { sessionPermit?.acknowledge() }
                 message.value.isExcludedFromUnreadCount = true
                 message.value.isExcludedFromLastMessage = true
                 V2TIMManager.sharedInstance().sendMessage(
@@ -1445,7 +1388,6 @@ final class TencentIMClient:
         cloudMetadata: RemoteIMCloudMetadata? = nil,
         metadata: [String: String],
         failureDescription: String,
-        sessionPermit: IMSessionDispatchPermit? = nil,
         expectedLoginGeneration: UUID? = nil
     ) async throws -> RemoteIMSendReceipt {
         let startedAt = ProcessInfo.processInfo.systemUptime
@@ -1461,24 +1403,11 @@ final class TencentIMClient:
         let fieldsSnapshot = startFields
         return try await withCheckedThrowingContinuation { continuation in
             let completion = IMSessionSDKCompletion(continuation)
-            if sessionPermit != nil {
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
-                    completion.finish(.failure(RemoteIMClientError.operationFailed(code: -1,
-                        description: "回复送达状态未知，未自动重发")))
-                }
-            }
             Self.sdkQueue.async {
                 guard completion.isPending, message.account == Self.diagnosticAccountSnapshot.load(),
                       expectedLoginGeneration == nil || expectedLoginGeneration == self.profileAccountSnapshot.load().generation else {
-                    sessionPermit?.acknowledge()
                     completion.finish(.failure(CancellationError())); return
                 }
-                // 最后一次 claim 与真实 SDK send 之间无 await/准备工作；撤销后的迟到媒体只能放弃。
-                guard sessionPermit == nil || sessionPermit!.claim(accountTag: message.account) else {
-                    sessionPermit?.acknowledge()
-                    completion.finish(.failure(CancellationError())); return
-                }
-                defer { sessionPermit?.acknowledge() }
                     message.value.cloudCustomData = RemoteIMCloudMetadataCodec.encode(
                         cloudMetadata ?? RemoteIMCloudMetadata(origin: origin))
                     V2TIMManager.sharedInstance().sendMessage(
@@ -1648,7 +1577,7 @@ final class TencentIMClient:
     }
 
     nonisolated func onRecvNewMessage(msg: V2TIMMessage) {
-        // 原 SDK 入口先登记持久化序列并固定只读 epoch；解析/排队不能让旧未绑定消息改投新绑定。
+        // 原 SDK 入口只登记 IM 持久化序列，保留自定义工具帧与普通消息的原有处理顺序。
         // 多线程 SDK 回调只在这个纯 metadata 区间串行化，不跨 SQL/下载/await 持锁。
         rawIngressLock.lock(); defer { rawIngressLock.unlock() }
         let value = SDKCallbackValue(value: msg)
@@ -1667,20 +1596,9 @@ final class TencentIMClient:
         let toolFrameCreatedAt = msg.timestamp ?? Date()
         let fenceTicket = direct ? persistenceFence.begin(accountTag: account, generation: login.generation,
             peerID: peer, sourceID: sourceID) : nil
-        let captured = IMSessionBindingCaptureRegistry.shared.captureIngress(accountTag: account,
-            peerID: peer, messageID: msg.msgID ?? "", recipientID: login.userID ?? "")
-        let parts = Self.incomingElementParts(from: msg)
-        let metadata = Self.messageMetadata(for: msg)
-        let text = parts.caption ?? ""
-        let ticket = IMSessionBindingCaptureRegistry.shared.admit(captured, origin: metadata?.origin,
-            group: !direct, controlFrame: metadata?.approvalRequest != nil || metadata?.approvalDecision != nil ||
-                msg.customElem != nil || RemoteDesktopSignal.decodeText(text) != nil,
-            hasContent: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                parts.image != nil || parts.sound != nil || parts.video != nil || parts.file != nil)
         let initial = Self.initialMetadata(msg, owner: login.userID ?? "", localID: localID)
         Task { @MainActor [weak self] in
             guard let self, account == Self.diagnosticAccountSnapshot.load(), self.profileAccountSnapshot.load() == login else {
-                IMSessionBindingControl.abandon(ticket)
                 if let fenceTicket { self?.persistenceFence.cancel(fenceTicket) }
                 return
             }
@@ -1689,14 +1607,12 @@ final class TencentIMClient:
             if direct, let account, let raw = toolFrameJSON {
                 guard fenceTicket != nil, toolFrameOwner == login.userID else {
                     if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
-                    IMSessionBindingControl.abandon(ticket)
                     return
                 }
                 do {
                     try await self.validateToolContext(account: account, login: login, peer: peer, epoch: toolEpoch)
                 } catch {
                     if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
-                    IMSessionBindingControl.abandon(ticket)
                     return
                 }
                 if let receive = self.onIncomingToolFrame {
@@ -1707,12 +1623,10 @@ final class TencentIMClient:
                         try await self.validateToolContext(account: account, login: login, peer: peer, epoch: toolEpoch)
                     } catch {
                         if let fenceTicket { self.persistenceFence.cancel(fenceTicket) }
-                        IMSessionBindingControl.abandon(ticket)
                         return
                     }
                     if response.recognized {
                         if let fenceTicket { self.persistenceFence.finish(fenceTicket, persisted: response.persisted) }
-                        IMSessionBindingControl.abandon(ticket)
                         return
                     }
                 }
@@ -1726,36 +1640,23 @@ final class TencentIMClient:
             if let initial, let fenceTicket, let account, let persist = self.onIncomingMetadata {
                 receipt = await persist(IncomingRemoteIMMetadata(accountTag: account, fenceTicket: fenceTicket, message: initial))
             }
-            var eligible = initial == nil || (receipt?.persisted == true && receipt?.wasInserted == true)
-            if let ticket, let receipt, receipt.persisted {
-                let confirmed = IMSessionBindingControl.persistedInput(ticket, receipt: receipt, remoteID: initial?.remoteID)
-                eligible = eligible && confirmed
-            } else if initial != nil { IMSessionBindingControl.abandon(ticket, reason: "persistence_failed") }
             if let remainingFenceTicket {
                 self.persistenceFence.finish(remainingFenceTicket, persisted: initial == nil || receipt?.persisted == true)
             }
             guard account == Self.diagnosticAccountSnapshot.load(), self.profileAccountSnapshot.load() == login else { return }
-            // 重复 SDK delivery 已在普通 DB 核实；不要再启动第二次下载/原 live 输入。
+            // 重复 SDK delivery 已在普通 DB 核实；不要再启动第二次下载。
             if initial != nil && (receipt?.persisted != true || receipt?.wasInserted != true) { return }
-            // 仅原 SDK 新到且已持久化的 Human v2 控制帧可回复审批；普通正文不参与猜测。
-            // 保存原 SDK ID、收发身份和原不可变请求，纯 control 不直接调用 Core。
-            if eligible, initial != nil, let decision = metadata?.approvalDecision {
-                IMSessionApprovalRequests.shared.receive(decision, accountTag: account, peerID: peer,
-                    messageID: incomingMessageID, recipientID: login.userID ?? "",
-                    origin: metadata?.origin, group: !direct)
-            }
             let persistedReceipt = receipt
             Self.incomingQueue.async { [weak self] in
                 guard let self, account == Self.diagnosticAccountSnapshot.load() else { return }
-                self.processIncomingMessage(value.value, sessionTicket: eligible ? ticket : nil,
-                                            metadataReceipt: persistedReceipt)
+                self.processIncomingMessage(value.value, metadataReceipt: persistedReceipt)
             }
         }
     }
 
     /// 把 SDK 消息分派给文本、语音、文件、图片或视频处理器。
     /// 分派前确认消息身份和方向，防止重复回执形成重复气泡。
-    private nonisolated func processIncomingMessage(_ msg: V2TIMMessage, sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?) {
+    private nonisolated func processIncomingMessage(_ msg: V2TIMMessage, metadataReceipt: RemoteIMMetadataReceipt?) {
         dispatchPrecondition(condition: .onQueue(Self.incomingQueue))
         if let groupID = Self.nonEmpty(msg.groupID) {
             if let activationData = msg.customElem?.data,
@@ -1807,7 +1708,7 @@ final class TencentIMClient:
         // 多元素消息必须先找附件，不能因为存在 textElem 就提前 return；否则
         // [文本, 图片] 会只收到文字、整张图静默消失。
         if let soundElem = parts.sound {
-            handleIncomingSound(msg: msg, soundElem: soundElem, fromUserID: fromUserID, sessionTicket: sessionTicket, metadataReceipt: metadataReceipt)
+            handleIncomingSound(msg: msg, soundElem: soundElem, fromUserID: fromUserID, metadataReceipt: metadataReceipt)
             return
         }
 
@@ -1817,7 +1718,7 @@ final class TencentIMClient:
                 imageElem: imageElem,
                 fromUserID: fromUserID,
                 caption: parts.caption,
-                captionAbove: captionAbove, sessionTicket: sessionTicket, metadataReceipt: metadataReceipt
+                captionAbove: captionAbove, metadataReceipt: metadataReceipt
             )
             return
         }
@@ -1828,7 +1729,7 @@ final class TencentIMClient:
                 videoElem: videoElem,
                 fromUserID: fromUserID,
                 caption: parts.caption,
-                captionAbove: captionAbove, sessionTicket: sessionTicket, metadataReceipt: metadataReceipt
+                captionAbove: captionAbove, metadataReceipt: metadataReceipt
             )
             return
         }
@@ -1839,7 +1740,7 @@ final class TencentIMClient:
                 fileElem: fileElem,
                 fromUserID: fromUserID,
                 caption: parts.caption,
-                captionAbove: captionAbove, sessionTicket: sessionTicket, metadataReceipt: metadataReceipt
+                captionAbove: captionAbove, metadataReceipt: metadataReceipt
             )
             return
         }
@@ -1850,10 +1751,8 @@ final class TencentIMClient:
                 origin: metadata?.origin, approvalRequest: metadata?.approvalRequest,
                 approvalDecision: metadata?.approvalDecision, quote: metadata?.quote,
                 createdAt: metadataReceipt?.createdAt ?? msg.timestamp ?? Date(), metadataReceipt: metadataReceipt)
-            emitSessionIMInput(ticket: sessionTicket, text: text, kind: "text", fileURL: nil, quote: metadata?.quote)
             return
         }
-        IMSessionBindingControl.abandon(sessionTicket)
 
         // 一个分支都没命中就说明这类消息本端不认，而且原来是悄悄丢掉的——桌面端那次
         // 语音消息丢失就是死在同样的静默里。elem_type 是这条日志的关键：光知道
@@ -1876,7 +1775,7 @@ final class TencentIMClient:
     private nonisolated func handleIncomingSound(
         msg: V2TIMMessage,
         soundElem: V2TIMSoundElem,
-        fromUserID: String, sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?
+        fromUserID: String, metadataReceipt: RemoteIMMetadataReceipt?
     ) {
         let createdAt = metadataReceipt?.createdAt ?? msg.timestamp ?? Date()
         let durationSeconds = max(1, Int(soundElem.duration))
@@ -1913,14 +1812,13 @@ final class TencentIMClient:
                         fields["code"] = String(result.curlCode)
                         fields["download_status"] = String(result.status)
                         Self.logSDK(level: .warning, event: "media-download-finished", fields: fields)
-                        IMSessionBindingControl.abandon(sessionTicket, reason: "preparation_failed")
                         return
                     }
                     fields["result"] = "ok"
                     Self.logSDK(level: .info, event: "media-download-finished", fields: fields)
                     Task {
                         @MainActor [
-                            weak self, sessionTicket, fromUserID, targetURL, durationSeconds, remoteID, origin, quote, createdAt
+                            weak self, fromUserID, targetURL, durationSeconds, remoteID, origin, quote, createdAt
                         ] in
                         guard diagnosticFields["account"] == Self.diagnosticAccountSnapshot.load() else { return }
                         let event = IncomingRemoteIMVoice(
@@ -1933,7 +1831,6 @@ final class TencentIMClient:
                             createdAt: createdAt, metadataReceipt: metadataReceipt
                         )
                         self?.onIncomingVoice?(event)
-                        self?.emitSessionIMInput(ticket: sessionTicket, text: "", kind: "voice", fileURL: targetURL, quote: quote)
                     }
                 }
             }
@@ -1947,7 +1844,7 @@ final class TencentIMClient:
         fileElem: V2TIMFileElem,
         fromUserID: String,
         caption: String?,
-        captionAbove: Bool, sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?
+        captionAbove: Bool, metadataReceipt: RemoteIMMetadataReceipt?
     ) {
         let fileName = Self.cleanFileName(fileElem.filename)
         let createdAt = metadataReceipt?.createdAt ?? msg.timestamp ?? Date()
@@ -1993,14 +1890,13 @@ final class TencentIMClient:
                         fields["code"] = String(result.curlCode)
                         fields["download_status"] = String(result.status)
                         Self.logSDK(level: .warning, event: "media-download-finished", fields: fields)
-                        IMSessionBindingControl.abandon(sessionTicket, reason: "preparation_failed")
                         return
                     }
                     fields["result"] = "ok"
                     Self.logSDK(level: .info, event: "media-download-finished", fields: fields)
                     Task {
                         @MainActor [
-                            weak self, sessionTicket, fromUserID, targetURL, fileName, mimeType, remoteID, sizeBytes, origin,
+                            weak self, fromUserID, targetURL, fileName, mimeType, remoteID, sizeBytes, origin,
                             quote, createdAt, caption, captionAbove
                         ] in
                         guard diagnosticFields["account"] == Self.diagnosticAccountSnapshot.load() else { return }
@@ -2019,7 +1915,6 @@ final class TencentIMClient:
                             createdAt: createdAt, metadataReceipt: metadataReceipt
                         )
                         self?.onIncomingFile?(event)
-                        self?.emitSessionIMInput(ticket: sessionTicket, text: caption ?? "", kind: "file", fileURL: targetURL, quote: quote)
                     }
                 }
             }
@@ -2033,9 +1928,9 @@ final class TencentIMClient:
         imageElem: V2TIMImageElem,
         fromUserID: String,
         caption: String?,
-        captionAbove: Bool, sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?
+        captionAbove: Bool, metadataReceipt: RemoteIMMetadataReceipt?
     ) {
-        guard let image = Self.preferredImage(from: imageElem.imageList) else { IMSessionBindingControl.abandon(sessionTicket); return }
+        guard let image = Self.preferredImage(from: imageElem.imageList) else { return }
         let createdAt = metadataReceipt?.createdAt ?? msg.timestamp ?? Date()
         let mediaID = image.uuid ?? msg.msgID
         let remoteID = Self.nonEmpty(msg.msgID)
@@ -2075,14 +1970,13 @@ final class TencentIMClient:
                         fields["code"] = String(result.curlCode)
                         fields["download_status"] = String(result.status)
                         Self.logSDK(level: .warning, event: "media-download-finished", fields: fields)
-                        IMSessionBindingControl.abandon(sessionTicket, reason: "preparation_failed")
                         return
                     }
                     fields["result"] = "ok"
                     Self.logSDK(level: .info, event: "media-download-finished", fields: fields)
                     Task {
                         @MainActor [
-                            weak self, sessionTicket, fromUserID, targetURL, remoteID, width, height, sizeBytes, origin, quote,
+                            weak self, fromUserID, targetURL, remoteID, width, height, sizeBytes, origin, quote,
                             createdAt, caption, captionAbove
                         ] in
                         guard diagnosticFields["account"] == Self.diagnosticAccountSnapshot.load() else { return }
@@ -2100,7 +1994,6 @@ final class TencentIMClient:
                             createdAt: createdAt, metadataReceipt: metadataReceipt
                         )
                         self?.onIncomingImage?(event)
-                        self?.emitSessionIMInput(ticket: sessionTicket, text: caption ?? "", kind: "image", fileURL: targetURL, quote: quote)
                     }
                 }
             }
@@ -2113,7 +2006,7 @@ final class TencentIMClient:
         videoElem: V2TIMVideoElem,
         fromUserID: String,
         caption: String?,
-        captionAbove: Bool, sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?
+        captionAbove: Bool, metadataReceipt: RemoteIMMetadataReceipt?
     ) {
         let createdAt = metadataReceipt?.createdAt ?? msg.timestamp ?? Date()
         let mediaID = Self.nonEmpty(videoElem.videoUUID) ?? Self.nonEmpty(msg.msgID) ?? UUID().uuidString
@@ -2160,7 +2053,7 @@ final class TencentIMClient:
             origin: origin,
             quote: quote,
             createdAt: createdAt,
-            sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .metadata
+            metadataReceipt: metadataReceipt, stage: .metadata
         )
 
         // 封面可先于视频到达。下载到临时路径，验证成功后再原子替换正式缓存。
@@ -2180,7 +2073,7 @@ final class TencentIMClient:
                     origin: origin,
                     quote: quote,
                     createdAt: createdAt,
-                    sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .coverReady
+                    metadataReceipt: metadataReceipt, stage: .coverReady
                 )
             } else {
                 var coverFields = diagnosticFields
@@ -2221,7 +2114,7 @@ final class TencentIMClient:
                                 origin: origin,
                                 quote: quote,
                                 createdAt: createdAt,
-                                sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .coverReady
+                                metadataReceipt: metadataReceipt, stage: .coverReady
                             )
                         }
                     }
@@ -2245,7 +2138,7 @@ final class TencentIMClient:
                 origin: origin,
                 quote: quote,
                 createdAt: createdAt,
-                sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .videoReady
+                metadataReceipt: metadataReceipt, stage: .videoReady
             )
             return
         }
@@ -2284,7 +2177,7 @@ final class TencentIMClient:
                             origin: origin,
                             quote: quote,
                             createdAt: createdAt,
-                            sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .videoFailed
+                            metadataReceipt: metadataReceipt, stage: .videoFailed
                         )
                         return
                     }
@@ -2305,7 +2198,7 @@ final class TencentIMClient:
                         origin: origin,
                         quote: quote,
                         createdAt: createdAt,
-                        sessionTicket: sessionTicket, metadataReceipt: metadataReceipt, stage: .videoReady
+                        metadataReceipt: metadataReceipt, stage: .videoReady
                     )
                 }
             }
@@ -2346,13 +2239,9 @@ final class TencentIMClient:
         origin: RemoteIMMessageOrigin?,
         quote: RemoteIMQuote?,
         createdAt: Date,
-        sessionTicket: IMSessionIngressTicket?, metadataReceipt: RemoteIMMetadataReceipt?,
+        metadataReceipt: RemoteIMMetadataReceipt?,
         stage: RemoteIMVideoDownloadStage
     ) {
-        if stage == .videoFailed { IMSessionBindingControl.abandon(sessionTicket, reason: "preparation_failed") }
-        if stage == .videoReady {
-            emitSessionIMInput(ticket: sessionTicket, text: caption ?? "", kind: "video", fileURL: videoFileURL, quote: quote)
-        }
         let account = Self.diagnosticAccountSnapshot.load()
         Task { @MainActor [weak self] in
             guard account == Self.diagnosticAccountSnapshot.load() else { return }
@@ -2374,20 +2263,6 @@ final class TencentIMClient:
                     stage: stage, metadataReceipt: metadataReceipt
                 )
             )
-        }
-    }
-
-    private nonisolated func emitSessionIMInput(ticket: IMSessionIngressTicket?, text: String,
-                                               kind: String, fileURL: URL?, quote: RemoteIMQuote?) {
-        guard let ticket else { return }
-        let payload = IMSessionIncomingPayload(ticket: ticket, text: text, kind: kind,
-            fileURL: fileURL, quoteText: quote?.digest)
-        Task { @MainActor [weak self] in
-            guard let self, IMSessionBindingCaptureRegistry.shared.isCurrent(ticket) else {
-                IMSessionBindingControl.abandon(ticket); return
-            }
-            guard let receive = self.onSessionIMInput else { IMSessionBindingControl.abandon(ticket); return }
-            receive(payload)
         }
     }
 
@@ -2679,7 +2554,6 @@ final class TencentIMClient:
 }
 #else
 final class TencentIMClient: RemoteIMClient {
-    var onSessionIMInput: ((IMSessionIncomingPayload) -> Void)?
     var onIncomingText: ((IncomingRemoteIMText) -> Void)?
     var onIncomingActivity: ((IncomingRemoteIMActivity) -> Void)?
     var onIncomingVoice: ((IncomingRemoteIMVoice) -> Void)?

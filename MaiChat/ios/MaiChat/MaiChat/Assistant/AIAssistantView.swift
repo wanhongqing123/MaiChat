@@ -2843,7 +2843,6 @@ private struct AIComposer: View, Equatable {
                         importing = true
                     },
                     openVoiceInput: {},
-                    bindSession: nil,
                     openMusic: {
                         isAttachmentPanelPresented = false
                         musicSelectionReceived = false
