@@ -85,10 +85,11 @@ void AddContactDialog::buildUi() {
     panelLayout->setSpacing(0);
 
     auto* title = makeLabel(QStringLiteral("添加联系人"), QStringLiteral("addContactTitle"), panel);
-    auto* subtitle = makeLabel(QStringLiteral("输入对方手机号或账号 ID，发送好友申请。"),
+    auto* subtitle = makeLabel(QStringLiteral("成为好友后，双方可查看已同步会话的文字历史，并向对方的在线电脑发送任务。"),
                                QStringLiteral("addContactSubtitle"), panel);
     panelLayout->addWidget(title);
     panelLayout->addSpacing(8);
+    subtitle->setWordWrap(true);
     panelLayout->addWidget(subtitle);
     panelLayout->addSpacing(22);
 

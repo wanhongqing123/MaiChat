@@ -2,11 +2,11 @@
 
 const { createHash, randomUUID } = require('node:crypto');
 
-// One user grants another access to their published directory. This path
+// Accepted friends can access each other’s published directories. This path
 // never accepts the same-account command envelope or returns action handles.
 function friendSessions({db, access, now, current, onlineMs}) {
   const reply = (statusCode, body) => ({statusCode, body});
-  const missing = () => reply(404, {error:'好友会话不可用或授权已撤销'});
+  const missing = () => reply(404, {error:'好友关系或会话已失效'});
   const expired = () => reply(409, {error:'会话或设备已变化，请刷新'});
   const receivers = new Set();
   const tickets = new Map();
@@ -18,12 +18,12 @@ function friendSessions({db, access, now, current, onlineMs}) {
   const history = db.prepare(`SELECT message_id,payload FROM sync_room_messages WHERE account_id=?
     AND owner_slot=? AND session_id=? AND message_id<? ORDER BY message_id DESC LIMIT 9`);
   const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-  function directory(account, grant) {
+  function directory(account, friendship) {
     return sessionRows.all(account).map(row => {
       const device = {accountId:account,slot:row.slot,loginSessionId:row.login_session_id};
       const online = row.last_seen > now() - onlineMs;
       return {id:row.session_id, device, public:{
-        room:digest([grant, deviceKey(device), row.session_id]), title:row.title, device:row.name,
+        room:digest([friendship, deviceKey(device), row.session_id]), title:row.title, device:row.name,
         slot:row.slot, updated_at:row.updated_at, busy:!!row.busy, online,
         writable:online && receivers.has(deviceKey(device))
       }};
@@ -37,33 +37,30 @@ function friendSessions({db, access, now, current, onlineMs}) {
   }
 
   // Text travels exclusively in an IM custom element. Only a short-lived
-  // proof is kept in memory. Restart, re-login and re-grant invalidate it.
+  // proof is kept in memory. Restart, re-login and re-adding a friend invalidate it.
   async function handle(principal, headers, body) {
     if (!access || !current(principal)) return expired();
     if (!body || typeof body !== 'object' || Array.isArray(body)) return missing();
     const {action, peer_im_id:peer} = body;
-    if (!['catalog','grant','revoke','history','prepare','claim','receipt','result'].includes(action) ||
+    if (!['catalog','history','prepare','claim','receipt','result'].includes(action) ||
         typeof peer !== 'string' || !peer || peer.length > 128)
       return reply(400, {error:'无效的好友会话请求'});
     let rights;
     try {
-      rights = await access(headers, {peer_im_id:peer, action:
-        action === 'grant' || action === 'revoke' ? action : 'status'});
+      rights = await access(headers, {peer_im_id:peer, action:'status'});
     } catch {
       return reply(503, {error:'暂时无法核实好友权限'});
     }
     if (!current(principal) || !rights || rights.account !== principal.accountId || !rights.peer ||
         rights.peer === principal.accountId) return missing();
-    if (['catalog','grant','revoke'].includes(action)) {
-      const sessions = rights.incoming ? directory(rights.peer, rights.incoming).map(row => row.public) : [];
-      return reply(200, {sharing:!!rights.outgoing, allowed:!!rights.incoming, sessions});
-    }
+    const friendship = rights.friendship;
+    if (typeof friendship !== 'string' || !friendship) return missing();
+    if (action === 'catalog')
+      return reply(200, {sessions:directory(rights.peer, friendship).map(row => row.public)});
     const receiving = action === 'claim' || action === 'receipt';
-    const grant = receiving ? rights.outgoing : rights.incoming;
-    if (!grant) return missing();
     const owner = receiving ? principal.accountId : rights.peer;
     const viewer = receiving ? rights.peer : principal.accountId;
-    const room = directory(owner, grant).find(row => row.public.room === body.room);
+    const room = directory(owner, friendship).find(row => row.public.room === body.room);
     if (!room) return missing();
     if (action === 'history') {
       const before = body.before ?? '';
@@ -90,12 +87,12 @@ function friendSessions({db, access, now, current, onlineMs}) {
       if (tickets.size >= 4096 || [...tickets.values()].filter(t => t.viewer === viewer).length >= 64)
         return reply(429, {error:'请稍后再发送'});
       const ticket = randomUUID();
-      tickets.set(ticket, {owner,viewer,grant,room:body.room,sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},sha256:body.sha256,
+      tickets.set(ticket, {owner,viewer,friendship,room:body.room,sender:{accountId:viewer,slot:principal.slot,loginSessionId:principal.loginSessionId},sha256:body.sha256,
         state:'waiting',until:now()+60000});
       return reply(200, {ticket,slot:room.device.slot});
     }
     const item = tickets.get(body.ticket);
-    if (!item || item.owner !== owner || item.viewer !== viewer || item.grant !== grant ||
+    if (!item || item.owner !== owner || item.viewer !== viewer || item.friendship !== friendship ||
         item.room !== body.room || !current(item.sender)) return expired();
     if (action === 'result') {
       if (deviceKey(item.sender) !== deviceKey(principal)) return expired();

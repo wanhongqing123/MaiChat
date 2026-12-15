@@ -38,13 +38,13 @@ async function main() {
     db = openSessionSyncStore(':memory:')
     server = https.createServer({ key, cert })
     // Isolated friend authority. The auth service has its own friendship tests.
-    const grant = randomUUID()
+    const friendship = randomUUID()
     const friendAccess = async (headers, body) => {
       const principal = await authorize(headers)
       if (principal.accountId === 'visitor' && body.peer_im_id === 'owner-im')
-        return {account:'visitor',peer:'owned',incoming:grant}
+        return {account:'visitor',peer:'owned',friendship}
       if (principal.accountId === 'owned' && body.peer_im_id === 'visitor-im')
-        return {account:'owned',peer:'visitor',outgoing:grant}
+        return {account:'owned',peer:'visitor',friendship}
       return null
     }
     attachWebSocket(server, createSessionSyncService({ db, authorize, friendAccess }), authorize)

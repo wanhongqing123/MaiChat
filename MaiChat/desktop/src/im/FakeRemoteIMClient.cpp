@@ -116,6 +116,13 @@ QString FakeRemoteIMClient::lastFriendRequestId() const {
     return lastFriendRequestId_;
 }
 
+// Keep direct messages and session input frames observable independently.
+void FakeRemoteIMClient::sendFriendSessionInput(const QString& peer, const QJsonObject& frame,
+                                               RemoteIMCompletion completion) {
+    if (nextError_.isEmpty()) emit friendSessionInputSent(peer, frame);
+    complete(std::move(completion));
+}
+
 void FakeRemoteIMClient::sendText(const QString& peerId, const QString& text, RemoteIMSendCompletion completion) {
     lastTextPeerId_ = peerId.trimmed();
     lastText_ = text.trimmed();

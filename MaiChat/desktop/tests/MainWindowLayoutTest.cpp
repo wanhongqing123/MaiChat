@@ -2037,14 +2037,28 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     auto client = std::make_unique<FakeRemoteIMClient>();
     auto* im = client.get();
     RemoteIMApplication app("viewer", std::move(client));
-    app.addContact("peer", QStringLiteral("测试好友"));
+    bool friends = false;
+    RemoteIMApplication::AccountFriendOperations operations;
+    operations.list = [&](auto done) {
+        QList<RemoteIMApplication::AccountFriend> rows;
+        if (friends) rows.push_back({"friend-account", QStringLiteral("测试好友"), "peer"});
+        done(rows, {});
+    };
+    operations.remove = [&](const QString&, RemoteIMCompletion done) {
+        friends = false;
+        done(true, {});
+    };
+    app.setAccountFriendOperations(std::move(operations));
     app.connectToService(123, "owned-test");
     QTRY_VERIFY(app.connectionReady());
-    im->emitIncomingText("peer", QStringLiteral("普通私聊"));
-    app.selectPeer("peer");
+    app.refreshFriendList();
+    QTRY_VERIFY(app.acceptedFriendsReady());
     AgentController controller(AgentController::ModelConfig{}, QString());
-    bool sharing = true;
-    bool revoked = false;
+    int catalogs = 0;
+    int histories = 0;
+    bool added = false;
+    bool received = false;
+    QSignalSpy sent(im, &FakeRemoteIMClient::friendSessionInputSent);
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/presence")
@@ -2052,17 +2066,31 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
             if (path != "session-sync/friend-session") return done({}, {});
             QCOMPARE(body["peer_im_id"].toString(), QString("peer"));
             const auto action = body["action"].toString();
-            if (action == "revoke") sharing = false;
-            if (action == "catalog" || action == "revoke") {
+            if (action == "catalog") {
+                ++catalogs;
                 QJsonArray rows{
                     QJsonObject{{"room","A"},{"device","Mac"},{"title",QStringLiteral("项目讨论")},{"writable",true}},
                     QJsonObject{{"room","B"},{"device","Windows"},{"title",QStringLiteral("开发笔记")},{"writable",false}}};
-                return done({{"sharing",sharing},{"allowed",true},{"sessions",rows}}, {});
+                if (added) rows.prepend(QJsonObject{{"room","C"},{"device","Mac"},{"title",QStringLiteral("新会话")}});
+                return done({{"sessions",rows}}, {});
             }
             if (action == "history") {
-                if (revoked) return done({}, QStringLiteral("已撤销"));
+                ++histories;
                 const auto text = body["room"]=="A" ? QStringLiteral("构建已经完成。") : QStringLiteral("开发记录");
-                return done({{"messages",QJsonArray{QJsonObject{{"id","1"},{"role","assistant"},{"text",text}}}}}, {});
+                QJsonArray messages{QJsonObject{{"id","1"},{"role","assistant"},{"text",text}}};
+                if (received && body["room"] == "A")
+                    messages.prepend(QJsonObject{{"id","2"},{"role","assistant"},{"text","owned reply"}});
+                return done({{"messages",messages}}, {});
+            }
+            if (action == "prepare") {
+                QCOMPARE(body["room"].toString(), QString("A"));
+                QVERIFY(!body.contains("text"));
+                return done({{"ticket","test-ticket"},{"slot","mac"}}, {});
+            }
+            if (action == "result") {
+                QCOMPARE(body["ticket"].toString(), QString("test-ticket"));
+                received = true;
+                return done({{"state","accepted"}}, {});
             }
             QFAIL("unexpected command");
         }, [&] { return &controller; }, nullptr, "viewer-device","Test");
@@ -2072,6 +2100,18 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     sync.start();
     sync.connectionReady();
+    QCOMPARE(catalogs, 0);
+    // The other party accepted while we stayed on the message page.
+    friends = true;
+    auto* refresh = app.findChild<QTimer*>("acceptedFriendRefresh");
+    QVERIFY(refresh && refresh->isActive());
+    QVERIFY(QMetaObject::invokeMethod(refresh, "timeout", Qt::DirectConnection));
+    QTRY_COMPARE(catalogs, 1);
+    QVERIFY(QMetaObject::invokeMethod(refresh, "timeout", Qt::DirectConnection));
+    QCOMPARE(catalogs, 1);
+    QCOMPARE(histories, 0);
+    im->emitIncomingText("peer", QStringLiteral("普通私聊"));
+    app.selectPeer("peer");
     auto* title = window.findChild<QLabel*>("chatTitle");
     QVERIFY(title && title->isVisible());
     QTest::mouseClick(title, Qt::LeftButton);
@@ -2080,8 +2120,8 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     auto* list = dialog->findChild<QListWidget*>("friendSessionList");
     auto* history = dialog->findChild<QPlainTextEdit*>("friendSessionHistory");
     auto* input = dialog->findChild<QLineEdit*>("friendSessionInput");
-    auto* share = dialog->findChild<QPushButton*>("friendSessionShare");
-    QVERIFY(list && history && input && share);
+    QVERIFY(!dialog->findChild<QPushButton*>("friendSessionShare"));
+    QVERIFY(list && history && input);
     QTRY_COMPARE(list->count(),2);
     QTRY_VERIFY(history->toPlainText().contains(QStringLiteral("构建已经完成")));
     input->setText(QStringLiteral("这条草稿只属于项目讨论"));
@@ -2089,17 +2129,35 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     QVERIFY(input->text().isEmpty() && !input->isEnabled());
     list->setCurrentRow(0);
     QCOMPARE(input->text(),QStringLiteral("这条草稿只属于项目讨论"));
-    share->click();
-    QVERIFY(!sharing);
+    added = true;
+    auto* timer = dialog->findChild<QTimer*>("friendCatalogTimer");
+    QVERIFY(timer && timer->isActive());
+    QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    QTRY_COMPARE(list->count(),3);
+    QCOMPARE(list->currentRow(),1);
+    QCOMPARE(input->text(), QStringLiteral("这条草稿只属于项目讨论"));
+    QVERIFY(input->isEnabled());
     if (const auto file = qEnvironmentVariable("MAICHAT_FRIEND_VIEW_CAPTURE"); !file.isEmpty()) {
         QTest::qWait(100);
         QVERIFY(dialog->grab().save(file));
     }
-    revoked = true;
-    list->setCurrentRow(1);
-    QTRY_VERIFY(history->toPlainText().isEmpty() && !input->isEnabled());
+    auto* send = dialog->findChild<QPushButton*>("friendSessionSend");
+    QVERIFY(send && send->isEnabled());
+    const auto draft = input->text();
+    send->click();
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(sent.first().first().toString(), QString("peer"));
+    const auto packet = sent.first().at(1).toJsonObject();
+    QCOMPARE(packet["room"].toString(), QString("A"));
+    QCOMPARE(packet["text"].toString(), draft);
+    QCOMPARE(input->text(), draft);
+    QTRY_VERIFY(input->text().isEmpty());
+    QTRY_VERIFY(history->toPlainText().contains("owned reply"));
+    QPointer<QDialog> shown(dialog);
+    app.deleteContact("peer");
+    QTRY_VERIFY(!shown || !shown->isVisible());
     QVERIFY(im->lastText().isEmpty());
-    dialog->close();
+    QVERIFY(!app.isAcceptedFriend("peer"));
     window.setSessionSyncCoordinator(nullptr);
 }
 
@@ -5906,6 +5964,10 @@ void MainWindowLayoutTest::conversationAddMenuKeepsActionsAndAnchorsToButton() {
     QTRY_COMPARE(requestLoads, 1);
     auto* dialog = window.findChild<QDialog*>(QStringLiteral("friendRequestsDialog"));
     QVERIFY(dialog && dialog->isVisible());
+    if (const auto path = qEnvironmentVariable("MAICHAT_FRIEND_REQUEST_CAPTURE"); !path.isEmpty()) {
+        QTest::qWait(60);
+        QVERIFY(dialog->grab().save(path));
+    }
     QPushButton* accept = nullptr;
     for (auto* button : dialog->findChildren<QPushButton*>())
         if (button->text() == QStringLiteral("同意")) accept = button;

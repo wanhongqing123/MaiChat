@@ -58,11 +58,13 @@ Existing chat records and imported history remain readable.
 
 ### Desktop friend access
 
-Click the name in a direct chat to open the friend's published session list.
-Sharing is off by default. A grant is directional and covers the owner's
-current and future published sessions. The UI warns that submitted prompts
-use the target's permissions and quota. Revocation and friendship removal
-invalidate the grant. They leave chat history and native threads intact.
+After a friend request is accepted, both parties can access each other's
+published session directories, including future sessions. Existing accepted
+friendships also qualify. The desktop prefetches newly added friends' catalogs
+without loading message bodies. Click the name in a direct chat to open the
+directory. It updates automatically, retaining the selected room and its draft.
+Removing a friend invalidates the room IDs and pending tickets. It leaves chat
+history, native threads and already accepted tasks intact.
 
 Session Sync handles the catalog, text history, one-time input tickets and
 receipts. Online IM custom elements carry the prompt to the target slot.

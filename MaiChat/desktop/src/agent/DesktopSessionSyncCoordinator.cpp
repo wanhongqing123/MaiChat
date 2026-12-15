@@ -16,6 +16,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <utility>
 
 #include "agent/AgentController.h"
 #include "agent/DesktopSessionSyncHost.h"
@@ -120,6 +121,9 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     latestRemoteHistoryRequests_.clear();
     localLoginSession_.clear();
     friendSessionsAvailable_ = false;
+    recentCatalogs_.clear();
+    newPeers_.clear();
+    ++friendsRevision_;
     pendingAttachmentCleanupRooms_.clear();
     initiallyPublishedSessions_.clear();
     publishedMessageDigests_.clear();
@@ -258,12 +262,44 @@ QJsonObject DesktopSessionSyncCoordinator::matchingDevice(const QJsonObject& dev
     return {};
 }
 
+void DesktopSessionSyncCoordinator::updateAcceptedFriends(const QSet<QString>& peers) {
+    if (acceptedPeers_ == peers) return;
+    ++friendsRevision_;
+    recentCatalogs_.clear();
+    newPeers_.intersect(peers);
+    if (acceptedPeers_) newPeers_.unite(peers - *acceptedPeers_);
+    acceptedPeers_ = peers;
+    prefetchFriendCatalogs();
+}
+
+void DesktopSessionSyncCoordinator::prefetchFriendCatalogs() {
+    if (!friendSessionsAvailable_ || newPeers_.isEmpty()) return;
+    // Do not let a bulk address book refresh exhaust the device channel.
+    // A cache miss always loads directly when the user opens the dialog.
+    const auto peers = std::exchange(newPeers_, {});
+    const auto revision = friendsRevision_;
+    int count = 0;
+    for (const auto& peer : peers) {
+        if (++count > 8) break;
+        friendRequest(peer, {{"action", "catalog"}}, [this, peer, revision, guard = QPointer(this)](
+                const QJsonObject& result, const QString& error) {
+            if (!guard || !error.isEmpty() || revision != friendsRevision_) return;
+            recentCatalogs_.insert(peer, result);
+            QTimer::singleShot(10000, this, [this, peer, revision] {
+                if (revision == friendsRevision_) recentCatalogs_.remove(peer);
+            });
+        });
+    }
+}
+
 void DesktopSessionSyncCoordinator::friendRequest(const QString& peer, QJsonObject body, Completion done) {
     // Do not send an unknown operation to an older Sync server: it would close
     // the entire device channel. A new login must advertise support again.
     if (!started_ || !connected_ || !friendSessionsAvailable_ || localLoginSession_.isEmpty() ||
         peer.isEmpty() || peer == conversationAccount_ || !conversationCurrent_ || !conversationCurrent_())
         return done({}, tr("当前设备的好友会话服务尚未就绪"));
+    if (body["action"] == "catalog" && recentCatalogs_.contains(peer))
+        return done(recentCatalogs_.take(peer), {});
     body.insert("peer_im_id", peer);
     const auto epoch = publishEpoch_;
     const auto login = localLoginSession_;
@@ -506,7 +542,13 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
 }
 
 void DesktopSessionSyncCoordinator::setConversationOwner(const QString& account, std::function<bool()> current) {
-    if (account != conversationAccount_ && codex_) codex_->revokeShares();
+    if (account != conversationAccount_) {
+        if (codex_) codex_->revokeShares();
+        acceptedPeers_.reset();
+        newPeers_.clear();
+        recentCatalogs_.clear();
+        ++friendsRevision_;
+    }
     conversationAccount_ = account;
     conversationCurrent_ = std::move(current);
 }
@@ -553,6 +595,7 @@ void DesktopSessionSyncCoordinator::publishPresence() {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
                    friendSessionsAvailable_ = response["friend_sessions"].toBool();
+                   prefetchFriendCatalogs();
                    QSet<QString> currentIds;
                    for (const QJsonValue& value : sessions) {
                        const QString id = value.toObject().value(QStringLiteral("id")).toString();

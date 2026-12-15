@@ -1556,6 +1556,10 @@ MainWindow::MainWindow(
           updatePerformanceContext);
   connect(&app_, &RemoteIMApplication::connectionChanged, this,
           updatePerformanceContext);
+  connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] {
+    if (sessionSync_ && app_.acceptedFriendsReady() && !accountDisconnectPending_)
+      sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
+  });
   // Only authenticated direct custom messages can request a friend input.
   // The owner will resolve the ticket with Sync before touching a session.
   connect(&app_.client(), &RemoteIMClient::friendSessionInputReceived, this,
@@ -4903,6 +4907,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   sessionSync_->setConversationOwner(owner, [window = QPointer<MainWindow>(this), owner] {
     return window && !window->accountDisconnectPending_ && window->app_.chatState().ownerUserId() == owner;
   });
+  if (app_.acceptedFriendsReady()) sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
   const QString accountRoot = accountAgentDirectory(owner);
   sessionSync_->setDefaultWorkspaceDirectory(
       accountRoot.isEmpty() ? QString() :
@@ -7112,7 +7117,8 @@ void MainWindow::openFriendRequestsDialog() {
                            (error.isEmpty() ? QStringLiteral("获取好友申请失败") : error));
       return;
     }
-    status->setText(QStringLiteral("等待你处理的好友申请"));
+    status->setWordWrap(true);
+    status->setText(QStringLiteral("成为好友后，双方可查看已同步会话的文字历史，并向对方的在线电脑发送任务。"));
     for (const RemoteIMFriendRequest& request : requests) {
       auto* row = new QFrame(target);
       auto* rowLayout = new QHBoxLayout(row);

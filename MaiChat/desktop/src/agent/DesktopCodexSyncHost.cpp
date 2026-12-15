@@ -313,6 +313,7 @@ void DesktopCodexSyncHost::publishPresence() {
             if (error.isEmpty() && validId(login)) {
                 self.sync_.localLoginSession_ = login;
                 self.sync_.friendSessionsAvailable_ = response["friend_sessions"].toBool();
+                self.sync_.prefetchFriendCatalogs();
                 self.listed_ = ids;
                 for (const auto& item : sessions) {
                     const auto id = item.toObject().value("id").toString();

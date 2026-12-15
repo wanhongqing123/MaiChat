@@ -338,6 +338,18 @@ RemoteIMApplication::RemoteIMApplication(QString ownerUserId,
     messagePersistencePool_ = new QThreadPool(this);
     messagePersistencePool_->setObjectName(QStringLiteral("messagePersistencePool"));
     messagePersistencePool_->setMaxThreadCount(1);
+    // Accepting on the other device changes the account record before TIM
+    // necessarily reports it. Background checks must not rebuild unchanged UI.
+    auto* friendRefresh = new QTimer(this);
+    friendRefresh->setObjectName("acceptedFriendRefresh");
+    friendRefresh->setInterval(30000);
+    connect(this, &RemoteIMApplication::connectionChanged, friendRefresh, [friendRefresh](bool connected) {
+        if (connected) friendRefresh->start();
+        else friendRefresh->stop();
+    });
+    connect(friendRefresh, &QTimer::timeout, this, [this] {
+        if (connectionReady() && accountFriendOperations_.list) refreshFriendList(true);
+    });
     typingHeartbeat_ = new QTimer(this);
     typingHeartbeat_->setInterval(3000);
     typingIdle_ = new QTimer(this);
@@ -2148,19 +2160,30 @@ void RemoteIMApplication::requestFriendById(const QString& userId,
     });
 }
 
-void RemoteIMApplication::refreshFriendList() {
+void RemoteIMApplication::refreshFriendList(bool changesOnly) {
     if (accountFriendOperations_.list) {
         QPointer<RemoteIMApplication> self(this);
         const auto generation = connectionGeneration_;
-        accountFriendOperations_.list([self, generation](const QList<AccountFriend>& friends,
-                                             const QString& error) {
+        const auto revision = ++friendListRevision_;
+        accountFriendOperations_.list([self, generation, revision, changesOnly](
+                const QList<AccountFriend>& friends, const QString& error) {
             if (!self) return;
-            if (!error.isEmpty()) {
-                emit self->errorMessage(QStringLiteral("好友列表加载失败：%1").arg(error));
-                return;
-            }
-            QMetaObject::invokeMethod(self, [self, generation, friends] {
-                if (!self || self->connectionGeneration_ != generation) return;
+            QMetaObject::invokeMethod(self, [self, generation, revision, friends, error, changesOnly] {
+                if (!self || self->connectionGeneration_ != generation || self->friendListRevision_ != revision) return;
+                if (!error.isEmpty()) {
+                    if (!changesOnly) emit self->errorMessage(QStringLiteral("好友列表加载失败：%1").arg(error));
+                    return;
+                }
+                if (changesOnly && self->acceptedFriendsLoaded_ && friends.size() == self->acceptedFriendIds_.size()) {
+                    bool unchanged = true;
+                    for (const auto& peer : friends) {
+                        if (peer.accountId.isEmpty() || peer.accountId != self->friendAccountByImId_.value(peer.imUserId)) {
+                            unchanged = false;
+                            break;
+                        }
+                    }
+                    if (unchanged) return;
+                }
                 self->acceptedFriendsLoaded_ = true;
                 self->acceptedFriendIds_.clear();
                 self->friendAccountByImId_.clear();
@@ -2290,11 +2313,13 @@ void RemoteIMApplication::deleteContact(const QString& userId) {
             [self, cleanUserId](bool ok, const QString& error) {
             if (!self) return;
             if (!ok) { emit self->errorMessage(error); return; }
+            ++self->friendListRevision_; // A list fetched before removal cannot restore the friend.
             self->acceptedFriendIds_.remove(cleanUserId);
             self->friendAccountByImId_.remove(cleanUserId);
             self->friendDisplayByImId_.remove(cleanUserId);
-            // 本地会话和历史不属于好友关系，删除好友时保留。
-            emit self->stateChanged();
+            // 保留本地私聊历史，但立即关闭好友会话窗口并丢弃目录缓存。
+            emit self->acceptedFriendsChanged();
+            if (self) emit self->stateChanged();
         });
         return;
     }

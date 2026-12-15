@@ -8,7 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMessageBox>
+#include <QSignalBlocker>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
@@ -37,11 +37,7 @@ public:
         title->setObjectName("friendTitle");
         header->addWidget(title, 1);
         refresh_ = new QPushButton(tr("刷新"), this);
-        share_ = new QPushButton(tr("共享我的会话"), this);
-        share_->setEnabled(false);
-        share_->setObjectName("friendSessionShare");
         header->addWidget(refresh_);
-        header->addWidget(share_);
         layout->addLayout(header);
         auto* content = new QHBoxLayout;
         list_ = new QListWidget(this);
@@ -89,21 +85,7 @@ public:
         connect(&sync, &QObject::destroyed, this, &QDialog::reject);
         connect(&app_, &RemoteIMApplication::connectionChanged, this, &QDialog::reject);
         connect(&app_, &RemoteIMApplication::acceptedFriendsChanged, this, [this] { if (!valid()) reject(); });
-        connect(refresh_, &QPushButton::clicked, this, [this] { catalog("catalog"); });
-        connect(share_, &QPushButton::clicked, this, [this, name] {
-            if (sharing_) return catalog("revoke");
-            auto* prompt = new QMessageBox(QMessageBox::Question, tr("共享全部会话"),
-                tr("允许 %1 查看你所有已同步会话和今后新增会话的文字历史，并向在线电脑发送任务？"
-                   "任务将使用目标会话的权限，可能修改文件或消耗额度。你可以随时停止共享。").arg(name),
-                QMessageBox::Yes | QMessageBox::Cancel, this);
-            prompt->setAttribute(Qt::WA_DeleteOnClose);
-            prompt->setTextFormat(Qt::PlainText);
-            prompt->setDefaultButton(QMessageBox::Cancel);
-            connect(prompt, &QDialog::finished, this, [this](int result) {
-                if (result == QMessageBox::Yes && valid() && isVisible()) catalog("grant");
-            });
-            prompt->open();
-        });
+        connect(refresh_, &QPushButton::clicked, this, [this] { catalog(); });
         connect(list_, &QListWidget::currentRowChanged, this, [this](int row) {
             if (row < 0) return;
             if (!room_.isEmpty()) drafts_[room_] = edit_->text();
@@ -129,7 +111,15 @@ public:
             if (isVisible() && !busy_ && !reading_ && !room_.isEmpty()) read({});
         });
         timer->start(4000);
-        catalog("catalog");
+        // A friend can create their first session while this dialog is open.
+        // Refresh the directory without resetting the active history or draft.
+        auto* directory = new QTimer(this);
+        directory->setObjectName("friendCatalogTimer");
+        connect(directory, &QTimer::timeout, this, [this] {
+            if (isVisible() && !busy_) catalog();
+        });
+        directory->start(15000);
+        catalog();
     }
 
 private:
@@ -142,8 +132,7 @@ private:
         edit_->setEnabled(ready);
         send_->setEnabled(ready && !edit_->text().trimmed().isEmpty());
         list_->setEnabled(!busy_);
-        refresh_->setEnabled(!busy_);
-        share_->setEnabled(!busy_ && loaded_);
+        refresh_->setEnabled(!busy_ && !listing_);
     }
     void clearRooms() {
         ++revision_;
@@ -158,31 +147,41 @@ private:
         rooms_ = {};
         older_->hide();
     }
-    void catalog(const QString& action) {
+    void catalog() {
         if (!valid()) return reject();
-        const auto selected = room_;
-        clearRooms();
-        busy_ = true;
+        if (listing_ || busy_) return;
+        listing_ = true;
         updateInput();
-        status_->setText(tr("正在读取会话…"));
-        sync_->friendRequest(peer_, {{"action",action}},
-            [this,guard=QPointer(this),selected](const QJsonObject& result,const QString& error) {
+        if (rooms_.isEmpty()) status_->setText(tr("正在读取会话…"));
+        sync_->friendRequest(peer_, {{"action","catalog"}},
+            [this,guard=QPointer(this)](const QJsonObject& result,const QString& error) {
                 if (!guard || !valid()) return;
-                busy_ = false;
-                loaded_ = error.isEmpty();
-                sharing_ = result["sharing"].toBool();
-                share_->setText(sharing_ ? tr("停止共享我的会话") : tr("共享我的会话"));
-                rooms_ = result["sessions"].toArray();
-                int index = 0;
-                for (const auto& value : std::as_const(rooms_)) {
-                    const auto r = value.toObject();
-                    if (r["room"].toString() == selected) index = list_->count();
-                    list_->addItem(r["device"].toString() + " · " + r["title"].toString());
-                }
-                status_->setText(!error.isEmpty() ? error : result["allowed"].toBool()
-                    ? tr("好友暂无同步会话") : tr("好友尚未向你共享会话"));
+                listing_ = false;
                 updateInput();
-                if (!rooms_.isEmpty()) list_->setCurrentRow(index);
+                if (busy_) return;
+                const auto rows = result["sessions"].toArray();
+                if (!error.isEmpty() || rows.isEmpty()) {
+                    clearRooms();
+                    status_->setText(error.isEmpty() ? tr("好友暂无同步会话") : error);
+                    return updateInput();
+                }
+                int selected = -1;
+                {
+                    const QSignalBlocker block(list_);
+                    const auto scroll = list_->verticalScrollBar()->value();
+                    list_->clear();
+                    rooms_ = rows;
+                    for (const auto& value : rows) {
+                        const auto row = value.toObject();
+                        if (row["room"].toString() == room_) selected = list_->count();
+                        const auto title = row["title"].toString().trimmed();
+                        list_->addItem(row["device"].toString() + " · " + (title.isEmpty() ? tr("新对话") : title));
+                    }
+                    if (selected >= 0) list_->setCurrentRow(selected);
+                    list_->verticalScrollBar()->setValue(scroll);
+                }
+                if (selected < 0) list_->setCurrentRow(0);
+                else if (!reading_) read({});
             });
     }
     void read(const QString& before) {
@@ -202,7 +201,7 @@ private:
                 const bool available = result["writable"].toBool(rooms_.at(list_->currentRow()).toObject()["writable"].toBool());
                 writable_ = available && !result["busy"].toBool();
                 if (!busy_) status_->setText(!available ? tr("只读 · 目标设备离线或不支持接收")
-                    : writable_ ? tr("发给该会话的消息将在好友设备上执行") : tr("会话正在执行任务"));
+                    : writable_ ? tr("消息将在好友设备上执行") : tr("会话正在执行任务"));
                 if (!before.isEmpty() || messages_.isEmpty()) before_ = result["before"].toString();
                 older_->setVisible(!before_.isEmpty());
                 older_->setEnabled(true);
@@ -224,7 +223,11 @@ private:
             });
     }
     void finishSend(const QString& notice, bool accepted = false) {
-        if (accepted) edit_->clear();
+        if (accepted) {
+            edit_->clear();
+            drafts_.remove(room_);
+            read({});
+        }
         busy_ = false;
         status_->setText(notice);
         updateInput();
@@ -239,7 +242,7 @@ private:
         older_->setEnabled(false);
         updateInput();
         const auto digest = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex());
-        status_->setText(tr("正在确认会话权限…"));
+        status_->setText(tr("正在发送…"));
         sync_->friendRequest(peer_, {{"action","prepare"},{"room",room_},{"sha256",digest}},
             [this,guard=QPointer(this),text](const QJsonObject& result,const QString& error) {
                 if (!guard || !valid()) return;
@@ -272,12 +275,12 @@ private:
     QPointer<DesktopSessionSyncCoordinator> sync_;
     const QString peer_;
     const quint64 generation_;
-    QPushButton *refresh_, *share_, *older_, *send_;
+    QPushButton *refresh_, *older_, *send_;
     QLineEdit* edit_;
     QPlainTextEdit* history_;
     QListWidget* list_;
     QLabel* status_;
-    bool sharing_ = false, loaded_ = false, busy_ = false, writable_ = false, reading_ = false;
+    bool listing_ = false, busy_ = false, writable_ = false, reading_ = false;
     quint64 revision_ = 0;
     QString room_, before_;
     QJsonArray rooms_;

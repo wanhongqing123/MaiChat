@@ -460,7 +460,7 @@ test('WebSocket refreshes its bearer without dropping the device connection', as
   }
 });
 
-test('friend access is directional, revocable and bound to one IM input and login', async () => {
+test('accepted friends can immediately exchange session inputs, removing and re-adding invalidates tickets', async () => {
   const { openStore } = require('./store');
   const { createFriendService } = require('./friends');
   const accounts = openStore(':memory:');
@@ -495,18 +495,19 @@ test('friend access is directional, revocable and bound to one IM input and logi
     const sessions = ['first','second'].map((id,i)=>({id,title:'Conversation '+i,updated_at:now()-i}));
     for (const c of clients) {
       const presence = await c.request('start','presence',{device_id:'desktop',name:'Desk',
-        sessions:c===a?sessions:[],friend_input:true});
+        sessions:c===a?sessions:[{id:'other',title:'Other conversation',updated_at:now()}],friend_input:true});
       assert.equal(presence.body.friend_sessions,true);
     }
     const posted = await a.request('write','publish',{session_id:'first',messages:[
       {id:'msg1',role:'assistant',parts:[{kind:'text',text:'display'},{kind:'tool',input:'private'}]},
       {id:'msg2',role:'system',parts:[{kind:'text',text:'private'}]}],permissions:[{id:'private'}]});
     assert.equal(posted.status,200);
-    assert.deepEqual((await op(b,'catalog')).body.sessions,[]);
-    assert.equal((await op(e,'grant')).status,404);
-    assert.equal((await op(a,'grant')).body.sharing,true);
-    assert.equal((await op(a,'catalog')).body.allowed,false);
-    assert.equal((await b.request('own','catalog')).body.sessions.length,0);
+    assert.equal((await op(e,'catalog')).status,404);
+    const reverse = (await op(a,'catalog')).body.sessions[0];
+    assert.equal(reverse.title,'Other conversation');
+    assert.equal((await op(a,'grant')).status,400);
+    assert.equal((await op(a,'revoke')).status,400);
+    assert.deepEqual((await b.request('own','catalog')).body.sessions.map(s=>s.id),['other']);
     const catalog = (await op(b,'catalog')).body;
     assert.equal(catalog.sessions.length,2);
     const {room,writable} = catalog.sessions[0];
@@ -518,6 +519,11 @@ test('friend access is directional, revocable and bound to one IM input and logi
     assert.ok(!JSON.stringify(history).includes('private'));
     assert.equal((await op(e,'history',{room})).status,404);
     const sha256 = 'd'.repeat(64);
+    const reverseTicket = (await op(a,'prepare',{room:reverse.room,sha256})).body.ticket;
+    const reverseInput = {ticket:reverseTicket, room:reverse.room, sha256};
+    assert.equal((await op(b,'claim',reverseInput)).body.session_id,'other');
+    assert.equal((await op(b,'receipt',{...reverseInput,accepted:true})).status,200);
+    assert.equal((await op(a,'result',reverseInput)).body.state,'accepted');
     const prepare = async () => (await op(b,'prepare',{room,sha256})).body.ticket;
     const ticket = await prepare();
     const input = {room,ticket,sha256};
@@ -529,9 +535,11 @@ test('friend access is directional, revocable and bound to one IM input and logi
     assert.equal((await op(a,'receipt',{...input,accepted:true})).status,200);
     assert.equal((await op(b,'result',input)).body.state,'accepted');
     const pending = await prepare();
-    await op(a,'revoke');
+    assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
+    assert.equal((await op(a,'claim',{...input,ticket:pending})).status,404);
+    assert.equal((await op(b,'catalog')).status,404);
     assert.equal((await op(b,'history',{room})).status,404);
-    await op(a,'grant');
+    add();
     assert.equal((await op(a,'claim',{...input,ticket:pending})).status,404);
     const newRoom = (await op(b,'catalog')).body.sessions[0].room;
     assert.notEqual(newRoom,room);
@@ -540,7 +548,7 @@ test('friend access is directional, revocable and bound to one IM input and logi
     assert.equal((await op(a,'claim',{room:newRoom,sha256,ticket:fresh})).status,409);
     assert.equal(friends.handle('POST','/v1/friends/remove',{account:'bobAccount'},{user_id:'alice'}).statusCode,200);
     add();
-    assert.equal((await op(b,'catalog')).body.allowed,false);
+    assert.equal((await op(b,'catalog')).body.sessions.length,2);
   } finally {
     await Promise.all(clients.map(c => {const closed=once(c.socket,'close');c.socket.terminate();return closed;}));
     await new Promise(resolve => server.close(resolve));

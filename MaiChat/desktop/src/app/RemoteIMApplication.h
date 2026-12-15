@@ -186,7 +186,7 @@ public:
     QString maiChatAccountForImId(const QString& imUserId) const {
         return friendAccountByImId_.value(imUserId);
     }
-    void refreshFriendList();
+    void refreshFriendList(bool changesOnly = false);
     void friendRequests(RemoteIMFriendRequestsCompletion completion);
     void decideFriendRequest(const QString& userId, bool accept, RemoteIMCompletion completion);
     void deleteContact(const QString& userId);
@@ -328,6 +328,7 @@ private:
     std::function<QJsonObject(const QJsonObject&)> passwordChangeHandler_;
     QSet<QString> acceptedFriendIds_;
     bool acceptedFriendsLoaded_ = false;
+    quint64 friendListRevision_ = 0;
     QHash<QString, QString> friendAccountByImId_;
     QHash<QString, QString> friendDisplayByImId_;
     QHash<QString, QString> requestIdByImId_;

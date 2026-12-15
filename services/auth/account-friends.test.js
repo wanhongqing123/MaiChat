@@ -260,27 +260,32 @@ test('manual test ID is not bound if an unrelated Tencent IM account already exi
   setup.db.close();
 });
 
-test('session grants use accepted friends and the bearer owner, not a claimed account', async () => {
+test('accepted friends immediately share a session epoch; requests and nonfriends have none', async () => {
   const setup = fixture();
   try {
     const alice = await phoneAccount(setup,'13900000001');
     const bob = await phoneAccount(setup,'13900000002');
-    const access = (user,peer,action,extra={}) => setup.call('POST','/v1/friends/session-access',
-      {action,peer_im_id:peer.user.im_user_id,...extra},user.access_token);
-    assert.equal((await access(alice,bob,'grant')).statusCode,404);
-    const req = await setup.call('POST','/v1/friends/requests',{account:bob.user.id},alice.access_token);
-    assert.equal((await access(bob,alice,'grant')).statusCode,404);
-    assert.equal((await setup.call('POST',`/v1/friends/requests/${req.body.request_id}/accept`,{},
-      bob.access_token)).statusCode,200);
-    assert.equal((await access(alice,bob,'grant',{owner:bob.user.id})).statusCode,400);
-    const granted = await access(alice,bob,'grant');
-    assert.equal(granted.statusCode,200);
-    assert.equal(granted.body.account,alice.user.id);
-    assert.ok(granted.body.outgoing);
-    const read = await access(bob,alice,'status');
-    assert.equal(read.body.incoming,granted.body.outgoing);
-    assert.equal(read.body.outgoing,null);
-    assert.equal((await access(alice,bob,'revoke')).body.outgoing,null);
-    assert.equal((await access(bob,alice,'status')).body.incoming,null);
+    const access = (user,peer,extra={}) => setup.call('POST','/v1/friends/session-access',
+      {action:'status',peer_im_id:peer.user.im_user_id,...extra},user.access_token);
+    assert.equal((await access(alice,bob)).statusCode,404);
+    const connect = async () => {
+      const req = await setup.call('POST','/v1/friends/requests',{account:bob.user.id},alice.access_token);
+      assert.equal((await access(bob,alice)).statusCode,404);
+      assert.equal((await access(alice,bob)).statusCode,404);
+      assert.equal((await setup.call('POST',`/v1/friends/requests/${req.body.request_id}/accept`,{},
+        bob.access_token)).statusCode,200);
+    };
+    await connect();
+    assert.equal((await access(alice,bob,{owner:bob.user.id})).statusCode,400);
+    assert.equal((await access(alice,bob,{action:'grant'})).statusCode,400);
+    const relation = (await access(alice,bob)).body;
+    assert.equal(relation.account,alice.user.id);
+    assert.equal(relation.peer,bob.user.id);
+    assert.ok(relation.friendship);
+    assert.equal((await access(bob,alice)).body.friendship,relation.friendship);
+    assert.equal((await setup.call('POST','/v1/friends/remove',{account:bob.user.id},alice.access_token)).statusCode,200);
+    assert.equal((await access(bob,alice)).statusCode,404);
+    await connect();
+    assert.notEqual((await access(alice,bob)).body.friendship,relation.friendship);
   } finally { setup.db.close(); }
 });
