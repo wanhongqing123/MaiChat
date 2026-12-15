@@ -710,7 +710,7 @@ final class AIMobileHostToolProvider {
                       ), FileManager.default.fileExists(atPath: local.path) {
                 input = local.path
             } else {
-                return .failure(code: "not_found", message: "provide an accessible video file or HTTP(S) URL")
+                return .failure(code: "not_found", message: "provide an accessible video file or HTTP, HTTPS, RTSP, RTMP, UDP or FTP URL without credentials")
             }
             appState.agentVideoPresentation = MaiFfplayPresentation(
                 path: input, startSeconds: startSeconds)

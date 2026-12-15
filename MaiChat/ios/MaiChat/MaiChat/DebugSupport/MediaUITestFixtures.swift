@@ -184,7 +184,7 @@ struct MaiFfplayAgentDockUITestRoot: View {
         AIMobileHostToolProvider.shared.appState = appState
         #if targetEnvironment(simulator)
         // Exercise the real tool and player with a disposable playlist or a
-        // direct stream. The test runner owns the workspace and HTTP server.
+        // direct stream. The test runner owns the workspace and stream source.
         if let path = ProcessInfo.processInfo.environment["MAICHAT_FFPLAY_TEST_INPUT"] {
             let workspace = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ffplay-agent-dock-test", isDirectory: true)
@@ -195,6 +195,22 @@ struct MaiFfplayAgentDockUITestRoot: View {
             let result = await AIMobileHostToolProvider.shared.execute(
                 name: "maichat_play_video", argumentsJSON: String(decoding: data, as: UTF8.self))
             commandResult = result.errorCode == nil ? "Agent 已打开视频" : "Agent 打开失败"
+            // A simulator test can request close while the source is still
+            // streaming (or waiting for packets). Observe actual teardown.
+            if result.errorCode == nil, ProcessInfo.processInfo.arguments.contains("--ffplay-test-close") {
+                let signal = workspace.appendingPathComponent("close")
+                while !Task.isCancelled && !FileManager.default.fileExists(atPath: signal.path) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                await command(#"{"action":"close"}"#)
+                while !Task.isCancelled && MaiFfplayMobilePlayer.active != nil {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if appState.agentVideoPresentation == nil {
+                    NSLog("[FFplayTest] closed")
+                }
+            }
             return
         }
         #endif

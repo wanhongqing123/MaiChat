@@ -1286,7 +1286,8 @@ void registerMaiChatHostTools(MaiToolRegistry& tools,
     // 创作中心打开视频时播放器固定在上半屏，下半屏继续输入自然语言控制当前视频。
     add("maichat_play_video",
 #if defined(MAICHAT_MOBILE_IOS)
-        "Open a workspace video or HTTP/HTTPS stream in MaiChat's FFplay/Graphics player. "
+        "Open a workspace video or HTTP, HTTPS, RTSP, RTMP, UDP or anonymous FTP URL in MaiChat's FFplay/Graphics player. "
+        "Omit credentials. For UDP specify the receive port (udp://@:port). Omit start_seconds for live streams. "
         "Pass a direct URL as path to stream HLS (m3u8) without downloading the full video first. "
         "Local m3u8 playlists can also reference HTTP and HTTPS streams. "
 #else

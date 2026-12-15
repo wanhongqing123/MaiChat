@@ -145,24 +145,39 @@ extern "C" bool maiGraphicsPresenterSetHlgOutput(uint64_t, bool enabled,
 }
 
 int main() {
-    // Web input must not grant file access. Local playlists still need
-    // relative file reads, and a subsequent MP4 must use its original path.
-    for (const char* path : {"http://example.invalid/live.m3u8", "https://example.invalid/v.m3u8?a=1",
-                             "/tmp/maichat-fixture.M3U8", "/tmp/ordinary.mp4"}) {
+    // Direct streams use only their transports, local playlists allow
+    // relative file reads, and a subsequent MP4 gets no extra options.
+    struct InputCase {
+        const char* path;
+        const char* protocols;
+    };
+    const InputCase cases[] = {
+        {"http://example.invalid/live.m3u8", "crypto,data,http,https,tls,tcp"},
+        {"https://example.invalid/v.m3u8?a=1", "crypto,data,http,https,tls,tcp"},
+        {"rtsp://example.invalid/camera", "rtsp,rtp,tcp,udp"},
+        {"rtmp://example.invalid/live/key", "rtmp,tcp"},
+        {"udp://0.0.0.0:9000", "udp"},
+        {"ftp://example.invalid/video.mp4", "ftp,tcp"},
+        {"/tmp/maichat-fixture.M3U8", "file,crypto,data,http,https,tls,tcp"},
+        {"/tmp/ordinary.mp4", nullptr},
+    };
+    for (const auto& [path, protocols] : cases) {
         reset(Scenario::SoftwareRgbaOnly);
         auto* playback = maiFfplayIosStart(1, path);
         if (!playback || !waitFor([&] { return maiFfplayIosHasFinished(playback) == 1; }))
             return failed("input did not finish");
         maiFfplayIosStop(playback);
-        const bool regular = std::strstr(path, ".mp4") != nullptr;
         std::vector<std::string> expected{"ffplay"};
-        if (!regular) {
+        if (protocols) {
             expected.emplace_back("-protocol_whitelist");
-            expected.emplace_back(path[0] == '/' ? "file,crypto,data,http,https,tls,tcp" :
-                                                    "crypto,data,http,https,tls,tcp");
+            expected.emplace_back(protocols);
+            if (std::strncmp(path, "rtsp://", 7) == 0) {
+                expected.emplace_back("-rtsp_flags");
+                expected.emplace_back("prefer_tcp");
+            }
         }
         expected.emplace_back(path);
-        if (inputArguments != expected || probeRuns != (regular ? 1 : 0))
+        if (inputArguments != expected || probeRuns != (protocols ? 0 : 1))
             return failed("unexpected input policy or redundant network probe");
     }
     reset(Scenario::NativeZeroFrames);

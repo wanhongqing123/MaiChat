@@ -35,6 +35,8 @@
 	<string>仅在你选择系统音乐库歌曲时访问并播放 Apple Music 曲库中的已下载或云端歌曲。</string>
 	<key>NSContactsUsageDescription</key>
 	<string>仅在你要求创作中心使用系统通讯录时访问联系人。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于播放你选择的局域网摄像头、直播源和媒体服务器中的视频。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>仅在你要求创作中心使用当前位置时访问定位信息。</string>
 	<key>NSMicrophoneUsageDescription</key>

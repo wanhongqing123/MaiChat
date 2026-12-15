@@ -50,16 +50,23 @@ final class MaiPlayerOrientation {
     }
 }
 
-// Only the two web schemes are valid remote playback inputs. Do not
-// reinterpret a workspace path as a URL or expose URL credentials in the UI.
+// Accept playback endpoints only. Transport protocols such as tcp and tls
+// are internal to FFplay. Never put URL credentials in the presentation.
 enum MaiFfplayStream {
     static func url(_ value: String) -> URL? {
         guard !value.contains("\u{0}"), !value.contains("\\"),
               var parts = URLComponents(string: value),
-              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = parts.host, !host.isEmpty,
-              parts.user == nil, parts.password == nil,
+              let scheme = parts.scheme?.lowercased(),
+              ["http", "https", "rtsp", "rtmp", "udp", "ftp"].contains(scheme),
+              parts.password == nil,
               parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        if scheme == "udp" {
+            // Accept common listener forms udp://@:port and udp://@group:port.
+            guard parts.port != nil else { return nil }
+            if parts.user == "" { parts.user = nil }
+            if parts.host == "" { parts.host = "0.0.0.0" }
+        }
+        guard let host = parts.host, !host.isEmpty, parts.user == nil else { return nil }
         parts.scheme = scheme
         parts.fragment = nil
         return parts.url
@@ -500,6 +507,7 @@ private final class MaiVideoSeekTrack: UIControl {
 @MainActor
 final class MaiFfplayVideoController: UIViewController {
     private let path: String
+    private let streamURL: URL?
     private let vod: MaiCloudVodSession?
     private let startSeconds: Double
     private let embeddedInMediaPager: Bool
@@ -524,6 +532,7 @@ final class MaiFfplayVideoController: UIViewController {
     private var playbackSpeed = 1.0
     private var saving = false
     private var didReportPlaybackReady = false
+    private var isLive = false
     private var controlViews: [UIView] = []
     private var controlsVisible = true
     private var controlsPlaying = true
@@ -540,6 +549,7 @@ final class MaiFfplayVideoController: UIViewController {
          embeddedInMediaPager: Bool = false,
          close: @escaping () -> Void) {
         self.path = path
+        streamURL = MaiFfplayStream.url(path)
         self.vod = vod
         self.startSeconds = startSeconds
         playbackSpeed = initialSpeed
@@ -561,7 +571,7 @@ final class MaiFfplayVideoController: UIViewController {
         metalView.isAccessibilityElement = true
         metalView.accessibilityTraits = .image
         metalView.accessibilityLabel = "视频画面"
-        metalView.accessibilityValue = MaiFfplayStream.url(path)?.lastPathComponent ?? URL(fileURLWithPath: path).lastPathComponent
+        metalView.accessibilityValue = streamURL?.lastPathComponent ?? URL(fileURLWithPath: path).lastPathComponent
         metalView.accessibilityIdentifier = "ffplay-video-surface"
         metalView.videoPath = path
         metalView.configureInitialSpeed(playbackSpeed)
@@ -643,7 +653,7 @@ final class MaiFfplayVideoController: UIViewController {
                                       identifier: "ffplay-copy-path", action: #selector(copyPathTapped))
         // These actions require a local media file. A network stream
         // has no complete file to save or share.
-        if vod != nil || MaiFfplayStream.url(path) != nil {
+        if vod != nil || streamURL != nil {
             shareButton.isHidden = true
             saveButton.isHidden = true
             copyButton.isHidden = true
@@ -815,7 +825,23 @@ final class MaiFfplayVideoController: UIViewController {
             onPlaybackReady?()
             revealControls()
         }
-        guard let status = metalView.playbackStatus(), status.duration_us > 0 else { return }
+        guard let status = metalView.playbackStatus() else { return }
+        // Live inputs may never publish a duration. Keep pause and close
+        // usable without offering a timeline or rate changes that need seek.
+        let live = status.duration_us <= 0 && metalView.hasFirstFrame && streamURL != nil
+        if live != isLive {
+            isLive = live
+            seekTrack.isHidden = live
+            speedChoices.isHidden = true
+            speedButton.isHidden = live
+            if live { timeLabel.text = "直播" }
+        }
+        if live {
+            playing = status.paused == 0
+            refreshPlayButton()
+            return
+        }
+        guard status.duration_us > 0 else { return }
         // 手指松开后，云盘读取/解码尚未完成时沿用共享核心发布的目标反馈。
         // 等本次新队列时钟生效再跟随真实进度，避免旧时钟把滑块拉回去。
         let position = min(max(status.seeking != 0 ? status.seek_target_us : status.position_us, 0),
@@ -892,6 +918,7 @@ final class MaiFfplayVideoController: UIViewController {
     }
 
     func seekPercent(_ fraction: Double) -> Bool {
+        guard !isLive else { return false }
         let accepted = metalView.seekPercent(fraction)
         if accepted { revealControls() }
         return accepted
@@ -920,6 +947,7 @@ final class MaiFfplayVideoController: UIViewController {
     }
 
     func setSpeed(_ speed: Double) -> Bool {
+        guard !isLive else { return false }
         if speed != playbackSpeed { clearScrubPreview() }
         guard metalView.setSpeed(speed) else { return false }
         playbackSpeed = speed

@@ -105,6 +105,17 @@ bool isWebInput(const std::string& input) {
            !strncasecmp(input.c_str(), "https://", 8);
 }
 
+// Limit nested protocols to the transports used by the selected input.
+// RTSP is a demuxer and negotiates RTP over TCP or UDP with the server.
+std::string streamProtocols(const std::string& input) {
+    if (isWebInput(input)) return "crypto,data,http,https,tls,tcp";
+    if (!strncasecmp(input.c_str(), "rtsp://", 7)) return "rtsp,rtp,tcp,udp";
+    if (!strncasecmp(input.c_str(), "rtmp://", 7)) return "rtmp,tcp";
+    if (!strncasecmp(input.c_str(), "udp://", 6)) return "udp";
+    if (!strncasecmp(input.c_str(), "ftp://", 6)) return "ftp,tcp";
+    return {};
+}
+
 bool isPlaylist(const std::string& path) {
     const char* extension = std::strrchr(path.c_str(), '.');
     return extension && (!strcasecmp(extension, ".m3u8") || !strcasecmp(extension, ".m3u"));
@@ -160,15 +171,22 @@ MaiFfplayIosSession* startSession(uint64_t viewId, const char* path,
             std::string input = session->path;
             // Avoid duplicate playlist fetches and the non-interruptible
             // local HDR probe. Network streams use the ordinary FFplay path.
-            const bool playlist = !session->vod && !isWebInput(input) && isPlaylist(input);
+            auto protocols = session->vod ? std::string{} : streamProtocols(input);
+            const bool playlist = !session->vod && input.find("://") == std::string::npos &&
+                                  isPlaylist(input);
             if (playlist) {
                 auto target = singleWebPlaylist(input);
-                if (!target.empty()) input = std::move(target);
+                if (!target.empty()) {
+                    input = std::move(target);
+                    protocols = streamProtocols(input);
+                } else {
+                    // Only a local playlist can reference local segments.
+                    protocols = "file,crypto,data,http,https,tls,tcp";
+                }
             }
-            const bool remote = !session->vod && isWebInput(input);
             const bool hdrProbed = session->vod
                 ? maiFfplayProbeHdrSourceFromHost(&session->host, &session->sourceInfo)
-                : (!playlist && !remote && input.find("://") == std::string::npos &&
+                : (!playlist && input.find("://") == std::string::npos &&
                    maiFfplayProbeHdrSource(input.c_str(), &session->sourceInfo));
             if (session->stopRequested) {
                 session->finished = true;
@@ -182,15 +200,20 @@ MaiFfplayIosSession* startSession(uint64_t viewId, const char* path,
                             session->host.present_native_frames,
                             session->sourceInfo.hlg, session->sourceInfo.has_ambient);
             }
-            if (remote || playlist) {
-                // Scope protocol access to this play. Only a local playlist
-                // needs file for relative segments. Keep TLS verification
-                // and demuxer extension checks at their normal defaults.
+            if (!protocols.empty()) {
                 char option[] = "-protocol_whitelist";
-                char localProtocols[] = "file,crypto,data,http,https,tls,tcp";
-                char remoteProtocols[] = "crypto,data,http,https,tls,tcp";
-                char* arguments[] = {name, option, remote ? remoteProtocols : localProtocols, &input[0]};
-                session->result = maiFfplayRunAtSpeed(&session->host, 4, arguments,
+                char rtspFlags[] = "-rtsp_flags";
+                char preferTcp[] = "prefer_tcp";
+                char* arguments[] = {name, option, &protocols[0], nullptr, nullptr, nullptr};
+                int count = 3;
+                // Prefer interleaved RTP, retaining UDP negotiation for cameras
+                // which reject TCP. Never pass RTSP options to other demuxers.
+                if (!strncasecmp(input.c_str(), "rtsp://", 7)) {
+                    arguments[count++] = rtspFlags;
+                    arguments[count++] = preferTcp;
+                }
+                arguments[count++] = &input[0];
+                session->result = maiFfplayRunAtSpeed(&session->host, count, arguments,
                                                        session->speed, session->startPositionUs);
             } else if (session->host.present_native_frames) {
                 char* arguments[] = {name, nativeRenderer, hardwareDecode,
