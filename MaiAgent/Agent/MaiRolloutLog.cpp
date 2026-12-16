@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <json.hpp>
+#include <openssl/evp.h>
 
 #include "MaiAppendFile.h"
 #include "MaiBlockingCheck.h"
@@ -108,7 +109,8 @@ bool hasMetadataIdentity(const Json& payload) {
     return true;
 }
 
-MaiResult<MaiRolloutRecord> decodeRecord(const std::string& bytes, std::uint64_t offset) {
+MaiResult<MaiRolloutRecord> decodeRecord(const std::string& bytes, std::uint64_t offset,
+                                         bool includePayload) {
     if (bytes.empty() || bytes.size() > kRecordBytesLimit || bytes.back() != '\n' ||
         bytes.find('\n') != bytes.size() - 1 || bytes.find('\r') != std::string::npos)
         return invalidSource("rollout record must end with exactly one LF");
@@ -143,7 +145,8 @@ MaiResult<MaiRolloutRecord> decodeRecord(const std::string& bytes, std::uint64_t
     }
     if (record.location.ordinal == std::numeric_limits<std::uint64_t>::max())
         return invalidSource("rollout ordinal has no representable next cursor");
-    record.payload = envelope["payload"].dump();
+    // 校验扫描只需外壳和序号。仅向读取或重放调用方交付记录时才重新序列化已验证的正文。
+    if (includePayload) record.payload = envelope["payload"].dump();
     return record;
 }
 
@@ -195,7 +198,7 @@ MaiResult<MaiRolloutCursor> scanRecords(const ReadChunk& read, MaiRolloutCursor 
             pending.append(chunk, begin, count);
             begin = finish;
             if (newline == std::string::npos) continue;
-            auto record = decodeRecord(pending, cursor.byteOffset);
+            auto record = decodeRecord(pending, cursor.byteOffset, static_cast<bool>(apply));
             if (!record) return record.error();
             if (record.value().location.ordinal < cursor.nextOrdinal)
                 return invalidSource("rollout ordinal is duplicated or regresses");
@@ -210,6 +213,22 @@ MaiResult<MaiRolloutCursor> scanRecords(const ReadChunk& read, MaiRolloutCursor 
     }
     if (!pending.empty()) return invalidSource("rollout has an incomplete trailing record");
     return cursor;
+}
+
+// 只缓存验证结果，不保存正文。摘要绑定验证规则版本、字节数和下一序号，
+// 使损坏或错配的索引不能改变追加位置。外壳校验规则变更时须升级版本。
+using Digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+std::string verificationDigest(EVP_MD_CTX* hash, MaiRolloutCursor cursor) {
+    Digest copy(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    const auto suffix = "mai-rollout-v1:" + std::to_string(cursor.byteOffset) + ":" +
+                        std::to_string(cursor.nextOrdinal);
+    unsigned char bytes[EVP_MAX_MD_SIZE];
+    unsigned int size = 0;
+    if (!hash || !copy || EVP_MD_CTX_copy_ex(copy.get(), hash) != 1 ||
+        EVP_DigestUpdate(copy.get(), suffix.data(), suffix.size()) != 1 ||
+        EVP_DigestFinal_ex(copy.get(), bytes, &size) != 1)
+        return {};
+    return {reinterpret_cast<const char*>(bytes), size};
 }
 
 class WriterLock {
@@ -243,6 +262,7 @@ struct MaiRolloutLog::State {
     mutable std::mutex mutex;
 
     MaiError refresh();
+    MaiError verifyJournal(Verification& verification);
 };
 
 MaiError MaiRolloutLog::State::refresh() {
@@ -257,6 +277,47 @@ MaiError MaiRolloutLog::State::refresh() {
     if (!scanned) return scanned.error();
     if (scanned.value().byteOffset == 0) return invalidSource("rollout has no session metadata");
     cursor = scanned.value();
+    return {};
+}
+
+MaiError MaiRolloutLog::State::verifyJournal(Verification& verification) {
+    const auto length = file->size();
+    if (!length) return length.error();
+    if (length.value() < kReadChunkBytes) {
+        verification = {};
+        return refresh();
+    }
+    Digest hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) {
+        verification = {};
+        return refresh();
+    }
+    // 和普通 open 共用同一文件句柄和写锁。命中时只解析新增记录，不能凭文件长度跳过校验。
+    const ReadChunk read = [&](std::uint64_t offset, std::uint64_t count, std::string& bytes) {
+        auto error = file->readAt(offset, count, bytes);
+        if (!error && hash && EVP_DigestUpdate(hash.get(), bytes.data(), bytes.size()) != 1)
+            hash.reset();
+        return error;
+    };
+    const auto cached = verification.cursor;
+    if (cached.byteOffset && cached.byteOffset <= length.value() && cached.nextOrdinal &&
+        verification.digest.size() == 32) {
+        std::string bytes;
+        for (std::uint64_t pos = 0; pos < cached.byteOffset; pos += bytes.size()) {
+            if (auto e = read(pos, std::min(kReadChunkBytes, cached.byteOffset - pos), bytes))
+                return e;
+            if (bytes.empty()) return invalidSource("rollout ended before its verified prefix");
+        }
+        if (verificationDigest(hash.get(), cached) == verification.digest) {
+            cursor = cached;
+            if (cursor.byteOffset == length.value()) return {};
+        } else if (hash && EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1)
+            hash.reset();
+    }
+    auto end = scanRecords(read, cursor, length.value());
+    if (!end) return end.error();
+    cursor = end.value();
+    verification = {cursor, verificationDigest(hash.get(), cursor)};
     return {};
 }
 
@@ -301,6 +362,11 @@ MaiResult<std::unique_ptr<MaiRolloutLog>> MaiRolloutLog::create(MaiFilePath path
 }
 
 MaiResult<std::unique_ptr<MaiRolloutLog>> MaiRolloutLog::open(MaiFilePath path) {
+    return openImpl(std::move(path), nullptr);
+}
+
+MaiResult<std::unique_ptr<MaiRolloutLog>> MaiRolloutLog::openImpl(MaiFilePath path,
+                                                                  Verification* verification) {
     maiAssertBlockingAllowed("MaiRolloutLog::open");
     // 先使用不创建文件的原生读入口；普通缺失路径在追加句柄打开之前就失败。
     // Windows 读句柄同时禁止末段重命名。父目录及 POSIX 外部替换仍由宿主约束。
@@ -316,7 +382,7 @@ MaiResult<std::unique_ptr<MaiRolloutLog>> MaiRolloutLog::open(MaiFilePath path) 
     state->file = std::move(file.value());
     WriterLock writer(*state->file);
     if (writer.error()) return writer.error();
-    const auto error = state->refresh();
+    const auto error = verification ? state->verifyJournal(*verification) : state->refresh();
     if (error) return error;
     writer.release();
     return std::unique_ptr<MaiRolloutLog>(new MaiRolloutLog(std::move(state)));
@@ -404,7 +470,7 @@ MaiResult<MaiRolloutRecord> MaiRolloutLog::readAt(const MaiFilePath& path, std::
         if (chunk.empty()) return invalidSource("rollout location extends past EOF");
         bytes += chunk;
     }
-    return decodeRecord(bytes, byteOffset);
+    return decodeRecord(bytes, byteOffset, true);
 }
 
 MaiResult<MaiRolloutCursor> MaiRolloutLog::replay(

@@ -173,7 +173,8 @@ MaiSqliteProjectionMutationOptions mutationOptions(sqlite3* db) {
     sqlite3_stmt* s = nullptr;
     if (sqlite3_prepare_v2(db,
                            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE "
-                           "'sqlite_%' AND name<>'mai_journal_cursor' ORDER BY name",
+                           "'sqlite_%' AND name NOT IN ('mai_journal_cursor',"
+                           "'mai_journal_verification') ORDER BY name",
                            -1, &s, nullptr) == SQLITE_OK) {
         while (sqlite3_step(s) == SQLITE_ROW) o.allowedTables.push_back(text(s, 0));
     }
@@ -466,8 +467,27 @@ MaiResult<std::unique_ptr<MaiSessionJournal>> MaiSessionJournal::open(sqlite3* d
     if (v == kSchemaVersion && !MaiFileSystem::exists(path))
         return {MaiErrorCode::InvalidInput,
                 "Formal projection has lost its authoritative commit log."};
+    // 独立于业务投影和重放游标的可丢弃缓存。旧索引、丢失的缓存和不完整的
+    // 重建一律走完整源验证；摘要不参与事务记录，不会从重放的业务变更中写入。
+    MaiRolloutLog::Verification verification;
+    sqlite3_stmt* previous = nullptr;
+    if (v == kSchemaVersion &&
+        sqlite3_prepare_v2(db,
+                           "SELECT byte_offset,next_ordinal,digest FROM "
+                           "mai_journal_verification WHERE id=1 AND length(digest)=32",
+                           -1, &previous, nullptr) == SQLITE_OK &&
+        sqlite3_step(previous) == SQLITE_ROW && sqlite3_column_type(previous, 2) == SQLITE_BLOB &&
+        sqlite3_column_blob(previous, 2) != nullptr) {
+        verification.cursor.byteOffset =
+            static_cast<std::uint64_t>(sqlite3_column_int64(previous, 0));
+        verification.cursor.nextOrdinal =
+            static_cast<std::uint64_t>(sqlite3_column_int64(previous, 1));
+        verification.digest.assign(static_cast<const char*>(sqlite3_column_blob(previous, 2)), 32);
+    }
+    sqlite3_finalize(previous);
+    const auto previousVerification = verification;
     MaiResult<std::unique_ptr<MaiRolloutLog>> log =
-        MaiFileSystem::exists(path) ? MaiRolloutLog::open(path)
+        MaiFileSystem::exists(path) ? MaiRolloutLog::openImpl(path, &verification)
                                     : MaiRolloutLog::create(path,
                                                             Json{{"id", "account-projection"},
                                                                  {"session_id", indexName},
@@ -477,6 +497,29 @@ MaiResult<std::unique_ptr<MaiSessionJournal>> MaiSessionJournal::open(sqlite3* d
     if (!log) return log.error();
     journal->mState->metadata = std::move(log.value());
     if (auto e = journal->readBarrier()) return e;
+    // 缓存失败不影响权威日志或游标。写事务仅在大日志首次校验或增长后发生。
+    if (!verification.digest.empty() &&
+        (verification.digest != previousVerification.digest ||
+         verification.cursor.nextOrdinal != previousVerification.cursor.nextOrdinal ||
+         verification.cursor.byteOffset != previousVerification.cursor.byteOffset) &&
+        !exec(db,
+              "CREATE TABLE IF NOT EXISTS mai_journal_verification("
+              "id INTEGER PRIMARY KEY CHECK(id=1),byte_offset INTEGER NOT NULL,"
+              "next_ordinal INTEGER NOT NULL,digest BLOB NOT NULL)")) {
+        sqlite3_stmt* update = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               "INSERT OR REPLACE INTO mai_journal_verification "
+                               "VALUES(1,?1,?2,?3)",
+                               -1, &update, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(update, 1,
+                               static_cast<sqlite3_int64>(verification.cursor.byteOffset));
+            sqlite3_bind_int64(update, 2,
+                               static_cast<sqlite3_int64>(verification.cursor.nextOrdinal));
+            sqlite3_bind_blob(update, 3, verification.digest.data(), 32, SQLITE_TRANSIENT);
+            sqlite3_step(update);
+        }
+        sqlite3_finalize(update);
+    }
     return journal;
 }
 MaiResult<MaiRolloutRecord> MaiSessionJournal::readFirstRecord(const MaiFilePath& path,

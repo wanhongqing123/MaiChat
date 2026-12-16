@@ -148,6 +148,63 @@ int nativeCount(const OwnedFixture& fixture, const char* sql) {
     sqlite3_close(db);
     return result;
 }
+void test_verified_journal_prefix_and_damaged_tail() {
+    OwnedFixture f;
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(f.db.toUtf8().c_str(), &db) == SQLITE_OK);
+    {
+        auto journal = MaiSessionJournal::open(db, f.root, "agent.db");
+        CHECK(journal);
+        if (!journal) return;
+        CHECK(!journal.value()->begin());
+        CHECK(sqlite3_exec(db,
+                           "INSERT INTO sessions(id,title) VALUES('large',hex(zeroblob(550000)))",
+                           nullptr, nullptr, nullptr) == SQLITE_OK);
+        CHECK(!journal.value()->commit());
+    }
+    sqlite3_close(db);
+    auto path = f.root.append(MaiFilePath::fromUtf8("sessions/.journal/agent.db.jsonl"));
+    {
+        auto opened = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(opened);
+        if (!opened) return;
+        CHECK(nativeCount(
+                  f, "SELECT count(*) FROM sqlite_master WHERE name='mai_journal_verification'") ==
+              1);
+        createOwnedSession(*opened.value());
+    }
+    // 已验证前缀后还有新事务。重开后追加不得重复分配旧序号。
+    {
+        auto reopened = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(reopened);
+        if (!reopened) return;
+        reopened.value()->putMessage("ses_owned", makeOwnedMessage("after restart"));
+        CHECK(!reopened.value()->lastWriteError());
+    }
+    CHECK(MaiRolloutLog::open(path));
+    // 缓存序号篡改不得改变追加游标；重新校验后需修复可丢弃的派生数据。
+    CHECK(sqlite3_open(f.db.toUtf8().c_str(), &db) == SQLITE_OK);
+    CHECK(sqlite3_exec(db, "UPDATE mai_journal_verification SET next_ordinal=90123", nullptr,
+                       nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+    CHECK(makeMaiSqliteStore(f.db.toUtf8()));
+    CHECK(nativeCount(f,
+                      "SELECT count(*) FROM mai_journal_verification v JOIN mai_journal_cursor c "
+                      "ON v.byte_offset=c.byte_offset AND v.next_ordinal=c.next_ordinal") == 1);
+    std::string valid;
+    CHECK(!MaiFileSystem::readFile(path, valid));
+    // 长度和最后一条记录都未改变时，中段损坏仍必须在打开时失败。
+    auto broken = valid;
+    broken[broken.size() / 2] = '\n';
+    CHECK(!MaiFileSystem::writeFile(path, broken));
+    CHECK(!makeMaiSqliteStore(f.db.toUtf8()));
+    CHECK(!MaiFileSystem::writeFile(path, valid + "{partial"));
+    CHECK(!makeMaiSqliteStore(f.db.toUtf8()));
+    CHECK(!MaiFileSystem::writeFile(path, valid.substr(0, valid.size() / 2)));
+    CHECK(!makeMaiSqliteStore(f.db.toUtf8()));
+    CHECK(!MaiFileSystem::writeFile(path, valid));
+    CHECK(makeMaiSqliteStore(f.db.toUtf8()));
+}
 void test_native_import_visibility_follows_committed_ledger() {
     OwnedFixture f;
     auto opened = makeMaiSqliteStore(f.db.toUtf8());
@@ -752,6 +809,7 @@ void test_current_factory_cannot_enable_legacy_import() {
 }
 }  // namespace
 int main() {
+    test_verified_journal_prefix_and_damaged_tail();
     test_current_startup_uses_its_own_journal();
     test_current_startup_preserves_existing_native_location();
     test_current_startup_does_not_resume_partial_legacy_publication();

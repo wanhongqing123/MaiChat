@@ -84,6 +84,15 @@ public:
         const std::function<MaiError(const MaiRolloutRecord&)>& apply) const;
 
 private:
+    friend class MaiSessionJournal;
+    // 仅正式投影可提供上次完整校验的派生摘要。写锁内重新核对源字节和游标，
+    // 不匹配则全量验证。成功时返回本次已验证的前缀，空摘要表示无需缓存。
+    struct Verification {
+        MaiRolloutCursor cursor;
+        std::string digest;
+    };
+    static MaiResult<std::unique_ptr<MaiRolloutLog>> openImpl(MaiFilePath path,
+                                                              Verification* verification);
     MaiResult<MaiRolloutLocation> appendInternal(const std::string& type,
                                                  const std::string& payload, MaiMillis timestamp,
                                                  bool durable);
