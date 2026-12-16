@@ -43,11 +43,21 @@ QString contextProgressStyle(int usedPercent) {
                           "QProgressBar::chunk{background:%1;border-radius:2px;}").arg(fill);
 }
 
+int headerHeight() { return UiZoom::s(54); }
+
+QWidget* headerDivider(QWidget* parent, const QString& name) {
+    auto* line = new QFrame(parent);
+    line->setObjectName(name);
+    line->setFixedHeight(UiZoom::s(1));
+    UiPalette::setStyleSheet(line, QStringLiteral("background:#dedede;border:0;"));
+    return line;
+}
+
 QHBoxLayout* header(QWidget* head) {
     UiZoom::setStyle(head,
                      QStringLiteral("QWidget#%1{background:#ffffff;border-bottom:1px solid #dedede;}").arg(head->objectName()));
     auto* headRow = new QHBoxLayout(head);
-    head->setFixedHeight(UiZoom::s(54));
+    head->setFixedHeight(headerHeight());
     headRow->setContentsMargins(UiZoom::s(16), UiZoom::s(8), UiZoom::s(16), UiZoom::s(8));
     headRow->setSpacing(UiZoom::s(8));
     return headRow;

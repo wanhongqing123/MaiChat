@@ -157,6 +157,7 @@
 #include "ui/RemoteDesktopViewPanel.h"
 #include "ui/SharingIndicatorBar.h"
 #include "ui/ConversationActivityLine.h"
+#include "ui/CreatorSurface.h"
 #include "ui/UiZoom.h"
 
 #include <QFile>
@@ -8231,12 +8232,19 @@ void MainWindow::applyScaledFixedGeometry() {
     toolbar->setFixedHeight(UiZoom::s(44) - 1);
     toolbar->layout()->setContentsMargins(0, 0, UiZoom::s(16), 0);
   }
-  for (auto* header : findChildren<QWidget*>(QStringLiteral("agentHeader")))
-    header->setFixedHeight(UiZoom::s(54));
-  for (auto* header : findChildren<QWidget*>(QStringLiteral("remoteAgentHeader")))
-    header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
-  for (auto* divider : findChildren<QWidget*>(QStringLiteral("remoteAgentHeaderDivider")))
-    divider->setFixedHeight(qMax(1, UiZoom::s(1)));
+  // Both pages can stay alive across zoom changes. Scale even hidden headers
+  // so switching devices cannot shift the divider by a pixel.
+  const int headerHeight = CreatorSurface::headerHeight();
+  const int lineHeight = UiZoom::s(1);
+  for (const char* name : {"agentHeader", "conversationSourceHeader"})
+    for (auto* header : findChildren<QWidget*>(QString::fromLatin1(name)))
+      header->setFixedHeight(headerHeight);
+  for (const char* name : {"remoteAgentHeader", "agentSessionToolbar"})
+    for (auto* header : findChildren<QWidget*>(QString::fromLatin1(name)))
+      header->setFixedHeight(headerHeight - lineHeight);
+  for (const char* name : {"remoteAgentHeaderDivider", "agentSessionHeaderDivider"})
+    for (auto* divider : findChildren<QWidget*>(QString::fromLatin1(name)))
+      divider->setFixedHeight(lineHeight);
 #ifdef Q_OS_WIN
   for (const char* name : {"profileHeader", "settingsHeader"}) {
     if (auto* header = findChild<QWidget*>(QString::fromLatin1(name))) {

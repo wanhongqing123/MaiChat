@@ -20,6 +20,7 @@
 #include <QHBoxLayout>
 
 #include "agent/AgentController.h"
+#include "ui/CreatorSurface.h"
 #include "ui/UiZoom.h"
 #include "ui/MessageContextMenu.h"
 #include "widgets/ActionPopup.h"
@@ -245,8 +246,15 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(0);
 
-    // The first device header owns creation and starts at the top of
-    // the sidebar. No separate title strip above the device groups.
+    // Keep the device groups below the conversation header on both pages.
+    // The toolbar stays empty and fixed while the list scrolls underneath.
+    auto* toolbar = new QWidget(this);
+    toolbar->setObjectName(QStringLiteral("agentSessionToolbar"));
+    auto* divider = CreatorSurface::headerDivider(this, QStringLiteral("agentSessionHeaderDivider"));
+    toolbar->setFixedHeight(CreatorSurface::headerHeight() - divider->height());
+    column->addWidget(toolbar);
+    column->addWidget(divider);
+
     // ---- 会话 ----
     runtime_->list = new QListWidget(this);
     runtime_->list->setObjectName(QStringLiteral("agentSessionEntries"));

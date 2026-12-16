@@ -66,6 +66,7 @@
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ConversationActivityLine.h"
+#include "ui/CreatorSurface.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "agent/DesktopSessionAttachments.h"
@@ -588,7 +589,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     layout->setSpacing(0);
     auto* header = new QWidget(this);
     header->setObjectName(QStringLiteral("remoteAgentHeader"));
-    header->setFixedHeight(UiZoom::s(54) - qMax(1, UiZoom::s(1)));
+    auto* divider = CreatorSurface::headerDivider(this, QStringLiteral("remoteAgentHeaderDivider"));
+    header->setFixedHeight(CreatorSurface::headerHeight() - divider->height());
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(UiZoom::s(16), 0, UiZoom::s(16), 0);
     headerLayout->addSpacing(UiZoom::s(34));
@@ -625,6 +627,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         "QPushButton:hover{background:#f5f5f5;}"));
     headerLayout->addWidget(runtime_->more);
     layout->addWidget(header);
+    layout->addWidget(divider);
     // Match the local creation panel's expandable model/effort rows. Choices are
     // controls sent to the owner; clicking never changes the confirmed selection.
     runtime_->actionPanel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
@@ -745,11 +748,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
             runtime_->actionPanel->raise();
         }
     });
-    auto* divider = new QWidget(this);
-    divider->setObjectName(QStringLiteral("remoteAgentHeaderDivider"));
-    divider->setFixedHeight(qMax(1, UiZoom::s(1)));
-    UiPalette::setStyleSheet(divider, QStringLiteral("QWidget#remoteAgentHeaderDivider{background:#dedede;}"));
-    layout->insertWidget(1, divider);
 
     runtime_->view = new MarkdownView(this);
     ConversationMessageView::bindTimelineDividers(*runtime_->view);

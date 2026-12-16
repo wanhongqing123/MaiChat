@@ -2626,8 +2626,11 @@ void MainWindowLayoutTest::compactSplittersKeepDragTargets() {
         auto* entries = window.findChild<QListWidget*>(QStringLiteral("agentSessionEntries"));
         auto* remoteHeader = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeader"));
         auto* remoteDivider = window.findChild<QWidget*>(QStringLiteral("remoteAgentHeaderDivider"));
-        QVERIFY(!leftDivider && localHeader && entries && remoteHeader && remoteDivider);
-        QCOMPARE(entries->mapTo(&window, QPoint()).y(), localHeader->mapTo(&window, QPoint()).y());
+        QVERIFY(leftDivider && localHeader && entries && remoteHeader && remoteDivider);
+        const int boundary = localHeader->mapTo(&window, QPoint(0, localHeader->height())).y();
+        QCOMPARE(entries->mapTo(&window, QPoint()).y(), boundary);
+        QCOMPARE(leftDivider->mapTo(&window, QPoint(0, leftDivider->height())).y(), boundary);
+        QCOMPARE(leftDivider->height(), remoteDivider->height());
         QCOMPARE(remoteHeader->height() + remoteDivider->height(), localHeader->height());
     }
     if (name == QStringLiteral("contentSplitter")) {
@@ -3064,6 +3067,11 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QCOMPARE(list->item(2)->text(), QString("Project"));
         clickRow(2);
         QTRY_VERIFY(!start->isVisible());
+        auto* leftLine = panel->findChild<QWidget*>("agentSessionHeaderDivider");
+        auto* rightLine = panel->findChild<QWidget*>("remoteAgentHeaderDivider");
+        QVERIFY(leftLine && rightLine && leftLine->isVisible() && rightLine->isVisible());
+        QCOMPARE(leftLine->mapTo(panel, QPoint()).y(), rightLine->mapTo(panel, QPoint()).y());
+        QCOMPARE(list->mapTo(panel, QPoint()).y(), rightLine->mapTo(panel, QPoint(0, rightLine->height())).y());
         add->click();
         QTRY_VERIFY(start->isVisible());
         sync.acceptCatalog({});
@@ -3125,6 +3133,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
         QTRY_COMPARE(view->identity().conversationId, std::string("host-thread"));
+        auto* localHeader = view->findChild<QWidget*>("conversationSourceHeader");
+        QVERIFY(localHeader);
+        QCOMPARE(list->mapTo(panel, QPoint()).y(), localHeader->mapTo(panel, QPoint(0, localHeader->height())).y());
         auto* editor = view->findChild<ComposerTextEdit*>("conversationSourceComposer");
         auto* send = view->findChild<QPushButton*>("conversationSourceSend");
         QVERIFY(editor && send);
@@ -3705,8 +3716,12 @@ void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader() {
     QVERIFY(!sidebar.findChild<QPushButton*>(QStringLiteral("agentCodexCreateSessionButton")));
     QCOMPARE(create->parentWidget(), rows->viewport());
     auto* divider = sidebar.findChild<QWidget*>(QStringLiteral("agentSessionHeaderDivider"));
-    QVERIFY(!divider);
-    QCOMPARE(rows->geometry().top(), 0);
+    auto* toolbar = sidebar.findChild<QWidget*>(QStringLiteral("agentSessionToolbar"));
+    QVERIFY(toolbar && divider);
+    QVERIFY(toolbar->findChildren<QLabel*>().isEmpty());
+    QCOMPARE(rows->geometry().top(), UiZoom::s(54));
+    QCOMPARE(divider->geometry().bottom() + 1, rows->geometry().top());
+    QCOMPARE(divider->height(), UiZoom::s(1));
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 3).toString(), QStringLiteral("local"));
     QCOMPARE(rows->item(0)->data(Qt::UserRole + 5).toInt(), 0);
     QCOMPARE(create->text(), QStringLiteral("+"));
@@ -7825,9 +7840,27 @@ void MainWindowLayoutTest::ctrlShortcutsZoomWholeUi() {
     window.activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(&window));
 
+    // Zoom after constructing both conversation headers. Switching from
+    // the local page to an already-created remote view must keep the seam.
+    auto* creator = window.findChild<QPushButton*>("agentNavButton");
+    QVERIFY(creator);
+    creator->click();
+    auto* rows = window.findChild<QListWidget*>("agentSessionEntries");
+    auto* local = window.findChild<QWidget*>("conversationSourceHeader");
+    auto* remote = window.findChild<QWidget*>("remoteAgentHeader");
+    auto* rule = window.findChild<QWidget*>("remoteAgentHeaderDivider");
+    QVERIFY(rows && local && remote && rule);
+    const auto verifyHeader = [&] {
+        QTRY_COMPARE(rows->geometry().top(), UiZoom::s(54));
+        QCOMPARE(local->height(), UiZoom::s(54));
+        QCOMPARE(remote->height() + rule->height(), local->height());
+    };
+    verifyHeader();
+
     // Ctrl+= 放大一档并弹出百分比浮层。
     QTest::keyClick(&window, Qt::Key_Equal, Qt::ControlModifier);
     QCOMPARE(qRound(UiZoom::factor() * 100), 110);
+    verifyHeader();
     auto* toast = window.findChild<QLabel*>(QStringLiteral("toast"));
     QVERIFY(toast != nullptr);
     QVERIFY(toast->isVisible());
@@ -7851,6 +7884,7 @@ void MainWindowLayoutTest::ctrlShortcutsZoomWholeUi() {
     QTest::keyClick(&window, Qt::Key_0, Qt::ControlModifier);
     QCOMPARE(qRound(UiZoom::factor() * 100), 100);
     QCOMPARE(chatContentPane->minimumWidth(), 520);
+    verifyHeader();
     QCOMPARE(window.minimumWidth(), 980);
 
     UiZoom::setFactor(1.0);
