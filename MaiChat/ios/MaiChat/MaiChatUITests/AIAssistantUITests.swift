@@ -1409,7 +1409,13 @@ final class AIAssistantUITests: XCTestCase {
         entry.tap()
         let close = app.buttons["ai-session-tasks-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["ai-session-tasks-runtime-notice"].exists)
+        let notice = app.staticTexts["ai-session-tasks-runtime-notice"]
+        XCTAssertFalse(notice.exists)
+        let info = app.buttons["ai-session-tasks-info"]
+        info.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        info.tap()
+        XCTAssertFalse(notice.exists)
         XCTAssertTrue(app.staticTexts["ai-session-tasks-error"].waitForExistence(timeout: 5),
                       "自有未配置后端必须显式报错，不得伪造空任务列表")
         close.tap()

@@ -29,8 +29,20 @@ struct AISessionTaskManagementView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Text("定时任务").font(AppTypography.title.weight(.semibold))
-                    Spacer()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("定时任务").font(AppTypography.title.weight(.semibold))
+                        Text(owner.displayName).font(AppTypography.metadata)
+                            .foregroundStyle(AppAppearance.secondary).lineLimit(1).truncationMode(.middle)
+                            .accessibilityLabel("执行设备，\(owner.displayName)")
+                    }
+                    Spacer(minLength: 0)
+                    Button { showsDetails.toggle() } label: {
+                        Image(systemName: showsDetails ? "info.circle.fill" : "info.circle")
+                            .frame(width: 36, height: 44)
+                    }
+                    .accessibilityLabel("任务说明")
+                    .accessibilityValue(showsDetails ? "已展开" : "已收起")
+                    .accessibilityIdentifier("ai-session-tasks-info")
                     Button { start { await load(reset: true) } } label: {
                         Image(systemName: "arrow.clockwise").frame(width: 36, height: 44)
                     }
@@ -45,15 +57,15 @@ struct AISessionTaskManagementView: View {
                 Divider().overlay(AppAppearance.border.opacity(0.5))
                 List {
                     Group {
-                        Section {
-                            HStack {
-                                Text("执行设备").foregroundStyle(AppAppearance.secondary)
-                                Spacer()
-                                Text(owner.displayName)
-                            }.font(AppTypography.detail)
-                            Text("所属应用需保持运行、设备唤醒且在线，任务可能消耗模型额度。")
-                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                                .accessibilityIdentifier("ai-session-tasks-runtime-notice")
+                        if showsDetails {
+                            Section {
+                                // Keep operating requirements available without repeating them on every visit.
+                                Text("执行时设备需唤醒并联网，MaiChat 需保持运行。任务沿用会话模型和权限，可能消耗额度。")
+                                    .accessibilityIdentifier("ai-session-tasks-runtime-notice")
+                                Text("重复任务按固定间隔执行，不随夏令时调整。运行中的任务可在会话里停止。")
+                                Text("仅显示最近 200 条记录，更早的记录仍保留。")
+                            }
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                         }
                         if let error {
                             Section {
@@ -64,7 +76,7 @@ struct AISessionTaskManagementView: View {
                         }
                         Section {
                             Button { editor = EditorItem(task: nil, instruction: "") } label: {
-                                Label("新建定时任务", systemImage: "plus")
+                                Label("新建任务", systemImage: "plus")
                                     .font(AppTypography.detail.weight(.medium))
                             }
                             .disabled(loading).accessibilityIdentifier("ai-session-tasks-create")
@@ -74,48 +86,11 @@ struct AISessionTaskManagementView: View {
                                     .accessibilityIdentifier("ai-session-tasks-empty")
                             }
                             ForEach(tasks) { task in
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Button { start { await open(task) } } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack(alignment: .firstTextBaseline) {
-                                                Text(task.title).font(AppTypography.detail.weight(.medium))
-                                                Spacer(minLength: 10)
-                                                Text(task.statusText).font(AppTypography.metadata)
-                                                    .foregroundStyle(AppAppearance.secondary)
-                                            }
-                                            Text("\(task.intervalText) · \(task.canEdit ? "下次执行" : "计划时间") \(dateText(task.executeAtMs))")
-                                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                                            if task.lastFinishedMs > 0 {
-                                                Text("最近结束：\(dateText(task.lastFinishedMs)) · \(task.lastOutcome == "completed" ? "成功" : "失败")")
-                                                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
-                                            }
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain).disabled(loading)
-                                    .accessibilityIdentifier("ai-session-task-" + task.taskID)
-                                    if !task.error.isEmpty {
-                                        Text(task.error + (task.errorTruncated ? "（错误摘要已截断）" : ""))
-                                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
-                                    }
-                                    if task.canEdit {
-                                        // Preserve the independent hit target: cancel must not open the editor.
-                                        Button("取消任务", role: .destructive) { cancelTarget = task }
-                                            .buttonStyle(.borderless).foregroundStyle(AppAppearance.danger)
-                                            .font(AppTypography.metadata).disabled(loading)
-                                            .accessibilityIdentifier("ai-session-task-cancel-" + task.taskID)
-                                    }
-                                }.padding(.vertical, 8)
+                                taskRow(task)
                             }
                             if hasMore {
                                 Button("继续读取") { start { await load(reset: false) } }.disabled(loading)
                             }
-                        } header: { Text("当前会话").font(AppTypography.metadata) }
-                        Section {
-                            DisclosureGroup("任务说明", isExpanded: $showsDetails) {
-                                Text("最多展示 200 条任务记录，不会删除更早的历史。重复为固定间隔，不是日历或夏令时规则。运行中的任务请通过会话的停止操作处理。")
-                                Text("手机被挂起或强制退出时不能保证准时；执行仍遵守会话的正常模型与权限。")
-                            }
-                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
                         }
                     }
                     .listRowBackground(AppAppearance.panel)
@@ -151,9 +126,59 @@ struct AISessionTaskManagementView: View {
         }
     }
 
+    private func taskRow(_ task: AISessionTaskSummary) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 12) {
+                Button { start { await open(task) } } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(task.title).font(AppTypography.detail.weight(.medium))
+                            Text(task.canEdit ? "待执行" : task.statusText)
+                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Text(scheduleText(task))
+                            .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                        if task.lastFinishedMs > 0 {
+                            Text("上次\(task.lastOutcome == "completed" ? "成功" : "失败") · \(dateText(task.lastFinishedMs))")
+                                .font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(loading)
+                .accessibilityIdentifier("ai-session-task-" + task.taskID)
+                if task.canEdit {
+                    // Cancel has an independent hit target and still requires confirmation.
+                    Button(role: .destructive) { cancelTarget = task } label: {
+                        Text("取消").font(AppTypography.metadata).frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless).foregroundStyle(AppAppearance.danger).disabled(loading)
+                    .accessibilityLabel("取消任务")
+                    .accessibilityIdentifier("ai-session-task-cancel-" + task.taskID)
+                }
+            }
+            if !task.error.isEmpty {
+                Text(task.error + (task.errorTruncated ? "（已截断）" : ""))
+                    .font(AppTypography.metadata).foregroundStyle(AppAppearance.danger)
+            }
+        }.padding(.vertical, 4)
+    }
+
+    private func scheduleText(_ task: AISessionTaskSummary) -> String {
+        let time = dateText(task.executeAtMs)
+        guard task.repeatSeconds > 0 else { return time }
+        // A 24-hour interval is not a calendar-day schedule.
+        let interval = task.repeatSeconds % 86400 == 0 ? "每 \(task.repeatSeconds / 3600) 小时" : task.intervalText
+        return interval + " · " + (task.canEdit ? "下次 " : "") + time
+    }
+
     private func dateText(_ milliseconds: Int64) -> String {
-        Date(timeIntervalSince1970: Double(milliseconds) / 1000)
-            .formatted(date: .abbreviated, time: .standard)
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+        var style = Date.FormatStyle.dateTime.month(.defaultDigits).day().hour().minute()
+        if !Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) { style = style.year() }
+        if Calendar.current.component(.second, from: date) != 0 { style = style.second() }
+        return date.formatted(style)
     }
     private func start(_ action: @escaping @MainActor () async -> Void) {
         operation?.cancel(); operation = Task { await action() }
