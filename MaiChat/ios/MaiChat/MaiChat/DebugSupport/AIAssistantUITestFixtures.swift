@@ -979,6 +979,16 @@ struct AIRemoteToolDetailsUITestRoot: View {
             if !ProcessInfo.processInfo.arguments.contains("--connector-layout-test") ||
                 support.toolDetailPolicyResult == "缺少桌面样本" {
                 VStack(spacing: 3) {
+                    if ProcessInfo.processInfo.arguments.contains("--native-tool-run-test") {
+                        // Headless simulators have no physical orientation sensor.
+                        Button("切换方向") {
+                            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                                .first(where: { $0.activationState == .foregroundActive }) else { return }
+                            scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                            scene.requestGeometryUpdate(.iOS(interfaceOrientations:
+                                scene.interfaceOrientation.isLandscape ? .portrait : .landscapeLeft))
+                        }.accessibilityIdentifier("tool-layout-rotate")
+                    }
                     Text(support.toolDetailPolicyResult).font(.caption)
                         .accessibilityIdentifier("tool-detail-policy")
                     Text("只读请求 \(support.toolDetailCommandCount)").font(.caption)

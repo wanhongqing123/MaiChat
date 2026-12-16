@@ -1023,6 +1023,47 @@ final class AIAssistantUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testRemoteNativeToolRun() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test", "--native-tool-run-test"]
+        app.launch()
+        defer { app.terminate() }
+        let header = app.buttons["agent-tool-group-cx_1"]
+        XCTAssertTrue(header.waitForExistence(timeout: 15))
+        XCTAssertTrue(header.label.contains("Shell 执行 2 次"))
+        XCTAssertFalse(app.buttons["agent-tool-group-cx_2"].exists)
+        header.tap()
+        let member = app.buttons["conversation-tool-cx_4"]
+        XCTAssertTrue(member.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
+        member.tap()
+        let output = app.staticTexts["tool-detail-text-output-cx_4"]
+        XCTAssertTrue(output.waitForExistence(timeout: 8))
+        XCTAssertTrue(output.label.contains("已返回 1 个任务"))
+        XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 3")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "remote-native-details"; shot.lifetime = .keepAlways; add(shot)
+        let field = app.staticTexts["tool-detail-text-input-cx_4"]
+        let portrait = field.frame
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.buttons["tool-layout-rotate"].tap()
+        let wider = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width > app.frame.height && field.frame.width > portrait.width
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wider], timeout: 8), .completed)
+        XCTAssertLessThan(field.frame.height, portrait.height)
+        XCTAssertLessThanOrEqual(member.frame.height, 60)
+        XCTAssertTrue(field.label.hasSuffix("limit=10"))
+        let wide = XCTAttachment(screenshot: app.screenshot())
+        wide.name = "remote-native-wide"; wide.lifetime = .keepAlways; add(wide)
+        app.buttons["tool-layout-rotate"].tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width < app.frame.height && abs(field.frame.height - portrait.height) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed)
+    }
+
     // Use the owned desktop sync test's actual wire row and field replies.
     @MainActor func testConnectorCommandAndDeviceActions() throws {
         let app = XCUIApplication()
@@ -1388,14 +1429,15 @@ final class AIAssistantUITests: XCTestCase {
         app.buttons["创作中心"].tap()
         let first = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "file_read ×1")).firstMatch
         let intro = app.staticTexts["先检查文件，再执行处理。"]
-        let answerA = app.staticTexts["A 段说明：文件检查已经完成。"]
+        let answerA = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "A 段说明：文件检查已经完成。")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "tool-order-initial"; before.lifetime = .keepAlways; add(before)
         XCTAssertLessThan(intro.frame.maxY, first.frame.minY)
         XCTAssertLessThan(first.frame.maxY, answerA.frame.minY)
         first.tap()
-        XCTAssertTrue(app.staticTexts["A1 执行结果"].exists)
+        app.buttons["conversation-tool-tool-a1"].tap()
+        XCTAssertTrue(app.staticTexts["A1 执行结果"].waitForExistence(timeout: 3))
         app.buttons["tool-order-advance"].tap()
         let second = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "工具调用 1 次，运行中")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 5))
@@ -1405,26 +1447,27 @@ final class AIAssistantUITests: XCTestCase {
         let streaming = XCTAttachment(screenshot: app.screenshot())
         streaming.name = "tool-order-next-run-streaming"; streaming.lifetime = .keepAlways; add(streaming)
         app.buttons["tool-order-advance"].tap()
-        let answerB = app.staticTexts["B 段说明：处理结果已经核对。"]
+        let answerB = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "B 段说明：处理结果已经核对。")).firstMatch
         let third = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "file_write ×1")).firstMatch
         let completedSecond = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "工具调用 1 次，已完成")).firstMatch
         XCTAssertTrue(third.waitForExistence(timeout: 5))
         XCTAssertLessThan(completedSecond.frame.maxY, answerB.frame.minY)
         XCTAssertLessThan(answerB.frame.maxY, third.frame.minY)
-        XCTAssertLessThan(third.frame.maxY, app.staticTexts["C 段说明：全部完成。"].frame.minY)
+        XCTAssertLessThan(third.frame.maxY, app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "C 段说明：全部完成。")).firstMatch.frame.minY)
         XCTAssertTrue(app.staticTexts["A1 执行结果"].exists)
         completedSecond.tap()
-        XCTAssertTrue(app.staticTexts["B1 执行结果"].exists)
+        app.buttons["conversation-tool-tool-b1"].tap()
+        XCTAssertTrue(app.staticTexts["B1 执行结果"].waitForExistence(timeout: 3))
         // Opening B can move A's summary behind the translucent navigation bar.
         // AX still calls it hittable; scroll its full rectangle back into the canvas.
         guard let timeline = app.scrollViews.allElementsBoundByIndex.first(where: {
             $0.isHittable && $0.identifier != "ai-session-drawer" &&
                 $0.frame.width > app.frame.width * 0.8
         }) else { XCTFail("实际创作中心消息视口不可用"); return }
-        for _ in 0..<8 where first.frame.minY < app.buttons["ai-session-tasks-entry"].frame.maxY + 16 {
+        for _ in 0..<8 where first.frame.minY < timeline.frame.minY + 16 {
             timeline.swipeDown()
         }
-        XCTAssertGreaterThanOrEqual(first.frame.minY, app.buttons["ai-session-tasks-entry"].frame.maxY + 16)
+        XCTAssertGreaterThanOrEqual(first.frame.minY, timeline.frame.minY + 16)
         first.tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: app.staticTexts["A1 执行结果"])],

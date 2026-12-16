@@ -275,8 +275,10 @@ struct ConversationMessageView: View {
                 HStack(spacing: 8) {
                     if let command = tool.commandPreview {
                         Image(systemName: "command").font(AppTypography.metadata)
+                        // Keep the header compact across rotation. Full input is
+                        // selectable in the disclosure, regardless of its length.
                         Text(verbatim: (tool.completed ? "已运行" : tool.status) + " " + command)
-                            .font(AppTypography.detail).fixedSize(horizontal: false, vertical: true)
+                            .font(AppTypography.detail).lineLimit(1).truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ToolRecordHeading(title: tool.name, status: tool.status,

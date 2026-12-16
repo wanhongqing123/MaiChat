@@ -1517,13 +1517,18 @@ struct AIMessage: Codable, Identifiable, Sendable, Equatable {
     // 子任务的问题只投影到父会话阅读；原消息仍属于真实子会话，不能作为父会话引用提交。
     var sessionId: String? = nil
     var questionProjection: Bool? = nil
+    var turnId: String? = nil
+    // Desktop Core emits atomic tool items with identical message/part IDs.
+    // A combined display row must still address each original receipt.
+    var isAtomicToolRun = false
+    func sourceMessageID(for part: AIPart) -> String { isAtomicToolRun ? part.id : id }
     // 只影响显示身份与媒体去重；原 id 仍用于 Core 查询/引用，不进入同步协议。
     var displayId: String? = nil
     var isLastDisplayFragment = true
     var sourceParts: [AIPart]? = nil
     var displayIdentity: String { displayId ?? id }
     enum CodingKeys: String, CodingKey {
-        case id, role, created, completed, active, parts, sessionId, questionProjection
+        case id, role, created, completed, active, parts, sessionId, questionProjection, turnId
     }
     // 思考正文仍由核心持久化；界面快照只保留片段身份。流式思考每个增量因此
     // 不会改变可见消息，也不会触发整行 Markdown 重排或打断键盘输入。
@@ -1534,7 +1539,7 @@ struct AIMessage: Codable, Identifiable, Sendable, Equatable {
             var part = original
             if part.kind == "reasoning" { part.text = nil }
             return part
-        }, sessionId: sessionId, questionProjection: questionProjection)
+        }, sessionId: sessionId, questionProjection: questionProjection, turnId: turnId)
     }
     var text: String {
         parts.compactMap { part in
@@ -2649,7 +2654,7 @@ final class AIAssistantModel: ObservableObject {
             guard !recent.isEmpty else { continue }
             root.append(AIMessage(id: updated.id, role: updated.role, created: updated.created,
                 completed: updated.completed, active: updated.active, parts: recent,
-                sessionId: updated.sessionId, questionProjection: updated.questionProjection, sourceParts: updated.parts))
+                sessionId: updated.sessionId, questionProjection: updated.questionProjection, turnId: updated.turnId, sourceParts: updated.parts))
         }
         let echoQuestions = currentAcceptedQuestionAnswers.map(\.question)
         let displayQuestions = questions + echoQuestions.filter { echo in !questions.contains { $0.id == echo.id } }
@@ -2729,16 +2734,29 @@ final class AIAssistantModel: ObservableObject {
         var displayed: [AIMessage] = []
         var counts: [String: Int] = [:]
         for unit in units {
-            if let last = displayed.last, last.id == unit.message.id, last.role != "user" {
+            // Only coalesce consecutive independent tool messages in a known
+            // turn. Text, questions, and media retain their exact positions.
+            if let last = displayed.last, let turn = unit.message.turnId, !turn.isEmpty,
+               last.turnId == turn, last.sessionId == unit.message.sessionId,
+               last.role == "assistant", unit.message.role == "assistant",
+               last.questionProjection != true, unit.message.questionProjection != true,
+               unit.message.parts.count == 1, let part = unit.parts.first,
+               part.kind == "tool", part.questionText == nil, part.id == unit.message.id,
+               last.isAtomicToolRun || (last.parts.count == 1 && last.parts[0].id == last.id &&
+                   last.parts[0].kind == "tool" && last.parts[0].questionText == nil) {
+                displayed[displayed.count - 1] = AIMessage(id: last.id, role: last.role, created: last.created,
+                    completed: unit.message.completed, active: last.active || unit.message.active,
+                    parts: last.parts + unit.parts, sessionId: last.sessionId, turnId: turn, isAtomicToolRun: true)
+            } else if let last = displayed.last, last.id == unit.message.id, last.role != "user" {
                 let combined = AIMessage(id: last.id, role: last.role, created: last.created,
                     completed: last.completed, active: last.active, parts: last.parts + unit.parts,
-                    sessionId: last.sessionId, questionProjection: last.questionProjection,
+                    sessionId: last.sessionId, questionProjection: last.questionProjection, turnId: last.turnId,
                     sourceParts: last.sourceParts ?? unit.message.sourceParts)
                 displayed[displayed.count - 1] = combined
             } else {
                 displayed.append(AIMessage(id: unit.message.id, role: unit.message.role, created: unit.message.created,
                     completed: unit.message.completed, active: unit.message.active, parts: unit.parts,
-                    sessionId: unit.message.sessionId, questionProjection: unit.message.questionProjection,
+                    sessionId: unit.message.sessionId, questionProjection: unit.message.questionProjection, turnId: unit.message.turnId,
                     sourceParts: unit.message.sourceParts))
                 counts[unit.message.id, default: 0] += 1
             }
@@ -4069,7 +4087,7 @@ final class AIAssistantModel: ObservableObject {
         guard let owner = remoteImageOwner else { return [:] }
         var result: [String: AIRemoteToolDetailsState] = [:]
         for part in message.parts where part.kind == "tool" {
-            if let value = remoteToolDetailState(owner: owner, messageID: message.id, partID: part.id) { result[part.id] = value }
+            if let value = remoteToolDetailState(owner: owner, messageID: message.sourceMessageID(for: part), partID: part.id) { result[part.id] = value }
         }
         return result
     }
@@ -4260,7 +4278,7 @@ final class AIAssistantModel: ObservableObject {
         guard let owner = remoteImageOwner else { return [:] }
         return Dictionary((message.sourceParts ?? message.parts).compactMap { part -> (String, String)? in
             guard part.kind == "tool",
-                  let cached = remoteToolDetailState(owner: owner, messageID: message.id, partID: part.id),
+                  let cached = remoteToolDetailState(owner: owner, messageID: message.sourceMessageID(for: part), partID: part.id),
                   cached.metadataIdentity == part.toolDetailIdentity, let state = cached.state else { return nil }
             return (part.id, state)
         }, uniquingKeysWith: { _, newest in newest })
@@ -4515,7 +4533,7 @@ final class AIAssistantModel: ObservableObject {
         return AIMessage(id: message.id, role: message.role,
                          created: message.created, completed: message.completed,
                          active: message.active, parts: parts, sessionId: message.sessionId,
-                         questionProjection: message.questionProjection).withoutReasoningText()
+                         questionProjection: message.questionProjection, turnId: message.turnId).withoutReasoningText()
     }
 
     private func remoteHistoryMessage(_ message: AIMessage) -> AIMessage {

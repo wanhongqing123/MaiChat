@@ -42,7 +42,7 @@ enum AICreatorMessageProjection {
         let raw = message.copyText // exact Markdown source, never a re-encoded Core envelope
         func value(_ id: String, text: String = "", outgoing: Bool? = nil,
                    content: ConversationMessagePresentation.Content = .text) -> ConversationMessagePresentation {
-            ConversationMessagePresentation(id: id, messageID: message.id,
+            ConversationMessagePresentation(id: id, messageID: message.isAtomicToolRun ? id : message.id,
                 outgoing: outgoing ?? (message.role == "user"), text: text, originalText: raw, content: content, selectionText: text)
         }
         func appendMedia(_ id: String, part: AIPart?, path: String, type: String,
@@ -134,7 +134,7 @@ enum AICreatorMessageProjection {
                 appendMedia(message.id + "-legacy-image-" + String(index), part: nil, path: url.path, type: "image")
             }
         }
-        groupConsecutiveTools(&result)
+        groupConsecutiveTools(&result, atomicRun: message.isAtomicToolRun)
         if message.isLastDisplayFragment && (message.role != "assistant" || (!message.active && message.completed > 0)) {
             let shown = Set(result.compactMap { fragment -> String? in
                 if case .media(let media) = fragment.value.content { return media.path }; return nil
@@ -160,7 +160,7 @@ enum AICreatorMessageProjection {
         }
         if !result.isEmpty {
             result[0].value.quote = quote
-            if message.isLastDisplayFragment {
+            if message.isLastDisplayFragment && !message.isAtomicToolRun {
                 result[result.count - 1].value.timestamp = RemoteIMTimestampTextPolicy.displayText(
                     for: Date(timeIntervalSince1970: Double(message.created) / 1000))
             }
@@ -170,7 +170,7 @@ enum AICreatorMessageProjection {
 
     // One grouping policy for both native sources. Live permission cards
     // remain visible; a different original turn or intervening text ends a run.
-    static func groupConsecutiveTools(_ result: inout [AICreatorDisplayFragment], scopes: [String: String] = [:]) {
+    static func groupConsecutiveTools(_ result: inout [AICreatorDisplayFragment], scopes: [String: String] = [:], atomicRun: Bool = false) {
         // Group only consecutive tool records. Text, media and activity retain
         // their original positions; expanding a run does not mount every detail.
         for index in result.indices { result[index].group = nil }
@@ -196,8 +196,14 @@ enum AICreatorMessageProjection {
                 else { names.append((tool.name, 1)) }
             }
             let summary = names.map { "\($0.0) ×\($0.1)" }.joined(separator: " · ")
+            let shells = tools.filter { ["exec_command", "write_stdin", "commandExecution", "shell"].contains($0.name) }.count
+            var counts: [String] = []
+            if tools.count > shells { counts.append("内置工具调用 \(tools.count - shells) 次") }
+            if shells > 0 { counts.append("Shell 执行 \(shells) 次") }
+            let title = atomicRun ? (counts + [state]).joined(separator: " · ")
+                : "工具调用 \(tools.count) 次，" + state + " · " + summary
             let group = AICreatorDisplayFragment.Group(id: "agent-tool-group-" + result[first].id,
-                summary: "工具调用 \(tools.count) 次，" + state + " · " + summary,
+                summary: title,
                 firstID: result[first].id)
             for index in run { result[index].group = group }
             run.removeAll(keepingCapacity: true)

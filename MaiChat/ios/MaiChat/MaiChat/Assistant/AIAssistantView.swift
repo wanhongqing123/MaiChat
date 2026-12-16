@@ -2178,13 +2178,13 @@ struct AIMessageRow: View, Equatable {
 
     private func rowActions(_ fragment: AICreatorDisplayFragment, owner: String) -> ConversationMessageActions {
         let current = { @MainActor in
-            sourceModel.isCurrentMessagePresentation(owner: owner, messageID: message.id, part: fragment.part,
+            sourceModel.isCurrentMessagePresentation(owner: owner, messageID: fragment.value.messageID, part: fragment.part,
                 media: { if case .media = fragment.value.content { return true }; return false }()) && actionsAllowed()
         }
         var actions = ConversationMessageActions(bindingID: owner + "|" + fragment.id, isCurrent: current)
         actions.mediaOwnerID = sourceModel.messagePresentationMediaOwnerID
         actions.notice = cloudNoticeFragment == fragment.id ? cloudUploadNotice : nil
-        if message.questionProjection != true {
+        if message.questionProjection != true && !message.isAtomicToolRun {
             actions.reply = { if current() { quote() } }
         }
         actions.select = { if current() { selectingFragment = fragment.id } }
@@ -2225,13 +2225,13 @@ struct AIMessageRow: View, Equatable {
             }
         }
         if let owner = remoteImageOwner, let part = fragment.part, part.usesRemoteToolDetails {
-            actions.loadTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: message.id, part: part) } }
+            actions.loadTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: fragment.value.messageID, part: part) } }
             actions.loadToolField = { field in
                 guard current(), let actual = AIRemoteToolDetailField(rawValue: field.rawValue) else { return }
-                Task { await sourceModel.loadMoreRemoteToolDetail(owner: owner, messageID: message.id, part: part, field: actual) }
+                Task { await sourceModel.loadMoreRemoteToolDetail(owner: owner, messageID: fragment.value.messageID, part: part, field: actual) }
             }
-            actions.restartTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: message.id, part: part, refresh: true) } }
-            actions.cancelTool = { sourceModel.cancelRemoteToolDetails(owner: owner, messageID: message.id, partID: part.id) }
+            actions.restartTool = { guard current() else { return }; Task { await sourceModel.loadRemoteToolDetails(owner: owner, messageID: fragment.value.messageID, part: part, refresh: true) } }
+            actions.cancelTool = { sourceModel.cancelRemoteToolDetails(owner: owner, messageID: fragment.value.messageID, partID: part.id) }
         }
         if fragment.part?.id == browserPartID, let session = browserSessionID {
             actions.additional.append(.init(id: "browser-" + session, title: "打开浏览器任务", symbol: "globe", action: openBrowser))

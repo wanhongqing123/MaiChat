@@ -72,6 +72,39 @@ extension AIAssistantModel {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-tool-details-ui-test") else { return }
         uiTestSupport.toolDetailPolicyResult = "运行中"
         do {
+            // Independent atomic rows mirror desktop Core's same-turn sync projection.
+            if ProcessInfo.processInfo.arguments.contains("--native-tool-run-test") {
+                uiTestSupport.screenFrameAccountID = "owned-native"
+                let peer = AIRemoteSession(sessionID: "native-room", title: "远端工具", updatedAt: nil, busy: false,
+                    deviceSlot: "windows", deviceName: "Office PC", deviceID: "owned-pc",
+                    loginSessionID: "owned-login", online: true)
+                let revision = String(repeating: "a", count: 64)
+                let rows: [[String: Any]] = (1...4).map { index in
+                    let id = "cx_" + String(index)
+                    let part: [String: Any] = ["id": id, "kind": "tool", "state": "completed",
+                        "tool": index < 3 ? "exec_command" : "maichat_session_task_list",
+                        "detailsAvailable": true, "detailRevision": revision]
+                    return ["id": id, "sessionId": peer.sessionID, "turnId": "turn", "role": "assistant",
+                        "created": 1000 + index, "completed": 2000 + index, "active": false, "parts": [part]]
+                }
+                uiTestSupport.toolDetailCommandHandler = { [weak self] owner, id, query in
+                    guard let self, query.messageID == "cx_4", query.partID == "cx_4" else { throw CancellationError() }
+                    self.uiTestSupport.toolDetailCommandCount += 1
+                    let text = query.field == .output ? "已返回 1 个任务" : query.field == .input ? String(repeating: "参数 sample ", count: 38) + "limit=10" : ""
+                    let result: [String: Any] = ["ok": true, "tool": "maichat_session_task_list", "state": "completed",
+                        "requestId": query.requestID, "messageId": query.messageID, "partId": query.partID,
+                        "sessionId": owner.sessionID, "field": query.field.rawValue, "offset": 0, "detailRevision": revision,
+                        "text": text, "sourceBytesRead": text.utf8.count, "totalBytes": text.utf8.count,
+                        "nextOffset": 0, "hasMore": false, "textIsValidUtf8": true]
+                    await self.deliverToolDetailUITestReceipt(owner: owner, id: id, result: result)
+                }
+                applyUITestMutation(.remoteSessions([peer]))
+                let data = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": rows, "busy": false])
+                applyUITestMutation(.remoteImagePage(data, peer))
+                ready = true; configured = true; historyLoaded = true
+                uiTestSupport.toolDetailPolicyResult = "远端工具"
+                return
+            }
             // Replay the actual desktop test publisher's row and read receipts
             // through the normal iOS decoding and owner validation paths.
             if ProcessInfo.processInfo.arguments.contains("--connector-command-test") {
