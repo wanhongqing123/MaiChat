@@ -236,14 +236,20 @@ macOS discovers an installed Codex CLI when the user connects. Windows runs
 only `connector/codex.exe` next to MaiChat. Neither client asks for a binary
 or socket path. The optional attach mode uses the CLI's default local socket.
 
-The Windows x64 target builds the CLI separately from the in-process engine.
-Use a non-shallow checkout of the pinned CodexAgent submodule so the full
-pre-trim source commit recorded in `scripts/build-windows-connector.py` is
-available. The build requires Python 3.11+, Git, Rust 1.99.1 with the Windows
-MSVC target and the Codex build prerequisites. First builds need access to
-the locked Cargo dependencies and upstream checksum-verified V8 assets.
-Use a short build path. Cargo output and V8 downloads are reused under
-`<build>/cx`. The source-only check can also run on a Mac.
+The Windows x64 connector builds the official
+[OpenAI Codex 0.177.4 release](https://github.com/openai/codex/releases/tag/rust-v0.177.4).
+`scripts/windows-connector-release.json` pins the tag, commit, source archive
+and refreshed Cargo.lock hashes. The embedded CodexAgent remains independent.
+The build requires Python 3.11+, curl, Rust 1.99.1, Windows MSVC x64 and the
+upstream Codex build prerequisites. First builds need access to the tagged
+source archive, locked Cargo dependencies and checksum-verified V8 assets.
+Use a short build path. The source ZIP, Cargo targets and V8 downloads are
+cached under `<build>/cx`.
+
+Run the source check from this directory on Mac or Windows. It verifies the
+archive and the release workspace version, runs the upstream release step
+`cargo update --workspace`, then checks the resulting lockfile and all five
+binary targets. The actual build uses `--release --locked`.
 
 ```sh
 python3 scripts/build-windows-connector.py --cache build/cx --check-source
@@ -251,5 +257,7 @@ python3 scripts/build-windows-connector.py --cache build/cx --check-source
 
 Build the regular `maichat` target before packaging. The CLI, code-mode host,
 execution server, two sandbox helpers, license, notice and hash manifest
-travel together in the portable ZIP and installer. Verify PE imports and
-run the staged copy without any system Codex directory on PATH.
+travel together in the portable ZIP and installer. Both the build and
+staging checks require the bundled executable to print exactly
+`codex-cli 0.177.4` for `--version`. To update the release, refresh the pin
+and verify the workspace lockfile diff before building the new version.

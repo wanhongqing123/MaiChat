@@ -34,10 +34,19 @@ if ($hasNative) {
 # Check the isolated CLI bundle before testing its PE dependencies. These
 # executables must be neighbors, independent of the user's PATH and npm.
 $connector = Join-Path $AppDir 'connector'
-if ($RequireCodex -or (Test-Path -LiteralPath $connector)) {
+$checkConnector = $RequireCodex -or (Test-Path -LiteralPath $connector)
+if ($checkConnector) {
+    # Compare against the repository pin, independently of the staged manifest.
+    $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-connector-release.json') -Raw | ConvertFrom-Json
     $manifest = Get-Content -LiteralPath (Join-Path $connector 'manifest.json') -Raw | ConvertFrom-Json
-    if ($manifest.target -ne 'x86_64-pc-windows-msvc' -or $manifest.commit -notmatch '^[0-9a-f]{40}$') {
-        throw "Invalid connector manifest in $connector"
+    $expectedVersion = "codex-cli $($release.version)"
+    if ($release.repository -cne 'openai/codex' -or $release.version -eq '0.0.0' -or
+        $release.tag -cne "rust-v$($release.version)" -or
+        $manifest.target -cne 'x86_64-pc-windows-msvc' -or $manifest.cli_version -cne $expectedVersion) {
+        throw "Expected the official $expectedVersion Windows connector in $connector"
+    }
+    foreach ($field in 'repository','version','tag','commit','archive_sha256','workspace_lock_sha256') {
+        if ($manifest.$field -cne $release.$field) { throw "Connector release mismatch: $field" }
     }
     foreach ($name in 'codex.exe','codex-code-mode-host.exe','codex-command-runner.exe',
              'codex-windows-sandbox-setup.exe','codex-exec-server.exe') {
@@ -99,5 +108,12 @@ foreach ($retiredPlugin in 'qwebp.dll', 'qtiff.dll', 'qicns.dll', 'qtga.dll', 'q
 }
 if ($missing.Count -gt 0) {
     throw "Missing MaiChat runtime dependencies in ${AppDir}: $($missing -join ', ')"
+}
+# Test the exact file being shipped, after checking its hash and PE imports.
+if ($checkConnector) {
+    $reported = & (Join-Path $connector 'codex.exe') --version
+    if ($LASTEXITCODE -ne 0 -or ([string]$reported).Trim() -cne $expectedVersion) {
+        throw "Incorrect Codex CLI version in $connector. Expected $expectedVersion"
+    }
 }
 Write-Host "MaiChat runtime verified: $($binaries.Count) binaries, $($imports.Count) PE imports and Qt plugins"

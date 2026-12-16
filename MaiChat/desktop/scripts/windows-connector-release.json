@@ -1,0 +1,8 @@
+{
+  "repository": "openai/codex",
+  "version": "0.177.4",
+  "tag": "rust-v0.177.4",
+  "commit": "50c90d2e9294930c2a5ee77eb106498f1e2a096e",
+  "archive_sha256": "66d8bf2f17202e51d8e92085d622cafaa03ed91f29514a7b3465934936421de0",
+  "workspace_lock_sha256": "605f5d8ef0cb9dc050cacb2dbbcbd7f96e71621dab9c7fb4e6d7f79f5db4088a"
+}
