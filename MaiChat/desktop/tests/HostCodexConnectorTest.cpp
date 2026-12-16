@@ -107,7 +107,8 @@ int fixture() {
                 const auto url = image["url"].toString();
                 if (image["type"] != "image" || !url.startsWith("data:image/png;base64,") ||
                     !QByteArray::fromBase64(url.section(',', 1).toLatin1()).startsWith("\x89PNG") ||
-                    input.at(1).toObject()["text"] != "test input") return 91;
+                    (qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE_ONLY") ? input.size() != 1 :
+                     input.size() != 2 || input.at(1).toObject()["text"] != "test input")) return 91;
             }
             auto running = turn;
             running["id"] = turnId;

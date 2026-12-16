@@ -205,6 +205,7 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token = access;
         accountAccess_->accountId = accountId;
+        accountAccess_->imUserId = userId;
         accountAccess_->expiresAt = accessExpiresAt_.toSecsSinceEpoch();
     }
     if (!loggingOut_ && useSecureStore_ && !secureStore_.write(refreshToken_)) {
@@ -247,6 +248,7 @@ void DesktopAuthClient::clearLocalSession() {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token.clear();
         accountAccess_->accountId.clear();
+        accountAccess_->imUserId.clear();
         accountAccess_->expiresAt = 0;
     }
     refreshToken_.clear();
@@ -321,6 +323,7 @@ std::function<DesktopVideoCircleAccess()> DesktopAuthClient::videoCircleAccessPr
         access.mediaBaseUrl = mediaBase;
         access.accountToken = cache->token;
         access.accountId = cache->accountId;
+        access.imUserId = cache->imUserId;
         return access;
     };
 }

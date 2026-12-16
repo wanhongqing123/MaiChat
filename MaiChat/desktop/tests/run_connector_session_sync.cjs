@@ -12,7 +12,7 @@ const { attachWebSocket } = require('../../../services/auth/session-sync-server'
 const { openSessionSyncStore } = require('../../../services/auth/session-sync-store')
 const { createSessionSyncService } = require('../../../services/auth/session-sync-service')
 
-async function main() {
+async function run(imageOnly) {
   if (process.argv.length !== 3) throw new Error('Expected the desktop build bin directory')
   const bin = path.resolve(process.argv[2])
   const win = process.platform === 'win32'
@@ -36,7 +36,28 @@ async function main() {
       '-keyout', '-', '-out', certificate], { stdio: ['ignore', 'pipe', 'ignore'] })
     const cert = fs.readFileSync(certificate)
     db = openSessionSyncStore(':memory:')
-    server = https.createServer({ key, cert })
+    // Simulate an already uploaded phone PNG. Only the host may redeem the
+    // reference and the signed read must not carry the account credential.
+    const attachment = randomUUID()
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    let reads = 0
+    server = https.createServer({ key, cert }, (req, res) => {
+      if (req.url === '/v1/session-attachments/' + attachment + '/play-link' &&
+          req.headers.authorization === 'Bearer ' + owner) {
+        const room = db.prepare("SELECT slot,session_id FROM sync_sessions WHERE login_session_id='desktop-login'").get()
+        if (room) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ attachment_id: attachment, room_key: room.slot + ':' + room.session_id,
+            name: 'phone.png', content_type: 'image/png', media_type: 'image', size_bytes: png.length,
+            read_expires_in: 60, read_url: 'https://127.0.0.1:' + server.address().port + '/image?signature=test' }))
+        }
+      } else if (req.url === '/image?signature=test' && !req.headers.authorization) {
+        ++reads
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length })
+        return res.end(png)
+      }
+      res.writeHead(404).end()
+    })
     // Isolated friend authority. The auth service has its own friendship tests.
     const friendship = randomUUID()
     const friendAccess = async (headers, body) => {
@@ -54,9 +75,10 @@ async function main() {
     const env = {
       PATH: process.env.PATH, HOME: temp, USERPROFILE: temp, CODEX_HOME: temp,
       TMPDIR: temp, TMP: temp, TEMP: temp, NO_PROXY: 'localhost,127.0.0.1',
-      QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1',
+      QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1', MAICHAT_EXPECT_IMAGE: '1',
       MAICHAT_CONNECTOR_TEST_FIXTURE: executable('host_codex_connector_test')
     }
+    if (imageOnly) env.MAICHAT_EXPECT_IMAGE_ONLY = '1'
     if (win) Object.assign(env, {
       SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, APPDATA: temp, LOCALAPPDATA: temp
     })
@@ -64,9 +86,10 @@ async function main() {
       ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
       { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
     const done = once(child, 'close')
-    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, ca: cert.toString('base64') }) + '\n')
+    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, attachment, imageOnly, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
+    if (reads !== 2) throw new Error('Expected downloads for the account switch and valid prompt only')
   } finally {
     if (server) server.close()
     if (db) db.close()
@@ -74,4 +97,4 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1 })
+run(false).then(() => run(true)).catch(error => { console.error(error.message); process.exitCode = 1 })

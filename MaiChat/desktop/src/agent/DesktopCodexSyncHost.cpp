@@ -1114,7 +1114,7 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
         // The viewer can only submit references to this room. Read verified
         // attachments off-thread and recheck login and grant before dispatch.
         const auto access = sync_.attachmentAccessProvider_ ? sync_.attachmentAccessProvider_() : DesktopVideoCircleAccess{};
-        if (!access.isValid() || access.accountId != sync_.conversationAccount_)
+        if (!access.isValid() || access.imUserId != sync_.conversationAccount_)
             return finish(id, failure(tr("无法读取会话图片")));
         using Images = std::vector<std::string>;
         auto* watcher = new QFutureWatcher<Images>(this);
@@ -1122,7 +1122,13 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
             watcher->deleteLater();
             if (!pending_.contains(id)) return;
             auto images = watcher->future().takeResult();
-            if (images.empty() || !isShared(thread) || account != sync_.conversationAccount_)
+            // Re-read both identities after the asynchronous download. The
+            // cloud account ID is not the IM owner of the shared conversation.
+            const auto current = sync_.attachmentAccessProvider_ ? sync_.attachmentAccessProvider_() : DesktopVideoCircleAccess{};
+            if (!current.isValid() || current.accountId != account || current.imUserId != sync_.conversationAccount_ ||
+                !isShared(thread))
+                return finish(id, failure(tr("账号或共享会话已变化")));
+            if (images.empty())
                 return finish(id, failure(tr("连接器仅支持可读取的 PNG、JPEG、WebP 或 GIF 图片")));
             pending_[id].connectorImages = std::move(images);
             dispatchCommand(id);

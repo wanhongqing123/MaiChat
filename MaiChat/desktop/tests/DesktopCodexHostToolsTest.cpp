@@ -153,7 +153,7 @@ void sharedConnectorOverWss() {
     const auto ca = QByteArray::fromBase64(config["ca"].toString().toLatin1());
     QVERIFY(!ca.isEmpty() && !config["owner"].toString().isEmpty() && !config["phone"].toString().isEmpty());
 
-    HostCodexConnection host("owned");
+    HostCodexConnection host("owner-im");
     QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
     host.connectHost(qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE"), false);
     QTRY_VERIFY_WITH_TIMEOUT(!catalog.empty(), 10000);
@@ -184,7 +184,7 @@ void sharedConnectorOverWss() {
     };
     DesktopSessionSyncCoordinator sync(request(owner), [] { return nullptr; }, nullptr, "owned-desktop", "Desktop");
     DesktopSessionSyncCoordinator viewer(request(phone), [] { return nullptr; }, nullptr, "owned-phone", "Phone");
-    sync.setConversationOwner("owned", [] { return true; });
+    sync.setConversationOwner("owner-im", [] { return true; });
     sync.start();
     owner.setDeviceHandler([&](const auto& devices) { sync.acceptDevices(devices); });
     owner.setInboxHandler([&](const auto& inbox) { sync.acceptInbox(inbox); });
@@ -218,10 +218,42 @@ void sharedConnectorOverWss() {
     QCOMPARE(room["id"].toString(), id);
     const QString promptId = "8f51cc85-5d45-4683-91ab-51c5019a0101";
     const QString approvalId = "8f51cc85-5d45-4683-91ab-51c5019a0102";
-    const QJsonObject prompt{{"action", "prompt"}, {"requestId", promptId}, {"text", "owned test input"}};
+    // The IM owner and the cloud account are distinct even for one login.
+    DesktopVideoCircleAccess access;
+    access.authBaseUrl = access.mediaBaseUrl = "https://127.0.0.1:" + QString::number(url.port());
+    access.accountToken = config["owner"].toString();
+    access.accountId = "owned";
+    access.imUserId = "another-im-user";
+    access.caPem = ca;
+    access.proxyUrl = "";
+    const bool imageOnly = config["imageOnly"].toBool();
+    const QJsonObject prompt{{"action", "prompt"}, {"requestId", promptId}, {"text", imageOnly ? "" : "test input"},
+        {"attachments", QJsonArray{QJsonObject{{"attachment_id", config["attachment"]}}}}};
     const auto accepted = [](const QJsonObject&, const QString& error) { QVERIFY(error.isEmpty()); };
+    // Reject other users before download and revalidate the cloud account
+    // after fetching. Neither failure may forward a text-only fallback.
+    auto rejectedInput = [&](const QString& request) {
+        auto invalid = prompt;
+        invalid["requestId"] = request;
+        viewer.sendRemoteCommand(room, invalid, accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(results.contains(request), 10000);
+        QCOMPARE(results[request].toObject()["ok"].toBool(true), false);
+        QCOMPARE(inputs, 0);
+    };
+    sync.setAttachmentAccessProvider([access] { return access; });
+    rejectedInput("8f51cc85-5d45-4683-91ab-51c5019a0103");
+    access.imUserId = "owner-im";
+    sync.setAttachmentAccessProvider([snapshot = access]() mutable {
+        const auto first = snapshot;
+        snapshot.accountId = "switched-account";
+        return first;
+    });
+    rejectedInput("8f51cc85-5d45-4683-91ab-51c5019a0104");
+    sync.setAttachmentAccessProvider([access] { return access; });
     viewer.sendRemoteCommand(room, prompt, accepted);
-    QTRY_VERIFY_WITH_TIMEOUT(results[promptId].toObject()["ok"].toBool() && inputs == 1, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(results.contains(promptId), 10000);
+    QVERIFY2(results[promptId].toObject()["ok"].toBool(), qPrintable(results[promptId].toObject()["error"].toString()));
+    QTRY_COMPARE(inputs, 1);
     const auto receipt = results.take(promptId);
     QVERIFY(!receipt.toObject()["user_message_id"].toString().isEmpty());
     viewer.sendRemoteCommand(room, prompt, accepted);
@@ -235,7 +267,7 @@ void sharedConnectorOverWss() {
     QCOMPARE(answers, 1);
     viewer.requestRemoteHistory(room, {}, 8, [&](const auto& page, const QString& error) {
         const auto bytes = QJsonDocument(page).toJson(QJsonDocument::Compact);
-        history = error.isEmpty() && bytes.contains("owned test input") &&
+        history = error.isEmpty() && bytes.contains("[图片]") && (imageOnly || bytes.contains("test input")) &&
                   bytes.contains("A finished") && bytes.contains("saved answer");
     });
     QTRY_VERIFY_WITH_TIMEOUT(history, 10000);

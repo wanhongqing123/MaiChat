@@ -228,6 +228,7 @@ private:
         QMutex mutex;
         QString token;
         QString accountId;
+        QString imUserId;
         qint64 expiresAt = 0;
     };
     std::shared_ptr<AccountAccessCache> accountAccess_ =
