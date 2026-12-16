@@ -162,6 +162,9 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     detailsLayout_->setSpacing(UiZoom::s(2));
     details_->hide();
     column->addWidget(details_, 1);
+    // While details are hidden, absorb spare height below the disclosure.
+    // When visible, their positive stretch takes priority over this spacer.
+    column->addStretch(0);
     QObject::connect(summary_, &QPushButton::clicked, this, [this] {
         disclosureClicked();
         setExpanded(!isExpanded());
