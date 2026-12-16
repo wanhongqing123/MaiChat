@@ -31,30 +31,30 @@ if ($hasNative) {
         $binaries += $native
     }
 }
-# Check the isolated CLI bundle before testing its PE dependencies. These
-# executables must be neighbors, independent of the user's PATH and npm.
+# Verify the complete official tree against the pin outside the package.
+# The metadata inside the archive alone cannot detect missing components.
 $connector = Join-Path $AppDir 'connector'
 $checkConnector = $RequireCodex -or (Test-Path -LiteralPath $connector)
 if ($checkConnector) {
-    # Compare against the repository pin, independently of the staged manifest.
     $release = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-connector-release.json') -Raw | ConvertFrom-Json
-    $manifest = Get-Content -LiteralPath (Join-Path $connector 'manifest.json') -Raw | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Join-Path $connector 'codex-package.json') -Raw | ConvertFrom-Json
     $expectedVersion = "codex-cli $($release.version)"
     if ($release.repository -cne 'openai/codex' -or $release.version -eq '0.0.0' -or
-        $release.tag -cne "rust-v$($release.version)" -or
-        $manifest.target -cne 'x86_64-pc-windows-msvc' -or $manifest.cli_version -cne $expectedVersion) {
+        $release.tag -cne "rust-v$($release.version)" -or $manifest.version -cne $release.version -or
+        $manifest.target -cne 'x86_64-pc-windows-msvc' -or $manifest.entrypoint -cne 'bin/codex.exe') {
         throw "Expected the official $expectedVersion Windows connector in $connector"
     }
-    foreach ($field in 'repository','version','tag','commit','archive_sha256','workspace_lock_sha256') {
-        if ($manifest.$field -cne $release.$field) { throw "Connector release mismatch: $field" }
+    $expectedFiles = @($release.files.PSObject.Properties)
+    $actualFiles = @(Get-ChildItem -LiteralPath $connector -Recurse -File -Force)
+    if ($expectedFiles.Count -eq 0 -or $actualFiles.Count -ne $expectedFiles.Count) {
+        throw "Unexpected Codex package inventory in $connector"
     }
-    foreach ($name in 'codex.exe','codex-code-mode-host.exe','codex-command-runner.exe',
-             'codex-windows-sandbox-setup.exe','codex-exec-server.exe') {
-        $program = Join-Path $connector $name
-        if ((Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash -ne $manifest.sha256.$name) {
-            throw "Connector hash mismatch: $program"
+    foreach ($entry in $expectedFiles) {
+        $file = Join-Path $connector $entry.Name
+        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Value) {
+            throw "Connector hash mismatch: $file"
         }
-        $binaries += $program
+        if ($file -match '\.(exe|dll)$') { $binaries += $file }
     }
 }
 foreach ($runtimeName in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') {
@@ -62,6 +62,7 @@ foreach ($runtimeName in 'onnxruntime.dll', 'onnxruntime_providers_shared.dll') 
     if (Test-Path -LiteralPath $runtime -PathType Leaf) { $binaries += $runtime }
 }
 $imports = New-Object System.Collections.Generic.List[string]
+$missing = New-Object System.Collections.Generic.List[string]
 foreach ($binary in $binaries) {
     $output = & $DumpbinPath /dependents $binary
     if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed for ${binary}: $LASTEXITCODE" }
@@ -73,23 +74,20 @@ foreach ($binary in $binaries) {
             continue
         }
         if ($inImports -and $line -match '^\s*([A-Za-z0-9._-]+\.dll)\s*$') {
-            $imports.Add($Matches[1])
+            $name = $Matches[1]
+            $imports.Add($name)
             $binaryImportCount++
+            # Voice DLLs are private to the voice host. A DLL in a sibling
+            # directory cannot satisfy an import of a different executable.
+            if ($name -match '^(api|ext)-ms-win-') { continue }
+            if ((Test-Path -LiteralPath (Join-Path (Split-Path -Parent $binary) $name)) -or
+                (Test-Path -LiteralPath (Join-Path $env:WINDIR "System32\$name"))) { continue }
+            $missing.Add("$binary -> $name")
         }
     }
     if ($binaryImportCount -eq 0) { throw "No PE imports found in $binary" }
 }
 
-$missing = New-Object System.Collections.Generic.List[string]
-foreach ($name in ($imports | Select-Object -Unique)) {
-    # API-set DLL names are virtual contracts resolved by the Windows loader.
-    if ($name -match '^(api|ext)-ms-win-') { continue }
-    if ((Test-Path -LiteralPath (Join-Path $AppDir $name)) -or
-        (Test-Path -LiteralPath (Join-Path $env:WINDIR "System32\$name"))) {
-        continue
-    }
-    $missing.Add($name)
-}
 foreach ($plugin in 'platforms\qwindows.dll', 'imageformats\qsvg.dll', 'imageformats\qjpeg.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $AppDir $plugin))) {
         $missing.Add($plugin)
@@ -111,7 +109,7 @@ if ($missing.Count -gt 0) {
 }
 # Test the exact file being shipped, after checking its hash and PE imports.
 if ($checkConnector) {
-    $reported = & (Join-Path $connector 'codex.exe') --version
+    $reported = & (Join-Path $connector 'bin\codex.exe') --version
     if ($LASTEXITCODE -ne 0 -or ([string]$reported).Trim() -cne $expectedVersion) {
         throw "Incorrect Codex CLI version in $connector. Expected $expectedVersion"
     }

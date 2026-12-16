@@ -1,13 +1,13 @@
-"""Offline checks for the official standalone Codex release contract."""
+"""Offline checks for the official Windows package and its deployment."""
 import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-import zipfile
 
 
 script = Path(__file__).resolve().parents[1] / "scripts/build-windows-connector.py"
@@ -21,72 +21,100 @@ class WindowsConnectorReleaseTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.archive = self.root / (connector.TAG + ".zip")
-        self.source = self.root / "stage"
+        self.cache = self.root / "cache"
+        self.output = self.root / "connector"
+        self.archive = self.cache / connector.TAG / connector.ASSET
+        self.archive.parent.mkdir(parents=True)
+        self.files = {name: name.encode() for name in connector.FILES}
+        self.files["codex-package.json"] = json.dumps(dict(
+            layoutVersion=1, version=connector.VERSION, target=connector.TARGET, variant="codex",
+            entrypoint="bin/codex.exe", execServer="bin/codex-exec-server.exe",
+            resourcesDir="codex-resources", pathDir="codex-path")).encode()
+        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
+        self.enterContext(patch.object(connector, "FILES", hashes))
+        self.enterContext(patch.dict(connector.RELEASE))
+        self.make_archive()
 
-    def sample_zip(self, revision):
-        data = io.BytesIO()
-        with zipfile.ZipFile(data, "w") as archive:
-            archive.comment = revision.encode()
-            archive.writestr(f"codex-{connector.TAG}/codex-rs/vendor/bubblewrap/COPYING", "license")
-        return data.getvalue()
+    def make_archive(self, extra=None):
+        with tarfile.open(self.archive, "w:gz") as out:
+            for name, data in self.files.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                out.addfile(member, io.BytesIO(data))
+            if extra:
+                out.addfile(extra)
+        connector.RELEASE["archive_sha256"] = connector.sha256(self.archive)
 
-    def test_official_download_and_verified_cache(self):
-        data = self.sample_zip(connector.RELEASE["commit"])
+    def test_complete_package_and_offline_reuse(self):
+        data = self.archive.read_bytes()
+        self.archive.unlink()
+
         def download(args, check):
             self.assertTrue(check)
-            self.assertEqual(args[-1], f"https://codeload.github.com/openai/codex/zip/refs/tags/{connector.TAG}")
+            self.assertEqual(args[-1], f"https://github.com/openai/codex/releases/download/{connector.TAG}/{connector.ASSET}")
             Path(args[args.index("--output") + 1]).write_bytes(data)
 
-        with patch.dict(connector.RELEASE, archive_sha256=hashlib.sha256(data).hexdigest()), \
-                patch.object(connector.subprocess, "run", side_effect=download) as get:
-            connector.extract(self.root, self.source)
-            connector.extract(self.root, self.source)
+        with patch.object(connector.subprocess, "run", side_effect=download) as get:
+            connector.stage(self.cache, self.output)
+            connector.stage(self.cache, self.output)
             self.assertEqual(get.call_count, 1)
-            self.archive.write_bytes(data + b"x")
-            with self.assertRaisesRegex(RuntimeError, "Wrong Codex source"):
-                connector.extract(self.root, self.source)
+        connector.verify(self.output)
+        for path in ("bin/codex.exe", "codex-path/rg.exe", "codex-resources/codex-command-runner.exe",
+                     "codex-resources/voice/bin/codex-voice-host.exe", "codex-resources/voice/licenses/LGPL-2.1.txt"):
+            self.assertTrue((self.output / path).is_file(), path)
 
-    def test_wrong_commit_is_rejected_before_extraction(self):
-        data = self.sample_zip("a" * 40)
-        self.archive.write_bytes(data)
-        with patch.dict(connector.RELEASE, archive_sha256=hashlib.sha256(data).hexdigest()):
-            with self.assertRaisesRegex(RuntimeError, "Unexpected Codex commit"):
-                connector.extract(self.root, self.source)
-        self.assertFalse(self.source.exists())
+    def test_corrupt_cache_cannot_replace_existing_build(self):
+        self.output.mkdir()
+        old = self.output / "codex.exe"
+        old.write_bytes(b"old")
+        self.archive.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(RuntimeError, "Corrupt Codex cache"):
+            connector.stage(self.cache, self.output)
+        self.assertEqual(old.read_bytes(), b"old")
 
-    def test_placeholder_workspace_and_unreviewed_lock_are_rejected(self):
-        manifest = self.root / "Cargo.toml"
-        manifest.write_text('[workspace.package]\nversion = "0.0.0"')
-        with self.assertRaisesRegex(RuntimeError, "workspace version"):
-            connector.prepare_workspace(self.root, [])
-        manifest.write_text(f'[workspace.package]\nversion = "{connector.VERSION}"')
-        (self.root / "Cargo.lock").write_bytes(b"unexpected")
-        with patch.object(connector.subprocess, "run"), self.assertRaisesRegex(RuntimeError, "Cargo.lock"):
-            connector.prepare_workspace(self.root, [])
+    def test_missing_helper_or_changed_dll_is_repaired(self):
+        connector.stage(self.cache, self.output)
+        (self.output / "bin/codex-code-mode-host.exe").unlink()
+        (self.output / "codex-resources/voice/bin/opus.dll").write_bytes(b"bad")
+        connector.stage(self.cache, self.output)
+        connector.verify(self.output)
 
-    def test_wrong_helper_version_fails_before_compilation(self):
-        (self.root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{connector.VERSION}"')
-        (self.root / "Cargo.lock").write_bytes(b"lock")
-        packages = [{"version": connector.VERSION, "targets": [{"name": name, "kind": ["bin"]}]}
-                    for name in connector.BINS]
-        packages[1]["version"] = "0.0.0"
-        with patch.dict(connector.RELEASE, workspace_lock_sha256=hashlib.sha256(b"lock").hexdigest()), \
-                patch.object(connector.subprocess, "run"), \
-                patch.object(connector.subprocess, "check_output", return_value=json.dumps({"packages": packages})):
-            with self.assertRaisesRegex(RuntimeError, connector.BINS[1]):
-                connector.prepare_workspace(self.root, [])
+    def test_incomplete_archive_fails_without_publishing(self):
+        del self.files["codex-path/rg.exe"]
+        self.make_archive()
+        with self.assertRaisesRegex(RuntimeError, "file list differs"):
+            connector.stage(self.cache, self.output)
+        self.assertFalse(self.output.exists())
 
-    def test_only_exact_official_cli_version_passes(self):
-        exe = self.root / "codex.exe"
-        expected = f"codex-cli {connector.VERSION}"
-        with patch.object(connector.subprocess, "check_output", return_value=expected + "\r\n") as check:
-            self.assertEqual(connector.verify_version(exe), expected)
-            self.assertEqual(check.call_args.args[0], [str(exe), "--version"])
-            for value in ("", "codex-cli 0.0.0", "codex-cli 0.177.3", expected + "+custom", expected + "-alpha.1"):
-                check.return_value = value
-                with self.assertRaises(RuntimeError):
-                    connector.verify_version(exe)
+    def test_legacy_layout_is_replaced_and_unknown_files_are_preserved(self):
+        self.output.mkdir()
+        old = self.output / "codex.exe"
+        old.write_bytes(b"old")
+        connector.stage(self.cache, self.output)
+        self.assertFalse(old.exists())
+        unknown = self.output / "user.txt"
+        unknown.write_text("keep")
+        with self.assertRaises(RuntimeError):
+            connector.stage(self.cache, self.output)
+        self.assertEqual(unknown.read_text(), "keep")
+
+    def test_links_duplicates_and_traversal_are_rejected(self):
+        link = tarfile.TarInfo("bin/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "../outside"
+        for extra in (link, tarfile.TarInfo("bin/codex.exe"), tarfile.TarInfo("../outside")):
+            self.make_archive(extra)
+            with self.assertRaisesRegex(RuntimeError, "Unexpected Codex archive entry"):
+                connector.stage(self.cache, self.output)
+            self.assertFalse(self.output.exists())
+
+    def test_placeholder_version_rejected_even_with_matching_hash(self):
+        name = "codex-package.json"
+        self.files[name] = self.files[name].replace(connector.VERSION.encode(), b"0.0.0")
+        connector.FILES[name] = hashlib.sha256(self.files[name]).hexdigest()
+        self.make_archive()
+        with self.assertRaisesRegex(RuntimeError, "layout or version"):
+            connector.stage(self.cache, self.output)
 
 
 if __name__ == "__main__":

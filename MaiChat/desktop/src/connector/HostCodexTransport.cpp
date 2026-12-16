@@ -51,7 +51,7 @@ QString HostCodexTransport::locate() {
 #ifdef Q_OS_WIN
     // Use only the packaged build. Never run a PATH shim, a Store alias
     // or a different copy of Codex from the current working directory.
-    candidates << QDir(QCoreApplication::applicationDirPath()).filePath("connector/codex.exe");
+    candidates << QDir(QCoreApplication::applicationDirPath()).filePath("connector/bin/codex.exe");
 #else
     candidates << QStandardPaths::findExecutable("codex") << "/opt/homebrew/bin/codex" << "/usr/local/bin/codex"
                << "/Applications/Codex.app/Contents/Resources/codex" << QDir::homePath() + "/.local/bin/codex";

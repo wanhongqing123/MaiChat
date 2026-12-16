@@ -1,150 +1,132 @@
-"""Build the standalone Windows connector from an official OpenAI release.
-
-The in-process engine uses its own checkout, Cargo graph and version.
-"""
+"""Stage the complete official OpenAI Windows release without rebuilding it."""
 import argparse
 import hashlib
 import json
 import os
-import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
-import sys
+import tarfile
 import tempfile
-import tomllib
-import zipfile
 
 RELEASE = json.loads(Path(__file__).with_name("windows-connector-release.json").read_text(encoding="utf-8"))
-VERSION = RELEASE["version"]
-TAG = RELEASE["tag"]
 TARGET = "x86_64-pc-windows-msvc"
-# This tree still supports both Windows sandbox policies. Include their
-# helpers as well as the code-mode host; never alter the sandbox settings.
-BINS = ("codex", "codex-code-mode-host", "codex-command-runner",
-        "codex-windows-sandbox-setup", "codex-exec-server")
+VERSION = RELEASE["version"]
+ASSET = f"codex-package-{TARGET}.tar.gz"
+TAG = f"rust-v{VERSION}"
+FILES = RELEASE["files"]
 
 
-def verify_archive(path):
+def sha256(path):
     with path.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if actual != RELEASE["archive_sha256"]:
-        raise RuntimeError(f"Wrong Codex source archive for {TAG}: {actual}")
-    with zipfile.ZipFile(path) as archive:
-        if archive.comment != RELEASE["commit"].encode("ascii"):
-            raise RuntimeError(f"Unexpected Codex commit in {TAG}")
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def extract(cache, destination):
-    # Verify even a cache hit, then unpack a clean source tree. Nothing
-    # from an earlier custom build can supply a manifest or Cargo config.
-    if (RELEASE["repository"] != "openai/codex" or TAG != f"rust-v{VERSION}"
-            or VERSION == "0.0.0" or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", VERSION)):
-        raise RuntimeError("Expected an official stable Codex release")
-    archive = cache / f"{TAG}.zip"
-    if not archive.exists():
-        url = f"https://codeload.github.com/openai/codex/zip/refs/tags/{TAG}"
-        with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            download = Path(tmp) / "source.zip"
-            # Use the platform curl client for GitHub's large, chunked
-            # response. Never trust a cached or partially transferred ZIP.
-            curl = "curl.exe" if os.name == "nt" else "curl"
-            subprocess.run([curl, "--disable", "--fail", "--location", "--silent", "--show-error",
-                            "--proto", "=https", "--retry", "3", "--max-time", "300",
-                            "--output", str(download), url], check=True)
-            verify_archive(download)
-            download.replace(archive)
-    else:
-        verify_archive(archive)
-    with zipfile.ZipFile(archive) as files:
-        files.extractall(destination)
-    source = destination / f"codex-{TAG}"
-    # The ZIP stores this symlink as text. Windows needs the license file.
-    bubblewrap = source / "codex-rs/vendor/bubblewrap"
-    shutil.copyfile(bubblewrap / "COPYING", bubblewrap / "LICENSE")
-    return source
+def fetch(cache):
+    """Only promote a complete, verified release to the reusable cache."""
+    archive = cache / TAG / ASSET
+    if archive.is_file():
+        if sha256(archive) != RELEASE["archive_sha256"]:
+            raise RuntimeError(f"Corrupt Codex cache: {archive}")
+        return archive
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    url = f"https://github.com/openai/codex/releases/download/{TAG}/{ASSET}"
+    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+        download = Path(tmp) / ASSET
+        curl = "curl.exe" if os.name == "nt" else "curl"
+        subprocess.run([curl, "--disable", "--fail", "--location", "--silent", "--show-error",
+                        "--proto", "=https", "--retry", "3", "--max-time", "900",
+                        "--output", str(download), url], check=True)
+        if sha256(download) != RELEASE["archive_sha256"]:
+            raise RuntimeError(f"Unexpected SHA-256 for {TAG}/{ASSET}")
+        download.replace(archive)
+    return archive
 
 
-def prepare_workspace(workspace, cargo):
-    with (workspace / "Cargo.toml").open("rb") as manifest:
-        version = tomllib.load(manifest)["workspace"]["package"]["version"]
-    if version != VERSION:
-        raise RuntimeError(f"Codex workspace version {version} does not match {TAG}")
-
-    # The upstream release workflow refreshes path packages after tagging.
-    # Require the reviewed lockfile before compiling with --locked.
-    subprocess.run([*cargo, "update", "--workspace"], cwd=workspace, check=True)
-    lock = (workspace / "Cargo.lock").read_bytes().replace(b"\r\n", b"\n")
-    if hashlib.sha256(lock).hexdigest() != RELEASE["workspace_lock_sha256"]:
-        raise RuntimeError(f"Unexpected Cargo.lock after refreshing {TAG}")
-    metadata = subprocess.check_output([*cargo, "metadata", "--locked", "--no-deps",
-                                        "--offline", "--format-version", "1"], cwd=workspace)
-    bins = {target["name"]: package["version"] for package in json.loads(metadata)["packages"]
-            for target in package["targets"] if "bin" in target["kind"]}
-    for name in BINS:
-        if bins.get(name) != VERSION:
-            raise RuntimeError(f"Expected {name} {VERSION}, found {bins.get(name)}")
+def verify(folder):
+    """Use the reviewed inventory, including all voice DLLs and notices."""
+    paths = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir()}
+    if paths != FILES.keys():
+        raise RuntimeError(f"Codex file list differs: {sorted(paths ^ FILES.keys())}")
+    for name, digest in FILES.items():
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or sha256(path) != digest:
+            raise RuntimeError(f"Codex file verification failed: {name}")
+    manifest = json.loads((folder / "codex-package.json").read_text(encoding="utf-8"))
+    expected = dict(layoutVersion=1, version=VERSION, target=TARGET, variant="codex",
+                    entrypoint="bin/codex.exe", execServer="bin/codex-exec-server.exe",
+                    resourcesDir="codex-resources", pathDir="codex-path")
+    if any(manifest.get(k) != v for k, v in expected.items()):
+        raise RuntimeError("Unexpected official Codex package layout or version")
 
 
-def verify_version(executable):
-    version = subprocess.check_output([str(executable), "--version"], cwd=executable.parent,
-                                      text=True, timeout=30).strip()
-    if version != f"codex-cli {VERSION}":
-        raise RuntimeError(f"Expected codex-cli {VERSION}, got {version!r}")
-    return version
+def extract(archive, folder):
+    # Never unpack links, paths outside the inventory or duplicate entries.
+    seen = set()
+    with tarfile.open(archive, "r|gz") as package:
+        for member in package:
+            if member.isdir():
+                continue
+            name = member.name
+            path = PurePosixPath(name)
+            if (not member.isfile() or name not in FILES or name in seen or path.is_absolute()
+                    or ".." in path.parts or "\\" in name or ":" in name):
+                raise RuntimeError(f"Unexpected Codex archive entry: {name}")
+            seen.add(name)
+            target = folder / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with package.extractfile(member) as source, target.open("xb") as stream:
+                shutil.copyfileobj(source, stream)
+    verify(folder)
+
+
+def stage(cache, output):
+    if (RELEASE["repository"] != "openai/codex" or RELEASE["tag"] != TAG or
+            RELEASE["target"] != TARGET or RELEASE["asset"] != ASSET or VERSION == "0.0.0"):
+        raise RuntimeError("Expected a pinned OpenAI Windows x64 Codex release")
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise RuntimeError(f"Expected a dedicated connector directory at {output}")
+    if output.exists():
+        try:
+            verify(output)
+            return
+        except RuntimeError:
+            # Replace only known build outputs, including the previous flat
+            # five-executable layout. Never discard unrelated files.
+            legacy = {"codex.exe", "codex-code-mode-host.exe", "codex-command-runner.exe",
+                      "codex-windows-sandbox-setup.exe", "codex-exec-server.exe",
+                      "LICENSE", "NOTICE", "manifest.json"}
+            known = FILES.keys() | legacy
+            parents = {parent.as_posix() for name in FILES for parent in PurePosixPath(name).parents}
+            for path in output.rglob("*"):
+                allowed = parents if path.is_dir() else known
+                if path.is_symlink() or path.relative_to(output).as_posix() not in allowed:
+                    raise
+    archive = fetch(cache)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        ready = Path(tmp) / "ready"
+        previous = Path(tmp) / "previous"
+        extract(archive, ready)
+        if output.exists():
+            output.rename(previous)
+        try:
+            ready.rename(output)
+        except OSError:
+            if previous.exists():
+                previous.rename(output)
+            raise
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cache", required=True, type=Path)
-    parser.add_argument("--rustup", default="rustup")
-    parser.add_argument("--jobs", default="3")
-    parser.add_argument("--check-source", action="store_true")
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--output", type=Path, help="Dedicated connector output directory")
     args = parser.parse_args()
     cache = args.cache.resolve()
-    cache.mkdir(exist_ok=True, parents=True)
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        build(args, cache, extract(cache, Path(tmp)))
-
-
-def build(args, cache, source):
-    workspace = source / "codex-rs"
-    os.environ["CODEX_REPO_ROOT"] = str(source)
-    sys.path.insert(0, str(source / "scripts"))
-    from codex_package.targets import TARGET_SPECS
-    from codex_package.v8 import resolve_codex_v8_cargo_env, resolved_v8_crate_version
-
-    cargo = [args.rustup, "run", "1.99.1", "cargo"]
-    spec = TARGET_SPECS[TARGET]
-    prepare_workspace(workspace, cargo)
-    print(f"OpenAI Codex {TAG} ({RELEASE['commit']}), {TARGET}, rusty_v8 {resolved_v8_crate_version()}")
-    if args.check_source:
-        return
-    if os.name != "nt":
-        raise RuntimeError("Run the Windows packaging build on a Windows x64 host")
-    env = dict(os.environ, CARGO_TARGET_DIR=str(cache / "target" / TAG), CARGO_INCREMENTAL="0")
-    env.update(resolve_codex_v8_cargo_env(spec, cache_root=cache / "v8"))
-    command = [*cargo, "build", "--release", "--locked", "--target", TARGET, "--jobs", args.jobs]
-    for name in BINS:
-        command.extend(["--bin", name])
-    subprocess.run(command, env=env, cwd=workspace, check=True)
-    built = cache / "target" / TAG / TARGET / "release"
-    output = cache / "dist"
-    output.mkdir(exist_ok=True)
-    hashes = {}
-    for name in BINS:
-        file = built / (name + ".exe")
-        if file.stat().st_size == 0:
-            raise RuntimeError(f"Empty connector executable: {file.name}")
-        shutil.copyfile(file, output / file.name)
-        with file.open("rb") as stream:
-            hashes[file.name] = hashlib.file_digest(stream, "sha256").hexdigest()
-    for name in ("LICENSE", "NOTICE"):
-        shutil.copyfile(source / name, output / name)
-    version = verify_version(output / "codex.exe")
-    (output / "manifest.json").write_text(json.dumps({
-        **RELEASE, "cli_version": version, "target": TARGET, "sha256": hashes
-    }, indent=2) + "\n", encoding="utf-8")
+    output = args.output.absolute() if args.output else cache / "dist"
+    stage(cache, output)
+    print(f"Verified official {TAG} {TARGET}: {len(FILES)} files in {output}")
 
 
 if __name__ == "__main__":

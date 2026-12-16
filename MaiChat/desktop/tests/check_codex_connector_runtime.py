@@ -31,6 +31,12 @@ def check(codex):
         reported = subprocess.check_output([codex, "--version"], timeout=30, **settings).strip()
         if reported != f"codex-cli {version}":
             raise RuntimeError("Unexpected CLI version")
+        if os.name == "nt":
+            # Resolve ripgrep relative to the tested CLI, never from PATH.
+            rg = codex.parent.parent / "codex-path" / "rg.exe"
+            search = subprocess.check_output([rg, "--version"], timeout=30, **settings)
+            if not search.startswith("ripgrep "):
+                raise RuntimeError("Missing packaged ripgrep")
         status = subprocess.run([codex, "login", "status"], capture_output=True, timeout=30, **settings)
         if status.returncode != 1 or "Not logged in" not in status.stdout + status.stderr:
             raise RuntimeError("Expected an unauthenticated Codex profile")

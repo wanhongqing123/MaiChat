@@ -232,41 +232,40 @@ gh release create "$release_tag" "$release_dmg" "$release_checksums" \
 
 ## Standalone Codex connector
 
-macOS discovers an installed Codex CLI when the user connects. Windows runs
-only `connector/codex.exe` next to MaiChat. Neither client asks for a binary
-or socket path. The optional attach mode uses the CLI's default local socket.
+macOS discovers an installed Codex CLI when the user connects. Windows
+launches `connector/bin/codex.exe` directly. Neither platform prompts for a
+program path or socket path. Attach mode uses the default local socket.
 
-The Windows x64 connector builds the official
-[OpenAI Codex 0.177.4 release](https://github.com/openai/codex/releases/tag/rust-v0.177.4).
-`scripts/windows-connector-release.json` pins the tag, commit, source archive
-and refreshed Cargo.lock hashes. The embedded CodexAgent remains independent.
-The build requires Python 3.11+, curl, Rust 1.99.1, Windows MSVC x64 and the
-upstream Codex build prerequisites. First builds need access to the tagged
-source archive, locked Cargo dependencies and checksum-verified V8 assets.
-Use a short build path. The source ZIP, Cargo targets and V8 downloads are
-cached under `<build>/cx`.
+The Windows x64 build ships the complete, unmodified
+[OpenAI Codex 0.177.4 package](https://github.com/openai/codex/releases/tag/rust-v0.177.4).
+The separate in-process CodexAgent still uses its own pinned sources.
+The connector requires Python 3.11+ and curl at build time. CMake downloads
+the archive to `<build>/cx/rust-v0.177.4/` once. Offline builders can place
+`codex-package-x86_64-pc-windows-msvc.tar.gz` there before running the target.
 
-Run the source check from this directory on Mac or Windows. It verifies the
-archive and the release workspace version, runs the upstream release step
-`cargo update --workspace`, then checks the resulting lockfile and all five
-binary targets. The actual build uses `--release --locked`.
+From this directory, run the following to stage and verify an isolated copy
+without compiling MaiChat or executing a downloaded binary.
 
 ```sh
-python3 scripts/build-windows-connector.py --cache build/cx --check-source
+python3 scripts/build-windows-connector.py --cache build/cx
+python3 -B tests/test_windows_connector_release.py
 ```
 
-Build the regular `maichat` target before packaging. The CLI, code-mode host,
-execution server, two sandbox helpers, license, notice and hash manifest
-travel together in the portable ZIP and installer. Both the build and
-staging checks require the bundled executable to print exactly
-`codex-cli 0.177.4` for `--version`. To update the release, refresh the pin
-and verify the workspace lockfile diff before building the new version.
+The default output is `build/cx/dist`. The regular `maichat` target stages the
+package beside the application under `connector/`. Keep `codex-package.json`,
+`bin/`, `codex-path/` and `codex-resources/` together. The checked-in
+`scripts/windows-connector-release.json` pins the official archive and the
+relative paths and SHA-256 hashes of all 46 files, including ripgrep, the
+sandbox helpers, voice binaries and licenses. Refresh this inventory from a
+verified upstream package for each upgrade. ZIP and NSIS use the same staging
+directory. Packaging checks the file inventory, hashes, PE dependencies and
+reported CLI version.
 
 After the Windows app build, run
 `ctest --test-dir build -R ^windows_codex_connector_runtime$ --output-on-failure`.
-To check a staged installer payload or unpacked ZIP, run
-`python -B tests/check_codex_connector_runtime.py <app-dir>/connector/codex.exe`.
-The test uses a temporary file-based login profile and a system-only Windows
-PATH. It checks the version, signed-out status, the same stdio handshake as
-the connector, `account/read` and an empty thread list. It never signs in or
-submits a prompt. A subscription still requires a separate signed-in test.
+For an unpacked ZIP or installer, run
+`python -B tests/check_codex_connector_runtime.py <app-dir>/connector/bin/codex.exe`.
+The probe uses a temporary file-based login profile and a system-only
+Windows PATH. It checks the CLI and bundled ripgrep, signed-out status,
+stdio handshake, account state and an empty thread list. It does not sign
+in or submit model requests.

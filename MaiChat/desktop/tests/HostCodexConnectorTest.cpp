@@ -158,7 +158,7 @@ class HostCodexConnectorTest final : public QObject {
 #ifdef Q_OS_WIN
     void windowsPackagedDiscovery() {
         // An executable on PATH must not override the packaged connector.
-        const auto expected = QDir(QCoreApplication::applicationDirPath()).filePath("connector/codex.exe");
+        const auto expected = QDir(QCoreApplication::applicationDirPath()).filePath("connector/bin/codex.exe");
         QTemporaryDir bin;
         QVERIFY(bin.isValid());
         QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), bin.filePath("codex.exe")));

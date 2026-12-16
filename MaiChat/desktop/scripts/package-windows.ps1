@@ -77,14 +77,9 @@ foreach ($nativeName in 'codex_maichat_agent.dll', 'maichat-codex-helper.exe') {
     }
 }
 
-# Stage exactly the verified connector payload for both ZIP and NSIS.
-$connectorTarget = Join-Path $staging 'connector'
-New-Item -ItemType Directory -Force $connectorTarget | Out-Null
-foreach ($name in 'codex.exe','codex-code-mode-host.exe','codex-command-runner.exe',
-         'codex-windows-sandbox-setup.exe','codex-exec-server.exe','LICENSE','NOTICE','manifest.json') {
-    $source = Join-Path (Join-Path $exeDir 'connector') $name
-    Copy-Item -LiteralPath $source -Destination $connectorTarget -Force
-}
+# The portable ZIP and NSIS installer share the entire upstream tree,
+# including the search tool, sandbox helpers and nested voice runtime.
+Copy-Item -LiteralPath (Join-Path $exeDir 'connector') -Destination $staging -Recurse -Force
 
 # windeployqt 旁挂 Qt 运行时；--no-translations 减小体积
 # （应用界面文案为中文硬编码，不依赖 Qt 翻译文件）。
@@ -321,6 +316,7 @@ MaiChat 桌面客户端（Windows 免安装版）
 ==========================================
 
 运行：双击 maichat.exe。
+- connector 目录是随包的官方 Codex，请保留全部子目录及文件。
 
 - 无需安装 Qt 或 VC++ 运行库，全部依赖已随包附带（需 Windows 10 及以上 64 位）。
 - 首次启动请用已登录的 MaiChat 手机扫描桌面二维码，并在手机上确认登录。
