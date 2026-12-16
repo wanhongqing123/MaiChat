@@ -4,6 +4,7 @@
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ConversationImageInput.h"
+#include "ui/DraftAttachmentStrip.h"
 #include "ui/DesktopRasterImage.h"
 #include <QFutureWatcher>
 #include <QBuffer>
@@ -218,8 +219,7 @@ struct ConversationSourceView::State {
     };
     std::map<PageKey, Draft> drafts;
     QList<QImage> images;
-    QScrollArea* imageStrip = nullptr;
-    QHBoxLayout* thumbnails = nullptr;
+    DraftAttachmentStrip* imageStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
     bool inlineImages = false;
     int loadingImages = 0;
@@ -434,22 +434,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* composer = new QWidget(this);
     auto* composerLayout = new QVBoxLayout(composer);
     composerLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(2), UiZoom::s(12), UiZoom::s(8));
-    state_->imageStrip = new QScrollArea(composer);
-    state_->imageStrip->setObjectName("creatorImageStrip");
-    state_->imageStrip->setStyleSheet("QScrollArea#creatorImageStrip { background:transparent; }");
-    state_->imageStrip->setFrameShape(QFrame::NoFrame);
-    state_->imageStrip->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    state_->imageStrip->setFixedHeight(UiZoom::s(82));
-    state_->imageStrip->setWidgetResizable(true);
-    auto* strip = new QWidget(state_->imageStrip);
-    state_->thumbnails = new QHBoxLayout(strip);
-    state_->thumbnails->setSizeConstraint(QLayout::SetMinAndMaxSize);
-    state_->thumbnails->setAlignment(Qt::AlignLeft);
-    state_->thumbnails->setContentsMargins(0,0,0,0);
-    state_->imageStrip->setWidget(strip);
-    strip->setAutoFillBackground(false);
-    state_->imageStrip->viewport()->setAutoFillBackground(false);
-    state_->imageStrip->hide();
+    state_->imageStrip = new DraftAttachmentStrip(composer);
     composerLayout->addWidget(state_->imageStrip);
     state_->editor = new ComposerTextEdit(composer);
     state_->editor->setObjectName("conversationSourceComposer");
@@ -787,35 +772,14 @@ void ConversationSourceView::appendImageFiles(const QStringList& paths) {
 }
 
 void ConversationSourceView::refreshImages() {
-    auto* strip = state_->thumbnails;
-    while (strip->count()) {
-        auto* item = strip->takeAt(0);
-        item->widget()->hide();
-        item->widget()->deleteLater();
-        delete item;
-    }
-    for (qsizetype i=0; i<state_->images.size(); ++i) {
-        const auto& image = state_->images.at(i);
-        auto* preview = new QLabel(state_->imageStrip->widget());
-        preview->setObjectName("draftImageThumbnail");
-        preview->setFixedSize(UiZoom::s(76),UiZoom::s(64));
-        preview->setAlignment(Qt::AlignCenter);
-        auto scaled = QPixmap::fromImage(image.scaled(preview->size()*2,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        scaled.setDevicePixelRatio(2);
-        preview->setPixmap(scaled);
-        auto* remove = new QPushButton(QStringLiteral("×"),preview);
-        remove->setObjectName("removeDraftImage");
-        remove->setAccessibleName(tr("移除第 %1 张图片").arg(i+1));
-        remove->setFixedSize(UiZoom::s(20),UiZoom::s(20));
-        remove->move(preview->width()-remove->width(),0);
-        UiZoom::setStyle(remove,QStringLiteral("background:#373737;color:white;border:0;border-radius:10px;"));
-        connect(remove,&QPushButton::clicked,this,[this,i,revision=state_->imageRevision] {
-            if (state_->imageRevision != revision) return;
+    state_->imageStrip->clearItems();
+    for (qsizetype i = 0; i < state_->images.size(); ++i) {
+        auto* preview = state_->imageStrip->addItem(tr("第 %1 张图片").arg(i + 1), [this, i] {
             state_->images.removeAt(i);
             ++state_->imageRevision;
             refreshImages();
         });
-        strip->addWidget(preview);
+        DraftAttachmentStrip::showImage(preview, state_->images.at(i));
     }
     refreshComposer();
 }

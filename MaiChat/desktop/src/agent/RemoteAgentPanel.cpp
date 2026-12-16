@@ -1,6 +1,8 @@
 #include "agent/DesktopAccountModelClient.h"
 // 文件作用：呈现远端 Session 的可见记录；普通输入按原问题或任务投递，权限决定独立发往所属设备。
 #include "ui/UiPalette.h"
+#include "ui/DraftAttachmentStrip.h"
+#include "ui/MessageImageLoader.h"
 #include "agent/RemoteAgentPanel.h"
 #include "agent/AgentTaskButton.h"
 #include "ui/MessageContextMenu.h"
@@ -132,14 +134,6 @@ QString sessionEffortTitle(const QString& effort) {
     if (effort == QStringLiteral("max")) return QStringLiteral("最高");
     if (effort.isEmpty()) return QStringLiteral("跟随默认");
     return QStringLiteral("未确认");
-}
-
-QString attachmentSummary(const QStringList& paths) {
-    QStringList names;
-    for (const QString& path : paths.mid(0, 3)) names.append(QFileInfo(path).fileName());
-    return QStringLiteral("待发送 %1 项：%2%3")
-        .arg(paths.size())
-        .arg(names.join(QStringLiteral("、")), paths.size() > 3 ? QStringLiteral(" 等") : QString());
 }
 
 QString questionText(const QJsonObject& input) {
@@ -481,8 +475,7 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, QJsonObject> owners;
     bool restoringDraft = false;
     bool storageUsable = true;
-    QLabel* attachmentsLabel = nullptr;
-    QPushButton* clearAttachments = nullptr;
+    DraftAttachmentStrip* attachmentStrip = nullptr;
     QWidget* requests = nullptr;
     QVBoxLayout* requestsLayout = nullptr;
     QTimer historyTimeout;
@@ -875,25 +868,9 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         persistOutbox();
         updateControls();
     });
+    runtime_->attachmentStrip = new DraftAttachmentStrip(composer);
+    composerLayout->addWidget(runtime_->attachmentStrip);
     composerLayout->addWidget(runtime_->editor, 1);
-    auto* attachmentsRow = new QWidget(composer);
-    auto* attachmentsLayout = new QHBoxLayout(attachmentsRow);
-    attachmentsLayout->setContentsMargins(0, 0, 0, 0);
-    runtime_->attachmentsLabel = new QLabel(attachmentsRow);
-    runtime_->attachmentsLabel->hide();
-    attachmentsLayout->addWidget(runtime_->attachmentsLabel, 1);
-    runtime_->clearAttachments = new QPushButton(QStringLiteral("清除附件"), attachmentsRow);
-    runtime_->clearAttachments->hide();
-    attachmentsLayout->addWidget(runtime_->clearAttachments);
-    connect(runtime_->clearAttachments, &QPushButton::clicked, this, [this] {
-        runtime_->attachments.clear();
-        runtime_->attachmentDrafts.insert(sessionKey(runtime_->session), {});
-        persistOutbox();
-        runtime_->attachmentsLabel->hide();
-        runtime_->clearAttachments->hide();
-        updateControls();
-    });
-    composerLayout->addWidget(attachmentsRow);
     runtime_->recover = new QPushButton(QStringLiteral("\u53d6\u56de\u5f85\u53d1\u8349\u7a3f"), composer);
     runtime_->recover->setObjectName(QStringLiteral("remoteAgentRecoverDraftButton"));
     runtime_->recover->hide();
@@ -1811,10 +1788,6 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->editor->setPlainText(runtime_->drafts.value(next));
         runtime_->restoringDraft = false;
         runtime_->attachments = runtime_->attachmentDrafts.value(next);
-        runtime_->attachmentsLabel->setText(attachmentSummary(runtime_->attachments));
-        runtime_->attachmentsLabel->setToolTip(runtime_->attachments.join(QLatin1Char('\n')));
-        runtime_->attachmentsLabel->setVisible(!runtime_->attachments.isEmpty());
-        runtime_->clearAttachments->setVisible(!runtime_->attachments.isEmpty());
         runtime_->messages.clear();
         runtime_->windowUpdates.clear();
         runtime_->windowUpdateOrder.clear();
@@ -1839,6 +1812,7 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->observedBusy = false;
     }
     runtime_->session = remote;
+    if (previous != next) refreshAttachments();
     runtime_->contextScopeCurrent = true;
     const auto pendingModel = runtime_->modelRequests.value(runtime_->modelRequestByOwner.value(next));
     runtime_->contextModelChanging = pendingModel.command.value(QStringLiteral("action")) == QStringLiteral("set_model");
@@ -2046,10 +2020,37 @@ void RemoteAgentPanel::addComposerAttachments(const QStringList& paths) {
 }
 
 void RemoteAgentPanel::refreshAttachments() {
-    runtime_->attachmentsLabel->setText(attachmentSummary(runtime_->attachments));
-    runtime_->attachmentsLabel->setToolTip(runtime_->attachments.join(QLatin1Char('\n')));
-    runtime_->attachmentsLabel->setVisible(!runtime_->attachments.isEmpty());
-    runtime_->clearAttachments->setVisible(!runtime_->attachments.isEmpty());
+    auto* strip = runtime_->attachmentStrip;
+    strip->clearItems();
+    const auto owner = sessionKey(runtime_->session);
+    for (const auto& path : std::as_const(runtime_->attachments)) {
+        const auto name = QFileInfo(path).fileName();
+        MaiCloudDriveMediaInfo media{};
+        const bool image = mai_session_attachment_media_info(name.toUtf8().constData(), &media) &&
+                           QByteArray(media.media_type_utf8) == "image";
+        auto* preview = strip->addItem(image ? tr("图片") : name, [this, owner, path] {
+            // Drop only the draft reference. A queued upload can still own
+            // the same file, and user-selected originals are never deleted.
+            if (owner != sessionKey(runtime_->session) || !runtime_->attachments.removeOne(path)) return;
+            runtime_->attachmentDrafts.insert(owner, runtime_->attachments);
+            if (!persistOutbox()) showStatus(tr("附件草稿无法保存，请重试"), true);
+            refreshAttachments();
+            updateControls();
+        }, image);
+        if (image) {
+            // Decoding is asynchronous. The image loader binds each reply to
+            // its own preview widget so a late reply cannot cross sessions.
+            preview->setText(tr("加载中…"));
+            MessageImageLoader::instance().load(path, preview->size() * 2, preview,
+                [preview](const QPixmap& pixmap) { DraftAttachmentStrip::showImage(preview, pixmap.toImage()); },
+                [preview] { preview->setText(tr("预览失败")); });
+        } else {
+            preview->setToolTip(name.toHtmlEscaped());
+            preview->setText(preview->fontMetrics().elidedText(name, Qt::ElideMiddle,
+                                                               preview->width() - UiZoom::s(24)));
+        }
+    }
+    strip->setVisible(!runtime_->attachments.isEmpty());
 }
 
 void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft, const QJsonObject& question) {

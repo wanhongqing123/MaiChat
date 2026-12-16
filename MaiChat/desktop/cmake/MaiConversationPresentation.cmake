@@ -16,6 +16,7 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/ConversationProtocolPresentation.cpp
   src/ui/ConversationSourceView.h
   src/ui/ConversationSourceView.cpp
+  src/ui/DraftAttachmentStrip.h
   src/ui/ConversationMessageActions.h
   src/ui/ConversationMessageActions.cpp
   src/ui/MessageImageLoader.h

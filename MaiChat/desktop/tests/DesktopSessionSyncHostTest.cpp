@@ -1,5 +1,8 @@
 // 文件作用：验证远端操作只落到所属桌面 Agent，会话快照不泄漏本机媒体路径。
 #include <QJsonArray>
+#include <QClipboard>
+#include <QMimeData>
+#include <QScrollArea>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -385,6 +388,7 @@ private slots:
     void remoteIdleConsecutiveInputsDoNotWaitForTurnAcknowledgement();
     void remoteQueueStorageFailureRetainsDraft();
     void remoteLateInputReceiptDoesNotReplaceNewerOwnerTurn();
+    void remoteImageDraftShowsRemovableThumbnails();
     void remotePanelRoutesAttachmentLinkToVerifiedDownload();
     void remotePanelDoesNotRepeatPendingHistory();
     void remotePanelKeepsCompleteHistoryAcrossEightMessagePages();
@@ -904,12 +908,14 @@ void DesktopSessionSyncHostTest::remoteTemporaryImagesKeepOrderedStateRows() {
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     QCOMPARE(view->itemCount(), 3);
-    const auto cards = panel.findChildren<QLabel*>(QStringLiteral("remoteSessionImage"));
+    const auto cards = panel.findChildren<QLabel*>(QStringLiteral("messageImageLabel"));
     QCOMPARE(cards.size(), 1);
-    QCOMPARE(cards.first()->text(), QStringLiteral("图片正在发布…"));
+    // The shared message renderer exposes the state independently of localized copy.
+    QCOMPARE(cards.first()->property("attachmentState").toString(), QStringLiteral("pending"));
+    QVERIFY(!cards.first()->text().isEmpty());
     panel.receivePayload(owner, QStringLiteral("event"),
         {{QStringLiteral("messages"), QJsonArray{message}}});
-    QCOMPARE(panel.findChildren<QLabel*>(QStringLiteral("remoteSessionImage")), cards);
+    QCOMPARE(panel.findChildren<QLabel*>(QStringLiteral("messageImageLabel")), cards);
 }
 
 void DesktopSessionSyncHostTest::coordinatorWaitsForPendingImagePublishBeforeUpload() {
@@ -4340,6 +4346,77 @@ void DesktopSessionSyncHostTest::remotePanelShowsHistoryAndRoutesTextToOwner() {
         QVERIFY(panel.grab().save(qEnvironmentVariable("MAICHAT_REMOTE_PANEL_SCREENSHOT")));
 }
 
+void DesktopSessionSyncHostTest::remoteImageDraftShowsRemovableThumbnails() {
+    if (QGuiApplication::platformName() != "offscreen") QSKIP("Use an isolated clipboard");
+    QTemporaryDir home;
+    RemoteAgentPanel panel(nullptr, home.filePath("draft.json"));
+    panel.resize(840, 610);
+    const QJsonObject remote{{"device_slot","windows"},{"device_id","fixture"},{"device_name","Office PC"},
+        {"login_session_id","owned-login"},{"id","hcx_a"},{"title","First"},{"online",true}};
+    auto other = remote;
+    other["id"] = "hcx_b";
+    QJsonObject sent;
+    panel.setHistoryHandler([&](const QJsonObject& session, const QString&, int, RemoteAgentPanel::Completion done) {
+        panel.receivePayload(session,"history_page",{{"ok",true},{"messages",QJsonArray{}}});
+        done({});
+    });
+    setBusinessCommandHandler(panel,[&](const QJsonObject&, const QJsonObject& payload, RemoteAgentPanel::Completion done) {
+        sent = payload;
+        done({});
+    });
+    panel.show();
+    panel.openSession(remote);
+    auto* edit = panel.findChild<QTextEdit*>("remoteAgentComposer");
+    auto* send = panel.findChild<QPushButton*>("remoteAgentSendButton");
+    QVERIFY(edit && send);
+    QImage image(156, 94, QImage::Format_RGB32);
+    for (const auto color : {Qt::darkCyan, Qt::blue}) {
+        image.fill(color);
+        QApplication::clipboard()->setImage(image);
+        edit->paste();
+    }
+    auto* strip = panel.findChild<QScrollArea*>("creatorImageStrip");
+    QVERIFY(strip && strip->isVisible() && send->isEnabled());
+    QVERIFY(strip->mapTo(&panel,QPoint()).y() < edit->mapTo(&panel,QPoint()).y());
+    const auto previews = [strip] { return strip->findChildren<QLabel*>("draftImageThumbnail"); };
+    QTRY_COMPARE(previews().size(), 2);
+    QTRY_VERIFY(!previews().first()->pixmap().isNull());
+    QTRY_VERIFY(!previews().last()->pixmap().isNull());
+    const auto path = qEnvironmentVariable("MAICHAT_REMOTE_DRAFT_CAPTURE");
+    if (!path.isEmpty()) QVERIFY(panel.grab().save(path));
+    edit->setPlainText("draft A");
+    panel.openSession(other);
+    QTRY_VERIFY(!strip->isVisible());
+    QFile file(home.filePath("notes.pdf"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("%PDF-") > 0);
+    file.close();
+    auto* mime = new QMimeData;
+    mime->setUrls({QUrl::fromLocalFile(file.fileName())});
+    QApplication::clipboard()->setMimeData(mime);
+    edit->paste();
+    auto* card = strip->findChild<QLabel*>("draftFileThumbnail");
+    QVERIFY(card && card->isVisible() && card->text() == "notes.pdf");
+    auto* removeFile = card->findChild<QPushButton*>("removeDraftFile");
+    QVERIFY(removeFile);
+    removeFile->click();
+    QVERIFY(!strip->isVisible() && file.exists());
+    panel.openSession(remote);
+    QTRY_VERIFY(strip->isVisible() && previews().size() == 2);
+    QTRY_VERIFY(!previews().first()->pixmap().isNull());
+    auto* remove = previews().first()->findChild<QPushButton*>("removeDraftImage");
+    QVERIFY(remove && remove->isVisible());
+    QTest::mouseClick(remove, Qt::LeftButton);
+    QTRY_COMPARE(previews().size(), 1);
+    QTRY_VERIFY(!previews().first()->pixmap().isNull());
+    QCOMPARE(previews().first()->pixmap().toImage().pixelColor(10,10), QColor(Qt::blue));
+    QCOMPARE(edit->toPlainText(), QString("draft A"));
+    QTest::mouseClick(send, Qt::LeftButton);
+    QTRY_COMPARE(sent["local_files"].toArray().size(),1);
+    QVERIFY(!strip->isVisible());
+    QCOMPARE(sent["text"].toString(), QString("draft A"));
+}
+
 void DesktopSessionSyncHostTest::remotePanelRoutesAttachmentLinkToVerifiedDownload() {
     QTemporaryDir spool;
     QVERIFY(spool.isValid());
@@ -4349,9 +4426,9 @@ void DesktopSessionSyncHostTest::remotePanelRoutesAttachmentLinkToVerifiedDownlo
                              {QStringLiteral("device_slot"), QStringLiteral("ios_phone")},
                              {QStringLiteral("login_session_id"), QStringLiteral("login_phone")},
                              {QStringLiteral("online"), true}};
-    panel.setHistoryHandler([&](const QJsonObject&, const QString&, int, RemoteAgentPanel::Completion completion) {
+    panel.setHistoryHandler([&](const QJsonObject& owner, const QString&, int, RemoteAgentPanel::Completion completion) {
         panel.receivePayload(
-            remote, QStringLiteral("history_page"),
+            owner, QStringLiteral("history_page"),
             {{QStringLiteral("ok"), true},
              {QStringLiteral("messages"),
               QJsonArray{
@@ -4365,19 +4442,26 @@ void DesktopSessionSyncHostTest::remotePanelRoutesAttachmentLinkToVerifiedDownlo
     });
     QString requested;
     panel.setDownloadHandler(
-        [&](const QJsonObject&, const QString& attachment, RemoteAgentPanel::DownloadCompletion completion) {
+        [&](const QJsonObject& session, const QString& attachment, RemoteAgentPanel::DownloadCompletion completion) {
+            QCOMPARE(session["login_session_id"], remote["login_session_id"]);
             requested = attachment;
             completion({}, QStringLiteral("隔离测试无下载文件"));
         });
     panel.show();
     panel.openSession(remote);
-    auto* view = panel.findChild<MarkdownView*>();
-    QVERIFY(view && view->contains(QStringLiteral("msg_attached")));
-    QVERIFY(QMetaObject::invokeMethod(view, "linkActivated", Qt::DirectConnection,
-                                      Q_ARG(QString, QStringLiteral("maichat-attachment:") + id)));
+    // File fragments now use the same attachment button as local messages.
+    // A failed download must retry the same attachment with its original owner.
+    auto* button = panel.findChild<QPushButton*>("messageFileButton");
+    QVERIFY(button && button->text().contains("notes.pdf") && button->text().contains("加载失败"));
     QCOMPARE(requested, id);
-    auto* status = panel.findChild<QLabel*>(QStringLiteral("remoteAgentStatus"));
-    QVERIFY(status && status->text().contains(QStringLiteral("隔离测试")));
+    requested.clear();
+    button->click();
+    QCOMPARE(requested, id);
+    QWidget* row = button;
+    while (row && !row->property("logicalMessageId").isValid()) row = row->parentWidget();
+    QVERIFY(row);
+    QCOMPARE(row->property("logicalMessageId").toString(), QStringLiteral("msg_attached"));
+    QVERIFY(row->toolTip().contains(QStringLiteral("隔离测试")));
 }
 
 void DesktopSessionSyncHostTest::remotePanelDoesNotRepeatPendingHistory() {
