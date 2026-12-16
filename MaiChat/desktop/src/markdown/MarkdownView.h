@@ -174,6 +174,7 @@ private:
     void relayoutAll();
     void notifyItemsChanged();
     void updateScrollRange();
+    void updateHoverCursor(const QPoint& point);
     void positionWidgets();
     void applySelectionToItems();
     void applyScrollBarStyle();

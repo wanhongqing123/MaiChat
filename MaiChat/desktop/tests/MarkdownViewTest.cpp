@@ -63,6 +63,7 @@ class MarkdownViewTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void cursorDoesNotLeakAcrossMessagesOrPages();
     void actionPopupShadowMarginDismissesWithoutChoosing();
     void initTestCase();
     void structuralNotificationsAreBatchedAndContentIndependent();
@@ -103,6 +104,33 @@ private slots:
 private:
     void prepare(MarkdownView& view);
 };
+
+void MarkdownViewTest::cursorDoesNotLeakAcrossMessagesOrPages() {
+    MarkdownView view;
+    prepare(view);
+    auto* viewport = view.viewport();
+    const auto hover = [&](QPoint pos) {
+        QMouseEvent move(QEvent::MouseMove, pos, viewport->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &move);
+        return viewport->cursor().shape();
+    };
+    QCOMPARE(hover({8, 8}), Qt::ArrowCursor);
+    QVERIFY(viewport->hasMouseTracking());
+    view.addItem("text", MarkdownView::Style::Document, "hello");
+    view.addItem("link", MarkdownView::Style::Document, "[link](https://example.com)");
+    const auto a = view.itemRect("text").toRect();
+    const auto b = view.itemRect("link").toRect();
+    QCOMPARE(hover(a.topLeft() + QPoint(4, 8)), Qt::IBeamCursor);
+    QCOMPARE(hover(a.topRight() + QPoint(-4, 8)), Qt::ArrowCursor);
+    QCOMPARE(hover({a.left() + 4, (a.bottom() + b.top()) / 2}), Qt::ArrowCursor);
+    QCOMPARE(hover(b.topLeft() + QPoint(4, 8)), Qt::PointingHandCursor);
+    auto page = view.takePage();
+    QCOMPARE(viewport->cursor().shape(), Qt::ArrowCursor);
+    view.restorePage(page);
+    QCOMPARE(hover(a.topLeft() + QPoint(4, 8)), Qt::IBeamCursor);
+    view.clear();
+    QCOMPARE(viewport->cursor().shape(), Qt::ArrowCursor);
+}
 
 void MarkdownViewTest::wrappedWidgetSkipsUnusedNaturalHeight() {
     class CountingCard final : public QWidget {

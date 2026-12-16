@@ -69,7 +69,7 @@ MarkdownLabel::MarkdownLabel(QWidget* parent)
     : QWidget(parent), runtime_(std::make_unique<Runtime>()) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setFocusPolicy(Qt::ClickFocus);
-    setCursor(Qt::IBeamCursor);
+    setMouseTracking(true);
     // 气泡的底色由外面那层画，这里只画字。
     setAttribute(Qt::WA_TranslucentBackground, false);
     setAutoFillBackground(false);
@@ -153,6 +153,7 @@ const QString& MarkdownLabel::markdown() const {
 }
 
 void MarkdownLabel::setInteractionGuard(std::function<bool()> current) {
+    unsetCursor();
     runtime_->selecting = false;
     runtime_->pressCurrent = {};
     runtime_->interactionCurrent = std::move(current);
@@ -180,6 +181,7 @@ void MarkdownLabel::setTrailingNote(const QString& text, const QColor& color, in
 // 一条消息光是建起来就要排四次，三次是白排的（两次在错的宽度上，一次被下一次
 // 覆盖）。现在等到真要用的时候（量高度或者绘制）再排，那时宽度也定了。
 void MarkdownLabel::invalidate() {
+    unsetCursor();
     runtime_->copyButtons.clear();
     returnLayoutToCache();
     runtime_->laidOutWidth = -1;
@@ -436,6 +438,7 @@ void MarkdownLabel::mousePressEvent(QMouseEvent* event) {
 
 void MarkdownLabel::mouseMoveEvent(QMouseEvent* event) {
     if (!isInteractionCurrent()) {
+        unsetCursor();
         event->ignore();
         return;
     }
@@ -450,8 +453,18 @@ void MarkdownLabel::mouseMoveEvent(QMouseEvent* event) {
         update();
         return;
     }
-    setCursor(linkAt(event->pos()).isEmpty() && !fileReferenceAt(event->pos())
-                  ? Qt::IBeamCursor : Qt::PointingHandCursor);
+    updateHoverCursor(event->position());
+}
+
+void MarkdownLabel::updateHoverCursor(const QPointF& point) {
+    ensureCurrentLayout();
+    const auto shape = runtime_->layout.cursorShapeAt(point, runtime_->codeScroll.offsets);
+    if (cursor().shape() != shape) setCursor(shape);
+}
+
+void MarkdownLabel::leaveEvent(QEvent* event) {
+    unsetCursor();
+    QWidget::leaveEvent(event);
 }
 
 void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
@@ -464,6 +477,7 @@ void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
         return;
     }
     if (runtime_->codeScroll.release()) {
+        updateHoverCursor(event->position());
         event->accept();
         return;
     }
@@ -471,6 +485,7 @@ void MarkdownLabel::mouseReleaseEvent(QMouseEvent* event) {
                            runtime_->pressSource == markdown();
     runtime_->selecting = false;
     runtime_->pressCurrent = {};
+    updateHoverCursor(event->position());
     // 拖过一段距离的是在选字，不是在点链接。
     if ((event->pos() - runtime_->pressPosition).manhattanLength()
         > QApplication::startDragDistance()) {
@@ -492,6 +507,7 @@ void MarkdownLabel::wheelEvent(QWheelEvent* event) {
     ensureCurrentLayout();
     if (runtime_->codeScroll.wheel(runtime_->layout, event->position(), event->pixelDelta(),
                                     event->angleDelta(), event->modifiers())) {
+        updateHoverCursor(event->position());
         update();
         event->accept();
         return;

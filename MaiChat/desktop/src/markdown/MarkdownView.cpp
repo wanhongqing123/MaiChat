@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QDebug>
@@ -194,8 +195,8 @@ MarkdownView::MarkdownView(QWidget* parent) : QAbstractScrollArea(parent), runti
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     viewport()->setAutoFillBackground(false);
-    // 文字上要显示 I 形光标，链接上要显示手形——两种都在 mouseMoveEvent 里切。
-    viewport()->setCursor(Qt::IBeamCursor);
+    // Empty space and embedded message rows must not inherit a text cursor.
+    viewport()->setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
 
     applyScrollBarStyle();
@@ -518,7 +519,7 @@ std::shared_ptr<MarkdownView::PageState> MarkdownView::takePage() {
     empty->maxContentWidth = runtime_->maxContentWidth;
     page->runtime = std::move(runtime_);
     runtime_ = std::move(empty);
-    viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->unsetCursor();
     if (itemCount > 0) notifyItemsChanged();
     relayoutAll();
     if (profile) qInfo("page_take items=%d widgets=%d controls_us=%lld total_us=%lld", itemCount,
@@ -584,6 +585,7 @@ void MarkdownView::restorePage(const std::shared_ptr<PageState>& page) {
 }
 
 void MarkdownView::clear() {
+    viewport()->unsetCursor();
     ++interactionEpoch_;
     runtime_->copyButtons.clear();
     for (const std::unique_ptr<Item>& item : runtime_->items) {
@@ -828,6 +830,8 @@ void MarkdownView::scrollContentsBy(int dx, int dy) {
         runtime_->stickToBottom = false;
     QAbstractScrollArea::scrollContentsBy(dx, dy);
     positionWidgets();
+    if (viewport()->underMouse() && !runtime_->selecting && runtime_->draggingCodeItem.isEmpty())
+        updateHoverCursor(viewport()->mapFromGlobal(QCursor::pos()));
     viewport()->update();
 }
 
@@ -922,11 +926,14 @@ void MarkdownView::mouseMoveEvent(QMouseEvent* event) {
         viewport()->update();
         return;
     }
+    updateHoverCursor(event->pos());
+}
+
+void MarkdownView::updateHoverCursor(const QPoint& point) {
     QPointF local;
-    const Item* item = itemAt(event->pos(), &local);
-    const bool onLink = item != nullptr &&
-                        (!item->layout.linkAt(local).isEmpty() || item->layout.fileReferenceAt(local));
-    viewport()->setCursor(onLink ? Qt::PointingHandCursor : Qt::IBeamCursor);
+    const Item* item = itemAt(point, &local);
+    const auto shape = item ? item->layout.cursorShapeAt(local, item->codeScroll.offsets) : Qt::ArrowCursor;
+    if (viewport()->cursor().shape() != shape) viewport()->setCursor(shape);
 }
 
 void MarkdownView::mouseReleaseEvent(QMouseEvent* event) {
@@ -937,6 +944,7 @@ void MarkdownView::mouseReleaseEvent(QMouseEvent* event) {
     if (!runtime_->draggingCodeItem.isEmpty()) {
         if (Item* item = runtime_->find(runtime_->draggingCodeItem)) item->codeScroll.release();
         runtime_->draggingCodeItem.clear();
+        updateHoverCursor(event->pos());
         event->accept();
         return;
     }
@@ -944,6 +952,7 @@ void MarkdownView::mouseReleaseEvent(QMouseEvent* event) {
     // this page can finish a text drag or activate its link.
     if (!runtime_->selecting) return;
     runtime_->selecting = false;
+    updateHoverCursor(event->pos());
     // 拖过一段距离的是在选文字，不是在点链接。
     const int moved = (event->pos() - runtime_->pressPosition).manhattanLength();
     if (moved > QApplication::startDragDistance()) return;
@@ -966,6 +975,7 @@ void MarkdownView::wheelEvent(QWheelEvent* event) {
     Item* item = hit == nullptr ? nullptr : runtime_->find(hit->id);
     if (item != nullptr && item->codeScroll.wheel(item->layout, local, event->pixelDelta(),
                                                  event->angleDelta(), event->modifiers())) {
+        updateHoverCursor(event->position().toPoint());
         viewport()->update();
         event->accept();
         return;

@@ -96,10 +96,12 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    void updateHoverCursor(const QPointF& point);
     // 内容或皮肤变了：只作废，不排版。真要用的时候再排。
     void invalidate();
     // 把排好的版交还给缓存，下次还能用上。

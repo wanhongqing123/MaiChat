@@ -3,6 +3,8 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QAbstractTextDocumentLayout>
+#include <QMouseEvent>
 #include <QTextDocument>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -22,7 +24,7 @@
 namespace {
 class SourceToolLabel final : public QLabel {
 public:
-    using QLabel::QLabel;
+    explicit SourceToolLabel(QWidget* parent) : QLabel(parent) { setMouseTracking(true); }
     std::function<bool()> current;
     ConversationMessageActions::Callbacks messageActions;
 
@@ -47,6 +49,26 @@ public:
     }
 
 protected:
+    void mouseMoveEvent(QMouseEvent* event) override {
+        QLabel::mouseMoveEvent(event);
+        if (event->buttons() != Qt::NoButton) return;
+        // Reuse the same wrapped document as selection. A field spans the
+        // whole card, even if its last line contains just a few characters.
+        auto* document = findChild<QTextDocument*>();
+        auto point = event->position() - contentsRect().topLeft();
+        if (document && alignment().testFlag(Qt::AlignVCenter))
+            point.ry() -= (contentsRect().height() - document->size().height()) / 2;
+        const bool onText = document && (!current || current()) &&
+            document->documentLayout()->hitTest(point, Qt::ExactHit) >= 0;
+        const auto shape = onText ? Qt::IBeamCursor : Qt::ArrowCursor;
+        if (cursor().shape() != shape) setCursor(shape);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        unsetCursor();
+        QLabel::leaveEvent(event);
+    }
+
     void resizeEvent(QResizeEvent* event) override {
         QLabel::resizeEvent(event);
         // Resize invalidates QLabel's wrap mode after the parent measured it.

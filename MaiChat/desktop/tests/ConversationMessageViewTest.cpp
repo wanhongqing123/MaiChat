@@ -93,6 +93,7 @@ private slots:
     void permissionStateUpdatesKeepTheBody();
     void deferredQuoteDoesNotReviveAfterRebind();
     void typedToolFieldsUseTheHostPagingBoundary();
+    void toolCursorDistinguishesOutputFromBlankSpace();
     void pendingImageHasAnExplicitStablePlaceholder();
     void lateAttachmentValuesKeepTheirRow_data();
     void lateAttachmentValuesKeepTheirRow();
@@ -687,6 +688,40 @@ void ConversationMessageViewTest::pendingImageHasAnExplicitStablePlaceholder() {
     QVERIFY(image);
     QCOMPARE(image->text(), QStringLiteral("正在加载图片…"));
     QVERIFY(image->minimumWidth() > 0 && image->minimumHeight() > 0);
+}
+
+void ConversationMessageViewTest::toolCursorDistinguishesOutputFromBlankSpace() {
+    auto value = textPresentation();
+    value.message.text.clear();
+    value.availableWidth = 720;
+    ConversationToolPresentation tool;
+    tool.messageId = "message";
+    tool.partId = "command";
+    tool.toolName = "exec_command";
+    tool.state = "completed";
+    tool.fields[ConversationToolField::Output] = {"owned output", {}, true, false, false, false};
+    value.tool = tool;
+    value.toolExpanded = true;
+    ConversationMessageView::Actions actions;
+    actions.isCurrent = [] { return true; };
+    ConversationMessageView row(value, actions);
+    row.resize(720, 360);
+    row.show();
+    auto* card = row.findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    QCOMPARE(card->disclosureButton()->cursor().shape(), Qt::PointingHandCursor);
+    QLabel* output = nullptr;
+    for (auto* label : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+        if (label->property("detailField") == "output") output = label;
+    QVERIFY(output && output->isVisible());
+    const auto hover = [&](int x) {
+        const QPoint pos(x, output->fontMetrics().height() / 2);
+        QMouseEvent move(QEvent::MouseMove, pos, output->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(output, &move);
+        return output->cursor().shape();
+    };
+    QCOMPARE(hover(3), Qt::IBeamCursor);
+    QCOMPARE(hover(output->width() - 5), Qt::ArrowCursor);
 }
 
 void ConversationMessageViewTest::typedToolFieldsUseTheHostPagingBoundary() {

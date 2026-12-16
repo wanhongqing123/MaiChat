@@ -961,36 +961,52 @@ void MarkdownLayout::paint(QPainter* painter, const QPointF& origin, const QRect
 }
 
 namespace {
-const TextRun::Link* hitLink(const std::vector<TextRun>& runs, const QPointF& point) {
-    for (const TextRun& run : runs) {
-        if (run.links.isEmpty()) continue;
-        const QRectF bounds(run.position, QSizeF(run.width, run.height));
-        if (!bounds.contains(point)) continue;
-        const QPointF local = point - run.position;
+struct TextHit {
+    Qt::CursorShape cursor = Qt::ArrowCursor;
+    const TextRun::Link* link = nullptr;
+};
 
+TextHit hitText(const MarkdownLayout::Impl& layout, const QPointF& point, const QHash<int, qreal>& codeOffsets) {
+    for (const TextRun& run : layout.runs) {
+        if (!run.selectable || point.y() < run.position.y() || point.y() >= run.position.y() + run.height) continue;
+        QPointF local = point - run.position;
+        if (run.codeBlock >= 0) {
+            const auto& block = layout.codeBlocks[run.codeBlock];
+            if (!block.viewport.contains(point)) continue;
+            local.rx() += qBound<qreal>(0, codeOffsets.value(run.codeBlock), block.maximumOffset());
+        } else if (local.x() < 0 || local.x() > run.width) {
+            continue;
+        }
         for (int index = 0; index < run.layout->lineCount(); ++index) {
             const QTextLine line = run.layout->lineAt(index);
-            if (local.y() < line.y() || local.y() > line.y() + line.height()) continue;
-            // 超出行尾的位置也会被 xToCursor 映射到最后一个字符上，
-            // 那会让行尾右边一整片空白都变成可点的链接。先把行宽挡住。
-            if (local.x() < 0 || local.x() > line.naturalTextWidth()) return nullptr;
-            const int cursor = line.xToCursor(local.x());
+            if (line.y() > local.y()) break;
+            // xToCursor clamps empty space to a nearby character. Test the
+            // aligned line rectangle first, including for short table cells.
+            if (!line.naturalTextRect().contains(local)) continue;
+            if (run.links.isEmpty()) return {Qt::IBeamCursor};
+            const int cursor = line.xToCursor(local.x(), QTextLine::CursorOnCharacter);
             for (const TextRun::Link& link : run.links) {
-                if (cursor >= link.start && cursor < link.start + link.length) return &link;
+                if (cursor >= link.start && cursor < link.start + link.length)
+                    return {Qt::PointingHandCursor, &link};
             }
+            return {Qt::IBeamCursor};
         }
     }
-    return nullptr;
+    return {};
 }
 }  // namespace
 
+Qt::CursorShape MarkdownLayout::cursorShapeAt(const QPointF& point, const QHash<int, qreal>& codeOffsets) const {
+    return hitText(*impl_, point, codeOffsets).cursor;
+}
+
 QString MarkdownLayout::linkAt(const QPointF& point) const {
-    const auto* hit = hitLink(impl_->runs, point);
+    const auto* hit = hitText(*impl_, point, {}).link;
     return hit == nullptr ? QString() : hit->href;
 }
 
 std::optional<MarkdownFileReference> MarkdownLayout::fileReferenceAt(const QPointF& point) const {
-    const auto* hit = hitLink(impl_->runs, point);
+    const auto* hit = hitText(*impl_, point, {}).link;
     return hit == nullptr ? std::nullopt : hit->fileReference;
 }
 

@@ -24,6 +24,7 @@ class MarkdownLabelTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void cursorFollowsTextAndLinksOnly();
     void codeCopyButtonsKeepWholeBlocksAndFollowReplacement();
     void reportsTallerWhenNarrower();
     void measuringAnotherWidthDoesNotStickToIt();
@@ -53,6 +54,40 @@ QString longText() {
 }
 
 }  // namespace
+
+void MarkdownLabelTest::cursorFollowsTextAndLinksOnly() {
+    MarkdownLabel label;
+    label.setTheme(theme());
+    label.setMarkdown(QStringLiteral("正文\n\n[阅读说明](https://example.com)\n\n[源码](D:/project/main.cpp:5)"));
+    label.resize(600, label.heightForWidth(600) + 80);
+    label.show();
+    const auto hover = [&](const QPoint& pos) {
+        QMouseEvent move(QEvent::MouseMove, pos, label.mapToGlobal(pos), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&label, &move);
+        return label.cursor().shape();
+    };
+    QCOMPARE(hover({500, 8}), Qt::ArrowCursor);
+    QVERIFY(label.hasMouseTracking());
+    QCOMPARE(hover({4, 8}), Qt::IBeamCursor);
+    int link = -1, file = -1;
+    for (int y = 0; y < label.height(); ++y) {
+        if (!label.linkAt({4, y}).isEmpty()) link = y;
+        if (label.fileReferenceAt({4, y})) file = y;
+    }
+    QVERIFY(link > 0 && file > link);
+    QCOMPARE(hover({4, link}), Qt::PointingHandCursor);
+    QCOMPARE(hover({500, link}), Qt::ArrowCursor);
+    QCOMPARE(hover({4, file}), Qt::PointingHandCursor);
+    QCOMPARE(hover({4, label.height() - 2}), Qt::ArrowCursor);
+    QTest::mousePress(&label, Qt::LeftButton, Qt::NoModifier, {2, 8});
+    QTest::mouseMove(&label, {500, 8});
+    QTest::mouseRelease(&label, Qt::LeftButton, Qt::NoModifier, {500, 8});
+    QCOMPARE(label.selectedText(), QStringLiteral("正文"));
+    QCOMPARE(label.cursor().shape(), Qt::ArrowCursor);
+    QCOMPARE(hover({4, link}), Qt::PointingHandCursor);
+    label.setMarkdown({});
+    QCOMPARE(label.cursor().shape(), Qt::ArrowCursor);
+}
 
 void MarkdownLabelTest::codeCopyButtonsKeepWholeBlocksAndFollowReplacement() {
     const QString first = QStringLiteral("    first\n\n\tindented tail\n");
@@ -139,6 +174,8 @@ void MarkdownLabelTest::scrollingCodeKeepsSelectionAndCopiesVisibleTail() {
     };
     const QPoint from = pointFor(start), to = pointFor(start + 11);
     QVERIFY(from.x() >= 0 && to.x() >= 0);
+    QCOMPARE(reference.cursorShapeAt(from + QPoint(1, 2), offsets), Qt::IBeamCursor);
+    QCOMPARE(reference.cursorShapeAt(code.scrollTrack().center(), offsets), Qt::ArrowCursor);
     QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, windowPoint(from));
     QTest::mouseMove(window, windowPoint(to));
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, windowPoint(to));
