@@ -3226,8 +3226,10 @@ void RemoteAgentPanel::renderMessages() {
                 QVector<ConversationToolPresentation> tools;
                 for (const auto& member : segment.tools) tools.append(sharedToolPresentation(member.toObject()));
                 const bool compositionChanged = binding.partIds != segment.partIds || binding.toolOwners != owners;
+                // A rejected run keeps its mounted members. Keep their original
+                // read targets, action leases and render fingerprint together.
+                if (!binding.row->updateToolRun(tools)) continue;
                 runtime_->messageRows[segment.id].toolOwners = owners;
-                binding.row->updateToolRun(tools);
                 runtime_->messageRows[segment.id].partIds = segment.partIds;
                 binding.row->setProperty("sourcePartIds", segment.partIds);
                 if (compositionChanged) bindSharedMessageRow(segment.id);

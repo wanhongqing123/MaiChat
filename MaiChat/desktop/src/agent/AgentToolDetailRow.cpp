@@ -3,6 +3,7 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QTextDocument>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QPushButton>
@@ -25,7 +26,33 @@ public:
     std::function<bool()> current;
     ConversationMessageActions::Callbacks messageActions;
 
+    QSize minimumSizeHint() const override {
+        // The longest unbroken token must not become the layout's minimum
+        // width; QBoxLayout otherwise measures against an invisible width.
+        return {0, QLabel::minimumSizeHint().height()};
+    }
+
+    int heightForWidth(int width) const override {
+        // The selectable QLabel rebuilds its document with WordWrap on
+        // text/width changes. Prefer word boundaries, but let long tokens
+        // wrap without inserting extra characters into selections or copies.
+        const int height = QLabel::heightForWidth(width);
+        auto* document = findChild<QTextDocument*>();
+        if (!document || !wordWrap()) return height;
+        auto option = document->defaultTextOption();
+        if (option.wrapMode() == QTextOption::WrapAtWordBoundaryOrAnywhere) return height;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        document->setDefaultTextOption(option);
+        return QLabel::heightForWidth(width);
+    }
+
 protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QLabel::resizeEvent(event);
+        // Resize invalidates QLabel's wrap mode after the parent measured it.
+        heightForWidth(width());
+    }
+
     void keyPressEvent(QKeyEvent* event) override {
         if (current && !current()) {
             event->ignore();

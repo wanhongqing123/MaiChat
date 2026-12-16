@@ -5177,6 +5177,22 @@ void DesktopSessionSyncHostTest::remoteNativeToolRunKeepsEachSource() {
     show({message(6,"turn","exec_command"),message(7,"next","exec_command")});
     QCOMPARE(panel.findChildren<QFrame*>("remoteIMToolCard").size(), 3);
     QVERIFY(hasOutput());
+
+    // A later snapshot incorrectly attributes cx2 to cx1. The mounted
+    // card rejects it; clicking its second member must still query cx2.
+    auto changed = message(1, "turn", "exec_command");
+    auto parts = changed["parts"].toArray();
+    parts.append(message(2, "turn", "exec_command")["parts"].toArray().first());
+    changed["parts"] = parts;
+    panel.receivePayload(owner, "event", {{"ok",true},{"messages",QJsonArray{changed}}});
+    QCoreApplication::processEvents();
+    reads.clear();
+    members.at(1)->click();
+    QTRY_COMPARE(reads.size(), 3);
+    for (const auto& request : std::as_const(reads)) {
+        QCOMPARE(request["partId"].toString(), QString("cx2"));
+        QCOMPARE(request["messageId"].toString(), QString("cx2"));
+    }
 }
 
 void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText() {

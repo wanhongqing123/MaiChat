@@ -332,15 +332,31 @@ void ConversationSourceViewTest::expandedShellRunKeepsFirstCommandNextToSummary(
     QCOMPARE(header->parentWidget(), row);
     QCOMPARE(toggle->property("toolGroupCount").toInt(), 12);
     QLabel* input = nullptr;
-    for (auto* field : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+    QLabel* output = nullptr;
+    for (auto* field : card->findChildren<QLabel*>("remoteAgentToolFieldText")) {
         if (field->property("detailField").toString() == "input") input = field;
-    QVERIFY(input);
+        if (field->property("detailField").toString() == "output") output = field;
+    }
+    QVERIFY(input && output);
+    const QString token(12000, 'x');
+    QCOMPARE(output->text(), token);
+    int narrowHeight = 0;
     for (int width : {1960, 500, 2100}) {
         view.resize(width, 1160);
         timeline->verticalScrollBar()->setValue(0);
         QTRY_VERIFY(row->width() <= width && row->width() > width - UiZoom::s(120));
         QTRY_COMPARE(card->height(), card->heightForWidth(card->width()));
         QTRY_VERIFY(input->height() >= input->heightForWidth(input->width()));
+        // Unbroken tokens must wrap visually, without changing the source
+        // copied from the field. A single clipped line also fits its own hint.
+        QTRY_VERIFY(output->width() <= row->width());
+        QTRY_COMPARE(output->height(), output->heightForWidth(output->width()));
+        QVERIFY(output->height() > output->fontMetrics().lineSpacing() * 10);
+        if (width == 500) narrowHeight = output->height();
+        if (width == 2100) QVERIFY(output->height() < narrowHeight);
+        output->setSelection(0, token.size());
+        QCOMPARE(output->selectedText(), token);
+        output->setSelection(0, 0);
         const int gap = first->mapTo(row, QPoint()).y() - toggle->mapTo(row, QPoint()).y() - toggle->height();
         QVERIFY2(gap >= 0 && gap <= UiZoom::s(22), qPrintable(QString::number(gap)));
         if (auto path = qEnvironmentVariable("MAICHAT_GAP_CAPTURE"); !path.isEmpty())
