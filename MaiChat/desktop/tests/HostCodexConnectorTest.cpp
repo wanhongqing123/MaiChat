@@ -1,6 +1,7 @@
 // Run this executable as the external CLI fixture as well as the test client.
 // No installed account, external login, network or platform shell is required.
 #include "connector/HostCodexSource.h"
+#include "ui/CodexStatus.h"
 #include <QCoreApplication>
 #include <QFile>
 #include <QProcess>
@@ -64,6 +65,8 @@ int fixture() {
         }
         else if (method == "thread/resume" || method == "thread/start") {
             reply({{"thread", other ? second : thread}, {"model", "fixture"},
+                   {"modelProvider", "test-provider"}, {"cwd", "/work/project"},
+                   {"collaborationMode", QJsonObject{{"mode", "default"}}},
                    {"approvalPolicy","untrusted"}, {"sandbox",QJsonObject{{"type","readOnly"}}}});
             notify("thread/tokenUsage/updated", {{"tokenUsage", QJsonObject{
                 {"last", QJsonObject{{"totalTokens",other ? 18000 : 37800},{"inputTokens",37000},{"outputTokens",800}}},
@@ -216,6 +219,35 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(opening.size(), 0);
         host.disconnectHost();
     }
+    void codexStatusUsesOnlyReportedFields() {
+        CodexStatus status;
+        status.model = "gpt-6.1-sol";
+        status.effort = "high";
+        status.provider = "openai";
+        status.directory = "/work/project";
+        status.threadName = "Project";
+        status.session = "owned-thread";
+        status.context = "84% left (132K used / 828K)";
+        status.mode = "build";
+        status.policy = CodexStatus::fromPolicyCode("full_access");
+        const auto embedded = status.markdown();
+        QVERIFY(embedded.contains("**Model:** gpt-6.1-sol (reasoning high)"));
+        QVERIFY(embedded.contains("**Permissions:** Full Access"));
+        QVERIFY(embedded.contains("**Collaboration mode:** Default"));
+        QVERIFY(embedded.contains("**Context window:** 84% left (132K used / 828K)"));
+        status.mode = "default";
+        status.policy = MaiConversationPermissionPolicy::FullAccess;
+        QCOMPARE(status.markdown(), embedded);
+        status.policy = CodexStatus::fromPolicyCode("unknown");
+        status.mode.clear();
+        status.context.clear();
+        status.threadName = "name\\path\n- **Account:** [bad](url)";
+        const auto unreported = status.markdown();
+        QVERIFY(!unreported.contains("Full Access") && !unreported.contains("**Account:**"));
+        QVERIFY(!unreported.contains("[bad](url)") && !unreported.contains("84%"));
+        QVERIFY(unreported.contains("**Permissions:** Not reported"));
+        QVERIFY(unreported.contains("**Context window:** Waiting for usage"));
+    }
     void connectorCommandsAreThreadScoped() {
         HostCodexConnection host("owner");
         QSignalSpy catalog(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
@@ -234,11 +266,15 @@ class HostCodexConnectorTest final : public QObject {
             QCOMPARE(result["ok"].toBool(), success);
             if (success) QVERIFY(result["text"].toString().contains(output));
         };
-        run("status", {}, true, "fixture");
+        run("status", {}, true, "**Model:** fixture");
+        run("status", {}, true, "**Model provider:** test-provider");
+        run("status", {}, true, "**Directory:** /work/project");
+        run("status", {}, true, "**Session:** host-thread");
         run("models", {}, true, "fixture");
         run("model", "unknown", false, {});
         run("model", "fixture", true, "fixture");
         run("plan", {}, true, "Plan");
+        run("status", {}, true, "**Collaboration mode:** Plan");
         run("build", {}, true, "Build");
         run("goal", "review changes", true, "review changes");
         run("goal", "pause", true, "paused");

@@ -1,4 +1,7 @@
 #include "agent/DesktopCodexBackend.h"
+#include "agent/AgentContextUsagePresentation.h"
+#include "ui/CodexStatus.h"
+#include "MaiCloudModelCatalog.h"
 #include "ConversationDiff.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexSyncHost.h"
@@ -373,19 +376,29 @@ void DesktopCodexBackend::apply(Metadata value) {
         if (control.name != "status")
             return control.reply({{"ok",true},{"text",control.name == "compact" ?
                 tr("已提交上下文压缩请求") : tr("已切换到 %1").arg(mode)}});
-        QStringList lines{tr("### MaiChat Agent"), tr("- **状态**　%1").arg(state["busy"].toBool() ? tr("运行中") : tr("空闲"))};
-        const auto add = [&](QString label, QString value) {
-            if (!value.isEmpty()) lines << "- **" + label + "**　" + value;
-        };
-        add(tr("模型"),state["model"].toString());
-        add(tr("思考强度"),state["effort"].toString());
-        add(tr("模式"),mode);
-        add(tr("操作权限"),state["policy"].toString());
-        add(tr("工作目录"),state["workspace"].toString());
-        add(tr("会话"),control.thread);
-        const auto usage = usageByThread_.value(control.thread);
-        if (usage.window > 0) add(tr("上下文"),tr("%1 / %2 tokens").arg(usage.total).arg(usage.window));
-        return control.reply({{"ok",true},{"text",lines.join('\n')}});
+        CodexStatus status;
+        status.model = state["model"].toString();
+        status.effort = state["effort"].toString();
+        if (const auto model = maiCloudModelInfo(status.model.toStdString()))
+            status.provider = QString::fromStdString(model->provider);
+        status.directory = state["workspace"].toString();
+        status.session = control.thread;
+        status.mode = state["mode"].toString();
+        status.policy = CodexStatus::fromPolicyCode(state["policy"].toString());
+        if (state["busy"].toBool()) status.activity = "Running";
+        for (const auto& session : sessions_) {
+            if (session.id == control.thread.toStdString()) {
+                status.threadName = QString::fromStdString(session.title);
+                break;
+            }
+        }
+        // Use the same latest-request measurement and display baseline as the connector.
+        if (usageByThread_.contains(control.thread)) {
+            auto usage = usageByThread_.value(control.thread);
+            formatCodexContextUsage(usage);
+            status.context = QString::fromStdString(usage.summary);
+        }
+        return control.reply({{"ok",true},{"text",status.markdown()}});
     }
     // Use only the original native settings snapshot, never another thread's directory.
     if (!value.thread.isEmpty() && !value.workspace.isEmpty() && QDir::isAbsolutePath(value.workspace))

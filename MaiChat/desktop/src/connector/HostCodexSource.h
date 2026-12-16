@@ -88,7 +88,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
     QPointer<HostCodexConnection> connection_;
     const QString thread_;
-    QString workspace_, collaborationMode_;
+    QString workspace_, collaborationMode_, provider_, threadName_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
     bool resumed_ = false, resuming_ = false, clearing_ = false;

@@ -1,6 +1,7 @@
 // Connector commands use the CLI's live thread. Never pass a slash command
 // through as an ordinary prompt or execute user-supplied shell arguments.
 #include "connector/HostCodexSource.h"
+#include "ui/CodexStatus.h"
 #include <QDir>
 #include "ConversationDiff.h"
 #include <QTimer>
@@ -16,13 +17,20 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
     const auto arg = argument.trimmed();
     if (arg.toUtf8().size() > 8192 || arg.contains(QChar::Null)) return reply(failed(tr("命令参数无效或过长")));
     if (name == "status") {
-        const auto policy = !policy_ ? tr("宿主自定义") : *policy_ == Policy::FullAccess ? tr("完全访问") :
-                            *policy_ == Policy::Assisted ? tr("辅助") : tr("询问");
-        return reply(success(tr("### Codex\n- **状态**　%1\n- **模型**　%2\n- **思考强度**　%3\n- **模式**　%4\n- **操作权限**　%5\n- **上下文**　%6\n- **工作目录**　%7")
-            .arg(statusText().isEmpty() ? tr("空闲") : statusText(), model_.isEmpty() ? tr("宿主默认") : model_,
-                 effort_.isEmpty() ? tr("默认") : effort_, collaborationMode_ == "plan" ? "Plan" :
-                 collaborationMode_ == "default" ? "Build" : tr("宿主默认"), policy,
-                 usage_ && !usage_->summary.empty() ? QString::fromStdString(usage_->summary) : tr("暂无用量"), workspace_.isEmpty() ? tr("未提供") : workspace_)));
+        CodexStatus status;
+        status.model = model_;
+        status.effort = effort_;
+        status.provider = provider_;
+        status.directory = workspace_;
+        status.threadName = threadName_;
+        status.session = thread_;
+        status.mode = collaborationMode_;
+        status.policy = policy_;
+        if (!questions_.isEmpty()) status.activity = "Waiting for answer";
+        else if (!approvals_.isEmpty()) status.activity = "Waiting for approval";
+        else if (busy()) status.activity = "Running";
+        if (usage_) status.context = QString::fromStdString(usage_->summary);
+        return reply(success(status.markdown()));
     }
     if (name == "diff") return readConversationDiff(this, workspace_, arg, std::move(reply));
     if (name == "models" || (name == "model" && arg.isEmpty())) {

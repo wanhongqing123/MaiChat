@@ -1,4 +1,5 @@
 #include "ui/ConversationSourceView.h"
+#include "ui/CodexStatus.h"
 #include "ConversationDiff.h"
 #include <QAction>
 #include "ui/ConversationHistoryTrigger.h"
@@ -132,7 +133,7 @@ struct ConversationSourceView::State {
     QPushButton* provider = nullptr;
     QLabel* providerValue = nullptr;
     QWidget* providerOptions = nullptr;
-    QString activeProvider, activeModelTitle, activeEffortTitle;
+    QString activeProvider, activeModelTitle, activeEffortTitle, contextSummary;
     QPushButton* clear = nullptr;
     QString clearingThread;
     QHash<QWidget*, QFrame*> dividers;
@@ -645,7 +646,8 @@ void ConversationSourceView::showUsage(const MaiConversationUsage& usage) {
         state_->usageBar->setValue(usage.usedPercent);
         UiZoom::setStyle(state_->usageBar, CreatorSurface::contextProgressStyle(usage.usedPercent));
     }
-    const auto caption = usage.summary.empty() ? tr("等待用量") : text(usage.summary);
+    state_->contextSummary = text(usage.summary);
+    const auto caption = state_->contextSummary.isEmpty() ? tr("等待用量") : state_->contextSummary;
     state_->context->setText(tr("上下文 · ") + caption);
     state_->context->setAccessibleName(state_->context->text());
     state_->context->setToolTip(text(usage.detail));
@@ -1134,18 +1136,18 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                     (command == "status" || command == "plan" || command == "build" || command == "compact"))
                     return state_->agentCommands(command, arg, std::move(reply));
                 if (command == "status") {
-                    QStringList lines{tr("### MaiChat Agent"), tr("- **状态**　%1").arg(state_->running ? tr("运行中") : tr("空闲"))};
-                    const auto add = [&](QString label, QString value) {
-                        if (!value.isEmpty()) lines << "- **" + label + "**　" + value;
-                    };
-                    add(tr("模型"),state_->activeModelTitle);
-                    add(tr("供应商"),state_->activeProvider);
-                    add(tr("思考强度"),state_->activeEffortTitle);
-                    if (!state_->policy->isHidden()) add(tr("操作权限"),state_->policyValue->text());
-                    if (state_->workspace) add(tr("工作目录"),state_->workspace());
-                    add(tr("会话"),text(state_->scope.identity.conversationId));
-                    add(tr("上下文"),state_->context->text());
-                    return ok(lines.join('\n'));
+                    // Drafts have no live session_control receipt. Do not infer settings
+                    // from translated controls or reuse another session's usage.
+                    CodexStatus status;
+                    status.model = text(state_->modelState.modelId);
+                    status.effort = text(state_->modelState.effort);
+                    status.provider = state_->activeProvider;
+                    status.policy = state_->currentPolicy;
+                    if (state_->workspace) status.directory = state_->workspace();
+                    status.session = text(state_->scope.identity.conversationId);
+                    status.context = state_->contextSummary;
+                    if (state_->running) status.activity = "Running";
+                    return ok(status.markdown());
                 }
                 if (command == "models") {
                     QStringList models;

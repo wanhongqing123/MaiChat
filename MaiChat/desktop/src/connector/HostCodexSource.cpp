@@ -282,7 +282,9 @@ void HostCodexConnection::receive(const QJsonObject& msg) {
 
 HostCodexSource::HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings,
                                  bool fresh)
-    : connection_(connection), thread_(std::move(thread)), workspace_(value(settings, "cwd")), model_(value(settings, "model")),
+    : connection_(connection), thread_(std::move(thread)), workspace_(value(settings, "cwd")),
+      provider_(value(settings, "modelProvider")), threadName_(value(settings, "name")),
+      model_(value(settings, "model")),
       effort_(value(settings, "reasoningEffort")), fresh_(fresh),
       needsTitle_(fresh && title(settings["thread"].toObject()).isEmpty()) {}
 
@@ -327,6 +329,7 @@ bool HostCodexSource::selectModel(const std::string& model, const std::string& e
         (!effort.empty() && std::find(found->efforts.begin(), found->efforts.end(), effort) == found->efforts.end()))
         return false;
     // Both the picker and slash command apply only to future turns here.
+    if (model_ != text(model)) usage_.reset();
     model_ = text(model);
     effort_ = text(effort);
     publishModels(request);
@@ -375,7 +378,11 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     changed();
 }
 void HostCodexSource::settings(const QJsonObject& v) {
-    const auto cwd = v["cwd"].toString(v["thread"].toObject()["cwd"].toString());
+    const auto thread = v["thread"].toObject();
+    // Only use the explicit name, never a first-message preview or a different thread.
+    if (thread["id"] == thread_ && thread.contains("name")) threadName_ = value(thread, "name");
+    provider_ = v["modelProvider"].toString(thread["modelProvider"].toString(provider_));
+    const auto cwd = v["cwd"].toString(thread["cwd"].toString());
     if (!cwd.isEmpty()) workspace_ = cwd;
     const auto mode = v["collaborationMode"].toObject()["mode"].toString();
     if (!mode.isEmpty()) collaborationMode_ = mode;
@@ -794,6 +801,7 @@ void HostCodexSource::receive(const QJsonObject& msg) {
         // background turn ends. Name changes arrive on this same subscription.
     } else if (method == "thread/name/updated") {
         const auto name = value(p, "threadName").simplified().left(120);
+        threadName_ = name;
         if (!name.isEmpty()) {
             needsTitle_ = false;
             emit connection_->titleChanged(thread_, name);
