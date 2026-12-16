@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [6.0.4] - 2026-12-16
+
+### Windows x64 和 macOS Apple Silicon
+
+- 创作中心按远端电脑分组展示 MaiChat Agent 和 Codex。可直接在目标电脑上新建对话，也可以让该电脑上的 MaiChat Agent 在指定项目目录创建 Codex 会话。
+- Codex 连接器支持图片输入和命令菜单。通过 `/status` 查看上下文，`/model` 调整模型与思考强度，`/diff` 查看工作区差异。本机操作权限移至 `/permissions`。
+- `/clear` 经确认后清空当前 Codex 会话的上下文和历史，保留会话 ID、工作目录和磁盘文件。
+- 远端对话支持图片草稿预览和逐张移除。好友会话的操作与回执改用 Session Sync WebSocket。
+- Windows x64 随包提供 OpenAI 官方 Codex 0.177.4 完整版。内置 Agent 的本地 Shell 优先使用随包的 ripgrep，无需更改系统 PATH。
+
 ## [6.0.3] - 2026-12-15
 
 ### Windows x64 和 macOS Apple Silicon
