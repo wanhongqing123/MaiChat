@@ -726,7 +726,7 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         } else {
             const auto file = home.filePath("private-original.png");
             QVERIFY(picture.save(file));
-            modelUi->appendImageFiles({file});
+            modelUi->appendFiles({file});
         }
         QTRY_VERIFY(modelUi->findChild<QLabel*>("draftImageThumbnail"));
         editor->setPlainText("Owned Qt prompt");

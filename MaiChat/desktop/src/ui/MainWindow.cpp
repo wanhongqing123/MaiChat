@@ -5109,12 +5109,19 @@ void MainWindow::rebuildAgentPage() {
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
-  // Image pixels are attached to the active session only on Send. Ordinary
-  // file references remain relative to its existing workspace.
+  // Resolve the current draft or thread for both file selection and drops.
+  const auto creatorWorkspace = [this] {
+    const auto workspace = codexPanel_->isDraft() ? codexDraftDirectory_
+        : codexBackend_ ? codexBackend_->workspaceFor(QString::fromStdString(codexPanel_->identity().conversationId))
+                        : QString();
+    if (!workspace.isEmpty()) return workspace;
+    const auto owner = app_.chatState().ownerUserId();
+    return owner.isEmpty() ? QString() : QDir(accountAgentDirectory(owner)).filePath("Workspace");
+  };
   codexPanel_->enableFileReferences([](const QString& model) {
     const auto info = maiCloudModelInfo(model.toStdString());
     return !info || info->supportsImages;
-  });
+  }, creatorWorkspace);
   codexPanel_->setLocalCatalog(desktopCreatorModels().choices);
   connect(codexPanel_, &ConversationSourceView::newProviderRequested, agentPanelStack_,
           [this](const QString& model) {
@@ -5158,34 +5165,18 @@ void MainWindow::rebuildAgentPage() {
       codexFirstInput_.clear();
     }
   });
-  connect(codexPanel_, &ConversationSourceView::attachRequested, agentPanelStack_, [this] {
+  connect(codexPanel_, &ConversationSourceView::attachRequested, agentPanelStack_, [this, creatorWorkspace] {
     const auto owner = app_.chatState().ownerUserId();
     const auto generation = agentControllerGeneration_;
     const QPointer<ConversationSourceView> panel(codexPanel_);
     const QPointer<MainWindow> guard(this);
     const auto source = panel->identity();
     if (owner.isEmpty() || source.accountId != owner.toStdString()) return;
-    const QString workspace = panel->isDraft() ? codexDraftDirectory_
-        : codexBackend_ ? codexBackend_->workspaceFor(QString::fromStdString(source.conversationId)) : QString();
-    const auto root = QFileInfo(workspace.isEmpty() ? QDir(accountAgentDirectory(owner)).filePath("Workspace")
-                                                   : workspace).canonicalFilePath();
-    const auto paths = QFileDialog::getOpenFileNames(this, tr("选择图片或工作区文件"), root);
+    const auto paths = QFileDialog::getOpenFileNames(this, tr("选择图片或引用本地文件"), creatorWorkspace());
     if (!guard || !panel || paths.isEmpty() || accountDisconnectPending_ || generation != agentControllerGeneration_ ||
         app_.chatState().ownerUserId() != owner || panel->identity().conversationId != source.conversationId ||
         agentPanelStack_->currentWidget() != panel.data()) return;
-    if (paths.size() > 1 || desktopInspectRasterFile(paths.first()).width > 0) {
-      panel->appendImageFiles(paths);
-      return;
-    }
-    if (root.isEmpty()) return;
-    const auto file = QFileInfo(paths.first()).canonicalFilePath();
-    const auto relative = QDir(root).relativeFilePath(file);
-    if (!QFileInfo(file).isFile() || QDir::isAbsolutePath(relative) || relative.startsWith("../") ||
-        relative.contains('\n') || relative.contains('\r')) {
-      showToast(tr("请选择当前工作目录内的文件"), 13, 2500);
-      return;
-    }
-    panel->appendDraft(tr("工作区附件：") + relative);
+    panel->appendFiles(paths);
   });
   codexPanel_->setConversationHostBinder(bindMessageHost);
   agentPanelStack_->addWidget(codexPanel_);

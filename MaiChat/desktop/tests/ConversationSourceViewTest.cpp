@@ -14,6 +14,13 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include <QClipboard>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QMimeData>
 #include <QTemporaryDir>
 #include <QGroupBox>
 #include <QLabel>
@@ -98,6 +105,10 @@ private slots:
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void pastedImageStaysInItsDraft();
     void firstImageOnlyAndFileSelection();
+    void localFileDrop_data();
+    void localFileDrop();
+    void fileReferencesStayInLocalDraft();
+    void fileSelectionRejectsInvalidInput();
     void multipleQuestionsKeepOrderAndSecretsPrivate();
     void toolActivityEndsOnlyAfterTheLastRunningItem();
     void backgroundFailureDoesNotInterruptLiveAnswer();
@@ -738,6 +749,128 @@ void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
     remove->click();
     QVERIFY(!send->isEnabled());
 }
+void ConversationSourceViewTest::localFileDrop_data() {
+    QTest::addColumn<bool>("withImage");
+    QTest::newRow("desktop-file") << false;
+    QTest::newRow("file-and-image") << true;
+}
+
+void ConversationSourceViewTest::localFileDrop() {
+    QFETCH(bool, withImage);
+    QTemporaryDir folder;
+    QFile file(folder.filePath(QStringLiteral("scheduled_定时 任务.json")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("private-fixture-content") > 0);
+    file.close();
+    QList<QUrl> urls{QUrl::fromLocalFile(file.fileName())};
+    if (withImage) {
+        const auto path = folder.filePath("sample.png");
+        QImage image(60, 40, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(path));
+        urls.append(QUrl::fromLocalFile(path));
+    }
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(820, 560);
+    view.enableFileReferences([withImage](const QString&) { return withImage; });
+    view.setSource(source, {"codex", "account", "thread"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    auto* notice = view.findChild<QLabel*>("conversationSourceStatus");
+    editor->setPlainText("keep this draft");
+    QMimeData mime;
+    mime.setUrls(urls);
+    QWidget* target = withImage ? editor->viewport() : editor;
+    const auto actions = Qt::CopyAction | Qt::MoveAction;
+    QDragEnterEvent enter(QPoint(8, 8), actions, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(QPointF(8, 8), actions, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(drop.dropAction(), Qt::CopyAction);
+    QTRY_VERIFY(attach->isEnabled());
+    if (const auto capture = qEnvironmentVariable("MAICHAT_DROP_CAPTURE"); !capture.isEmpty())
+        QVERIFY(view.grab().save(capture + QTest::currentDataTag() + ".png"));
+    QVERIFY2(notice->isHidden() || notice->text().isEmpty(), qPrintable(notice->text()));
+    const auto draft = editor->toPlainText();
+    QVERIFY(draft.startsWith("keep this draft"));
+    QVERIFY(draft.contains(QFileInfo(file).fileName()));
+    QVERIFY(!draft.contains("private-fixture-content"));
+    QVERIFY(!draft.contains("file://"));
+    QVERIFY(!draft.contains("sample.png"));
+    QVERIFY(source->commands.empty());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("private-fixture-content"));
+    view.findChild<QPushButton*>("conversationSourceSend")->click();
+    QCOMPARE(source->commands.size(), 1u);
+    QCOMPARE(source->submittedImages.size(), withImage ? 1 : 0);
+    const auto& sent = std::get<MaiConversationSend>(source->commands.front().body);
+    QVERIFY(QString::fromStdString(sent.text).contains(draft));
+    QVERIFY(sent.attachmentIds.empty());
+}
+
+void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
+    QTemporaryDir folder;
+    QFile file(folder.filePath("scheduled_tasks.db"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+    ConversationSourceView view;
+    view.enableFileReferences({}, [&] { return folder.path(); });
+    view.beginDraft({"codex", "account", {}}, {});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    view.appendFiles({file.fileName()});
+    QTRY_VERIFY(attach->isEnabled());
+    QCOMPARE(editor->toPlainText(), QStringLiteral("工作区附件：scheduled_tasks.db"));
+
+    // Switch before the queued completion can insert anything into the next thread.
+    view.appendFiles({folder.path()});
+    auto* pending = view.findChild<QFutureWatcherBase*>();
+    QVERIFY(pending);
+    view.setSource(std::make_shared<OwnedSource>(), {"codex", "account", "other"});
+    QPointer<QFutureWatcherBase> guard(pending);
+    QTRY_VERIFY(guard.isNull());
+    QVERIFY(editor->toPlainText().isEmpty());
+    QVERIFY(attach->isEnabled());
+}
+
+void ConversationSourceViewTest::fileSelectionRejectsInvalidInput() {
+    QTemporaryDir folder;
+    QFile file(folder.filePath("scheduled.txt"));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
+    QFile damaged(folder.filePath("broken.png"));
+    QVERIFY(damaged.open(QIODevice::WriteOnly));
+    damaged.close();
+    ConversationSourceView view;
+    view.enableFileReferences();
+    view.setSource(std::make_shared<OwnedSource>(), {"codex", "account", "thread"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    auto* notice = view.findChild<QLabel*>("conversationSourceStatus");
+    editor->setPlainText("preserved");
+    view.appendFiles({file.fileName(), damaged.fileName()});
+    QTRY_VERIFY(attach->isEnabled());
+    QVERIFY(notice->text().contains(QStringLiteral("图片读取失败")));
+    QCOMPARE(editor->toPlainText(), QString("preserved"));
+    view.appendFiles({folder.filePath("missing.db")});
+    QTRY_VERIFY(attach->isEnabled());
+    QVERIFY(notice->text().contains(QStringLiteral("可读取的本地文件")));
+    QCOMPARE(editor->toPlainText(), QString("preserved"));
+
+    // An image-only connector must never forward a local filename as text.
+    view.enableInlineImages();
+    view.appendFiles({file.fileName()});
+    QTRY_VERIFY(attach->isEnabled());
+    QVERIFY(notice->text().contains(QStringLiteral("仅支持添加图片")));
+    QCOMPARE(editor->toPlainText(), QString("preserved"));
+}
+
 void ConversationSourceViewTest::firstImageOnlyAndFileSelection() {
     QTemporaryDir folder;
     QImage sample(90,60,QImage::Format_RGB32);
@@ -754,7 +887,7 @@ void ConversationSourceViewTest::firstImageOnlyAndFileSelection() {
     auto* send = view.findChild<QPushButton*>("conversationSourceSend");
     auto* strip = view.findChild<QScrollArea*>("creatorImageStrip");
     QSignalSpy requested(&view,&ConversationSourceView::draftRequested);
-    view.appendImageFiles({path});
+    view.appendFiles({path});
     QTRY_VERIFY(strip->isVisible() && send->isEnabled());
     send->click();
     QCOMPARE(requested.size(),0);

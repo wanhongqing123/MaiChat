@@ -8,6 +8,9 @@
 #include "ui/DesktopRasterImage.h"
 #include <QFutureWatcher>
 #include <QBuffer>
+#include <QDir>
+#include <QFileInfo>
+#include <QMimeDatabase>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QUrl>
 #include <QPixmap>
@@ -222,8 +225,9 @@ struct ConversationSourceView::State {
     ConnectorCommandButton* commands = nullptr;
     DraftAttachmentStrip* imageStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
+    std::function<QString()> workspace;
     bool inlineImages = false;
-    int loadingImages = 0;
+    int loadingFiles = 0;
     quint64 composerGeneration = 0;
     quint64 imageRevision = 0, submittedRevision = 0;
     QList<qint64> sentImages;
@@ -485,7 +489,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         QStringList paths;
         for (const auto& url : mime->urls())
             if (url.isLocalFile()) paths.append(url.toLocalFile());
-        if (!paths.isEmpty()) appendImageFiles(paths);
+        if (!paths.isEmpty()) appendFiles(paths);
         else if (mime->hasImage()) appendImage(qvariant_cast<QImage>(mime->imageData()));
         else if (mime->hasText()) return false;
         else inputNotice(tr("请粘贴图片或选择本地图片文件"));
@@ -555,14 +559,14 @@ void ConversationSourceView::refreshComposer() {
                           state_->clearingThread == text(state_->scope.identity.conversationId);
     state_->send->setEnabled(!clearing && (state_->draftMode || state_->source) && state_->capabilities.send && state_->pendingInput.empty() &&
                              state_->pendingModel.empty() && state_->pendingPolicy.empty() &&
-                             !state_->loadingImages &&
+                             !state_->loadingFiles &&
                              (!state_->images.isEmpty() || !state_->editor->toPlainText().trimmed().isEmpty()));
     if (!state_->prompts.isEmpty()) {
         state_->send->setEnabled(!clearing && state_->source && state_->capabilities.questions &&
             state_->pendingAnswer.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
     }
     if (state_->commands) state_->commands->setEnabled(state_->prompts.isEmpty() && !clearing);
-    state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingImages);
+    state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingFiles);
     const bool imagesVisible = !state_->images.isEmpty() && state_->prompts.isEmpty();
     state_->imageStrip->setVisible(imagesVisible);
     // Reserve the editor and its action bar even at the lowest splitter position.
@@ -718,9 +722,11 @@ void ConversationSourceView::setWelcome(QWidget* welcome) {
     state_->welcome = welcome;
     if (welcome) { state_->layers->addWidget(welcome); welcome->hide(); }
 }
-void ConversationSourceView::enableFileReferences(std::function<bool(const QString&)> canSendImages) {
+void ConversationSourceView::enableFileReferences(std::function<bool(const QString&)> canSendImages,
+                                                  std::function<QString()> workspace) {
     state_->canSendImages = std::move(canSendImages);
-    state_->attach->setAccessibleName(tr("选择图片或工作区文件"));
+    state_->workspace = std::move(workspace);
+    state_->attach->setAccessibleName(tr("选择图片或引用本地文件"));
     state_->attach->setToolTip(state_->attach->accessibleName());
     state_->attach->show();
 }
@@ -749,36 +755,79 @@ void ConversationSourceView::appendImage(const QImage& image) {
     state_->editor->setFocus();
 }
 
-void ConversationSourceView::appendImageFiles(const QStringList& paths) {
+void ConversationSourceView::appendFiles(const QStringList& paths) {
     if (paths.isEmpty() || state_->attach->isHidden() || !state_->prompts.isEmpty()) return;
-    if (paths.size() + state_->images.size() + state_->loadingImages > 10)
-        return inputNotice(tr("每次最多发送 10 张图片"));
+    if (paths.size() + state_->loadingFiles > 10) return inputNotice(tr("每次最多选择 10 个文件"));
+    struct Selection {
+        QList<QImage> images;
+        QStringList references;
+        QString error;
+    };
+    const bool imagesOnly = state_->inlineImages;
+    const auto workspace = state_->workspace ? state_->workspace() : QString();
     // Do not read compressed files on the GUI thread. A late result must
     // never attach itself to the next session, even in the same directory.
     // A blank draft has no thread binding yet. Track the composer itself
     // so a pending load can complete there but cannot cross a switch.
     const auto generation = state_->composerGeneration;
-    state_->loadingImages += paths.size();
+    state_->loadingFiles += paths.size();
     refreshComposer();
-    inputNotice(tr("正在读取图片…"));
-    auto* watcher = new QFutureWatcher<QList<QImage>>(this);
+    inputNotice(tr("正在检查文件…"));
+    auto* watcher = new QFutureWatcher<Selection>(this);
     connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,generation,count=paths.size()] {
-        const auto images = watcher->future().takeResult();
+        const auto selection = watcher->future().takeResult();
         watcher->deleteLater();
         if (generation != state_->composerGeneration) return;
-        state_->loadingImages -= count;
+        state_->loadingFiles -= count;
         refreshComposer();
-        if (images.size() != count) return inputNotice(tr("图片读取失败，请检查文件后重新选择"));
-        for (const auto& image : images) appendImage(image);
+        if (!state_->prompts.isEmpty()) return inputNotice(tr("请先用文字回答当前问题"));
+        if (!selection.error.isEmpty()) return inputNotice(selection.error);
+        if (state_->images.size() + selection.images.size() > 10)
+            return inputNotice(tr("每次最多发送 10 张图片"));
+        inputNotice({});
+        if (!selection.references.isEmpty()) appendDraft(selection.references.join('\n'));
+        for (const auto& image : selection.images) appendImage(image);
     });
-    watcher->setFuture(QtConcurrent::run([paths] {
-        QList<QImage> images;
+    watcher->setFuture(QtConcurrent::run([paths, workspace, imagesOnly] {
+        Selection result;
+        const auto root = workspace.isEmpty() ? QString() : QFileInfo(workspace).canonicalFilePath();
+        const QMimeDatabase mime;
         for (const auto& path : paths) {
-            const auto image = desktopReadRasterFile(path).image;
-            if (image.isNull()) return QList<QImage>{};
-            images.append(image);
+            const QFileInfo file(path);
+            if (QDir::fromNativeSeparators(path).startsWith("//") || !file.isAbsolute() ||
+                (!file.isFile() && !file.isDir()) || !file.isReadable()) {
+                result.error = tr("请选择可读取的本地文件或文件夹");
+                break;
+            }
+            // A URL list is not an image list. Probe ambiguous types off the UI
+            // thread, and never pass a log or database to the full raster reader.
+            if (file.isFile() && mime.mimeTypeForFile(file).name().startsWith("image/")) {
+                const auto image = desktopReadRasterFile(path).image;
+                if (image.isNull()) {
+                    result.error = tr("图片读取失败，请检查文件后重新选择");
+                    break;
+                }
+                result.images.append(image);
+                continue;
+            }
+            if (imagesOnly) {
+                result.error = tr("此会话仅支持添加图片");
+                break;
+            }
+            // Only an editable path enters the local draft. No copy, upload or
+            // permission grant is implied by dropping a file outside the workspace.
+            const auto absolute = file.canonicalFilePath();
+            if (absolute.isEmpty() || absolute.contains('\n') || absolute.contains('\r')) {
+                result.error = tr("无法引用此路径，请重新选择文件");
+                break;
+            }
+            const auto relative = root.isEmpty() ? absolute : QDir(root).relativeFilePath(absolute);
+            if (QDir::isRelativePath(relative) && relative != ".." && !relative.startsWith("../"))
+                result.references.append(tr("工作区附件：") + relative);
+            else
+                result.references.append(tr("本地路径：") + QDir::toNativeSeparators(absolute));
         }
-        return images;
+        return result;
     }));
 }
 
@@ -826,7 +875,7 @@ void ConversationSourceView::beginDraft(MaiConversationIdentity owner, const Mai
     state_->editor->setFocus();
 }
 bool ConversationSourceView::isDraft() const { return state_->draftMode; }
-bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty() || !state_->images.isEmpty() || state_->loadingImages; }
+bool ConversationSourceView::hasDraftText() const { return !state_->editor->document()->isEmpty() || !state_->images.isEmpty() || state_->loadingFiles; }
 void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> source,
                                          MaiConversationIdentity identity, const QString& requestedModel,
                                          const QString& submittedText) {
@@ -834,7 +883,7 @@ void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> 
         identity.conversationId.empty() || !source) return;
     const auto draft = state_->editor->toPlainText();
     const auto images = state_->images;
-    const bool unchanged = state_->imageRevision == state_->submittedRevision && !state_->loadingImages;
+    const bool unchanged = state_->imageRevision == state_->submittedRevision && !state_->loadingFiles;
     state_->draftMode = false; // move, do not duplicate this blank-page draft
     state_->drafts.erase({state_->scope.identity.backendId, state_->scope.identity.accountId, {}});
     setSource(std::move(source), std::move(identity));
@@ -901,7 +950,7 @@ void ConversationSourceView::closeBinding() {
     state_->submittedRevision = state_->imageRevision;
     state_->sentImages.clear();
     state_->firstSubmission = false;
-    state_->loadingImages = 0;
+    state_->loadingFiles = 0;
     state_->images.clear();
     refreshImages();
     state_->historyTrigger->reset();
@@ -1092,7 +1141,7 @@ void ConversationSourceView::sendText() {
         return;
     if (!state_->prompts.isEmpty()) return answerQuestion();
     if (state_->commands && state_->commands->consume(state_->editor->toPlainText())) return;
-    if (state_->loadingImages) return;
+    if (state_->loadingFiles) return;
     state_->firstSubmission = false;
     const auto model = text(state_->modelState.modelId);
     if (!state_->images.isEmpty() && state_->canSendImages && !state_->canSendImages(model))

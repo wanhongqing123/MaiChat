@@ -631,7 +631,7 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 QPointer<ConversationSourceView> owner(view);
                 const auto files = QFileDialog::getOpenFileNames(view, tr("选择图片"), {},
                     tr("图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.heic *.heif)"));
-                if (owner) owner->appendImageFiles(files);
+                if (owner) owner->appendFiles(files);
             });
         }
         pages->setCurrentWidget(view);

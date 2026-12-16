@@ -28,10 +28,12 @@ public:
     // The application supplies the same welcome surface and actual workspace
     // chooser as the local source. This layer never opens an Agent store.
     void setWelcome(QWidget* welcome);
-    void enableFileReferences(std::function<bool(const QString&)> canSendImages = {});
+    void enableFileReferences(std::function<bool(const QString&)> canSendImages = {},
+                              std::function<QString()> workspace = {});
     void enableInlineImages();
     void enableConnectorCommands(ConnectorCommandButton::Handler handler);
-    void appendImageFiles(const QStringList& paths);
+    // The picker and local URL drops share the same composer-specific policy.
+    void appendFiles(const QStringList& paths);
     // Only the local owner can offer new threads on another provider or
     // clear persisted history. A remote source controls its own choices.
     void setLocalCatalog(std::vector<MaiConversationModelOption> catalog);
