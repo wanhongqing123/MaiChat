@@ -34,6 +34,8 @@ class HostCodexConnection final : public QObject {
     bool releaseIdleThread(const QString& id);
   signals:
     void connectedChanged(bool connected, const QString& status);
+    void catalogFailed();
+    void remoteThreadCreated(const QJsonObject& row);
     void catalogPage(const QJsonArray& data, const QString& nextCursor, bool append);
     void selected(const QString& thread, const QString& title);
     void notice(const QString& message);
@@ -51,6 +53,7 @@ class HostCodexConnection final : public QObject {
     // Scope catalog admission to this connection. Never infer the creator
     // from a thread's title, working directory or a previous resume.
     QSet<QString> catalogIds_;
+    bool refreshScheduled_ = false;
     QHash<QString, Reply> requests_;
     QHash<QString, std::shared_ptr<HostCodexSource>> sources_;
     QHash<QString, std::shared_ptr<MaiConversationSession>> sessions_;

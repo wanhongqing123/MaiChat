@@ -3014,14 +3014,22 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     const auto fixture = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
     if (!fixture.isEmpty()) {
         // A connector can share without launching the embedded engine.
-        QJsonObject createResult;
+        QJsonObject createResult, outgoingCreate;
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
         QJsonArray sharedCatalog;
         DesktopSessionSyncCoordinator sync(
             [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
-                if (path == "session-sync/send" && body["session_id"] == "session_lifecycle")
-                    createResult = body["payload"].toObject()["result"].toObject();
+                if (path == "session-sync/history") {
+                    const QJsonObject part{{"kind", "text"}, {"id", "text"}, {"text", "当前分支是 main。"}};
+                    const QJsonObject message{{"id", "remote-answer"}, {"role", "assistant"},
+                                              {"parts", QJsonArray{part}}};
+                    return done({{"ok", true}, {"messages", QJsonArray{message}}}, {});
+                }
+                if (path == "session-sync/send" && body["session_id"] == "session_lifecycle") {
+                    if (body["kind"] == "command") outgoingCreate = body;
+                    else createResult = body["payload"].toObject()["result"].toObject();
+                }
                 if (path == "session-sync/presence") sharedCatalog = body["sessions"].toArray();
                 done({{"login_session_id", "owned-login"}}, {});
             }, [] { return nullptr; }, nullptr, "fixture-desktop", "Fixture");
@@ -3032,18 +3040,35 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const QJsonObject remote{{"device_slot", "windows"}, {"device_name", "Office PC"},
             {"device_id", "owned-pc"}, {"login_session_id", "pc-login"}, {"id", "hcx_pc"},
             {"title", "Codex · Project"}, {"online", true}};
-        auto* otherList = panel->findChild<QListWidget*>("hostCodexRemoteThreads");
-        auto* local = panel->findChild<QPushButton*>("hostCodexLocal");
-        QVERIFY(otherList && local && local->text().isEmpty() && !local->icon().isNull());
+        auto* list = panel->findChild<QListWidget*>("agentSessionEntries");
+        auto* add = panel->findChild<QPushButton*>("agentLocalCreateSessionButton");
+        QVERIFY(list && add);
+        QVERIFY(!panel->findChild<QPushButton*>("hostCodexLocal"));
+        QVERIFY(!panel->findChild<QPushButton*>("hostCodexRefresh"));
+        const auto clickRow = [list](int row) {
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
+        };
+        // Creating the first connector room must target the selected desktop,
+        // even if it has no rooms yet. Mobile viewers are not CLI hosts.
+        sync.acceptDevices({remote, QJsonObject{{"device_slot","ios_phone"},{"device_id","viewer"}}});
+        QTRY_COMPARE(list->count(), 2);
+        const auto header = list->visualItemRect(list->item(1));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {},
+                          QPoint(header.right() - UiZoom::s(105), header.center().y()));
+        QTRY_COMPARE(outgoingCreate["to_login_session_id"].toString(), QString("pc-login"));
+        QCOMPARE(outgoingCreate["payload"].toObject()["backend"].toString(), QString("host-codex"));
+        QCOMPARE(outgoingCreate["payload"].toObject()["action"].toString(), QString("session_create"));
         sync.acceptCatalog({remote, QJsonObject{{"id","ordinary"}}});
-        QTRY_VERIFY(otherList->isVisible() && otherList->count() == 1);
-        QTest::mouseClick(otherList->viewport(), Qt::LeftButton, {},
-                          otherList->visualItemRect(otherList->item(0)).center());
+        QTRY_VERIFY(list->isVisible() && list->count() == 3);
+        QCOMPARE(list->item(1)->data(Qt::UserRole + 5).toInt(), 1);
+        QCOMPARE(list->item(2)->text(), QString("Project"));
+        clickRow(2);
         QTRY_VERIFY(!start->isVisible());
-        local->click();
+        add->click();
         QTRY_VERIFY(start->isVisible());
         sync.acceptCatalog({});
-        QTRY_VERIFY(!otherList->isVisible());
+        sync.acceptDevices({});
+        QTRY_VERIFY(!list->isVisible());
         qputenv("MAICHAT_PHONE_CREATE", "1");
 
 #ifdef Q_OS_MACOS
@@ -3076,20 +3101,27 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         });
         qputenv("MAICHAT_TEST_EXTERNAL_PAGE", "1");
         start->click();
-        auto* list = panel->findChild<QListWidget*>("hostCodexThreads");
         qunsetenv("MAICHAT_PHONE_CREATE");
-        QTRY_COMPARE(list->count(), 2);
-        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(),QString("host-thread"));
-        QCOMPARE(list->item(1)->data(Qt::UserRole).toString(),QString("second-thread"));
+        QTRY_COMPARE(list->count(), 3);
+        QCOMPARE(list->item(1)->data(Qt::UserRole + 10).toString(),QString("host-thread"));
+        QCOMPARE(list->item(2)->data(Qt::UserRole + 10).toString(),QString("second-thread"));
         QTRY_COMPARE(sharedCatalog.size(),2);
-        for (auto name : {"hostCodexRefresh", "hostCodexNew", "hostCodexDisconnect"}) {
-            auto* action = panel->findChild<QPushButton*>(name);
+        QCOMPARE(list->item(0)->data(Qt::UserRole + 5).toInt(), 2);
+        QVERIFY(add->isVisible());
+        clickRow(0);
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->item(0)->data(Qt::UserRole + 5).toInt(), 2);
+        QVERIFY(sync.isShared(sharedCatalog.first().toObject()["id"].toString()));
+        clickRow(0);
+        QCOMPARE(list->count(), 3);
+        {
+            auto* action = panel->findChild<QPushButton*>("hostCodexDisconnect");
             QVERIFY(action && action->isVisible() && action->text().isEmpty() && !action->icon().isNull());
             QVERIFY(!action->accessibleName().isEmpty() && action->accessibleName() == action->toolTip());
             QCOMPARE(action->width(), action->height());
         }
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".catalog.png"));
-        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
         QTRY_VERIFY(panel->findChild<ConversationSourceView*>());
         auto* view = panel->findChild<ConversationSourceView*>();
         QTRY_COMPARE(view->identity().conversationId, std::string("host-thread"));
@@ -3152,7 +3184,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         // A pending approval belongs to its thread. It must not lock the
         // navigation rail or prevent starting another independent conversation.
         QVERIFY(list->isEnabled());
-        QVERIFY(panel->findChild<QPushButton*>("hostCodexNew")->isEnabled());
+        QVERIFY(add->isEnabled());
         QTest::qWait(150);
         auto* retry = view->findChild<QPushButton*>("conversationLoadEarlier");
         QVERIFY(retry && !retry->isVisible());
@@ -3176,10 +3208,10 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         }
         // Hold A on a permission, send B, refresh the catalog and switch
         // back. A's draft and approval must still belong to the original view.
-        QTRY_VERIFY(list->item(0)->text().contains("等待审批"));
+        QTRY_VERIFY(list->item(1)->text().contains("等待审批"));
         editor->setPlainText("A draft");
         const auto clickThread = [list](int row) {
-            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row + 1)).center());
         };
         clickThread(1);
         QTRY_VERIFY(!view->isVisible());
@@ -3194,16 +3226,18 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         auto* submit = second->findChild<QPushButton*>("conversationSourceSend");
         QTRY_VERIFY(submit->isEnabled());
         submit->click();
-        QTRY_VERIFY(list->item(1)->text().contains("等待审批"));
+        QTRY_VERIFY(list->item(2)->text().contains("等待审批"));
         QTRY_VERIFY(next->toPlainText().isEmpty());
         QVERIFY(!reject->isVisible());
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".parallel.png"));
-        auto* refresh = panel->findChild<QPushButton*>("hostCodexRefresh");
-        QVERIFY(refresh);
-        QTest::mouseMove(refresh);
-        QTest::qWait(60);
-        if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".hover.png"));
-        QTest::mouseClick(refresh, Qt::LeftButton);
+        contacts->click();
+        connector->click();
+        auto* retryCatalog = panel->findChild<QPushButton*>("hostCodexRetry");
+        QTRY_VERIFY(retryCatalog && retryCatalog->isVisible());
+        QCOMPARE(list->count(), 3);
+        QVERIFY(sync.isShared(room));
+        retryCatalog->click();
+        QTRY_VERIFY(!retryCatalog->isVisible());
         clickThread(0);
         QTRY_VERIFY(view->isVisible() && reject->isVisible());
         QCOMPARE(editor->toPlainText(), QString("A draft"));
@@ -3214,15 +3248,15 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             if (button->accessibleName() == "停止当前任务") stop = button;
         QVERIFY(stop && stop->isVisible() && stop->isEnabled());
         stop->click();
-        QTRY_VERIFY(list->item(1)->text().contains("已停止"));
-        QVERIFY(list->item(0)->text().contains("等待审批"));
+        QTRY_VERIFY(list->item(2)->text().contains("已停止"));
+        QVERIFY(list->item(1)->text().contains("等待审批"));
         clickThread(0);
         QTRY_VERIFY(reject->isVisible());
         auto* approve = view->findChild<QPushButton*>("approvalApproveOnceButton");
         QVERIFY(approve && approve->isEnabled());
         approve->click();
-        QTRY_VERIFY(list->item(0)->text().contains("已完成"));
-        QVERIFY(list->item(1)->text().contains("已停止"));
+        QTRY_VERIFY(list->item(1)->text().contains("已完成"));
+        QVERIFY(list->item(2)->text().contains("已停止"));
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".finished.png"));
         QCOMPARE(sharedCatalog.size(),2);
@@ -3241,27 +3275,49 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto phoneRoom = createResult["session_id"].toString();
         QVERIFY(phoneRoom.startsWith("hcx_") && sync.isShared(phoneRoom));
         QCOMPARE(sharedCatalog.size(),3);
-        QCOMPARE(list->count(),3);
+        QCOMPARE(list->count(), 4);
         auto repeat = create;
         repeat["id"] = 12;
         createResult = {};
         sync.acceptInbox({repeat});
         QTRY_COMPARE(createResult["session_id"].toString(), phoneRoom);
-        QCOMPARE(list->count(),3);
+        QCOMPARE(list->count(), 4);
         QCOMPARE(editor->toPlainText(),QString("A draft"));
         QVERIFY(view->isVisible());
-        refresh->click();
+        contacts->click();
+        connector->click();
         QTest::qWait(150);
-        QCOMPARE(list->count(),3);
+        QCOMPARE(list->count(), 4);
         QVERIFY(sync.isShared(phoneRoom));
         sync.acceptCatalog({remote});
-        QTRY_VERIFY(otherList->isVisible());
-        QTRY_VERIFY(otherList->y() - list->y() <= list->sizeHintForRow(0)*list->count() + UiZoom::s(30));
+        QTRY_COMPARE(list->count(), 6);
+        QCOMPARE(list->item(4)->data(Qt::UserRole + 5).toInt(), 1);
+        QVERIFY(list->item(4)->data(Qt::UserRole + 6).toBool());
+        QCOMPARE(list->item(5)->text(), QString("Project"));
         if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".devices.png"));
-        QTest::mouseClick(otherList->viewport(), Qt::LeftButton, {},
-                          otherList->visualItemRect(otherList->item(0)).center());
+        const auto draftImage = window.grab().toImage();
+        clickRow(4);
+        QCOMPARE(list->count(), 5);
+        clickRow(4);
+        clickRow(5);
         QTRY_VERIFY(!view->isVisible());
-        local->click();
+        if (QGuiApplication::platformName() == "offscreen") {
+            auto* remoteEdit = panel->findChild<QTextEdit*>("remoteAgentComposer");
+            QVERIFY(remoteEdit && remoteEdit->isVisible());
+            QApplication::clipboard()->setImage(draftImage);
+            remoteEdit->paste();
+            const auto ready = [panel] {
+                for (auto* preview : panel->findChildren<QLabel*>("draftImageThumbnail"))
+                    if (preview->isVisible() && !preview->pixmap().isNull()) return true;
+                return false;
+            };
+            QTRY_VERIFY(ready());
+            if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".remote-draft.png"));
+            for (auto* remove : panel->findChildren<QPushButton*>("removeDraftImage"))
+                if (remove->isVisible()) remove->click();
+            QTRY_VERIFY(!ready());
+        }
+        clickThread(0);
         QTRY_VERIFY(view->isVisible());
         QCOMPARE(editor->toPlainText(), QString("A draft"));
         contacts->click();

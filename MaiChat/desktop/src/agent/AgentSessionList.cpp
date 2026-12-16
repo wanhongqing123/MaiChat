@@ -146,9 +146,10 @@ public:
             painter->setFont(font);
             painter->setPen(QColor(selected ? QStringLiteral("#171717") :
                                        QStringLiteral("#171717")));
-            const bool hasMenu = !index.data(Qt::UserRole + 10).toString().isEmpty() ||
+            const bool hasMenu = !index.data(Qt::UserRole + 12).toBool() &&
+                                 (!index.data(Qt::UserRole + 10).toString().isEmpty() ||
                                  !index.data(Qt::UserRole).toString().isEmpty() ||
-                                 index.data(Qt::UserRole + 1).toBool();
+                                 index.data(Qt::UserRole + 1).toBool());
             const QRect title = row.adjusted(UiZoom::s(11), 0,
                                              -UiZoom::s(hasMenu ? 39 : 9), 0);
             painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
@@ -218,6 +219,7 @@ struct AgentSessionList::Runtime {
     QString currentCodex;
     std::vector<MaiConversationSessionInfo> codexSessions;
     bool moreCodexSessions = false;
+    bool connector = false;
     QJsonArray remoteSessions;
     QJsonArray remoteDevices;
     QSet<QString> collapsedDevices;
@@ -294,7 +296,7 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     connect(runtime_->list->viewport(), &QWidget::customContextMenuRequested, this,
             [this](const QPoint& position) {
                 QListWidgetItem* item = runtime_->list->itemAt(position);
-                if (!item) return;
+                if (!item || runtime_->connector) return;
                 const QString sessionId = item->data(Qt::UserRole).toString();
                 const auto thread = item->data(Qt::UserRole + 10).toString();
                 if (!thread.isEmpty())
@@ -372,7 +374,7 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
                 const QString sessionId = item->data(Qt::UserRole).toString();
                 const bool remote = item->data(Qt::UserRole + 1).toBool();
                 const auto thread = item->data(Qt::UserRole + 10).toString();
-                if ((!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
+                if (!runtime_->connector && (!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
                     sessionMenuRect(runtime_->list->visualItemRect(item)).contains(mouse->pos())) {
                     if (event->type() == QEvent::MouseButtonRelease) {
                         const QPoint position = runtime_->list->viewport()->mapToGlobal(mouse->pos());
@@ -505,6 +507,7 @@ void AgentSessionList::refresh() {
         item->setData(Qt::AccessibleTextRole,
             QStringLiteral("%1，%2，%3 个对话").arg(label, presence).arg(count));
         item->setToolTip(!remote || online ? presence + QStringLiteral("；点 + 可在此设备新建对话") : presence);
+        if (!remote && runtime_->connector) item->setToolTip(runtime_->localCreate->toolTip());
         item->setFlags(Qt::ItemIsEnabled);
         item->setSizeHint(QSize(0, UiZoom::s(42)));
         runtime_->list->addItem(item);
@@ -550,6 +553,7 @@ void AgentSessionList::refresh() {
                 const auto id = fromUtf8(session.id);
                 auto* item = new QListWidgetItem(session.title.empty() ? QStringLiteral("新对话") : fromUtf8(session.title));
                 item->setData(Qt::UserRole + 10, id);
+                item->setData(Qt::UserRole + 12, runtime_->connector);
                 item->setToolTip(fromUtf8(session.model));
                 item->setSizeHint(QSize(0, UiZoom::s(42)));
                 runtime_->list->addItem(item);
@@ -604,6 +608,7 @@ void AgentSessionList::refresh() {
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole + 1, true);
             item->setData(Qt::UserRole + 2, session);
+            item->setData(Qt::UserRole + 12, runtime_->connector);
             item->setToolTip(label);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);
@@ -619,6 +624,13 @@ void AgentSessionList::refresh() {
     }
     runtime_->list->verticalScrollBar()->setValue(scroll);
     updateLocalCreateButton();
+}
+
+void AgentSessionList::setConnectorReady(bool ready) {
+    runtime_->connector = true;
+    const auto label = ready ? tr("新建本机 Codex 对话") : tr("连接本机 Codex");
+    runtime_->localCreate->setToolTip(label);
+    runtime_->localCreate->setAccessibleName(label);
 }
 
 void AgentSessionList::setRemoteDevices(const QJsonArray& devices) {

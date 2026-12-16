@@ -2,6 +2,7 @@
 #include "connector/HostCodexSource.h"
 #include "agent/DesktopSessionSyncCoordinator.h"
 #include "agent/RemoteAgentPanel.h"
+#include "agent/AgentSessionList.h"
 #include "agent/AgentContextUsagePresentation.h"
 #include <QTimer>
 #include "ui/ConversationSourceView.h"
@@ -11,7 +12,6 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QLabel>
-#include <QListWidget>
 #include <QPainter>
 #include <QPushButton>
 #include <QSplitter>
@@ -22,31 +22,19 @@
 namespace {
 // Use the desktop toolbar grid for crisp, neutral icons with a larger hit
 // target. Keep disconnect away from the frequently used catalog actions.
-enum class SidebarAction { Computer, Refresh, New, Disconnect };
-QPushButton* sidebarAction(QWidget* parent, SidebarAction action, const QString& name, const QString& label) {
+QPushButton* disconnectButton(QWidget* parent) {
+    const auto label = QObject::tr("断开本机 Codex 连接");
     QPixmap pixels(96, 96);
     pixels.fill(Qt::transparent);
     QPainter painter(&pixels);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setWindow(0, 0, 24, 24);
     painter.setPen(QPen(UiPalette::secondary(), 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (action == SidebarAction::Computer) {
-        painter.drawRoundedRect(QRectF(2, 4, 20, 13), 2, 2);
-        painter.drawLine(12, 17, 12, 21);
-        painter.drawLine(8, 21, 16, 21);
-    } else if (action == SidebarAction::Refresh) {
-        painter.drawArc(QRectF(4, 4, 16, 16), 40 * 16, 280 * 16);
-        painter.drawPolyline(QPolygonF{{19, 4}, {19, 10}, {13, 10}});
-    } else if (action == SidebarAction::New) {
-        painter.drawLine(12, 4, 12, 20);
-        painter.drawLine(4, 12, 20, 12);
-    } else {
-        painter.drawArc(QRectF(4, 5, 16, 16), 130 * 16, 280 * 16);
-        painter.drawLine(12, 3, 12, 12);
-    }
+    painter.drawArc(QRectF(4, 5, 16, 16), 130 * 16, 280 * 16);
+    painter.drawLine(12, 3, 12, 12);
     painter.end();
     auto* button = new QPushButton(parent);
-    button->setObjectName(name);
+    button->setObjectName("hostCodexDisconnect");
     button->setProperty("connectorAction", true);
     button->setIcon(QIcon(pixels));
     button->setIconSize(QSize(UiZoom::s(21), UiZoom::s(21)));
@@ -84,6 +72,38 @@ class TerminalMark final : public QWidget {
 
 HostCodexPage::~HostCodexPage() { setSessionSync(nullptr); }
 
+void HostCodexPage::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    // Also catch changes made while another page was in front. refresh()
+    // never starts a disconnected CLI or resumes a conversation.
+    connection_->refresh();
+}
+
+void HostCodexPage::projectCatalog() {
+    std::vector<MaiConversationSessionInfo> rows;
+    rows.reserve(order_.size());
+    for (const auto& id : std::as_const(order_)) {
+        const auto source = connection_->source(id);
+        const auto status = source ? source->statusText() : QString();
+        auto title = titles_.value(id);
+        if (!status.isEmpty()) title.prepend(status + " · ");
+        rows.push_back({id.toStdString(), title.toStdString(), directories_.value(id).toStdString()});
+    }
+    tree_->setCodexSessions(rows);
+}
+
+void HostCodexPage::setRemoteDevices(const QJsonArray& devices) {
+    // Desktops can receive a first session_create even with an empty catalog.
+    QJsonArray hosts;
+    for (const auto& value : devices) {
+        const auto slot = value.toObject()["device_slot"].toString();
+        if (slot == "mac" || slot == "windows") hosts.append(value);
+    }
+    hasRemoteDevices_ = !hosts.isEmpty();
+    tree_->setRemoteDevices(hosts);
+    refreshSidebar_();
+}
+
 void HostCodexPage::setRemoteSessions(const QJsonArray& rows) {
     updateRemoteRows_(rows);
 }
@@ -96,7 +116,7 @@ void HostCodexPage::bindCreation() {
         if (!owner || !owner->sync_) return done({});
         const auto sync = owner->sync_;
         owner->connection_->createThread(dir, [owner, sync, done = std::move(done)](const QString& id) {
-            // The catalog signal registers the very same session before this
+            // The creation signal registers the very same session before this
             // callback. A replaced account cannot publish the old request.
             done(owner && sync && owner->sync_ == sync ? owner->shares_.value(id) : QString());
         });
@@ -116,6 +136,7 @@ void HostCodexPage::setSessionSync(DesktopSessionSyncCoordinator* sync) {
     revokeShares();
     sync_ = sync;
     bindCreation();
+    setRemoteDevices(sync_ ? sync_->remoteDevices() : QJsonArray{});
     setRemoteSessions(sync_ ? sync_->remoteSessions() : QJsonArray{});
 }
 
@@ -195,30 +216,16 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* sidebar = new QWidget(split);
     sidebar->setObjectName("hostCodexSidebar");
     auto* side = new QVBoxLayout(sidebar);
-    auto* bar = new QHBoxLayout;
-    auto* local = sidebarAction(sidebar, SidebarAction::Computer, "hostCodexLocal", tr("本机 Codex"));
-    auto* reload = sidebarAction(sidebar, SidebarAction::Refresh, "hostCodexRefresh", tr("刷新"));
-    auto* add = sidebarAction(sidebar, SidebarAction::New, "hostCodexNew", tr("新建对话"));
-    bar->addWidget(local);
-    bar->addStretch();
-    bar->addWidget(reload);
-    bar->addWidget(add);
-    side->addLayout(bar);
-    auto* list = new QListWidget(sidebar);
-    list->setObjectName("hostCodexThreads");
-    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list->setTextElideMode(Qt::ElideRight);
-    side->addWidget(list, 1);
-    auto* more = new QPushButton(tr("加载更多"), sidebar);
-    more->hide();
-    side->addWidget(more);
-    auto* remoteList = new QListWidget(sidebar);
-    remoteList->setObjectName("hostCodexRemoteThreads");
-    remoteList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    remoteList->setTextElideMode(Qt::ElideRight);
-    remoteList->hide();
-    side->addWidget(remoteList, 1);
-    auto* end = sidebarAction(sidebar, SidebarAction::Disconnect, "hostCodexDisconnect", tr("断开连接"));
+    side->setContentsMargins(0, 0, 0, 0);
+    side->setSpacing(0);
+    tree_ = new AgentSessionList(sidebar);
+    tree_->setConnectorReady(false);
+    side->addWidget(tree_, 1);
+    auto* retry = new QPushButton(tr("会话加载失败，点击重试"), sidebar);
+    retry->setObjectName("hostCodexRetry");
+    retry->hide();
+    side->addWidget(retry);
+    auto* end = disconnectButton(sidebar);
     side->addWidget(end, 0, Qt::AlignRight);
     auto* detail = new QWidget(split);
     auto* body = new QVBoxLayout(detail);
@@ -238,77 +245,75 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     split->addWidget(sidebar);
     split->addWidget(detail);
     split->setStretchFactor(1, 1);
-    split->setSizes({UiZoom::s(265), UiZoom::s(820)});
+    split->setSizes({UiZoom::s(300), UiZoom::s(820)});
     layout->addWidget(split);
     pages->addWidget(welcome);
     pages->setCurrentWidget(welcome);
     sidebar->hide();
-    const auto refreshSidebar = [=] {
-        const bool ready = connection->ready();
-        sidebar->setVisible(ready || remoteList->count() > 0);
-        for (auto* button : {add, reload, end}) button->setVisible(ready);
-        list->setVisible(ready);
-        remoteList->setVisible(remoteList->count() > 0);
-        // A short local list should not push the next device halfway down
-        // the sidebar. Both lists scroll independently when they grow.
-        list->setMaximumHeight(remoteList->count()
-            ? qMax(1, list->sizeHintForRow(0)) * list->count() : QWIDGETSIZE_MAX);
+    refreshSidebar_ = [=] {
+        sidebar->setVisible(connection->ready() || hasRemoteDevices_ || hasRemoteRows_);
+        end->setVisible(connection->ready());
     };
-    connect(local, &QPushButton::clicked, this, [=] {
-        remoteList->clearSelection();
-        auto* current = views_.value(list->currentItem() ? list->currentItem()->data(Qt::UserRole).toString() : QString());
-        if (current) {
-            list->currentItem()->setSelected(true);
-            pages->setCurrentWidget(current);
-        }
-        else pages->setCurrentWidget(connection->ready() ? static_cast<QWidget*>(empty) : welcome);
-    });
+    const auto showNotice = [notice](const QString& message) {
+        notice->setText(message);
+        notice->setVisible(!message.isEmpty());
+    };
+    const auto showLocal = [=] {
+        if (!recent_.isEmpty()) return connection->selectThread(recent_.front());
+        tree_->setCurrent({});
+        notice->hide();
+        pages->setCurrentWidget(connection->ready() ? static_cast<QWidget*>(empty) : welcome);
+    };
     // Never put a remote ID in the local CLI catalog. Each row is tied to
     // a device login and a room, including when the local CLI is disconnected.
     updateRemoteRows_ = [=](const QJsonArray& rows) {
         const auto current = remote_ ? remote_->session() : QJsonObject{};
-        const bool viewingRemote = remote_ && pages->currentWidget() == remote_;
         bool found = false;
-        remoteList->clear();
+        QJsonArray catalog;
         for (const auto& value : rows) {
-            const auto row = value.toObject();
+            auto row = value.toObject();
             if (!row["id"].toString().startsWith("hcx_")) continue;
             auto name = row["title"].toString();
             if (name.startsWith("Codex · ")) name.remove(0, 8);
-            const auto title = row["device_name"].toString() + " · " + name;
-            auto* item = new QListWidgetItem(title, remoteList);
-            item->setToolTip(title);
-            item->setData(Qt::UserRole, row);
-            if (!row["online"].toBool()) item->setForeground(UiPalette::secondary());
+            row["title"] = name.isEmpty() ? tr("新对话") : name;
+            catalog.append(row);
             if (remote_ && current["id"] == row["id"] && current["device_slot"] == row["device_slot"] &&
-                current["login_session_id"] == row["login_session_id"]) {
+                current["device_id"] == row["device_id"] && current["login_session_id"] == row["login_session_id"]) {
                 found = true;
                 remote_->updateSession(row);
-                if (viewingRemote) remoteList->setCurrentItem(item);
             }
         }
+        hasRemoteRows_ = !catalog.isEmpty();
+        tree_->setRemoteSessions(catalog);
         if (!found && remote_ && !current.isEmpty()) {
             auto offline = current;
             offline["online"] = false;
             remote_->updateSession(offline);
-            if (viewingRemote) local->click();
+            if (pages->currentWidget() == remote_) showLocal();
         }
-        refreshSidebar();
+        refreshSidebar_();
     };
-    const auto openRemote = [=](QListWidgetItem* item) {
+    connect(tree_, &AgentSessionList::remoteSelected, this, [=](const QJsonObject& row) {
         if (!sync_ || !makeRemotePanel) return;
-        const auto row = item->data(Qt::UserRole).toJsonObject();
         if (!remote_) {
             remote_ = makeRemotePanel(pages);
             pages->addWidget(remote_);
         }
-        list->clearSelection();
         notice->hide();
         pages->setCurrentWidget(remote_);
         remote_->openSession(row);
-    };
-    connect(remoteList, &QListWidget::itemClicked, this, openRemote);
-    connect(remoteList, &QListWidget::itemActivated, this, openRemote);
+    });
+    connect(tree_, &AgentSessionList::remoteCreateRequested, this, [=](const QJsonObject& device) {
+        if (!sync_) return;
+        // Session Sync validates the destination login. The returned room
+        // appears through the catalog, without displacing an active draft.
+        sync_->sendRemoteLifecycle(device, {{"action", "session_create"}, {"backend", "host-codex"}},
+            [owner = QPointer<HostCodexPage>(this), sync = sync_, showNotice](const QJsonObject& result, const QString& error) {
+                if (!owner || !sync || owner->sync_ != sync) return;
+                if (!error.isEmpty()) return showNotice(error);
+                showNotice(result["ok"].toBool() ? QString() : tr("未能新建对话，请检查所属设备的 Codex 连接"));
+            });
+    });
 
     connect(start, &QPushButton::clicked, this, [=] {
         if (account.isEmpty()) return showStatus(tr("请先登录 MaiChat"));
@@ -337,10 +342,19 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         resetAction();
         if (!ready) showStatus(reason);
         notice->hide();
-        list->clear();
-        more->hide();
+        order_.clear();
+        titles_.clear();
+        directories_.clear();
+        cursors_.clear();
+        pendingRows_ = {};
+        retry->hide();
+        tree_->setConnectorReady(ready);
+        tree_->setCodexSessions({});
         pages->setEnabled(true);
-        if (pages->currentWidget() != remote_) pages->setCurrentWidget(ready ? static_cast<QWidget*>(empty) : welcome);
+        if (pages->currentWidget() != remote_) {
+            tree_->setCurrent({});
+            pages->setCurrentWidget(ready ? static_cast<QWidget*>(empty) : welcome);
+        }
         for (auto* view : std::as_const(views_)) {
             view->detachSource();
             pages->removeWidget(view);
@@ -348,52 +362,35 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         views_.clear();
         recent_.clear();
-        refreshSidebar();
+        refreshSidebar_();
         bindCreation();
-        add->setEnabled(true);
-        list->setEnabled(true);
+        tree_->setEnabled(true);
         end->setEnabled(true);
     });
-    const auto findRow = [list](const QString& id) -> QListWidgetItem* {
-        for (int i = 0; i < list->count(); ++i)
-            if (list->item(i)->data(Qt::UserRole) == id) return list->item(i);
-        return nullptr;
-    };
-    const auto render = [this, connection](QListWidgetItem* item) {
-        const auto session = connection->source(item->data(Qt::UserRole).toString());
-        const auto status = session ? session->statusText() : QString();
-        const auto name = item->data(Qt::UserRole + 1).toString();
-        item->setText(status.isEmpty() ? name : status + " · " + name);
-    };
-    const auto showNotice = [notice](const QString& message) {
-        notice->setText(message);
-        notice->setVisible(!message.isEmpty());
-    };
     connect(connection, &HostCodexConnection::notice, this, showNotice);
     connect(connection, &HostCodexConnection::titleChanged, this, [=](const QString& id, const QString& title) {
-        if (auto* item = findRow(id)) {
-            item->setData(Qt::UserRole + 1, title);
-            render(item);
+        if (titles_.contains(id)) {
+            titles_[id] = title;
+            projectCatalog();
             if (sync_ && shares_.contains(id))
                 sync_->shareConversation(connection->session(id),title);
         }
     });
     const auto updateDisconnect = [=] {
-        end->setEnabled(add->isEnabled() && (attach->isChecked() || !connection->hasActiveThreads()));
+        end->setEnabled(tree_->isEnabled() && (attach->isChecked() || !connection->hasActiveThreads()));
     };
     // Only serialize native create/resume requests. Generating an answer,
     // steering and deciding approvals never block selection in another row.
     connect(connection, &HostCodexConnection::openingChanged, this, [=](bool opening) {
-        add->setEnabled(!opening);
-        list->setEnabled(!opening);
+        tree_->setEnabled(!opening);
         // A failed resume must not leave the new title selected over
         // the old composer. Only a confirmed thread takes input.
         pages->setEnabled(!opening);
-        if (!opening && !recent_.isEmpty()) list->setCurrentItem(findRow(recent_.front()));
+        if (!opening) tree_->refresh();
         updateDisconnect();
     });
     connect(connection, &HostCodexConnection::statusChanged, this, [=](const QString& id) {
-        if (auto* item = findRow(id)) render(item);
+        if (titles_.contains(id)) projectCatalog();
         if (views_.value(id) == pages->currentWidget()) {
             if (auto src = connection->source(id)) showNotice(src->noticeText());
         }
@@ -401,16 +398,13 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     });
     // Register display-only catalog records. Reading their paged history
     // does not resume a thread or lock it against another Codex client.
-    const auto syncRows = [this, list, connection, refreshSidebar] {
-        refreshSidebar();
+    const auto syncRows = [this, connection] {
         if (!sync_) return;
-        for (int i = 0; i < list->count(); ++i) {
-            const auto* item = list->item(i);
-            const auto id = item->data(Qt::UserRole).toString();
+        for (const auto& id : std::as_const(order_)) {
             if (sync_->isShared(shares_.value(id))) continue;
             const auto session = connection->session(id);
             if (!session) continue;
-            const auto room = sync_->shareConversation(session, item->data(Qt::UserRole + 1).toString());
+            const auto room = sync_->shareConversation(session, titles_.value(id));
             if (!room.isEmpty()) shares_.insert(id, room);
         }
     };
@@ -421,75 +415,83 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         if (ready) retrySync->start();
         else retrySync->stop();
     });
-    connect(reload, &QPushButton::clicked, this, [connection] { connection->refresh(); });
-    connect(more, &QPushButton::clicked, this, [=] { connection->refresh(more->property("cursor").toString()); });
+    connect(retry, &QPushButton::clicked, this, [=] {
+        retry->hide();
+        connection->refresh();
+    });
+    const auto failed = [=] {
+        pendingRows_ = {};
+        cursors_.clear();
+        retry->show();
+    };
+    connect(connection, &HostCodexConnection::catalogFailed, this, failed);
+    const auto record = [=](const QJsonObject& row) {
+        const auto id = row["id"].toString();
+        connection->registerThread(row);
+        auto title = row["name"].toString().simplified();
+        if (title.isEmpty()) title = row["preview"].toString().simplified();
+        if (!titles_.contains(id)) order_.append(id);
+        titles_[id] = title.isEmpty() ? tr("新对话") : title.left(120);
+        directories_[id] = row["cwd"].toString().toHtmlEscaped();
+    };
+    // Remote creation may complete between pages. Publish the new room
+    // immediately without treating the single row as the end of a refresh.
+    connect(connection, &HostCodexConnection::remoteThreadCreated, this, [=](const QJsonObject& row) {
+        record(row);
+        projectCatalog();
+        syncRows();
+    });
     connect(connection, &HostCodexConnection::catalogPage, this,
             [=](const QJsonArray& rows, const QString& cursor, bool append) {
-                // A first page may omit unsaved or older running threads. Keep
-                // their rows and the current selection until explicitly detached.
-                if (!append) more->setProperty("cursor", QString());
-                if (!append)
-                    for (int i = list->count() - 1; i >= 0; --i)
-                        if (const auto id = list->item(i)->data(Qt::UserRole).toString();
-                            !views_.contains(id) && !(connection->source(id) && connection->source(id)->fresh()))
-                            delete list->takeItem(i);
-                for (auto v : rows) {
-                    const auto r = v.toObject();
-                    const auto id = r["id"].toString();
-                    if (id.isEmpty()) continue;
-                    connection->registerThread(r);
-                    auto title = r["name"].toString().simplified();
-                    if (title.isEmpty()) title = r["preview"].toString().simplified();
-                    auto* item = findRow(id);
-                    if (!item) item = new QListWidgetItem(list);
-                    item->setData(Qt::UserRole, id);
-                    item->setData(Qt::UserRole + 1, title.isEmpty() ? tr("新对话") : title.left(120));
-                    item->setToolTip(r["cwd"].toString().toHtmlEscaped());
-                    render(item);
+                if (!append) {
+                    pendingRows_ = {};
+                    cursors_.clear();
                 }
+                // An external-only first page is valid. Keep the previous
+                // catalog intact until the final page succeeds.
+                for (const auto& value : rows) pendingRows_.append(value);
+                if (!cursor.isEmpty()) {
+                    if (cursors_.contains(cursor)) return failed();
+                    cursors_.insert(cursor);
+                    return connection->refresh(cursor);
+                }
+                retry->hide();
+                cursors_.clear();
+                QSet<QString> seen;
+                for (const auto& value : std::as_const(pendingRows_)) {
+                    const auto row = value.toObject();
+                    record(row);
+                    seen.insert(row["id"].toString());
+                }
+                pendingRows_ = {};
+                for (const auto& id : titles_.keys()) {
+                    const auto source = connection->source(id);
+                    if (seen.contains(id) || views_.contains(id) || (source && (source->busy() || source->fresh())))
+                        continue;
+                    order_.removeAll(id);
+                    titles_.remove(id);
+                    directories_.remove(id);
+                    if (sync_ && shares_.contains(id)) sync_->unshareConversation(shares_.take(id));
+                    connection->releaseIdleThread(id);
+                }
+                projectCatalog();
                 syncRows();
-                // A whole host page may belong to other clients. The cursor
-                // still points to older MaiChat conversations.
-                if (!cursor.isEmpty() && cursor != more->property("cursor").toString()) {
-                    more->setProperty("cursor", cursor);
-                    more->hide();
-                    connection->refresh(cursor);
-                    return;
-                }
-                more->setProperty("cursor", cursor);
-                more->setVisible(!cursor.isEmpty());
-                // A refresh can span pages. Revoke removed threads only
-                // after the directory is complete, never between pages.
-                if (sync_ && cursor.isEmpty()) {
-                    for (const auto& id : shares_.keys()) {
-                        auto source = connection->source(id);
-                        if (findRow(id) || (source && (source->busy() || source->fresh()))) continue;
-                        sync_->unshareConversation(shares_.take(id));
-                        connection->releaseIdleThread(id);
-                    }
-                }
             });
-    connect(add, &QPushButton::clicked, this, [this, connection] {
+    connect(tree_, &AgentSessionList::newSessionRequested, this, [=] {
+        if (!connection->ready()) return showLocal();
         auto dir = QFileDialog::getExistingDirectory(this, tr("选择工作目录"), QDir::homePath());
         if (!dir.isEmpty()) connection->createThread(dir);
     });
-    const auto select = [connection](QListWidgetItem* item) {
-        connection->selectThread(item->data(Qt::UserRole).toString());
-    };
-    connect(list, &QListWidget::itemClicked, this, select);
-    connect(list, &QListWidget::itemActivated, this, select);
+    connect(tree_, &AgentSessionList::codexSelected, connection, &HostCodexConnection::selectThread);
     connect(connection, &HostCodexConnection::selected, this, [=](const QString& id, const QString& title) {
         const auto src = connection->source(id);
         if (!src) return;
-        auto* item = findRow(id);
-        if (!item) {
-            item = new QListWidgetItem;
-            item->setData(Qt::UserRole, id);
-            item->setData(Qt::UserRole + 1, title.isEmpty() ? tr("新对话") : title);
-            list->insertItem(0, item);
+        if (!titles_.contains(id)) {
+            titles_[id] = title.isEmpty() ? tr("新对话") : title;
+            order_.prepend(id);
+            projectCatalog();
         }
-        list->setCurrentItem(item);
-        render(item);
+        tree_->setCurrentCodex(id);
         auto* view = views_.value(id);
         if (!view) {
             view = new ConversationSourceView(pages);
@@ -506,7 +508,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 if (owner) owner->appendImageFiles(files);
             });
         }
-        remoteList->clearSelection();
         pages->setCurrentWidget(view);
         showNotice(src->noticeText());
         recent_.removeAll(id);
@@ -524,7 +525,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             views_.remove(old);
             pages->removeWidget(inactive);
             inactive->deleteLater();
-            if (auto* oldRow = findRow(old)) render(oldRow);
         }
     });
     UiZoom::setStyle(card, QStringLiteral(R"(
@@ -546,9 +546,5 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         QPushButton[connectorAction="true"] { border:none; border-radius:7px; background:transparent; padding:0; }
         QPushButton[connectorAction="true"]:hover, QPushButton[connectorAction="true"]:focus { background:#eaeaea; }
         QPushButton[connectorAction="true"]:pressed { background:#dedede; }
-        #hostCodexThreads, #hostCodexRemoteThreads { border:none;background:transparent;outline:0; }
-        #hostCodexRemoteThreads { border-top:1px solid #dedede; padding-top:4px; }
-        #hostCodexThreads::item, #hostCodexRemoteThreads::item { border-radius:8px;padding:10px 8px; }
-        #hostCodexThreads::item:selected, #hostCodexRemoteThreads::item:selected { background:#eaeaea; color:#171717; }
     )"));
 }

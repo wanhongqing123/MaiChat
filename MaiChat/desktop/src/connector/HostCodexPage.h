@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QSet>
 #include <QJsonArray>
 #include <functional>
 #include <QHash>
@@ -7,6 +8,7 @@
 class DesktopSessionSyncCoordinator;
 #include <QStringList>
 
+class AgentSessionList;
 class ConversationSourceView;
 class RemoteAgentPanel;
 class HostCodexConnection;
@@ -17,11 +19,23 @@ class HostCodexPage final : public QWidget {
     explicit HostCodexPage(const QString& account, QWidget* parent = nullptr);
     ~HostCodexPage() override;
     void setSessionSync(DesktopSessionSyncCoordinator* sync);
+    void setRemoteDevices(const QJsonArray& devices);
     void setRemoteSessions(const QJsonArray& rows);
     RemoteAgentPanel* remotePanel() const { return remote_; }
     std::function<RemoteAgentPanel*(QWidget*)> makeRemotePanel;
 
   private:
+    void showEvent(QShowEvent* event) override;
+    // The catalog remains authoritative even when its device is collapsed.
+    AgentSessionList* tree_ = nullptr;
+    QStringList order_;
+    QHash<QString, QString> titles_;
+    QHash<QString, QString> directories_;
+    QSet<QString> cursors_;
+    QJsonArray pendingRows_;
+    bool hasRemoteDevices_ = false, hasRemoteRows_ = false;
+    void projectCatalog();
+    std::function<void()> refreshSidebar_;
     // Live views keep their typed bindings, drafts and permission controls.
     QHash<QString, ConversationSourceView*> views_;
     QStringList recent_;

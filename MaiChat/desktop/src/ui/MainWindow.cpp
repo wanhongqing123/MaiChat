@@ -4948,6 +4948,7 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
     if (!guard) return;
     guard->remoteAgentDevices_ = devices;
     if (guard->agentSessions_) guard->agentSessions_->setRemoteDevices(devices);
+    if (guard->connectorPage_) guard->connectorPage_->setRemoteDevices(devices);
   });
   sessionSync_->setPayloadHandler([guard](const QJsonObject& session, const QString& kind,
                                           const QJsonObject& payload) {

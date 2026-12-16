@@ -26,6 +26,7 @@ int fixture() {
     const QJsonObject legacy{{"id","unknown"},{"preview","MaiChat connection test"}};
     const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
+    int catalogs = 0;
     for (std::string line; std::getline(std::cin, line);) {
         const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const auto p = j["params"].toObject();
@@ -42,7 +43,11 @@ int fixture() {
         if (method == "initialize")
             reply({});
         else if (method == "thread/list") {
-            if (qEnvironmentVariableIsSet("MAICHAT_TEST_EXTERNAL_PAGE") && !p.contains("cursor"))
+            if (!p.contains("cursor")) ++catalogs;
+            // Fail the second page once after the user returns to the tab.
+            if (qEnvironmentVariableIsSet("MAICHAT_TEST_EXTERNAL_PAGE") && catalogs == 2 && p.contains("cursor"))
+                send({{"id", j["id"]}, {"error", QJsonObject{{"code", -32603}}}});
+            else if (qEnvironmentVariableIsSet("MAICHAT_TEST_EXTERNAL_PAGE") && !p.contains("cursor"))
                 reply({{"data", QJsonArray{foreign,legacy}},{"nextCursor","older-threads"}});
             else
                 reply({{"data", QJsonArray{foreign,thread,similar,legacy,second}}});

@@ -40,6 +40,8 @@ public:
     // IDs from the last ordinary local-root projection, including collapsed
     // groups. This getter does not query SQL or inspect visible widget rows.
     QStringList projectedLocalRootIds() const;
+    // External threads share the device tree but have no native editor menus.
+    void setConnectorReady(bool ready);
     void setRemoteSessions(const QJsonArray& sessions);
     void setRemoteDevices(const QJsonArray& devices);
     // Ordinary backend catalog values; no native JSON/store/credentials enter this list.

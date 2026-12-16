@@ -151,7 +151,7 @@ void HostCodexConnection::refresh(const QString& cursor) {
     const auto token = ++catalog_;
     rpc("thread/list", params, [this, token, cursor](const QJsonObject& r, bool ok) {
         if (token != catalog_) return;
-        if (!ok) return emit notice(tr("未能读取本机 Codex 会话"));
+        if (!ok || !r["data"].isArray()) return emit catalogFailed();
         // The local app-server rejects thread/list.originators. Filter each
         // page before the UI or Session Sync sees any third-party metadata.
         if (cursor.isEmpty()) catalogIds_.clear();
@@ -223,7 +223,7 @@ void HostCodexConnection::begin(QString method, const QJsonObject& params, Creat
         src->publishSettings();
         // A phone opening a new room must not steal the desktop draft.
         if (remote) {
-            emit catalogPage(QJsonArray{row}, {}, true);
+            emit remoteThreadCreated(row);
             return remote(id);
         }
         emit selected(id, title(row));
@@ -252,7 +252,20 @@ void HostCodexConnection::receive(const QJsonObject& msg) {
         if (auto reply = requests_.take(value(msg, "id"))) reply(msg["result"].toObject(), msg.contains("result"));
         return;
     }
-    const auto id = value(msg["params"].toObject(), "threadId");
+    const auto params = msg["params"].toObject();
+    const auto id = value(params, "threadId");
+    const auto method = value(msg, "method");
+    // A shared background CLI can change its catalog while this page is open.
+    // Coalesce notifications and reapply the same originator filter as on login.
+    if (!msg.contains("id") && !refreshScheduled_ &&
+        ((method == "thread/started" && params["thread"].toObject()["originator"] == kConnectorName) ||
+         method == "thread/unarchived" || (method == "thread/archived" && catalogIds_.contains(id)))) {
+        refreshScheduled_ = true;
+        QTimer::singleShot(200, this, [this, generation = generation_] {
+            refreshScheduled_ = false;
+            if (generation == generation_) refresh();
+        });
+    }
     if (auto src = source(id)) {
         if (msg.contains("id"))
             src->approval(msg);
