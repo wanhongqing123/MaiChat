@@ -4,7 +4,6 @@ package com.kongshang.maichat;
 import static org.junit.Assert.*;
 
 import android.app.Activity;
-import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
@@ -68,7 +67,13 @@ public final class ToolCallPresentationTest {
         im.getChildAt(0).performClick();
         View details = im.getChildAt(1);
         assertEquals(View.VISIBLE, details.getVisibility());
-        assertSameBox(creatorDetail, details);
+        // The selectable text is inside a field. Compare the two shared
+        // detail containers, then compare the text views independently.
+        MessageToolCardView creatorCard = creator.findViewWithTag(MessageToolCardView.TAG);
+        assertNotNull(creatorCard);
+        View creatorFields = creatorCard.getChildAt(1);
+        assertSame(creatorDetail, text(creatorFields, "owned input"));
+        assertSameBox(creatorFields, details);
         TextView input = text(details, "echo call");
         assertNotNull(input);
         assertEquals(creatorDetail.getTag(R.id.typography_role), input.getTag(R.id.typography_role));
@@ -81,8 +86,9 @@ public final class ToolCallPresentationTest {
     @Test public void ordinaryImGroupUsesTheCreatorDisclosureAndBottomGap() throws Exception {
         TextView creatorSummary = text(creatorRow(false), "工具调用 1 次");
         assertNotNull(creatorSummary);
-        Context context = ApplicationProvider.getApplicationContext();
-        ChatMessageList list = new ChatMessageList(context, message -> new TextView(context));
+        ChatMessageList list = new ChatMessageList(activity, message -> new TextView(activity));
+        // The production disclosure checks that the current row is attached.
+        activity.setContentView(list);
         list.update(Arrays.asList(ChatToolMessageListTest.card("a", "", "completed"),
             ChatToolMessageListTest.card("b", "", "completed")), null, 0, SCOPE, "owner", "peer");
         list.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),

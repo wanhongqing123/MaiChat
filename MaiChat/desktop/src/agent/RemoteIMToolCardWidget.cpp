@@ -5,13 +5,15 @@
 #include <QJsonArray>
 #include <QPushButton>
 #include <QResizeEvent>
-#include <QSet>
+#include <QHash>
 #include <algorithm>
 
 RemoteIMToolCardWidget::RemoteIMToolCardWidget(const QString& id, QWidget* parent)
     : AgentToolGroupWidget(id, parent) {
     setObjectName(QStringLiteral("remoteIMToolCard"));
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    // Follow the height measured at the actual message width, including
+    // additional wrapping after a resize or a late tool output page.
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     detail_ = new AgentToolDetailRow(this);
     detail_->setDisclosureVisible(false);
     detail_->setMetadataShowsIdentity(false);
@@ -79,13 +81,19 @@ void RemoteIMToolCardWidget::applyDetail(AgentToolDetailRow* detail,
 
 bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPresentation>& values) {
     if (values.isEmpty() || values.first().messageId.isEmpty()) return false;
-    QSet<QString> parts;
+    QHash<QString, QString> parts;
     for (const auto& value : values) {
         // Atomic remote tools carry a distinct message per invocation. The
         // part must still identify exactly one member within the disclosure.
         if (value.messageId.isEmpty() || value.partId.isEmpty() || parts.contains(value.partId))
             return false;
-        parts.insert(value.partId);
+        parts.insert(value.partId, value.messageId);
+    }
+    // Each retained detail widget is keyed by part. A new page may add
+    // messages, but it cannot transfer a mounted detail to a different one.
+    for (const auto& previous : run_) {
+        const auto owner = parts.constFind(previous.partId);
+        if (owner != parts.cend() && *owner != previous.messageId) return false;
     }
     captured_ = false;
     prepared_.reset();

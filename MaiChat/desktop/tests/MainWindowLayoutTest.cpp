@@ -8673,6 +8673,15 @@ void MainWindowLayoutTest::remoteImToolGroupRetainsDisclosureAcrossIncrementalUp
     QTRY_VERIFY(first->isVisible());
     QTest::mouseClick(first->disclosureButton(), Qt::LeftButton);
     QTRY_VERIFY(first->isExpanded());
+    // The shared tool summary is part of the first actual message, with
+    // the same compact transition into details as the Creator timeline.
+    auto* firstRow = currentImToolRows(window).front();
+    QTRY_VERIFY(firstRow->isAncestorOf(summary));
+    const auto gap = [&] {
+        return first->disclosureButton()->mapTo(firstRow, QPoint()).y() -
+               summary->mapTo(firstRow, QPoint()).y() - summary->height();
+    };
+    QTRY_VERIFY(gap() >= 0 && gap() <= UiZoom::s(22));
     deliverImToolGroupFixture(fake, imToolGroupFixtureEvent("tool_started", "incremental-call-4", 0),
                               QStringLiteral("incremental-fourth-start"));
     QTRY_COMPARE(app.chatState().messageCountWith("peer"), 4);

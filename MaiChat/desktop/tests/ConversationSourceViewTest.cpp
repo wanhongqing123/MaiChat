@@ -26,6 +26,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QSignalSpy>
+#include <QScopeGuard>
 #include <QPlainTextEdit>
 #include <QInputMethodEvent>
 #include <QTest>
@@ -93,6 +94,8 @@ class ConversationSourceViewTest final : public QObject {
 private slots:
     void selectedPageSurvivesFourInactivePageAdmission();
     void adjacentNativeToolsKeepOriginalOwnersAndDisclosure();
+    void expandedShellRunKeepsFirstCommandNextToSummary_data();
+    void expandedShellRunKeepsFirstCommandNextToSummary();
     void toolRowsOmitTimeButKeepTextTimestamps();
     void foldedHistoryConsumesOneSlotAcrossSourceCursors();
     void historyContinuationRejectsCyclesAndOldSources();
@@ -224,9 +227,10 @@ void ConversationSourceViewTest::foldedHistoryConsumesOneSlotAcrossSourceCursors
     QTRY_COMPARE(sourceRows(view).size(), 110);
     QTRY_VERIFY(qAbs(bar->maximum() - bar->value() - before) <= 2);
     QCOMPARE(sourceRows(view).front()->logicalMessageId(), QString("history-0"));
-    QCOMPARE(timeline->orderedWidgets().at(4)->objectName(), QString("conversationToolRun"));
+    // A group is part of its first real message, just as in the IM list.
+    QCOMPARE(timeline->orderedWidgets().size(), 110);
+    QCOMPARE(toggle->parentWidget()->parentWidget(), timeline->orderedWidgets().at(4));
     QVERIFY(timeline->orderedWidgets().at(4)->property("showMessageDivider").toBool());
-    QVERIFY(!timeline->orderedWidgets().at(5)->property("showMessageDivider").toBool());
     QCOMPARE(source->commands.size(), size_t(3));
     QVERIFY(more->isHidden());
 }
@@ -265,6 +269,89 @@ void ConversationSourceViewTest::toolRowsOmitTimeButKeepTextTimestamps() {
         auto* body = item->findChild<MarkdownLabel*>("messageMarkdownView");
         QVERIFY(body && !body->property("messageTimestamp").toString().isEmpty());
     }
+}
+
+void ConversationSourceViewTest::expandedShellRunKeepsFirstCommandNextToSummary_data() {
+    QTest::addColumn<int>("zoom");
+    QTest::newRow("normal") << 100;
+    QTest::newRow("large") << 150;
+}
+
+void ConversationSourceViewTest::expandedShellRunKeepsFirstCommandNextToSummary() {
+    QFETCH(int, zoom);
+    const auto previousZoom = UiZoom::factor();
+    const auto restore = qScopeGuard([previousZoom] { UiZoom::setFactor(previousZoom); });
+    UiZoom::setFactor(zoom / 100.);
+    auto source = std::make_shared<OwnedSource>();
+    source->toolDetails = true;
+    ConversationSourceView view;
+    view.resize(1960, 1170);
+    view.show();
+    view.setSource(source, {"owned", "account", "thread"});
+    for (int i = 0; i < 12; ++i) {
+        MaiConversationMessage m;
+        m.id = "run-" + std::to_string(i);
+        m.turnId = "turn";
+        MaiConversationPart part;
+        part.id = m.id;
+        part.kind = MaiConversationPartKind::Tool;
+        part.toolName = "exec_command";
+        part.toolState = MaiConversationToolState::Completed;
+        m.parts.push_back(part);
+        source->emitEvent(m);
+    }
+    QTRY_COMPARE(sourceRows(view).size(), 12);
+    auto* header = view.findChild<QFrame*>("conversationToolRun");
+    QVERIFY(header);
+    auto* toggle = header->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(toggle);
+    toggle->click();
+    auto* timeline = view.findChild<MarkdownView*>();
+    auto* row = sourceRows(view).front();
+    auto* card = row->findChild<RemoteIMToolCardWidget*>();
+    QVERIFY(card);
+    auto* first = card->disclosureButton();
+    timeline->verticalScrollBar()->setValue(0);
+    QTRY_VERIFY(first->isVisible());
+    first->click();
+    QCOMPARE(source->commands.size(), 4u);
+    std::string command;
+    for (int i = 0; i < 22; ++i)
+        command += "print('inspect an owned sample path with a longer argument in the Windows shell')\n";
+    // The long unbroken result widens the natural hint while the multiline
+    // command needs additional wrapped lines in a narrow viewport.
+    for (const auto& op : source->commands) {
+        const auto read = std::get<MaiConversationToolRead>(op.body);
+        const std::string content = read.field == MaiConversationToolField::Input ? command :
+            read.field == MaiConversationToolField::Output ? std::string(12000, 'x') : "";
+        source->emitEvent(MaiConversationToolPage{op.requestId, read.messageId, read.partId, read.field,
+                                                   content, {}, false});
+    }
+    QTRY_COMPARE(card->presentation().fields.value(ConversationToolField::Input).text,
+                 QString::fromStdString(command));
+    QCOMPARE(header->parentWidget(), row);
+    QCOMPARE(toggle->property("toolGroupCount").toInt(), 12);
+    QLabel* input = nullptr;
+    for (auto* field : card->findChildren<QLabel*>("remoteAgentToolFieldText"))
+        if (field->property("detailField").toString() == "input") input = field;
+    QVERIFY(input);
+    for (int width : {1960, 500, 2100}) {
+        view.resize(width, 1160);
+        timeline->verticalScrollBar()->setValue(0);
+        QTRY_VERIFY(row->width() <= width && row->width() > width - UiZoom::s(120));
+        QTRY_COMPARE(card->height(), card->heightForWidth(card->width()));
+        QTRY_VERIFY(input->height() >= input->heightForWidth(input->width()));
+        const int gap = first->mapTo(row, QPoint()).y() - toggle->mapTo(row, QPoint()).y() - toggle->height();
+        QVERIFY2(gap >= 0 && gap <= UiZoom::s(22), qPrintable(QString::number(gap)));
+        if (auto path = qEnvironmentVariable("MAICHAT_GAP_CAPTURE"); !path.isEmpty())
+            QVERIFY(view.grab().save(path + QString("-%1-%2.png").arg(zoom).arg(width)));
+    }
+    toggle->click();
+    QVERIFY(!first->isVisibleTo(row));
+    toggle->click();
+    QTRY_VERIFY(first->isVisibleTo(row));
+    QVERIFY(card->isExpanded());
+    QCOMPARE(source->commands.size(), 4u);
 }
 
 void ConversationSourceViewTest::adjacentNativeToolsKeepOriginalOwnersAndDisclosure() {

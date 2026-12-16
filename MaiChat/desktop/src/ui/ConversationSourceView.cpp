@@ -1401,8 +1401,7 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
                 for (auto index = state_->order.indexOf(key) + 1; index < state_->order.size(); ++index) {
                     const auto& next = state_->order.at(index);
                     if (!state_->rows.value(next)) continue;
-                    const auto header = QStringLiteral("tool-run:") + next;
-                    state_->timeline->moveItemBefore(key, state_->groups.contains(header) ? header : next);
+                    state_->timeline->moveItemBefore(key, next);
                     break;
                 }
             }
@@ -1677,15 +1676,8 @@ void ConversationSourceView::refreshToolGroups() {
             const auto key = QStringLiteral("tool-run:") + members.front();
             auto group = previous.take(key);
             if (!group.header) {
-                group.header = new AgentToolGroupWidget(key, timeline);
+                group.header = new AgentToolGroupWidget(key, state_->rows.value(members.front()));
                 group.header->setObjectName("conversationToolRun");
-                // Unlike IM, this summary is a top-level timeline item. It
-                // owns the first member's boundary even while rows are hidden.
-                group.header->setProperty("timelineGroup", true);
-                UiZoom::setStyle(group.header, QStringLiteral(
-                    "QFrame[timelineGroup=\"true\"][showMessageDivider=\"true\"]{border-top:1px solid #ededed;}"));
-                timeline->addWidget(key, group.header);
-                timeline->moveItemBefore(key, members.front());
                 auto* button = group.header->disclosureButton();
                 const QPointer<AgentToolGroupWidget> header = group.header;
                 connect(button, &QPushButton::clicked, this, [this, key, header] {
@@ -1695,15 +1687,21 @@ void ConversationSourceView::refreshToolGroups() {
             }
             group.members = members;
             group.header->setTitle(agentToolGroupTitle(states, tools));
-            group.header->setExpanded(std::any_of(members.cbegin(), members.cend(),
-                [&](const QString& member) { return expanded.contains(member); }));
+            const bool open = std::any_of(members.cbegin(), members.cend(),
+                [&](const QString& member) { return expanded.contains(member); });
             state_->groups.insert(key, group);
-            if (!group.header->isExpanded()) {
-                for (const auto& member : members) collapsed.insert(member);
-            } else {
+            if (open) {
                 for (auto member = members.crbegin(); member != members.crend(); ++member)
                     materializeTool(*member);
             }
+            for (const auto& member : members) {
+                auto* row = state_->rows.value(member).data();
+                if (row && !row->presentToolGroup(member == members.front() ? group.header.data() : nullptr,
+                                                  members.size(), open))
+                    collapsed.insert(member);
+            }
+        } else if (!members.isEmpty()) {
+            if (auto row = state_->rows.value(members.front())) row->presentToolGroup(nullptr, 0, false);
         }
         members.clear(); tools.clear(); states.clear(); turn.clear();
     };
@@ -1711,11 +1709,17 @@ void ConversationSourceView::refreshToolGroups() {
         const auto tool = state_->tools.constFind(key);
         if (tool == state_->tools.cend() || awaitingApproval.contains(state_->rows.value(key))) {
             flush();
+            if (auto row = state_->rows.value(key); row && awaitingApproval.contains(row))
+                row->presentToolGroup(nullptr, 0, false);
             continue;
         }
         const auto message = state_->messages.find(bytes(tool->presentation.messageId));
         const auto group = message == state_->messages.end() ? std::nullopt : historyGroup(message->second);
-        if (!group) { flush(); continue; }
+        if (!group) {
+            flush();
+            if (auto row = state_->rows.value(key)) row->presentToolGroup(nullptr, 0, false);
+            continue;
+        }
         const auto name = tool->presentation.toolName;
         const auto status = tool->presentation.state;
         if (turn != *group) flush();
@@ -1726,8 +1730,9 @@ void ConversationSourceView::refreshToolGroups() {
     }
     flush();
     for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
-        if (it->header) it->header->hide();
-        timeline->removeItem(it.key());
+        if (!it->header) continue;
+        it->header->hide();
+        it->header->deleteLater();
     }
     timeline->setCollapsedWidgets(collapsed);
     timeline->endBatchUpdates();
@@ -1995,9 +2000,7 @@ bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
     const int before = bar->maximum();
     const int offset = bar->value();
     const bool keepReading = !state_->order.isEmpty() && offset < before - 2;
-    auto anchor = state_->order.isEmpty() ? QString() : state_->order.front();
-    const auto firstHeader = QStringLiteral("tool-run:") + anchor;
-    if (state_->groups.contains(firstHeader)) anchor = firstHeader;
+    const auto anchor = state_->order.isEmpty() ? QString() : state_->order.front();
     state_->timeline->beginBatchUpdates();
     const auto previousSize = state_->order.size();
     std::optional<std::string> previousGroup;

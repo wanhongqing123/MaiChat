@@ -150,8 +150,8 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(UiZoom::s(4));
-    // Extra height must not move the disclosure when its details open/close.
-    column->setAlignment(Qt::AlignTop);
+    // Give the details the remaining measured height. AlignTop on the
+    // entire layout caps wrapped fields at their unwrapped size hint.
     summary_ = new AgentToolDisclosure(this);
     summary_->setObjectName(QStringLiteral("agentToolGroupDisclosure"));
     // 详情可能很宽；摘要按钮按自身内容布局，避免把箭头推到整张卡片的右边。
@@ -161,7 +161,7 @@ AgentToolGroupWidget::AgentToolGroupWidget(const QString& id, QWidget* parent) :
     detailsLayout_->setContentsMargins(UiZoom::s(12), 0, 0, 0);
     detailsLayout_->setSpacing(UiZoom::s(2));
     details_->hide();
-    column->addWidget(details_);
+    column->addWidget(details_, 1);
     QObject::connect(summary_, &QPushButton::clicked, this, [this] {
         disclosureClicked();
         setExpanded(!isExpanded());

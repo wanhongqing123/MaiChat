@@ -2,6 +2,7 @@
 package com.kongshang.maichat;
 
 import static org.junit.Assert.*;
+import android.app.Activity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -12,8 +13,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
@@ -21,14 +25,27 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 34)
 public final class ChatToolMessageListTest {
     private static final String SCOPE = "[\"123\",\"owner\"]";
+    private ActivityController<Activity> host;
+
+    // Shared message rows reject clicks after detaching from the window.
+    // Exercise the same lifetime as the mounted IM and Creator lists.
+    private ChatMessageList mounted(ChatMessageList.Renderer renderer) {
+        host = Robolectric.buildActivity(Activity.class).setup();
+        ChatMessageList list = new ChatMessageList(host.get(), renderer);
+        host.get().setContentView(list);
+        return list;
+    }
+    @After public void closeWindow() {
+        if (host != null) host.close();
+    }
     private ChatMessageList list() {
-        return new ChatMessageList(ApplicationProvider.getApplicationContext(), message -> {
+        return mounted(message -> {
             TextView text = new TextView(ApplicationProvider.getApplicationContext());
             text.setText(message.text()); text.setHeight(100); return text;
         });
     }
     private ChatMessageList listWithOriginalActions(AtomicReference<String> actionText) {
-        return new ChatMessageList(ApplicationProvider.getApplicationContext(), new ChatMessageList.Renderer() {
+        return mounted(new ChatMessageList.Renderer() {
             @Override public View messageView(RemoteIMMessage message) {
                 return new TextView(ApplicationProvider.getApplicationContext());
             }
@@ -65,9 +82,12 @@ public final class ChatToolMessageListTest {
         layout(list);
     }
     private static void layout(ChatMessageList list) {
-        list.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+        layout(list, 400);
+    }
+    private static void layout(ChatMessageList list, int width) {
+        list.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY));
-        list.layout(0, 0, 400, 600);
+        list.layout(0, 0, width, 600);
     }
     private static TextView text(View root, String fragment) {
         if (root.getVisibility() != View.VISIBLE) return null;
@@ -255,6 +275,35 @@ public final class ChatToolMessageListTest {
         assertNotNull(text(view, "last"));
         RemoteIMToolCardView rebound = new RemoteIMToolCardView(ApplicationProvider.getApplicationContext(), card, state);
         assertEquals(View.VISIBLE, rebound.getChildAt(1).getVisibility()); assertNotNull(text(rebound, "last"));
+    }
+    @Test public void longShellDetailsStayNextToTheSummaryOnResize() throws Exception {
+        ChatMessageList list = listWithOriginalActions(new AtomicReference<>());
+        List<RemoteIMMessage> values = new ArrayList<>();
+        for (int i = 0; i < 12; i++) values.add(card("shell" + i, "", "completed"));
+        RemoteIMMessage first = values.get(0);
+        JSONObject payload = new JSONObject(first.toolCardJson());
+        String command = "echo owned long command with several words and spaces\n".repeat(22);
+        payload.getJSONObject("item").put("command", command);
+        first.setToolCard(SCOPE, payload.toString());
+        update(list, values);
+        assertTrue(text(list, "工具调用 12 次").performClick());
+        layout(list);
+        assertEquals(13, list.getCount());
+        RemoteIMToolCardView card = list.getChildAt(1).findViewWithTag(MessageToolCardView.TAG);
+        assertTrue(card.getChildAt(0).performClick());
+        for (int width : new int[] {400, 320, 760}) {
+            list.setSelectionFromTop(0, 0);
+            layout(list, width);
+            TextView summary = text(list, "工具调用 12 次");
+            assertNotNull(summary);
+            card = list.getChildAt(1).findViewWithTag(MessageToolCardView.TAG);
+            assertNotNull(text(card, "echo owned long command"));
+            int[] top = new int[2], detail = new int[2];
+            summary.getLocationInWindow(top);
+            card.getChildAt(0).getLocationInWindow(detail);
+            int gap = detail[1] - top[1] - summary.getHeight();
+            assertTrue("Unexpected tool gap " + gap, gap >= 0 && gap <= MaiChatTheme.dp(list.getContext(), 24));
+        }
     }
     @Test public void anExpandedHeaderKeepsItsViewportOffsetAcrossUpdatesAndEarlierMembers() throws Exception {
         ChatMessageList list = list(); List<RemoteIMMessage> values = new ArrayList<>();

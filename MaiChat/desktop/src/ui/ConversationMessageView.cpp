@@ -467,7 +467,9 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     bubble->setProperty("compactTextBubble", outgoing && !hasTool && !hasQuote && !hasPermission && !message.hasImage &&
                                                  !message.hasFile && !message.hasVideo && !message.hasVoice);
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
-    bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    // A wrapped tool can be taller than its natural hint. Fixed would cap
+    // the bubble at that hint and center it inside the taller measured row.
+    bubble->setSizePolicy(QSizePolicy::Preferred, hasTool ? QSizePolicy::Preferred : QSizePolicy::Fixed);
     // 取消消息外框；发送仍用浅蓝底区分，接收正文融入聊天背景。
     UiZoom::setStyle(bubble, outgoing && !hasTool
                                  ? QStringLiteral("#messageBubbleOutgoing{background:#f0f0f0;border:0;"
@@ -865,7 +867,7 @@ ConversationMessageView::ConversationMessageView(Presentation presentation, Acti
     // 宽度不能提前凭文件类型估算，否则长文本和附件容易挤占可视区。
     bubble->setProperty("trailingMetadataWidth", trailingWidth);
     applyBubbleWidth(bubble, presentation_.availableWidth, expandedTextBubble);
-    if (outgoing) rowLayout->addStretch(1);
+    if (outgoing && !hasTool) rowLayout->addStretch(1);
     rowLayout->addLayout(bubbleRow);
     refreshAttachment();
 }
@@ -1284,6 +1286,28 @@ void ConversationMessageView::setDividerVisible(bool visible) {
     update();
 }
 
+bool ConversationMessageView::presentToolGroup(AgentToolGroupWidget* summary, int count, bool expanded) {
+    // IM and both Agent surfaces share one row layout. The real message owns
+    // the divider and the disclosure even while its tool body is collapsed.
+    if (summary) {
+        auto* column = static_cast<QBoxLayout*>(layout());
+        if (column->indexOf(summary) < 0) column->insertWidget(0, summary, 0, Qt::AlignLeft);
+        summary->setExpanded(expanded);
+        auto* button = summary->disclosureButton();
+        button->setProperty("toolGroupCount", count);
+        button->setProperty("toolGroupExpanded", expanded);
+        button->setAccessibleName(button->text());
+        button->setAccessibleDescription(expanded ? tr("工具组已展开") : tr("工具组已收起"));
+        summary->show();
+    }
+    // IM can group a single command before the next event arrives.
+    const bool showBody = count == 0 || expanded;
+    bubble_->setVisible(showBody);
+    if (auto* status = findChild<QLabel*>("messageStatusLabel", Qt::FindDirectChildrenOnly))
+        status->setVisible(showBody);
+    return summary || showBody;
+}
+
 void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
     if (view.property("sharedMessageDividersBound").toBool()) return;
     view.setProperty("sharedMessageDividersBound", true);
@@ -1296,24 +1320,7 @@ void ConversationMessageView::bindTimelineDividers(MarkdownView& view) {
         for (QWidget* widget : view.orderedWidgets()) {
             ++visited;
             auto* row = dynamic_cast<ConversationMessageView*>(widget);
-            if (!row) {
-                // A standalone folded summary precedes its original first row.
-                // Notices do not participate. The summary owns this divider.
-                if (widget->property("timelineGroup").toBool()) {
-                    const bool visible = previous != nullptr;
-                    if (!widget->property("showMessageDivider").isValid() ||
-                        widget->property("showMessageDivider").toBool() != visible) {
-                        widget->setProperty("showMessageDivider", visible);
-                        widget->layout()->setContentsMargins(0, visible ? UiZoom::s(10) : 0, 0, 0);
-                        widget->style()->unpolish(widget);
-                        widget->style()->polish(widget);
-                        widget->updateGeometry();
-                        widget->update();
-                    }
-                    previous = nullptr;
-                }
-                continue;
-            }
+            if (!row) continue;
             const bool divided = previous && previous->logicalMessageId() != row->logicalMessageId();
             changed += !row->property("showMessageDivider").isValid() || row->property("showMessageDivider").toBool() != divided;
             row->setDividerVisible(divided);

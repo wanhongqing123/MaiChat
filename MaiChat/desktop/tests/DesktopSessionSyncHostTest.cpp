@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QAbstractButton>
+#include "agent/RemoteIMToolCardWidget.h"
 #include <QDir>
 #include <QFrame>
 #include <QLabel>
@@ -3194,14 +3195,18 @@ void DesktopSessionSyncHostTest::remotePanelDisplaysCurlFailureSummaryAndRefresh
                          {{QStringLiteral("ok"), true},
                           {QStringLiteral("messages"), QJsonArray{snapshot()}}});
     panel.show();
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<RemoteIMToolCardWidget*>();
     QCOMPARE(groups.size(), 1);
-    auto* disclosure = groups.first()->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
-    QVERIFY(disclosure);
-    disclosure->click();
-    auto* detail = groups.first()->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
-    QVERIFY(detail && detail->isVisibleTo(groups.first()));
-    QCOMPARE(detail->text(), QStringLiteral("curl · 失败"));
+    groups.first()->disclosureButton()->click();
+    // The shared card separates the per-call disclosure from the field text.
+    auto* member = groups.first()->findChild<QAbstractButton*>("remoteAgentToolDisclosure");
+    QVERIFY(member && member->isVisibleTo(groups.first()));
+    QVERIFY(member->text().contains(QStringLiteral("curl · 失败")));
+    member->click();
+    QLabel* detail = nullptr;
+    for (auto* label : groups.first()->findChildren<QLabel*>("remoteAgentToolFieldText"))
+        if (label->property("detailField").toString() == "error") detail = label;
+    QVERIFY(detail);
     // 同一 tool id/state 迟到的安全摘要也必须刷新，不能被旧三字段 fingerprint 吞掉。
     for (const QString& summary : {QStringLiteral("curl 失败（错误码 60）：证书验证失败"),
                                    QStringLiteral("curl 失败（错误码 77）：无法加载 CA 证书")}) {
@@ -3209,8 +3214,8 @@ void DesktopSessionSyncHostTest::remotePanelDisplaysCurlFailureSummaryAndRefresh
         panel.receivePayload(owner, QStringLiteral("event"),
                              {{QStringLiteral("ok"), true},
                               {QStringLiteral("messages"), QJsonArray{snapshot()}}});
-        QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-        QCOMPARE(groups.first()->findChild<QLabel*>(QStringLiteral("remoteAgentToolDetail")), detail);
+        QCOMPARE(panel.findChildren<RemoteIMToolCardWidget*>(), groups);
+        QVERIFY(detail->isVisibleTo(groups.first()));
         QCOMPARE(detail->textFormat(), Qt::PlainText);
         QVERIFY(detail->text().contains(summary));
     }
@@ -5435,36 +5440,49 @@ void DesktopSessionSyncHostTest::remoteLegacyToolSnapshotsSplitAtQuestionsAndMed
     auto* view = panel.findChild<MarkdownView*>();
     QVERIFY(view);
     QCOMPARE(view->itemCount(), 7);  // Three ordinary rows, one question and three tool groups.
-    const auto groups = panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup"));
+    const auto groups = panel.findChildren<RemoteIMToolCardWidget*>();
     QCOMPARE(groups.size(), 3);
     for (int index = 0; index < groups.size(); ++index) {
-        auto* disclosure = groups[index]->findChild<QAbstractButton*>(QStringLiteral("remoteAgentToolGroupDisclosure"));
+        auto* disclosure = groups[index]->disclosureButton();
         QVERIFY(disclosure);
-        QVERIFY(disclosure->text().contains(index == 2 ? QStringLiteral("已完成") : QStringLiteral("状态未知")));
+        const auto expected = index == 2 ? QStringLiteral("已完成") : QStringLiteral("状态未知");
+        // The disclosure elides to the mounted width. Its tooltip retains
+        // the full group status even before an offscreen row is measured.
+        QVERIFY2(disclosure->toolTip().contains(expected), qPrintable(disclosure->toolTip()));
         QVERIFY(!disclosure->text().contains(QStringLiteral("future_tool_state")));
         disclosure->click();
-        const auto details = groups[index]->findChildren<QLabel*>(QStringLiteral("remoteAgentToolDetail"));
+        const auto details = groups[index]->findChildren<QAbstractButton*>("remoteAgentToolDisclosure");
         QCOMPARE(details.size(), 1);
         QVERIFY(details.first()->isVisibleTo(groups[index]));
+        QVERIFY2(details.first()->text().contains(expected), qPrintable(details.first()->text()));
         QVERIFY(!details.first()->text().contains(QStringLiteral("future_tool_state")));
         QVERIFY(!details.first()->text().contains(QStringLiteral("PRIVATE_")));
     }
-    view->selectAll();
-    const QString selected = view->selectedText();
-    const int before = selected.indexOf(QStringLiteral("开始读取旧版会话记录。"));
-    const int questionAt = selected.indexOf(QStringLiteral("保留这份检查结果吗？"));
-    const int image = selected.indexOf(QStringLiteral("图片在所属设备"));
-    const int after = selected.indexOf(QStringLiteral("旧版会话记录已读取。"));
-    QVERIFY(before >= 0 && questionAt > before && image > questionAt && after > image);
+    // Embedded message widgets own selection and image placeholders. Check
+    // their actual order rather than the outer Markdown document's text.
+    const auto rows = view->orderedWidgets();
+    QCOMPARE(rows.size(), 7);
+    QStringList bodies;
+    for (auto* row : rows) {
+        auto* body = row->findChild<MarkdownLabel*>("messageMarkdownView");
+        if (body) body->selectAll();
+        bodies.append(body ? body->selectedText() : QString());
+    }
+    QVERIFY(bodies[0].contains(QStringLiteral("开始读取旧版会话记录。")));
+    QVERIFY(bodies[2].contains(QStringLiteral("保留这份检查结果吗？")));
+    QVERIFY(rows[4]->findChild<QLabel*>("messageImageLabel") || bodies[4].contains(QStringLiteral("图片在所属设备")));
+    QVERIFY(bodies[6].contains(QStringLiteral("旧版会话记录已读取。")));
+    const auto selected = bodies.join('\n');
     QCOMPARE(selected.count(QStringLiteral("开始读取旧版会话记录。")), 1);
-    QCOMPARE(selected.count(QStringLiteral("图片在所属设备")), 1);
     QCOMPARE(selected.count(QStringLiteral("旧版会话记录已读取。")), 1);
     QVERIFY(!selected.contains(QStringLiteral("PRIVATE_")));
     QVERIFY(!selected.contains(QStringLiteral("工具调用")));
     QVERIFY(!selected.contains(QStringLiteral("future_tool_state")));
     panel.receivePayload(owner, QStringLiteral("event"), page);
-    QCOMPARE(panel.findChildren<QFrame*>(QStringLiteral("remoteAgentToolGroup")), groups);
-    QCOMPARE(view->selectedText(), selected);
+    QCOMPARE(panel.findChildren<RemoteIMToolCardWidget*>(), groups);
+    QCOMPARE(view->orderedWidgets(), rows);
+    for (int index : {0, 2, 6})
+        QCOMPARE(rows[index]->findChild<MarkdownLabel*>("messageMarkdownView")->selectedText(), bodies[index]);
 }
 
 void DesktopSessionSyncHostTest::remoteQuestionAppendRetainsExistingTextSelectionAndToolGroup() {

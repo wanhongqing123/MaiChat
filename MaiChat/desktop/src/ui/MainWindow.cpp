@@ -6489,13 +6489,6 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
         });
       }
       retainedHeaders.insert(group.header.data());
-      if (group.header->parentWidget() != row) {
-        if (QWidget *parent = group.header->parentWidget())
-          if (parent->layout()) parent->layout()->removeWidget(group.header);
-        group.header->setParent(row);
-      }
-      auto *layout = static_cast<QBoxLayout *>(row->layout());
-      if (layout->indexOf(group.header) < 0) layout->insertWidget(0, group.header, 0, Qt::AlignLeft);
       group.header->setProperty("toolGroupKey", group.key);
       QString title = agentToolGroupTitle(value.states, value.tools);
       // Execution completion is distinct from message delivery. Keep an outer
@@ -6531,31 +6524,14 @@ void MainWindow::reconcileImToolGroups(const QList<RemoteIMMessage> &messages) {
 
 void MainWindow::applyImToolGroupVisibility() {
   for (const QString &id : renderedMessageIds_) {
-    QWidget *row = messageRowById_.value(id);
+    auto *row = dynamic_cast<ConversationMessageView *>(messageRowById_.value(id));
     if (!row || !row->findChild<RemoteIMToolCardWidget *>()) continue;
     const auto group = imToolGroups_.constFind(imToolGroupByMessageId_.value(id));
     const bool grouped = group != imToolGroups_.cend();
     const bool expanded = grouped && imToolGroupDisclosureByKey_.value(group->key).expanded;
     const bool first = grouped && !group->renderedMembers.isEmpty() && group->renderedMembers.first() == id;
-    // Keep one top-level row per original message ID. Only visibility changes,
-    // so layout indices, unread accounting, card selection and pages stay intact.
-    row->setVisible(!grouped || expanded || first);
-    const auto contents = row->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
-    for (QWidget *content : contents) {
-      if (content->objectName() != QStringLiteral("remoteImToolGroup"))
-        content->setVisible(!grouped || expanded);
-    }
-  }
-  for (const ImToolGroup &group : imToolGroups_) {
-    if (!group.header) continue;
-    const bool expanded = imToolGroupDisclosureByKey_.value(group.key).expanded;
-    group.header->setExpanded(expanded);
-    auto *button = group.header->disclosureButton();
-    button->setProperty("toolGroupCount", group.members.size());
-    button->setProperty("toolGroupExpanded", expanded);
-    button->setAccessibleName(button->text());
-    button->setAccessibleDescription(expanded ? QStringLiteral("工具组已展开") : QStringLiteral("工具组已收起"));
-    group.header->show();
+    row->setVisible(row->presentToolGroup(first ? group->header.data() : nullptr,
+                                         grouped ? group->members.size() : 0, expanded));
   }
 }
 

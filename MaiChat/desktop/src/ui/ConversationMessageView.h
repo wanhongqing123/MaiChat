@@ -12,6 +12,7 @@
 class QHBoxLayout;
 class MarkdownLabel;
 class MarkdownView;
+class AgentToolGroupWidget;
 class QLabel;
 class QPushButton;
 class QSlider;
@@ -127,6 +128,9 @@ public:
     // One line/inset implementation for IM and both Creator adapters. A
     // logical source message may have several rows; only its first is divided.
     void setDividerVisible(bool visible);
+    // Only the first rendered member receives the summary. The host owns
+    // scrolling and uses the return value to include or omit this whole row.
+    bool presentToolGroup(AgentToolGroupWidget* summary, int count, bool expanded);
     static void bindTimelineDividers(MarkdownView& view);
     void setPermissionState(ApprovalState state);
     // Live requests may arrive after the tool/body row. Attach, replace or remove
