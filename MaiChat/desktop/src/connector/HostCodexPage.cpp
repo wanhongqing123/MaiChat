@@ -240,6 +240,10 @@ void HostCodexPage::bindCreation() {
         if (!owner || !owner->sync_ || !owner->shares_.contains(id))
             return reply({{"ok", false}, {"error", tr("会话已停止共享")}});
         owner->runCommand(id, name, arg, std::move(reply));
+    }, [owner](const QString& id) {
+        if (!owner || !owner->sync_ || !owner->shares_.contains(id)) return QString();
+        const auto source = owner->connection_->source(id);
+        return source ? source->workspace() : QString();
     });
 }
 
@@ -623,14 +627,17 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             const auto session = connection->session(id);
             view->setSource(session->port(MaiConversationSession::Access::Local), session->identity());
             view->setTitle(QStringLiteral("Codex"));
-            view->enableInlineImages();
+            // This local connector can refer to readable paths just like Creator.
+            view->enableInlineImages([source = std::weak_ptr<HostCodexSource>(src)] {
+                const auto active = source.lock();
+                return active ? active->workspace() : QString();
+            });
             view->enableConnectorCommands([this, id](QString name, QString argument, auto reply) {
                 runCommand(id, name, argument, std::move(reply));
             });
             connect(view, &ConversationSourceView::attachRequested, view, [view] {
                 QPointer<ConversationSourceView> owner(view);
-                const auto files = QFileDialog::getOpenFileNames(view, tr("选择图片"), {},
-                    tr("图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.heic *.heif)"));
+                const auto files = QFileDialog::getOpenFileNames(view, tr("选择图片或引用本地文件"));
                 if (owner) owner->appendFiles(files);
             });
         }

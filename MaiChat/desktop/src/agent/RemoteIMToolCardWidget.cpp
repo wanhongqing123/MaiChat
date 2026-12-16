@@ -81,7 +81,9 @@ bool RemoteIMToolCardWidget::setPresentations(const QVector<ConversationToolPres
     if (values.isEmpty() || values.first().messageId.isEmpty()) return false;
     QSet<QString> parts;
     for (const auto& value : values) {
-        if (value.messageId != values.first().messageId || value.partId.isEmpty() || parts.contains(value.partId))
+        // Atomic remote tools carry a distinct message per invocation. The
+        // part must still identify exactly one member within the disclosure.
+        if (value.messageId.isEmpty() || value.partId.isEmpty() || parts.contains(value.partId))
             return false;
         parts.insert(value.partId);
     }

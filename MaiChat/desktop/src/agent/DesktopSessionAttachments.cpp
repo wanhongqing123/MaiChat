@@ -1,6 +1,8 @@
 #include "agent/DesktopSessionAttachments.h"
 
 #include "MaiCloudDriveClient.h"
+#include "ui/DesktopRasterImage.h"
+#include <QBuffer>
 #include "MaiCurlDownload.h"
 
 #include <QCryptographicHash>
@@ -466,16 +468,38 @@ QString DesktopSessionAttachments::attachmentDirectory(const QString& workspace)
 
 QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideoCircleAccess& access,
     const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
-    const QString& retryNamespace) {
+    const QString& retryNamespace, std::vector<std::string>* inlineImages) {
     QJsonArray resolved;
+    if (references.isEmpty() || references.size() > 10) return {{}, QStringLiteral("会话附件数量无效")};
     const auto root = QFileInfo(workspace).canonicalFilePath();
-    const auto directory = references.isEmpty() || references.size() > 10 ? QString() : attachmentDirectory(workspace);
-    if (directory.isEmpty())
-        return QPair<QJsonArray, QString>{{}, QStringLiteral("工作目录无法保存会话附件")};
+    QString directory;
     for (const QJsonValue& value : references) {
         const QString id = value.toObject().value(QStringLiteral("attachment_id")).toString();
         const auto downloaded = DesktopSessionAttachments::download(access, room, id);
         if (!downloaded.ok()) return QPair<QJsonArray, QString>{{}, downloaded.error};
+        // The connector consumes images directly. Only non-image files need
+        // a writable owner workspace; a viewer never supplies that path.
+        if (inlineImages && downloaded.metadata["media_type"] == "image") {
+            auto mime = downloaded.metadata["content_type"].toString();
+            QFile file(downloaded.path);
+            QByteArray bytes;
+            if (mime == "image/heic") {
+                QBuffer output(&bytes);
+                if (!output.open(QIODevice::WriteOnly) ||
+                    !desktopReadRasterFile(downloaded.path).image.save(&output, "PNG")) bytes.clear();
+                mime = "image/png";
+            } else if (file.open(QIODevice::ReadOnly)) bytes = file.readAll();
+            file.close();
+            file.remove();
+            if (bytes.isEmpty()) return {{}, QStringLiteral("无法读取会话图片")};
+            inlineImages->push_back("data:" + mime.toStdString() + ";base64," + bytes.toBase64().toStdString());
+            continue;
+        }
+        if (directory.isEmpty() && !root.isEmpty() && !QDir(root).isRoot()) directory = attachmentDirectory(workspace);
+        if (directory.isEmpty()) {
+            QFile::remove(downloaded.path);
+            return {{}, QStringLiteral("工作目录无法保存会话附件")};
+        }
         const QString name = downloaded.metadata.value(QStringLiteral("name")).toString();
         if (name.isEmpty() || QFileInfo(name).fileName() != name || name.contains(QLatin1Char('\\')) ||
             name.contains(QLatin1Char(':')) || QFileInfo(directory).canonicalFilePath() !=

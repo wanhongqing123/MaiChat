@@ -657,7 +657,9 @@ void DesktopSessionSyncCoordinator::clearConnectorHistory(const QString& room, C
     codex_->clearHistory(room, std::move(done));
 }
 
-void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands) {
+void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands,
+                                                              ConnectorWorkspace workspace) {
+    connectorWorkspace_ = std::move(workspace);
     connectorCommand_ = std::move(commands);
     connectorCreate_ = std::move(handler);
     // A newly connected CLI with an empty catalog can still create its first room.

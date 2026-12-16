@@ -49,6 +49,8 @@ public:
     bool createSession(const QString& model = {}, const QString& workspace = {});
     bool manageSession(const QString& thread, const QString& action, const QString& title = {});
     QString workspaceFor(const QString& thread) const;
+    using CommandReply = std::function<void(QJsonObject)>;
+    void runSessionCommand(const QString& thread, const QString& name, const QString& argument, CommandReply reply);
     bool resumeSession(const QString& originalThreadId);
     void refreshCatalog();
     bool hasMoreSessions() const;
@@ -82,7 +84,7 @@ private:
     struct Metadata {
         QString kind, request, thread, error, cursor, eventType, model, title;
         std::vector<MaiConversationSessionInfo> sessions;
-        QJsonObject tool, page;
+        QJsonObject tool, page, control;
         QString toolId, workspace;
         std::vector<MaiConversationEvent> events;
     };
@@ -100,6 +102,8 @@ private:
     QString catalogCursor_;
     QString catalogRequest_;
     QString pendingSessionRequest_;
+    struct Control { QString thread, name; CommandReply reply; };
+    QHash<QString, Control> controls_;
     QHash<QString, QString> workspaces_;
     QHash<QString, MaiConversationUsage> usageByThread_;
     QStringList usageOrder_;

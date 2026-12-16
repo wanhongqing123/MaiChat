@@ -1,4 +1,6 @@
 #include "ui/ConversationSourceView.h"
+#include "ConversationDiff.h"
+#include <QAction>
 #include "ui/ConversationHistoryTrigger.h"
 #include "MaiTimelinePage.h"
 #include "ui/ConversationProtocolPresentation.h"
@@ -144,7 +146,7 @@ struct ConversationSourceView::State {
     QWidget* welcome = nullptr;
     QStackedLayout* layers = nullptr;
     QString sourceTitle;
-    QPushButton* attach = nullptr;
+    QAction* attach = nullptr;
     MaiConversationModelState modelState;
     std::string pendingModel;
     QPushButton* policy = nullptr;
@@ -229,6 +231,7 @@ struct ConversationSourceView::State {
     std::map<PageKey, Draft> drafts;
     QList<QImage> images;
     ConnectorCommandButton* commands = nullptr;
+    ConnectorCommandButton::Handler agentCommands;
     DraftAttachmentStrip* imageStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
     std::function<QString()> workspace;
@@ -365,7 +368,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             state_->effortOptions->hide();
             state_->policyOptions->hide();
             options->setVisible(expand);
-            CreatorSurface::position(state_->panel, state_->commands ? state_->commands : state_->more);
+            CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         });
         return button;
     };
@@ -414,7 +417,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
-        CreatorSurface::position(state_->panel, state_->commands ? state_->commands : state_->more);
+        CreatorSurface::position(state_->panel, state_->more->isHidden() ? state_->commands : state_->more);
         state_->panel->show();
         state_->panel->raise();
     });
@@ -486,12 +489,17 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     auto* splitter = CreatorSurface::splitter(this, surface, composer);
     splitter->setObjectName("conversationSourceSplitter");
     layout->addWidget(splitter, 1);
-    state_->attach = new QPushButton("+", state_->editor);
-    CreatorSurface::attach(state_->attach);
+    // The terminal is the only leading button. File selection stays
+    // keyboard-accessible and uses the same policy as paste and drop.
+    state_->attach = new QAction(state_->editor);
     state_->attach->setObjectName("conversationSourceAttach");
-    state_->attach->hide();
-    state_->editor->setLeadingAction(state_->attach);
-    connect(state_->attach, &QPushButton::clicked, this, &ConversationSourceView::attachRequested);
+    state_->attach->setShortcut(QKeySequence::Open);
+    state_->attach->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    state_->attach->setVisible(false);
+    state_->editor->addAction(state_->attach);
+    connect(state_->attach, &QAction::triggered, this, &ConversationSourceView::attachRequested);
+    state_->commands = new ConnectorCommandButton(state_->editor, state_->timeline);
+    state_->commands->beforeDisplay = [this] { if (state_->welcome) state_->welcome->hide(); };
     state_->stop = new QPushButton(state_->editor);
     CreatorSurface::stop(state_->stop);
     state_->stop->setEnabled(false);
@@ -505,7 +513,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     connect(state_->editor, &QTextEdit::textChanged, this, &ConversationSourceView::refreshComposer);
     state_->editor->setMimeHandler([this](const QMimeData* mime) {
         if (!mime || (!mime->hasUrls() && !mime->hasImage())) return false;
-        if (state_->attach->isHidden()) {
+        if (!state_->attach->isVisible()) {
             inputNotice(tr("此会话暂不支持图片"));
             return true;
         }
@@ -572,12 +580,14 @@ void ConversationSourceView::selectPolicy(MaiConversationPermissionPolicy policy
     state_->pendingPolicy = dispatch(MaiConversationPermissionSelect{policy});
     refreshComposer();
 }
+void ConversationSourceView::setAgentCommands(ConnectorCommandButton::Handler handler) {
+    state_->agentCommands = std::move(handler);
+}
 void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Handler handler) {
     // Keep the toolbar seam, moving its optional information and controls
     // to /status and the on-demand model/permission picker.
     state_->title->parentWidget()->hide();
     state_->more->hide();
-    if (!state_->commands) state_->commands = new ConnectorCommandButton(state_->editor);
     state_->commands->bind(text(state_->scope.identity.conversationId), std::move(handler), state_->more);
 }
 
@@ -753,17 +763,16 @@ void ConversationSourceView::enableFileReferences(std::function<bool(const QStri
                                                   std::function<QString()> workspace) {
     state_->canSendImages = std::move(canSendImages);
     state_->workspace = std::move(workspace);
-    state_->attach->setAccessibleName(tr("选择图片或引用本地文件"));
-    state_->attach->setToolTip(state_->attach->accessibleName());
-    state_->attach->show();
+    state_->attach->setText(tr("选择图片或引用本地文件"));
+    state_->attach->setVisible(true);
 }
 
 // External Codex accepts an image data URL, not a local workspace path.
-void ConversationSourceView::enableInlineImages() {
+void ConversationSourceView::enableInlineImages(std::function<QString()> workspace) {
+    state_->workspace = std::move(workspace);
     state_->inlineImages = true;
-    state_->attach->setAccessibleName(tr("选择图片"));
-    state_->attach->setToolTip(state_->attach->accessibleName());
-    state_->attach->show();
+    state_->attach->setText(state_->workspace ? tr("选择图片或引用本地文件") : tr("选择图片"));
+    state_->attach->setVisible(true);
 }
 
 void ConversationSourceView::inputNotice(const QString& message) {
@@ -783,14 +792,14 @@ void ConversationSourceView::appendImage(const QImage& image) {
 }
 
 void ConversationSourceView::appendFiles(const QStringList& paths) {
-    if (paths.isEmpty() || state_->attach->isHidden() || !state_->prompts.isEmpty()) return;
+    if (paths.isEmpty() || !state_->attach->isVisible() || !state_->prompts.isEmpty()) return;
     if (paths.size() + state_->loadingFiles > 10) return inputNotice(tr("每次最多选择 10 个文件"));
     struct Selection {
         QList<QImage> images;
         QStringList references;
         QString error;
     };
-    const bool imagesOnly = state_->inlineImages;
+    const bool imagesOnly = state_->inlineImages && !state_->workspace;
     const auto workspace = state_->workspace ? state_->workspace() : QString();
     // Do not read compressed files on the GUI thread. A late result must
     // never attach itself to the next session, even in the same directory.
@@ -927,6 +936,7 @@ void ConversationSourceView::acceptDraft(std::shared_ptr<MaiConversationSource> 
     state_->editor->setFocus();
 }
 void ConversationSourceView::detachSource() {
+    state_->commands->bind({}, {});
     closeBinding();
     state_->pages.clear();  // Explicit owner detach releases inactive account pages.
 }
@@ -1001,6 +1011,11 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
                                        MaiConversationIdentity identity) {
     Q_ASSERT(thread() == QThread::currentThread());
     const auto previousIdentity = state_->scope.identity;
+    // In-place connector clear reattaches the same source. Its command
+    // binding and pending clear receipt belong to that unchanged identity.
+    if (identity.backendId != "host-codex" || previousIdentity.backendId != identity.backendId ||
+        previousIdentity.accountId != identity.accountId || previousIdentity.conversationId != identity.conversationId)
+        state_->commands->bind({}, {});
     closeBinding();
     const State::PageKey previous{previousIdentity.backendId, previousIdentity.accountId,
                                   previousIdentity.conversationId};
@@ -1107,6 +1122,64 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     state_->scope = state_->binding.activate(std::move(identity));
     state_->source = std::move(source);
     const auto& selected = state_->scope.identity;
+    if (selected.backendId == "codex" && !selected.accountId.empty()) {
+        QStringList supported{"status","models","model","help"};
+        if (state_->workspace) supported << "diff";
+        if (state_->source && state_->agentCommands) supported << "plan" << "build" << "compact";
+        if (state_->source) supported << "interrupt" << "permissions" << "clear";
+        state_->commands->bind(selected.conversationId.empty() ? "draft" : text(selected.conversationId),
+            [this](QString command, QString arg, ConnectorCommandButton::Reply reply) {
+                const auto ok = [reply](QString result) { reply({{"ok",true},{"text",result}}); };
+                if (state_->source && state_->agentCommands &&
+                    (command == "status" || command == "plan" || command == "build" || command == "compact"))
+                    return state_->agentCommands(command, arg, std::move(reply));
+                if (command == "status") {
+                    QStringList lines{tr("### MaiChat Agent"), tr("- **状态**　%1").arg(state_->running ? tr("运行中") : tr("空闲"))};
+                    const auto add = [&](QString label, QString value) {
+                        if (!value.isEmpty()) lines << "- **" + label + "**　" + value;
+                    };
+                    add(tr("模型"),state_->activeModelTitle);
+                    add(tr("供应商"),state_->activeProvider);
+                    add(tr("思考强度"),state_->activeEffortTitle);
+                    if (!state_->policy->isHidden()) add(tr("操作权限"),state_->policyValue->text());
+                    if (state_->workspace) add(tr("工作目录"),state_->workspace());
+                    add(tr("会话"),text(state_->scope.identity.conversationId));
+                    add(tr("上下文"),state_->context->text());
+                    return ok(lines.join('\n'));
+                }
+                if (command == "models") {
+                    QStringList models;
+                    for (const auto& choice : state_->catalog.empty() ? state_->modelState.choices : state_->catalog)
+                        models << "- " + text(choice.id);
+                    return ok(models.isEmpty() ? tr("暂无模型列表") : models.join('\n'));
+                }
+                if (command == "model") {
+                    const auto args = arg.simplified().split(' ',Qt::SkipEmptyParts);
+                    for (const auto& model : state_->modelState.choices) {
+                        if (args.isEmpty() || args.size() > 2 || text(model.id) != args.first()) continue;
+                        if (args.size() == 2 && std::find(model.efforts.begin(),model.efforts.end(),args.last().toStdString()) == model.efforts.end()) break;
+                        if (state_->draftMode || state_->running || !state_->pendingModel.empty()) break;
+                        MaiConversationModelSelect change{model.id, std::nullopt};
+                        if (args.size() == 2) change.effort = args.last().toStdString();
+                        state_->pendingModel = dispatch(std::move(change));
+                        refreshComposer();
+                        return ok(tr("已请求切换模型，生效后显示在会话顶部。"));
+                    }
+                    return reply({{"error",tr("请在空闲会话使用 /model 选择可用模型和思考强度")}});
+                }
+                if (command == "diff" && state_->workspace)
+                    return readConversationDiff(this, state_->workspace(), arg, std::move(reply));
+                if (command == "interrupt" && state_->stop->isEnabled() && state_->running) {
+                    state_->stop->click();
+                    return ok(tr("已请求中断当前任务"));
+                }
+                if (command == "clear" && canClearHistory()) {
+                    state_->clear->click();
+                    return reply({{"handled",true}});
+                }
+                reply({{"error",tr("当前会话无法执行此命令")}});
+            },state_->more,supported);
+    }
     const auto draft = state_->drafts[{selected.backendId, selected.accountId, selected.conversationId}];
     state_->editor->setPlainText(draft.text);
     state_->images = draft.images;
@@ -1178,7 +1251,7 @@ void ConversationSourceView::sendText() {
     if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
         return;
     if (!state_->prompts.isEmpty()) return answerQuestion();
-    if (state_->commands && state_->commands->consume(state_->editor->toPlainText())) return;
+    if (state_->commands->consume(state_->editor->toPlainText())) return;
     if (state_->loadingFiles) return;
     state_->firstSubmission = false;
     const auto model = text(state_->modelState.modelId);

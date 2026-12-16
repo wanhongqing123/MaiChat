@@ -1,11 +1,12 @@
 #pragma once
 #include <QJsonObject>
 #include <QPointer>
+#include <QStringList>
 #include <QPushButton>
 #include <functional>
 
 class ComposerTextEdit;
-class QDialog;
+class MarkdownView;
 
 // Own the composer affordance and its result. The binding supplies execution
 // and must change identity when a viewer changes room or login.
@@ -13,9 +14,10 @@ class ConnectorCommandButton final : public QPushButton {
 public:
     using Reply = std::function<void(QJsonObject)>;
     using Handler = std::function<void(QString, QString, Reply)>;
-    explicit ConnectorCommandButton(ComposerTextEdit* editor);
-    void bind(const QString& identity, Handler handler, QPushButton* settings = nullptr);
+    explicit ConnectorCommandButton(ComposerTextEdit* editor, MarkdownView* timeline);
+    void bind(const QString& identity, Handler handler, QPushButton* settings = nullptr, QStringList supported = {});
     bool consume(const QString& text);
+    std::function<void()> beforeDisplay;
 
 private:
     void menu();
@@ -23,7 +25,9 @@ private:
     void display(const QString& name, const QString& output);
     ComposerTextEdit* editor_;
     QPointer<QPushButton> settings_;
-    QPointer<QDialog> result_;
+    MarkdownView* timeline_;
+    QStringList supported_;
+    QStringList resultRows_;
     QString identity_;
     Handler handler_;
     quint64 serial_ = 0;

@@ -2,47 +2,13 @@
 // through as an ordinary prompt or execute user-supplied shell arguments.
 #include "connector/HostCodexSource.h"
 #include <QDir>
-#include <QProcess>
+#include "ConversationDiff.h"
 #include <QTimer>
 
 namespace {
 QJsonObject success(const QString& text) { return {{"ok", true}, {"text", text}}; }
 QJsonObject failed(const QString& error) { return {{"ok", false}, {"error", error}}; }
 
-void readDiff(QObject* owner, const QString& cwd, const QString& arg, HostCodexSource::CommandReply reply) {
-    if (!arg.isEmpty() && arg != "--cached" && arg != "--staged")
-        return reply(failed(QObject::tr("使用 /diff 或 /diff --cached")));
-    if (!QDir::isAbsolutePath(cwd) || !QDir(cwd).exists())
-        return reply(failed(QObject::tr("工作目录不可用")));
-    auto* git = new QProcess(owner);
-    git->setWorkingDirectory(cwd);
-    git->setStandardErrorFile(QProcess::nullDevice());
-    auto data = std::make_shared<QByteArray>();
-    constexpr int limit = 128 * 1024;
-    auto drain = [git, data] {
-        const auto bytes = git->readAllStandardOutput();
-        if (data->size() <= limit) data->append(bytes.left(limit + 1 - data->size()));
-        if (data->size() > limit) git->kill();
-    };
-    QObject::connect(git, &QProcess::readyReadStandardOutput, git, drain);
-    QObject::connect(git, &QProcess::errorOccurred, git, [git, reply](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart) return;
-        git->deleteLater();
-        reply(failed(QObject::tr("无法启动 Git")));
-    });
-    QObject::connect(git, &QProcess::finished, git, [git, data, drain, reply](int code, QProcess::ExitStatus status) {
-        drain();
-        git->deleteLater();
-        if (data->size() > limit)
-            return reply(success(QString::fromUtf8(data->left(limit)) + QObject::tr("\n…差异已截断")));
-        if (code != 0 || status != QProcess::NormalExit)
-            return reply(failed(QObject::tr("读取差异失败，请检查工作目录是否为已有提交的 Git 仓库")));
-        reply(success(data->isEmpty() ? QObject::tr("没有已跟踪文件的差异") : QString::fromUtf8(*data)));
-    });
-    QTimer::singleShot(12000, git, [git] { if (git->state() != QProcess::NotRunning) git->kill(); });
-    git->start("git", {"--no-pager", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv",
-                       "--no-color", arg.isEmpty() ? "HEAD" : "--cached", "--"});
-}
 } // namespace
 
 void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply) {
@@ -52,13 +18,13 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
     if (name == "status") {
         const auto policy = !policy_ ? tr("宿主自定义") : *policy_ == Policy::FullAccess ? tr("完全访问") :
                             *policy_ == Policy::Assisted ? tr("辅助") : tr("询问");
-        return reply(success(tr("状态  %1\n模型  %2\n思考强度  %3\n模式  %4\n操作权限  %5\n上下文  %6\n工作目录  %7")
+        return reply(success(tr("### Codex\n- **状态**　%1\n- **模型**　%2\n- **思考强度**　%3\n- **模式**　%4\n- **操作权限**　%5\n- **上下文**　%6\n- **工作目录**　%7")
             .arg(statusText().isEmpty() ? tr("空闲") : statusText(), model_.isEmpty() ? tr("宿主默认") : model_,
                  effort_.isEmpty() ? tr("默认") : effort_, collaborationMode_ == "plan" ? "Plan" :
                  collaborationMode_ == "default" ? "Build" : tr("宿主默认"), policy,
-                 usage_ && !usage_->summary.empty() ? QString::fromStdString(usage_->summary) : tr("暂无用量"), workspace_)));
+                 usage_ && !usage_->summary.empty() ? QString::fromStdString(usage_->summary) : tr("暂无用量"), workspace_.isEmpty() ? tr("未提供") : workspace_)));
     }
-    if (name == "diff") return readDiff(this, workspace_, arg, std::move(reply));
+    if (name == "diff") return readConversationDiff(this, workspace_, arg, std::move(reply));
     if (name == "models" || (name == "model" && arg.isEmpty())) {
         QStringList rows;
         for (const auto& item : connection_->models_) {

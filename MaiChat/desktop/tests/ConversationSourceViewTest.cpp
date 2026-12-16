@@ -17,6 +17,7 @@
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QAction>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -105,6 +106,7 @@ private slots:
     void questionKeepsItsOriginalChoiceAndCanRetryAfterFailure();
     void pastedImageStaysInItsDraft();
     void firstImageOnlyAndFileSelection();
+    void nativeCommandRepliesStayInTheirTranscript();
     void localFileDrop_data();
     void localFileDrop();
     void fileReferencesStayInLocalDraft();
@@ -749,6 +751,39 @@ void ConversationSourceViewTest::pastedImageStaysInItsDraft() {
     remove->click();
     QVERIFY(!send->isEnabled());
 }
+void ConversationSourceViewTest::nativeCommandRepliesStayInTheirTranscript() {
+    auto source = std::make_shared<OwnedSource>();
+    ConversationSourceView view;
+    view.resize(880,680);
+    ConnectorCommandButton::Reply reply;
+    view.setAgentCommands([&](QString name, QString, ConnectorCommandButton::Reply done) {
+        QCOMPARE(name, QString("status"));
+        reply = std::move(done);
+    });
+    view.setSource(source, {"codex","account","thread"});
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>();
+    auto* send = view.findChild<QPushButton*>("conversationSourceSend");
+    auto* commands = view.findChild<QPushButton*>("connectorCommandButton");
+    QTRY_VERIFY(editor && send && commands && commands->isVisible());
+    QVERIFY(!view.findChild<QPushButton*>("conversationSourceAttach"));
+    editor->setPlainText("/status");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    QVERIFY(reply && editor->toPlainText().isEmpty());
+    editor->setPlainText("new draft");
+    reply({{"ok",true},{"text","### MaiChat Agent\n- **模式**　Plan"}});
+    QTRY_COMPARE(sourceRows(view).size(),2);
+    QCOMPARE(editor->toPlainText(),QString("new draft"));
+    QVERIFY(source->commands.empty());
+    editor->setPlainText("/status");
+    QTRY_VERIFY(send->isEnabled());
+    send->click();
+    view.setSource(std::make_shared<OwnedSource>(), {"codex","account","another"});
+    reply({{"ok",true},{"text","not-for-this-room"}});
+    QTRY_VERIFY(sourceRows(view).isEmpty());
+}
+
 void ConversationSourceViewTest::localFileDrop_data() {
     QTest::addColumn<bool>("withImage");
     QTest::newRow("desktop-file") << false;
@@ -777,7 +812,7 @@ void ConversationSourceViewTest::localFileDrop() {
     view.setSource(source, {"codex", "account", "thread"});
     view.show();
     auto* editor = view.findChild<ComposerTextEdit*>();
-    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    auto* attach = view.findChild<QAction*>("conversationSourceAttach");
     auto* notice = view.findChild<QLabel*>("conversationSourceStatus");
     editor->setPlainText("keep this draft");
     QMimeData mime;
@@ -822,7 +857,7 @@ void ConversationSourceViewTest::fileReferencesStayInLocalDraft() {
     view.beginDraft({"codex", "account", {}}, {});
     view.show();
     auto* editor = view.findChild<ComposerTextEdit*>();
-    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    auto* attach = view.findChild<QAction*>("conversationSourceAttach");
     view.appendFiles({file.fileName()});
     QTRY_VERIFY(attach->isEnabled());
     QCOMPARE(editor->toPlainText(), QStringLiteral("工作区附件：scheduled_tasks.db"));
@@ -851,7 +886,7 @@ void ConversationSourceViewTest::fileSelectionRejectsInvalidInput() {
     view.setSource(std::make_shared<OwnedSource>(), {"codex", "account", "thread"});
     view.show();
     auto* editor = view.findChild<ComposerTextEdit*>();
-    auto* attach = view.findChild<QPushButton*>("conversationSourceAttach");
+    auto* attach = view.findChild<QAction*>("conversationSourceAttach");
     auto* notice = view.findChild<QLabel*>("conversationSourceStatus");
     editor->setPlainText("preserved");
     view.appendFiles({file.fileName(), damaged.fileName()});

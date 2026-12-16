@@ -413,6 +413,7 @@ private slots:
     void remoteRejectedQuestionRecoveryKeepsItsQuestionBinding();
     void remoteQuestionPartsInterleaveWithLaterParentProgress();
     void remoteOldOwnerUpdatesStayOutsideRootHistoryCursor();
+    void remoteNativeToolRunKeepsEachSource();
     void remoteToolGroupsKeepMetadataOutsideOrdinaryText();
     void remoteToolGroupsRetainExpandedObjectsDuringUpdatesAndPrepend();
     void remoteLegacyToolSnapshotsSplitAtQuestionsAndMediaWithoutLeakingDetails();
@@ -4269,7 +4270,7 @@ void DesktopSessionSyncHostTest::remotePanelShowsHistoryAndRoutesTextToOwner() {
     QCOMPARE(send->parentWidget(), composer);
     QVERIFY(!send->icon().isNull());
     auto* attachment = panel.findChild<QPushButton*>(QStringLiteral("remoteAgentAttachButton"));
-    QVERIFY(attachment && attachment->isEnabled());
+    QVERIFY(!attachment);
     QTest::mouseClick(send, Qt::LeftButton);
     QCOMPARE(sent.value(QStringLiteral("action")).toString(), QStringLiteral("prompt"));
     QCOMPARE(sent.value(QStringLiteral("text")).toString(), QStringLiteral("继续本机任务"));
@@ -5097,6 +5098,80 @@ void DesktopSessionSyncHostTest::remoteOldOwnerUpdatesStayOutsideRootHistoryCurs
     view->selectAll();
     QCOMPARE(view->selectedText().count(QStringLiteral("New progress from old owner")), 1);
     QCOMPARE(view->selectedText().count(QStringLiteral("Older half stays paged out")), 1);
+}
+
+void DesktopSessionSyncHostTest::remoteNativeToolRunKeepsEachSource() {
+    QTemporaryDir spool;
+    RemoteAgentPanel panel(nullptr, spool.filePath("outbox.json"));
+    panel.resize(940, 780);
+    const auto owner = modelOwner("native-session");
+    QList<QJsonObject> reads;
+    setBusinessCommandHandler(panel, [&](const auto&, const auto& request, auto done) {
+        if (request["action"] == "get_tool_detail") reads.append(request);
+        done({});
+    });
+    panel.show();
+    panel.openSession(owner);
+    const QString revision(64, 'a');
+    const auto message = [&](int n, QString turn, QString name) {
+        const auto id = QString("cx%1").arg(n);
+        QJsonObject part{{"id",id},{"kind","tool"},{"tool",name},{"state","completed"},
+                         {"detailsAvailable",true},{"detailRevision",revision}};
+        if (name.isEmpty()) part = {{"id",id},{"kind","text"},{"text","已核对任务。"}};
+        return QJsonObject{{"id",id},{"role","assistant"},{"turnId",turn},{"created",1000+n},
+                           {"parts",QJsonArray{part}}};
+    };
+    const auto show = [&](QJsonArray rows) {
+        panel.receivePayload(owner,"history_page",{{"ok",true},{"messages",rows}});
+        QCoreApplication::processEvents();
+    };
+    const auto capture = [&](QString tag) {
+        const auto dir = qEnvironmentVariable("MAICHAT_REMOTE_TOOLS_CAPTURE_DIR");
+        if (!dir.isEmpty()) QVERIFY(panel.grab().save(QDir(dir).filePath(tag + ".png")));
+    };
+    show({message(1,"turn","exec_command"),message(2,"turn","exec_command"),
+          message(3,"turn","maichat_session_task_create"),message(4,"turn","maichat_session_task_list"),
+          message(5,"turn",{})});
+    capture("folded");
+    const auto cards = panel.findChildren<QFrame*>("remoteIMToolCard");
+    QCOMPARE(cards.size(), 1);
+    auto* header = cards.front()->findChild<QPushButton*>("agentToolGroupDisclosure");
+    QVERIFY(header && header->text().contains("Shell 执行 2 次") && header->text().contains("内置工具调用 2 次"));
+    header->click();
+    const auto members = cards.front()->findChildren<QPushButton*>("remoteAgentToolDisclosure");
+    QCOMPARE(members.size(), 4);
+    QVERIFY(reads.empty());
+    members.last()->click();
+    QTRY_COMPARE(reads.size(), 3);
+    for (const auto& request : std::as_const(reads)) {
+        QCOMPARE(request["messageId"].toString(), QString("cx4"));
+        QCOMPARE(request["partId"].toString(), QString("cx4"));
+        auto result = request;
+        const QString text = request["field"] == "input" ? R"({"limit": 10})" :
+                             request["field"] == "output" ? "已返回 1 个任务" : "";
+        result.insert("ok",true);
+        result.insert("sessionId",owner["id"]);
+        result.insert("tool","maichat_session_task_list");
+        result.insert("state","completed");
+        result.insert("text",text);
+        result.insert("sourceBytesRead",text.toUtf8().size());
+        result.insert("totalBytes",text.toUtf8().size());
+        result.insert("nextOffset",0);
+        result.insert("hasMore",false);
+        result.insert("textIsValidUtf8",true);
+        deliverModelReceipt(panel,owner,request,result);
+    }
+    const auto hasOutput = [&] {
+        for (auto* label : panel.findChildren<QLabel*>("remoteAgentToolFieldText"))
+            if (label->isVisible() && label->text() == "已返回 1 个任务") return true;
+        return false;
+    };
+    QTRY_VERIFY(hasOutput());
+    QTest::qWait(180);
+    capture("expanded");
+    show({message(6,"turn","exec_command"),message(7,"next","exec_command")});
+    QCOMPARE(panel.findChildren<QFrame*>("remoteIMToolCard").size(), 3);
+    QVERIFY(hasOutput());
 }
 
 void DesktopSessionSyncHostTest::remoteToolGroupsKeepMetadataOutsideOrdinaryText() {

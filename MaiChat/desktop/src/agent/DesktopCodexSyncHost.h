@@ -106,6 +106,11 @@ private:
     // Presentation references are populated only from confirmed host input,
     // never from model text. They cannot be used to resolve an attachment.
     QCache<QString, QJsonArray> inputParts_{4 * 1024 * 1024};
+    // Only host-projected opaque IDs can select a stored tool. Neither the
+    // native IDs nor Core continuation tokens are accepted from the viewer.
+    struct ToolTarget { QString turn, item, tool, state, revision; };
+    QCache<QString, ToolTarget> nativeTools_{8192};
+    QCache<QString, QString> toolCursors_{512};
     QCache<QString, QString> previews_{4 * 1024 * 1024};
     void readNext();
     void flush();

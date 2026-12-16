@@ -5,12 +5,16 @@
 #include "ui/MessageContextMenu.h"
 #include "ui/SlashCommandDefinitions.h"
 #include "ui/UiZoom.h"
-#include <QPlainTextEdit>
+#include "markdown/MarkdownView.h"
+#include "ui/ConversationMessageView.h"
+#include <QDateTime>
+#include <QUuid>
 #include <QRegularExpression>
 #include <QTimer>
-#include <QVBoxLayout>
 
-ConnectorCommandButton::ConnectorCommandButton(ComposerTextEdit* editor) : QPushButton(editor), editor_(editor) {
+
+ConnectorCommandButton::ConnectorCommandButton(ComposerTextEdit* editor, MarkdownView* timeline)
+    : QPushButton(editor), editor_(editor), timeline_(timeline) {
     setObjectName("connectorCommandButton");
     setAccessibleName(tr("Codex 命令"));
     setToolTip(tr("Codex 命令"));
@@ -21,18 +25,22 @@ ConnectorCommandButton::ConnectorCommandButton(ComposerTextEdit* editor) : QPush
     UiZoom::setStyle(this, "QPushButton{background:transparent;border:0;border-radius:8px;}"
                            "QPushButton:hover{background:#ededed;}");
     hide();
-    editor->setCommandAction(this);
+    editor->setLeadingAction(this);
     connect(this, &QPushButton::clicked, this, &ConnectorCommandButton::menu);
 }
 
-void ConnectorCommandButton::bind(const QString& identity, Handler handler, QPushButton* settings) {
+void ConnectorCommandButton::bind(const QString& identity, Handler handler, QPushButton* settings, QStringList supported) {
     if (identity != identity_) {
         ++serial_;
-        if (result_) result_->close();
+        for (const auto& id : std::as_const(resultRows_)) timeline_->removeItem(id);
+        resultRows_.clear();
     }
     identity_ = identity;
     handler_ = std::move(handler);
     settings_ = settings;
+    supported_ = std::move(supported);
+    setAccessibleName(supported_.isEmpty() ? tr("Codex 命令") : tr("Agent 命令"));
+    setToolTip(accessibleName());
     setVisible(!identity.isEmpty());
     editor_->positionCornerAction();
 }
@@ -45,11 +53,12 @@ void ConnectorCommandButton::menu() {
     MessageContextMenu::applyStyle(popup);
     for (const auto& item : slashCommandDefinitions()) {
         const auto name = item.command.trimmed();
+        if (!supported_.isEmpty() && !supported_.contains(name.mid(1))) continue;
         auto* action = popup.addAction(name + "    " + item.label);
         action->setData(name.mid(1));
         action->setObjectName(item.objectName);
     }
-    if (settings_) popup.addAction(tr("/permissions    操作权限"))->setData("permissions");
+    if (settings_ && (supported_.isEmpty() || supported_.contains("permissions"))) popup.addAction(tr("/permissions    操作权限"))->setData("permissions");
     popup.adjustSize();
     const auto* action = popup.exec(mapToGlobal(QPoint(0, -popup.height() - UiZoom::s(4))));
     if (guard && action && scope == identity_ && isVisible()) run(action->data().toString(), {}, true);
@@ -62,7 +71,7 @@ bool ConnectorCommandButton::consume(const QString& text) {
     if (!match.hasMatch()) return false;
     const auto name = match.captured(1).toLower();
     // Never mistake a pasted filesystem path or arbitrary ordinary prose
-    // for a command. Only this connector's vocabulary is intercepted.
+    // for a command. Only known command names are intercepted.
     bool known = name == "permissions";
     for (const auto& item : slashCommandDefinitions()) known |= item.command.trimmed() == "/" + name;
     if (!known) return false;
@@ -74,13 +83,20 @@ bool ConnectorCommandButton::consume(const QString& text) {
 void ConnectorCommandButton::run(const QString& name, const QString& argument, bool fromMenu) {
     const QPointer<ConnectorCommandButton> guard(this);
     const auto scope = identity_;
+    ++serial_;
+    if (!supported_.isEmpty() && !supported_.contains(name))
+        return display(name, tr("当前会话不支持此命令。输入 /help 查看可用命令。"));
+    if (!argument.isEmpty() && !QStringList{"model","goal","btw","diff"}.contains(name))
+        return display(name, tr("此命令不接受参数"));
     if (name == "help") {
         QStringList lines;
-        for (const auto& item : slashCommandDefinitions()) lines << item.command.trimmed() + "    " + item.label;
-        if (settings_) lines << tr("/permissions    操作权限");
-        lines << tr("\n/model 模型名 [思考强度]\n/goal 目标文字 | status | pause | resume | clear\n"
+        for (const auto& item : slashCommandDefinitions())
+            if (supported_.isEmpty() || supported_.contains(item.command.trimmed().mid(1)))
+                lines << item.command.trimmed() + "    " + item.label;
+        if (settings_ && (supported_.isEmpty() || supported_.contains("permissions"))) lines << tr("/permissions    操作权限");
+        if (supported_.isEmpty()) lines << tr("\n/model 模型名 [思考强度]\n/goal 目标文字 | status | pause | resume | clear\n"
                     "/btw 子问题\n/diff [--cached]\n/clear 清空历史并保留会话 ID 和工作目录");
-        return display(name, lines.join('\n'));
+        return display(name, lines.join("\n\n"));
     }
     if ((name == "model" && argument.isEmpty() && settings_) || name == "permissions") {
         if (!settings_ || !settings_->isEnabled()) return display(name, tr("请在所属电脑的空闲会话中调整设置"));
@@ -97,20 +113,21 @@ void ConnectorCommandButton::run(const QString& name, const QString& argument, b
         arg = AppTextInputDialog::getText(this, options, &accepted).trimmed();
         if (!guard || !accepted || scope != identity_ || !isVisible() || (name == "btw" && arg.isEmpty())) return;
     }
-    if (name == "clear" || (name == "goal" && arg == "clear")) {
+    if ((name == "clear" && supported_.isEmpty()) || (name == "goal" && arg == "clear")) {
         const bool clear = name == "clear";
         if (!AppMessageDialog::confirm(this, clear ? tr("清空当前会话") : tr("清除当前目标"),
                 clear ? tr("将清空当前对话的上下文和历史，保留会话 ID、工作目录和磁盘文件。") :
                         tr("确认移除当前会话的目标？"), tr("确认"), true)) return;
         if (!guard || scope != identity_ || !isVisible()) return;
     }
-    if (!handler_) return display(name, tr("连接器不可用"));
-    const auto token = ++serial_;
-    auto reply = [guard, token, name](QJsonObject result) {
+    if (!handler_) return display(name, tr("当前会话不可用"));
+    const auto token = serial_;
+    auto reply = [guard, token, name, arg](QJsonObject result) {
         if (!guard || token != guard->serial_) return;
         ++guard->serial_;
         if (!guard->isVisible()) return;
-        guard->display(name, result["ok"].toBool() ? result["text"].toString() :
+        if (result["handled"].toBool()) return;
+        guard->display(name + (arg.isEmpty() ? QString() : " " + arg), result["ok"].toBool() ? result["text"].toString() :
                        result["error"].toString(tr("未收到有效的命令结果")));
     };
     QTimer::singleShot(32000, this, [reply] { reply({{"error", tr("命令结果未确认，请先检查会话状态")}}); });
@@ -118,21 +135,38 @@ void ConnectorCommandButton::run(const QString& name, const QString& argument, b
 }
 
 void ConnectorCommandButton::display(const QString& name, const QString& output) {
-    if (result_) result_->close();
-    auto* dialog = new QDialog(editor_);
-    result_ = dialog;
-    dialog->setObjectName("connectorCommandResult");
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle("/" + name);
-    auto* column = new QVBoxLayout(dialog);
-    auto* body = new QPlainTextEdit(dialog);
-    body->setReadOnly(true);
-    body->setPlainText(output);
-    body->setObjectName("connectorCommandOutput");
-    column->addWidget(body);
-    auto* close = new QPushButton(tr("关闭"), dialog);
-    connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
-    column->addWidget(close, 0, Qt::AlignRight);
-    dialog->resize(UiZoom::s(name == "diff" ? 700 : 460), UiZoom::s(qBound(165, 126 + output.count('\n') * 25, 490)));
-    dialog->show();
+    // Commands are local transcript rows. They never enter the model input,
+    // the sync outbox or another room's retained history.
+    if (beforeDisplay) beforeDisplay();
+    timeline_->beginBatchUpdates();
+    if (name == "clear") {
+        for (const auto& id : std::as_const(resultRows_)) timeline_->removeItem(id);
+        resultRows_.clear();
+    }
+    while (resultRows_.size() >= 24) timeline_->removeItem(resultRows_.takeFirst());
+    const auto stamp = QTime::currentTime().toString("HH:mm");
+    for (bool outgoing : {true, false}) {
+        ConversationMessageView::Presentation value;
+        const auto id = "command-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        value.logicalMessageId = value.message.id = id;
+        value.message.direction = outgoing ? RemoteIMMessageDirection::Outgoing : RemoteIMMessageDirection::Incoming;
+        value.message.status = outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
+        value.message.text = outgoing ? "/" + name : output;
+        // Treat diff payloads as code, including lines beginning with Markdown
+        // syntax. Do not turn file contents into clickable command links.
+        if (!outgoing && name.section(' ',0,0) == "diff") {
+            QString fence = "```";
+            while (output.contains(fence)) fence += fence;
+            value.message.text = fence + "diff\n" + output + "\n" + fence;
+        }
+        value.timestamp = stamp;
+        value.availableWidth = qMax(1, timeline_->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
+        auto* row = new ConversationMessageView(std::move(value), {}, timeline_->viewport());
+        row->setObjectName(outgoing ? "connectorCommandInput" : "connectorCommandOutput");
+        row->setAccessibleName(outgoing ? "/" + name : output);
+        timeline_->addWidget(id, row);
+        resultRows_.append(id);
+    }
+    timeline_->endBatchUpdates();
+    timeline_->scrollToBottom();
 }

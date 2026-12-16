@@ -6,6 +6,8 @@
 #include <QJsonArray>
 #include <QString>
 #include <functional>
+#include <string>
+#include <vector>
 struct MaiCloudDriveCancel;
 
 struct DesktopSessionRoom {
@@ -35,7 +37,7 @@ public:
     // Both desktop owners resolve opaque room references on a worker.
     static QPair<QJsonArray, QString> resolve(const DesktopVideoCircleAccess& access,
         const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
-        const QString& retryNamespace);
+        const QString& retryNamespace, std::vector<std::string>* inlineImages = nullptr);
     static DesktopSessionAttachmentResult upload(const DesktopVideoCircleAccess& access,
         const DesktopSessionRoom& room, const QString& source);
     static DesktopSessionAttachmentResult download(const DesktopVideoCircleAccess& access,

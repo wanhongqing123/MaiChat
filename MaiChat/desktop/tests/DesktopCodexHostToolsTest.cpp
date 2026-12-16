@@ -232,7 +232,7 @@ void sharedConnectorOverWss() {
     access.caPem = ca;
     access.proxyUrl = "";
     const bool imageOnly = config["imageOnly"].toBool();
-    const QJsonObject prompt{{"action", "prompt"}, {"requestId", promptId}, {"text", imageOnly ? "" : "test input"},
+    QJsonObject prompt{{"action", "prompt"}, {"requestId", promptId}, {"text", imageOnly ? "" : "test input"},
         {"attachments", QJsonArray{QJsonObject{{"attachment_id", config["attachment"]}}}}};
     const auto accepted = [](const QJsonObject&, const QString& error) { QVERIFY(error.isEmpty()); };
     // Reject other users before download and revalidate the cloud account
@@ -255,10 +255,28 @@ void sharedConnectorOverWss() {
     });
     rejectedInput("8f51cc85-5d45-4683-91ab-51c5019a0104");
     sync.setAttachmentAccessProvider([access] { return access; });
+    QTemporaryDir files;
+    QVERIFY(files.isValid());
+    if (config["doc"].isString()) {
+        sync.setConnectorCreateHandler({}, {}, [&](const QString& thread) {
+            return thread == "host-thread" ? files.path() : QString();
+        });
+        auto attachments = prompt["attachments"].toArray();
+        attachments.append(QJsonObject{{"attachment_id",config["doc"]}});
+        prompt["attachments"] = attachments;
+    }
     viewer.sendRemoteCommand(room, prompt, accepted);
     QTRY_VERIFY_WITH_TIMEOUT(results.contains(promptId), 10000);
     QVERIFY2(results[promptId].toObject()["ok"].toBool(), qPrintable(results[promptId].toObject()["error"].toString()));
     QTRY_COMPARE(inputs, 1);
+    if (config["doc"].isString()) {
+        const QDir folder(files.filePath(".maichat/session-attachments"));
+        const auto names = folder.entryList(QDir::Files);
+        QCOMPARE(names.size(),1);
+        QFile saved(folder.filePath(names.first()));
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(),QByteArray("owned-document"));
+    }
     const auto receipt = results.take(promptId);
     QVERIFY(!receipt.toObject()["user_message_id"].toString().isEmpty());
     viewer.sendRemoteCommand(room, prompt, accepted);
@@ -1348,6 +1366,46 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 return false;
             };
             QTRY_VERIFY(received());
+            // An authenticated viewer can only read a field of the published
+            // item. Neither a warm nor cold read may run the tool a second time.
+            const auto checkTool = [&] {
+                QJsonObject part;
+                for (const auto& row : std::as_const(messages)) {
+                    for (const auto& value : row["parts"].toArray())
+                        if (value.toObject()["tool"] == "maichat_send_text") part = value.toObject();
+                }
+                QVERIFY(part["detailsAvailable"].toBool());
+                QVERIFY(!QJsonDocument(part).toJson().contains("owned-outgoing"));
+                QJsonObject query{{"action","get_tool_detail"},{"requestId","read-field"},
+                    {"messageId",part["id"]},{"partId",part["id"]},{"detailRevision",part["detailRevision"]},
+                    {"field","input"},{"limit",4096},{"offset",0}};
+                const auto input = issue(id,query);
+                QTRY_VERIFY(results.contains(input));
+                QVERIFY2(results[input]["ok"].toBool(), qPrintable(results[input]["error"].toString()));
+                QVERIFY(results[input]["text"].toString().contains("owned-outgoing"));
+                query["field"] = "output";
+                const auto output = issue(id,query);
+                QTRY_VERIFY(results.contains(output));
+                QVERIFY(results[output]["text"].toString().contains("queued"));
+                query["partId"] = "another";
+                const auto invalid = issue(id,query);
+                QTRY_VERIFY(results.contains(invalid));
+                QVERIFY(!results[invalid]["ok"].toBool());
+                QCOMPARE(requests.load(), 2);
+            };
+            checkTool();
+            // Commands use the original thread and must not start a model turn.
+            for (const auto* name : {"plan", "status", "build", "status"}) {
+                const auto request = "command-" + QString::number(serial + 1);
+                const auto ticket = issue(id, {{"action","agent_command"},{"name",name},{"argument",""},
+                                               {"requestId",request}});
+                QTRY_VERIFY_WITH_TIMEOUT(results.contains(ticket), 6000);
+                QVERIFY2(results[ticket]["ok"].toBool(), qPrintable(results[ticket]["error"].toString()));
+                const auto body = results[ticket]["text"].toString();
+                if (QString(name) == "status") QVERIFY(body.contains("owned-host-model") && body.contains(id));
+                else QVERIFY(body.contains(QString(name) == "plan" ? "Plan" : "Build"));
+                QCOMPARE(requests.load(), 2);
+            }
             const auto liveKeys = messages.keys();
             sync.connectionLost();
             messages.clear();
@@ -1368,6 +1426,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             sync.connectionReady();
             backend->start();
             QTRY_VERIFY_WITH_TIMEOUT(listed.contains(id) && received() && messages.contains(canonical), 15000);
+            checkTool();
+            QVERIFY(foreground.isEmpty());
             const auto get = issue(id, {{"action", "get_session"}});
             QTRY_COMPARE_WITH_TIMEOUT(results.value(get).value("model").toString(), QString("owned-host-model"), 10000);
             QVERIFY(foreground.isEmpty());

@@ -1,4 +1,5 @@
 #include "agent/DesktopCodexBackend.h"
+#include "ConversationDiff.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexSyncHost.h"
 #include <QFutureWatcher>
@@ -197,6 +198,26 @@ bool DesktopCodexBackend::dispatchSessionAction() {
 QString DesktopCodexBackend::workspaceFor(const QString& thread) const {
     return workspaces_.value(thread, configuration_.options.value("workspace").toString());
 }
+// Only typed Core operations are allowed here. A command is never sent
+// as a user prompt, including when its target has gone away.
+void DesktopCodexBackend::runSessionCommand(const QString& thread, const QString& name,
+                                             const QString& argument, CommandReply reply) {
+    if (!isReady() || thread.isEmpty() || controls_.size() >= 8 ||
+        !configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid())
+        return reply({{"error",tr("会话暂不可用")}});
+    if (name == "diff") return readConversationDiff(this, workspaces_.value(thread), argument, std::move(reply));
+    if (!argument.isEmpty() || (name != "status" && name != "plan" && name != "build" && name != "compact"))
+        return reply({{"error",tr("当前会话不支持该命令或参数")}});
+    const auto id = requestId();
+    controls_.insert(id, {thread, name, std::move(reply)});
+    if (!runtime_->dispatch({{"command","session_control"},{"request_id",id},{"thread_id",thread},{"action",name}}))
+        return controls_.take(id).reply({{"error",tr("未能提交会话命令")}});
+    QTimer::singleShot(25000, this, [this,id] {
+        if (auto control = controls_.take(id); control.reply)
+            control.reply({{"error",tr("命令结果未确认，请检查会话状态")}});
+    });
+}
+
 bool DesktopCodexBackend::createSession(const QString& model, const QString& workspace) {
     if (!isReady() || !pendingSessionRequest_.isEmpty()) return false;
     pendingSessionRequest_ = requestId();
@@ -316,6 +337,7 @@ DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
     }
     if (result.kind == "history_page" && result.request.startsWith("session-tool-"))
         result.page = value.value("payload").toObject();
+    if (result.kind == "session_control") result.control = value["payload"].toObject();
     if (result.kind == "session_settings")
         result.workspace = value.value("payload").toObject().value("workspace").toString();
     if (result.kind == "session_started") {
@@ -341,6 +363,30 @@ DesktopCodexBackend::Metadata DesktopCodexBackend::decodeMetadata(
     return result;
 }
 void DesktopCodexBackend::apply(Metadata value) {
+    if (controls_.contains(value.request)) {
+        const auto control = controls_.take(value.request);
+        if (value.thread != control.thread || value.kind != "session_control" ||
+            !configuration_.hostToolsOwnerValid || !configuration_.hostToolsOwnerValid())
+            return control.reply({{"error",value.error == "thread_busy" ? tr("请等待当前任务完成") : tr("会话未确认命令")}});
+        const auto state = value.control;
+        const auto mode = state["mode"] == "plan" ? QStringLiteral("Plan") : QStringLiteral("Build");
+        if (control.name != "status")
+            return control.reply({{"ok",true},{"text",control.name == "compact" ?
+                tr("已提交上下文压缩请求") : tr("已切换到 %1").arg(mode)}});
+        QStringList lines{tr("### MaiChat Agent"), tr("- **状态**　%1").arg(state["busy"].toBool() ? tr("运行中") : tr("空闲"))};
+        const auto add = [&](QString label, QString value) {
+            if (!value.isEmpty()) lines << "- **" + label + "**　" + value;
+        };
+        add(tr("模型"),state["model"].toString());
+        add(tr("思考强度"),state["effort"].toString());
+        add(tr("模式"),mode);
+        add(tr("操作权限"),state["policy"].toString());
+        add(tr("工作目录"),state["workspace"].toString());
+        add(tr("会话"),control.thread);
+        const auto usage = usageByThread_.value(control.thread);
+        if (usage.window > 0) add(tr("上下文"),tr("%1 / %2 tokens").arg(usage.total).arg(usage.window));
+        return control.reply({{"ok",true},{"text",lines.join('\n')}});
+    }
     // Use only the original native settings snapshot, never another thread's directory.
     if (!value.thread.isEmpty() && !value.workspace.isEmpty() && QDir::isAbsolutePath(value.workspace))
         workspaces_.insert(value.thread, value.workspace);

@@ -105,10 +105,14 @@ int fixture() {
                 const auto input = p["input"].toArray();
                 const auto image = input.at(0).toObject();
                 const auto url = image["url"].toString();
+                const auto prompt = input.size() > 1 ? input.at(1).toObject()["text"].toString() : QString();
+                const bool textValid = qEnvironmentVariableIsSet("MAICHAT_EXPECT_DOCUMENT")
+                    ? prompt.startsWith("test input\n[附件] .maichat/session-attachments/") && prompt.endsWith("-notes.md")
+                    : prompt == "test input";
                 if (image["type"] != "image" || !url.startsWith("data:image/png;base64,") ||
                     !QByteArray::fromBase64(url.section(',', 1).toLatin1()).startsWith("\x89PNG") ||
                     (qEnvironmentVariableIsSet("MAICHAT_EXPECT_IMAGE_ONLY") ? input.size() != 1 :
-                     input.size() != 2 || input.at(1).toObject()["text"] != "test input")) return 91;
+                     input.size() != 2 || !textValid)) return 91;
             }
             auto running = turn;
             running["id"] = turnId;

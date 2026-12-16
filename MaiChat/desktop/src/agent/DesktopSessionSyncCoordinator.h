@@ -46,7 +46,8 @@ public:
     void setCodexBackend(DesktopCodexBackend* backend);
     using ConnectorCreate = std::function<void(const QString&, std::function<void(QString)>)>;
     using ConnectorCommand = std::function<void(QString, QString, QString, std::function<void(QJsonObject)>)>;
-    void setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands = {});
+    using ConnectorWorkspace = std::function<QString(const QString&)>;
+    void setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands = {}, ConnectorWorkspace workspace = {});
     void clearConnectorHistory(const QString& room, Completion done);
     // Local Agent tools share the installed connector with the account's UI.
     using ConnectorResult = std::function<void(QString room, QString error)>;
@@ -156,6 +157,7 @@ private:
     QPointer<AgentController> agent_;
     ConnectorCreate connectorCreate_;
     ConnectorCommand connectorCommand_;
+    ConnectorWorkspace connectorWorkspace_;
     std::unique_ptr<DesktopSessionSyncHost> host_;
     QTimer presenceTimer_;
     QTimer snapshotTimer_;

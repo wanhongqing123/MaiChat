@@ -5113,6 +5113,12 @@ void MainWindow::rebuildAgentPage() {
   agentPanelStack_->addWidget(agentRemotePanel_);
   if (!codexPanel_) codexPanel_ = new ConversationSourceView(agentPanelStack_);
   codexPanel_->setObjectName(QStringLiteral("codexConversationPanel"));
+  codexPanel_->setAgentCommands([this](const QString& command, const QString& argument, auto reply) {
+    if (!codexBackend_ || accountDisconnectPending_ || codexBackend_->account() != app_.chatState().ownerUserId())
+      return reply(QJsonObject{{"error",tr("会话已变化")}});
+    codexBackend_->runSessionCommand(QString::fromStdString(codexPanel_->identity().conversationId),
+                                    command, argument, std::move(reply));
+  });
   // Resolve the current draft or thread for both file selection and drops.
   const auto creatorWorkspace = [this] {
     const auto workspace = codexPanel_->isDraft() ? codexDraftDirectory_

@@ -12,7 +12,7 @@ const { attachWebSocket } = require('../../../services/auth/session-sync-server'
 const { openSessionSyncStore } = require('../../../services/auth/session-sync-store')
 const { createSessionSyncService } = require('../../../services/auth/session-sync-service')
 
-async function run(imageOnly) {
+async function run(imageOnly, mixed = false) {
   if (process.argv.length !== 3) throw new Error('Expected the desktop build bin directory')
   const bin = path.resolve(process.argv[2])
   const win = process.platform === 'win32'
@@ -40,17 +40,27 @@ async function run(imageOnly) {
     // reference and the signed read must not carry the account credential.
     const attachment = randomUUID()
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    const doc = randomUUID()
+    const file = Buffer.from('owned-document')
     let reads = 0
     server = https.createServer({ key, cert }, (req, res) => {
-      if (req.url === '/v1/session-attachments/' + attachment + '/play-link' &&
+      const document = req.url === '/v1/session-attachments/' + doc + '/play-link'
+      if ((document || req.url === '/v1/session-attachments/' + attachment + '/play-link') &&
           req.headers.authorization === 'Bearer ' + owner) {
         const room = db.prepare("SELECT slot,session_id FROM sync_sessions WHERE login_session_id='desktop-login'").get()
         if (room) {
           res.writeHead(200, { 'Content-Type': 'application/json' })
+          if (document) return res.end(JSON.stringify({ attachment_id: doc, room_key: room.slot + ':' + room.session_id,
+            name: 'notes.md', content_type: 'application/octet-stream', media_type: 'file', size_bytes: file.length,
+            read_expires_in: 60, read_url: 'https://127.0.0.1:' + server.address().port + '/file?signature=test' }))
           return res.end(JSON.stringify({ attachment_id: attachment, room_key: room.slot + ':' + room.session_id,
             name: 'phone.png', content_type: 'image/png', media_type: 'image', size_bytes: png.length,
             read_expires_in: 60, read_url: 'https://127.0.0.1:' + server.address().port + '/image?signature=test' }))
         }
+      } else if (req.url === '/file?signature=test' && !req.headers.authorization) {
+        ++reads
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': file.length })
+        return res.end(file)
       } else if (req.url === '/image?signature=test' && !req.headers.authorization) {
         ++reads
         res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length })
@@ -78,6 +88,7 @@ async function run(imageOnly) {
       QT_QPA_PLATFORM: 'offscreen', MAICHAT_CONNECTOR_WSS_TEST: '1', MAICHAT_EXPECT_IMAGE: '1',
       MAICHAT_CONNECTOR_TEST_FIXTURE: executable('host_codex_connector_test')
     }
+    if (mixed) env.MAICHAT_EXPECT_DOCUMENT = '1'
     if (imageOnly) env.MAICHAT_EXPECT_IMAGE_ONLY = '1'
     if (win) Object.assign(env, {
       SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, APPDATA: temp, LOCALAPPDATA: temp
@@ -86,10 +97,10 @@ async function run(imageOnly) {
       ['originalDynamicCallThroughSharedTools:sync-connector-wss'],
       { cwd: temp, env, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true, timeout: 90000 })
     const done = once(child, 'close')
-    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, attachment, imageOnly, ca: cert.toString('base64') }) + '\n')
+    child.stdin.end(JSON.stringify({ url, owner, phone, visitor, attachment, imageOnly, doc: mixed ? doc : null, ca: cert.toString('base64') }) + '\n')
     const [code] = await done
     if (code !== 0) throw new Error('Connector WSS test failed')
-    if (reads !== 2) throw new Error('Expected downloads for the account switch and valid prompt only')
+    if (reads !== (mixed ? 3 : 2)) throw new Error('Expected downloads for the account switch and valid prompt only')
   } finally {
     if (server) server.close()
     if (db) db.close()
@@ -97,4 +108,4 @@ async function run(imageOnly) {
   }
 }
 
-run(false).then(() => run(true)).catch(error => { console.error(error.message); process.exitCode = 1 })
+run(false).then(() => run(true)).then(() => run(false, true)).catch(error => { console.error(error.message); process.exitCode = 1 })

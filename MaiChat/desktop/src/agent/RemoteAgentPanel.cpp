@@ -460,6 +460,9 @@ struct RemoteAgentPanel::Runtime {
         ConversationMessageView::AttachmentState attachmentState =
             ConversationMessageView::AttachmentState::Pending;
         quint64 boundScopeRevision = quint64(-1);
+        // One visible run can span several native messages. Keep each
+        // member's real owner for detail reads and subsequent pages.
+        QHash<QString, QString> toolOwners;
     };
     QHash<QString, MessageRow> messageRows;
     QHash<QString, bool> toolRunExpanded;
@@ -827,21 +830,18 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     UiZoom::setFont(runtime_->editor, UiZoom::TextRole::Body, editorFont);
     runtime_->editor->setMimeHandler([this](const QMimeData* mime) { return insertComposerMimeData(mime); });
     runtime_->editor->submit = [this] { sendOrStop(); };
-    auto* attachment = new QPushButton(QStringLiteral("+"), runtime_->editor);
-    attachment->setObjectName(QStringLiteral("remoteAgentAttachButton"));
-    attachment->setAccessibleName(QStringLiteral("添加会话附件"));
-    attachment->setToolTip(attachment->accessibleName());
-    attachment->setFixedSize(UiZoom::s(36), UiZoom::s(36));
-    UiPalette::setStyleSheet(attachment,
-        QStringLiteral("QPushButton{border:0;border-radius:18px;background:#f0f0f0;"
-                       "color:#171717;font-size:24px;}"));
-    connect(attachment, &QPushButton::clicked, this, [this] {
-        const QStringList picked =
-            QFileDialog::getOpenFileNames(this, QStringLiteral("选择会话附件"), QDir::homePath());
-        addComposerAttachments(picked);
+    // IM-style terminal button; do not tie paste/drop to a visible picker.
+    auto* pick = new QAction(tr("添加会话附件"),runtime_->editor);
+    pick->setShortcut(QKeySequence::Open);
+    pick->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    runtime_->editor->addAction(pick);
+    connect(pick, &QAction::triggered, this, [this] {
+        const auto owner = sessionKey(runtime_->session);
+        const QPointer<RemoteAgentPanel> guard(this);
+        const auto paths = QFileDialog::getOpenFileNames(this, tr("选择会话附件"), QDir::homePath());
+        if (guard && owner == sessionKey(runtime_->session) && !paths.isEmpty()) addComposerAttachments(paths);
     });
-    runtime_->editor->setLeadingAction(attachment);
-    runtime_->commands = new ConnectorCommandButton(runtime_->editor);
+    runtime_->commands = new ConnectorCommandButton(runtime_->editor, runtime_->view);
     runtime_->stop = new QPushButton(runtime_->editor);
     runtime_->stop->setObjectName(QStringLiteral("remoteAgentStopButton"));
     runtime_->stop->setFixedSize(UiZoom::s(36), UiZoom::s(36));
@@ -1301,7 +1301,10 @@ ConversationToolPresentation RemoteAgentPanel::sharedToolPresentation(
                   output.loaded && !output.hasMore && !output.invalidUtf8 ? output.text : QString())
             : QStringLiteral("尚未读取完整参数");
     value.fields.insert(ConversationToolField::WorkingDirectory,
-                        {cwd, {}, true, false, false, false});
+                        {cwd, {}, value.toolName == "exec_command" || value.toolName == "shell" ||
+                                   value.toolName == "commandExecution", false, false, false});
+    auto& error = value.fields[ConversationToolField::Error];
+    error.visible = !error.text.isEmpty() || error.canLoad;
     if (completeInput)
         value.fields[ConversationToolField::Input].text =
             AgentToolDetailRow::parametersText(value.toolName, input.text);
@@ -1313,7 +1316,7 @@ void RemoteAgentPanel::refreshToolDetailViews() {
         if (!binding.row || !binding.tool || binding.partIds.isEmpty()) continue;
         QVector<ConversationToolPresentation> tools;
         for (const auto& part : binding.partIds) {
-            const auto detail = runtime_->toolDetails.constFind(binding.messageId + QChar(0x1f) + part);
+            const auto detail = runtime_->toolDetails.constFind(binding.toolOwners.value(part) + QChar(0x1f) + part);
             if (detail != runtime_->toolDetails.cend()) tools.append(sharedToolPresentation(detail->metadata));
         }
         if (tools.size() == binding.partIds.size()) binding.row->updateToolRun(tools);
@@ -1826,13 +1829,44 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     runtime_->session = remote;
     const bool connector = remote["id"].toString().startsWith("hcx_");
     runtime_->more->setVisible(!connector);
-    runtime_->commands->bind(connector ? next : QString(), [this, next](QString name, QString arg, ConnectorCommandButton::Reply reply) {
+    QStringList native{"status","models","model","interrupt","help"};
+    const bool desktop = remote["device_slot"] == "mac" || remote["device_slot"] == "windows";
+    if (desktop) native << "plan" << "build" << "compact" << "diff";
+    runtime_->commands->bind(remote.isEmpty() ? QString() : next, [this, next, connector, desktop](QString name, QString arg, ConnectorCommandButton::Reply reply) {
         const auto target = runtime_->session;
         if (sessionKey(target) != next || !runtime_->command || !target["online"].toBool())
             return reply({{"error", tr("所属电脑不可用")}});
+        if (!connector && (!desktop || name == "models" || name == "model" || name == "interrupt")) {
+            const auto ok = [reply](QString body) { reply({{"ok",true},{"text",body}}); };
+            if (name == "status") {
+                QStringList lines{tr("### MaiChat Agent"),tr("- **设备**　%1").arg(target["device_name"].toString()),
+                    tr("- **状态**　%1").arg(target["busy"].toBool() ? tr("运行中") : tr("空闲")),
+                    tr("- **模型**　%1").arg(runtime_->modelValue->text()),
+                    tr("- **思考强度**　%1").arg(runtime_->effortValue->text()),
+                    tr("- **会话**　%1").arg(target["id"].toString())};
+                if (!runtime_->contextSize->text().isEmpty()) lines << "- " + runtime_->contextSize->text();
+                return ok(lines.join('\n'));
+            }
+            if (name == "models") return ok("- " + sessionModelChoices().join("\n- "));
+            if (name == "model") {
+                const auto args = arg.simplified().split(' ', Qt::SkipEmptyParts);
+                if (args.isEmpty() || args.size() > 2 || !sessionModelChoices().contains(args.first()) ||
+                    !runtime_->modelSection->isEnabled())
+                    return reply({{"error",tr("请在空闲会话使用 /model 选择可用模型")}});
+                QJsonObject command{{"action","set_model"},{"model",args.first()}};
+                if (args.size() == 2) command["reasoningEffort"] = args.last();
+                sendSessionModelCommand(command);
+                return ok(tr("已请求切换模型，等待所属设备确认。"));
+            }
+            if (name == "interrupt" && runtime_->stop->isEnabled()) {
+                runtime_->stop->click();
+                return ok(tr("已请求中断当前任务"));
+            }
+            return reply({{"error",tr("当前会话无法执行此命令")}});
+        }
         if (runtime_->connectorReplies.size() >= 8) return reply({{"error", tr("请等待已有命令完成")}});
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const QJsonObject request{{"action","connector_command"}, {"requestId",id}, {"name",name}, {"argument",arg}};
+        const QJsonObject request{{"action",connector ? "connector_command" : "agent_command"}, {"requestId",id}, {"name",name}, {"argument",arg}};
         runtime_->connectorReplies.insert(id, {next, std::move(reply)});
         const auto fail = [guard = QPointer<RemoteAgentPanel>(this), id](const QString& error) {
             if (!guard || error.isEmpty()) return;
@@ -1841,7 +1875,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         };
         QTimer::singleShot(31000, this, [fail] { fail(tr("所属电脑未确认命令，请检查会话状态")); });
         runtime_->command(target, request, fail);
-    });
+    }, connector ? nullptr : runtime_->more, connector ? QStringList{} : native);
     if (previous != next) refreshAttachments();
     runtime_->contextScopeCurrent = true;
     const auto pendingModel = runtime_->modelRequests.value(runtime_->modelRequestByOwner.value(next));
@@ -2972,6 +3006,22 @@ void RemoteAgentPanel::renderMessages() {
             const auto first = tools.first().toObject();
             const QString id = QStringLiteral("remote-tool:") + sourceId + QChar(0x1f) +
                                first.value(QStringLiteral("id")).toString();
+            // Native Core projects each tool as its own atomic message. Only
+            // combine adjacent tool-only items in the same known turn.
+            const auto turn = message["turnId"].toString();
+            if (!turn.isEmpty() && parts.size() == 1 && sourceId == first["id"].toString() &&
+                message["role"] == "assistant" && !segments.isEmpty()) {
+                auto& last = segments.last();
+                if (!last.tools.isEmpty() && last.source["role"] == "assistant" &&
+                    last.source["turnId"] == turn && last.source["parts"].toArray().size() == 1 &&
+                    last.logicalId == last.partIds.value(0) && !last.partIds.contains(sourceId)) {
+                    last.tools.append(first);
+                    last.partIds.append(sourceId);
+                    if (runtime_->toolRunExpanded.value(id)) runtime_->toolRunExpanded[last.id] = true;
+                    tools = {};
+                    return;
+                }
+            }
             const QString fingerprint = QString::fromUtf8(QJsonDocument(tools).toJson(QJsonDocument::Compact));
             segments.append({id, fingerprint, MarkdownView::Style::Document, tools, {}, {}, message,
                              sourcePartIds(tools), sourceId, replyable});
@@ -3098,6 +3148,11 @@ void RemoteAgentPanel::renderMessages() {
     }
     for (const Segment& segment : segments) {
         {
+            QHash<QString, QString> owners;
+            for (const auto& member : segment.tools) {
+                const auto tool = member.toObject();
+                owners.insert(tool["id"].toString(), tool["messageId"].toString());
+            }
             auto binding = runtime_->messageRows.value(segment.id);
             if (!binding.row) {
                 ConversationMessageView::Presentation presentation;
@@ -3163,13 +3218,15 @@ void RemoteAgentPanel::renderMessages() {
                 runtime_->messageRows.insert(
                     segment.id, {row, segment.logicalId, segment.partIds, segment.ordinary,
                                  !segment.tools.isEmpty(), segment.image, attachment});
+                runtime_->messageRows[segment.id].toolOwners = owners;
                 bindSharedMessageRow(segment.id);
             } else if (!segment.image.isEmpty()) {
                 runtime_->messageRows[segment.id].attachmentPart = segment.image;
             } else if (!segment.tools.isEmpty()) {
                 QVector<ConversationToolPresentation> tools;
                 for (const auto& member : segment.tools) tools.append(sharedToolPresentation(member.toObject()));
-                const bool compositionChanged = binding.partIds != segment.partIds;
+                const bool compositionChanged = binding.partIds != segment.partIds || binding.toolOwners != owners;
+                runtime_->messageRows[segment.id].toolOwners = owners;
                 binding.row->updateToolRun(tools);
                 runtime_->messageRows[segment.id].partIds = segment.partIds;
                 binding.row->setProperty("sourcePartIds", segment.partIds);
@@ -3201,7 +3258,7 @@ void RemoteAgentPanel::renderMessages() {
         if (const auto row = runtime_->messageRows.value(segment.id).row) {
             const qint64 created = segment.source.value(QStringLiteral("created")).toInteger();
             row->setTimestamp(
-                tails.value(segment.logicalId) == segment.id && created > 0
+                segment.tools.isEmpty() && tails.value(segment.logicalId) == segment.id && created > 0
                     ? QDateTime::fromMSecsSinceEpoch(created).toString(QStringLiteral("HH:mm"))
                     : QString());
         }
@@ -3257,7 +3314,7 @@ void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
         };
         actions.toolMemberExpansionChanged = [panel, binding](const QString& part, bool expanded) {
             if (!panel || !binding.partIds.contains(part)) return;
-            const QString key = binding.messageId + QChar(0x1f) + part;
+            const QString key = binding.toolOwners.value(part) + QChar(0x1f) + part;
             if (!panel->runtime_->toolDetails.contains(key)) return;
             auto& detail = panel->runtime_->toolDetails[key];
             detail.expanded = expanded;
@@ -3266,9 +3323,9 @@ void RemoteAgentPanel::bindSharedMessageRow(const QString& itemId) {
                 for (const auto& field : toolDetailFields()) panel->requestToolDetailPage(key, field);
         };
         actions.loadToolField = [panel, binding](const ConversationToolFieldRequest& request) {
-            if (!panel || request.messageId != binding.messageId || !binding.partIds.contains(request.partId) ||
+            if (!panel || request.messageId != binding.toolOwners.value(request.partId) || !binding.partIds.contains(request.partId) ||
                 request.field == ConversationToolField::WorkingDirectory) return;
-            const auto key = binding.messageId + QChar(0x1f) + request.partId;
+            const auto key = request.messageId + QChar(0x1f) + request.partId;
             const auto detail = panel->runtime_->toolDetails.constFind(key);
             if (detail != panel->runtime_->toolDetails.cend())
                 panel->activateToolDetail(detail->metadata, conversationToolFieldName(request.field));

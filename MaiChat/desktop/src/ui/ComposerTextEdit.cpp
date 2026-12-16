@@ -133,11 +133,6 @@ void ComposerTextEdit::setLeadingHint(QWidget* hint) {
     positionCornerAction();
 }
 
-void ComposerTextEdit::setCommandAction(QWidget* action) {
-    commandAction_ = action;
-    positionCornerAction();
-}
-
 void ComposerTextEdit::setSecondaryLeadingAction(QWidget* action) {
     secondaryLeadingAction_ = action;
     if (!action) return;
@@ -159,12 +154,7 @@ void ComposerTextEdit::positionCornerAction() {
         leadingAction_->move(horizontalInset,
                              height() - leadingAction_->height() - verticalInset);
         leadingAction_->raise();
-        int nextX = leadingAction_->x() + leadingAction_->width() + UiZoom::s(8);
-        if (commandAction_ && !commandAction_->isHidden()) {
-            commandAction_->move(nextX, leadingAction_->y());
-            commandAction_->raise();
-            nextX += commandAction_->width() + UiZoom::s(8);
-        }
+        const int nextX = leadingAction_->isHidden() ? horizontalInset : leadingAction_->x() + leadingAction_->width() + UiZoom::s(8);
         if (secondaryLeadingAction_) {
             secondaryLeadingAction_->move(nextX, leadingAction_->y());
             secondaryLeadingAction_->raise();

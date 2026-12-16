@@ -322,6 +322,9 @@ std::vector<MaiConversationEvent> maiProjectCodexConversationEvent(const MaiConv
             else
                 return result;
             page.text = string(payload, "text");
+            // The owner translates the private Core cursor to a byte range.
+            // Local readers also accept older engines without a total.
+            page.totalBytes = payload.value("total_bytes", std::uint64_t(0));
             page.nextCursor = string(payload, "next_cursor");
             page.hasMore = !page.nextCursor.empty();
             if (page.messageId.empty() || page.text.size() > 32768 || page.nextCursor.size() > 4096) return result;

@@ -30,7 +30,8 @@ public:
     void setWelcome(QWidget* welcome);
     void enableFileReferences(std::function<bool(const QString&)> canSendImages = {},
                               std::function<QString()> workspace = {});
-    void enableInlineImages();
+    void enableInlineImages(std::function<QString()> workspace = {});
+    void setAgentCommands(ConnectorCommandButton::Handler handler);
     void enableConnectorCommands(ConnectorCommandButton::Handler handler);
     // The picker and local URL drops share the same composer-specific policy.
     void appendFiles(const QStringList& paths);

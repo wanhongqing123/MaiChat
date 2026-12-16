@@ -3202,9 +3202,11 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QVERIFY(captured);
             editor->setPlainText("/status");
             send->click();
-            auto* result = view->findChild<QPlainTextEdit*>("connectorCommandOutput");
-            QVERIFY(result && result->toPlainText().contains("37.8K") && editor->toPlainText().isEmpty());
-            result->window()->close();
+            auto* result = view->findChild<QWidget*>("connectorCommandOutput");
+            QVERIFY(result && result->accessibleName().contains("37.8K") && editor->toPlainText().isEmpty());
+            QVERIFY(result->window() == view->window() && !view->findChild<QDialog*>("connectorCommandResult"));
+            QTest::qWait(120);
+            if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".inline.png"));
             bool canceled = false;
             QTimer::singleShot(60, view, [&] {
                 auto* confirmation = QApplication::activeModalWidget();
@@ -3236,7 +3238,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QVERIFY(room.startsWith("hcx_") && !room.contains("host-thread"));
         QVERIFY(!window.findChild<DesktopCodexBackend*>());
         auto* attachImage = view->findChild<QPushButton*>("conversationSourceAttach");
-        QVERIFY(attachImage && attachImage->isVisible());
+        QVERIFY(!attachImage);
         auto* strip = view->findChild<QScrollArea*>("creatorImageStrip");
         QVERIFY(strip);
         if (QGuiApplication::platformName() == "offscreen") {
