@@ -506,6 +506,16 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     var id: String { "\(deviceSlot):\(deviceID):\(sessionID)" }
     var displayTitle: String { title == "New session" ? "新对话" : title }
 
+    // The room ID identifies the backend. Strip the owner's prefix only
+    // inside the grouped drawer, preserving the full title for other clients.
+    var isConnector: Bool { sessionID.hasPrefix("hcx_") }
+    var drawerTitle: String {
+        let prefix = "Codex · "
+        guard isConnector, title.hasPrefix(prefix) else { return displayTitle }
+        let name = String(title.dropFirst(prefix.count))
+        return name.isEmpty || name == "New session" ? "新对话" : name
+    }
+
     enum CodingKeys: String, CodingKey {
         case sessionID = "id"
         case title, busy, online, turnId
