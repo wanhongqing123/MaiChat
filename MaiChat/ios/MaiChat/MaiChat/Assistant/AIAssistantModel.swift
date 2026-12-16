@@ -1998,6 +1998,15 @@ actor AIAssistantBackend {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    // The full app fixture and standalone UI tests use the same isolated workspace.
+    // Keep the loopback model usable when a permission edit reconfigures the backend.
+    private var usesIsolatedUIWorkspace: Bool {
+        ProcessInfo.processInfo.arguments.contains("--ai-ui-test") ||
+            ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_MODEL"] == "1"
+    }
+    #endif
+
     private func performOpen(accountUserID: String) async throws -> AIAssistantOpenResult {
         try checkLifecycle()
         if initialized {
@@ -2024,8 +2033,7 @@ actor AIAssistantBackend {
         }
         var directory = try AIAssistantWorkspaceLocator.directory(for: accountUserID)
         #if DEBUG && targetEnvironment(simulator)
-        let uiTest = ProcessInfo.processInfo.arguments.contains("--ai-ui-test") ||
-            ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_MODEL"] == "1"
+        let uiTest = usesIsolatedUIWorkspace
         if uiTest {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "AIAssistantUITest-" + ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID", default: "manual"])
@@ -2156,7 +2164,8 @@ actor AIAssistantBackend {
         normalized.policy = config.policy
         let previous = settings
         #if DEBUG && targetEnvironment(simulator)
-        let testKey = ProcessInfo.processInfo.arguments.contains("--ai-ui-test") && normalized.model == "test-model"
+        let testKey = usesIsolatedUIWorkspace && normalized.model == "test-model" &&
+            URL(string: normalized.baseUrl)?.host == "127.0.0.1"
         #else
         let testKey = false
         #endif

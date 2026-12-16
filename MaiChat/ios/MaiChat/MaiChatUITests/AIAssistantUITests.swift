@@ -2094,7 +2094,13 @@ final class AIAssistantUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
         let drawer = app.scrollViews["ai-session-drawer"]
         func openDrawer() {
-            app.buttons["对话列表"].tap()
+            // The drawer remains mounted offscreen. Wait for the closing transition
+            // and its input lock to finish before tapping the toolbar again.
+            let toggle = app.buttons["对话列表"]
+            let interactive = NSPredicate(format: "exists == true AND enabled == true AND hittable == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: interactive, object: toggle)], timeout: 5), .completed)
+            toggle.tap()
             XCTAssertTrue(drawer.waitForExistence(timeout: 5))
         }
         func capture(_ name: String) {
@@ -2156,7 +2162,10 @@ final class AIAssistantUITests: XCTestCase {
         composer.tap()
         composer.typeText("second-session " + token)
         composer.typeText("\n")
-        XCTAssertTrue(app.staticTexts["收到"].waitForExistence(timeout: 25))
+        // 正文和时间戳在同一个无障碍标签中。只允许精确的夹具回复和可选的当日时间。
+        let received = app.staticTexts.matching(NSPredicate(
+            format: "label MATCHES %@", #"收到(?:\s*·\s*[0-9]{1,2}:[0-9]{2})?"#)).firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout: 25))
         openDrawer()
         XCTAssertTrue(app.buttons[originalIdentifier].label.contains(title))
         app.buttons[originalIdentifier].tap()
