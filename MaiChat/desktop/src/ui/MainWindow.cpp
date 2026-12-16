@@ -3612,7 +3612,10 @@ void MainWindow::bindSignals() {
                                        QStringLiteral("连接 Codex 好友"));
     codexFriends->setObjectName("codexFriendsMenu");
     applyMessageContextMenuStyle(*codexFriends);
-    for (const auto& value : std::as_const(remoteAgentSessions_)) {
+    // The Agent sidebar only contains native rooms. The contact menu uses
+    // the complete live catalog, including when the connector tab is unopened.
+    const auto catalog = sessionSync_ ? sessionSync_->remoteSessions() : QJsonArray{};
+    for (const auto& value : catalog) {
       const auto room = value.toObject();
       const auto id = room.value("id").toString();
       if (!id.startsWith("hcx_")) continue;
@@ -3620,14 +3623,13 @@ void MainWindow::bindSignals() {
       if (!room.value("online").toBool()) label += QStringLiteral("（离线）");
       auto* choice = codexFriends->addAction(label.replace("&", "&&"));
       connect(choice, &QAction::triggered, this, [this, room] {
-        if (accountDisconnectPending_ || !sessionSync_ || !agentSessions_) return;
-        for (const auto& value : std::as_const(remoteAgentSessions_)) {
+        if (accountDisconnectPending_ || !sessionSync_) return;
+        for (const auto& value : sessionSync_->remoteSessions()) {
           const auto current = value.toObject();
           if (room["id"] != current["id"] || room["device_slot"] != current["device_slot"] ||
-              room["login_session_id"] != current["login_session_id"]) continue;
-          contentStack_->setCurrentWidget(agentPage_);
-          agentSessions_->setCurrentRemote(current);
-          openRemoteConversation(current);
+              room["device_id"] != current["device_id"] || room["login_session_id"] != current["login_session_id"]) continue;
+          connectorNavButton_->click();
+          if (connectorPage_) connectorPage_->openRemoteSession(current);
           return;
         }
         showToast(QStringLiteral("此会话已停止共享，请刷新列表"), 13, 2500);
@@ -4893,13 +4895,18 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   });
   sessionSync_->setCatalogHandler([guard](const QJsonArray& sessions) {
     if (!guard) return;
-    guard->remoteAgentSessions_ = sessions;
+    // Desktop has a dedicated connector tab. Keep the sync catalog intact
+    // for lazy tab creation, but never count connector rows as Agent sessions.
     if (guard->connectorPage_) guard->connectorPage_->setRemoteSessions(sessions);
-    if (guard->agentSessions_) guard->agentSessions_->setRemoteSessions(sessions);
+    QJsonArray agents;
+    for (const auto& row : sessions)
+      if (!row.toObject()["id"].toString().startsWith("hcx_")) agents.append(row);
+    guard->remoteAgentSessions_ = agents;
+    if (guard->agentSessions_) guard->agentSessions_->setRemoteSessions(agents);
     if (!guard->agentRemotePanel_ || !guard->agentPanelStack_ ||
         guard->agentPanelStack_->currentWidget() != guard->agentRemotePanel_) return;
     QJsonObject current = guard->agentRemotePanel_->session();
-    for (const QJsonValue& value : sessions) {
+    for (const QJsonValue& value : agents) {
       const QJsonObject session = value.toObject();
       if (session.value(QStringLiteral("device_slot")) == current.value(QStringLiteral("device_slot")) &&
           session.value(QStringLiteral("login_session_id")) == current.value(QStringLiteral("login_session_id")) &&
@@ -5238,10 +5245,6 @@ void MainWindow::rebuildAgentPage() {
 
   connect(agentSessions_, &AgentSessionList::remoteSelected, this, &MainWindow::openRemoteConversation);
   connect(agentSessions_, &AgentSessionList::newSessionRequested, this, &MainWindow::chooseCodexDirectory);
-  connect(agentSessions_, &AgentSessionList::remoteConnectorCreateRequested, this,
-          [this](const QJsonObject& device) {
-            HostCodexPage::requestRemoteCreation(agentSessions_, sessionSync_, device);
-          });
   connect(agentSessions_, &AgentSessionList::remoteCreateRequested, this,
           [this](const QJsonObject& device) {
             if (!sessionSync_) {
@@ -5254,7 +5257,7 @@ void MainWindow::rebuildAgentPage() {
                 [guard, device](const QJsonObject& result, const QString& error) {
                   if (!guard) return;
                   if (guard->agentSessions_ && error.isEmpty() && result["ok"].toBool())
-                    guard->agentSessions_->revealRemoteGroup(device, false);
+                    guard->agentSessions_->revealRemoteGroup(device);
                   guard->showToast(error.isEmpty() && result.value(QStringLiteral("ok")).toBool()
                                        ? QStringLiteral("对话已在所属设备创建")
                                        : error.isEmpty() ? QStringLiteral("新建对话失败") : error,

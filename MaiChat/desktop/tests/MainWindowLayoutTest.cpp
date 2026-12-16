@@ -2061,6 +2061,8 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
     bool added = false;
     bool received = false;
     QList<QJsonObject> sent;
+    // Do not capture the coordinator inside its own initializer (MSVC C2326).
+    DesktopSessionSyncCoordinator* receiver = nullptr;
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
             if (path == "session-sync/presence")
@@ -2093,9 +2095,9 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
                 sent.append(body);
                 const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
                 const QJsonObject notice{{"ticket",ticket},{"room","A"},{"request_id",body["request_id"]}};
-                QTimer::singleShot(0,&sync,[&,ticket,notice] {
-                    sync.acceptInbox({QJsonObject{{"kind","friend_result"},{"from_slot","friend"},
-                        {"from_login_session_id",ticket},{"id",sent.size()},{"session_id","A"},{"payload",notice}}});
+                QTimer::singleShot(0, receiver, [receiver, ticket, notice, count = sent.size()] {
+                    receiver->acceptInbox({QJsonObject{{"kind","friend_result"},{"from_slot","friend"},
+                        {"from_login_session_id",ticket},{"id",count},{"session_id","A"},{"payload",notice}}});
                 });
                 return done({{"ticket",ticket}}, {});
             }
@@ -2106,6 +2108,7 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
             QFAIL("unexpected command");
         }, [&] { return &controller; }, nullptr, "viewer-device","Test");
     MainWindow window(app);
+    receiver = &sync;
     window.setSessionSyncCoordinator(&sync);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -3924,7 +3927,7 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     project["title"] = "Codex · 查看当前分支";
     sync.acceptDevices({windows, mac});
     sync.acceptCatalog({project, agent, apple});
-    const auto rowFor = [list](QString key) -> QListWidgetItem* {
+    const auto rowFor = [&list](QString key) -> QListWidgetItem* {
         for (int i = 0; i < list->count(); ++i)
             if (list->item(i)->data(Qt::UserRole + 3).toString() == key) return list->item(i);
         return nullptr;
@@ -3934,42 +3937,55 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
         auto* row = rowFor(key);
         QVERIFY(row);
         const auto rect = list->visualItemRect(row);
-        const auto pos = plus ? QPoint(rect.right() - UiZoom::s(61),rect.center().y()) : rect.center();
+        const auto pos = plus ? QPoint(rect.right() - UiZoom::s(105),rect.center().y()) : rect.center();
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, pos);
     };
-    QTRY_VERIFY(rowFor(pc) && rowFor(pc + ":agent") && rowFor(pc + ":connector"));
-    QCOMPARE(rowFor(pc)->data(Qt::UserRole + 5).toInt(), 2);
-    QCOMPARE(rowFor(pc + ":agent")->data(Qt::UserRole + 4).toString(), QString("MaiChat Agent"));
-    QCOMPARE(rowFor(pc + ":connector")->data(Qt::UserRole + 5).toInt(), 1);
-    auto* child = list->item(list->row(rowFor(pc + ":connector")) + 1);
+    QTRY_VERIFY(rowFor(pc) && rowFor("device:mac:mac"));
+    QVERIFY(!rowFor(pc + ":agent") && !rowFor(pc + ":connector"));
+    QCOMPARE(rowFor(pc)->data(Qt::UserRole + 5).toInt(), 1);
+    QCOMPARE(rowFor("device:mac:mac")->data(Qt::UserRole + 5).toInt(), 0);
+    auto* native = list->item(list->row(rowFor(pc)) + 1);
+    QCOMPARE(native->text(), QString("整理项目文档"));
+    QVERIFY(!native->data(Qt::UserRole + 12).toBool());
+    QCOMPARE(list->count(), 4);
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".agents.png"));
+    click(pc);
+    QVERIFY(rowFor(pc)->data(Qt::UserRole + 8).toBool());
+    tree->setCurrentRemote(agent);
+    QVERIFY(!rowFor(pc)->data(Qt::UserRole + 8).toBool());
+    click(pc, true);
+    QCOMPARE(sent.size(), 1);
+    QVERIFY(!sent.last()["payload"].toObject().contains("backend"));
+
+    // Opening the connector later must still project the original catalog.
+    window.findChild<QPushButton*>("connectorNavButton")->click();
+    auto* panel = window.findChild<QWidget*>("hostCodexPage");
+    QVERIFY(panel && panel->isVisible());
+    tree = panel->findChild<AgentSessionList*>();
+    QVERIFY(tree);
+    list = tree->findChild<QListWidget*>("agentSessionEntries");
+    QVERIFY(list && rowFor(pc) && rowFor("device:mac:mac"));
+    QCOMPARE(list->count(), 5);
+    QCOMPARE(rowFor(pc)->data(Qt::UserRole + 5).toInt(), 1);
+    QCOMPARE(rowFor("device:mac:mac")->data(Qt::UserRole + 5).toInt(), 1);
+    auto* child = list->item(list->row(rowFor(pc)) + 1);
     QCOMPARE(child->text(), QString("查看当前分支"));
     QVERIFY(child->data(Qt::UserRole + 12).toBool());
     QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(child).center());
-    auto* editor = window.findChild<QTextEdit*>("remoteAgentComposer");
+    auto* editor = panel->findChild<QTextEdit*>("remoteAgentComposer");
     QTRY_VERIFY(editor && editor->isVisible());
-    auto* commands = window.findChild<QPushButton*>("connectorCommandButton");
+    auto* commands = panel->findChild<QPushButton*>("connectorCommandButton");
     QVERIFY(commands && commands->isVisible());
-    QVERIFY(!window.findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
+    QVERIFY(!panel->findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
     editor->setPlainText("/status");
-    window.findChild<QPushButton*>("remoteAgentSendButton")->click();
+    panel->findChild<QPushButton*>("remoteAgentSendButton")->click();
     QTRY_COMPARE(slash["session_id"].toString(), QString("hcx_project"));
     QCOMPARE(slash["to_login_session_id"].toString(), QString("pc-login"));
     QCOMPARE(slash["payload"].toObject()["name"].toString(), QString("status"));
     QVERIFY(editor->toPlainText().isEmpty());
     editor->setPlainText("检查最近的提交");
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".groups.png"));
-    click(pc + ":agent");
-    QVERIFY(rowFor(pc + ":agent")->data(Qt::UserRole + 8).toBool());
-    QVERIFY(!rowFor(pc + ":connector")->data(Qt::UserRole + 8).toBool());
-    click(pc);
-    QVERIFY(!rowFor(pc + ":connector") && rowFor("device:mac:mac:connector"));
-    tree->setCurrentRemote(agent);
-    QVERIFY(!rowFor(pc + ":agent")->data(Qt::UserRole + 8).toBool());
-    tree->setCurrentRemote(project);
-    click(pc + ":agent", true);
-    QCOMPARE(sent.size(), 1);
-    QVERIFY(!sent.last()["payload"].toObject().contains("backend"));
-    click(pc + ":connector", true);
+    click(pc, true);
     auto* dialog = tree->findChild<QDialog*>("remoteCodexDialog");
     QVERIFY(dialog && dialog->isVisible());
     auto* custom = dialog->findChild<QRadioButton*>("remoteCodexCustom");
@@ -4002,7 +4018,7 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     reply(12, {{"ok",true},{"session_id","hcx_next"}});
     QTRY_VERIFY(!tree->findChild<QDialog*>("remoteCodexDialog"));
     QCOMPARE(editor->toPlainText(), QString("检查最近的提交"));
-    click("device:mac:mac:connector", true);
+    click("device:mac:mac", true);
     auto* macDialog = tree->findChild<QDialog*>("remoteCodexDialog");
     QVERIFY(macDialog);
     macDialog->findChild<QRadioButton*>("remoteCodexCustom")->click();
@@ -6305,8 +6321,10 @@ void MainWindowLayoutTest::codexFriendOpensOnlyCurrentDeviceRoom() {
     sync.acceptCatalog({room});
     action->trigger();
     QTRY_COMPARE(lastHistory["session_id"].toString(), QString("hcx_owned"));
+    auto* connector = window.findChild<QWidget*>("hostCodexPage");
+    QVERIFY(connector && connector->isVisible());
     RemoteAgentPanel* remote = nullptr;
-    for (auto* stack : window.findChildren<QStackedWidget*>()) {
+    for (auto* stack : connector->findChildren<QStackedWidget*>()) {
         if (auto* current = dynamic_cast<RemoteAgentPanel*>(stack->currentWidget())) remote = current;
     }
     QVERIFY(remote && remote->isVisible());

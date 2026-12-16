@@ -8,6 +8,8 @@
 class DesktopSessionSyncCoordinator;
 #include <QStringList>
 
+class QLabel;
+class QStackedWidget;
 class AgentSessionList;
 class ConversationSourceView;
 class RemoteAgentPanel;
@@ -19,10 +21,9 @@ class HostCodexPage final : public QWidget {
     explicit HostCodexPage(const QString& account, QWidget* parent = nullptr);
     ~HostCodexPage() override;
     void setSessionSync(DesktopSessionSyncCoordinator* sync);
-    static void requestRemoteCreation(AgentSessionList* tree, DesktopSessionSyncCoordinator* sync,
-                                      const QJsonObject& device);
     void setRemoteDevices(const QJsonArray& devices);
     void setRemoteSessions(const QJsonArray& rows);
+    void openRemoteSession(const QJsonObject& row);
     RemoteAgentPanel* remotePanel() const { return remote_; }
     std::function<RemoteAgentPanel*(QWidget*)> makeRemotePanel;
 
@@ -47,6 +48,8 @@ class HostCodexPage final : public QWidget {
     void bindCreation();
     void runCommand(const QString& id, const QString& name, const QString& arg, std::function<void(QJsonObject)> reply);
     HostCodexConnection* connection_ = nullptr;
+    QLabel* notice_ = nullptr;
+    QStackedWidget* pages_ = nullptr;
     RemoteAgentPanel* remote_ = nullptr;
     std::function<void(const QJsonArray&)> updateRemoteRows_;
 };

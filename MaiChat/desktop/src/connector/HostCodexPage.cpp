@@ -154,7 +154,7 @@ private:
                 if (!self || !self->sync_) return;
                 self->pending_ = false;
                 if (error.isEmpty() && result["ok"].toBool() && result["session_id"].toString().startsWith("hcx_")) {
-                    self->tree_->revealRemoteGroup(self->device_, true);
+                    self->tree_->revealRemoteGroup(self->device_);
                     self->QDialog::accept();
                     return;
                 }
@@ -172,14 +172,6 @@ private:
     bool pending_ = false;
 };
 } // namespace
-
-void HostCodexPage::requestRemoteCreation(AgentSessionList* tree, DesktopSessionSyncCoordinator* sync,
-                                           const QJsonObject& device) {
-    if (!sync || !device["online"].toBool() ||
-        (device["device_slot"] != "mac" && device["device_slot"] != "windows")) return;
-    auto* dialog = new RemoteCodexDialog(tree, sync, device);
-    dialog->open();
-}
 
 HostCodexPage::~HostCodexPage() { setSessionSync(nullptr); }
 
@@ -217,6 +209,19 @@ void HostCodexPage::setRemoteDevices(const QJsonArray& devices) {
 
 void HostCodexPage::setRemoteSessions(const QJsonArray& rows) {
     updateRemoteRows_(rows);
+}
+
+// Both the device tree and the IM shortcut use this panel and its outbox.
+void HostCodexPage::openRemoteSession(const QJsonObject& row) {
+    if (!sync_ || !makeRemotePanel || !row["id"].toString().startsWith("hcx_")) return;
+    if (!remote_) {
+        remote_ = makeRemotePanel(pages_);
+        pages_->addWidget(remote_);
+    }
+    tree_->setCurrentRemote(row);
+    notice_->hide();
+    pages_->setCurrentWidget(remote_);
+    remote_->openSession(row);
 }
 
 void HostCodexPage::bindCreation() {
@@ -362,12 +367,12 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
     auto* detail = new QWidget(split);
     auto* body = new QVBoxLayout(detail);
     body->setContentsMargins(0, 0, 0, 0);
-    auto* notice = new QLabel(detail);
+    auto* notice = notice_ = new QLabel(detail);
     notice->setWordWrap(true);
     notice->setObjectName("hostCodexNotice");
     notice->hide();
     body->addWidget(notice);
-    auto* pages = new QStackedWidget(detail);
+    auto* pages = pages_ = new QStackedWidget(detail);
     body->addWidget(pages, 1);
     auto* empty = new QLabel(tr("选择 MaiChat 创建的会话，或新建对话"), pages);
     empty->setAlignment(Qt::AlignCenter);
@@ -425,18 +430,12 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         }
         refreshSidebar_();
     };
-    connect(tree_, &AgentSessionList::remoteSelected, this, [=](const QJsonObject& row) {
-        if (!sync_ || !makeRemotePanel) return;
-        if (!remote_) {
-            remote_ = makeRemotePanel(pages);
-            pages->addWidget(remote_);
-        }
-        notice->hide();
-        pages->setCurrentWidget(remote_);
-        remote_->openSession(row);
-    });
-    connect(tree_, &AgentSessionList::remoteConnectorCreateRequested, this, [this](const QJsonObject& device) {
-        requestRemoteCreation(tree_, sync_, device);
+    connect(tree_, &AgentSessionList::remoteSelected, this, &HostCodexPage::openRemoteSession);
+    connect(tree_, &AgentSessionList::remoteCreateRequested, this, [this](const QJsonObject& device) {
+        if (!sync_ || !device["online"].toBool() ||
+            (device["device_slot"] != "mac" && device["device_slot"] != "windows")) return;
+        auto* dialog = new RemoteCodexDialog(tree_, sync_, device);
+        dialog->open();
     });
 
     connect(start, &QPushButton::clicked, this, [=] {

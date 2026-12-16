@@ -51,7 +51,7 @@ public:
     // 高亮某一项（不发 selected 信号，避免和调用方来回打架）。
     void setCurrent(const QString& sessionId);
     void setCurrentRemote(const QJsonObject& session);
-    void revealRemoteGroup(const QJsonObject& device, bool connector);
+    void revealRemoteGroup(const QJsonObject& device);
 
 signals:
     // Emitted on the GUI thread after the existing ordinary refresh projected
@@ -62,7 +62,6 @@ signals:
     void remoteSelected(const QJsonObject& session);
     void deleteSessionRequested(const QString& sessionId);
     void remoteCreateRequested(const QJsonObject& device);
-    void remoteConnectorCreateRequested(const QJsonObject& device);
     void remoteEditRequested(const QJsonObject& session, bool workspace);
     void remoteDeleteRequested(const QJsonObject& session);
     // 用户按了本机设备标题中的 +。**这里不建会话**——建在哪个目录是面板的事，
