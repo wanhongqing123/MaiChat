@@ -2560,7 +2560,7 @@ void DesktopSessionSyncHostTest::friendUsesOwnerSession() {
             if (body["action"] == "receipt" && body["accepted"].toBool()) ++accepted;
             done({},{});
         }, [&] { return &controller; },nullptr,"owner-device","Desk");
-    sync.setConversationOwner("owner",[]{ return true; });
+    sync.setConversationOwner({"owner-cloud", "owner"},[]{ return true; });
     sync.start();
     sync.connectionReady();
     auto issue = [&](const QJsonObject& value) {

@@ -23,7 +23,10 @@ class DesktopCodexBackend final : public QObject {
 public:
     struct Configuration {
         QString libraryPath;
+        // The local store and drafts retain their existing namespace. Only
+        // the authenticated cloud account identifies the owner to Session Sync.
         QString account;
+        QString cloudAccountId;
         QJsonObject options;
         std::shared_ptr<MaiCodexCredentialBridge> credentials;
         DesktopCodexRuntime::CredentialRoutes credentialRoutes;
@@ -54,6 +57,7 @@ public:
     bool hasFailed() const;
     bool canRetryStart() const;
     QString account() const;
+    QString cloudAccountId() const { return configuration_.cloudAccountId; }
     QString configuredModel() const;
 
 signals:

@@ -3736,7 +3736,7 @@ void MainWindow::bindSignals() {
   connect(connectorNavButton_, &QPushButton::clicked, this, [this] {
     if (accountDisconnectPending_) return;
     if (!connectorPage_) {
-      connectorPage_ = new HostCodexPage(app_.chatState().ownerUserId(), contentStack_);
+      connectorPage_ = new HostCodexPage(maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString(), contentStack_);
       connectorPage_->makeRemotePanel = [this](QWidget* parent) {
         auto* panel = new RemoteAgentPanel(parent, QDir(accountAgentDirectory(app_.chatState().ownerUserId()))
             .filePath(QStringLiteral("remote-connector-outbox.json")));
@@ -4880,8 +4880,12 @@ void MainWindow::setSessionSyncCoordinator(DesktopSessionSyncCoordinator* coordi
   if (connectorPage_) connectorPage_->setSessionSync(coordinator);
   if (!sessionSync_) return;
   const auto owner = app_.chatState().ownerUserId();
-  sessionSync_->setConversationOwner(owner, [window = QPointer<MainWindow>(this), owner] {
-    return window && !window->accountDisconnectPending_ && window->app_.chatState().ownerUserId() == owner;
+  // Bind the authenticated cloud account before any room can be shared.
+  // The IM identity still addresses friends and the existing local store.
+  const auto account = maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString();
+  sessionSync_->setConversationOwner({account, owner}, [window = QPointer<MainWindow>(this), account] {
+    return window && !window->accountDisconnectPending_ && !account.isEmpty() &&
+        window->maiChatAccountIdProvider_ && window->maiChatAccountIdProvider_() == account;
   });
   if (app_.acceptedFriendsReady()) sessionSync_->updateAcceptedFriends(app_.acceptedFriendIds());
   const QString accountRoot = accountAgentDirectory(owner);
@@ -5490,6 +5494,7 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
   };
   DesktopCodexBackend::Configuration config;
   config.account = owner;
+  config.cloudAccountId = maiChatAccountIdProvider_ ? maiChatAccountIdProvider_() : QString();
   config.sharedTools = sharedToolService();
   const QPointer<MainWindow> toolOwner(this);
   config.hostToolsOwnerValid = [toolOwner, owner] {

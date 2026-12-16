@@ -153,7 +153,7 @@ void sharedConnectorOverWss() {
     const auto ca = QByteArray::fromBase64(config["ca"].toString().toLatin1());
     QVERIFY(!ca.isEmpty() && !config["owner"].toString().isEmpty() && !config["phone"].toString().isEmpty());
 
-    HostCodexConnection host("owner-im");
+    HostCodexConnection host("owned");
     QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
     host.connectHost(qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE"), false);
     QTRY_VERIFY_WITH_TIMEOUT(!catalog.empty(), 10000);
@@ -184,7 +184,7 @@ void sharedConnectorOverWss() {
     };
     DesktopSessionSyncCoordinator sync(request(owner), [] { return nullptr; }, nullptr, "owned-desktop", "Desktop");
     DesktopSessionSyncCoordinator viewer(request(phone), [] { return nullptr; }, nullptr, "owned-phone", "Phone");
-    sync.setConversationOwner("owner-im", [] { return true; });
+    sync.setConversationOwner({"owned", "owner-im"}, [] { return true; });
     sync.start();
     owner.setDeviceHandler([&](const auto& devices) { sync.acceptDevices(devices); });
     owner.setInboxHandler([&](const auto& inbox) { sync.acceptInbox(inbox); });
@@ -216,14 +216,17 @@ void sharedConnectorOverWss() {
     QTRY_VERIFY_WITH_TIMEOUT(!sync.remoteDevices().isEmpty() && viewer.remoteSessions().size() == 1, 10000);
     const auto room = viewer.remoteSessions().first().toObject();
     QCOMPARE(room["id"].toString(), id);
+    // An IM route update alone does not change the account owning the grant.
+    sync.setConversationOwner({"owned", "updated-im-route"}, [] { return true; });
+    QVERIFY(sync.isShared(id));
+    sync.setConversationOwner({"owned", "owner-im"}, [] { return true; });
     const QString promptId = "8f51cc85-5d45-4683-91ab-51c5019a0101";
     const QString approvalId = "8f51cc85-5d45-4683-91ab-51c5019a0102";
     // The IM owner and the cloud account are distinct even for one login.
     DesktopVideoCircleAccess access;
     access.authBaseUrl = access.mediaBaseUrl = "https://127.0.0.1:" + QString::number(url.port());
     access.accountToken = config["owner"].toString();
-    access.accountId = "owned";
-    access.imUserId = "another-im-user";
+    access.accountId = "other-cloud";
     access.caPem = ca;
     access.proxyUrl = "";
     const bool imageOnly = config["imageOnly"].toBool();
@@ -242,7 +245,7 @@ void sharedConnectorOverWss() {
     };
     sync.setAttachmentAccessProvider([access] { return access; });
     rejectedInput("8f51cc85-5d45-4683-91ab-51c5019a0103");
-    access.imUserId = "owner-im";
+    access.accountId = "owned";
     sync.setAttachmentAccessProvider([snapshot = access]() mutable {
         const auto first = snapshot;
         snapshot.accountId = "switched-account";
@@ -323,7 +326,7 @@ void sharedConnectorOverWss() {
     AgentController friendController(AgentController::ModelConfig{}, {});
     DesktopSessionSyncCoordinator friendViewer(request(visitor), [&] { return &friendController; }, nullptr,
                                                 "visitor","Visitor");
-    friendViewer.setConversationOwner("visitor", [] { return true; });
+    friendViewer.setConversationOwner({"visitor", "visitor-im"}, [] { return true; });
     visitor.setInboxHandler([&](const QJsonArray& inbox) { friendViewer.acceptInbox(inbox); });
     friendViewer.start();
     friendViewer.connectionReady();
@@ -822,6 +825,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     config.hostToolsOwnerValid = [&] { return sameOwner.load(); };
     config.libraryPath = library;
     config.account = "owned-owner";
+    config.cloudAccountId = "owned-account";
     config.sharedTools = fixture.tools;
     config.credentials = std::make_shared<MaiCodexCredentialBridge>(
         12, [] { return "owned-host-key"; }, [](bool, const std::atomic<bool>& cancel) { return !cancel.load(); });
@@ -875,12 +879,12 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             done({{"login_session_id","owned-login"}}, {});
         }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
     receiver = &localSync;
-    HostCodexConnection external("owned-owner");
+    HostCodexConnection external("owned-account");
     QString newRoom;
     int starts = 0;
     if (connector) {
         connectorSync = &localSync;
-        localSync.setConversationOwner("owned-owner", [&] { return sameOwner.load(); });
+        localSync.setConversationOwner({"owned-account", "owned-owner"}, [&] { return sameOwner.load(); });
         localSync.setCodexBackend(backend.get());
         localSync.start();
         localSync.connectionReady();
@@ -1011,7 +1015,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             return id;
         };
         const auto start = [&] { return issue("session_lifecycle", {{"action", "session_create"}}); };
-        sync.setConversationOwner(backend->account(),[&]{return sameOwner.load();});
+        sync.setConversationOwner({backend->cloudAccountId(), backend->account()},[&]{return sameOwner.load();});
         sync.setCodexBackend(backend.get());
         sync.start();
         sync.connectionReady();
@@ -1037,7 +1041,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 ;
             QVERIFY(QFileInfo::exists(exe));
             qputenv("MAICHAT_HOST_SHELL_SAMPLE", "1");
-            HostCodexConnection host("owned-owner");
+            HostCodexConnection host("owned-account");
             QSignalSpy catalog(&host, &HostCodexConnection::catalogPage);
             host.connectHost(exe,false);
             qunsetenv("MAICHAT_HOST_SHELL_SAMPLE");
@@ -1058,9 +1062,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 localPages += std::holds_alternative<MaiConversationHistoryResult>(event.body);
             });
             QCOMPARE(listed.size(), 1);
-            sync.setConversationOwner("other-owner", [] { return true; });
+            sync.setConversationOwner({"other-account", "owned-owner"}, [] { return true; });
             QVERIFY(sync.shareConversation(session, "other").isEmpty());
-            sync.setConversationOwner("owned-owner", [&] { return sameOwner.load(); });
+            sync.setConversationOwner({"owned-account", "owned-owner"}, [&] { return sameOwner.load(); });
             const auto shared = sync.shareConversation(session, "Project");
             QVERIFY(shared.startsWith("hcx_") && shared != "host-thread");
             QVERIFY(!host.releaseIdleThread("host-thread"));
@@ -1237,7 +1241,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                 DesktopVideoCircleAccess access;
                 access.authBaseUrl = endpoint + "/auth";
                 access.mediaBaseUrl = endpoint;
-                access.accountId = "owned-owner";
+                access.accountId = "owned-account";
                 access.accountToken = "author-token";
                 access.caPem = ca.readAll();
                 access.proxyUrl = QStringLiteral("");

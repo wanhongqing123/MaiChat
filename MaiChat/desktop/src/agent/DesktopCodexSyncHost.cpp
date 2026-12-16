@@ -126,8 +126,8 @@ bool DesktopCodexSyncHost::valid() const {
     return sync_.connected_ && sync_.started_ && (ownerActive() || canShare());
 }
 bool DesktopCodexSyncHost::canShare() const {
-    return !sync_.conversationAccount_.isEmpty() && sync_.conversationCurrent_ && sync_.conversationCurrent_() &&
-        (!backend_ || backend_->account() == sync_.conversationAccount_);
+    return !sync_.conversationOwner_.cloudAccountId.isEmpty() && sync_.conversationCurrent_ && sync_.conversationCurrent_() &&
+        (!backend_ || backend_->cloudAccountId() == sync_.conversationOwner_.cloudAccountId);
 }
 bool DesktopCodexSyncHost::ownerActive() const {
     return backend_ && backend_->isReady() && backend_->runtime_->supportsSessionSync() &&
@@ -138,7 +138,7 @@ bool DesktopCodexSyncHost::ownerActive() const {
 // thread or pass a provider request through to the CLI.
 QString DesktopCodexSyncHost::share(const std::shared_ptr<MaiConversationSession>& session, const QString& name) {
     if (!valid() || !canShare() || !session ||
-        session->identity().accountId != sync_.conversationAccount_.toStdString() ||
+        session->identity().accountId != sync_.conversationOwner_.cloudAccountId.toStdString() ||
         session->identity().backendId != "host-codex" || session->identity().conversationId.empty())
         return {};
 
@@ -1113,8 +1113,8 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
             return relayCommand(id);
         // The viewer can only submit references to this room. Read verified
         // attachments off-thread and recheck login and grant before dispatch.
-        const auto access = sync_.attachmentAccessProvider_ ? sync_.attachmentAccessProvider_() : DesktopVideoCircleAccess{};
-        if (!access.isValid() || access.imUserId != sync_.conversationAccount_)
+        const auto access = sync_.conversationAttachmentAccess();
+        if (!access.isValid())
             return finish(id, failure(tr("无法读取会话图片")));
         using Images = std::vector<std::string>;
         auto* watcher = new QFutureWatcher<Images>(this);
@@ -1122,11 +1122,8 @@ void DesktopCodexSyncHost::dispatchCommand(const QString& id) {
             watcher->deleteLater();
             if (!pending_.contains(id)) return;
             auto images = watcher->future().takeResult();
-            // Re-read both identities after the asynchronous download. The
-            // cloud account ID is not the IM owner of the shared conversation.
-            const auto current = sync_.attachmentAccessProvider_ ? sync_.attachmentAccessProvider_() : DesktopVideoCircleAccess{};
-            if (!current.isValid() || current.accountId != account || current.imUserId != sync_.conversationAccount_ ||
-                !isShared(thread))
+            // A download may finish after a login change or revocation.
+            if (sync_.conversationAttachmentAccess().accountId != account || !isShared(thread))
                 return finish(id, failure(tr("账号或共享会话已变化")));
             if (images.empty())
                 return finish(id, failure(tr("连接器仅支持可读取的 PNG、JPEG、WebP 或 GIF 图片")));
@@ -1201,15 +1198,19 @@ void DesktopCodexSyncHost::resolveFiles(const QString& id, const QString& worksp
     if (!ownerActive() || !valid() || command.login.isEmpty() || command.login != sync_.localLoginSession_ ||
         !sync_.attachmentAccessProvider_ || workspace.isEmpty())
         return finish(id, failure(tr("附件空间不可用")));
-    const auto access = sync_.attachmentAccessProvider_();
-    if (access.accountId != backend_->account()) return finish(id, failure(tr("附件账号已变化")));
+    const auto access = sync_.conversationAttachmentAccess();
+    if (!access.isValid() || access.accountId != backend_->cloudAccountId())
+        return finish(id, failure(tr("附件账号已变化")));
     const auto room = sync_.localRoom(command.room);
     const auto refs = command.envelope.value("payload").toObject().value("attachments").toArray();
     auto* watcher = new QFutureWatcher<QPair<QJsonArray, QString>>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, account = access.accountId] {
         const auto result = watcher->result();
         watcher->deleteLater();
         if (!pending_.contains(id)) return;
+        if (!ownerActive() || sync_.conversationAttachmentAccess().accountId != account ||
+            backend_->cloudAccountId() != account)
+            return finish(id, failure(tr("附件账号已变化")));
         if (!result.second.isEmpty() || result.first.isEmpty())
             return finish(id, failure(tr("附件下载或校验失败，请重试")));
         pending_[id].attachments = result.first;
@@ -1230,13 +1231,14 @@ void DesktopCodexSyncHost::deleted(const QString& thread) {
     // Delete only after an explicit native deletion receipt. A catalog
     // omission or an interrupted refresh is never evidence of deletion.
     const auto room = sync_.localRoom(thread);
+    const auto account = backend_->cloudAccountId();
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/room-delete", "POST", {{"session_id", thread}},
-        [guard, room](const QJsonObject&, const QString& error) {
+        [guard, room, account](const QJsonObject&, const QString& error) {
             if (!error.isEmpty() || !guard || !guard->valid() || !guard->ownerActive() ||
                 guard->sync_.localLoginSession_ != room.login || !guard->sync_.attachmentAccessProvider_) return;
-            const auto access = guard->sync_.attachmentAccessProvider_();
-            if (!access.accountId.isEmpty() && access.accountId == guard->backend_->account())
+            const auto access = guard->sync_.conversationAttachmentAccess();
+            if (access.isValid() && access.accountId == account && guard->backend_->cloudAccountId() == account)
                 QThreadPool::globalInstance()->start([access, room] { DesktopSessionAttachments::cleanupRoom(access, room); });
         });
 }

@@ -2108,6 +2108,7 @@ void MainWindowLayoutTest::friendSessionsOpenFromTitleAndStaySeparate() {
             QFAIL("unexpected command");
         }, [&] { return &controller; }, nullptr, "viewer-device","Test");
     MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("cloud-fixture"); });
     receiver = &sync;
     window.setSessionSyncCoordinator(&sync);
     window.show();
@@ -2979,6 +2980,7 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     UiZoom::setFactor(qEnvironmentVariableIntValue("MAICHAT_CONNECTOR_ZOOM") == 150 ? 1.5 : 1.0);
     RemoteIMApplication app("connector-fixture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("cloud-fixture"); });
     window.resize(1160, 820);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -3458,6 +3460,7 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     });
     RemoteIMApplication app(owner, std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("cloud-fixture"); });
     window.setAccountModelCredentialAcquirer([](const QString&, const std::atomic<bool>&) { return false; });
     window.resize(1160, 820);
     window.show();
@@ -3886,6 +3889,7 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
     RemoteIMApplication app("group-fixture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("cloud-fixture"); });
     window.resize(UiZoom::s(1250), UiZoom::s(820));
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -6279,6 +6283,7 @@ void MainWindowLayoutTest::conversationHeaderNamesActions() {
 void MainWindowLayoutTest::codexFriendOpensOnlyCurrentDeviceRoom() {
     RemoteIMApplication app("connector-fixture", std::make_unique<FakeRemoteIMClient>());
     MainWindow window(app);
+    window.setMaiChatAccountIdProvider([] { return QStringLiteral("cloud-fixture"); });
     QJsonObject lastHistory;
     DesktopSessionSyncCoordinator sync(
         [&](const QString& path, const QByteArray&, const QJsonObject& body,

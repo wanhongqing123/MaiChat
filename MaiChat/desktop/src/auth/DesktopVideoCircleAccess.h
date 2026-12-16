@@ -16,9 +16,6 @@ struct DesktopVideoCircleAccess {
     QString signedUploadHostSuffix;
     QString proxyUrl;
     QString accountId;
-    // Same login snapshot. Connector sessions are owned by the IM identity,
-    // while media grants and cache directories use the cloud account ID.
-    QString imUserId;
 
     bool isValid() const {
         return !authBaseUrl.isEmpty() && !mediaBaseUrl.isEmpty() &&

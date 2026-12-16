@@ -220,7 +220,7 @@ public:
                                     {QStringLiteral("expires_in"), 900},
                                     {QStringLiteral("device_slot"), testPlatformName()},
                                     {QStringLiteral("user"),
-                                     QJsonObject{{QStringLiteral("id"), QStringLiteral("m-auth-test")},
+                                     QJsonObject{{QStringLiteral("id"), refreshAccount},
                                                  {QStringLiteral("nickname"), profileNickname},
                                                  {QStringLiteral("im_user_id"), QStringLiteral("im-auth-test")}}}};
                             } else {
@@ -429,6 +429,7 @@ public:
     QString passwordLoginAccount;
     bool passwordLoginAgeConfirmed = false;
     int refreshStatus = 200;
+    QString refreshAccount = QStringLiteral("m-auth-test");
     bool validRefreshToken = false;
     bool lastCredentialBearer = false;
     bool oversizeQrResponse = false;
@@ -495,6 +496,7 @@ private slots:
     void approvedQrShowsMainWindow();
     void rejectsMismatchedServerCredential();
     void refreshesShortLivedAccessToken();
+    void rejectsCloudAccountSwitchDuringRefresh();
     void retriesCredentialAfterAccessIsRejected();
     void showsDeniedAndExpiredStates();
     void distinguishesRevokedApprovalFromExplicitDenial();
@@ -961,6 +963,27 @@ void LoginDialogTest::rejectsMismatchedServerCredential() {
     dialog.start();
     QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("连接聊天服务失败"), 5000);
     QCOMPARE(accepted.size(), 0);
+    QVERIFY(!auth.imCredential().isValid());
+}
+
+void LoginDialogTest::rejectsCloudAccountSwitchDuringRefresh() {
+    FakeQrServer server;
+    DesktopAuthClient auth(nullptr, server.url(), false);
+    bool done = false, ok = false;
+    const auto complete = [&](bool success, const QString&) { ok = success; done = true; };
+    auth.adoptApprovedSession(server.approvedSession(), complete);
+    QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    QVERIFY(ok);
+    QCOMPARE(auth.maiChatAccountId(), QString("m-auth-test"));
+    // Keep the IM route unchanged but return another cloud identity on 401.
+    server.firstCredentialUnauthorized = true;
+    server.refreshAccount = QStringLiteral("other-cloud");
+    done = false;
+    auth.fetchImCredential(complete);
+    QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+    QCOMPARE(server.refreshCount, 1);
+    QVERIFY(!ok);
+    QVERIFY(auth.maiChatAccountId().isEmpty());
     QVERIFY(!auth.imCredential().isValid());
 }
 

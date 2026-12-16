@@ -53,7 +53,11 @@ public:
     void createLocalConnector(const QString& directory, ConnectorResult done);
     // Connection ownership is supplied by the signed-in host, never by
     // a remote client or by credentials for a particular model backend.
-    void setConversationOwner(const QString& account, std::function<bool()> current);
+    struct ConversationOwner {
+        QString cloudAccountId;
+        QString imUserId;  // Only for addressing IM peers, never an attachment grant.
+    };
+    void setConversationOwner(ConversationOwner owner, std::function<bool()> current);
     // Register connected host threads without claiming a writer or resuming them.
     QString shareConversation(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
     void unshareConversation(const QString& room);
@@ -143,7 +147,8 @@ private:
 
     friend class DesktopCodexSyncHost;
     std::unique_ptr<DesktopCodexSyncHost> codex_;
-    QString conversationAccount_;
+    ConversationOwner conversationOwner_;
+    DesktopVideoCircleAccess conversationAttachmentAccess() const;
     std::function<bool()> conversationCurrent_;
     bool connected_ = false;
     Requester requester_;

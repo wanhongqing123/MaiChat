@@ -205,7 +205,6 @@ bool DesktopAuthClient::adoptSession(const QJsonObject& body, QString* error) {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token = access;
         accountAccess_->accountId = accountId;
-        accountAccess_->imUserId = userId;
         accountAccess_->expiresAt = accessExpiresAt_.toSecsSinceEpoch();
     }
     if (!loggingOut_ && useSecureStore_ && !secureStore_.write(refreshToken_)) {
@@ -248,7 +247,6 @@ void DesktopAuthClient::clearLocalSession() {
         QMutexLocker lock(&accountAccess_->mutex);
         accountAccess_->token.clear();
         accountAccess_->accountId.clear();
-        accountAccess_->imUserId.clear();
         accountAccess_->expiresAt = 0;
     }
     refreshToken_.clear();
@@ -323,7 +321,6 @@ std::function<DesktopVideoCircleAccess()> DesktopAuthClient::videoCircleAccessPr
         access.mediaBaseUrl = mediaBase;
         access.accountToken = cache->token;
         access.accountId = cache->accountId;
-        access.imUserId = cache->imUserId;
         return access;
     };
 }
@@ -493,10 +490,11 @@ void DesktopAuthClient::refresh(Completion completion) {
         if (generation != accountGeneration_) {
             error = QStringLiteral("本次登录已变更");
         } else if (result.status == 200) {
-            const QString refreshedUserId = result.body.value(QStringLiteral("user"))
-                                                .toObject().value(QStringLiteral("im_user_id"))
-                                                .toString();
-            if (!userId_.isEmpty() && userId_ != refreshedUserId) {
+            // A refresh can restore an unbound login, but must never switch
+            // the active cloud account, even when the IM route is unchanged.
+            const auto user = result.body.value(QStringLiteral("user")).toObject();
+            if ((!accountId_.isEmpty() && accountId_ != user.value(QStringLiteral("id")).toString()) ||
+                (!userId_.isEmpty() && userId_ != user.value(QStringLiteral("im_user_id")).toString())) {
                 error = QStringLiteral("账号身份校验失败，请重新扫码登录");
                 invalidateSession(error);
             } else {

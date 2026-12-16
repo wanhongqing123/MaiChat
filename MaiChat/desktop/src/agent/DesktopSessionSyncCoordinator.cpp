@@ -299,19 +299,19 @@ void DesktopSessionSyncCoordinator::friendRequest(const QString& peer, QJsonObje
     // Do not send an unknown operation to an older Sync server: it would close
     // the entire device channel. A new login must advertise support again.
     if (!started_ || !connected_ || !friendSessionsAvailable_ || localLoginSession_.isEmpty() ||
-        peer.isEmpty() || peer == conversationAccount_ || !conversationCurrent_ || !conversationCurrent_())
+        peer.isEmpty() || peer == conversationOwner_.imUserId || !conversationCurrent_ || !conversationCurrent_())
         return done({}, tr("当前设备的好友会话服务尚未就绪"));
     if (body["action"] == "catalog" && recentCatalogs_.contains(peer))
         return done(recentCatalogs_.take(peer), {});
     body.insert("peer_im_id", peer);
     const auto epoch = publishEpoch_;
     const auto login = localLoginSession_;
-    const auto owner = conversationAccount_;
+    const auto owner = conversationOwner_.cloudAccountId;
     QPointer<DesktopSessionSyncCoordinator> guard(this);
     requester_("session-sync/friend-session", "POST", body,
                [guard, epoch, login, owner, done = std::move(done)](const QJsonObject& value, const QString& error) {
         if (!guard || epoch != guard->publishEpoch_ || login != guard->localLoginSession_ ||
-            owner != guard->conversationAccount_ || !guard->conversationCurrent_ || !guard->conversationCurrent_())
+            owner != guard->conversationOwner_.cloudAccountId || !guard->conversationCurrent_ || !guard->conversationCurrent_())
             return done({}, tr("账号或连接已变化"));
         done(value, error);
     });
@@ -610,15 +610,25 @@ DesktopSessionSyncHost* DesktopSessionSyncCoordinator::host() {
     return host_.get();
 }
 
-void DesktopSessionSyncCoordinator::setConversationOwner(const QString& account, std::function<bool()> current) {
-    if (account != conversationAccount_) {
-        if (codex_) codex_->revokeShares();
+DesktopVideoCircleAccess DesktopSessionSyncCoordinator::conversationAttachmentAccess() const {
+    // The media token and the session grant must belong to the same cloud
+    // account. Never infer that account from an IM ID or a local directory.
+    if (!attachmentAccessProvider_ || !conversationCurrent_ || !conversationCurrent_()) return {};
+    auto access = attachmentAccessProvider_();
+    if (!access.isValid() || access.accountId != conversationOwner_.cloudAccountId) return {};
+    return access;
+}
+
+void DesktopSessionSyncCoordinator::setConversationOwner(ConversationOwner owner, std::function<bool()> current) {
+    const bool changedAccount = owner.cloudAccountId != conversationOwner_.cloudAccountId;
+    if (changedAccount && codex_) codex_->revokeShares();
+    if (changedAccount || owner.imUserId != conversationOwner_.imUserId) {
         acceptedPeers_.reset();
         newPeers_.clear();
         recentCatalogs_.clear();
         ++friendsRevision_;
     }
-    conversationAccount_ = account;
+    conversationOwner_ = std::move(owner);
     conversationCurrent_ = std::move(current);
 }
 void DesktopSessionSyncCoordinator::createLocalConnector(const QString& directory, ConnectorResult done) {
@@ -632,9 +642,9 @@ void DesktopSessionSyncCoordinator::createLocalConnector(const QString& director
         !QDir::isAbsolutePath(path) || path.startsWith(':') || QDir(path).isRoot() || !QFileInfo(path).isDir())
         return done({}, tr("请选择这台电脑上已有的非根目录，使用绝对路径"));
     const QPointer<DesktopSessionSyncCoordinator> owner(this);
-    connectorCreate_(path, [owner, account = conversationAccount_, login = localLoginSession_,
+    connectorCreate_(path, [owner, account = conversationOwner_.cloudAccountId, login = localLoginSession_,
                             done = std::move(done)](const QString& room) {
-        if (!owner || owner->conversationAccount_ != account || owner->localLoginSession_ != login ||
+        if (!owner || owner->conversationOwner_.cloudAccountId != account || owner->localLoginSession_ != login ||
             !owner->connected_ || !owner->conversationCurrent_ || !owner->conversationCurrent_() ||
             !room.startsWith("hcx_") || !owner->isShared(room))
             return done({}, tr("未确认 Codex 会话创建结果，请先查看连接器列表"));
@@ -659,7 +669,7 @@ void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate ha
 
 void DesktopSessionSyncCoordinator::setCodexBackend(DesktopCodexBackend* backend) {
     if (codex_ && codex_->backend() == backend && backend) return;
-    if (backend && codex_ && !codex_->backend() && backend->account() == conversationAccount_) {
+    if (backend && codex_ && !codex_->backend() && backend->cloudAccountId() == conversationOwner_.cloudAccountId) {
         codex_->attach(*backend);
     } else {
         if (codex_) codex_->revokeShares();
