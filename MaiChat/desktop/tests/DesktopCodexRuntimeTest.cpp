@@ -396,6 +396,15 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     if (localEnvironment && helper.isEmpty()) QSKIP("Requires the real bundled owned executor helper");
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
     if (library.isEmpty()) QSKIP("Requires an explicitly prepared owned Codex native library");
+#ifdef Q_OS_WIN
+    // A packaged test exercises the actual engine and PowerShell, including
+    // the no-system-rg case. Only this test process sees the fixture paths.
+    const auto parentPath = qgetenv("PATH");
+    const auto tools = QDir(QCoreApplication::applicationDirPath()).filePath("connector/codex-path");
+    const bool checkRg = requestApproval && (QFileInfo::exists(tools + "/rg.exe") ||
+                                              qEnvironmentVariableIsSet("MAICHAT_CODEX_TEST_BUNDLED_RG"));
+    if (checkRg) QVERIFY(QFileInfo(tools + "/rg.exe").isExecutable());
+#endif
     auto loading = QtConcurrent::run([library] {
         Loaded result;
         result.module = DesktopCodexModule::load(library, &result.error);
@@ -447,7 +456,17 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         }
         if (requestApproval && index == 0) {
 #ifdef Q_OS_WIN
-            const auto command = QStringLiteral("Write-Output 'Owned approved execution'");
+            auto command = QStringLiteral("Write-Output 'Owned approved execution'");
+            if (checkRg) {
+                const auto dir = QDir::toNativeSeparators(tools).replace("'", "''");
+                command = QStringLiteral(
+                    "$dir = '%1'; "
+                    "if (($env:Path -split ';')[0] -ne $dir) { throw 'path order' }; "
+                    "if ((Get-Command rg.exe -CommandType Application).Source -ne (Join-Path $dir 'rg.exe')) "
+                    "{ throw 'unexpected ripgrep' }; "
+                    "rg --version; if ($LASTEXITCODE -ne 0) { throw 'rg failed' }; "
+                    "Write-Output 'Owned approved execution'").arg(dir);
+            }
 #else
             const auto command = QStringLiteral("printf 'Owned approved execution'");
 #endif
@@ -806,6 +825,12 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
         QTRY_COMPARE_WITH_TIMEOUT(toolPages.size(), std::size_t(1), 5000);
         QCOMPARE(toolPages.front().messageId, originalTool.id);
         QVERIFY(toolPages.front().text.find("Owned approved execution") != std::string::npos);
+#ifdef Q_OS_WIN
+        if (checkRg) {
+            QVERIFY(toolPages.front().text.find("ripgrep ") != std::string::npos);
+            QCOMPARE(qgetenv("PATH"), parentPath);
+        }
+#endif
         QCOMPARE(modelRequests.load(), 2);
         auto* card = approvalUi->findChild<RemoteIMToolCardWidget*>();
         QVERIFY(card);
