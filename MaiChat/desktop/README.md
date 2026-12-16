@@ -261,3 +261,12 @@ travel together in the portable ZIP and installer. Both the build and
 staging checks require the bundled executable to print exactly
 `codex-cli 0.177.4` for `--version`. To update the release, refresh the pin
 and verify the workspace lockfile diff before building the new version.
+
+After the Windows app build, run
+`ctest --test-dir build -R ^windows_codex_connector_runtime$ --output-on-failure`.
+To check a staged installer payload or unpacked ZIP, run
+`python -B tests/check_codex_connector_runtime.py <app-dir>/connector/codex.exe`.
+The test uses a temporary file-based login profile and a system-only Windows
+PATH. It checks the version, signed-out status, the same stdio handshake as
+the connector, `account/read` and an empty thread list. It never signs in or
+submits a prompt. A subscription still requires a separate signed-in test.

@@ -23,3 +23,9 @@ add_custom_command(TARGET maichat POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:maichat>/connector"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_connector_files} "$<TARGET_FILE_DIR:maichat>/connector"
   VERBATIM)
+
+# Probe the deployed executable using an empty account profile. This runs
+# separately from the build, without contacting a model or prompting a user.
+add_test(NAME windows_codex_connector_runtime
+  COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_codex_connector_runtime.py"
+          "$<TARGET_FILE_DIR:maichat>/connector/codex.exe")
