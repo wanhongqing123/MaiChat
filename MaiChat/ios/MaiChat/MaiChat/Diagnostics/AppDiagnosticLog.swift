@@ -11,6 +11,8 @@ final class AppDiagnosticLog: DiagnosticLogSink {
     static let shared = AppDiagnosticLog()
 
     enum InteractionMetric: String, CaseIterable {
+        case creatorTabSelection = "creator-tab-selection"
+        case creatorContentReady = "creator-content-ready"
         case composerEdit = "composer-edit"
         case composerTextMutation = "composer-text-mutation"
         case composerUpdate = "composer-update"
@@ -36,6 +38,7 @@ final class AppDiagnosticLog: DiagnosticLogSink {
     private var interactionTimings: [InteractionMetric: DiagnosticTimingAccumulator] = [:]
     private var performanceTimer: Timer?
     private var performanceObservers: [NSObjectProtocol] = []
+    private var creatorTap: TimeInterval?
     private var lastHeartbeatUptime: TimeInterval?
     private var lastPerformanceFlushUptime: TimeInterval = 0
     private var lastDelayLogUptime: TimeInterval = 0
@@ -198,9 +201,26 @@ final class AppDiagnosticLog: DiagnosticLogSink {
         guard accountTag != performanceAccountTag else { return }
         flushInteractionTimings()
         interactionTimings.removeAll()
+        cancelCreatorTiming()
         performanceAccountTag = accountTag
         droppedAccountEntries = 0
         lastHeartbeatUptime = nil
+    }
+
+    // Only durations are aggregated. The selection and data-ready callbacks
+    // can arrive in either order on a warm tab. Neither measures GPU display.
+    func beginCreatorTiming() { creatorTap = ProcessInfo.processInfo.systemUptime }
+    func cancelCreatorTiming() { creatorTap = nil }
+    func creatorTabSelected() { recordCreatorTiming(.creatorTabSelection) }
+    func creatorContentReady() { recordCreatorTiming(.creatorContentReady) }
+
+    private func recordCreatorTiming(_ metric: InteractionMetric) {
+        guard let start = creatorTap else { return }
+        let end = ProcessInfo.processInfo.systemUptime
+        recordDuration(metric, since: start, until: end)
+        #if DEBUG
+        NSLog("[CreatorTiming] %@ ms=%.1f", metric.rawValue, (end - start) * 1000)
+        #endif
     }
 
     func recordDuration(

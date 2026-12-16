@@ -497,6 +497,14 @@ private struct AppBarsLayoutUITestRoot: View {
             .background(OwnedSceneOrientationFixture())
             #endif
             .safeAreaInset(edge: .top, spacing: 0) {
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--creator-pending-tab-test") {
+                    Button("完成首屏加载") {
+                        AIAssistantModel.shared.ready = true
+                        AIAssistantModel.shared.historyLoaded = true
+                    }.accessibilityIdentifier("creator-test-finish-load")
+                }
+                #endif
                 if ProcessInfo.processInfo.arguments.contains("--common-message-audio-tabs-ui-test") {
                     Text("Native tab audio").font(.caption2).accessibilityIdentifier("owned-main-tab-audio-state")
                         .accessibilityValue("\(nativeAudio.isPlaying)|\(nativeAudio.position)|\(AIAssistantModel.shared.messagePresentationPageIsActive)")
@@ -726,6 +734,11 @@ private struct AppBarsLayoutUITestRoot: View {
                     AIAssistantModel.shared.installDrawerFontUITestFixture()
                 }
                 AIAssistantModel.shared.historyLoaded = true
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--creator-pending-tab-test") {
+                    AIAssistantModel.shared.holdCreatorFirstPageForUITest()
+                }
+                #endif
             }
     }
 }

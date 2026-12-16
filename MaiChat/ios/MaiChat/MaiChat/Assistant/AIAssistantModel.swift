@@ -2593,7 +2593,7 @@ final class AIAssistantModel: ObservableObject {
     private var lastRemotePresence = Date.distantPast
     private var transientErrorTask: Task<Void, Never>?
     private var lastBackendError = ""
-    private var initialPreparation: Task<Void, Never>?
+    @Published private var initialPreparation: Task<Void, Never>?
     private var hostStartup: Task<Void, Never>?
     private var appearingTask: Task<Void, Never>?
     private var pendingInitialPage: (session: String, newestID: String)?
@@ -2831,6 +2831,19 @@ final class AIAssistantModel: ObservableObject {
     // DebugSupport 通过这一小型边界设置隔离状态，正式状态的 setter 继续保持私有。
     let uiTestSupport = AIAssistantModelUITestSupport()
     #if targetEnvironment(simulator)
+    // Hold the same preparation task that account startup normally starts.
+    // The isolated simulator supplies its own history, without account I/O.
+    func holdCreatorFirstPageForUITest() {
+        ready = false
+        historyLoaded = false
+        initialPreparation = Task { @MainActor [weak self] in
+            for _ in 0..<300 {
+                guard !Task.isCancelled, self?.historyLoaded == false else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
     func publishSessionModelUITestState(_ data: Data) async throws {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test") else { return }
         let state = try JSONDecoder().decode(AIResponse.self, from: data)
@@ -2973,6 +2986,12 @@ final class AIAssistantModel: ObservableObject {
             self.error = ""
             self.transientErrorTask = nil
         }
+    }
+
+    // Opening the backend can finish before the session and draft are
+    // restored. Keep the composer disabled until its target is known.
+    var preparingFirstPage: Bool {
+        !ready || (!historyLoaded && initialPreparation != nil && messages.isEmpty && selectedRemote == nil)
     }
 
     func prepareFirstPage() async {

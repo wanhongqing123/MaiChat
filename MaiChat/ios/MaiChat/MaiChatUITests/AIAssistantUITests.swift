@@ -246,6 +246,90 @@ final class AIAssistantUITests: XCTestCase {
         after.name = "common-code-after-horizontal"; after.lifetime = .keepAlways; add(after)
     }
 
+    @MainActor func testCreatorTabAcceptsOneTapAcrossItsBarCell() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 10))
+        // Use physical offsets from the icon. The tab bar extends above and
+        // below the former 44-point button, including on a retained return.
+        for offset in [-27, 0, 26] {
+            let tab = app.buttons["创作中心"].firstMatch
+            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: 0, dy: offset)).tap()
+            XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 3), "图标中心偏移 \(offset) 点")
+            XCTAssertTrue((app.buttons["创作中心"].firstMatch.value as? String)?.contains("已选择") == true)
+            app.buttons["消息"].firstMatch.tap()
+            XCTAssertTrue((app.buttons["消息"].firstMatch.value as? String)?.contains("已选择") == true)
+            XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "创作中心")).count, 1)
+        }
+    }
+
+    @MainActor func testCreatorTabSingleTapAfterBackgroundRetainsDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let tab = app.buttons["创作中心"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
+        let editor = app.textViews["ai-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("owned draft")
+        app.buttons["消息"].tap()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.tap()
+        XCTAssertTrue((tab.value as? String)?.contains("已选择") == true)
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "owned draft")
+    }
+
+    @MainActor func testCreatorTabRespondsWhileFirstPageIsPending() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--app-bars-layout-ui-test", "--creator-pending-tab-test",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        func tab(_ label: String) -> XCUIElement {
+            let candidates = app.buttons.matching(NSPredicate(format: "label == %@", label))
+            return candidates.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? candidates.firstMatch
+        }
+        func selected(_ label: String) -> Bool {
+            (tab(label).value as? String)?.contains("已选择") == true
+        }
+        let finish = app.buttons["creator-test-finish-load"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 10))
+        XCTAssertTrue(tab("创作中心").waitForExistence(timeout: 8))
+        tab("创作中心").tap()
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "first-tap-pending"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertTrue(selected("创作中心"), "首屏未返回时也应一次点亮创作中心")
+        XCTAssertTrue(app.descendants(matching: .any)["ai-creator-preparing"].exists)
+        tab("消息").tap()
+        XCTAssertTrue(selected("消息"))
+        finish.tap()
+        XCTAssertTrue(selected("消息"), "后台准备完成后不能抢回当前页面")
+        for destination in ["我的", "好友列表", "消息"] {
+            tab("创作中心").tap()
+            XCTAssertTrue(selected("创作中心"))
+            XCTAssertTrue(app.textViews["ai-composer"].waitForExistence(timeout: 5))
+            tab(destination).tap()
+            XCTAssertTrue(selected(destination))
+        }
+    }
+
     @MainActor func testRetainedCreatorMainTabPausesAudioAndKeepsCodePosition() {
         continueAfterFailure = false
         let app = XCUIApplication()

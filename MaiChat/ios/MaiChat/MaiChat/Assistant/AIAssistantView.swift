@@ -197,8 +197,9 @@ struct AIAssistantView: View {
                 VStack(spacing: 0) {
                     // 首次准备期间显示明确进度；已有会话的刷新继续展示旧消息，
                     // 待读取完成后才在相同容器内更新可见页。
-                    if !model.ready {
+                    if model.preparingFirstPage {
                         ProgressView("正在打开创作中心")
+                            .accessibilityIdentifier("ai-creator-preparing")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         if let pending = model.pendingRemoteSelection {
@@ -271,7 +272,7 @@ struct AIAssistantView: View {
                     AIComposer(
                         model: model,
                         snapshot: AIComposerSnapshot(
-                            ready: model.ready,
+                            ready: model.ready && !model.preparingFirstPage,
                             busy: model.busy,
                             isSubmitting: model.isSubmitting,
                             uploadStatus: model.remoteUploadStatus,
@@ -302,7 +303,14 @@ struct AIAssistantView: View {
                 .background(AppAppearance.page, ignoresSafeAreaEdges: [])
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let bottomBar { bottomBar }
+                if let bottomBar {
+                    if isActive { bottomBar }
+                    else {
+                        // Preserve the retained page's viewport without keeping
+                        // a second set of accessible navigation buttons alive.
+                        Color.clear.frame(height: RemoteIMBarMetrics.tabHeight).allowsHitTesting(false)
+                    }
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if showActions {
@@ -490,6 +498,9 @@ struct AIAssistantView: View {
         } message: {
             Text("删除“\(remoteDeleteTarget?.displayTitle ?? "对话")”及其中的聊天记录？此操作无法撤销。")
         }
+        .onChange(of: isActive && model.historyLoaded) { ready in
+            if ready { AppDiagnosticLog.shared.creatorContentReady() }
+        }
         .task(id: isActive) {
             guard isActive && !usesStandaloneUITestFixture else { return }
             await videoCircle.probe()
@@ -497,6 +508,7 @@ struct AIAssistantView: View {
             await cloudDrive.probe()
         }
         .onAppear {
+            if isActive && model.historyLoaded { AppDiagnosticLog.shared.creatorContentReady() }
             model.setMessagePresentationPageActive(isActive)
             browser.setPageVisible(isActive)
             logAIHistoryEvent("page-appeared session=\(model.selected) active=\(isActive)")
@@ -1347,7 +1359,7 @@ private struct AIAssistantMessageList: View {
                     .background(alignment: .bottom) {
                         MessageScrollPositionReader(
                             restoreInitialScrollableHistory: isActive && followsLatest &&
-                                !model.visibleMessages.isEmpty,
+                                !displayedMessages.isEmpty,
                             allowsBottomFollowing: isActive && followsLatest &&
                                 !displayedMessages.isEmpty,
                             bottomCorrectionRequest: bottomCorrectionRequest,
@@ -1426,7 +1438,7 @@ private struct AIAssistantMessageList: View {
                     // 只在跟随最新时校正底部；阅读历史中的入口不改变原来的滚动意图。
                     bottomCorrectionRequest += 1
                 }
-                .onChange(of: model.visibleMessages.last?.displayIdentity) { latestID in
+                .onChange(of: displayedMessages.last?.displayIdentity) { latestID in
                     guard isActive, followsLatest, !loadingEarlier,
                           let latestID else { return }
                     // 新的用户或助手消息在当前页完成布局后再定位；
