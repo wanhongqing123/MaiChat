@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
+#include <QSplitterHandle>
 #include <QTemporaryDir>
 #include <QTextEdit>
 #include <QtTest>
@@ -169,7 +170,8 @@ void RemoteComposerAttachmentTest::clearedImagesDoNotReappear() {
     RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
     setup(panel, sent);
     auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
-    QVERIFY(editor);
+    QVERIFY(editor && QTest::qWaitForWindowExposed(&panel));
+    const int originalHeight = editor->height();
     QImage image(30, 20, QImage::Format_RGBA8888);
     image.fill(Qt::red);
     QMimeData mime;
@@ -177,12 +179,29 @@ void RemoteComposerAttachmentTest::clearedImagesDoNotReappear() {
     drop(editor, mime);
     auto *send = panel.findChild<QPushButton *>("remoteAgentSendButton");
     QVERIFY(send && send->isEnabled());
-    QPushButton *clear = nullptr;
-    for (auto *button : panel.findChildren<QPushButton *>())
-      if (button->text() == QStringLiteral("清除附件"))
-        clear = button;
-    QVERIFY(clear && clear->isVisibleTo(&panel));
+    // The thumbnail owns its remove action. Showing and removing it must
+    // leave both the chosen editor height and the top border drag area usable.
+    auto *clear = panel.findChild<QPushButton *>("removeDraftImage");
+    QTRY_VERIFY(clear && clear->isVisibleTo(&panel));
+    QCoreApplication::processEvents();
+    QCOMPARE(editor->height(), originalHeight);
+    auto *split = panel.findChild<QSplitter *>("remoteAgentMessageComposerSplitter");
+    QVERIFY(split);
+    auto *handle = split->handle(1);
+    const auto edge = editor->mapTo(split, QPoint(editor->width() / 2, 0));
+    QCOMPARE(split->childAt(edge), handle);
+    QTest::mousePress(handle, Qt::LeftButton, {}, handle->rect().center());
+    const auto target = handle->rect().center() - QPoint(0, 80);
+    QMouseEvent drag(QEvent::MouseMove, QPointF(target), QPointF(handle->mapToGlobal(target)),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(handle, &drag);
+    QTest::mouseRelease(handle, Qt::LeftButton, {}, handle->rect().center());
+    QCoreApplication::processEvents();
+    const int resizedHeight = editor->height();
+    QVERIFY(resizedHeight > originalHeight + 60);
     QTest::mouseClick(clear, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QCOMPARE(editor->height(), resizedHeight);
     QVERIFY(!send->isEnabled());
   }
   RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));

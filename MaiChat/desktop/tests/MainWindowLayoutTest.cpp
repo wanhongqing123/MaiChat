@@ -4017,6 +4017,52 @@ void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
     QVERIFY(editor->toPlainText().isEmpty());
     editor->setPlainText("检查最近的提交");
     if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".groups.png"));
+    // Drag at the actual upper edge in a Windows connector room, not by setting
+    // splitter sizes. An editor with a fixed height cannot pass either direction.
+    auto* split = panel->findChild<QSplitter*>("remoteAgentMessageComposerSplitter");
+    QVERIFY(split && split->orientation() == Qt::Vertical && split->count() == 2);
+    auto* handle = split->handle(1);
+    auto* transcript = panel->findChild<MarkdownView*>();
+    QVERIFY(handle && handle->isVisible() && transcript);
+    auto* history = new QWidget;
+    history->setFixedHeight(window.height() * 2);
+    transcript->addWidget("resize-history", history);
+    transcript->scrollToBottom();
+    QCoreApplication::processEvents();
+    auto* scroll = transcript->verticalScrollBar();
+    QTRY_VERIFY(scroll->maximum() > 0 && transcript->isAtBottom());
+    const auto drag = [&](int distance) {
+        const auto start = editor->mapToGlobal(QPoint(editor->width() / 2, 0));
+        QCOMPARE(split->childAt(split->mapFromGlobal(start)), handle);
+        QTest::mousePress(handle, Qt::LeftButton, {}, handle->mapFromGlobal(start));
+        const QPoint target = start + QPoint(0, distance);
+        QMouseEvent move(QEvent::MouseMove, QPointF(handle->mapFromGlobal(target)), QPointF(target),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(handle, &move);
+        QTest::mouseRelease(handle, Qt::LeftButton, {}, handle->mapFromGlobal(target));
+        QCoreApplication::processEvents();
+    };
+    const auto initial = editor->height();
+    drag(-UiZoom::s(110));
+    QVERIFY(editor->height() >= initial + UiZoom::s(90));
+    QVERIFY(transcript->isAtBottom());
+    QCOMPARE(editor->toPlainText(), QString("检查最近的提交"));
+    QVERIFY(commands->isVisible() && editor->rect().contains(commands->geometry()));
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".expanded.png"));
+    scroll->setValue(scroll->maximum() / 2);
+    const auto offset = scroll->value();
+    drag(UiZoom::s(110));
+    // A thin Qt handle overlaps each neighbour by 2 px. Two grabs may
+    // accumulate that much offset on each drag, regardless of UI zoom.
+    const int grabAllowance = handle->height() - split->handleWidth();
+    QVERIFY(qAbs(editor->height() - initial) <= grabAllowance);
+    QCOMPARE(scroll->value(), offset);
+    QCOMPARE(editor->toPlainText(), QString("检查最近的提交"));
+    transcript->removeItem("resize-history");
+    drag(UiZoom::s(400));
+    QVERIFY(editor->height() >= UiZoom::s(96) && editor->height() < initial);
+    QVERIFY(transcript->isVisible() && editor->isVisible());
+    QCOMPARE(editor->toPlainText(), QString("检查最近的提交"));
     click(pc, true);
     auto* dialog = tree->findChild<QDialog*>("remoteCodexDialog");
     QVERIFY(dialog && dialog->isVisible());

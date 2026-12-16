@@ -68,6 +68,7 @@
 #include "ui/ConnectorCommandButton.h"
 #include "ui/ConversationActivityLine.h"
 #include "ui/CreatorSurface.h"
+#include "ui/ComposerResizeSplitter.h"
 #include "ui/UiZoom.h"
 #include "ui/DesktopRasterImage.h"
 #include "agent/DesktopSessionAttachments.h"
@@ -759,7 +760,14 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         }
     });
 
-    runtime_->view = new MarkdownView(this);
+    // Remote Agent and connector rooms share the same resize surface as local
+    // conversations. Keep the toolbar outside it and leave room for history.
+    auto* transcript = new QWidget(this);
+    auto* column = new QVBoxLayout(transcript);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    runtime_->view = new MarkdownView(transcript);
+    runtime_->view->setMinimumHeight(UiZoom::s(96));
     ConversationMessageView::bindTimelineDividers(*runtime_->view);
     runtime_->view->viewport()->installEventFilter(this);
     auto* historyBar = runtime_->view->verticalScrollBar();
@@ -778,23 +786,30 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     MarkdownTheme conversationTheme = MarkdownTheme::standard(UiZoom::markdownScale(), UiZoom::fontFamilies().first());
     conversationTheme.viewMargin = ConversationMessageView::timelineHorizontalInset();
     runtime_->view->setTheme(conversationTheme);
-    layout->addWidget(runtime_->view, 1);
-    runtime_->requests = new QWidget(this);
+    column->addWidget(runtime_->view, 1);
+    runtime_->requests = new QWidget(transcript);
     runtime_->requestsLayout = new QVBoxLayout(runtime_->requests);
     runtime_->requestsLayout->setContentsMargins(UiZoom::s(16), 0, UiZoom::s(16), 0);
     runtime_->requests->hide();
-    layout->addWidget(runtime_->requests);
-    runtime_->status = new QLabel(this);
+    column->addWidget(runtime_->requests);
+    runtime_->status = new QLabel(transcript);
     runtime_->status->setObjectName(QStringLiteral("remoteAgentStatus"));
     runtime_->status->setWordWrap(true);
     runtime_->status->setContentsMargins(UiZoom::s(16), UiZoom::s(6), UiZoom::s(16), UiZoom::s(6));
     runtime_->status->hide();
-    layout->addWidget(runtime_->status);
+    column->addWidget(runtime_->status);
+    // Keep the handle adjacent to the editor even while a quote or thumbnail
+    // is visible. Adding an attachment must not consume the chosen typing height.
+    auto* draftRows = new QVBoxLayout;
+    draftRows->setContentsMargins(UiZoom::s(12), 0, UiZoom::s(12), 0);
+    column->addLayout(draftRows);
     auto* composer = new QWidget(this);
     composer->setObjectName(QStringLiteral("remoteAgentComposerPanel"));
     auto* composerLayout = new QVBoxLayout(composer);
-    composerLayout->setContentsMargins(UiZoom::s(12), UiZoom::s(2), UiZoom::s(12), UiZoom::s(8));
-    runtime_->quoteStrip = new QWidget(composer);
+    // Qt extends a thin splitter handle into both neighbours. Leave the top
+    // margin at zero so the painted editor border is itself a drag target.
+    composerLayout->setContentsMargins(UiZoom::s(12), 0, UiZoom::s(12), UiZoom::s(8));
+    runtime_->quoteStrip = new QWidget(transcript);
     runtime_->quoteStrip->setObjectName(QStringLiteral("remoteAgentQuoteStrip"));
     UiZoom::setStyle(runtime_->quoteStrip, QStringLiteral(
         "QWidget#remoteAgentQuoteStrip{background:#f5f5f5;border-left:3px solid #d4d4d4;border-radius:6px;}"));
@@ -815,19 +830,13 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         "QPushButton:hover{background:#ededed;}"));
     connect(cancelReply, &QPushButton::clicked, this, &RemoteAgentPanel::clearReply);
     runtime_->quoteStrip->hide();
-    composerLayout->addWidget(runtime_->quoteStrip);
+    draftRows->addWidget(runtime_->quoteStrip);
     runtime_->editor = new RemotePromptEdit(composer);
     runtime_->editor->setObjectName(QStringLiteral("remoteAgentComposer"));
     runtime_->editor->setAcceptRichText(false);
+    CreatorSurface::editor(runtime_->editor);
     runtime_->editor->setPlaceholderText(QStringLiteral("向所属设备发送消息…"));
-    runtime_->editor->setFixedHeight(UiZoom::s(136));
-    UiPalette::setStyleSheet(runtime_->editor,
-        UiZoom::scaleQss(QStringLiteral("QTextEdit#remoteAgentComposer{border:1px solid #d4d4d4;border-radius:14px;"
-                                        "background:#ffffff;color:#171717;padding:10px 52px 10px 13px;}"
-                                        "QTextEdit#remoteAgentComposer:focus{border-color:#b3b3b3;}")));
-    QFont editorFont = runtime_->editor->font();
-    editorFont.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Body));
-    UiZoom::setFont(runtime_->editor, UiZoom::TextRole::Body, editorFont);
+    composer->setMinimumHeight(UiZoom::s(112));
     runtime_->editor->setMimeHandler([this](const QMimeData* mime) { return insertComposerMimeData(mime); });
     runtime_->editor->submit = [this] { sendOrStop(); };
     // IM-style terminal button; do not tie paste/drop to a visible picker.
@@ -874,8 +883,8 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         persistOutbox();
         updateControls();
     });
-    runtime_->attachmentStrip = new DraftAttachmentStrip(composer);
-    composerLayout->addWidget(runtime_->attachmentStrip);
+    runtime_->attachmentStrip = new DraftAttachmentStrip(transcript);
+    draftRows->addWidget(runtime_->attachmentStrip);
     composerLayout->addWidget(runtime_->editor, 1);
     runtime_->recover = new QPushButton(QStringLiteral("\u53d6\u56de\u5f85\u53d1\u8349\u7a3f"), composer);
     runtime_->recover->setObjectName(QStringLiteral("remoteAgentRecoverDraftButton"));
@@ -888,7 +897,9 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->send->setFixedSize(UiZoom::s(36), UiZoom::s(36));
     runtime_->send->setIconSize(QSize(UiZoom::s(18), UiZoom::s(18)));
     runtime_->editor->setCornerAction(runtime_->send);
-    layout->addWidget(composer);
+    auto* splitter = CreatorSurface::splitter(this, transcript, composer);
+    splitter->setObjectName(QStringLiteral("remoteAgentMessageComposerSplitter"));
+    layout->addWidget(splitter, 1);
     connect(runtime_->send, &QPushButton::clicked, this, [this] { sendOrStop(); });
     connect(runtime_->editor, &QTextEdit::textChanged, this, [this] {
         if (!runtime_->restoringDraft && !runtime_->session.isEmpty())
