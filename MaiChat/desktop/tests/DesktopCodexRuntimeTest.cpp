@@ -459,10 +459,13 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             auto command = QStringLiteral("Write-Output 'Owned approved execution'");
             if (checkRg) {
                 const auto dir = QDir::toNativeSeparators(tools).replace("'", "''");
+                // With -CommandType, PowerShell can enumerate every matching
+                // application. Only the first path wins command resolution.
                 command = QStringLiteral(
                     "$dir = '%1'; "
                     "if (($env:Path -split ';')[0] -ne $dir) { throw 'path order' }; "
-                    "if ((Get-Command rg.exe -CommandType Application).Source -ne (Join-Path $dir 'rg.exe')) "
+                    "if ((Get-Command rg.exe -CommandType Application | Select-Object -First 1).Source "
+                    "-ne (Join-Path $dir 'rg.exe')) "
                     "{ throw 'unexpected ripgrep' }; "
                     "rg --version; if ($LASTEXITCODE -ne 0) { throw 'rg failed' }; "
                     "Write-Output 'Owned approved execution'").arg(dir);
