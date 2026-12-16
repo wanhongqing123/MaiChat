@@ -20,7 +20,11 @@ def check(codex):
         temp = root / "tmp"
         temp.mkdir()
         # Do not read any system keyring or accidentally initiate device login.
-        (home / "config.toml").write_text('cli_auth_credentials_store = "file"\n', encoding="utf-8")
+        # The default plugin catalog can start a Git fetch that outlives
+        # stdio and keeps this disposable profile locked on Windows. Disable
+        # it only for the probe, without touching the installed CLI's settings.
+        (home / "config.toml").write_text(
+            'cli_auth_credentials_store = "file"\n[features]\nplugins = false\n', encoding="utf-8")
         env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
         env.update(HOME=str(root), USERPROFILE=str(root), CODEX_HOME=str(home),
                    TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp), USER="fixture")
