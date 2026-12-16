@@ -102,6 +102,7 @@ void DesktopCodexConversationSource::requestLiveControls() {
         publish(MaiConversationPermissionState{{}, std::nullopt});
 }
 void DesktopCodexConversationSource::close() {
+    tasksChanged_ = {};
     imageRequest_.clear();
     Q_ASSERT(thread() == QThread::currentThread());
     ++activation_;

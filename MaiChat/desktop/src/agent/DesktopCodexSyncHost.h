@@ -29,6 +29,7 @@ public:
     void publishPresence();
     void disconnected();
     using Receipt = std::function<void(const QJsonObject&)>;
+    void manageSessionTasks(const QString& thread, const QJsonObject& request, Receipt done);
     // Only the coordinator may attach a callback, after a single-use claim.
     void handle(const QJsonObject& envelope, Receipt receipt = {});
     QString share(const std::shared_ptr<MaiConversationSession>& session, const QString& title);

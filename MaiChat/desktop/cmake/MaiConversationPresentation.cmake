@@ -19,6 +19,12 @@ add_library(maichat_conversation_presentation STATIC
   src/ui/ConversationProtocolPresentation.cpp
   src/ui/ConversationSourceView.h
   src/ui/ConversationSourceView.cpp
+  src/ui/ConversationTaskSource.h
+  # The task list is a Qt presentation driven by a bound request callback.
+  # Both local and remote headers use it without linking an Agent controller.
+  src/agent/AgentTaskButton.h
+  src/agent/AgentSessionTaskDialog.h
+  src/agent/AgentSessionTaskDialog.cpp
   src/ui/DraftAttachmentStrip.h
   src/ui/ConversationMessageActions.h
   src/ui/ConversationMessageActions.cpp

@@ -13,6 +13,8 @@
 #include <QCache>
 #include "MaiSessionSchedule.h"
 
+class DesktopCodexSyncHost;
+
 // Account/model owner for the original in-process Codex engine. Views borrow
 // sources; changing transcript visibility never stops this owner. Configuration
 // and credentials are supplied by the existing host account/model service.
@@ -68,6 +70,8 @@ signals:
     void sessionActionFailed(const QString& code);
     void readyChanged(bool ready);
     void sessionsChanged();
+    // Empty thread means the account's task store just became available.
+    void sessionTasksChanged(const QString& thread);
     void sessionCleared(const QString& thread);
     void sessionDeleted(const QString& thread);
     void sessionReady(const QString& originalThreadId);
@@ -120,6 +124,7 @@ private:
     };
     std::map<QString, std::shared_ptr<ToolJob>> toolJobs_;
     std::shared_ptr<MaiSessionScheduleStore> scheduleStore_;
+    QPointer<DesktopCodexSyncHost> taskHost_;
     QHash<QString, QString> turns_, deferredWorkspaces_;
     QCache<QString, QJsonObject> outcomes_{128}, acceptedInputs_{256};
     QHash<QString, QString> pendingInputs_;

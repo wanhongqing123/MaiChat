@@ -8,6 +8,8 @@
 #include "ui/ConversationSourceView.h"
 #include "ui/ConversationMessageView.h"
 #include <QPushButton>
+#include <QListWidget>
+#include <QDialog>
 #include <QProcess>
 #include "MaiChatTools/MaiChatHostTools.h"
 #include "MaiCloudDriveTools.h"
@@ -1425,11 +1427,16 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     MaiConversationScope scope{{"codex", "owned-owner", thread.toStdString()}, 1};
     std::unique_ptr<ConversationSourceView> panel;
     const auto capture = qEnvironmentVariable("MAICHAT_OWNED_HOST_TOOLS_CAPTURE");
-    if (!capture.isEmpty() && tool == "maichat_send_text" && mode == "allow") {
+    if ((!capture.isEmpty() && tool == "maichat_send_text" && mode == "allow") ||
+        tool == "maichat_session_task_create") {
         panel = std::make_unique<ConversationSourceView>();
         panel->resize(900, 700);
         panel->setSource(backend->source(thread), scope.identity);
         panel->show();
+        if (tool == "maichat_session_task_create") {
+            auto* entry = panel->findChild<QPushButton*>("agentTasksButton");
+            QVERIFY(!entry || entry->isHidden());
+        }
     }
     std::optional<MaiConversationPermissionPolicy> selectedPolicy;
     MaiConversationApproval approval;
@@ -1578,6 +1585,32 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     if (management) {
         QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
+        if (tool == "maichat_session_task_create") {
+            // The active view must learn about the actual host tool write without
+            // reopening the thread or synthesizing a second create request.
+            auto* entry = panel->findChild<QPushButton*>("agentTasksButton");
+            QVERIFY(entry);
+            QTRY_VERIFY(entry->isVisible());
+            auto* more = panel->findChild<QPushButton*>("conversationSourceMore");
+            QVERIFY(more && entry->geometry().right() < more->geometry().left());
+            const auto shot = qEnvironmentVariable("MAICHAT_CAPTURE_TASK");
+            if (!shot.isEmpty()) QVERIFY(panel->grab().save(shot));
+            entry->click();
+            QPointer<QDialog> dialog = panel->findChild<QDialog*>("agentSessionTaskDialog");
+            QVERIFY(dialog);
+            auto* list = dialog->findChild<QListWidget*>("agentScheduledTaskList");
+            QVERIFY(list);
+            QTRY_COMPARE(list->count(), 1);
+            QVERIFY(list->item(0)->text().contains("Owned future task"));
+            if (!shot.isEmpty()) QVERIFY(dialog->grab().save(shot + ".list.png"));
+            panel->beginDraft({"codex", "owned-owner", {}}, {});
+            QVERIFY(entry->isHidden());
+            QVERIFY(!dialog || !dialog->isVisible());
+            panel->setSource(backend->source(thread), scope.identity);
+            QTRY_VERIFY(entry->isVisible());
+            panel->detachSource();
+            QVERIFY(entry->isHidden());
+        }
         if (tool == "session_delete" && mode != "management") {
             QCOMPARE(backend->sessions().size(), std::size_t(2));
             QCOMPARE(localDeletions, 0);

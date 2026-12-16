@@ -103,6 +103,7 @@ DesktopCodexSyncHost::DesktopCodexSyncHost(DesktopSessionSyncCoordinator& sync) 
 }
 void DesktopCodexSyncHost::attach(DesktopCodexBackend& backend) {
     backend_ = &backend;
+    backend.taskHost_ = this;
     backend.observingSync_ = true;
     // The Codex account owns its own schedule namespace. A serialized worker
     // shares the existing durable task state machine without opening MaiAgent.
@@ -116,7 +117,8 @@ void DesktopCodexSyncHost::revokeShares() {
     for (const auto& room : shared_.keys()) unshare(room);
 }
 DesktopCodexSyncHost::~DesktopCodexSyncHost() {
-    if (backend_) {
+    if (backend_ && backend_->taskHost_ == this) {
+        backend_->taskHost_.clear();
         backend_->observingSync_ = false;
         backend_->scheduleStore_.reset();
     }
@@ -1253,14 +1255,26 @@ void DesktopCodexSyncHost::manageTasks(const QString& id) {
         QTimer::singleShot(100, this, [this, id] { manageTasks(id); });
         return;
     }
-    const auto payload = command.envelope.value("payload").toObject();
+    manageSessionTasks(command.room, command.envelope.value("payload").toObject(),
+                       [this, id](const QJsonObject& result) { finish(id, result); });
+}
+
+void DesktopCodexSyncHost::manageSessionTasks(const QString& thread, const QJsonObject& payload, Receipt done) {
+    // Remote callers have already checked the mailbox grant above. Local
+    // management uses the same owner and serialized store even while offline.
+    if (!ownerActive() || !store_) return done(failure(tr("定时任务暂不可用")));
+    const auto action = payload.value("action").toString();
     auto* watcher = new QFutureWatcher<QJsonObject>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, thread, action, done = std::move(done)] {
         const auto result = watcher->result();
         watcher->deleteLater();
-        finish(id, result);
+        if (!ownerActive()) return done(failure(tr("会话已失效")));
+        if (result.value("ok").toBool() && (action == "session_task_create" || action == "session_task_update" ||
+                                            action == "session_task_cancel"))
+            emit backend_->sessionTasksChanged(thread);
+        done(result);
     });
-    watcher->setFuture(QtConcurrent::run(&taskWorker_, [store = store_, room = command.room, payload] {
+    watcher->setFuture(QtConcurrent::run(&taskWorker_, [store = store_, room = thread, payload] {
         const auto result = maiManageSessionTasks(store, room.toStdString(),
             QJsonDocument(payload).toJson(QJsonDocument::Compact).toStdString(), QDateTime::currentMSecsSinceEpoch());
         return QJsonDocument::fromJson(QByteArray::fromStdString(result)).object();
@@ -1278,7 +1292,10 @@ void DesktopCodexSyncHost::pollTasks() {
         const auto batch = watcher->result();
         watcher->deleteLater();
         store_ = batch.first;
-        if (backend_) backend_->scheduleStore_ = store_;
+        if (backend_ && backend_->scheduleStore_ != store_) {
+            backend_->scheduleStore_ = store_;
+            if (store_) emit backend_->sessionTasksChanged({});
+        }
         for (const auto& task : batch.second) {
             const auto thread = text(task.sessionId);
             bool busy = !ownerActive() || scheduled_.contains(thread) || !rooms_.value(thread).turn.isEmpty();

@@ -4,6 +4,8 @@
 #include "ui/ConversationProtocolPresentation.h"
 #include "ui/ComposerTextEdit.h"
 #include "ui/ConversationImageInput.h"
+#include "ui/ConversationTaskSource.h"
+#include "agent/AgentTaskButton.h"
 #include "ui/DraftAttachmentStrip.h"
 #include "ui/DesktopRasterImage.h"
 #include <QFutureWatcher>
@@ -47,6 +49,7 @@
 #include <unordered_set>
 #include <map>
 #include <tuple>
+#include <utility>
 #include <algorithm>
 #include <optional>
 
@@ -145,6 +148,9 @@ struct ConversationSourceView::State {
     MaiConversationModelState modelState;
     std::string pendingModel;
     QPushButton* policy = nullptr;
+    AgentTaskButton* tasks = nullptr;
+    AgentSessionTaskDialog::Request taskRequest;
+    QPointer<AgentSessionTaskDialog> taskDialog;
     QWidget* policyOptions = nullptr;
     QLabel* policyValue = nullptr;
     std::optional<MaiConversationPermissionPolicy> currentPolicy;
@@ -283,7 +289,28 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
     right->setFixedWidth(UiZoom::s(76));
     auto* rightRow = new QHBoxLayout(right);
     rightRow->setContentsMargins(0, 0, 0, 0);
+    rightRow->setSpacing(UiZoom::s(8));
     rightRow->addStretch();
+    state_->tasks = new AgentTaskButton(right);
+    state_->tasks->setObjectName("agentTasksButton");
+    state_->tasks->setAccessibleName(tr("查看和管理会话定时任务"));
+    state_->tasks->setToolTip(state_->tasks->accessibleName());
+    rightRow->addWidget(state_->tasks);
+    connect(state_->tasks, &QPushButton::clicked, this, [this] {
+        if (!state_->taskRequest) return;
+        if (state_->taskDialog && state_->taskDialog->isVisible()) {
+            state_->taskDialog->openAnchored(state_->tasks);
+            return;
+        }
+        auto* dialog = new AgentSessionTaskDialog(tr("当前会话"), state_->taskRequest, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        state_->taskDialog = dialog;
+        connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
+            if (state_->taskDialog != dialog) return;
+            if (result == AgentSessionTaskDialog::EmptyList) state_->tasks->forgetTasks();
+        });
+        dialog->openAnchored(state_->tasks);
+    });
     state_->more = CreatorSurface::more(right);
     state_->more->setObjectName("conversationSourceMore");
     rightRow->addWidget(state_->more);
@@ -905,6 +932,10 @@ void ConversationSourceView::detachSource() {
 }
 void ConversationSourceView::closeBinding() {
     ++state_->composerGeneration;
+    // Invalidate list replies before switching owners or closing a task editor.
+    state_->tasks->forgetTasks();
+    state_->taskRequest = {};
+    if (auto dialog = std::exchange(state_->taskDialog, {})) dialog->close();
     if (!state_->prompts.isEmpty()) {
         state_->editor->setPlainText(state_->savedDraft);
         for (const auto& q : state_->prompts)
@@ -1123,6 +1154,13 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
             owner, [owner, event = std::move(event)]() mutable { owner->receive(std::move(event)); },
             Qt::QueuedConnection);
     });
+    if (auto* tasks = dynamic_cast<ConversationTaskSource*>(state_->source.get())) {
+        state_->taskRequest = tasks->bindSessionTasks([guard = QPointer(this), generation = state_->composerGeneration] {
+            if (guard && guard->state_->composerGeneration == generation && guard->state_->taskRequest)
+                guard->state_->tasks->refreshTasks(guard->state_->taskRequest);
+        });
+        if (state_->taskRequest) state_->tasks->refreshTasks(state_->taskRequest);
+    }
 }
 std::string ConversationSourceView::dispatch(MaiConversationCommandBody body) {
     if (!state_->source) return {};

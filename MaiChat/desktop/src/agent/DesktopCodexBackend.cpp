@@ -1,5 +1,6 @@
 #include "agent/DesktopCodexBackend.h"
 #include "agent/DesktopCodexConversationSource.h"
+#include "agent/DesktopCodexSyncHost.h"
 #include <QFutureWatcher>
 #include <QDir>
 #include <QDateTime>
@@ -251,6 +252,18 @@ std::shared_ptr<MaiConversationSource> DesktopCodexBackend::source(const QString
     result->setImageWorkspace([owner = QPointer(this), thread] {
         return owner && owner->isReady() ? owner->workspaceFor(thread) : QString();
     });
+    // Capture the thread that owns this source, never the current sidebar
+    // selection. The scheduler may finish opening after the first view.
+    result->setTaskRequest([owner = QPointer(this), thread](const QJsonObject& request,
+                                                          AgentSessionTaskDialog::Completion done) {
+        if (!owner || !owner->taskHost_)
+            return done({{"ok", false}, {"error", tr("定时任务暂不可用")}});
+        owner->taskHost_->manageSessionTasks(thread, request, std::move(done));
+    });
+    connect(this, &DesktopCodexBackend::sessionTasksChanged, result.get(),
+            [source = result.get(), thread](const QString& changed) {
+                if (changed.isEmpty() || changed == thread) source->notifyTasksChanged();
+            });
     if (usageByThread_.contains(thread)) result->setLastUsage(usageByThread_.value(thread));
     return result;
 }

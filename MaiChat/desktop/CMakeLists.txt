@@ -997,8 +997,6 @@ add_library(maichat_agent
   src/agent/CreatorMediaProjection.cpp
   src/agent/CreatorToolSourceDisplay.h
   src/agent/CreatorToolSourceDisplay.cpp
-  src/agent/AgentSessionTaskDialog.h
-  src/agent/AgentSessionTaskDialog.cpp
   src/agent/StarterCatalog.h
   src/agent/StarterCatalog.cpp
   src/agent/RemoteAgentPanel.h

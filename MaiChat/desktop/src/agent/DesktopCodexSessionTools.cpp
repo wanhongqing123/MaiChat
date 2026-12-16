@@ -242,10 +242,12 @@ void DesktopCodexBackend::executeSessionOperation(const QString& id, const std::
     const auto store = scheduleStore_;
     if (task && !store) return finishSessionTool(id, {}, "The session scheduler is not ready.");
     auto* watcher = new QFutureWatcher<MaiToolResult>(this);
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id, task, job, store] {
         const auto result = watcher->result();
         watcher->deleteLater();
         if (result.hasError()) return finishSessionTool(id, {}, text(result.error().message()));
+        if (task && store == scheduleStore_ && job->operation != "maichat_session_task_list")
+            emit sessionTasksChanged(job->thread);
         const auto output = QJsonDocument::fromJson(QByteArray::fromStdString(result.output()));
         if (!output.isObject()) return finishSessionTool(id, {}, "Invalid session response");
         finishSessionTool(id, output.object());
