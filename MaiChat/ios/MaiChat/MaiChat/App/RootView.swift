@@ -66,6 +66,9 @@ extension RemoteIMStyle {
 enum RemoteIMBarMetrics {
     static let headerHeight: CGFloat = 54
     static let minimumControlHeight: CGFloat = 44
+    static let tabTop: CGFloat = 10
+    static let tabBottom: CGFloat = 12
+    static let tabHeight = minimumControlHeight + tabTop + tabBottom
 }
 
 struct RemoteIMBarSeparator: View {
@@ -164,7 +167,6 @@ struct RootView: View {
     @State private var hasOpenedAssistant = false
     @State private var assistantImagePresented = false
     @State private var assistantImageSources = AIImageSourceFrameStore()
-    @State private var assistantOpenGeneration = 0
     #if DEBUG && targetEnvironment(simulator)
     @State private var installedAssistantVideoLayoutFixture = false
     #endif
@@ -233,7 +235,20 @@ struct RootView: View {
                                     .remoteIMNavigationBarMaterial()
                             }
                         case .assistant:
-                            Color.clear
+                            if hasOpenedAssistant {
+                                Color.clear
+                            } else {
+                                // Commit the selected icon and usable tab bar in a
+                                // lightweight update before constructing the timeline.
+                                ProgressView("正在打开创作中心")
+                                    .accessibilityIdentifier("ai-creator-preparing")
+                                    .task {
+                                        await Task.yield()
+                                        guard !Task.isCancelled, selectedTab == .assistant,
+                                              !appState.shouldShowInitialLogin else { return }
+                                        hasOpenedAssistant = true
+                                    }
+                            }
                         case .contacts:
                             ContactsView(
                                 selectedTab: $selectedTab,
@@ -256,7 +271,7 @@ struct RootView: View {
                         // Native lists extend behind this inset and keep their
                         // last row reachable. Message navigation owns its tab
                         // bar so interactive back gestures retain one layout.
-                        if selectedTab != .messages && selectedTab != .assistant &&
+                        if selectedTab != .messages && (selectedTab != .assistant || !hasOpenedAssistant) &&
                            activeChatContact == nil && activeChatGroup == nil {
                             RootTabBar(
                                 selectedTab: $selectedTab,
@@ -270,8 +285,7 @@ struct RootView: View {
 
             // 创作中心第一次打开后继续留在视图树中；切换主标签只控制可见性。
             // 保留同一页面实例可避免回来时重新加载历史或遗失当前输入。
-            if !appState.shouldShowInitialLogin &&
-                (selectedTab == .assistant || hasOpenedAssistant) {
+            if !appState.shouldShowInitialLogin && hasOpenedAssistant {
                 // 主导航与创作页面一起移开，目录联动与圆角轮廓由内部同一容器管理。
                 AIAssistantView(isActive: selectedTab == .assistant, hostsImagePreview: false,
                     bottomBar: AnyView(RootTabBar(
@@ -356,8 +370,11 @@ struct RootView: View {
 #if DEBUG
             if tab == .cloudDrive { AIMobileScreenCapture.shared.captureCloudPageSmokeIfRequested() }
 #endif
-            if tab != .assistant { assistantOpenGeneration += 1 }
-            if tab == .assistant { hasOpenedAssistant = true }
+            if tab == .assistant {
+                AppDiagnosticLog.shared.creatorTabSelected()
+            } else {
+                AppDiagnosticLog.shared.cancelCreatorTiming()
+            }
             #if DEBUG && targetEnvironment(simulator)
             if tab == .assistant,
                !installedAssistantVideoLayoutFixture,
@@ -631,34 +648,11 @@ struct RootView: View {
     }
 
     private func openAssistant() {
-        if hasOpenedAssistant {
-            logAIHistoryEvent(
-                """
-                open reused selected=\(AIAssistantModel.shared.selected) \
-                last=\(AIAssistantModel.shared.messages.last?.id ?? "none")
-                """
-            )
-            selectedTab = .assistant
-            return
-        }
-        logAIHistoryEvent("open first begin tab=\(selectedTab)")
-        assistantOpenGeneration += 1
-        let generation = assistantOpenGeneration
-        let origin = selectedTab
-        Task {
-            await AIAssistantModel.shared.prepareFirstPage()
-            guard assistantOpenGeneration == generation,
-                  selectedTab == origin,
-                  !appState.shouldShowInitialLogin else { return }
-            logAIHistoryEvent(
-                """
-                open first visible selected=\(AIAssistantModel.shared.selected) \
-                count=\(AIAssistantModel.shared.messages.count) \
-                last=\(AIAssistantModel.shared.messages.last?.id ?? "none")
-                """
-            )
-            selectedTab = .assistant
-        }
+        guard selectedTab != .assistant, !appState.shouldShowInitialLogin else { return }
+        // Navigation commits on the tap. AIAssistantView.appear joins the
+        // account's existing preparation and never navigates on completion.
+        AppDiagnosticLog.shared.beginCreatorTiming()
+        selectedTab = .assistant
     }
 
     private func offerNotificationPermissionIfNeeded() async {
@@ -856,8 +850,8 @@ private struct CompactTabBar: View {
     @EnvironmentObject private var appState: RemoteIMAppState
 
     var body: some View {
-        // 仅选中导航图标使用天空蓝渐变，原背景、未选中灰色及命中范围保持不变。
-        HStack(spacing: 8) {
+        // 图标中心不变，原来的上下留白与相邻间距一并纳入各自按钮的响应范围。
+        HStack(spacing: 0) {
             TabButton(
                 title: "消息",
                 imageName: "NavMessages",
@@ -901,9 +895,7 @@ private struct CompactTabBar: View {
                 selectedTab = .me
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .remoteIMBarGeometryProbe("im-list-bottom-bar-frame")
         .remoteIMBarBackground(edges: .bottom,
@@ -946,6 +938,8 @@ private struct TabButton: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: RemoteIMBarMetrics.minimumControlHeight)
+            .padding(.top, RemoteIMBarMetrics.tabTop)
+            .padding(.bottom, RemoteIMBarMetrics.tabBottom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
