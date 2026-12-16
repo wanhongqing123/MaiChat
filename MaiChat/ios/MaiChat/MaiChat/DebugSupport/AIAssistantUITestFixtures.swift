@@ -975,12 +975,16 @@ struct AIRemoteToolDetailsUITestRoot: View {
         }
         .environmentObject(appState)
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 3) {
-                Text(support.toolDetailPolicyResult).font(.caption)
-                    .accessibilityIdentifier("tool-detail-policy")
-                Text("只读请求 \(support.toolDetailCommandCount)").font(.caption)
-                    .accessibilityIdentifier("tool-detail-request-count")
-            }.padding(.vertical, 4)
+            // Layout checks need the product safe area, without the diagnostic strip.
+            if !ProcessInfo.processInfo.arguments.contains("--connector-layout-test") ||
+                support.toolDetailPolicyResult == "缺少桌面样本" {
+                VStack(spacing: 3) {
+                    Text(support.toolDetailPolicyResult).font(.caption)
+                        .accessibilityIdentifier("tool-detail-policy")
+                    Text("只读请求 \(support.toolDetailCommandCount)").font(.caption)
+                        .accessibilityIdentifier("tool-detail-request-count")
+                }.padding(.vertical, 4)
+            }
         }
         .task {
             guard !started else { return }; started = true

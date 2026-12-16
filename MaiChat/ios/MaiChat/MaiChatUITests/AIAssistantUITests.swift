@@ -20,8 +20,7 @@ final class AIAssistantUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 15))
             app.buttons["创作中心"].tap()
-            let sidebar = app.otherElements.matching(NSPredicate(format: "identifier == %@ AND label == %@",
-                "ai-session-drawer", "Message row bounds")).firstMatch
+            let sidebar = app.otherElements["ai-session-header-frame"]
             let conversation = app.otherElements["ai-conversation-header-frame"]
             XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
             XCTAssertTrue(conversation.waitForExistence(timeout: 10))
@@ -1055,6 +1054,59 @@ final class AIAssistantUITests: XCTestCase {
         create.tap()
         XCTAssertTrue(app.alerts["新建 Codex 对话"].waitForExistence(timeout: 5))
         app.alerts.buttons["取消"].tap()
+    }
+
+    @MainActor func testConnectorDrawerSeparatesSessionsAndTargets() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--ai-remote-tool-details-ui-test",
+                               "--connector-command-test", "--connector-layout-test"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 15))
+        if app.staticTexts["tool-detail-policy"].exists { throw XCTSkip("请先放入 connector-command.json") }
+        let owner = app.descendants(matching: .any)["ai-connector-owner"]
+        XCTAssertTrue(owner.waitForExistence(timeout: 5))
+        XCTAssertTrue(owner.label.contains("MacBook Pro"))
+        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch --show-current")).firstMatch
+        command.tap()
+        XCTAssertTrue(app.staticTexts["/work/project"].waitForExistence(timeout: 6))
+        let chat = XCTAttachment(screenshot: app.screenshot())
+        chat.name = "session-owner"; chat.lifetime = .keepAlways; add(chat)
+        app.buttons["对话列表"].tap()
+        let device = "mac:owned-detail-device"
+        let section = app.buttons["ai-session-device-connector:\(device)"]
+        let native = app.buttons["ai-remote-conversation-\(device):native-room"]
+        let addNative = app.buttons["ai-remote-create-\(device)"]
+        let addConnector = app.buttons["ai-remote-connector-create-\(device)"]
+        let second = app.buttons["ai-remote-conversation-\(device):hcx_second"]
+        let current = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "查看当前分支")).firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.isSelected)
+        XCTAssertFalse(current.label.contains("Codex · "))
+        XCTAssertTrue(native.exists && second.exists)
+        XCTAssertTrue(addConnector.isHittable && addNative.isHittable)
+        XCTAssertGreaterThanOrEqual(addConnector.frame.minY, addNative.frame.maxY)
+        XCTAssertFalse(app.buttons["ai-remote-delete-\(device):hcx_second"].exists)
+        XCTAssertTrue(app.buttons["ai-remote-delete-\(device):native-room"].exists)
+        let offline = app.buttons["ai-remote-connector-create-windows:offline-pc"]
+        XCTAssertTrue(offline.exists && !offline.isEnabled)
+        let list = XCTAttachment(screenshot: app.screenshot())
+        list.name = "session-groups"; list.lifetime = .keepAlways; add(list)
+        section.tap()
+        XCTAssertEqual(waitUntilNotHittable(second), .completed)
+        XCTAssertTrue(native.isHittable && addConnector.isHittable)
+        addConnector.tap()
+        let dialog = app.alerts["新建 Codex 对话"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "MacBook Pro")).firstMatch.exists)
+        dialog.buttons["取消"].tap()
+        section.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(current.isSelected)
+        app.buttons["ai-session-return"].tap()
+        XCTAssertTrue(owner.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["/work/project"].waitForExistence(timeout: 5))
     }
 
     @MainActor func testRemoteToolDetailsReadStoredFieldsWhenExpanded() throws {
@@ -5308,13 +5360,17 @@ final class AIAssistantUITests: XCTestCase {
         let remote = app.buttons["ai-remote-conversation-mac:fixturemac:remote-demo"]
         XCTAssertTrue(remote.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["ai-session-device-mac:fixturemac"].label.contains("离线"))
+        let firstConnector = app.buttons["ai-remote-connector-create-mac:fixturemac"]
+        XCTAssertTrue(firstConnector.exists && !firstConnector.isEnabled)
+        XCTAssertFalse(app.buttons["ai-session-device-connector:mac:fixturemac"].exists)
         let list = XCTAttachment(screenshot: app.screenshot())
         list.name = "remote-session-device-and-offline-state"
         list.lifetime = .keepAlways
         add(list)
         remote.tap()
-        XCTAssertTrue(app.staticTexts["所属设备离线，暂时无法读取这段会话"]
-            .waitForExistence(timeout: 5))
+        // Offline rooms still try the synchronized history. With this signed-out
+        // fixture authentication fails before any request can leave the device.
+        XCTAssertTrue(app.staticTexts["登录已过期，请重新用手机号登录"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "A 历史消息 79")
         ).firstMatch.exists)
@@ -5351,20 +5407,30 @@ final class AIAssistantUITests: XCTestCase {
         draft.lifetime = .keepAlways
         add(draft)
 
-        app.buttons["对话列表"].tap()
-        app.buttons["ai-conversation-switch-B"].tap()
+        // Wait for the drawer motion lock before tapping the next control.
+        func selectDraft(_ identifier: String) {
+            let target = app.buttons[identifier]
+            func waitForAction(_ action: XCUIElement) {
+                let ready = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "hittable == YES AND enabled == YES"), object: action)
+                XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            }
+            app.buttons["对话列表"].tap()
+            waitForAction(target)
+            target.tap()
+            waitForAction(attachments)
+        }
+        selectDraft("ai-conversation-switch-B")
         XCTAssertFalse(image.exists, "其他会话不应显示原附件")
         XCTAssertFalse(app.buttons["ai-send-draft"].exists)
         XCTAssertTrue(attachments.isEnabled, "切换到空草稿后仍保留可用加号")
-        app.buttons["对话列表"].tap()
-        app.buttons["ai-conversation-empty-draft"].tap()
+        selectDraft("ai-conversation-empty-draft")
         XCTAssertTrue(app.buttons["预览图片 empty-draft-image.png"].waitForExistence(timeout: 5))
         XCTAssertFalse(video.exists, "空会话草稿与已有会话隔离")
         composer.tap()
         composer.typeText("空白草稿说明")
         XCTAssertTrue(composer.value as? String == "空白草稿说明")
-        app.buttons["对话列表"].tap()
-        app.buttons["ai-conversation-switch-A"].tap()
+        selectDraft("ai-conversation-switch-A")
         XCTAssertTrue(image.waitForExistence(timeout: 5))
         XCTAssertTrue(video.exists)
         XCTAssertTrue(composer.value as? String == "请分析这张图片和视频")

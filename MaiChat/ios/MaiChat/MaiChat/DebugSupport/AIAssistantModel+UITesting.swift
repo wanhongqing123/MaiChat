@@ -84,15 +84,26 @@ extension AIAssistantModel {
                 guard let row = sample?["message"] as? [String: Any], let room = row["sessionId"] as? String,
                       let pages = sample?["pages"] as? [String: [String: Any]] else { throw CancellationError() }
                 uiTestSupport.screenFrameAccountID = "owned-tool-detail-account"
-                let remote = AIRemoteSession(sessionID: room, title: "Codex", updatedAt: 1, busy: false, deviceSlot: "mac",
-                    deviceName: "Mac", deviceID: "owned-detail-device", loginSessionID: "owned-detail-login", online: true)
+                // Mix both room types on one desktop, as in a real device catalog.
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                func roomRow(_ id: String, _ title: String) -> AIRemoteSession {
+                    AIRemoteSession(sessionID: id, title: title, updatedAt: now, busy: false, deviceSlot: "mac",
+                        deviceName: "MacBook Pro", deviceID: "owned-detail-device",
+                        loginSessionID: "owned-detail-login", online: true)
+                }
+                let remote = roomRow(room, "Codex · 查看当前分支")
+                let native = roomRow("native-room", "整理项目文档")
+                let other = roomRow("hcx_second", "Codex · 检查 OBS Studio 构建日志")
+                let offline = AIRemoteSession(sessionID: "hcx_offline", title: "Codex · Windows 环境检查",
+                    updatedAt: nil, busy: false, deviceSlot: "windows", deviceName: "Windows 电脑",
+                    deviceID: "offline-pc", loginSessionID: "offline-login", online: false)
                 uiTestSupport.toolDetailCommandHandler = { [weak self] owner, id, query in
                     guard let self, var result = pages[query.field.rawValue] else { throw CancellationError() }
                     self.uiTestSupport.toolDetailCommandCount += 1
                     result["requestId"] = query.requestID
                     await self.deliverToolDetailUITestReceipt(owner: owner, id: id, result: result)
                 }
-                applyUITestMutation(.remoteSessions([remote]))
+                applyUITestMutation(.remoteSessions([remote, native, other, offline]))
                 let data = try JSONSerialization.data(withJSONObject: ["ok": true, "messages": [row], "busy": false])
                 applyUITestMutation(.remoteImagePage(data, remote))
                 guard let message = messages.first, let part = message.parts.first, let owner = remoteImageOwner else {
