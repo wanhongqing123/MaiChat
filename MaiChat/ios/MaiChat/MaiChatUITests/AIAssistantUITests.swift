@@ -1052,8 +1052,19 @@ final class AIAssistantUITests: XCTestCase {
         let list = XCTAttachment(screenshot: app.screenshot())
         list.name = "connector-device"; list.lifetime = .keepAlways; add(list)
         create.tap()
-        XCTAssertTrue(app.alerts["新建 Codex 对话"].waitForExistence(timeout: 5))
-        app.alerts.buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["新建 Codex 对话"].waitForExistence(timeout: 5))
+        let submit = app.buttons["ai-connector-submit"]
+        XCTAssertTrue(submit.isEnabled)
+        app.buttons["指定目录"].tap()
+        let path = app.textFields["ai-connector-path"]
+        XCTAssertTrue(path.waitForExistence(timeout: 5))
+        XCTAssertFalse(submit.isEnabled)
+        path.tap()
+        path.typeText("relative")
+        XCTAssertFalse(submit.isEnabled)
+        app.buttons["默认目录"].tap()
+        XCTAssertTrue(submit.isEnabled)
+        app.buttons["取消"].tap()
     }
 
     @MainActor func testConnectorDrawerSeparatesSessionsAndTargets() throws {
@@ -1076,12 +1087,20 @@ final class AIAssistantUITests: XCTestCase {
         app.buttons["对话列表"].tap()
         let device = "mac:owned-detail-device"
         let section = app.buttons["ai-session-device-connector:\(device)"]
+        let agent = app.buttons["ai-session-device-native:\(device)"]
+        let computer = app.buttons["ai-session-device-\(device)"]
         let native = app.buttons["ai-remote-conversation-\(device):native-room"]
         let addNative = app.buttons["ai-remote-create-\(device)"]
         let addConnector = app.buttons["ai-remote-connector-create-\(device)"]
         let second = app.buttons["ai-remote-conversation-\(device):hcx_second"]
         let current = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "查看当前分支")).firstMatch
         XCTAssertTrue(section.waitForExistence(timeout: 8))
+        XCTAssertTrue(computer.label.contains("3 个对话"))
+        XCTAssertTrue(agent.label.contains("MaiChat Agent，1 个对话"))
+        XCTAssertTrue(section.label.contains("Codex，2 个对话"))
+        XCTAssertEqual(agent.frame.minX, section.frame.minX, accuracy: 1)
+        XCTAssertEqual(agent.frame.midY, addNative.frame.midY, accuracy: 1)
+        XCTAssertEqual(section.frame.midY, addConnector.frame.midY, accuracy: 1)
         XCTAssertTrue(current.isSelected)
         XCTAssertFalse(current.label.contains("Codex · "))
         XCTAssertTrue(native.exists && second.exists)
@@ -1091,16 +1110,37 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(app.buttons["ai-remote-delete-\(device):native-room"].exists)
         let offline = app.buttons["ai-remote-connector-create-windows:offline-pc"]
         XCTAssertTrue(offline.exists && !offline.isEnabled)
+        let firstAgent = app.buttons["ai-remote-create-windows:offline-pc"]
+        XCTAssertTrue(firstAgent.exists && !firstAgent.isEnabled)
+        XCTAssertFalse(app.buttons["ai-session-device-native:windows:offline-pc"].exists)
         let list = XCTAttachment(screenshot: app.screenshot())
         list.name = "session-groups"; list.lifetime = .keepAlways; add(list)
+        agent.tap()
+        XCTAssertEqual(waitUntilNotHittable(native), .completed)
+        XCTAssertTrue(current.isSelected && second.isHittable && addNative.isHittable)
+        computer.tap()
+        XCTAssertEqual(waitUntilNotHittable(section), .completed)
+        XCTAssertFalse(addNative.isHittable || addConnector.isHittable)
+        computer.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertFalse(native.exists)
+        agent.tap()
+        XCTAssertTrue(native.waitForExistence(timeout: 5))
         section.tap()
         XCTAssertEqual(waitUntilNotHittable(second), .completed)
         XCTAssertTrue(native.isHittable && addConnector.isHittable)
         addConnector.tap()
-        let dialog = app.alerts["新建 Codex 对话"]
-        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
-        XCTAssertTrue(dialog.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "MacBook Pro")).firstMatch.exists)
-        dialog.buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["新建 Codex 对话"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["ai-connector-device"].label.contains("MacBook Pro"))
+        app.buttons["指定目录"].tap()
+        let path = app.textFields["ai-connector-path"]
+        XCTAssertTrue(path.waitForExistence(timeout: 5))
+        path.tap()
+        path.typeText("/work/project")
+        XCTAssertTrue(app.buttons["ai-connector-submit"].isEnabled)
+        let workspace = XCTAttachment(screenshot: app.screenshot())
+        workspace.name = "connector-workspace"; workspace.lifetime = .keepAlways; add(workspace)
+        app.buttons["取消"].tap()
         section.tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(current.isSelected)
@@ -3832,7 +3872,7 @@ final class AIAssistantUITests: XCTestCase {
         let create = app.buttons["ai-remote-create-mac:localmacfixture"]
         for _ in 0..<8 where !create.isHittable { drawer.swipeUp() }
         XCTAssertTrue(create.waitForExistence(timeout: 30),
-                      "在线 Mac 的设备标题应提供远端新建入口")
+                      "在线 Mac 的 MaiChat Agent 分组应提供远端新建入口")
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "remote-session-create-entry"
         before.lifetime = .keepAlways
@@ -3902,7 +3942,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(menuButton.waitForNonExistence(timeout: 12))
     }
 
-    @MainActor func testRemoteSessionCanBeCreatedAndDeletedOnFakeMac() async throws {
+    @MainActor private func launchFakeMacDrawer() async throws -> XCUIApplication {
         let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
         guard let probe = try? await URLSession.shared.data(from: statusURL),
               (probe.1 as? HTTPURLResponse)?.statusCode == 200 else {
@@ -3918,16 +3958,64 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
-        let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-        let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
-        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        app.buttons["对话列表"].tap()
+        return app
+    }
+
+    @MainActor func testConnectorWorkspaceOnFakeMac() async throws {
+        continueAfterFailure = false
+        let app = try await launchFakeMacDrawer()
+        defer { app.terminate() }
+        let plus = app.buttons["ai-remote-connector-create-mac:localmacfixture"]
+        let submit = app.buttons["ai-connector-submit"]
+        let directory = app.textFields["ai-connector-path"]
+        let ready = NSPredicate(format: "enabled == YES AND hittable == YES")
+        func waitForButton(_ button: XCUIElement) {
+            let check = XCTNSPredicateExpectation(predicate: ready, object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [check], timeout: 20), .completed)
+        }
+        // Test the first-session action, then the section plus. A missing
+        // directory must not dismiss the sheet or switch to the default.
+        waitForButton(plus)
+        plus.tap()
+        app.buttons["指定目录"].tap()
+        directory.tap()
+        directory.typeText("/work")
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["请选择所属电脑上已有的工作目录"].waitForExistence(timeout: 10))
+        XCTAssertEqual(directory.value as? String, "/work")
+        directory.tap()
+        directory.typeText("/project")
+        submit.tap()
+        let open = app.buttons["对话列表"]
+        waitForButton(open)
+        XCTAssertFalse(app.staticTexts["请选择所属电脑上已有的工作目录"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["ai-connector-owner"].exists)
+        open.tap()
+        waitForButton(plus)
+        plus.tap()
+        XCTAssertTrue(app.buttons["默认目录"].isSelected)
+        submit.tap()
+        waitForButton(open)
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18190/test/status")!)
+        let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let folders = try XCTUnwrap(status["connectorWorkspaces"] as? [Any])
+        XCTAssertEqual(folders.count, 2)
+        XCTAssertEqual(folders.first as? String, "/work/project")
+        XCTAssertTrue(folders.last is NSNull)
+    }
+
+    @MainActor func testRemoteSessionCanBeCreatedAndDeletedOnFakeMac() async throws {
+        let app = try await launchFakeMacDrawer()
+        defer { app.terminate() }
+        let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
         let drawer = app.scrollViews["ai-session-drawer"]
         let create = app.buttons["ai-remote-create-mac:localmacfixture"]
         for _ in 0..<8 where !create.isHittable { drawer.swipeUp() }
         XCTAssertTrue(create.waitForExistence(timeout: 30),
-                      "在线 Mac 的设备标题应提供远端新建入口")
+                      "在线 Mac 的 MaiChat Agent 分组应提供远端新建入口")
         let before = XCTAttachment(screenshot: app.screenshot())
         before.name = "remote-session-create-entry"
         before.lifetime = .keepAlways
@@ -3935,7 +4023,9 @@ final class AIAssistantUITests: XCTestCase {
         create.tap()
         let createdID = "mac:localmacfixture:ses_remote_created_1"
         let remote = app.buttons["ai-remote-conversation-\(createdID)"]
-        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == YES AND hittable == YES"), object: app.buttons["对话列表"])
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
+        app.buttons["对话列表"].tap()
         XCTAssertTrue(remote.waitForExistence(timeout: 30),
                       "Mac 已创建的对话没有同步回 iPhone 目录")
         let remove = app.buttons["ai-remote-delete-\(createdID)"]

@@ -5459,11 +5459,20 @@ final class AIAssistantModel: ObservableObject {
     func createRemoteSession(on device: AIRemoteDevice,
                              workspacePath: String? = nil,
                              selectOnSuccess: Bool = true,
-                             connector: Bool = false) async -> String? {
-        if connector && !["mac", "windows"].contains(device.deviceSlot) { return nil }
-        guard !remoteSessionMutationInProgress, remoteDeviceIsOnline(device) else {
-            showTransientError("所属设备离线，无法新建对话")
+                             connector: Bool = false,
+                             onFailure: ((String) -> Void)? = nil) async -> String? {
+        // A modal creator owns its failure until the user edits or retries.
+        // Publishing that error above the composer would outlive the sheet.
+        func fail(_ message: String, duration: Duration = .seconds(3)) -> String? {
+            if let onFailure { onFailure(message) }
+            else { showTransientError(message, duration: duration) }
             return nil
+        }
+        if connector && !["mac", "windows"].contains(device.deviceSlot) {
+            return fail("此设备不支持 Codex 连接器")
+        }
+        guard !remoteSessionMutationInProgress, remoteDeviceIsOnline(device) else {
+            return fail("所属设备离线，无法新建对话")
         }
         remoteSessionMutationInProgress = true
         defer { remoteSessionMutationInProgress = false }
@@ -5479,8 +5488,7 @@ final class AIAssistantModel: ObservableObject {
             let createdID = try await sendLifecycle(to: device.deviceSlot,
                 login: device.loginSessionID, payload: payload, fingerprint: fingerprint)
             if connector && !createdID.hasPrefix("hcx_") {
-                showTransientError("所属电脑没有返回 Codex 连接器会话，请更新桌面端")
-                return nil
+                return fail("所属电脑没有返回 Codex 连接器会话，请更新桌面端")
             }
             guard selectOnSuccess else { return createdID }
             for _ in 0..<20 {
@@ -5497,8 +5505,7 @@ final class AIAssistantModel: ObservableObject {
             showTransientError("对话已建立，正在同步设备目录")
             return createdID
         } catch {
-            showTransientError(error.localizedDescription, duration: .seconds(8))
-            return nil
+            return fail(error.localizedDescription, duration: .seconds(8))
         }
     }
 

@@ -52,20 +52,37 @@ extension EnvironmentValues {
     }
 }
 
+// Only desktops host both agents. The section key includes the device so
+// collapsing a Mac's sessions never hides the same agent on another computer.
+private enum AIRemoteAgentSection: String {
+    case native, connector
+
+    var title: String { self == .native ? "MaiChat Agent" : "Codex" }
+    var symbol: String { self == .native ? "sparkles" : "terminal" }
+
+    func key(_ deviceID: String) -> String { "\(rawValue):\(deviceID)" }
+    func createIdentifier(_ deviceID: String) -> String {
+        self == .native ? "ai-remote-create-\(deviceID)" : "ai-remote-connector-create-\(deviceID)"
+    }
+}
+
 private struct AIRemoteDeviceGroup: Identifiable {
     let id: String
     let name: String
     let device: AIRemoteDevice
     var online: Bool
-    var sessions: [AIRemoteSession] = []
+    var nativeSessions: [AIRemoteSession] = []
     var connectorSessions: [AIRemoteSession] = []
     var canHostConnector: Bool { ["mac", "windows"].contains(device.deviceSlot) }
+
+    var hasAgentSections: Bool { canHostConnector || !connectorSessions.isEmpty }
+    var count: Int { nativeSessions.count + connectorSessions.count }
 
     // Preserve the owner's ordering within each section. Empty desktop
     // catalogs still expose the action for creating a first Codex session.
     mutating func append(_ session: AIRemoteSession) {
         if session.isConnector { connectorSessions.append(session) }
-        else { sessions.append(session) }
+        else { nativeSessions.append(session) }
         online = online || session.online
     }
 }
@@ -97,8 +114,6 @@ struct AIAssistantView: View {
     @State private var editRemoteTarget: AIRemoteSession?
     @State private var remoteEditText = ""
     @State private var connectorTarget: AIRemoteDevice?
-    @State private var connectorWorkspace = ""
-    @State private var showConnectorCreate = false
     @State private var editingWorkspace = false
     @State private var showRemoteEdit = false
     // GestureState 会在 onEnded 前清零，不能用它保存待提交的方向/位移。
@@ -436,24 +451,16 @@ struct AIAssistantView: View {
         .confirmationDialog("清空当前对话的所有消息？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空消息", role: .destructive) { Task { await model.action("clear") } }
         }
-        .alert("新建 Codex 对话", isPresented: $showConnectorCreate) {
-            TextField("工作目录（可选）", text: $connectorWorkspace)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("取消", role: .cancel) { connectorTarget = nil }
-            Button("新建") {
-                guard let device = connectorTarget else { return }
-                connectorTarget = nil
-                let path = connectorWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task {
-                    if await model.createRemoteSession(on: device, workspacePath: path, connector: true) != nil {
-                        collapsedSessionDevices.remove(device.id)
-                        collapsedSessionDevices.remove("connector:\(device.id)")
-                        closeSessionDrawer()
-                    }
+        .sheet(item: $connectorTarget) { device in
+            AppSheetSurface {
+                AIConnectorCreationSheet(device: device, model: model) {
+                    connectorTarget = nil
+                    collapsedSessionDevices.remove(device.id)
+                    collapsedSessionDevices.remove(AIRemoteAgentSection.connector.key(device.id))
+                    closeSessionDrawer()
                 }
             }
-        } message: {
-            Text("填写“\(connectorTarget?.deviceName ?? "电脑")”上的绝对路径，留空使用默认目录。")
+            .presentationDetents([.medium, .large])
         }
         .alert(editingWorkspace ? "更换工作目录" : "重命名对话", isPresented: $showRemoteEdit) {
             TextField(editingWorkspace ? "电脑上的绝对路径" : "对话名称", text: $remoteEditText)
@@ -676,7 +683,7 @@ struct AIAssistantView: View {
 
     private func sessionDeviceHeader(_ title: String, id: String, count: Int,
                                      online: Bool? = nil, createOn device: AIRemoteDevice? = nil,
-                                     connector: Bool = false) -> some View {
+                                     section: AIRemoteAgentSection? = nil) -> some View {
         let collapsed = collapsedSessionDevices.contains(id)
         let status = online.map { $0 ? "在线" : "离线" } ?? "本机"
         let owner = device?.deviceName ?? title
@@ -693,8 +700,8 @@ struct AIAssistantView: View {
                         .font(AppTypography.symbol(size: 10, weight: .semibold))
                         .foregroundStyle(AppAppearance.secondary)
                         .frame(width: 14)
-                    if connector {
-                        Image(systemName: "terminal")
+                    if let section {
+                        Image(systemName: section.symbol)
                             .font(AppTypography.symbol(size: 14, weight: .medium))
                     }
                     AppText(title)
@@ -720,77 +727,99 @@ struct AIAssistantView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(connector ? "\(owner) 的 Codex，\(count) 个对话" : "\(title)，\(status)，\(count) 个对话")
+            .accessibilityLabel(section == nil ? "\(title)，\(status)，\(count) 个对话"
+                                               : "\(owner) 的 \(title)，\(count) 个对话")
             .accessibilityValue(collapsed ? "已折叠" : "已展开")
             .accessibilityIdentifier("ai-session-device-\(id)")
             if let device {
-                Button {
-                    guard !sessionActionsBlocked else { return }
-                    if connector {
-                        beginConnectorCreation(on: device)
-                    } else {
-                        Task {
-                            if await model.createRemoteSession(on: device) != nil {
-                                closeSessionDrawer()
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(AppTypography.symbol(size: 16, weight: .semibold))
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppNavigationIconStyle.gradient)
-                .disabled(!device.online || model.remoteSessionMutationInProgress)
-                .accessibilityLabel(connector ? "在\(owner)上新建 Codex 对话" : "在\(owner)上新建对话")
-                .accessibilityIdentifier(connector ? "ai-remote-connector-create-\(device.id)" : "ai-remote-create-\(device.id)")
+                remoteCreateButton(on: device, section: section ?? .native, empty: false)
             }
         }
-        .background(AppAppearance.secondary.opacity(connector ? 0.05 : 0.085),
+        .background(AppAppearance.secondary.opacity(section == nil ? 0.085 : 0.05),
                     in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func beginConnectorCreation(on device: AIRemoteDevice) {
-        connectorWorkspace = ""
-        connectorTarget = device
-        showConnectorCreate = true
+    // The first-session row and the header plus route to the same owner.
+    // Only the official connector asks for a workspace before creation.
+    private func remoteCreateButton(on device: AIRemoteDevice, section: AIRemoteAgentSection,
+                                    empty: Bool) -> some View {
+        Button {
+            guard !sessionActionsBlocked else { return }
+            switch section {
+            case .connector:
+                connectorTarget = device
+            case .native:
+                Task {
+                    if await model.createRemoteSession(on: device) != nil {
+                        collapsedSessionDevices.remove(device.id)
+                        collapsedSessionDevices.remove(section.key(device.id))
+                        closeSessionDrawer()
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                if empty {
+                    Image(systemName: section.symbol)
+                        .font(AppTypography.symbol(size: 14, weight: .medium))
+                    AppText(section.title).font(AppTypography.detail.weight(.semibold))
+                    Spacer(minLength: 0)
+                }
+                Image(systemName: "plus")
+                    .font(AppTypography.symbol(size: 16, weight: .semibold))
+                    .foregroundStyle(AppNavigationIconStyle.gradient)
+                    .frame(width: 44, height: 44)
+            }
+            .foregroundStyle(AppAppearance.secondary)
+            .padding(.leading, empty ? 31 : 0)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!device.online || model.remoteSessionMutationInProgress)
+        .accessibilityLabel("在\(device.deviceName)上新建 \(section.title) 对话")
+        .accessibilityIdentifier(section.createIdentifier(device.id))
     }
 
     @ViewBuilder
-    private func connectorSection(_ group: AIRemoteDeviceGroup) -> some View {
-        let key = "connector:\(group.id)"
-        if group.connectorSessions.isEmpty && group.canHostConnector {
-            // No disclosure control until the owner has a room to expand.
-            Button {
-                guard !sessionActionsBlocked else { return }
-                beginConnectorCreation(on: group.device)
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "terminal")
-                    AppText("新建 Codex 对话").font(AppTypography.detail)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.leading, 34).contentShape(Rectangle())
+    private func remoteAgentSection(_ section: AIRemoteAgentSection, in group: AIRemoteDeviceGroup) -> some View {
+        let key = section.key(group.id)
+        let sessions = section == .native ? group.nativeSessions : group.connectorSessions
+        let canCreate = section == .native || group.canHostConnector
+        if sessions.isEmpty {
+            if canCreate {
+                remoteCreateButton(on: group.device, section: section, empty: true)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(AppAppearance.secondary)
-            .disabled(!group.device.online || model.remoteSessionMutationInProgress)
-            .accessibilityLabel("在\(group.name)上新建 Codex 对话")
-            .accessibilityIdentifier("ai-remote-connector-create-\(group.id)")
-        } else if !group.connectorSessions.isEmpty {
-            VStack(spacing: 2) {
-                sessionDeviceHeader("Codex", id: key, count: group.connectorSessions.count,
-                                    createOn: group.canHostConnector ? group.device : nil, connector: true)
-                if !collapsedSessionDevices.contains(key) {
-                    ForEach(group.connectorSessions) { session in
-                        remoteSessionRow(session)
-                    }
+        } else {
+            sessionDeviceHeader(section.title, id: key, count: sessions.count,
+                                createOn: canCreate ? group.device : nil, section: section)
+            if !collapsedSessionDevices.contains(key) {
+                ForEach(sessions) { session in
+                    remoteSessionRow(session)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func remoteDeviceRows(_ group: AIRemoteDeviceGroup) -> some View {
+        if group.hasAgentSections {
+            VStack(spacing: 2) {
+                remoteAgentSection(.native, in: group)
+                remoteAgentSection(.connector, in: group)
             }
             .padding(.leading, 14)
             .overlay(alignment: .leading) {
                 Rectangle().fill(AppAppearance.border).frame(width: 1).padding(.leading, 6)
+            }
+        } else if group.nativeSessions.isEmpty {
+            AppText("暂无对话")
+                .font(AppTypography.detail)
+                .foregroundStyle(AppAppearance.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.leading, 34)
+        } else {
+            ForEach(group.nativeSessions) { session in
+                remoteSessionRow(session)
             }
         }
     }
@@ -982,24 +1011,10 @@ struct AIAssistantView: View {
                     }
                     ForEach(remoteDeviceGroups) { group in
                         VStack(spacing: 2) {
-                            sessionDeviceHeader(group.name, id: group.id,
-                                                count: group.sessions.count + group.connectorSessions.count, online: group.online,
-                                                createOn: group.device)
+                            sessionDeviceHeader(group.name, id: group.id, count: group.count,
+                                                online: group.online, createOn: group.hasAgentSections ? nil : group.device)
                             if !collapsedSessionDevices.contains(group.id) {
-                                VStack(spacing: 0) {
-                                    ForEach(group.sessions) { session in
-                                        remoteSessionRow(session)
-                                    }
-                                    connectorSection(group)
-                                    if group.sessions.isEmpty && group.connectorSessions.isEmpty && !group.canHostConnector {
-                                        AppText("暂无对话")
-                                            .font(AppTypography.detail)
-                                            .foregroundStyle(AppAppearance.secondary)
-                                            .frame(maxWidth: .infinity, minHeight: 44,
-                                                   alignment: .leading)
-                                            .padding(.leading, 34)
-                                    }
-                                }
+                                remoteDeviceRows(group)
                             }
                         }
                     }
@@ -1046,6 +1061,118 @@ struct AIAssistantView: View {
                 .overlay(alignment: .bottom) { RemoteIMBarSeparator() }
             }
         .background(AppAppearance.page, ignoresSafeAreaEdges: [])
+    }
+}
+
+// A connector thread binds its working directory at creation. Never infer
+// a remote folder using the phone's filesystem or silently replace an invalid
+// custom path with the owner's default.
+private struct AIConnectorCreationSheet: View {
+    let device: AIRemoteDevice
+    @ObservedObject var model: AIAssistantModel
+    let created: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var custom = false
+    @State private var directory = ""
+    @State private var failure = ""
+    @State private var submitting = false
+    @FocusState private var editing: Bool
+
+    private var path: String { directory.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var windows: Bool { device.deviceSlot == "windows" }
+
+    // The desktop still validates existence, root paths and permissions.
+    private var pathError: String? {
+        guard custom else { return nil }
+        if path.isEmpty { return "请填写工作目录" }
+        if path.utf16.count > 4096 { return "路径过长" }
+        if windows {
+            let normalized = path.replacingOccurrences(of: "\\", with: "/")
+            let components = normalized.split(separator: "/")
+            if normalized.hasPrefix("//"), components.count >= 2 { return nil }
+            if let drive = normalized.first, drive.isASCII, drive.isLetter,
+               normalized.dropFirst().hasPrefix(":/"), components.count >= 2 { return nil }
+        } else if path.hasPrefix("/") && path.contains(where: { $0 != "/" }) {
+            return nil
+        }
+        return "请填写这台电脑上的绝对路径，不能使用根目录"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label(device.deviceName, systemImage: "desktopcomputer")
+                        .font(AppTypography.body)
+                        .accessibilityIdentifier("ai-connector-device")
+                }
+                Section {
+                    Picker("工作目录", selection: $custom) {
+                        Text("默认目录").tag(false)
+                        Text("指定目录").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: custom) { value in
+                        failure = ""
+                        editing = value
+                    }
+                    if custom {
+                        TextField(windows ? #"D:\Projects\app"# : "/Users/me/Projects/app", text: $directory)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($editing).submitLabel(.done)
+                            .accessibilityLabel("工作目录绝对路径")
+                            .accessibilityIdentifier("ai-connector-path")
+                            .onChange(of: directory) { _ in failure = "" }
+                    }
+                } header: {
+                    Text("工作目录")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if custom && !path.isEmpty, let pathError {
+                            Text(pathError).foregroundStyle(AppAppearance.danger)
+                        }
+                        if !failure.isEmpty {
+                            Text(failure).foregroundStyle(AppAppearance.danger)
+                        }
+                        Text(custom ? "请使用电脑上已有的目录。创建后无法更换工作目录。" :
+                                      "使用这台电脑的默认目录。创建后无法更换工作目录。")
+                    }
+                }
+            }
+            .disabled(submitting)
+            .navigationTitle("新建 Codex 对话")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(submitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if submitting {
+                        ProgressView()
+                    } else {
+                        Button("新建") { submit() }
+                            .disabled(pathError != nil || model.remoteSessionMutationInProgress)
+                            .accessibilityIdentifier("ai-connector-submit")
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(submitting)
+    }
+
+    private func submit() {
+        guard !submitting, pathError == nil else { return }
+        let workspace = custom ? path : nil
+        editing = false
+        failure = ""
+        submitting = true
+        Task { @MainActor in
+            defer { submitting = false }
+            let id = await model.createRemoteSession(on: device, workspacePath: workspace, connector: true,
+                                                     onFailure: { failure = $0 })
+            if id != nil { created() }
+        }
     }
 }
 

@@ -57,6 +57,7 @@ let macCreatedCount = 0;
 let macSessions = [{ id: sessionID, title: 'Mac 本地测试任务',
   updated_at: Date.now(), busy: false }];
 const workspaceSwitches = [];
+const connectorWorkspaces = [];
 let macPermissions = [];
 const macPermissionDecisions = [];
 const modelCalls = [];
@@ -100,10 +101,19 @@ async function fakeMacLoop() {
       if (envelope.kind === 'command' && envelope.session_id === 'session_lifecycle') {
         let lifecycleResult;
         if (envelope.payload.action === 'session_create') {
-          const createdID = `ses_remote_created_${++macCreatedCount}`;
-          macSessions = [{ id: createdID, title: 'New session',
-            updated_at: Date.now(), busy: false }, ...macSessions];
-          lifecycleResult = { ok: true, session_id: createdID };
+          // The virtual Mac has one project outside its default workspace.
+          // Record which branch the phone requested without probing host files.
+          const connector = envelope.payload.backend === 'host-codex';
+          const folder = envelope.payload.workspace_path;
+          if (connector && folder !== undefined && folder !== '/work/project') {
+            lifecycleResult = { ok: false, error: '请选择所属电脑上已有的工作目录' };
+          } else {
+            const createdID = connector ? 'hcx_' + randomUUID() : 'ses_remote_created_' + (++macCreatedCount);
+            macSessions = [{ id: createdID, title: connector ? 'Codex · 新对话' : 'New session',
+              updated_at: Date.now(), busy: false }, ...macSessions];
+            if (connector) connectorWorkspaces.push(folder ?? null);
+            lifecycleResult = { ok: true, session_id: createdID };
+          }
         } else if (envelope.payload.action === 'session_delete') {
           const target = envelope.payload.target_session_id;
           macSessions = macSessions.filter(session => session.id !== target);
@@ -304,7 +314,7 @@ async function start() {
           WHERE slot='ios_phone'`).get()?.last_seen || 0,
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,
         phoneEvents: decodedPhoneEvents(), modelCalls, modelRequests, receivedInputs,
-        macSessions: macSessions.map(session => session.id), workspaceSwitches,
+        macSessions: macSessions.map(session => session.id), workspaceSwitches, connectorWorkspaces,
         macPermissionDecisions,
         phoneLifecycleResults: phoneLifecycleResults(),
         phoneSessions: syncDb.prepare(`SELECT session_id FROM sync_sessions
