@@ -6,6 +6,8 @@
 
 本文定义目标协议和迁移顺序。现有客户端和服务仍使用 v1。[复现脚本与基线](../diagnostics/2026-12-16-session-im-architecture-review.md)记录了设计针对的具体故障。[前期弱网实测](../diagnostics/2026-12-16-session-im-local-first-loss-target.md)给出了适用条件。文中的大小、时限和容量初值均须压测校准。
 
+[开源项目源码对照](maichat-session-im-open-source-map-20261217.md)列出 WuKongIM 的投递与确认、OpenIM 的缺口补拉、Centrifuge 的重连合并，以及候选 UDP 框架的测试条件。
+
 ## 一、从手机上的四个操作倒推
 
 | 操作 | 立即看到 | 后台工作 | 不能发生 |
