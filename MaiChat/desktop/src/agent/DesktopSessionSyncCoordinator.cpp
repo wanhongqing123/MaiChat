@@ -621,6 +621,27 @@ void DesktopSessionSyncCoordinator::setConversationOwner(const QString& account,
     conversationAccount_ = account;
     conversationCurrent_ = std::move(current);
 }
+void DesktopSessionSyncCoordinator::createLocalConnector(const QString& directory, ConnectorResult done) {
+    // The host page installs its callback only while the official CLI is connected.
+    // Do not launch it, open a login screen, or substitute a native conversation.
+    if (!connectorCreate_) return done({}, tr("请先在这台电脑上连接 Codex"));
+    if (!started_ || !connected_ || localLoginSession_.isEmpty() || !conversationCurrent_ || !conversationCurrent_())
+        return done({}, tr("请先连接当前账号的设备同步服务"));
+    const auto path = QDir::fromNativeSeparators(directory);
+    if (path.isEmpty() || path.toUtf8().size() > 4096 || path.contains(QChar::Null) ||
+        !QDir::isAbsolutePath(path) || path.startsWith(':') || QDir(path).isRoot() || !QFileInfo(path).isDir())
+        return done({}, tr("请选择这台电脑上已有的非根目录，使用绝对路径"));
+    const QPointer<DesktopSessionSyncCoordinator> owner(this);
+    connectorCreate_(path, [owner, account = conversationAccount_, login = localLoginSession_,
+                            done = std::move(done)](const QString& room) {
+        if (!owner || owner->conversationAccount_ != account || owner->localLoginSession_ != login ||
+            !owner->connected_ || !owner->conversationCurrent_ || !owner->conversationCurrent_() ||
+            !room.startsWith("hcx_") || !owner->isShared(room))
+            return done({}, tr("未确认 Codex 会话创建结果，请先查看连接器列表"));
+        done(room, {});
+    });
+}
+
 void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler) {
     connectorCreate_ = std::move(handler);
     // A newly connected CLI with an empty catalog can still create its first room.

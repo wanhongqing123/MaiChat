@@ -13,6 +13,7 @@
 #include "MaiCodexConversationProjection.h"
 
 namespace {
+constexpr auto kConnectorCreate = "maichat_codex_connector_create";
 // Codex's DynamicToolFunctionSpec keeps types, enums and oneOf but its
 // Responses schema omits numeric and length bounds. Keep these constraints
 // visible to the model without changing the shared spec or host validation.
@@ -92,6 +93,15 @@ void DesktopCodexBackend::start() {
         QJsonArray definitions;
         auto functions = configuration_.sharedTools->codexSpecs();
         appendSessionTools(functions);
+        if (configuration_.createConnector) {
+            functions.push_back({{kConnectorCreate,
+                "Codex connector tool. Only when the user asks, create an empty official Codex conversation "
+                "on this computer, in an existing absolute workspace_path. Resolve a project name locally first "
+                "and ask if ambiguous. Never guess or fall back to a default directory. The workspace is fixed "
+                "at creation. Return the connector room ID; do not send a prompt or switch this Agent session.",
+                R"({"type":"object","properties":{"workspace_path":{"type":"string","minLength":1,"maxLength":4096}},"required":["workspace_path"],"additionalProperties":false})",
+                {}}, false});
+        }
         for (const auto& spec : functions) {
             const auto schema = QJsonDocument::fromJson(QByteArray::fromStdString(spec.tool.parametersJson));
             if (!schema.isObject()) {
@@ -551,6 +561,33 @@ void DesktopCodexBackend::startHostTool(const QString& thread, const QJsonObject
     job->approvalGranted = payload.value("approval_granted").toBool(false);
     const auto name = payload.value("tool").toString().toStdString();
     const auto arguments = payload.value("arguments").toObject();
+    if (name == kConnectorCreate) {
+        // The live Agent already runs on the destination computer. No device,
+        // login, program or command is accepted from the tool arguments.
+        const auto path = arguments["workspace_path"].toString();
+        if (!configuration_.createConnector || context.turnId.empty() || context.callId.empty() ||
+            context.isCanceled() || arguments.size() != 1 || path.trimmed().isEmpty())
+            return finishSessionTool(id, {}, "Codex connector requires only an existing absolute workspace_path");
+        const QPointer<DesktopCodexBackend> owner(this);
+        const auto current = [owner, id, weak = std::weak_ptr<ToolJob>(job)] {
+            if (!owner) return false;
+            const auto found = owner->toolJobs_.find(id);
+            return found != owner->toolJobs_.end() && found->second == weak.lock();
+        };
+        QTimer::singleShot(35000, this, [owner, id, current] {
+            if (current())
+                owner->finishSessionTool(id, {}, "Creation unconfirmed. Check the Codex connector before retrying.");
+        });
+        configuration_.createConnector(path, [owner, id, job, current](QString room, QString error) {
+            if (!current() || job->cancel->load()) return;
+            if (!owner->configuration_.hostToolsOwnerValid() || !owner->configuration_.sharedTools->isActive())
+                return owner->finishSessionTool(id, {}, "Connector owner changed");
+            if (!error.isEmpty()) return owner->finishSessionTool(id, {}, error);
+            if (!room.startsWith("hcx_")) return owner->finishSessionTool(id, {}, "Invalid Codex connector result");
+            owner->finishSessionTool(id, {{"ok", true}, {"backend", "host-codex"}, {"session_id", room}}, {});
+        });
+        return;
+    }
     if (name == "session_rename") {
         // A live native call identifies its own root. Never trust a thread ID
         // from tool arguments, an old sidebar selection or another account.

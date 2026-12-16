@@ -33,6 +33,9 @@ public:
         // Host-loop-only check against the installed account owner. Never
         // evaluate Qt/platform account state from a tool worker.
         std::function<bool()> hostToolsOwnerValid;
+        // An external connector is a separate host capability. Its callback
+        // runs on the GUI thread and never selects a native Agent session.
+        std::function<void(const QString&, std::function<void(QString, QString)>)> createConnector;
     };
     explicit DesktopCodexBackend(Configuration configuration, QObject* parent = nullptr);
     ~DesktopCodexBackend() override;

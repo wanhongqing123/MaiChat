@@ -523,6 +523,9 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
     if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_WSS_TEST"))
         QTest::newRow("sync-connector-wss") << "maichat_send_text" << "sync-connector-wss";
+    for (const char* row : {"connector-create", "connector-disconnected", "connector-missing-directory",
+                            "connector-reject-device"})
+        QTest::newRow(row) << "maichat_codex_connector_create" << QString::fromLatin1(row);
     QTest::newRow("sync-connector") << "maichat_send_text" << "sync-connector";
     QTest::newRow("sync-actions") << "maichat_send_text" << "sync-actions";
     QTest::newRow("session-delete-self") << "session_delete" << "management-self";
@@ -603,6 +606,22 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         expected = "session_id";
     }
     const bool management = mode.startsWith("management");
+    const bool connector = tool == "maichat_codex_connector_create";
+    QTemporaryDir project;
+    if (connector) {
+        QVERIFY(project.isValid());
+        args = {{"workspace_path", project.path()}};
+        expected = "hcx_";
+        if (mode == "connector-missing-directory") {
+            args["workspace_path"] = project.filePath("not-created");
+            expected = "绝对路径";
+        } else if (mode == "connector-reject-device") {
+            args["device_slot"] = "windows";
+            expected = "requires only";
+        } else if (mode == "connector-disconnected") {
+            expected = "请先在这台电脑上连接 Codex";
+        }
+    }
     QTemporaryDir nextWorkspace;
     if (tool == "session_delete")
         expected = mode == "management-self" ? "Cannot delete this conversation"
@@ -679,6 +698,13 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                     schema.value("properties").toObject().keys() == QStringList{"title"} &&
                     schema.value("required").toArray() == QJsonArray{"title"} &&
                     !schema.value("additionalProperties").toBool(true);
+            }
+            if (name == "maichat_codex_connector_create") {
+                const auto schema = entry.toObject()["parameters"].toObject();
+                if (!connector || schema["properties"].toObject().keys() != QStringList{"workspace_path"} ||
+                    schema["required"].toArray() != QJsonArray{"workspace_path"} ||
+                    schema["additionalProperties"].toBool(true)) correct.store(false);
+                continue;
             }
             if (name.startsWith("session_") || name.startsWith("maichat_session_") ||
                 name.startsWith("maichat_remote_session_")) {
@@ -772,6 +798,10 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
                       {"model", QJsonObject{{"id", "owned-host-model"},
                                             {"wire_api", "responses"},
                                             {"base_url", QString("http://127.0.0.1:%1/v1").arg(port)}}}};
+    DesktopSessionSyncCoordinator* connectorSync = nullptr;
+    if (connector) config.createConnector = [&](const QString& path, auto done) {
+        connectorSync->createLocalConnector(path, std::move(done));
+    };
     if (management) config.sessionTools = std::make_shared<MaiToolRegistry>();
     auto backend = std::make_unique<DesktopCodexBackend>(config);
     const auto cleanup = qScopeGuard([&] {
@@ -785,11 +815,17 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         }
     });
     int localDeletions = 0;
+    QSet<QString> visibleRooms;
     // MSVC cannot capture localSync in its own initializer. Bind the
     // loopback receiver after construction, before starting the coordinator.
     DesktopSessionSyncCoordinator* receiver = nullptr;
     DesktopSessionSyncCoordinator localSync(
         [&](const QString& path, const QString&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+            if (connector && path == "session-sync/presence") {
+                visibleRooms.clear();
+                for (const auto& entry : body["sessions"].toArray())
+                    visibleRooms.insert(entry.toObject()["id"].toString());
+            }
             if (path == "session-sync/room-delete") ++localDeletions;
             if (path == "session-sync/send" && body.value("kind") == "command") {
                 const auto command = body.value("client_message_id").toString();
@@ -806,6 +842,35 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
             done({{"login_session_id","owned-login"}}, {});
         }, [] { return nullptr; }, nullptr, "owned-device", "Owned desktop");
     receiver = &localSync;
+    HostCodexConnection external("owned-owner");
+    QString newRoom;
+    int starts = 0;
+    if (connector) {
+        connectorSync = &localSync;
+        localSync.setConversationOwner("owned-owner", [&] { return sameOwner.load(); });
+        localSync.setCodexBackend(backend.get());
+        localSync.start();
+        localSync.connectionReady();
+        if (mode != "connector-disconnected") {
+            auto exe = qEnvironmentVariable("MAICHAT_CONNECTOR_TEST_FIXTURE");
+            if (exe.isEmpty()) exe = QCoreApplication::applicationDirPath() + "/host_codex_connector_test"
+#ifdef Q_OS_WIN
+                ".exe"
+#endif
+                ;
+            QSignalSpy catalog(&external, &HostCodexConnection::catalogPage);
+            external.connectHost(exe, false);
+            QTRY_VERIFY(!catalog.empty());
+            localSync.setConnectorCreateHandler([&](const QString& path, auto done) {
+                ++starts;
+                QCOMPARE(path, project.path());
+                external.createThread(path, [&, done = std::move(done)](const QString& native) {
+                    newRoom = localSync.shareConversation(external.session(native), "From agent");
+                    done(newRoom);
+                });
+            });
+        }
+    }
     if (management) {
         registerDesktopRemoteSessionTools(*config.sessionTools, backend.get(), [&] { return &localSync; });
         localSync.setCodexBackend(backend.get());
@@ -1357,7 +1422,19 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::FullAccess}});
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::FullAccess);
     }
-    source->dispatch({scope, "owned-send", MaiConversationSend{"perform the owned tool"}});
+    if (mode == "connector-create") {
+        // The phone targets its existing branded Agent. Only that Agent may
+        // invoke the local connector, without a second cross-device command.
+        QTRY_VERIFY_WITH_TIMEOUT(visibleRooms.contains(thread), 10000);
+        localSync.acceptDevices({QJsonObject{{"device_slot", "ios_phone"}, {"login_session_id", "phone"},
+                                            {"device_id", "owned-phone"}, {"online", true}}});
+        localSync.acceptInbox({QJsonObject{{"kind", "command"}, {"session_id", thread}, {"id", 1},
+            {"client_message_id", "phone-connector"}, {"from_slot", "ios_phone"}, {"from_login_session_id", "phone"},
+            {"payload", QJsonObject{{"action", "prompt"}, {"requestId", "owned-connector-input"},
+                                    {"text", "Create an official Codex connector conversation in " + project.path()}}}}});
+    } else {
+        source->dispatch({scope, "owned-send", MaiConversationSend{"perform the owned tool"}});
+    }
     if (mode == "stop-running") {
         QTRY_VERIFY_WITH_TIMEOUT(fixture.cloudEntered.load(), 15000);
         source->dispatch({scope, "owned-inflight-stop", MaiConversationInterrupt{}});
@@ -1446,6 +1523,21 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     }
     QTRY_VERIFY_WITH_TIMEOUT(sawResult.load(), 15000);
     QVERIFY(correct.load());
+    if (connector) {
+        QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
+        QCOMPARE(starts, mode == "connector-create" ? 1 : 0);
+        if (starts) {
+            QVERIFY(newRoom.startsWith("hcx_") && localSync.isShared(newRoom));
+            QTRY_VERIFY(visibleRooms.contains(thread) && visibleRooms.contains(newRoom));
+        }
+        QCOMPARE(sessions.size(), 1);
+        QCOMPARE(backend->sessions().size(), std::size_t(1));
+        QCOMPARE(backend->sessions().front().id, thread.toStdString());
+        QCOMPARE(QFileInfo(backend->workspaceFor(thread)).canonicalFilePath(),
+                 QFileInfo(fixture.workspace.path()).canonicalFilePath());
+        localSync.setConnectorCreateHandler({});
+        localSync.setCodexBackend(nullptr);
+    }
     if (management) {
         QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
         if (tool == "session_delete" && mode != "management") {

@@ -5574,6 +5574,12 @@ void MainWindow::ensureCodexBackend(bool createSession, const QString& requested
   codexRestorePending_ = !createSession && agentPanelStack_->currentWidget() == codexPanel_ && codexPanel_->isDraft() &&
       codexDraftDirectory_.isEmpty() && !codexPanel_->hasDraftText();
   // 同账号设备操作只走 Session Sync。普通好友消息不再进入创作会话。
+  config.createConnector = [toolOwner, owner](const QString& directory, std::function<void(QString, QString)> done) {
+    if (!toolOwner || toolOwner->accountDisconnectPending_ || !toolOwner->sessionSync_ ||
+        toolOwner->app_.chatState().ownerUserId() != owner || !toolOwner->app_.connectionReady())
+      return done({}, tr("当前账号的设备同步未连接"));
+    toolOwner->sessionSync_->createLocalConnector(directory, std::move(done));
+  };
   config.sessionTools = std::make_shared<MaiToolRegistry>();
   const auto tools = config.sessionTools;
   codexBackend_ = new DesktopCodexBackend(std::move(config), this);

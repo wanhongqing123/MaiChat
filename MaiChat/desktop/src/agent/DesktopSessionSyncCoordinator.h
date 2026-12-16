@@ -46,6 +46,9 @@ public:
     void setCodexBackend(DesktopCodexBackend* backend);
     using ConnectorCreate = std::function<void(const QString&, std::function<void(QString)>)>;
     void setConnectorCreateHandler(ConnectorCreate handler);
+    // Local Agent tools share the installed connector with the account's UI.
+    using ConnectorResult = std::function<void(QString room, QString error)>;
+    void createLocalConnector(const QString& directory, ConnectorResult done);
     // Connection ownership is supplied by the signed-in host, never by
     // a remote client or by credentials for a particular model backend.
     void setConversationOwner(const QString& account, std::function<bool()> current);
