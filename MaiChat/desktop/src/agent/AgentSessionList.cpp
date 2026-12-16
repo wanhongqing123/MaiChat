@@ -40,10 +40,15 @@ QRect sessionMenuRect(const QRect& itemRect) {
                  UiZoom::s(27), UiZoom::s(27));
 }
 
-QRect deviceCreateRect(const QRect& itemRect) {
+// Desktop Creator lists both backends. The connector tab and single-backend
+// devices keep one level. Painting and hit testing must use the same role.
+constexpr int kSectionRole = Qt::UserRole + 13;
+enum Section { Standard, Computer, NativeAgent, Connector };
+
+QRect deviceCreateRect(const QRect& itemRect, bool nested = false) {
     const QRect card = itemRect.adjusted(UiZoom::s(7), UiZoom::s(3),
                                         -UiZoom::s(7), -UiZoom::s(3));
-    return QRect(card.right() - UiZoom::s(110), card.center().y() - UiZoom::s(13),
+    return QRect(card.right() - UiZoom::s(nested ? 66 : 110), card.center().y() - UiZoom::s(13),
                  UiZoom::s(24), UiZoom::s(27));
 }
 
@@ -56,11 +61,13 @@ public:
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
         const bool header = !index.data(Qt::UserRole + 3).toString().isEmpty();
+        const int section = index.data(kSectionRole).toInt();
+        const bool nested = section == NativeAgent || section == Connector;
         if (header) {
-            const QRect card = option.rect.adjusted(UiZoom::s(7), UiZoom::s(3),
+            const QRect card = option.rect.adjusted(UiZoom::s(nested ? 22 : 7), UiZoom::s(3),
                                                      -UiZoom::s(7), -UiZoom::s(3));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(UiPalette::resolveColor(QColor(QStringLiteral("#f0f0f0"))));
+            painter->setBrush(UiPalette::resolveColor(QColor(nested ? "#f5f5f5" : "#f0f0f0")));
             painter->drawRoundedRect(card, UiZoom::s(7), UiZoom::s(7));
             const bool collapsed = index.data(Qt::UserRole + 8).toBool();
             const int arrowX = card.left() + UiZoom::s(14);
@@ -80,8 +87,8 @@ public:
             const int count = index.data(Qt::UserRole + 5).toInt();
             const bool remote = index.data(Qt::UserRole + 7).toBool();
             QFont font = option.font;
-            if (remote && index.data(Qt::UserRole + 6).toBool()) {
-                const QRect add = deviceCreateRect(option.rect);
+            if (remote && section != Computer && index.data(Qt::UserRole + 6).toBool()) {
+                const QRect add = deviceCreateRect(option.rect, nested);
                 painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#171717"))));
                 font.setPixelSize(UiZoom::textPixels(UiZoom::TextRole::Title));
                 font.setBold(false);
@@ -100,7 +107,10 @@ public:
             painter->setPen(UiPalette::resolveColor(QColor(QStringLiteral("#737373"))));
             painter->drawText(badge, Qt::AlignCenter, QString::number(count));
             int textRight = badge.left() - UiZoom::s(8);
-            if (remote) {
+            if (nested) {
+                if (index.data(Qt::UserRole + 6).toBool())
+                    textRight = deviceCreateRect(option.rect, true).left() - UiZoom::s(5);
+            } else if (remote) {
                 const bool online = index.data(Qt::UserRole + 6).toBool();
                 // Presence is a small semantic dot, separate from the neutral count.
                 const int diameter = UiZoom::s(4);
@@ -111,7 +121,7 @@ public:
                     UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
                 painter->drawEllipse(status);
                 textRight = status.left() - UiZoom::s(8);
-                if (online) textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
+                if (online && section != Computer) textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
             } else {
                 textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
             }
@@ -128,7 +138,7 @@ public:
         } else {
             const bool selected = option.state & QStyle::State_Selected;
             const bool hovered = option.state & QStyle::State_MouseOver;
-            const QRect row = option.rect.adjusted(UiZoom::s(30), UiZoom::s(2),
+            const QRect row = option.rect.adjusted(UiZoom::s(nested ? 45 : 30), UiZoom::s(2),
                                                    -UiZoom::s(7), -UiZoom::s(2));
             painter->setPen(Qt::NoPen);
             if (selected || hovered) {
@@ -137,7 +147,7 @@ public:
                 painter->drawRoundedRect(row, UiZoom::s(7), UiZoom::s(7));
             }
             painter->setPen(QPen(UiPalette::resolveColor(QColor(QStringLiteral("#dedede"))), UiZoom::s(1)));
-            const int railX = option.rect.left() + UiZoom::s(22);
+            const int railX = option.rect.left() + UiZoom::s(nested ? 37 : 22);
             painter->drawLine(railX, option.rect.top(), railX, option.rect.bottom());
             QFont font = option.font;
             // 会话名称是主要内容，与聊天正文共用字体和字号基准，不能套次要说明角色。
@@ -304,7 +314,8 @@ AgentSessionList::AgentSessionList(QWidget* parent)
     connect(runtime_->list->viewport(), &QWidget::customContextMenuRequested, this,
             [this](const QPoint& position) {
                 QListWidgetItem* item = runtime_->list->itemAt(position);
-                if (!item || runtime_->connector) return;
+                if (!item || runtime_->connector || item->data(kSectionRole).toInt() == Computer ||
+                    item->data(kSectionRole).toInt() == Connector) return;
                 const QString sessionId = item->data(Qt::UserRole).toString();
                 const auto thread = item->data(Qt::UserRole + 10).toString();
                 if (!thread.isEmpty())
@@ -382,7 +393,7 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
                 const QString sessionId = item->data(Qt::UserRole).toString();
                 const bool remote = item->data(Qt::UserRole + 1).toBool();
                 const auto thread = item->data(Qt::UserRole + 10).toString();
-                if (!runtime_->connector && (!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
+                if (!item->data(Qt::UserRole + 12).toBool() && (!sessionId.isEmpty() || remote || !thread.isEmpty()) &&
                     sessionMenuRect(runtime_->list->visualItemRect(item)).contains(mouse->pos())) {
                     if (event->type() == QEvent::MouseButtonRelease) {
                         const QPoint position = runtime_->list->viewport()->mapToGlobal(mouse->pos());
@@ -395,11 +406,15 @@ bool AgentSessionList::eventFilter(QObject* watched, QEvent* event) {
                     }
                     return true;
                 }
-                if (item->data(Qt::UserRole + 7).toBool() &&
+                const int section = item->data(kSectionRole).toInt();
+                if (section != Computer && item->data(Qt::UserRole + 7).toBool() &&
                     item->data(Qt::UserRole + 6).toBool() &&
-                    deviceCreateRect(runtime_->list->visualItemRect(item)).contains(mouse->pos())) {
-                    if (event->type() == QEvent::MouseButtonRelease)
-                        emit remoteCreateRequested(item->data(Qt::UserRole + 9).toJsonObject());
+                    deviceCreateRect(runtime_->list->visualItemRect(item), section != Standard).contains(mouse->pos())) {
+                    if (event->type() == QEvent::MouseButtonRelease) {
+                        const auto device = item->data(Qt::UserRole + 9).toJsonObject();
+                        if (section == Connector || runtime_->connector) emit remoteConnectorCreateRequested(device);
+                        else emit remoteCreateRequested(device);
+                    }
                     return true;
                 }
             }
@@ -500,7 +515,7 @@ void AgentSessionList::refresh() {
     runtime_->list->clear();
     const auto addHeader = [this](const QString& key, const QString& label,
                                   int count, bool remote, bool online = false,
-                                  const QJsonObject& device = {}) {
+                                  const QJsonObject& device = {}, Section section = Standard) {
         const bool collapsed = runtime_->collapsedDevices.contains(key);
         auto* item = new QListWidgetItem(
             QStringLiteral("%1 · %2").arg(label).arg(count));
@@ -511,10 +526,17 @@ void AgentSessionList::refresh() {
         item->setData(Qt::UserRole + 7, remote);
         item->setData(Qt::UserRole + 8, collapsed);
         item->setData(Qt::UserRole + 9, device);
+        item->setData(kSectionRole, section);
         const QString presence = remote ? (online ? QStringLiteral("在线") : QStringLiteral("离线")) : QStringLiteral("本机");
         item->setData(Qt::AccessibleTextRole,
             QStringLiteral("%1，%2，%3 个对话").arg(label, presence).arg(count));
         item->setToolTip(!remote || online ? presence + QStringLiteral("；点 + 可在此设备新建对话") : presence);
+        if (section == Computer) item->setToolTip(label + " · " + presence);
+        if (section == NativeAgent || section == Connector) {
+            const auto owner = deviceLabel(device);
+            item->setData(Qt::AccessibleTextRole, owner + "，" + item->data(Qt::AccessibleTextRole).toString());
+            item->setToolTip(online ? tr("在%1上新建 %2 对话").arg(owner, label) : presence);
+        }
         if (!remote && runtime_->connector) item->setToolTip(runtime_->localCreate->toolTip());
         item->setFlags(Qt::ItemIsEnabled);
         item->setSizeHint(QSize(0, UiZoom::s(42)));
@@ -608,19 +630,43 @@ void AgentSessionList::refresh() {
         QString label = group.label;
         if (labelTotals.value(group.label) > 1)
             label += QStringLiteral("（设备 %1）").arg(++labelNumbers[group.label]);
-        addHeader(group.key, label, group.sessions.size(), true, group.online, group.device);
+        const auto slot = group.device["device_slot"].toString();
+        const bool desktop = !runtime_->connector && (slot == "mac" || slot == "windows");
+        addHeader(group.key, label, group.sessions.size(), true, group.online, group.device,
+                  desktop ? Computer : Standard);
         if (runtime_->collapsedDevices.contains(group.key)) continue;
-        for (const QJsonObject& session : group.sessions) {
-            QString title = session.value(QStringLiteral("title")).toString();
-            if (title == QStringLiteral("New session")) title = QStringLiteral("新对话");
+        const auto addRoom = [&](const QJsonObject& session, Section section) {
+            const bool connector = session["id"].toString().startsWith("hcx_");
+            auto title = session["title"].toString();
+            if (connector && !runtime_->connector && title.startsWith("Codex · ")) title.remove(0, 8);
+            if (title.isEmpty() || title == "New session") title = tr("新对话");
             auto* item = new QListWidgetItem(title);
             item->setData(Qt::UserRole + 1, true);
             item->setData(Qt::UserRole + 2, session);
-            item->setData(Qt::UserRole + 12, runtime_->connector);
+            item->setData(Qt::UserRole + 12, runtime_->connector || connector);
+            item->setData(kSectionRole, section);
             item->setToolTip(label);
             item->setSizeHint(QSize(0, UiZoom::s(42)));
             runtime_->list->addItem(item);
             if (remoteKey(session) == runtime_->currentRemote) runtime_->list->setCurrentItem(item);
+        };
+        if (!desktop) {
+            for (const auto& session : group.sessions) addRoom(session, Standard);
+            continue;
+        }
+        // Keep empty sections available for first creation. Session IDs, never
+        // user-supplied titles, identify which controls the owner supports.
+        QList<QJsonObject> native, connectors;
+        for (const auto& session : group.sessions)
+            (session["id"].toString().startsWith("hcx_") ? connectors : native).append(session);
+        for (const auto section : {NativeAgent, Connector}) {
+            const bool codex = section == Connector;
+            const auto& rooms = codex ? connectors : native;
+            const auto key = group.key + (codex ? ":connector" : ":agent");
+            addHeader(key, codex ? tr("Codex") : tr("MaiChat Agent"), rooms.size(), true,
+                      group.online, group.device, section);
+            if (!runtime_->collapsedDevices.contains(key))
+                for (const auto& session : rooms) addRoom(session, section);
         }
     }
 
@@ -682,11 +728,18 @@ void AgentSessionList::setCurrent(const QString& sessionId) {
     }
 }
 
+void AgentSessionList::revealRemoteGroup(const QJsonObject& device, bool connector) {
+    const auto key = deviceGroupKey(device);
+    const bool parent = runtime_->collapsedDevices.remove(key);
+    const bool child = runtime_->collapsedDevices.remove(key + (connector ? ":connector" : ":agent"));
+    if (parent || child) refresh();
+}
+
 void AgentSessionList::setCurrentRemote(const QJsonObject& session) {
     runtime_->currentCodex.clear();
     runtime_->current.clear();
     runtime_->currentRemote = remoteKey(session);
-    if (runtime_->collapsedDevices.remove(deviceGroupKey(session))) refresh();
+    revealRemoteGroup(session, session["id"].toString().startsWith("hcx_"));
     for (int row = 0; row < runtime_->list->count(); ++row) {
         QListWidgetItem* item = runtime_->list->item(row);
         if (item->data(Qt::UserRole + 1).toBool() &&

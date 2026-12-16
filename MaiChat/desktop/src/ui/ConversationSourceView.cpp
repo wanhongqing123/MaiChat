@@ -219,6 +219,7 @@ struct ConversationSourceView::State {
     };
     std::map<PageKey, Draft> drafts;
     QList<QImage> images;
+    ConnectorCommandButton* commands = nullptr;
     DraftAttachmentStrip* imageStrip = nullptr;
     std::function<bool(const QString&)> canSendImages;
     bool inlineImages = false;
@@ -333,7 +334,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
             state_->effortOptions->hide();
             state_->policyOptions->hide();
             options->setVisible(expand);
-            CreatorSurface::position(state_->panel, state_->more);
+            CreatorSurface::position(state_->panel, state_->commands ? state_->commands : state_->more);
         });
         return button;
     };
@@ -382,7 +383,7 @@ ConversationSourceView::ConversationSourceView(QWidget* parent) : QWidget(parent
         state_->modelScroll->hide();
         state_->effortOptions->hide();
         state_->policyOptions->hide();
-        CreatorSurface::position(state_->panel, state_->more);
+        CreatorSurface::position(state_->panel, state_->commands ? state_->commands : state_->more);
         state_->panel->show();
         state_->panel->raise();
     });
@@ -540,6 +541,15 @@ void ConversationSourceView::selectPolicy(MaiConversationPermissionPolicy policy
     state_->pendingPolicy = dispatch(MaiConversationPermissionSelect{policy});
     refreshComposer();
 }
+void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Handler handler) {
+    // Keep the toolbar seam, moving its optional information and controls
+    // to /status and the on-demand model/permission picker.
+    state_->title->parentWidget()->hide();
+    state_->more->hide();
+    if (!state_->commands) state_->commands = new ConnectorCommandButton(state_->editor);
+    state_->commands->bind(text(state_->scope.identity.conversationId), std::move(handler), state_->more);
+}
+
 void ConversationSourceView::refreshComposer() {
     const bool clearing = !state_->clearingThread.isEmpty() &&
                           state_->clearingThread == text(state_->scope.identity.conversationId);
@@ -551,6 +561,7 @@ void ConversationSourceView::refreshComposer() {
         state_->send->setEnabled(!clearing && state_->source && state_->capabilities.questions &&
             state_->pendingAnswer.empty() && !state_->editor->toPlainText().trimmed().isEmpty());
     }
+    if (state_->commands) state_->commands->setEnabled(state_->prompts.isEmpty() && !clearing);
     state_->attach->setEnabled(state_->prompts.isEmpty() && !state_->loadingImages);
     const bool imagesVisible = !state_->images.isEmpty() && state_->prompts.isEmpty();
     state_->imageStrip->setVisible(imagesVisible);
@@ -1080,6 +1091,7 @@ void ConversationSourceView::sendText() {
     if (!state_->clearingThread.isEmpty() && state_->clearingThread == text(state_->scope.identity.conversationId))
         return;
     if (!state_->prompts.isEmpty()) return answerQuestion();
+    if (state_->commands && state_->commands->consume(state_->editor->toPlainText())) return;
     if (state_->loadingImages) return;
     state_->firstSubmission = false;
     const auto model = text(state_->modelState.modelId);

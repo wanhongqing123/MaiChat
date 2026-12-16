@@ -523,7 +523,8 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools_data() {
         QTest::newRow("phone-ui-owner") << "maichat_send_text" << "phone-ui";
     if (qEnvironmentVariableIsSet("MAICHAT_CONNECTOR_WSS_TEST"))
         QTest::newRow("sync-connector-wss") << "maichat_send_text" << "sync-connector-wss";
-    for (const char* row : {"connector-create", "connector-disconnected", "connector-missing-directory",
+    for (const char* row : {"connector-create", "connector-create-mac", "connector-create-windows",
+                            "connector-disconnected", "connector-missing-directory",
                             "connector-reject-device"})
         QTest::newRow(row) << "maichat_codex_connector_create" << QString::fromLatin1(row);
     QTest::newRow("sync-connector") << "maichat_send_text" << "sync-connector";
@@ -1422,14 +1423,15 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
         source->dispatch({scope, "owned-policy", MaiConversationPermissionSelect{MaiConversationPermissionPolicy::FullAccess}});
         QTRY_VERIFY(selectedPolicy == MaiConversationPermissionPolicy::FullAccess);
     }
-    if (mode == "connector-create") {
-        // The phone targets its existing branded Agent. Only that Agent may
-        // invoke the local connector, without a second cross-device command.
+    if (mode.startsWith("connector-create")) {
+        // The viewing device targets its existing branded Agent. Only the
+        // owner invokes its local connector, without a second remote command.
         QTRY_VERIFY_WITH_TIMEOUT(visibleRooms.contains(thread), 10000);
-        localSync.acceptDevices({QJsonObject{{"device_slot", "ios_phone"}, {"login_session_id", "phone"},
-                                            {"device_id", "owned-phone"}, {"online", true}}});
+        const QString slot = mode == "connector-create" ? "ios_phone" : mode.section('-', -1);
+        localSync.acceptDevices({QJsonObject{{"device_slot", slot}, {"login_session_id", "viewer-login"},
+                                            {"device_id", "owned-viewer"}, {"online", true}}});
         localSync.acceptInbox({QJsonObject{{"kind", "command"}, {"session_id", thread}, {"id", 1},
-            {"client_message_id", "phone-connector"}, {"from_slot", "ios_phone"}, {"from_login_session_id", "phone"},
+            {"client_message_id", "viewer-connector"}, {"from_slot", slot}, {"from_login_session_id", "viewer-login"},
             {"payload", QJsonObject{{"action", "prompt"}, {"requestId", "owned-connector-input"},
                                     {"text", "Create an official Codex connector conversation in " + project.path()}}}}});
     } else {
@@ -1525,7 +1527,7 @@ void DesktopCodexHostToolsTest::originalDynamicCallThroughSharedTools() {
     QVERIFY(correct.load());
     if (connector) {
         QTRY_VERIFY_WITH_TIMEOUT(turnFinished, 10000);
-        QCOMPARE(starts, mode == "connector-create" ? 1 : 0);
+        QCOMPARE(starts, mode.startsWith("connector-create") ? 1 : 0);
         if (starts) {
             QVERIFY(newRoom.startsWith("hcx_") && localSync.isShared(newRoom));
             QTRY_VERIFY(visibleRooms.contains(thread) && visibleRooms.contains(newRoom));

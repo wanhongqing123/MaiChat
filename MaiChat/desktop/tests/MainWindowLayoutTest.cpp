@@ -25,6 +25,7 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QRadioButton>
 #include <QLabel>
 #include <QListWidget>
 #include <QScrollBar>
@@ -375,6 +376,7 @@ private slots:
     void agentConversationListUsesResizableSplitter();
     void localSessionCreationLivesInTheDeviceHeader_data();
     void localSessionCreationLivesInTheDeviceHeader();
+    void remoteDesktopAgentAndConnectorGroups();
     void remoteSessionLifecycleUsesProductDialogsAndOwnerRoute();
     void compactSplittersKeepDragTargets_data();
     void compactSplittersKeepDragTargets();
@@ -3018,6 +3020,8 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
     if (!fixture.isEmpty()) {
         // A connector can share without launching the embedded engine.
         QJsonObject createResult, outgoingCreate;
+        QHash<QString, QJsonObject> connectorResults;
+        QStringList clearedRooms;
         QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
         QJsonArray sharedCatalog;
@@ -3028,6 +3032,13 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
                     const QJsonObject message{{"id", "remote-answer"}, {"role", "assistant"},
                                               {"parts", QJsonArray{part}}};
                     return done({{"ok", true}, {"messages", QJsonArray{message}}}, {});
+                }
+                if (path == "session-sync/room-delete") clearedRooms.append(body["session_id"].toString());
+                if (path == "session-sync/send" && body["kind"] == "event" && body["session_id"].toString().startsWith("hcx_")) {
+                    const auto chunk = body["payload"].toObject()["data_base64"].toString();
+                    const auto packet = QJsonDocument::fromJson(QByteArray::fromBase64(chunk.toLatin1())).object();
+                    if (packet["type"] == "command_result")
+                        connectorResults.insert(packet["command_id"].toString(), packet["result"].toObject());
                 }
                 if (path == "session-sync/send" && body["session_id"] == "session_lifecycle") {
                     if (body["kind"] == "command") outgoingCreate = body;
@@ -3058,7 +3069,18 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         const auto header = list->visualItemRect(list->item(1));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {},
                           QPoint(header.right() - UiZoom::s(105), header.center().y()));
+        auto* dialog = panel->findChild<QDialog*>("remoteCodexDialog");
+        QVERIFY(dialog && dialog->isVisible() && outgoingCreate.isEmpty());
+        auto* submitCreate = dialog->findChild<QPushButton*>("appTextInputConfirm");
+        QVERIFY(submitCreate && submitCreate->isEnabled());
+        submitCreate->click();
         QTRY_COMPARE(outgoingCreate["to_login_session_id"].toString(), QString("pc-login"));
+        QVERIFY(!outgoingCreate["payload"].toObject().contains("workspace_path"));
+        sync.acceptInbox({QJsonObject{{"id", 6}, {"kind", "event"}, {"session_id", "session_lifecycle"},
+            {"from_slot","windows"}, {"from_login_session_id","pc-login"},
+            {"payload", QJsonObject{{"type","command_result"}, {"command_id", outgoingCreate["client_message_id"]},
+                                    {"result",QJsonObject{{"ok",true},{"session_id","hcx_pc"}}}}}}});
+        QTRY_VERIFY(!panel->findChild<QDialog*>("remoteCodexDialog"));
         QCOMPARE(outgoingCreate["payload"].toObject()["backend"].toString(), QString("host-codex"));
         QCOMPARE(outgoingCreate["payload"].toObject()["action"].toString(), QString("session_create"));
         sync.acceptCatalog({remote, QJsonObject{{"id","ordinary"}}});
@@ -3159,8 +3181,38 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QTRY_VERIFY(usage && usage->text().contains("37.8K"));
             auto* more = view->findChild<QPushButton*>("conversationSourceMore");
             auto* picker = view->findChild<QPushButton*>("conversationPolicyPicker");
-            QVERIFY(more && picker);
-            more->click();
+            auto* commands = view->findChild<QPushButton*>("connectorCommandButton");
+            QVERIFY(more && !more->isVisible() && !usage->isVisible() && picker);
+            QVERIFY(commands && commands->isVisible() && !commands->icon().isNull());
+            bool captured = false;
+            QTimer::singleShot(60, view, [&] {
+                auto* popup = QApplication::activePopupWidget();
+                if (!popup) return;
+                captured = popup->objectName() == "connectorCommandPopup" &&
+                           popup->findChildren<QToolButton*>().size() == 13;
+                if (!shot.isEmpty()) captured &= popup->grab().save(shot + ".commands.png");
+                popup->close();
+            });
+            commands->click();
+            QVERIFY(captured);
+            editor->setPlainText("/status");
+            send->click();
+            auto* result = view->findChild<QPlainTextEdit*>("connectorCommandOutput");
+            QVERIFY(result && result->toPlainText().contains("37.8K") && editor->toPlainText().isEmpty());
+            result->window()->close();
+            bool canceled = false;
+            QTimer::singleShot(60, view, [&] {
+                auto* confirmation = QApplication::activeModalWidget();
+                if (!confirmation) return;
+                canceled = confirmation->objectName() == "appMessageDialog";
+                confirmation->close();
+            });
+            editor->setPlainText("/clear");
+            send->click();
+            QVERIFY(canceled && clearedRooms.isEmpty());
+            QCOMPARE(view->identity().conversationId, std::string("host-thread"));
+            editor->setPlainText("/permissions");
+            send->click();
             QVERIFY(picker->isVisible() && picker->isEnabled());
             picker->click();
             if (!shot.isEmpty()) QVERIFY(picker->window()->grab().save(shot + ".policy.png"));
@@ -3173,7 +3225,9 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         QVERIFY(!panel->findChild<QPushButton*>("hostCodexShare"));
         QVERIFY(!panel->findChild<QPushButton*>("hostCodexShareConfirm"));
         QTRY_COMPARE(sharedCatalog.size(),2);
-        const auto room = sharedCatalog.first().toObject()["id"].toString();
+        QString room;
+        for (const auto& item : sharedCatalog)
+            if (item.toObject()["title"].toString().contains("Fixture")) room = item.toObject()["id"].toString();
         QVERIFY(room.startsWith("hcx_") && !room.contains("host-thread"));
         QVERIFY(!window.findChild<DesktopCodexBackend*>());
         auto* attachImage = view->findChild<QPushButton*>("conversationSourceAttach");
@@ -3334,6 +3388,28 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         contacts->click();
         connector->click();
         QCOMPARE(view->identity().conversationId, std::string("host-thread"));
+        // A same-account Windows viewer addresses the opaque grant. The
+        // owner must reset the bound CLI history without recreating the room.
+        sync.acceptDevices({remote});
+        const auto command = [&](const QString& name, int serial) {
+            const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            sync.acceptInbox({QJsonObject{{"kind","command"}, {"session_id",room}, {"id",serial},
+                {"from_slot","windows"}, {"from_login_session_id","pc-login"}, {"client_message_id",request},
+                {"payload", QJsonObject{{"action","connector_command"}, {"name",name},
+                                        {"argument",""}, {"requestId",request}}}}});
+            return request;
+        };
+        const auto check = command("status", 21);
+        QTRY_VERIFY(connectorResults.contains(check));
+        QVERIFY(connectorResults[check]["text"].toString().contains("fixture"));
+        const auto clear = command("clear", 22);
+        QTRY_VERIFY(connectorResults.contains(clear));
+        QVERIFY(connectorResults[clear]["cleared"].toBool());
+        QCOMPARE(clearedRooms.count(room), 1);
+        QVERIFY(sync.isShared(room));
+        QCOMPARE(view->identity().conversationId, std::string("host-thread"));
+        QCOMPARE(editor->toPlainText(),QString("A draft"));
+        QTRY_COMPARE(view->findChild<MarkdownView*>()->itemCount(), 0);
         panel->findChild<QPushButton*>("hostCodexDisconnect")->click();
         QTRY_VERIFY(start->isVisible());
         repeat["id"] = 13;
@@ -3798,6 +3874,143 @@ void MainWindowLayoutTest::localSessionCreationLivesInTheDeviceHeader() {
         QVERIFY(QDir().mkpath(output));
         QVERIFY(sidebar.grab().save(QDir(output).filePath(QStringLiteral("session-header-%1.png").arg(zoom))));
     }
+}
+
+void MainWindowLayoutTest::remoteDesktopAgentAndConnectorGroups() {
+    const auto previous = UiZoom::factor();
+    const auto restore = qScopeGuard([previous] { UiZoom::setFactor(previous); });
+    UiZoom::setFactor(qEnvironmentVariableIntValue("MAICHAT_CONNECTOR_ZOOM") == 150 ? 1.5 : 1.0);
+    const auto shot = qEnvironmentVariable("MAICHAT_CONNECTOR_SHOT");
+    RemoteIMApplication app("group-fixture", std::make_unique<FakeRemoteIMClient>());
+    MainWindow window(app);
+    window.resize(UiZoom::s(1250), UiZoom::s(820));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto* navigation = window.findChild<QPushButton*>("agentNavButton");
+    QVERIFY(navigation);
+    navigation->click();
+    auto* tree = window.findChild<AgentSessionList*>();
+    QVERIFY(tree);
+    auto* list = tree->findChild<QListWidget*>("agentSessionEntries");
+    QVERIFY(list);
+    QList<QJsonObject> sent;
+    QJsonObject slash;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body, DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/send" && body["session_id"] == "session_lifecycle") sent.append(body);
+            if (path == "session-sync/send" && body["payload"].toObject()["action"] == "connector_command") slash = body;
+            if (path == "session-sync/history") {
+                const QJsonObject part{{"id","text"}, {"kind","text"}, {"text","当前分支是 main。"}};
+                const QJsonObject message{{"id","remote-answer"}, {"role","assistant"}, {"parts",QJsonArray{part}}};
+                return done({{"ok",true}, {"messages",QJsonArray{message}}}, {});
+            }
+            done({{"login_session_id","viewer-login"}}, {});
+        }, [] { return nullptr; }, nullptr, "viewer", "Viewer");
+    window.setSessionSyncCoordinator(&sync);
+    sync.start();
+    sync.connectionReady();
+    QJsonObject windows{{"device_slot","windows"}, {"device_name","Office PC"}, {"device_id","pc"},
+                        {"login_session_id","pc-login"}, {"online",true}};
+    QJsonObject mac{{"device_slot","mac"}, {"device_name","MacBook Pro"}, {"device_id","mac"},
+                    {"login_session_id","mac-login"}, {"online",true}};
+    auto apple = mac;
+    apple["id"] = "hcx_apple";
+    apple["title"] = "Codex · 代码审查";
+    auto agent = windows;
+    agent["id"] = "native";
+    agent["title"] = "整理项目文档";
+    auto project = windows;
+    project["id"] = "hcx_project";
+    project["title"] = "Codex · 查看当前分支";
+    sync.acceptDevices({windows, mac});
+    sync.acceptCatalog({project, agent, apple});
+    const auto rowFor = [list](QString key) -> QListWidgetItem* {
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->data(Qt::UserRole + 3).toString() == key) return list->item(i);
+        return nullptr;
+    };
+    const QString pc = "device:windows:pc";
+    const auto click = [&](const QString& key, bool plus = false) {
+        auto* row = rowFor(key);
+        QVERIFY(row);
+        const auto rect = list->visualItemRect(row);
+        const auto pos = plus ? QPoint(rect.right() - UiZoom::s(61),rect.center().y()) : rect.center();
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, pos);
+    };
+    QTRY_VERIFY(rowFor(pc) && rowFor(pc + ":agent") && rowFor(pc + ":connector"));
+    QCOMPARE(rowFor(pc)->data(Qt::UserRole + 5).toInt(), 2);
+    QCOMPARE(rowFor(pc + ":agent")->data(Qt::UserRole + 4).toString(), QString("MaiChat Agent"));
+    QCOMPARE(rowFor(pc + ":connector")->data(Qt::UserRole + 5).toInt(), 1);
+    auto* child = list->item(list->row(rowFor(pc + ":connector")) + 1);
+    QCOMPARE(child->text(), QString("查看当前分支"));
+    QVERIFY(child->data(Qt::UserRole + 12).toBool());
+    QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(child).center());
+    auto* editor = window.findChild<QTextEdit*>("remoteAgentComposer");
+    QTRY_VERIFY(editor && editor->isVisible());
+    auto* commands = window.findChild<QPushButton*>("connectorCommandButton");
+    QVERIFY(commands && commands->isVisible());
+    QVERIFY(!window.findChild<QPushButton*>("remoteAgentMoreActions")->isVisible());
+    editor->setPlainText("/status");
+    window.findChild<QPushButton*>("remoteAgentSendButton")->click();
+    QTRY_COMPARE(slash["session_id"].toString(), QString("hcx_project"));
+    QCOMPARE(slash["to_login_session_id"].toString(), QString("pc-login"));
+    QCOMPARE(slash["payload"].toObject()["name"].toString(), QString("status"));
+    QVERIFY(editor->toPlainText().isEmpty());
+    editor->setPlainText("检查最近的提交");
+    if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".groups.png"));
+    click(pc + ":agent");
+    QVERIFY(rowFor(pc + ":agent")->data(Qt::UserRole + 8).toBool());
+    QVERIFY(!rowFor(pc + ":connector")->data(Qt::UserRole + 8).toBool());
+    click(pc);
+    QVERIFY(!rowFor(pc + ":connector") && rowFor("device:mac:mac:connector"));
+    tree->setCurrentRemote(agent);
+    QVERIFY(!rowFor(pc + ":agent")->data(Qt::UserRole + 8).toBool());
+    tree->setCurrentRemote(project);
+    click(pc + ":agent", true);
+    QCOMPARE(sent.size(), 1);
+    QVERIFY(!sent.last()["payload"].toObject().contains("backend"));
+    click(pc + ":connector", true);
+    auto* dialog = tree->findChild<QDialog*>("remoteCodexDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    auto* custom = dialog->findChild<QRadioButton*>("remoteCodexCustom");
+    auto* input = dialog->findChild<QLineEdit*>("appTextInput");
+    auto* submit = dialog->findChild<QPushButton*>("appTextInputConfirm");
+    QVERIFY(custom && input && submit && !input->isVisible());
+    custom->click();
+    input->setText("/work/project");
+    QVERIFY(!submit->isEnabled());
+    input->setText("D:\\Projects\\MaiChat");
+    QVERIFY(input->isVisible() && submit->isEnabled());
+    if (!shot.isEmpty()) QVERIFY(dialog->grab().save(shot + ".workspace.png"));
+    submit->click();
+    QCOMPARE(sent.size(), 2);
+    QCOMPARE(sent.last()["to_slot"].toString(), QString("windows"));
+    QCOMPARE(sent.last()["payload"].toObject()["workspace_path"].toString(), input->text());
+    QCOMPARE(sent.last()["payload"].toObject()["backend"].toString(), QString("host-codex"));
+    const auto reply = [&](int id, const QJsonObject& result) {
+        sync.acceptInbox({QJsonObject{{"id",id},{"kind","event"},{"session_id","session_lifecycle"},
+            {"from_slot","windows"},{"from_login_session_id","pc-login"},
+            {"payload",QJsonObject{{"type","command_result"},{"command_id",sent.last()["client_message_id"]},
+                                   {"result",result}}}}});
+    };
+    reply(11, {{"ok",false},{"error","目录不存在"}});
+    QVERIFY(dialog->isVisible() && submit->isEnabled());
+    QCOMPARE(input->text(), QString("D:\\Projects\\MaiChat"));
+    input->setText("D:\\Projects\\app");
+    submit->click();
+    QCOMPARE(sent.size(), 3);
+    reply(12, {{"ok",true},{"session_id","hcx_next"}});
+    QTRY_VERIFY(!tree->findChild<QDialog*>("remoteCodexDialog"));
+    QCOMPARE(editor->toPlainText(), QString("检查最近的提交"));
+    click("device:mac:mac:connector", true);
+    auto* macDialog = tree->findChild<QDialog*>("remoteCodexDialog");
+    QVERIFY(macDialog);
+    macDialog->findChild<QRadioButton*>("remoteCodexCustom")->click();
+    macDialog->findChild<QLineEdit*>("appTextInput")->setText("/work/project");
+    QVERIFY(macDialog->findChild<QPushButton*>("appTextInputConfirm")->isEnabled());
+    QTest::keyClick(macDialog, Qt::Key_Escape);
+    QCOMPARE(sent.size(), 3);
+    window.setSessionSyncCoordinator(nullptr);
 }
 
 void MainWindowLayoutTest::remoteSessionLifecycleUsesProductDialogsAndOwnerRoute() {

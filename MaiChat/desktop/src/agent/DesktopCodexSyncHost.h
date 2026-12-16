@@ -32,6 +32,7 @@ public:
     // Only the coordinator may attach a callback, after a single-use claim.
     void handle(const QJsonObject& envelope, Receipt receipt = {});
     QString share(const std::shared_ptr<MaiConversationSession>& session, const QString& title);
+    void clearHistory(const QString& room, std::function<void(const QJsonObject&, const QString&)> done);
     void unshare(const QString& room);
     bool isShared(const QString& room) const { return shared_.contains(room); }
 

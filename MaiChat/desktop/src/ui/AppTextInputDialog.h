@@ -1,5 +1,5 @@
 // 文件作用：桌面端共用界面；AppTextInputDialog 负责对话框呈现、确认交互和结果回传，本文件给出其声明。
-// 类型关系：AppTextInputDialog final : public QDialog；审阅时可据此追踪父类、接口或回调契约。
+// 类型关系：AppTextInputDialog : public QDialog；审阅时可据此追踪父类、接口或回调契约。
 // 对外边界：本文件给出 AppTextInputDialog 的类型和函数声明；参数、返回值和对象生命周期以此为准。
 // 公开入口：getText。
 #pragma once
@@ -8,12 +8,15 @@
 #include <QLineEdit>
 #include <QString>
 
+class QVBoxLayout;
+class QPushButton;
+
 // 与应用视觉统一的文本输入弹窗。
 //
 // 存在的理由：QInputDialog::getText 弹的是系统原生样式——标题栏带「?」按钮、
 // 按钮是英文 OK/Cancel、输入框只有一条下划线，摆在这套界面里格格不入。
 // 这里沿用 RemoteDesktopConsentDialog 的无边框圆角面板 + 中文按钮。
-class AppTextInputDialog final : public QDialog {
+class AppTextInputDialog : public QDialog {
     Q_OBJECT
 
 public:
@@ -36,9 +39,14 @@ public:
     // 便捷入口，替代 QInputDialog::getText。accepted 为 false 时返回值无意义。
     static QString getText(QWidget* parent, const Options& options, bool* accepted);
 
+protected:
+    // Specialized input flows may insert controls above the field and wait
+    // for an asynchronous acknowledgement before accepting the dialog.
+    QLineEdit* input_ = nullptr;
+    QPushButton* confirm_ = nullptr;
+    QVBoxLayout* panelLayout_ = nullptr;
+
 private:
     void buildUi(const Options& options);
     void applyStyle();
-
-    QLineEdit* input_ = nullptr;
 };

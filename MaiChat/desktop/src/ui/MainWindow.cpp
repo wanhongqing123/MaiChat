@@ -134,6 +134,7 @@
 #include "ui/AddContactDialog.h"
 #include "ui/AppMessageDialog.h"
 #include "ui/AppTextInputDialog.h"
+#include "ui/SlashCommandDefinitions.h"
 #include "ui/BroadcastDialog.h"
 #include "ui/ComposerResizeSplitter.h"
 #include "ui/ComposerTextEdit.h"
@@ -1231,41 +1232,6 @@ void applyMessageContextMenuStyle(QMenu &menu) {
 // 文本气泡右键菜单：复制（有选区复制选区，否则复制渲染后的整条消息）/
 // 复制原始数据（保留 Markdown 源语法）/ 复制链接（点在链接上时出现）/ 全选。
 // 样式与图片/文件气泡的菜单一致。
-struct SlashCommandDefinition {
-  QString command;
-  QString label;
-  QString objectName;
-};
-
-QList<SlashCommandDefinition> slashCommandDefinitions() {
-  return {
-      {QStringLiteral("/status"), QStringLiteral("查看状态"),
-       QStringLiteral("slashCommandButton_status")},
-      {QStringLiteral("/plan"), QStringLiteral("切换 Plan"),
-       QStringLiteral("slashCommandButton_plan")},
-      {QStringLiteral("/build"), QStringLiteral("切换 Build"),
-       QStringLiteral("slashCommandButton_build")},
-      {QStringLiteral("/models"), QStringLiteral("模型列表"),
-       QStringLiteral("slashCommandButton_models")},
-      {QStringLiteral("/model "), QStringLiteral("模型/推理"),
-       QStringLiteral("slashCommandButton_model")},
-      {QStringLiteral("/goal "), QStringLiteral("管理 Goal"),
-       QStringLiteral("slashCommandButton_goal")},
-      {QStringLiteral("/btw "), QStringLiteral("子任务"),
-       QStringLiteral("slashCommandButton_btw")},
-      {QStringLiteral("/diff "), QStringLiteral("仓库 Diff"),
-       QStringLiteral("slashCommandButton_diff")},
-      {QStringLiteral("/interrupt"), QStringLiteral("中断任务"),
-       QStringLiteral("slashCommandButton_interrupt")},
-      {QStringLiteral("/compact"), QStringLiteral("压缩上下文"),
-       QStringLiteral("slashCommandButton_compact")},
-      {QStringLiteral("/clear"), QStringLiteral("清空上下文"),
-       QStringLiteral("slashCommandButton_clear")},
-      {QStringLiteral("/help"), QStringLiteral("命令帮助"),
-       QStringLiteral("slashCommandButton_help")},
-  };
-}
-
 QString conversationMarkdownPreview(const QString &source) {
 // 仅在 UI 线程、条目委托的绘制路径之外解析；限制输入和缓存开销，
 // 避免很长的 Agent 回复拖慢每次列表刷新。
@@ -5272,6 +5238,10 @@ void MainWindow::rebuildAgentPage() {
 
   connect(agentSessions_, &AgentSessionList::remoteSelected, this, &MainWindow::openRemoteConversation);
   connect(agentSessions_, &AgentSessionList::newSessionRequested, this, &MainWindow::chooseCodexDirectory);
+  connect(agentSessions_, &AgentSessionList::remoteConnectorCreateRequested, this,
+          [this](const QJsonObject& device) {
+            HostCodexPage::requestRemoteCreation(agentSessions_, sessionSync_, device);
+          });
   connect(agentSessions_, &AgentSessionList::remoteCreateRequested, this,
           [this](const QJsonObject& device) {
             if (!sessionSync_) {
@@ -5281,8 +5251,10 @@ void MainWindow::rebuildAgentPage() {
             QPointer<MainWindow> guard(this);
             sessionSync_->sendRemoteLifecycle(
                 device, {{QStringLiteral("action"), QStringLiteral("session_create")}},
-                [guard](const QJsonObject& result, const QString& error) {
+                [guard, device](const QJsonObject& result, const QString& error) {
                   if (!guard) return;
+                  if (guard->agentSessions_ && error.isEmpty() && result["ok"].toBool())
+                    guard->agentSessions_->revealRemoteGroup(device, false);
                   guard->showToast(error.isEmpty() && result.value(QStringLiteral("ok")).toBool()
                                        ? QStringLiteral("对话已在所属设备创建")
                                        : error.isEmpty() ? QStringLiteral("新建对话失败") : error,

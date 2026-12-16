@@ -202,6 +202,40 @@ void DesktopCodexSyncHost::unshare(const QString& id) {
     }
 }
 
+void DesktopCodexSyncHost::clearHistory(const QString& id, DesktopSessionSyncCoordinator::Completion done) {
+    // room-delete only removes synchronized history/state, never the catalog
+    // grant. Keep the existing room and re-publish its empty snapshot.
+    const auto channel = shared_.value(id);
+    if (!valid() || !canShare() || !channel) return done({}, tr("共享会话已变更"));
+    channel->shells.clear();
+    channel->receipts.clear();
+    rooms_[id] = {};
+    rooms_[id].opened = true;
+    dirtyRooms_.remove(id);
+    history_.removeIf([&](const auto& pair) { return pair.first == id; });
+    if (readingRoom_ == id) {
+        reading_.clear();
+        readingRoom_.clear();
+        historyTimer_.start(0);
+    }
+    sync_.finishDeletedRoom(id);
+    const QPointer<DesktopCodexSyncHost> owner(this);
+    sync_.requester_("session-sync/room-delete", "POST", {{"session_id", id}},
+        [owner, id, login = sync_.localLoginSession_, done = std::move(done)](const QJsonObject&, const QString& error) {
+            if (!owner || !owner->valid() || owner->sync_.localLoginSession_ != login || !owner->isShared(id)) return;
+            if (error.isEmpty()) {
+                for (const auto& value : owner->sync_.remoteDevices()) {
+                    const auto device = value.toObject();
+                    if (!device["online"].toBool()) continue;
+                    owner->sync_.queuePayload(device["device_slot"].toString(), device["login_session_id"].toString(),
+                                              id, "event", {{"type","connector_history_cleared"}});
+                }
+                owner->publishPresence();
+            }
+            done({}, error);
+        });
+}
+
 void DesktopCodexSyncHost::relayCommand(const QString& id) {
     const auto pending = pending_.value(id);
     const auto channel = shared_.value(pending.room);
@@ -210,6 +244,18 @@ void DesktopCodexSyncHost::relayCommand(const QString& id) {
     const auto kind = op["command"].toString();
     auto request = id;
     MaiConversationCommandBody body;
+    if (kind == "connector_command") {
+        // This is an authenticated account operation, never a friend action.
+        // Resolve the native ID from the live grant, not from the payload.
+        if (!sync_.connectorCommand_ || pending.friendReceipt)
+            return finish(id, failure(tr("当前连接器不可用")));
+        QPointer<DesktopCodexSyncHost> guard(this);
+        sync_.connectorCommand_(channel->threadId, op["name"].toString(), op["argument"].toString(),
+            [guard, id](const QJsonObject& result) {
+                if (guard && guard->pending_.contains(id)) guard->finish(id, result);
+            });
+        return;
+    }
     if (kind == "get_tool_detail") {
         const auto payload = pending.envelope["payload"].toObject();
         const auto message = payload["messageId"].toString();
@@ -566,6 +612,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
         if (!current) return reject(tr("请重新连接所属设备"));
         if (action != "prompt" && action != "steer" && action != "stop" && action != "permission" &&
             action != "answer" && action != "get_session" && action != "get_tool_detail" &&
+            !(action == "connector_command" && !receipt) &&
             !(receipt && (action == "set_model" || action == "set_permission")))
             return reject(tr("请在所属电脑执行此操作"));
         if (!payload["quoteMessageId"].toString().isEmpty())
@@ -723,6 +770,10 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
              !digest.match(payload["detailRevision"].toString()).hasMatch()))
             return reject(tr("命令详情请求无效"));
         operation.insert("command", "get_tool_detail");
+    } else if (action == "connector_command" && shared_.contains(thread) && !receipt) {
+        if (original != client || !payload["name"].isString() || !payload["argument"].isString())
+            return reject(tr("无效的连接器命令"));
+        operation = {{"command","connector_command"}, {"name",payload["name"]}, {"argument",payload["argument"]}};
     } else if (action == "get_session" || action == "set_model") {
         operation.insert("command", "model_configuration");
         if (action == "set_model") {
@@ -778,7 +829,11 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
         return;
     }
     if (command.key.isEmpty()) return;
-    results_.insert(command.key, {command.fingerprint, result});
+    // Retain an acknowledgement for replay protection, never a workspace
+    // diff, goal content or sampled answer in the mutation cache.
+    const auto cached = command.operation["command"] == "connector_command"
+        ? failure(tr("命令已处理，请查看会话状态")) : result;
+    results_.insert(command.key, {command.fingerprint, cached});
     resultOrder_.enqueue(command.key);
     while (resultOrder_.size() > 512) results_.remove(resultOrder_.dequeue());
     if (valid() && !command.login.isEmpty() && command.login == sync_.localLoginSession_)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include "ui/ConnectorCommandButton.h"
 #include <memory>
 #include "MaiConversationProtocol.h"
 #include "ui/ConversationMessageView.h"
@@ -29,6 +30,7 @@ public:
     void setWelcome(QWidget* welcome);
     void enableFileReferences(std::function<bool(const QString&)> canSendImages = {});
     void enableInlineImages();
+    void enableConnectorCommands(ConnectorCommandButton::Handler handler);
     void appendImageFiles(const QStringList& paths);
     // Only the local owner can offer new threads on another provider or
     // clear persisted history. A remote source controls its own choices.

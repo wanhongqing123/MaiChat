@@ -19,6 +19,8 @@ class HostCodexPage final : public QWidget {
     explicit HostCodexPage(const QString& account, QWidget* parent = nullptr);
     ~HostCodexPage() override;
     void setSessionSync(DesktopSessionSyncCoordinator* sync);
+    static void requestRemoteCreation(AgentSessionList* tree, DesktopSessionSyncCoordinator* sync,
+                                      const QJsonObject& device);
     void setRemoteDevices(const QJsonArray& devices);
     void setRemoteSessions(const QJsonArray& rows);
     RemoteAgentPanel* remotePanel() const { return remote_; }
@@ -43,6 +45,7 @@ class HostCodexPage final : public QWidget {
     QHash<QString,QString> shares_;
     void revokeShares();
     void bindCreation();
+    void runCommand(const QString& id, const QString& name, const QString& arg, std::function<void(QJsonObject)> reply);
     HostCodexConnection* connection_ = nullptr;
     RemoteAgentPanel* remote_ = nullptr;
     std::function<void(const QJsonArray&)> updateRemoteRows_;

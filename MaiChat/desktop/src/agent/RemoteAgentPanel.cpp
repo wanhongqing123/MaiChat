@@ -65,6 +65,7 @@
 #include "agent/AgentToolDetailRow.h"
 #include "markdown/MarkdownView.h"
 #include "ui/ComposerTextEdit.h"
+#include "ui/ConnectorCommandButton.h"
 #include "ui/ConversationActivityLine.h"
 #include "ui/CreatorSurface.h"
 #include "ui/UiZoom.h"
@@ -476,6 +477,12 @@ struct RemoteAgentPanel::Runtime {
     QHash<QString, QJsonObject> owners;
     bool restoringDraft = false;
     bool storageUsable = true;
+    ConnectorCommandButton* commands = nullptr;
+    struct CommandRead {
+        QString owner;
+        ConnectorCommandButton::Reply reply;
+    };
+    QHash<QString, CommandRead> connectorReplies;
     DraftAttachmentStrip* attachmentStrip = nullptr;
     QWidget* requests = nullptr;
     QVBoxLayout* requestsLayout = nullptr;
@@ -834,6 +841,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
         addComposerAttachments(picked);
     });
     runtime_->editor->setLeadingAction(attachment);
+    runtime_->commands = new ConnectorCommandButton(runtime_->editor);
     runtime_->stop = new QPushButton(runtime_->editor);
     runtime_->stop->setObjectName(QStringLiteral("remoteAgentStopButton"));
     runtime_->stop->setFixedSize(UiZoom::s(36), UiZoom::s(36));
@@ -922,6 +930,7 @@ void RemoteAgentPanel::setCommandHandler(CommandHandler handler) {
     ++runtime_->replyScopeRevision;
     clearReply();
     invalidateSessionTasks();
+    runtime_->connectorReplies.clear();
     // A replacement transport may represent another authenticated connection.
     // Outstanding reads must not be adopted by its eventual receipts.
     invalidateToolDetailRequests(true);
@@ -1574,9 +1583,10 @@ void RemoteAgentPanel::updateContextUsage(const QJsonObject& payload) {
     const auto presentation = presentAgentContextUsage(usage);
     runtime_->contextSize->setText(presentation.text);
     runtime_->contextSize->setToolTip(presentation.detail);
-    runtime_->contextSize->setVisible(!runtime_->session.isEmpty());
+    const bool connector = runtime_->session["id"].toString().startsWith("hcx_");
+    runtime_->contextSize->setVisible(!connector && !runtime_->session.isEmpty());
     runtime_->contextUsageBar->setToolTip(presentation.detail);
-    if (presentation.usedPercent) {
+    if (presentation.usedPercent && !connector) {
         const auto percent = *presentation.usedPercent;
         UiPalette::setStyleSheet(runtime_->contextUsageBar, agentContextProgressStyle(percent));
         runtime_->contextUsageBar->setValue(percent);
@@ -1754,10 +1764,14 @@ void RemoteAgentPanel::showSessionModelFailure(const QString& ownerKey, const QS
 }
 
 void RemoteAgentPanel::openSession(const QJsonObject& remote) {
+    bindSession(remote, false);
+}
+
+void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     const QString previous = sessionKey(runtime_->session);
     const QString next = sessionKey(remote);
     if (previous != next || !remote.value(QStringLiteral("online")).toBool()) invalidateSessionTasks();
-    if (previous != next) {
+    if (previous != next || cleared) {
         runtime_->historyTrigger->reset();
         ++runtime_->replyScopeRevision;
         clearReply();
@@ -1810,6 +1824,24 @@ void RemoteAgentPanel::openSession(const QJsonObject& remote) {
         runtime_->observedBusy = false;
     }
     runtime_->session = remote;
+    const bool connector = remote["id"].toString().startsWith("hcx_");
+    runtime_->more->setVisible(!connector);
+    runtime_->commands->bind(connector ? next : QString(), [this, next](QString name, QString arg, ConnectorCommandButton::Reply reply) {
+        const auto target = runtime_->session;
+        if (sessionKey(target) != next || !runtime_->command || !target["online"].toBool())
+            return reply({{"error", tr("所属电脑不可用")}});
+        if (runtime_->connectorReplies.size() >= 8) return reply({{"error", tr("请等待已有命令完成")}});
+        const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QJsonObject request{{"action","connector_command"}, {"requestId",id}, {"name",name}, {"argument",arg}};
+        runtime_->connectorReplies.insert(id, {next, std::move(reply)});
+        const auto fail = [guard = QPointer<RemoteAgentPanel>(this), id](const QString& error) {
+            if (!guard || error.isEmpty()) return;
+            auto pending = guard->runtime_->connectorReplies.take(id);
+            if (pending.reply) pending.reply({{"error",error}});
+        };
+        QTimer::singleShot(31000, this, [fail] { fail(tr("所属电脑未确认命令，请检查会话状态")); });
+        runtime_->command(target, request, fail);
+    });
     if (previous != next) refreshAttachments();
     runtime_->contextScopeCurrent = true;
     const auto pendingModel = runtime_->modelRequests.value(runtime_->modelRequestByOwner.value(next));
@@ -2466,6 +2498,7 @@ void RemoteAgentPanel::sendOrStop() {
                    true, question);
         return;
     }
+    if (runtime_->commands->consume(text)) return;
     QJsonArray files;
     for (const QString& path : runtime_->attachments) files.append(path);
     QJsonObject prompt{{QStringLiteral("action"), QStringLiteral("prompt")},
@@ -2508,8 +2541,24 @@ void RemoteAgentPanel::sendPrompt(const QJsonObject&, const QString& retryId) {
 }
 
 void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& kind, const QJsonObject& payload) {
+    if (kind == "event" && remote["id"].toString().startsWith("hcx_") &&
+        payload["type"] == "connector_history_cleared") {
+        if (sessionKey(remote) == sessionKey(runtime_->session)) bindSession(remote, true);
+        return;
+    }
     if (kind == QStringLiteral("event") &&
         payload.value(QStringLiteral("type")).toString() == QStringLiteral("command_result")) {
+        const auto command = payload["command_id"].toString();
+        const auto found = runtime_->connectorReplies.constFind(command);
+        if (found != runtime_->connectorReplies.cend()) {
+            if (found->owner != sessionKey(remote) || payload["request_id"] != command) return;
+            const auto pending = runtime_->connectorReplies.take(command);
+            const auto result = payload["result"].toObject();
+            if (result["cleared"].toBool() && pending.owner == sessionKey(runtime_->session))
+                bindSession(remote, true);
+            pending.reply(result);
+            return;
+        }
         if (receiveSessionTaskResult(remote, payload)) return;
         if (receiveToolDetailResult(remote, payload)) return;
         if (receiveSessionModelResult(remote, payload)) return;
@@ -3674,6 +3723,7 @@ void RemoteAgentPanel::updateControls() {
                        "QPushButton#remoteAgentSendButton:disabled{background:#d4d4d4;}")));
     runtime_->send->setEnabled(
         online && (!runtime_->editor->toPlainText().trimmed().isEmpty() || !runtime_->attachments.isEmpty()));
+    runtime_->commands->setEnabled(online);
     runtime_->stop->setVisible(busy);
     runtime_->stop->setEnabled(online && busy);
     runtime_->editor->positionCornerAction();

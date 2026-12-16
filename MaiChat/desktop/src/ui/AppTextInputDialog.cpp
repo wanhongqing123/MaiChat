@@ -48,6 +48,7 @@ void AppTextInputDialog::buildUi(const Options& options) {
     rootLayout->addWidget(panel);
 
     auto* layout = new QVBoxLayout(panel);
+    panelLayout_ = layout;
     layout->setContentsMargins(28, 26, 28, 22);
     layout->setSpacing(UiZoom::s(12));
 
@@ -58,6 +59,7 @@ void AppTextInputDialog::buildUi(const Options& options) {
     if (!options.description.isEmpty()) {
         auto* description = new QLabel(options.description, panel);
         description->setObjectName(QStringLiteral("appTextInputDescription"));
+        description->setTextFormat(Qt::PlainText);
         description->setWordWrap(true);
         layout->addWidget(description);
     }
@@ -83,6 +85,7 @@ void AppTextInputDialog::buildUi(const Options& options) {
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
 
     auto* confirm = new QPushButton(options.confirmText, panel);
+    confirm_ = confirm;
     confirm->setObjectName(QStringLiteral("appTextInputConfirm"));
     confirm->setMinimumSize(UiZoom::s(104), UiZoom::s(40));
     confirm->setCursor(Qt::PointingHandCursor);
@@ -147,7 +150,11 @@ void AppTextInputDialog::applyStyle() {
             border: 0;
             color: #ffffff;
         }
-        #appTextInputConfirm:hover {
+        #appTextInputConfirm:disabled {
+            background: #ededed;
+            color: #929292;
+        }
+        #appTextInputConfirm:enabled:hover {
             background: #171717;
         }
     )"));

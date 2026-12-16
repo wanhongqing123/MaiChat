@@ -159,7 +159,9 @@ void HostCodexConnection::refresh(const QString& cursor) {
         for (const auto& item : r["data"].toArray()) {
             const auto row = item.toObject();
             const auto id = value(row, "id");
-            if (id.isEmpty() || row["originator"] != kConnectorName) continue;
+            // After thread/revert the server can list both rollouts with
+            // one thread ID. Keep only its newest entry across all pages.
+            if (id.isEmpty() || row["originator"] != kConnectorName || catalogIds_.contains(id)) continue;
             catalogIds_.insert(id);
             rows.append(row);
         }
@@ -280,7 +282,7 @@ void HostCodexConnection::receive(const QJsonObject& msg) {
 
 HostCodexSource::HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings,
                                  bool fresh)
-    : connection_(connection), thread_(std::move(thread)), model_(value(settings, "model")),
+    : connection_(connection), thread_(std::move(thread)), workspace_(value(settings, "cwd")), model_(value(settings, "model")),
       effort_(value(settings, "reasoningEffort")), fresh_(fresh),
       needsTitle_(fresh && title(settings["thread"].toObject()).isEmpty()) {}
 
@@ -292,7 +294,7 @@ void HostCodexSource::rpc(const QString& method, QJsonObject params, HostCodexCo
                          if (self && self->connection_ && self->generation_ == token) reply(r, ok);
                      });
 }
-bool HostCodexSource::busy() const { return resuming_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
+bool HostCodexSource::busy() const { return clearing_ || resuming_ || !policyRequest_.empty() || !turn_.isEmpty() || !pendingInput_.isEmpty() || !approvals_.isEmpty(); }
 QString HostCodexSource::statusText() const {
     if (!questions_.isEmpty()) return tr("等待回答");
     if (!approvals_.isEmpty()) return tr("等待审批");
@@ -317,6 +319,18 @@ void HostCodexSource::publish(MaiConversationEventBody body) {
     // A subscriber may close its session in response to a delivery.
     auto callback = handler_;
     if (callback) callback({scope_, ++sequence_, std::move(body)});
+}
+bool HostCodexSource::selectModel(const std::string& model, const std::string& effort, const std::string& request) {
+    const auto& models = connection_->models_;
+    const auto found = std::find_if(models.begin(), models.end(), [&](const auto& m) { return m.id == model; });
+    if (found == models.end() || busy() ||
+        (!effort.empty() && std::find(found->efforts.begin(), found->efforts.end(), effort) == found->efforts.end()))
+        return false;
+    // Both the picker and slash command apply only to future turns here.
+    model_ = text(model);
+    effort_ = text(effort);
+    publishModels(request);
+    return true;
 }
 void HostCodexSource::publishModels(const std::string& request) {
     if (connection_ && !connection_->models_.empty())
@@ -361,6 +375,10 @@ void HostCodexSource::updateTurn(const QString& id, qint64 started) {
     changed();
 }
 void HostCodexSource::settings(const QJsonObject& v) {
+    const auto cwd = v["cwd"].toString(v["thread"].toObject()["cwd"].toString());
+    if (!cwd.isEmpty()) workspace_ = cwd;
+    const auto mode = v["collaborationMode"].toObject()["mode"].toString();
+    if (!mode.isEmpty()) collaborationMode_ = mode;
     if (v["model"].isString()) model_ = value(v, "model");
     if (v["reasoningEffort"].isString()) effort_ = value(v, "reasoningEffort");
     if (v["effort"].isString()) effort_ = value(v, "effort");
@@ -503,6 +521,7 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         incoming.conversationId != scope_.identity.conversationId)
         return;
     const auto request = cmd.requestId;
+    if (clearing_) return failure(request, tr("正在清空上下文，请稍后重试"));
     if (auto* read = std::get_if<MaiConversationHistoryRead>(&cmd.body)) return history(cmd, *read);
     if (auto* read = std::get_if<MaiConversationToolRead>(&cmd.body)) return readShell(request, *read);
     if (!resumed_ && (std::holds_alternative<MaiConversationSend>(cmd.body) ||
@@ -594,17 +613,8 @@ void HostCodexSource::dispatch(MaiConversationCommand cmd) {
         return;
     }
     if (auto* select = std::get_if<MaiConversationModelSelect>(&cmd.body)) {
-        const auto found = std::find_if(connection_->models_.begin(), connection_->models_.end(),
-                                        [&](const auto& m) { return m.id == select->modelId; });
-        const auto effort = select->effort.value_or("");
-        if (found == connection_->models_.end() || !turn_.isEmpty() || !pendingInput_.isEmpty() ||
-            (!effort.empty() &&
-             std::find(found->efforts.begin(), found->efforts.end(), effort) == found->efforts.end()))
+        if (!selectModel(select->modelId, select->effort.value_or(""), request))
             return failure(request, tr("所选模型或思考强度不可用"));
-        // Per-turn configuration only. Never change the user's global config.
-        model_ = text(select->modelId);
-        effort_ = text(effort);
-        publishModels(request);
         return;
     }
     if (auto* answer = std::get_if<MaiConversationQuestionAnswer>(&cmd.body)) {
@@ -725,6 +735,8 @@ void HostCodexSource::receive(const QJsonObject& msg) {
     if (!handler_) return;
     if (method == "thread/settings/updated") {
         const auto effective = p["threadSettings"].toObject();
+        if (effective.contains("collaborationMode"))
+            collaborationMode_ = effective["collaborationMode"].toObject()["mode"].toString(collaborationMode_);
         if (!effective.contains("approvalPolicy")) return;
         settings(effective);
         const auto request = std::exchange(policyRequest_, {});

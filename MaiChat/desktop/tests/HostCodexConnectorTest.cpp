@@ -3,6 +3,8 @@
 #include "connector/HostCodexSource.h"
 #include <QCoreApplication>
 #include <QFile>
+#include <QProcess>
+#include <QStandardPaths>
 #ifdef Q_OS_WIN
 #include <QDir>
 #include <QScopeGuard>
@@ -27,6 +29,7 @@ int fixture() {
     const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     int catalogs = 0;
+    QSet<QString> cleared;
     for (std::string line; std::getline(std::cin, line);) {
         const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
         const auto p = j["params"].toObject();
@@ -71,7 +74,19 @@ int fixture() {
         }
         else if (method == "model/list")
             reply({{"data", QJsonArray{QJsonObject{{"model", "fixture"}, {"displayName", "Test"}}}}});
+        else if (method == "thread/revert" && p["beforeTurnId"] == "older") {
+            cleared.insert(tid);
+            reply({{"thread", other ? second : thread}});
+        } else if (method == "thread/compact/start") reply({});
+        else if (method == "thread/goal/get" || method == "thread/goal/set" || method == "thread/goal/clear")
+            reply({{"goal", QJsonObject{{"objective", p["objective"]}, {"status", p["status"]}}}});
+        else if (method == "thread/sample" && p["expectedTurnId"] == "older")
+            reply({{"text", p["prompt"]}, {"sourceTurnId", "older"}});
         else if (method == "thread/turns/list") {
+            if (cleared.contains(tid)) {
+                reply({{"data", QJsonArray{}}});
+                continue;
+            }
             QJsonObject item{{"id", "prev"}, {"type", "agentMessage"}, {"text", "saved answer"}};
             QJsonObject old{
                 {"id", "older"}, {"status", "completed"}, {"items", QJsonArray{item}}, {"startedAt", 1699999000}};
@@ -196,6 +211,43 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(opening.size(), 0);
         host.disconnectHost();
     }
+    void connectorCommandsAreThreadScoped() {
+        HostCodexConnection host("owner");
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        host.selectThread("host-thread");
+        QTRY_COMPARE(selected.size(), 1);
+        const auto source = host.source("host-thread");
+        QVERIFY(source);
+        auto client = host.session("host-thread")->port(MaiConversationSession::Access::Local);
+        client->open({{"host-codex","owner","host-thread"}, 1}, [](auto) {});
+        const auto run = [&](const QString& name, QString arg, bool success, const QString& output) {
+            QJsonObject result;
+            source->runCommand(name, arg, [&](const QJsonObject& r) { result = r; });
+            QTRY_VERIFY(!result.isEmpty());
+            QCOMPARE(result["ok"].toBool(), success);
+            if (success) QVERIFY(result["text"].toString().contains(output));
+        };
+        run("status", {}, true, "fixture");
+        run("models", {}, true, "fixture");
+        run("model", "unknown", false, {});
+        run("model", "fixture", true, "fixture");
+        run("plan", {}, true, "Plan");
+        run("build", {}, true, "Build");
+        run("goal", "review changes", true, "review changes");
+        run("goal", "pause", true, "paused");
+        run("btw", "side question", true, "side question");
+        run("compact", {}, true, "压缩");
+        run("interrupt", {}, false, {});
+        run("diff", "--no-index", false, {});
+        run("clear", "other-thread", false, {});
+        run("clear", {}, true, "清空");
+        QCOMPARE(selected.size(), 1);
+        QCOMPARE(host.source("host-thread"), source);
+        host.disconnectHost();
+    }
+
     void independentHostRoundTrip() {
         HostCodexConnection s("owner");
         QSignalSpy rows(&s, &HostCodexConnection::catalogPage), selection(&s, &HostCodexConnection::selected);
@@ -489,6 +541,41 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(initial && observed);
         QCOMPARE(foreignReplies, 0);
         QVERIFY(!failed);
+        if (!attach) {
+            // All commands run against the installed CLI with only the
+            // disposable loopback supplier. No second thread may be created.
+            const auto call = [&](const QString& name, const QString& arg) {
+                QJsonObject result;
+                s.source(nativeId)->runCommand(name, arg, [&](QJsonObject value) { result = value; });
+                QTRY_VERIFY_WITH_TIMEOUT(!result.isEmpty(), 15000);
+                QVERIFY2(result["ok"].toBool(), qPrintable(name + " " + result["error"].toString()));
+            };
+            if (!QStandardPaths::findExecutable("git").isEmpty()) {
+                // The CLI receives the fixture directory as cwd. Do not read
+                // changes from the running test's own checkout.
+                QCOMPARE(QProcess::execute("git", {"-C", home.path(), "init", "--quiet"}), 0);
+                QFile file(home.filePath("owned.txt"));
+                QVERIFY(file.open(QIODevice::WriteOnly));
+                file.write("owned-diff-line\n");
+                file.close();
+                QCOMPARE(QProcess::execute("git", {"-C", home.path(), "add", "--", "owned.txt"}), 0);
+                QJsonObject diff;
+                s.source(nativeId)->runCommand("diff", "--cached", [&](QJsonObject r) { diff = r; });
+                QTRY_VERIFY_WITH_TIMEOUT(!diff.isEmpty(), 15000);
+                QVERIFY(diff["text"].toString().contains("+owned-diff-line"));
+            }
+            call("plan", {});
+            call("build", {});
+            call("goal", {});
+            call("btw", "side-question");
+            call("clear", {});
+            QVERIFY(!s.source(nativeId)->busy());
+            terminal = answer = false;
+            src->dispatch({scope, "post-clear", MaiConversationSend{"post-clear-marker"}});
+            QTRY_VERIFY_WITH_TIMEOUT(terminal && answer, 15000);
+            QCOMPARE(selection.size(), 1);
+            QVERIFY(!failed);
+        }
         s.disconnectHost();
         // The creator must survive a new catalog lookup with no in-memory
         // record of the successful start.
@@ -499,6 +586,23 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(restored.size(), 1);
         QCOMPARE(restored.first().toObject()["id"].toString(), nativeId);
         QCOMPARE(restored.first().toObject()["originator"].toString(), QString("maichat_connector"));
+        if (!attach) {
+            selection.clear();
+            s.selectThread(nativeId);
+            QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
+            auto reopened = s.session(nativeId)->port(MaiConversationSession::Access::Local);
+            ++scope.generation;
+            QStringList inputs;
+            reopened->open(scope, [&](const MaiConversationEvent& event) {
+                if (const auto* page = std::get_if<MaiConversationHistoryResult>(&event.body))
+                    for (const auto& msg : page->messages)
+                        if (msg.role == MaiConversationRole::User && !msg.parts.empty())
+                            inputs.append(QString::fromStdString(msg.parts.front().text));
+            });
+            reopened->dispatch({scope, "after-restart", MaiConversationHistoryRead{}});
+            QTRY_COMPARE_WITH_TIMEOUT(inputs, QStringList{"post-clear-marker"}, 10000);
+            reopened->close();
+        }
         s.disconnectHost();
     }
 };

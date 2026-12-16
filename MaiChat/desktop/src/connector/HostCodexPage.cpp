@@ -6,6 +6,9 @@
 #include "agent/AgentContextUsagePresentation.h"
 #include <QTimer>
 #include "ui/ConversationSourceView.h"
+#include "ui/AppTextInputDialog.h"
+#include <QRadioButton>
+#include <QRegularExpression>
 #include "ui/UiPalette.h"
 #include "ui/UiZoom.h"
 #include <QCheckBox>
@@ -68,7 +71,115 @@ class TerminalMark final : public QWidget {
         painter.drawLine(34, 45, 49, 45);
     }
 };
+// Both the Creator and connector tabs send the same request. Validate the
+// path in the destination's syntax; only that computer can check existence.
+class RemoteCodexDialog final : public AppTextInputDialog {
+public:
+    RemoteCodexDialog(AgentSessionList* tree, DesktopSessionSyncCoordinator* sync, const QJsonObject& device)
+        : AppTextInputDialog(options(device), tree), tree_(tree), sync_(sync), device_(device) {
+        setObjectName("remoteCodexDialog");
+        setAttribute(Qt::WA_DeleteOnClose);
+        auto* choices = new QHBoxLayout;
+        auto* standard = new QRadioButton(tr("默认目录"), this);
+        standard->setObjectName("remoteCodexDefault");
+        custom_ = new QRadioButton(tr("指定目录"), this);
+        custom_->setObjectName("remoteCodexCustom");
+        choices->addWidget(standard);
+        choices->addWidget(custom_);
+        choices->addStretch();
+        panelLayout_->insertLayout(panelLayout_->indexOf(input_), choices);
+        error_ = new QLabel(this);
+        error_->setObjectName("remoteCodexError");
+        error_->setTextFormat(Qt::PlainText);
+        error_->setWordWrap(true);
+        UiZoom::setStyle(error_, "color:#b54708;font-size:@detail;");
+        panelLayout_->insertWidget(panelLayout_->indexOf(input_) + 1, error_);
+        standard->setChecked(true);
+        connect(custom_, &QRadioButton::toggled, this, [this](bool checked) {
+            updateControls();
+            if (checked) input_->setFocus();
+        });
+        connect(input_, &QLineEdit::textChanged, this, [this] { updateControls(); });
+        connect(sync, &QObject::destroyed, this, &QDialog::reject);
+        updateControls();
+    }
+
+private:
+    static Options options(const QJsonObject& device) {
+        Options options;
+        options.title = tr("新建 Codex 对话");
+        const bool windows = device["device_slot"] == "windows";
+        const auto name = device["device_name"].toString(windows ? "Windows" : "Mac");
+        options.description = tr("在“%1”上创建。创建后无法更换工作目录。").arg(name);
+        options.placeholder = windows ? QStringLiteral("D:\\Projects\\app") : QStringLiteral("/Users/me/Projects/app");
+        options.confirmText = tr("新建");
+        return options;
+    }
+
+    bool validPath() const {
+        const auto path = text().trimmed();
+        static const QRegularExpression controls(QStringLiteral("[\\x00-\\x1f\\x7f-\\x9f]"));
+        if (path.toUtf8().size() > 4096 || path.contains(controls)) return false;
+        if (device_["device_slot"] == "windows") {
+            static const QRegularExpression absolute(QStringLiteral("^(?:[A-Za-z]:/+[^/]|//[^/]+/[^/]+)"));
+            return absolute.match(QString(path).replace('\\', '/')).hasMatch();
+        }
+        return path.startsWith('/') && QDir::cleanPath(path) != "/";
+    }
+
+    void updateControls(const QString& failure = {}) {
+        const bool custom = custom_->isChecked();
+        const bool valid = !custom || validPath();
+        input_->setVisible(custom);
+        confirm_->setEnabled(valid && !pending_);
+        auto message = failure;
+        if (message.isEmpty() && !valid && !text().trimmed().isEmpty())
+            message = tr("请填写目标电脑上已有目录的绝对路径，不能使用根目录");
+        error_->setText(message);
+        error_->setVisible(!message.isEmpty());
+        adjustSize();
+    }
+
+    void accept() override {
+        if (!sync_ || pending_ || (custom_->isChecked() && !validPath())) return;
+        QJsonObject payload{{"action", "session_create"}, {"backend", "host-codex"}};
+        if (custom_->isChecked()) payload.insert("workspace_path", text().trimmed());
+        pending_ = true;
+        setEnabled(false);
+        confirm_->setText(tr("创建中…"));
+        // Session Sync rechecks the captured slot, installation and login on
+        // every submission. A replacement device must not receive a retry.
+        sync_->sendRemoteLifecycle(device_, payload,
+            [self = QPointer<RemoteCodexDialog>(this)](const QJsonObject& result, const QString& error) {
+                if (!self || !self->sync_) return;
+                self->pending_ = false;
+                if (error.isEmpty() && result["ok"].toBool() && result["session_id"].toString().startsWith("hcx_")) {
+                    self->tree_->revealRemoteGroup(self->device_, true);
+                    self->QDialog::accept();
+                    return;
+                }
+                self->setEnabled(true);
+                self->confirm_->setText(tr("新建"));
+                self->updateControls(error.isEmpty() ? tr("未确认 Codex 会话，请先查看所属电脑的会话列表") : error);
+            });
+    }
+
+    AgentSessionList* tree_;
+    QPointer<DesktopSessionSyncCoordinator> sync_;
+    QJsonObject device_;
+    QRadioButton* custom_ = nullptr;
+    QLabel* error_ = nullptr;
+    bool pending_ = false;
+};
 } // namespace
+
+void HostCodexPage::requestRemoteCreation(AgentSessionList* tree, DesktopSessionSyncCoordinator* sync,
+                                           const QJsonObject& device) {
+    if (!sync || !device["online"].toBool() ||
+        (device["device_slot"] != "mac" && device["device_slot"] != "windows")) return;
+    auto* dialog = new RemoteCodexDialog(tree, sync, device);
+    dialog->open();
+}
 
 HostCodexPage::~HostCodexPage() { setSessionSync(nullptr); }
 
@@ -120,6 +231,27 @@ void HostCodexPage::bindCreation() {
             // callback. A replaced account cannot publish the old request.
             done(owner && sync && owner->sync_ == sync ? owner->shares_.value(id) : QString());
         });
+    }, [owner](QString id, QString name, QString arg, auto reply) {
+        if (!owner || !owner->sync_ || !owner->shares_.contains(id))
+            return reply({{"ok", false}, {"error", tr("会话已停止共享")}});
+        owner->runCommand(id, name, arg, std::move(reply));
+    });
+}
+
+void HostCodexPage::runCommand(const QString& id, const QString& name, const QString& arg,
+                               std::function<void(QJsonObject)> reply) {
+    auto source = connection_->source(id);
+    if (!source) return reply({{"ok", false}, {"error", tr("会话已断开")}});
+    source->runCommand(name, arg, [owner = QPointer<HostCodexPage>(this), id, reply = std::move(reply)](QJsonObject result) {
+        if (!owner) return;
+        if (!result["cleared"].toBool()) return reply(result);
+        if (auto* view = owner->views_.value(id)) view->historyCleared(id);
+        if (!owner->sync_ || !owner->shares_.contains(id)) return reply(result);
+        owner->sync_->clearConnectorHistory(owner->shares_.value(id),
+            [reply, result](const QJsonObject&, const QString& error) mutable {
+                if (!error.isEmpty()) result["text"] = tr("本机会话已清空，其他设备的历史尚未确认清空");
+                reply(result);
+            });
     });
 }
 
@@ -303,16 +435,8 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
         pages->setCurrentWidget(remote_);
         remote_->openSession(row);
     });
-    connect(tree_, &AgentSessionList::remoteCreateRequested, this, [=](const QJsonObject& device) {
-        if (!sync_) return;
-        // Session Sync validates the destination login. The returned room
-        // appears through the catalog, without displacing an active draft.
-        sync_->sendRemoteLifecycle(device, {{"action", "session_create"}, {"backend", "host-codex"}},
-            [owner = QPointer<HostCodexPage>(this), sync = sync_, showNotice](const QJsonObject& result, const QString& error) {
-                if (!owner || !sync || owner->sync_ != sync) return;
-                if (!error.isEmpty()) return showNotice(error);
-                showNotice(result["ok"].toBool() ? QString() : tr("未能新建对话，请检查所属设备的 Codex 连接"));
-            });
+    connect(tree_, &AgentSessionList::remoteConnectorCreateRequested, this, [this](const QJsonObject& device) {
+        requestRemoteCreation(tree_, sync_, device);
     });
 
     connect(start, &QPushButton::clicked, this, [=] {
@@ -501,6 +625,9 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
             view->setSource(session->port(MaiConversationSession::Access::Local), session->identity());
             view->setTitle(QStringLiteral("Codex"));
             view->enableInlineImages();
+            view->enableConnectorCommands([this, id](QString name, QString argument, auto reply) {
+                runCommand(id, name, argument, std::move(reply));
+            });
             connect(view, &ConversationSourceView::attachRequested, view, [view] {
                 QPointer<ConversationSourceView> owner(view);
                 const auto files = QFileDialog::getOpenFileNames(view, tr("选择图片"), {},

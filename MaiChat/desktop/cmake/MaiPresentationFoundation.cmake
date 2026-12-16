@@ -11,6 +11,8 @@ target_link_libraries(maichat_performance_metrics PUBLIC Qt6::Core)
 add_library(maichat_ui_foundation STATIC
   src/ui/UiZoom.h
   src/ui/UiZoom.cpp
+  src/ui/AppTextInputDialog.h
+  src/ui/AppTextInputDialog.cpp
   src/ui/AppMessageDialog.h
   src/ui/AppMessageDialog.cpp)
 target_include_directories(maichat_ui_foundation PUBLIC src)

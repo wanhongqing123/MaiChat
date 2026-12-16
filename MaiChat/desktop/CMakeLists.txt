@@ -564,6 +564,7 @@ add_library(maichat_host_connector STATIC
   src/connector/HostCodexTransport.h
   src/connector/HostCodexSource.h
   src/connector/HostCodexSource.cpp
+  src/connector/HostCodexCommands.cpp
 )
 target_include_directories(maichat_host_connector PUBLIC src PRIVATE ../../MaiAgent/third_party/websocketpp)
 target_compile_definitions(maichat_host_connector PRIVATE _WEBSOCKETPP_CPP11_STRICT_ NOMINMAX)
@@ -578,8 +579,6 @@ add_library(remote_im_desktop_ui
   src/app/DesktopPasswordChangeRequests.cpp
   src/ui/PasswordChangeDialog.h
   src/ui/PasswordChangeDialog.cpp
-  src/ui/AppTextInputDialog.h
-  src/ui/AppTextInputDialog.cpp
   src/ui/RemoteDiagnosticsDialog.h
   src/ui/RemoteDiagnosticsDialog.cpp
   src/ui/BroadcastDialog.h

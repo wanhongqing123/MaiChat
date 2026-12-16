@@ -77,6 +77,10 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     // An unprompted remote creation has no persisted thread/list row yet.
     bool fresh() const { return fresh_; }
     QString statusText() const;
+    // Shared by the local composer and authenticated same-account requests.
+    using CommandReply = std::function<void(QJsonObject)>;
+    void runCommand(const QString& name, const QString& argument, CommandReply reply);
+    QString workspace() const { return workspace_; }
     QString noticeText() const { return notice_; }
 
   private:
@@ -84,9 +88,10 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
     QPointer<HostCodexConnection> connection_;
     const QString thread_;
+    QString workspace_, collaborationMode_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
-    bool resumed_ = false, resuming_ = false;
+    bool resumed_ = false, resuming_ = false, clearing_ = false;
     using Policy = MaiConversationPermissionPolicy;
     std::optional<Policy> policy_;
     std::string policyRequest_;
@@ -115,6 +120,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     void receive(const QJsonObject&);
     void changed();
     void publish(MaiConversationEventBody body);
+    bool selectModel(const std::string& model, const std::string& effort, const std::string& request = {});
     void publishModels(const std::string& request = {});
     void failure(const std::string& request, const QString& message);
     void updateTurn(const QString& id, qint64 started);

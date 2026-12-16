@@ -642,7 +642,13 @@ void DesktopSessionSyncCoordinator::createLocalConnector(const QString& director
     });
 }
 
-void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler) {
+void DesktopSessionSyncCoordinator::clearConnectorHistory(const QString& room, Completion done) {
+    if (!codex_ || !codex_->isShared(room)) return done({}, tr("共享会话已变更"));
+    codex_->clearHistory(room, std::move(done));
+}
+
+void DesktopSessionSyncCoordinator::setConnectorCreateHandler(ConnectorCreate handler, ConnectorCommand commands) {
+    connectorCommand_ = std::move(commands);
     connectorCreate_ = std::move(handler);
     // A newly connected CLI with an empty catalog can still create its first room.
     if (connectorCreate_ && !codex_ && !host_ && conversationCurrent_ && conversationCurrent_()) {

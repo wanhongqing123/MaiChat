@@ -45,6 +45,7 @@ public:
     void manageSessionTasks(const QJsonObject& request, std::function<void(const QJsonObject&)> completion);
 
 private:
+    void bindSession(const QJsonObject& remote, bool cleared);
     struct Runtime;
     std::unique_ptr<Runtime> runtime_;
     void refreshHistory();
