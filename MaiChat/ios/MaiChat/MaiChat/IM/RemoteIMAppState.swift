@@ -1247,9 +1247,8 @@ final class RemoteIMAppState: ObservableObject, RemoteDiagnosticsContextProvider
         }
         prefetchASRCredentialAfterLogin()
         // 用户仍在 IM 页面时也让已登录的创作 Session 保持可发现和可接收远端操作。
+        AICloudCredentialSync.accountModelKeysTask()
         AIAssistantModel.shared.startSessionSyncForAccount()
-        // 账号已经落地后领取主聊天 Key；失败不撤销 IM 登录，进入创作中心时可重试。
-        _ = try? await AICloudCredentialSync.refreshAccountModelKeysIfAvailable()
         if wasConnected && previousUserID == session.user.imUserId {
             await refreshAcceptedFriends()
             return

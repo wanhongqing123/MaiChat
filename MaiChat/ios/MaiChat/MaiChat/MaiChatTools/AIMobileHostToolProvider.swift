@@ -353,8 +353,28 @@ final class AIMobileHostToolProvider {
         case "mobile_segment_person": return await segmentPerson(arguments)
         case "mobile_preview_image": return previewImage(arguments)
         case "mobile_photos_add_to_album": return await addPhotosToAlbum(arguments)
-        case "ark_api_key":
-            return Self.jsonSuccess(["key": AICloudCredentialStore.shared.apiKey("ark")])
+        case "ark_api_key", "wan_credentials":
+            // Only the requested media tool may renew its short-lived credential.
+            // Recheck the original owner after suspension before returning any key.
+            guard let owner = appState?.maiChatAccountID, !owner.isEmpty else {
+                return .failure(code: "not_configured", message: "Account login is required")
+            }
+            if name == "ark_api_key" {
+                try? await AICloudCredentialSync.refreshSeedanceIfNeeded()
+            } else {
+                try? await AICloudCredentialSync.refreshBailianIfNeeded()
+            }
+            guard !Task.isCancelled, appState?.maiChatAccountID == owner,
+                  AIMobileInvocationContext.current?.canUseCurrentAccount != false else {
+                return .failure(code: "canceled", message: "Media request account changed")
+            }
+            if name == "ark_api_key" {
+                return Self.jsonSuccess(["key": AICloudCredentialStore.shared.apiKey("ark")])
+            }
+            return Self.jsonSuccess([
+                "key": AICloudCredentialStore.shared.apiKey("wan"),
+                "workspace_id": AICloudCredentialStore.shared.workspaceId()
+            ])
         case "glm_api_key":
             #if DEBUG && targetEnvironment(simulator)
             if AIPrimaryModelUITestSupport.isSessionConfigurationRequested {
@@ -387,11 +407,6 @@ final class AIMobileHostToolProvider {
             return Self.jsonSuccess(["key": AICloudCredentialStore.shared.apiKey("openrouter")])
         case "minimax_api_key":
             return Self.jsonSuccess(["key": AICloudCredentialStore.shared.apiKey("minimax")])
-        case "wan_credentials":
-            return Self.jsonSuccess([
-                "key": AICloudCredentialStore.shared.apiKey("wan"),
-                "workspace_id": AICloudCredentialStore.shared.workspaceId()
-            ])
         default: break
         }
         guard let appState else {

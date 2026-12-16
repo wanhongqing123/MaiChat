@@ -294,6 +294,39 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "owned draft")
     }
 
+    @MainActor func testCreatorOpensWhileAccountCredentialsArePending() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--hold-model-keys",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        let editor = app.textViews["ai-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let loading = app.descendants(matching: .any)["ai-creator-preparing"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: loading)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed)
+        editor.tap()
+        editor.typeText("offline draft")
+        XCTAssertEqual(editor.value as? String, "offline draft")
+    }
+
+    @MainActor func testCreatorLocalOpenFailureCanRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ai-ui-test", "--creator-open-fail-once",
+                               "-maichat.notification-preprompt-dismissed", "YES"]
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["测试工作区暂不可用"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.descendants(matching: .any)["ai-creator-preparing"].exists)
+        app.buttons["重试"].tap()
+        XCTAssertTrue(app.staticTexts["从这里开始创作"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["重试"].exists)
+    }
+
     @MainActor func testCreatorTabRespondsWhileFirstPageIsPending() {
         continueAfterFailure = false
         let app = XCUIApplication()

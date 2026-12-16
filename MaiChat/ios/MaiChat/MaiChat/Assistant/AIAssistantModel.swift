@@ -385,14 +385,18 @@ final class AICloudCredentialStore: @unchecked Sendable {
     }
 }
 
+@MainActor
 enum AICloudCredentialSync {
-    @MainActor private static var arkRefreshTask: Task<Void, Error>?
-    @MainActor private static var arkRetryAfter = Date.distantPast
-    @MainActor private static var bailianRefreshTask: Task<Void, Error>?
-    @MainActor private static var bailianRetryAfter = Date.distantPast
+    private static var accountRefreshTask: Task<Bool, Error>?
+    private static var arkRefreshTask: Task<Void, Error>?
+    private static var arkRetryAfter = Date.distantPast
+    private static var bailianRefreshTask: Task<Void, Error>?
+    private static var bailianRetryAfter = Date.distantPast
 
-    @MainActor static func invalidateAccountModelCredentials() {
+    static func invalidateAccountModelCredentials() {
         AIMobileSharedToolEnvironmentRegistry.shared.revoke()
+        accountRefreshTask?.cancel()
+        accountRefreshTask = nil
         arkRefreshTask?.cancel()
         arkRefreshTask = nil
         arkRetryAfter = .distantPast
@@ -402,7 +406,41 @@ enum AICloudCredentialSync {
         AICloudCredentialStore.shared.clearAll()
     }
 
-    static func refreshAccountModelKeysIfAvailable() async throws -> Bool {
+    // 登录和恢复账号共用一次预取。只有真正需要密钥的操作才等待结果。
+    @discardableResult
+    static func accountModelKeysTask() -> Task<Bool, Error> {
+        if let accountRefreshTask { return accountRefreshTask }
+        let task = Task {
+            // 换号会取消并清除旧任务，迟到的旧任务不能清除新任务或回填旧凭据。
+            defer { if !Task.isCancelled { accountRefreshTask = nil } }
+            try Task.checkCancellation()
+            return try await fetchAccountModelKeys()
+        }
+        accountRefreshTask = task
+        return task
+    }
+
+    static func prepareModelKeys(owner: String) async throws {
+        // 恢复队列的旧账号不能借用切换后的凭据。切号时取消的任务不能继续派发。
+        guard !owner.isEmpty, AIMobileHostToolProvider.shared.appState?.masterUserID == owner else {
+            throw CancellationError()
+        }
+        let task = accountModelKeysTask()
+        _ = try? await task.value
+        guard !task.isCancelled, AIMobileHostToolProvider.shared.appState?.masterUserID == owner else {
+            throw CancellationError()
+        }
+    }
+
+    private static func fetchAccountModelKeys() async throws -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        // Simulate a stalled account service without using an actual login.
+        if ProcessInfo.processInfo.arguments.contains("--ai-ui-test"),
+           ProcessInfo.processInfo.arguments.contains("--hold-model-keys") {
+            try await Task.sleep(for: .seconds(60))
+            return false
+        }
+        #endif
         guard let issued = try await MaiChatAuthClient.shared.accountModelKeysIfAvailable()
         else { return false }
         var valid: [String: String] = [:]
@@ -419,17 +457,20 @@ enum AICloudCredentialSync {
         guard !valid.isEmpty else {
             throw AIBackendError(message: "当前账号没有可用的主聊天模型")
         }
+        try Task.checkCancellation()
         AICloudCredentialStore.shared.replaceAccountModelKeys(valid)
         return true
     }
 
-    @MainActor static func refreshBailianIfNeeded(force: Bool = false) async throws {
+    static func refreshBailianIfNeeded() async throws {
         // 后台恢复或进程重启后，先凭手机号会话续领；短期 Key 只写进内存。
         guard AICloudCredentialStore.shared.bailianNeedsRefresh() else { return }
         if let bailianRefreshTask { try await bailianRefreshTask.value; return }
-        guard force || Date() >= bailianRetryAfter else { return }
+        guard Date() >= bailianRetryAfter else { return }
         bailianRetryAfter = Date().addingTimeInterval(30)
         let task = Task {
+            defer { if !Task.isCancelled { bailianRefreshTask = nil } }
+            try Task.checkCancellation()
             guard let issued = try await MaiChatAuthClient.shared.bailianCredentialIfAvailable()
             else { return }
             let expiry = Date(timeIntervalSince1970: TimeInterval(issued.expiresAt))
@@ -447,16 +488,17 @@ enum AICloudCredentialSync {
             )
         }
         bailianRefreshTask = task
-        defer { bailianRefreshTask = nil }
         try await task.value
     }
 
-    @MainActor static func refreshSeedanceIfNeeded(force: Bool = false) async throws {
+    static func refreshSeedanceIfNeeded() async throws {
         guard AICloudCredentialStore.shared.arkNeedsRefresh() else { return }
         if let arkRefreshTask { try await arkRefreshTask.value; return }
-        guard force || Date() >= arkRetryAfter else { return }
+        guard Date() >= arkRetryAfter else { return }
         arkRetryAfter = Date().addingTimeInterval(30)
         let task = Task {
+            defer { if !Task.isCancelled { arkRefreshTask = nil } }
+            try Task.checkCancellation()
             guard let issued = try await MaiChatAuthClient.shared.seedanceCredentialIfAvailable()
             else { return }
             let expiry = Date(timeIntervalSince1970: TimeInterval(issued.expiresAt))
@@ -469,7 +511,6 @@ enum AICloudCredentialSync {
             AICloudCredentialStore.shared.setTemporaryArk(issued.apiKey, expiresAt: expiry)
         }
         arkRefreshTask = task
-        defer { arkRefreshTask = nil }
         try await task.value
     }
 
@@ -1927,7 +1968,7 @@ actor AIAssistantBackend {
     }
     #endif
 
-    /// 准备当前账号的工作区、模型凭证和 C++ Agent，返回界面可使用的设置与路径。
+    /// 准备当前账号的工作区和 C++ Agent，返回界面可使用的设置与路径。
     /// 已初始化时复用同一后端，避免页面反复进入时重建数据库连接和任务状态。
     /// 任一必需目录或配置失败时抛错，由页面保留原画面并显示可恢复的错误。
     func open(accountUserID: String) async throws -> AIAssistantOpenResult {
@@ -1985,10 +2026,15 @@ actor AIAssistantBackend {
         #if DEBUG && targetEnvironment(simulator)
         let uiTest = ProcessInfo.processInfo.arguments.contains("--ai-ui-test") ||
             ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_MODEL"] == "1"
-            if uiTest {
-                directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                    "AIAssistantUITest-" + ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID", default: "manual"])
+        if uiTest {
+            directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "AIAssistantUITest-" + ProcessInfo.processInfo.environment["MAICHAT_AI_TEST_ID", default: "manual"])
+            // The first attempt fails before any database is opened. Retry uses the same isolated root.
+            if root == nil && ProcessInfo.processInfo.arguments.contains("--creator-open-fail-once") {
+                root = directory
+                throw AIBackendError(message: "测试工作区暂不可用")
             }
+        }
         #endif
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         root = directory
@@ -2007,16 +2053,12 @@ actor AIAssistantBackend {
         let primaryModelUITest = false
         #endif
         if !settings.isLocalModel && !primaryModelUITest {
-            _ = try? await AICloudCredentialSync.refreshAccountModelKeysIfAvailable()
-            try checkLifecycle()
-            try? await AICloudCredentialSync.refreshSeedanceIfNeeded(force: true)
-            try checkLifecycle()
-            try? await AICloudCredentialSync.refreshBailianIfNeeded(force: true)
-            try checkLifecycle()
+            // 打开本地 SQLite 不依赖网络。正式云模型按请求从宿主回调读取当前账号的密钥。
             key = storedKey(for: settings.model)
         }
         #if DEBUG && targetEnvironment(simulator)
-        if uiTest && !settings.isLocalModel && !AIPrimaryModelUITestSupport.isSessionConfigurationRequested {
+        if uiTest && !settings.isLocalModel && !AIPrimaryModelUITestSupport.isSessionConfigurationRequested &&
+            !ProcessInfo.processInfo.arguments.contains("--hold-model-keys") {
             // 独立验收账号使用配套的本机模型端口，避免把测试调用发送到其他正在运行的 fixture。
             let modelPort = Int(ProcessInfo.processInfo.environment["MAICHAT_LOCAL_UI_MODEL_PORT"] ?? "18189")
                 .flatMap { (1...65535).contains($0) ? $0 : nil } ?? 18189
@@ -2079,6 +2121,8 @@ actor AIAssistantBackend {
 
                 "database": root.appendingPathComponent("sessions.sqlite").path,
                 "workspace": workspace.path, "baseUrl": config.baseUrl, "apiKey": key,
+            // 仅注册上传能力。首次使用资产时才请求账号授权，打开本机历史不续领令牌。
+            "deferAssetServiceAccess": true,
             "scheduleDeviceName": UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
             "wire": config.effectiveWire,
             "model": config.model, "policy": config.policy, "appRoot": appRootPath,
@@ -2214,6 +2258,17 @@ actor AIAssistantBackend {
         let choice = try requestAgentOperation("get_session", values: ["session": session])
         if AIModelSettings.isRetired(choice.model ?? "") || choice.wire == "local" {
             throw AIBackendError(message: "原模型已停用，请在“更多”中重新选择主模型。")
+        }
+        // 刚登录时发送可复用进行中的预取。等待后再次验证后端所属账号。
+        let model = choice.model ?? settings.model
+        #if DEBUG && targetEnvironment(simulator)
+        if AIPrimaryModelUITestSupport.isRequested || AIPrimaryModelUITestSupport.isSessionConfigurationRequested {
+            try checkLifecycle()
+            return
+        }
+        #endif
+        if AIModelSettings.cloudProvider(for: model) != nil && storedKey(for: model).isEmpty {
+            try await AICloudCredentialSync.prepareModelKeys(owner: openingAccountID ?? "")
         }
         try checkLifecycle()
     }
@@ -2449,6 +2504,7 @@ final class AIAssistantModel: ObservableObject {
     @Published private(set) var remoteRestoreGeneration = 0
     @Published var ready = false
     @Published var historyLoaded = false
+    @Published private(set) var firstPageError = ""
     @Published private(set) var hasOlderMessages = false
     @Published private(set) var visibleMessageLimit = AIAssistantModel.recentMessageCount
     @Published var isSubmitting = false
@@ -3004,10 +3060,16 @@ final class AIAssistantModel: ObservableObject {
             await initialPreparation.value
             return
         }
+        firstPageError = ""
         let task = Task { @MainActor in
             do {
+                let opening = ProcessInfo.processInfo.systemUptime
                 let owner = AIMobileHostToolProvider.shared.appState?.masterUserID ?? ""
                 let opened = try await backend.open(accountUserID: owner)
+                try Task.checkCancellation()
+                let reading = ProcessInfo.processInfo.systemUptime
+                AppDiagnosticLog.shared.recordDuration(.creatorLocalOpen, since: opening, until: reading)
+                defer { AppDiagnosticLog.shared.recordDuration(.creatorLocalRestore, since: reading) }
                 settings = opened.settings
                 workspacePath = opened.workspacePath
                 ready = true
@@ -3039,7 +3101,8 @@ final class AIAssistantModel: ObservableObject {
                 }
             } catch {
                 logAIHistoryEvent("prepare error=\(error.localizedDescription)")
-                self.error = error.localizedDescription
+                guard !Task.isCancelled else { return }
+                firstPageError = error.localizedDescription
             }
         }
         initialPreparation = task
@@ -3051,7 +3114,9 @@ final class AIAssistantModel: ObservableObject {
         visible = true
         guard appearingTask == nil else { return }
         appearingTask = Task { @MainActor in
+            defer { appearingTask = nil }
             await prepareFirstPage()
+            guard firstPageError.isEmpty, !Task.isCancelled else { return }
             if let pending = pendingInitialPage {
                 pendingInitialPage = nil
                 await completeInitialPage(for: pending.session, newestID: pending.newestID)
@@ -3060,7 +3125,6 @@ final class AIAssistantModel: ObservableObject {
             }
             startPolling()
             startRemotePolling()
-            appearingTask = nil
         }
     }
 
@@ -5131,15 +5195,6 @@ final class AIAssistantModel: ObservableObject {
             self === Self.shared && !outgoingPermanentlyInvalidated && !Task.isCancelled &&
                 selectedRemote == nil && selected == target && selectionGeneration == selection &&
                 submissionGeneration == generation && screenFrameCurrentAccountID == account
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        let primaryModelUITest = AIPrimaryModelUITestSupport.isRequested || AIPrimaryModelUITestSupport.isSessionConfigurationRequested
-        #else
-        let primaryModelUITest = false
-        #endif
-        if !settings.isLocalModel && !primaryModelUITest {
-            try? await AICloudCredentialSync.refreshSeedanceIfNeeded()
-            try? await AICloudCredentialSync.refreshBailianIfNeeded()
         }
         guard isCurrentPage() else { return }
         do {

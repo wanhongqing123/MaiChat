@@ -748,6 +748,14 @@ private struct AIAssistantUITestRoot: View {
 
     var body: some View {
         AIAssistantView().environmentObject(appState)
+            #if targetEnvironment(simulator)
+            .onAppear {
+                // The isolated root bypasses normal account bootstrap. Exercise a pending prefetch.
+                if ProcessInfo.processInfo.arguments.contains("--hold-model-keys") {
+                    _ = AICloudCredentialSync.accountModelKeysTask()
+                }
+            }
+            #endif
     }
 }
 

@@ -13,6 +13,8 @@ final class AppDiagnosticLog: DiagnosticLogSink {
     enum InteractionMetric: String, CaseIterable {
         case creatorTabSelection = "creator-tab-selection"
         case creatorContentReady = "creator-content-ready"
+        case creatorLocalOpen = "creator-local-open"
+        case creatorLocalRestore = "creator-local-restore"
         case composerEdit = "composer-edit"
         case composerTextMutation = "composer-text-mutation"
         case composerUpdate = "composer-update"

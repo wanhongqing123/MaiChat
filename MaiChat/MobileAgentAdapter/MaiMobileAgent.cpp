@@ -875,10 +875,10 @@ struct MaiMobileAgent {
                 return {MaiErrorCode::Protocol, "Ark Assets service configuration is invalid"};
             return MaiArkAssetServiceSettings{value["base_url"].get<std::string>(), value["token"].get<std::string>()};
         };
-        // 本地主模型初始化不探测云端账号或刷新令牌。只绑定现有延迟回调，
-        // 用户随后明确调用云媒体工具时才按所属账号查询凭据/审批；素材仍由客户端直传。
-        // 远端模型保留原有能力探测，各模型仍写入自己的明确 OSS 目录。
-        const bool assetsConfigured = isLocal || static_cast<bool>(assetSettings());
+        // 本地模型和显式支持延迟授权的宿主只注册回调，避免为打开数据库而等待账号续期。
+        // 其他宿主保留能力探测。实际上传和资产操作仍由 assetSettings 按当前账号鉴权。
+        const bool assetsConfigured =
+            isLocal || request.value("deferAssetServiceAccess", false) || static_cast<bool>(assetSettings());
         const auto modelUploadMedia = [&](MaiOssUploadPurpose purpose) {
             return assetsConfigured ? makeMaiPrivateOssMediaUploader(assetSettings, config.caBundlePath, purpose)
                                     : MaiCreativeMediaUploadProvider{};

@@ -197,7 +197,14 @@ struct AIAssistantView: View {
                 VStack(spacing: 0) {
                     // 首次准备期间显示明确进度；已有会话的刷新继续展示旧消息，
                     // 待读取完成后才在相同容器内更新可见页。
-                    if model.preparingFirstPage {
+                    if !model.firstPageError.isEmpty {
+                        VStack(spacing: 12) {
+                            Text(model.firstPageError).font(AppTypography.detail)
+                            Button("重试") { model.appear() }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if model.preparingFirstPage {
                         ProgressView("正在打开创作中心")
                             .accessibilityIdentifier("ai-creator-preparing")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -272,7 +279,7 @@ struct AIAssistantView: View {
                     AIComposer(
                         model: model,
                         snapshot: AIComposerSnapshot(
-                            ready: model.ready && !model.preparingFirstPage,
+                            ready: model.ready && model.firstPageError.isEmpty && !model.preparingFirstPage,
                             busy: model.busy,
                             isSubmitting: model.isSubmitting,
                             uploadStatus: model.remoteUploadStatus,
@@ -503,9 +510,9 @@ struct AIAssistantView: View {
         }
         .task(id: isActive) {
             guard isActive && !usesStandaloneUITestFixture else { return }
-            await videoCircle.probe()
+            // 打开会话不预读云盘文件列表，视频圈仅供已启用的构建探测。
             cloudDrive.activate(accountID: appState.maiChatAccountID)
-            await cloudDrive.probe()
+            if videoCircle.canPublishFromThisBuild { await videoCircle.probe() }
         }
         .onAppear {
             if isActive && model.historyLoaded { AppDiagnosticLog.shared.creatorContentReady() }
@@ -1632,7 +1639,7 @@ private struct AIAssistantMessageList: View {
                 Button("重试连接") {
                     Task {
                         if !model.settings.isLocalModel {
-                            _ = try? await AICloudCredentialSync.refreshAccountModelKeysIfAvailable()
+                            _ = try? await AICloudCredentialSync.accountModelKeysTask().value
                         }
                         _ = await model.save(model.settings)
                     }
@@ -2259,7 +2266,7 @@ struct AIMessageRow: View, Equatable {
                     if current() { MaiVideoCircleModel.shared.presentation = .publish(source) }
                 })
             }
-            if artifact.type == "video", cloudDrive.availability == .available {
+            if artifact.type == "video", !appState.maiChatAccountID.isEmpty, cloudDrive.availability != .disabled {
                 actions.additional.append(.init(id: "ai-cloud-drive-save-" + artifact.id,
                     title: "保存到云盘", symbol: "icloud.and.arrow.up") {
                     guard current() else { return }
@@ -2269,6 +2276,14 @@ struct AIMessageRow: View, Equatable {
                     cloudDrive.activate(accountID: account)
                     Task {
                         guard current() else { return }
+                        if cloudDrive.availability == .unknown {
+                            await cloudDrive.probe()
+                            guard current(), appState.maiChatAccountID == account else { return }
+                        }
+                        guard cloudDrive.availability == .available else {
+                            cloudUploadNotice = "云盘暂不可用，请稍后再试"
+                            return
+                        }
                         let task = await cloudDrive.addAgentVideo(URL(fileURLWithPath: artifact.filePath), expectedAccountID: account)
                         guard current(), appState.maiChatAccountID == account else { return }
                         cloudUploadNotice = task == nil ? cloudDrive.notice : "已加入云盘上传"

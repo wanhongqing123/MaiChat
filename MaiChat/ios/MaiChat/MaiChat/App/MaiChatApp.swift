@@ -349,9 +349,9 @@ private final class MaiChatBootstrap: ObservableObject {
             AIMobileHostToolProvider.shared.appState = state
             appState = state
             if state.hasUnifiedAccount {
-                await MainActor.run {
-                    AIAssistantModel.shared.startSessionSyncForAccount()
-                }
+                // 冷启动只在恢复账号后预取，密钥仅存在内存。会话恢复不等待网络。
+                AICloudCredentialSync.accountModelKeysTask()
+                AIAssistantModel.shared.startSessionSyncForAccount()
             }
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
@@ -367,12 +367,6 @@ struct MaiChatApp: App {
     init() {
         AppDiagnosticLog.shared.install()
         MaiCloudDriveAgentPlaybackCache.shared.cleanupOrphans()
-        Task.detached(priority: .utility) {
-            // 模型凭据由当前账号领取；启动时预取并按有效期刷新，后续请求仍由客户端直连。
-            _ = try? await AICloudCredentialSync.refreshAccountModelKeysIfAvailable()
-            try? await AICloudCredentialSync.refreshSeedanceIfNeeded()
-            try? await AICloudCredentialSync.refreshBailianIfNeeded()
-        }
         RemoteIMSystemNotificationCenter.shared.install()
         #if DEBUG && !targetEnvironment(simulator)
         AIPrimaryModelDeviceProbe.startIfRequested()
