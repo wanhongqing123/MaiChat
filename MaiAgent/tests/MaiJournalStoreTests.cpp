@@ -5,6 +5,7 @@
 #include "MaiBlockingCheck.h"
 #include "MaiRolloutLog.h"
 #include "MaiSessionJournal.h"
+#include "MaiSessionRecordCodec.h"
 #include "MaiSessionMigration.h"
 #include "MaiAppendFile.h"
 #include "support/MaiLegacySessionFixture.h"
@@ -147,6 +148,103 @@ int nativeCount(const OwnedFixture& fixture, const char* sql) {
     sqlite3_finalize(query);
     sqlite3_close(db);
     return result;
+}
+void test_message_part_delta_replays_without_rewriting_history() {
+    OwnedFixture f;
+    const auto journalPath =
+        f.root.append(MaiFilePath::fromUtf8("sessions/.journal/agent.db.jsonl"));
+    auto checkChanges = [&](int inserts, int updates, int deletes) {
+        auto log = MaiRolloutLog::open(journalPath);
+        CHECK(log);
+        if (!log) return;
+        auto replay = log.value()->replay({}, [&](const MaiRolloutRecord& record) -> MaiError {
+            if (record.type == "session_meta") return {};
+            auto payload = nlohmann::json::parse(record.payload);
+            std::vector<MaiSqliteProjectionMutation> changes;
+            CHECK(maiDecodeSqliteProjectionMutations(payload.at("mutations").dump(), changes));
+            for (const auto& row : changes) {
+                if (row.table != "parts") continue;
+                if (row.type == MaiSqliteProjectionMutationType::Insert) --inserts;
+                if (row.type == MaiSqliteProjectionMutationType::Update) --updates;
+                if (row.type == MaiSqliteProjectionMutationType::Delete) --deletes;
+            }
+            return {};
+        });
+        CHECK(replay);
+        CHECK(inserts == 0 && updates == 0 && deletes == 0);
+    };
+    auto message = makeOwnedMessage("unchanged");
+    message.role = MaiRole::Assistant;
+    message.parts.front().id = "prt_00";
+    {
+        auto db = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(db);
+        if (!db) return;
+        createOwnedSession(*db.value());
+        db.value()->putMessage("ses_owned", message);
+        for (int i = 1; i < 10; ++i) {
+            MaiToolPart tool;
+            tool.tool = "read";
+            tool.callId = "call_" + std::to_string(i);
+            tool.input = "{}";
+            tool.state = MaiToolState::Running;
+            message.parts.push_back({"prt_0" + std::to_string(i), tool, message.created + i});
+            db.value()->putMessage("ses_owned", message);
+            CHECK(!db.value()->lastWriteError());
+        }
+        checkChanges(10, 0, 0);
+        auto& tool = std::get<MaiToolPart>(message.parts[4].body);
+        tool.state = MaiToolState::Completed;
+        tool.output = std::string("a\0b", 3);
+        db.value()->putMessage("ses_owned", message);
+        db.value()->putMessage("ses_owned", message);
+        CHECK(!db.value()->lastWriteError());
+        checkChanges(10, 1, 0);
+    }
+    {
+        // 重开后没有进程内快照。中间删除和类型替换也只写对应的行。
+        auto db = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(db);
+        if (!db) return;
+        message.parts.erase(message.parts.begin() + 1);
+        message.parts.back().body = MaiTextPart{"final text"};
+        db.value()->putMessage("ses_owned", message);
+        CHECK(!db.value()->lastWriteError());
+        checkChanges(10, 2, 1);
+        // 另一个连接写入后，本实例不能把自己的旧快照当成数据库现状。
+        auto other = makeMaiSqliteStore(f.db.toUtf8());
+        CHECK(other);
+        if (!other) return;
+        auto changed = message;
+        changed.parts[0].body = MaiTextPart{"other writer"};
+        other.value()->putMessage("ses_owned", changed);
+        CHECK(!other.value()->lastWriteError());
+        db.value()->putMessage("ses_owned", message);
+        CHECK(!db.value()->lastWriteError());
+        checkChanges(10, 4, 1);
+    }
+    // 强制从正式事务日志重建 SQLite 索引，不能从展示缓存取回结果。
+    CHECK(!MaiFileSystem::removeFile(f.db));
+    auto restored = makeMaiSqliteStore(f.db.toUtf8());
+    CHECK(restored);
+    if (!restored) return;
+    MaiMessage actual;
+    CHECK(restored.value()->getMessage("ses_owned", message.id, actual));
+    CHECK(actual.parts.size() == message.parts.size());
+    if (actual.parts.size() != message.parts.size()) return;
+    for (std::size_t i = 0; i < actual.parts.size(); ++i) {
+        auto expected = MaiSessionRecordCodec::encodePart(message.parts[i]);
+        auto found = MaiSessionRecordCodec::encodePart(actual.parts[i]);
+        CHECK(expected && found && expected.value() == found.value());
+    }
+    // 已存在的 ID 不能通过更新路径移到另一条消息。失败不能留下部分写入。
+    auto conflict = makeOwnedMessage("attempt");
+    conflict.id = "msg_conflict";
+    conflict.parts.front().id = "prt_04";
+    restored.value()->putMessage("ses_owned", conflict);
+    CHECK(restored.value()->lastWriteError());
+    CHECK(!restored.value()->getMessage("ses_owned", conflict.id, actual));
+    checkChanges(10, 4, 1);
 }
 void test_verified_journal_prefix_and_damaged_tail() {
     OwnedFixture f;
@@ -809,6 +907,7 @@ void test_current_factory_cannot_enable_legacy_import() {
 }
 }  // namespace
 int main() {
+    test_message_part_delta_replays_without_rewriting_history();
     test_verified_journal_prefix_and_damaged_tail();
     test_current_startup_uses_its_own_journal();
     test_current_startup_preserves_existing_native_location();

@@ -35,7 +35,7 @@
 //
 // ── 为什么整个连接一把锁 ────────────────────────────────────────
 // 多个会话各跑各的线程，都会写这个库。SQLite 自己的 FULLMUTEX 只保证单条语句安全，
-// 而 putMessage 是"删旧 part + 插新 part"好几条语句，mutateSession 更是读-改-写。这些必须整体原子，
+// 而 putMessage 的元数据与片段差异需要多条语句，mutateSession 更是读-改-写。这些必须整体原子，
 // 所以锁在我们这一层。
 //
 // 代价是写入串行化。可以接受：putMessage 的调用频率是"每个工具调用一次加每轮一次"，
@@ -214,23 +214,10 @@ public:
                         "Projection path no longer matches the live file."};
             return std::optional<MaiRegularFileInfo>{info.value()};
         };
-        const auto version = [&]() -> MaiResult<sqlite3_int64> {
-            sqlite3_stmt* statement = nullptr;
-            if (sqlite3_prepare_v2(mDatabase, "PRAGMA data_version", -1, &statement, nullptr) !=
-                SQLITE_OK)
-                return {MaiErrorCode::Internal, "Cannot prepare projection data version."};
-            const int code = sqlite3_step(statement);
-            const sqlite3_int64 value =
-                code == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : -1;
-            sqlite3_finalize(statement);
-            if (code != SQLITE_ROW || value < 0)
-                return {MaiErrorCode::Internal, "Cannot read projection data version."};
-            return value;
-        };
         const auto firstIndex = liveIndex();
         if (!firstIndex) return fail(firstIndex.error());
         if (!firstIndex.value()) return unavailable();
-        const auto firstVersion = version();
+        const auto firstVersion = projectionDataVersionLocked();
         if (!firstVersion) return fail(firstVersion.error());
         const sqlite3_int64 ownChanges = sqlite3_total_changes64(mDatabase);
         const auto after = mJournal->readFingerprint(sessionIds);
@@ -238,7 +225,7 @@ public:
             if (after.error().code() == MaiErrorCode::NotSupported) return unavailable();
             return fail(after.error());
         }
-        const auto lastVersion = version();
+        const auto lastVersion = projectionDataVersionLocked();
         if (!lastVersion) return fail(lastVersion.error());
         const auto lastIndex = liveIndex();
         if (!lastIndex) return fail(lastIndex.error());
@@ -1414,9 +1401,113 @@ public:
     void putMessage(const std::string& sessionId, const MaiMessage& snapshot) override {
         std::lock_guard<std::mutex> lock(mMutex);
         const auto key = std::make_pair(sessionId, snapshot.id);
-        MaiMessage display = snapshot;
-        display.contextImportOrigin.reset();
+        MaiMessage message = snapshot;
+        message.contextImportOrigin.reset();
+        message.parts.clear();
+        // 复用原有编解码器逐项校验，未提交的流式草稿只进入展示缓存。按固定 ID 比较，
+        // 不依赖快照中的临时位置；数据库读取顺序仍由 ORDER BY id 决定。
+        auto header = MaiSessionRecordCodec::encodeMessage(message);
+        if (!header) return noteError(header.error().message());
+        PersistedMessage next;
+        next.header = std::move(header.value());
+        for (const auto& part : snapshot.parts) {
+            if (part.modelDraft) continue;
+            if (!encodePartLocked(part, next.parts)) return;
+            message.parts.push_back(part);
+        }
+
+        // 仅在确认仍是同一投影时短路草稿刷新。别的连接提交、内部回放或恢复均可使缓存过期。
+        const auto previous = mRecentPersisted.find(key);
+        if (previous != mRecentPersisted.end() && previous->second.header == next.header &&
+            previous->second.parts == next.parts && !mJournal->readBarrier()) {
+            auto version = projectionDataVersionLocked();
+            if (version && isCurrentLocked(previous->second, version.value())) {
+                auto cached = mRecentMessages.find(key);
+                if (cached != mRecentMessages.end()) {
+                    auto origin = cached->second.contextImportOrigin;
+                    cached->second = snapshot;
+                    cached->second.contextImportOrigin = std::move(origin);
+                }
+                return;
+            }
+        }
+
+        if (!executeTransactionStatement("BEGIN IMMEDIATE")) return;
+        auto version = projectionDataVersionLocked();
+        if (!version) {
+            noteError(version.error().message());
+            executeTransactionStatement("ROLLBACK");
+            return;
+        }
+        next.dataVersion = version.value();
+        const auto* prior = previous != mRecentPersisted.end() &&
+                                    isCurrentLocked(previous->second, next.dataVersion)
+                                ? &previous->second
+                                : nullptr;
         bool visible = true;
+        if (!writeMessageLocked(sessionId, message, prior, next, visible) || mLastWriteError) {
+            executeTransactionStatement("ROLLBACK");
+            return;
+        }
+        if (!executeTransactionStatement("COMMIT")) return;
+        next.ownChanges = sqlite3_total_changes64(mDatabase);
+        if (mRecentPersisted.size() >= 16 && !mRecentPersisted.count(key)) {
+            mRecentMessages.erase(mRecentPersisted.begin()->first);
+            mRecentPersisted.erase(mRecentPersisted.begin());
+        }
+        mRecentPersisted[key] = std::move(next);
+        if (visible) {
+            auto& display = mRecentMessages[key];
+            display = snapshot;
+            display.contextImportOrigin = std::move(message.contextImportOrigin);
+        } else
+            mRecentMessages.erase(key);
+    }
+
+private:
+    using PartRecords = std::map<std::string, std::string>;
+    struct PersistedMessage {
+        std::string header;
+        PartRecords parts;
+        sqlite3_int64 dataVersion = 0;
+        sqlite3_int64 ownChanges = 0;
+    };
+
+    MaiResult<sqlite3_int64> projectionDataVersionLocked() const {
+        sqlite3_stmt* statement = nullptr;
+        if (sqlite3_prepare_v2(mDatabase, "PRAGMA data_version", -1, &statement, nullptr) !=
+            SQLITE_OK)
+            return {MaiErrorCode::Internal, "Cannot prepare projection data version."};
+        const int code = sqlite3_step(statement);
+        const sqlite3_int64 value = code == SQLITE_ROW ? sqlite3_column_int64(statement, 0) : -1;
+        sqlite3_finalize(statement);
+        if (code != SQLITE_ROW || value < 0)
+            return {MaiErrorCode::Internal, "Cannot read projection data version."};
+        return value;
+    }
+
+    bool isCurrentLocked(const PersistedMessage& cached, sqlite3_int64 version) const {
+        return cached.dataVersion == version &&
+               cached.ownChanges == sqlite3_total_changes64(mDatabase);
+    }
+
+    bool encodePartLocked(const MaiMessagePart& part, PartRecords& records) {
+        auto encoded = MaiSessionRecordCodec::encodePart(part);
+        if (!encoded) {
+            noteError(encoded.error().message());
+            return false;
+        }
+        if (!records.emplace(part.id, std::move(encoded.value())).second) {
+            noteError("Duplicate message part ID.");
+            return false;
+        }
+        return true;
+    }
+
+    bool writeMessageLocked(const std::string& sessionId, MaiMessage& message,
+                            const PersistedMessage* prior, const PersistedMessage& next,
+                            bool& visible) {
+        bool exists = false;
         // 来源只由当前已发布且被选中的账本恢复。调用方快照、完成事件和内存缓存都不能授予来源。
         auto* origin = prepareLocked(
             "SELECT "
@@ -1424,53 +1515,52 @@ public:
             "FROM context_import_sources s WHERE s.session_id=m.session_id AND "
             "s.import_id=m.context_import_id) FROM messages m LEFT JOIN context_imports i ON "
             "i.id=m.context_import_id AND i.session_id=m.session_id AND i.state=1 WHERE m.id=?1");
-        if (!origin) return;
+        if (!origin) return false;
         {
             Reset reset(origin);
-            bindText(origin, 1, snapshot.id);
+            bindText(origin, 1, message.id);
             int code = stepLocked(origin);
             if (code == SQLITE_ROW) {
+                exists = true;
                 if (textColumn(origin, 0) != sessionId) {
                     noteError("Message belongs to another session.");
-                    return;
+                    return false;
                 }
                 const bool imported = sqlite3_column_type(origin, 1) != SQLITE_NULL;
                 visible = !imported ||
                           (!textColumn(origin, 2).empty() && sqlite3_column_int(origin, 4) != 0);
                 if (imported && visible)
-                    display.contextImportOrigin =
+                    message.contextImportOrigin =
                         MaiContextImportOrigin{textColumn(origin, 2), textColumn(origin, 3)};
-            } else if (code != SQLITE_DONE)
-                return;
+            } else if (code != SQLITE_DONE) {
+                noteError("Cannot verify message ownership.");
+                return false;
+            }
         }
-        MaiMessage message = display;
-        message.parts.erase(
-            std::remove_if(message.parts.begin(), message.parts.end(),
-                           [](const MaiMessagePart& part) { return part.modelDraft; }),
-            message.parts.end());
-        auto encoded = MaiSessionRecordCodec::encodeMessage(message);
-        if (!encoded) {
-            noteError(encoded.error().message());
-            return;
-        }
-        auto previous = mRecentPersisted.find(key);
-        if (previous != mRecentPersisted.end() && previous->second == encoded.value()) {
-            if (visible)
-                mRecentMessages[key] = display;
-            else
-                mRecentMessages.erase(key);
-            return;
-        }
-        if (!executeTransactionStatement("BEGIN IMMEDIATE")) return;
 
-        // context_* 只能由导入事务建立；公开快照中的只读 origin 不参与普通写入。
-        sqlite3_stmt* upsert = prepareLocked(
-            "INSERT INTO messages(id, session_id, role, created, completed, input_request_id, "
-            "pending_input,turn_state_ref) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(id) "
-            "DO UPDATE SET role=excluded.role, created=excluded.created, "
-            "completed=excluded.completed, input_request_id=excluded.input_request_id, "
-            "pending_input=excluded.pending_input,turn_state_ref=excluded.turn_state_ref");
-        if (upsert) {
+        PartRecords loaded;
+        if (exists && !prior) {
+            // 重启、缓存淘汰或其他写者更新后，在同一写事务内读回持久片段，不能混入草稿。
+            bool complete = false;
+            const auto old = readPartsLocked(message.id, &complete);
+            if (!complete) {
+                noteError("Cannot read existing message parts.");
+                return false;
+            }
+            for (const auto& part : old)
+                if (!encodePartLocked(part, loaded)) return false;
+        }
+        const auto& before = prior ? prior->parts : loaded;
+        if (!prior || prior->header != next.header) {
+            // context_* 只能由导入事务建立；公开快照中的只读 origin 不参与普通写入。
+            sqlite3_stmt* upsert = prepareLocked(
+                "INSERT INTO messages(id, session_id, role, created, completed, input_request_id, "
+                "pending_input,turn_state_ref) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON "
+                "CONFLICT(id) "
+                "DO UPDATE SET role=excluded.role, created=excluded.created, "
+                "completed=excluded.completed, input_request_id=excluded.input_request_id, "
+                "pending_input=excluded.pending_input,turn_state_ref=excluded.turn_state_ref");
+            if (!upsert) return false;
             Reset guard(upsert);
             bindText(upsert, 1, message.id);
             bindText(upsert, 2, sessionId);
@@ -1480,14 +1570,25 @@ public:
             bindText(upsert, 6, message.inputRequestId);
             sqlite3_bind_int(upsert, 7, message.pendingInput ? 1 : 0);
             bindSourceText(upsert, 8, turnStateJson(message), sessionId);
-            executePreparedStatement(upsert);
+            if (!executePreparedStatement(upsert)) return false;
         }
 
-        // part 整体重写而不是逐条 diff：一条消息的 part 个数是个位数，
-        // 而 diff 要处理"改了/删了/顺序变了"三种情况，不值得。
-        // 新草稿仅进入有界展示缓存；只有初始元数据和已完成片段进入本事务。
-        executeStatementWithTextArgument("DELETE FROM parts WHERE message_id = ?1", message.id);
-        for (const auto& part : message.parts) writePartLocked(message.id, part);
+        // 未变化的片段保留原正文引用，不能先写入 JSONL 再依靠 SQL 去重。
+        for (const auto& part : message.parts) {
+            const auto found = before.find(part.id);
+            if (found != before.end() && found->second == next.parts.at(part.id)) continue;
+            writePartLocked(sessionId, message.id, part, found != before.end());
+            if (mLastWriteError) return false;
+        }
+        for (const auto& entry : before) {
+            if (next.parts.count(entry.first)) continue;
+            auto* remove = prepareLocked("DELETE FROM parts WHERE message_id=?1 AND id=?2");
+            if (!remove) return false;
+            Reset guard(remove);
+            bindText(remove, 1, message.id);
+            bindText(remove, 2, entry.first);
+            if (!executePreparedStatement(remove)) return false;
+        }
 
         executeStatementWithTextArgument(
             "DELETE FROM tool_model_outputs WHERE message_id=?1 AND NOT EXISTS "
@@ -1499,23 +1600,10 @@ public:
             if (auto error = mJournal->projectMessage(sessionId, message))
                 noteError(error.message());
         }
-        if (mLastWriteError) {
-            executeTransactionStatement("ROLLBACK");
-            return;
-        }
-        if (executeTransactionStatement("COMMIT")) {
-            if (mRecentMessages.size() >= 16 && !mRecentMessages.count(key)) {
-                mRecentMessages.erase(mRecentMessages.begin());
-                mRecentPersisted.erase(mRecentPersisted.begin());
-            }
-            if (visible)
-                mRecentMessages[key] = display;
-            else
-                mRecentMessages.erase(key);
-            mRecentPersisted[key] = encoded.value();
-        }
+        return !mLastWriteError;
     }
 
+public:
     std::vector<MaiMessage> listMessages(const std::string& sessionId) const override {
         std::lock_guard<std::mutex> lock(mMutex);
         mLastReadError = {};
@@ -2294,12 +2382,20 @@ private:
 
     // 在持有存储锁期间写入一条消息片段及其持久化字段。
     // 调用方负责事务边界；此处保持消息与片段的关联一致。
-    void writePartLocked(const std::string& messageId, const MaiMessagePart& part) {
+    void writePartLocked(const std::string& sessionId, const std::string& messageId,
+                         const MaiMessagePart& part, bool update) {
+        // 新 ID 只能插入，禁止通过冲突更新抢占另一条消息的片段。
         sqlite3_stmt* statement = prepareLocked(
-            "INSERT INTO parts(id, message_id, kind, created, text_ref, tool, call_id, input_ref, "
-            "output_ref, error_ref, state, execution_ref, continuation_format, "
-            "continuation_provider, continuation_model, continuation_payload_ref) VALUES(?1, ?2, "
-            "?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)");
+            update ? "UPDATE parts SET kind=?3, created=?4, text_ref=?5, tool=?6, call_id=?7, "
+                     "input_ref=?8, output_ref=?9, error_ref=?10, state=?11, execution_ref=?12, "
+                     "continuation_format=?13, continuation_provider=?14, continuation_model=?15, "
+                     "continuation_payload_ref=?16 WHERE id=?1 AND message_id=?2"
+                   : "INSERT INTO parts(id, message_id, kind, created, text_ref, tool, call_id, "
+                     "input_ref, "
+                     "output_ref, error_ref, state, execution_ref, continuation_format, "
+                     "continuation_provider, continuation_model, continuation_payload_ref) "
+                     "VALUES(?1, ?2, "
+                     "?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)");
         if (!statement) return;
         Reset guard(statement);
 
@@ -2353,24 +2449,24 @@ private:
         bindText(statement, 2, messageId);
         sqlite3_bind_int(statement, 3, kind);
         sqlite3_bind_int64(statement, 4, part.created);
-        bindSourceText(statement, 5, text, sessionForMessageLocked(messageId));
+        bindSourceText(statement, 5, text, sessionId);
         bindText(statement, 6, tool);
         bindText(statement, 7, callId);
-        bindSourceText(statement, 8, input, sessionForMessageLocked(messageId));
-        bindSourceText(statement, 9, output, sessionForMessageLocked(messageId));
-        bindSourceText(statement, 10, error, sessionForMessageLocked(messageId));
+        bindSourceText(statement, 8, input, sessionId);
+        bindSourceText(statement, 9, output, sessionId);
+        bindSourceText(statement, 10, error, sessionId);
         sqlite3_bind_int(statement, 11, state);
-        bindSourceText(statement, 12, execution, sessionForMessageLocked(messageId));
+        bindSourceText(statement, 12, execution, sessionId);
         if (continuation) {
             bindContinuationText(statement, 13, continuation->format);
             bindContinuationText(statement, 14, continuation->provider);
             bindContinuationText(statement, 15, continuation->model);
-            bindSourceText(statement, 16, continuation->payload,
-                           sessionForMessageLocked(messageId));
+            bindSourceText(statement, 16, continuation->payload, sessionId);
         } else {
             for (int index = 13; index <= 16; ++index) sqlite3_bind_null(statement, index);
         }
-        executePreparedStatement(statement);
+        if (executePreparedStatement(statement) && mLastStatementChanges != 1)
+            noteError("Message part does not belong to this message.");
     }
 
     std::vector<MaiMessagePart> readPartsLocked(const std::string& messageId,
@@ -2634,7 +2730,7 @@ private:
     mutable int mLastStatementChanges = 0;
     mutable MaiError mLastReadError;
     std::map<std::pair<std::string, std::string>, MaiMessage> mRecentMessages;
-    std::map<std::pair<std::string, std::string>, std::string> mRecentPersisted;
+    std::map<std::pair<std::string, std::string>, PersistedMessage> mRecentPersisted;
     mutable std::mutex mMutex;
     mutable std::map<std::string, sqlite3_stmt*> mStatements;
     mutable std::vector<sqlite3_stmt*> mCached;
