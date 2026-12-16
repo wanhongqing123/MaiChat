@@ -407,6 +407,39 @@ class HostCodexConnectorTest final : public QObject {
             QCOMPARE(answerA, std::string("Answer A"));
             QVERIFY(!failed && !s.hasActiveThreads());
             s.disconnectHost();
+
+            // Both starts used home.path(). A new connection must recover two
+            // independent histories, even when their working directories match.
+            rows.clear();
+            selection.clear();
+            s.connectHost(program, false);
+            QTRY_VERIFY_WITH_TIMEOUT(!rows.isEmpty(), 16000);
+            const auto catalog = rows.front().front().toJsonArray();
+            QCOMPARE(catalog.size(), 2);
+            QSet<QString> remaining{nativeId, id};
+            for (const auto& entry : catalog) {
+                const auto row = entry.toObject();
+                QCOMPARE(QDir(row["cwd"].toString()).canonicalPath(), QDir(home.path()).canonicalPath());
+                const auto thread = row["id"].toString();
+                QVERIFY(remaining.remove(thread));
+                s.selectThread(thread);
+                QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
+                QCOMPARE(selection.takeFirst().front().toString(), thread);
+                MaiConversationScope restored{{"host-codex", "test", thread.toStdString()}, 3};
+                QVERIFY(s.session(thread));
+                const auto port = s.session(thread)->port(MaiConversationSession::Access::Local);
+                auto answers = std::make_shared<QStringList>();
+                port->open(restored, [answers](const MaiConversationEvent& event) {
+                    if (auto* page = std::get_if<MaiConversationHistoryResult>(&event.body))
+                        for (const auto& message : page->messages)
+                            if (message.role == MaiConversationRole::Assistant && !message.parts.empty())
+                                answers->append(QString::fromStdString(message.parts.front().text));
+                });
+                port->dispatch({restored, "restored", MaiConversationHistoryRead{}});
+                QTRY_COMPARE_WITH_TIMEOUT(answers->size(), 1, 10000);
+                QCOMPARE(answers->first(), thread == nativeId ? QString("Answer A") : QString("Answer B"));
+            }
+            s.disconnectHost();
             return;
         }
         bool deltas = false, initial = false, failed = false;
