@@ -14,6 +14,8 @@
 
 **以腾讯 IM 公开 SDK 的调用习惯、数据含义与用户可见结果为兼容目标。** 参考 [SDK 接口](https://cloud.tencent.com/document/product/269/44499) 和 [消息元素定义](https://cloud.tencent.com/document/product/269/2720)。业务层只使用 MaiChat 自己的类型。腾讯 SDK 对象、枚举、错误码、分页令牌和附件地址止于适配器。序列化与可靠传输可分别替换。这里不承诺兼容腾讯私有网络协议，也不要求自研账号接入腾讯登录。
 
+[MaiIM 消息协议与多端同步](maiim-message-contract-20261217.md)给出单聊与群聊的房间写入规则、图文消息样例、跨端未读和换网验收步骤。下文的账号归属节点与所属端入队流程适用于 Session。真人聊天由房间节点提交正式消息，各账号分别维护目录与读位置。
+
 ### 接口与行为对照
 
 | 腾讯 IM 参考 | MaiIM 需要保持的行为 | 替换验收 |
@@ -29,7 +31,7 @@
 
 桌面端现有 [TimSdkRemoteIMClient](../../MaiChat/desktop/src/im/TimSdkRemoteIMClient.cpp#L1317-L1345) 组装图片和文字，iOS 的 [attachCaption](../../MaiChat/ios/MaiChat/MaiChat/IM/TencentIMClient.swift#L1367-L1378) 追加文字，Android 的 [TencentIMClient](../../MaiChat/android/MaiChat/app/src/main/java/im/com/kongshang/maichat/TencentIMClient.java#L1426-L1462) 遍历接收元素。桌面 [RemoteIMClient](../../MaiChat/desktop/src/im/RemoteIMClient.h#L268-L280) 还区分实时到达、媒体就绪和历史恢复。
 
-统一层沿用 [MaiConversationMessage 与 parts](../../MaiChat/Conversation/MaiConversationProtocol.h#L45-L82) 的表达。图片元素带可授权的附件 ID，文字元素带原文，消息级保存引用、配文位置和发送者身份。缩略图可立即使用发送端的本机图片，跨端只传附件引用。即使界面分两行绘制，数据库、会话摘要、未读、引用和重试都只认一条逻辑消息。不能把图片数量或本机路径拼进正文替代图片。腾讯组合消息的自定义元素有数量限制，过渡期按双方能力选用一个带版本的扩展或只读降级展示，不允许静默丢弃不支持的内容。
+统一层沿用 [MaiConversationMessage 与 parts](../../MaiChat/Conversation/MaiConversationProtocol.h#L45-L82) 的表达。图片元素带可授权的附件 ID，文字元素带原文，配文位置由元素顺序表达，消息级保存引用和发送者身份。缩略图可立即使用发送端的本机图片，跨端只传附件引用。即使界面分两行绘制，数据库、会话摘要、未读、引用和重试都只认一条逻辑消息。不能把图片数量或本机路径拼进正文替代图片。腾讯组合消息的自定义元素有数量限制，过渡期按双方能力选用一个带版本的扩展或只读降级展示，不允许静默丢弃不支持的内容。
 
 ### 迁移时保持可回退
 
