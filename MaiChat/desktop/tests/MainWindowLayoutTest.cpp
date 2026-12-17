@@ -3414,18 +3414,43 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
         // A same-account Windows viewer addresses the opaque grant. The
         // owner must reset the bound CLI history without recreating the room.
         sync.acceptDevices({remote});
-        const auto command = [&](const QString& name, int serial) {
+        const auto command = [&](const QString& name, int serial, const QString& login) {
             const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
             sync.acceptInbox({QJsonObject{{"kind","command"}, {"session_id",room}, {"id",serial},
-                {"from_slot","windows"}, {"from_login_session_id","pc-login"}, {"client_message_id",request},
+                {"from_slot","windows"}, {"from_login_session_id",login}, {"client_message_id",request},
                 {"payload", QJsonObject{{"action","connector_command"}, {"name",name},
                                         {"argument",""}, {"requestId",request}}}}});
             return request;
         };
-        const auto check = command("status", 21);
+        // Replace the requesting login while the first quota request is in
+        // flight. Wait for a second round trip instead of a fixed sleep.
+        const auto stale = command("status", 20, "pc-login");
+        auto replaced = remote;
+        replaced["login_session_id"] = "new-pc-login";
+        sync.acceptDevices({replaced});
+        const auto check = command("status", 21, "new-pc-login");
         QTRY_VERIFY(connectorResults.contains(check));
-        QVERIFY(connectorResults[check]["text"].toString().contains("fixture"));
-        const auto clear = command("clear", 22);
+        const auto report = connectorResults[check]["text"].toString();
+        QVERIFY(report.contains("**Model:** fixture"));
+        // Explicit same-account status uses the same host data on the phone.
+        // Changing the provider must not borrow the local OpenAI subscription.
+        if (qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT")) {
+            QVERIFY(!connectorResults.contains(stale));
+            QVERIFY(report.contains("**Usage:** https://chatgpt.com/settings/usage"));
+            QVERIFY(report.contains("**Account:** fixture@example.invalid (Pro)"));
+            QVERIFY(report.contains("### Limits") && report.contains("Weekly limit: 36% left"));
+        } else {
+            QVERIFY(!report.contains("**Account:**") && !report.contains("### Limits"));
+        }
+        if (!shot.isEmpty()) {
+            // Replay only this synthetic peer's report in the mobile fixture.
+            QSaveFile sample(shot + ".owner-status.json");
+            QVERIFY(sample.open(QIODevice::WriteOnly));
+            const auto bytes = QJsonDocument(connectorResults[check]).toJson(QJsonDocument::Compact);
+            QCOMPARE(sample.write(bytes), bytes.size());
+            QVERIFY(sample.commit());
+        }
+        const auto clear = command("clear", 22, "new-pc-login");
         QTRY_VERIFY(connectorResults.contains(clear));
         QVERIFY(connectorResults[clear]["cleared"].toBool());
         QCOMPARE(clearedRooms.count(room), 1);

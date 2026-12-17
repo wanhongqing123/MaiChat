@@ -26,6 +26,15 @@ bool validId(const QString& id) {
     static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z0-9_-]{1,128}\\z"));
     return pattern.match(id).hasMatch();
 }
+// Use the authenticated device catalog for both admission and late replies.
+// A slot can belong to a different login by the time the CLI answers.
+bool currentSender(const QJsonArray& devices, const QJsonObject& envelope) {
+    return std::any_of(devices.begin(), devices.end(), [&](const QJsonValue& entry) {
+        const auto row = entry.toObject();
+        return row["device_slot"] == envelope["from_slot"] &&
+               row["login_session_id"] == envelope["from_login_session_id"] && row["online"].toBool();
+    });
+}
 QString text(const std::string& value) { return QString::fromStdString(value); }
 QJsonObject failure(const QString& error) { return {{"ok", false}, {"error", error}}; }
 
@@ -621,13 +630,8 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     if (thread.startsWith("hcx_")) {
         if (!canShare() || !shared_.contains(thread) || !listed_.contains(thread) || lifecycle)
             return reject(tr("此共享会话不可用"));
-        bool current = bool(receipt);
-        for (const auto& d : std::as_const(sync_.remoteDevices_)) {
-            const auto row = d.toObject();
-            if (row["device_slot"] == sender && row["login_session_id"] == login && row["online"].toBool())
-                current = true;
-        }
-        if (!current) return reject(tr("请重新连接所属设备"));
+        if (!receipt && !currentSender(sync_.remoteDevices_, envelope))
+            return reject(tr("请重新连接所属设备"));
         if (action != "prompt" && action != "steer" && action != "stop" && action != "permission" &&
             action != "answer" && action != "get_session" && action != "get_tool_detail" &&
             !(action == "connector_command" && !receipt) &&
@@ -638,13 +642,7 @@ void DesktopCodexSyncHost::handle(const QJsonObject& envelope, Receipt receipt) 
     } else if (connectorCreate) {
         if (!canShare() || receipt || !sync_.connectorCreate_)
             return reject(tr("请先在所属电脑连接 Codex"));
-        bool online = false;
-        for (const auto& entry : std::as_const(sync_.remoteDevices_)) {
-            const auto device = entry.toObject();
-            if (device["device_slot"] == sender && device["login_session_id"] == login && device["online"].toBool())
-                online = true;
-        }
-        if (!online) return reject(tr("请重新连接所属设备"));
+        if (!currentSender(sync_.remoteDevices_, envelope)) return reject(tr("请重新连接所属设备"));
     } else if (!ownerActive()) {
         if (backend_ && backend_->configuration_.hostToolsOwnerValid &&
             !backend_->configuration_.hostToolsOwnerValid()) return;
@@ -876,6 +874,15 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
         return;
     }
     if (command.key.isEmpty()) return;
+    if (command.operation["command"] == "connector_command" && command.operation["name"] == "status" &&
+        result["ok"].toBool()) {
+        // The optional account and quota reads are asynchronous. Authorize
+        // again before queuing private output to the original requesting login.
+        if (!valid() || !canShare() || command.login != sync_.localLoginSession_ ||
+            !isShared(command.room) || !listed_.contains(command.room)) return;
+        if (!currentSender(sync_.remoteDevices_, command.envelope))
+            return sync_.acknowledge(command.envelope.value("id").toInt());
+    }
     // Retain an acknowledgement for replay protection, never a workspace
     // diff, goal content or sampled answer in the mutation cache.
     const auto cached = command.operation["command"] == "connector_command" || command.operation["command"] == "agent_command"

@@ -79,8 +79,9 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QString statusText() const;
     // Shared by the local composer and authenticated same-account requests.
     using CommandReply = std::function<void(QJsonObject)>;
-    // Same-account remote commands use the default and cannot read plan details.
-    enum class Audience { Shared, Local };
+    // Only explicit commands from the local UI or an authenticated device
+    // of the same account may request subscription fields. Default to redaction.
+    enum class Audience { Shared, Owner };
     void runCommand(const QString& name, const QString& argument, CommandReply reply,
                     Audience audience = Audience::Shared);
     QString workspace() const { return workspace_; }

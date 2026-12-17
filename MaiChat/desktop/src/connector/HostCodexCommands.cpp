@@ -52,10 +52,10 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
         else if (!approvals_.isEmpty()) status.activity = "Waiting for approval";
         else if (busy()) status.activity = "Running";
         if (usage_) status.context = QString::fromStdString(usage_->summary);
-        if (audience != Audience::Local || provider_ != "openai")
+        if (audience != Audience::Owner || provider_ != "openai")
             return reply(success(status.markdown()));
 
-        // Subscription details belong to an explicit local /status only.
+        // The owner requested /status on this computer or a paired account device.
         // No auth refresh, credential access, background polling or sync cache.
         // Bound the optional reads so an offline host can still show its thread.
         auto report = std::make_shared<CodexStatus>(std::move(status));

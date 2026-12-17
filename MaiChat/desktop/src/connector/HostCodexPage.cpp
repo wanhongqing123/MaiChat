@@ -251,6 +251,10 @@ void HostCodexPage::runCommand(const QString& id, const QString& name, const QSt
                                std::function<void(QJsonObject)> reply) {
     auto source = connection_->source(id);
     if (!source) return reply({{"ok", false}, {"error", tr("会话已断开")}});
+    // Both callers are owner-only. DesktopCodexSyncHost verifies the login
+    // and room and excludes friend commands before entering bindCreation().
+    if (name == "status")
+        return source->runCommand(name, arg, std::move(reply), HostCodexSource::Audience::Owner);
     source->runCommand(name, arg, [owner = QPointer<HostCodexPage>(this), id, reply = std::move(reply)](QJsonObject result) {
         if (!owner) return;
         if (!result["cleared"].toBool()) return reply(result);
@@ -633,11 +637,6 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 return active ? active->workspace() : QString();
             });
             view->enableConnectorCommands([this, id](QString name, QString argument, auto reply) {
-                if (name == "status") {
-                    auto source = connection_->source(id);
-                    if (!source) return reply({{"error", tr("会话已断开")}});
-                    return source->runCommand(name, argument, std::move(reply), HostCodexSource::Audience::Local);
-                }
                 runCommand(id, name, argument, std::move(reply));
             });
             connect(view, &ConversationSourceView::attachRequested, view, [view] {

@@ -272,7 +272,7 @@ class HostCodexConnectorTest final : public QObject {
         client->open({{"host-codex","owner","second-thread"}, 1}, [](auto) {});
         QString local, shared;
         source->runCommand("status", {}, [&](QJsonObject r) { local = r["text"].toString(); },
-                           HostCodexSource::Audience::Local);
+                           HostCodexSource::Audience::Owner);
         QTRY_VERIFY(!local.isEmpty());
         QVERIFY(local.contains("**Account:** fixture@example.invalid (Pro)"));
         QVERIFY(local.contains("**Usage:** https://chatgpt.com/settings/usage"));

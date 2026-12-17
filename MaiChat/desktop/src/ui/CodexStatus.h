@@ -11,8 +11,8 @@
 struct CodexStatus {
     using Policy = MaiConversationPermissionPolicy;
     QString model, effort, provider, directory, threadName, session, mode, context;
-    // Optional display data. Only the local connector may supply subscription
-    // information. Never assume a MaiChat model route has a ChatGPT plan.
+    // Only the connector can supply the owner's subscription details.
+    // Never infer a ChatGPT plan from a MaiChat model route.
     QString version, instructions, account, summaries;
     QStringList limits;
     std::optional<Policy> policy;
