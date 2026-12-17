@@ -58,7 +58,6 @@ void ConnectorCommandButton::menu() {
         action->setData(name.mid(1));
         action->setObjectName(item.objectName);
     }
-    if (settings_ && (supported_.isEmpty() || supported_.contains("permissions"))) popup.addAction(tr("/permissions    操作权限"))->setData("permissions");
     popup.adjustSize();
     const auto* action = popup.exec(mapToGlobal(QPoint(0, -popup.height() - UiZoom::s(4))));
     if (guard && action && scope == identity_ && isVisible()) run(action->data().toString(), {}, true);
@@ -72,6 +71,7 @@ bool ConnectorCommandButton::consume(const QString& text) {
     const auto name = match.captured(1).toLower();
     // Never mistake a pasted filesystem path or arbitrary ordinary prose
     // for a command. Only known command names are intercepted.
+    // Keep typed /permissions as a shortcut to the header. Never send it to the model.
     bool known = name == "permissions";
     for (const auto& item : slashCommandDefinitions()) known |= item.command.trimmed() == "/" + name;
     if (!known) return false;
@@ -93,7 +93,8 @@ void ConnectorCommandButton::run(const QString& name, const QString& argument, b
         for (const auto& item : slashCommandDefinitions())
             if (supported_.isEmpty() || supported_.contains(item.command.trimmed().mid(1)))
                 lines << item.command.trimmed() + "    " + item.label;
-        if (settings_ && (supported_.isEmpty() || supported_.contains("permissions"))) lines << tr("/permissions    操作权限");
+        if (settings_ && (supported_.isEmpty() || supported_.contains("permissions")))
+            lines << tr("操作权限可在右上角的更多菜单中调整。");
         if (supported_.isEmpty()) lines << tr("\n/model 模型名 [思考强度]\n/goal 目标文字 | status | pause | resume | clear\n"
                     "/btw 子问题\n/diff [--cached]\n/clear 清空历史并保留会话 ID 和工作目录");
         return display(name, lines.join("\n\n"));

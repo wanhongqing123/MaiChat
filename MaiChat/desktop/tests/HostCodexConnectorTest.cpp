@@ -22,7 +22,8 @@ int fixture() {
         std::cout << QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString() << std::endl;
     };
     const QJsonObject thread{{"id", "host-thread"}, {"name", "Fixture"}, {"originator", "maichat_connector"}};
-    const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}, {"originator", "maichat_connector"}};
+    const QJsonObject second{{"id", "second-thread"}, {"name", "Second"}, {"originator", "maichat_connector"},
+                             {"modelProvider", "openai"}, {"model", "fixture"}};
     // Same display name and source as an owned thread. Neither is evidence
     // that this client created it. A legacy record may have no originator.
     const QJsonObject foreign{{"id","external"},{"name","Fixture"},{"originator","codex_app"}};
@@ -31,6 +32,7 @@ int fixture() {
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
     const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
     int catalogs = 0;
+    QSet<QString> loaded;
     QSet<QString> cleared;
     for (std::string line; std::getline(std::cin, line);) {
         const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
@@ -49,6 +51,9 @@ int fixture() {
             reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"}});
         else if (method == "account/read" && p["refreshToken"] == false) {
             reply({{"account", QJsonObject{{"type","chatgpt"},{"email","fixture@example.invalid"},{"planType","pro"}}}});
+        } else if (method == "account/rateLimits/read" && !loaded.contains(p["threadId"].toString())) {
+            // The real CLI resolves the provider against a loaded thread, not its catalog row.
+            send({{"id",j["id"]},{"error",QJsonObject{{"code",-32602},{"message","thread not found"}}}});
         } else if (method == "account/rateLimits/read" &&
                    (p["threadId"] == "second-thread" || (localReport && p["threadId"] == "host-thread"))) {
             reply({{"rateLimits", QJsonObject{
@@ -72,6 +77,7 @@ int fixture() {
             reply({{"thread", created}, {"model", "fixture"}});
         }
         else if (method == "thread/resume" || method == "thread/start") {
+            loaded.insert(tid);
             reply({{"thread", other ? second : thread}, {"model", "fixture"},
                    {"modelProvider", (other || localReport) ? "openai" : "test-provider"}, {"cwd", "/work/project"},
                    {"instructionSources", QJsonArray{"/work/hidden/AGENTS.md", "/work/README.md"}},
@@ -258,6 +264,31 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(!unreported.contains("[bad](url)") && !unreported.contains("84%"));
         QVERIFY(unreported.contains("**Permissions:** Not reported"));
         QVERIFY(unreported.contains("**Context window:** Waiting for usage"));
+    }
+    void ownerStatusRestoresCatalogThreadBeforeQuotaRead() {
+        HostCodexConnection host("owner");
+        host.formatUsage = [](MaiConversationUsage& usage) { usage.summary = std::to_string(usage.total); };
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        const auto row = catalog.first().first().toJsonArray().at(1).toObject();
+        host.registerThread(row);
+        auto source = host.source("second-thread");
+        QVERIFY(source);
+        auto port = host.session("second-thread")->port(MaiConversationSession::Access::OwnerRelay);
+        QVERIFY(port);
+        port->open({{"host-codex", "owner", "second-thread"}, 1}, [](auto) {});
+        QString report;
+        source->runCommand("status", {}, [&](QJsonObject r) { report = r["text"].toString(); },
+                           HostCodexSource::Audience::Owner);
+        QTRY_VERIFY(!report.isEmpty());
+        QVERIFY(report.contains("**Account:** fixture@example.invalid"));
+        QVERIFY(report.contains("Weekly limit: 36% left"));
+        QVERIFY(report.contains("**Permissions:** Ask"));
+        QVERIFY(report.contains("**Collaboration mode:** Default"));
+        QVERIFY(report.contains("**Context window:** 18000"));
+        QCOMPARE(selected.size(), 0);
+        host.disconnectHost();
     }
     void localStatusIncludesReportedLimitsButSharedStatusDoesNot() {
         HostCodexConnection host("owner");
@@ -666,7 +697,23 @@ class HostCodexConnectorTest final : public QObject {
         QCOMPARE(restored.first().toObject()["id"].toString(), nativeId);
         QCOMPARE(restored.first().toObject()["originator"].toString(), QString("maichat_connector"));
         if (!attach) {
+            // A phone can query the restored room before anyone opens it on
+            // the computer. This must load only that thread, without a turn.
             selection.clear();
+            s.registerThread(restored.first().toObject());
+            auto relay = s.session(nativeId)->port(MaiConversationSession::Access::OwnerRelay);
+            ++scope.generation;
+            relay->open(scope, [](auto) {});
+            QJsonObject report;
+            s.source(nativeId)->runCommand("status", {}, [&](auto result) { report = result; },
+                                           HostCodexSource::Audience::Owner);
+            QTRY_VERIFY_WITH_TIMEOUT(!report.isEmpty(), 12000);
+            QVERIFY(report["ok"].toBool());
+            const auto body = report["text"].toString();
+            QVERIFY(body.contains("**Session:** " + nativeId));
+            QVERIFY(body.contains("**Collaboration mode:** Default"));
+            QVERIFY(!body.contains("**Account:**") && !body.contains("### Limits"));
+            QVERIFY(selection.isEmpty());
             s.selectThread(nativeId);
             QTRY_COMPARE_WITH_TIMEOUT(selection.size(), 1, 12000);
             auto reopened = s.session(nativeId)->port(MaiConversationSession::Access::Local);

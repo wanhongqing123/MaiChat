@@ -587,10 +587,10 @@ void ConversationSourceView::setAgentCommands(ConnectorCommandButton::Handler ha
     state_->agentCommands = std::move(handler);
 }
 void ConversationSourceView::enableConnectorCommands(ConnectorCommandButton::Handler handler) {
-    // Keep the toolbar seam, moving its optional information and controls
-    // to /status and the on-demand model/permission picker.
+    // Keep the center clear. Use the header's existing model and permission
+    // picker, including its busy-state checks and owner acknowledgement.
     state_->title->parentWidget()->hide();
-    state_->more->hide();
+    state_->more->show();
     state_->commands->bind(text(state_->scope.identity.conversationId), std::move(handler), state_->more);
 }
 

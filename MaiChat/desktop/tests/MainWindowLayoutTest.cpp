@@ -3187,14 +3187,17 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             auto* more = view->findChild<QPushButton*>("conversationSourceMore");
             auto* picker = view->findChild<QPushButton*>("conversationPolicyPicker");
             auto* commands = view->findChild<QPushButton*>("connectorCommandButton");
-            QVERIFY(more && !more->isVisible() && !usage->isVisible() && picker);
+            QVERIFY(more && more->isVisible() && more->isEnabled() && !usage->isVisible() && picker);
+            QVERIFY(more->mapTo(view,more->rect().center()).x() > view->width() - UiZoom::s(76));
             QVERIFY(commands && commands->isVisible() && !commands->icon().isNull());
             bool captured = false;
             QTimer::singleShot(60, view, [&] {
                 auto* popup = QApplication::activePopupWidget();
                 if (!popup) return;
-                captured = popup->objectName() == "connectorCommandPopup" &&
-                           popup->findChildren<QToolButton*>().size() == 13;
+                const auto actions = popup->findChildren<QToolButton*>();
+                captured = popup->objectName() == "connectorCommandPopup" && actions.size() == 12;
+                for (const auto* button : actions)
+                    captured &= !button->text().contains("/permissions");
                 if (!shot.isEmpty()) captured &= popup->grab().save(shot + ".commands.png");
                 popup->close();
             });
@@ -3234,15 +3237,18 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             send->click();
             QVERIFY(canceled && clearedRooms.isEmpty());
             QCOMPARE(view->identity().conversationId, std::string("host-thread"));
-            editor->setPlainText("/permissions");
-            send->click();
-            QVERIFY(picker->isVisible() && picker->isEnabled());
+            // Open the same permission picker from the top-right header without consuming a draft.
+            editor->setPlainText("Retained draft");
+            more->click();
+            QTRY_VERIFY(picker->isVisible() && picker->isEnabled());
             picker->click();
             if (!shot.isEmpty()) QVERIFY(picker->window()->grab().save(shot + ".policy.png"));
             auto* full = view->findChild<QPushButton*>("conversationPolicyOption-full");
             QVERIFY(full && full->isVisible());
             full->click();
             QTRY_VERIFY(full->isChecked() && picker->isEnabled());
+            QCOMPARE(editor->toPlainText(), QString("Retained draft"));
+            editor->clear();
             card->disclosureButton()->click();
         }
         QVERIFY(!panel->findChild<QPushButton*>("hostCodexShare"));

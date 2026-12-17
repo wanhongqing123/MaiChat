@@ -35,7 +35,24 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
     if (!connection_ || !connection_->ready() || !handler_) return reply(failed(tr("Codex 未连接")));
     const auto arg = argument.trimmed();
     if (arg.toUtf8().size() > 8192 || arg.contains(QChar::Null)) return reply(failed(tr("命令参数无效或过长")));
+    // A catalog row is sufficient for history, but the CLI resolves quotas
+    // against a loaded thread. Resume only for an explicit owner request,
+    // without selecting a window, replaying turns, or sending a prompt.
+    const auto resumeCommand = [this, &name, &arg, &reply, audience] {
+        if (resuming_) return reply(failed(tr("会话正在打开，请稍后重试")));
+        resuming_ = true;
+        return rpc("thread/resume", {{"threadId", thread_}, {"excludeTurns", true}},
+            [this, name, arg, reply, audience](const QJsonObject& value, bool ok) {
+                resuming_ = false;
+                if (!ok || value["thread"].toObject()["id"] != thread_) return reply(failed(tr("无法恢复此会话")));
+                resumed_ = true;
+                settings(value);
+                publishSettings();
+                runCommand(name, arg, reply, audience);
+            });
+    };
     if (name == "status") {
+        if (!resumed_ && audience == Audience::Owner) return resumeCommand();
         CodexStatus status;
         status.version = connection_->cliVersion_;
         status.instructions = instructions_;
@@ -63,10 +80,16 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
         const auto finish = [this, generation = generation_, report, done] {
             if (!*done) return;
             auto complete = std::exchange(*done, {});
-            if (generation_ == generation && connection_ && handler_)
-                complete(success(report->markdown()));
+            if (generation_ != generation || !connection_ || !handler_) return;
+            if (provider_ != report->provider || model_ != report->model)
+                return complete(failed(tr("模型已切换，请重新查看状态")));
+            // The usage notification can follow the resume response.
+            if (usage_) report->context = QString::fromStdString(usage_->summary);
+            if (!report->account.isEmpty() && report->limits.isEmpty())
+                report->limits << tr("暂未获取到额度，请稍后重试 /status");
+            complete(success(report->markdown()));
         };
-        QTimer::singleShot(2000, this, finish);
+        QTimer::singleShot(8000, this, finish);
         return rpc("account/read", {{"refreshToken", false}}, [this, report, done, finish](const QJsonObject& r, bool ok) {
             if (!*done) return;
             const auto account = r["account"].toObject();
@@ -112,19 +135,7 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
     if (name != "plan" && name != "build" && name != "compact" && name != "goal" && name != "btw" && name != "model" && name != "clear")
         return reply(failed(tr("不支持此命令，请查看 /help")));
     if (busy() && name != "btw" && name != "goal") return reply(failed(tr("请等待当前任务完成")));
-    if (!resumed_) {
-        if (resuming_) return reply(failed(tr("会话正在打开，请稍后重试")));
-        resuming_ = true;
-        return rpc("thread/resume", {{"threadId", thread_}, {"excludeTurns", true}},
-            [this, name, arg, reply](const QJsonObject& value, bool ok) {
-                resuming_ = false;
-                if (!ok || value["thread"].toObject()["id"] != thread_) return reply(failed(tr("无法恢复此会话")));
-                resumed_ = true;
-                settings(value);
-                publishSettings();
-                runCommand(name, arg, reply);
-            });
-    }
+    if (!resumed_) return resumeCommand();
     QJsonObject params{{"threadId", thread_}};
     if (name == "clear") {
         if (!arg.isEmpty()) return reply(failed(tr("/clear 不带参数")));
