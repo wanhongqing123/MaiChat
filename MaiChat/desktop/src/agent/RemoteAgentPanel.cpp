@@ -2191,8 +2191,8 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
         if (runtime_->permissionCommands.contains(requestId))
             runtime_->permissionCommandScopes.insert(requestId, scope);
         QPointer<RemoteAgentPanel> guard(this);
-        runtime_->command(owner, action, [guard, owner, requestId, scope](const QString& error) {
-            if (!guard || error.isEmpty()) return;
+        const auto failed = [guard, owner, requestId, scope](const QString& error) {
+            if (!guard || error.isEmpty() || !guard->runtime_->controlRequests.contains(requestId)) return;
             guard->runtime_->controlRequests.remove(requestId);
             const auto permission = guard->runtime_->permissionCommands.take(requestId);
             guard->runtime_->permissionCommandScopes.remove(requestId);
@@ -2203,7 +2203,12 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
                     row->setPermissionState(ConversationMessageView::ApprovalState::Available);
                 guard->showStatus(error, true);
             }
-        });
+        };
+        // Transport acceptance does not settle the operation. Release only
+        // this request's spinner if no matching host result ever arrives.
+        if (owner["maiim_controls"].toInt() == 1)
+            QTimer::singleShot(30000, this, [failed] { failed(tr("操作尚未确认，请先核对原会话")); });
+        runtime_->command(owner, action, failed);
         return;
     }
     if (runtime_->outbox.size() >= 128) {
@@ -2692,8 +2697,11 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
             runtime_->controlRequests.remove(id);
             const auto permission = runtime_->permissionCommands.take(id);
             const auto scope = runtime_->permissionCommandScopes.take(id);
+            const auto result = payload.value(QStringLiteral("result")).toObject();
+            if (result["action"] == "stop" && !result["ok"].toBool() &&
+                sessionKey(remote) == sessionKey(runtime_->session))
+                showStatus(tr("原任务已变化或停止未确认，请核对当前会话"), true);
             if (!permission.isEmpty() && scope == runtime_->replyScopeRevision) {
-                const auto result = payload.value(QStringLiteral("result")).toObject();
                 if (!result.value(QStringLiteral("ok")).toBool()) {
                     runtime_->permissionsInFlight.remove(permission);
                     if (const auto row = runtime_->permissionRows.value(permission))

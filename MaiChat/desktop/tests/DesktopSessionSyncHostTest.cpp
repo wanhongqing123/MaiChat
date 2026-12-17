@@ -376,6 +376,7 @@ private slots:
     void remotePanelDisplaysCurlFailureSummaryAndRefreshesIt();
     void coordinatorRoutesPhoneCommandToTheExistingDesktopSession();
     void maiimSessionInputAndReceiptRecovery();
+    void maiimControlsStayBoundToTheOwnerAndTarget();
     void maiimDraftCannotTargetReplacementRoom();
     void coordinatorKeepsInputOrderDuringAttachmentPreparation_data();
     void coordinatorKeepsInputOrderDuringAttachmentPreparation();
@@ -2203,8 +2204,9 @@ void DesktopSessionSyncHostTest::remotePermissionButtonsUseSharedWireDecisions()
         QVERIFY(spool.isValid());
         RemoteAgentPanel panel(nullptr, spool.filePath(QStringLiteral("outbox.json")));
         QJsonObject sent;
-        panel.setHistoryHandler([&](const QJsonObject&, const QString&, int, RemoteAgentPanel::Completion completion) {
-            panel.receivePayload(remote, QStringLiteral("history_page"),
+        // Echo the same history generation as the production coordinator.
+        panel.setHistoryHandler([&](const QJsonObject& owner, const QString&, int, RemoteAgentPanel::Completion completion) {
+            panel.receivePayload(owner, QStringLiteral("history_page"),
                                  {{QStringLiteral("ok"), true},
                                   {QStringLiteral("messages"), QJsonArray{}},
                                   {QStringLiteral("permissions"), permissions}});
@@ -3418,6 +3420,79 @@ void DesktopSessionSyncHostTest::maiimDraftCannotTargetReplacementRoom() {
     const auto saved = file.readAll();
     QVERIFY(saved.contains(request.toUtf8()));
     QVERIFY(saved.contains("\"held\""));
+}
+
+void DesktopSessionSyncHostTest::maiimControlsStayBoundToTheOwnerAndTarget() {
+    QTemporaryDir workspace;
+    auto model = std::make_unique<HeldSteeringModel>();
+    auto* held = model.get();
+    AgentController controller(std::move(model), {});
+    const auto release = qScopeGuard([&] { held->release.store(true); });
+    const QString room = controller.createSession(workspace.path(), "Control owner");
+    QVERIFY(controller.agent().submit(MaiSendPrompt{room.toStdString(), "Original held task"}));
+    QTRY_VERIFY_WITH_TIMEOUT(held->entered.load(), 3000);
+    const QString turn = QString::fromStdString(controller.agent().activeTurnId(room.toStdString()));
+    QVERIFY(!turn.isEmpty());
+    const QString request = "00000000-0000-4000-8000-000000000001";
+    const QJsonObject remote{{"device_slot","ios_phone"},{"login_session_id","phone"},{"session_epoch","epoch"},
+                             {"id","remote"},{"online",true},{"maiim_controls",1}};
+    QJsonArray commits, controls;
+    int results = 0;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            if (path == "session-sync/presence") {
+                QCOMPARE(body["maiim_controls"].toInt(),1);
+                done({{"login_session_id","local"},{"maiim_version",1}}, {});
+            } else if (path == "session-sync/session.control") {
+                controls.append(body);
+                done({{"state","accepted"},{"request_id",request}}, {});
+            } else if (path == "session-sync/session.commit") {
+                commits.append(body["result"]);
+                done({}, {});
+            } else if (path == "session-sync/send") {
+                QFAIL("legacy command or chunked result used");
+            } else done({}, {});
+        }, [&] { return &controller; }, nullptr, "test-install", "Mac");
+    sync.setPayloadHandler([&](const QJsonObject&, const QString&, const QJsonObject& value) {
+        QCOMPARE(value["request_id"].toString(),request);
+        ++results;
+    });
+    sync.start();
+    sync.connectionReady();
+    sync.acceptCatalog({remote});
+    const QJsonObject decision{{"action","permission"},{"id","approval"},{"decision","approved"},{"requestId",request}};
+    sync.sendRemoteCommand(remote,decision,[](auto, auto error){ QVERIFY(error.isEmpty()); });
+    QCOMPARE(controls.size(),1);
+    QCOMPARE(controls.first().toObject()["target_id"].toString(),QString("approval"));
+    QCOMPARE(results,0);
+    const auto receipt = [&](const QString& target) {
+        const QJsonObject result{{"action","permission"},{"target_id",target},{"ok",true}};
+        const QJsonObject payload{{"state","applied"},{"session_epoch","epoch"},{"request_id",request},{"result",result}};
+        sync.acceptInbox({QJsonObject{{"id",11},{"kind","session.receipt"},{"from_slot","ios_phone"},
+            {"from_login_session_id","phone"},{"session_id","remote"},{"payload",payload}}});
+    };
+    receipt("wrong");
+    QCOMPARE(results,0);
+    receipt("approval");
+    receipt("approval");
+    QCOMPARE(results,1);
+    // A late stop must fail without interrupting the current model turn.
+    const auto stop = [&](int id, const QString& target) {
+        sync.acceptInbox({QJsonObject{{"id",id},{"kind","session.control"},{"session_id",room},
+            {"session_epoch","ownerEpoch"},{"from_slot","ios_phone"},{"from_login_session_id","phone"},
+            {"to_login_session_id","local"},{"client_message_id",QString::number(id)},
+            {"payload",QJsonObject{{"action","stop"},{"request_id",QString::number(id)},{"turnId",target}}}}});
+    };
+    stop(1,"stale");
+    QCOMPARE(commits.size(),1);
+    QVERIFY(!commits.first().toObject()["ok"].toBool());
+    QCOMPARE(QString::fromStdString(controller.agent().activeTurnId(room.toStdString())),turn);
+    stop(2,turn);
+    QCOMPARE(commits.size(),2);
+    QVERIFY(commits.last().toObject()["ok"].toBool());
+    QCOMPARE(commits.last().toObject()["target_id"].toString(),turn);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(room.toStdString()), 3000);
 }
 
 void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {

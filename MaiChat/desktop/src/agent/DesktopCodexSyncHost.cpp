@@ -476,7 +476,7 @@ void DesktopCodexSyncHost::publishPresence() {
     const auto epoch = sync_.publishEpoch_;
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/presence", "POST",
-        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
+        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
         [guard, ids, sessions, epoch](const QJsonObject& response, const QString& error) {
             if (!guard || guard->sync_.publishEpoch_ != epoch) return;
             auto& self = *guard;

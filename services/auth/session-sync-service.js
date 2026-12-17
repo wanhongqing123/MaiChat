@@ -142,7 +142,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     return () => { if (observers.get(id)===token) observers.delete(id); };
   }
   const device = db.prepare('SELECT * FROM sync_devices WHERE account_id=? AND slot=?');
-  const currentSession = db.prepare(`SELECT 1 FROM sync_sessions
+  const currentSession = db.prepare(`SELECT controls FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
   const pending = db.prepare(`SELECT id,from_slot,from_login_session_id,
     client_message_id,session_id,kind,payload,created_at FROM sync_envelopes
@@ -185,7 +185,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     to_login_session_id,from_slot,from_login_session_id,client_message_id,session_id,
     kind,payload,created_at,expires_at) VALUES(?,?,?,'friend',?,?,?,?,?,?,?)`);
   const friendPending = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes
-    WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication<>2`);
+    WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication NOT IN (2,3)`);
   function notifyFriend(target, kind, payload, until) {
     const login = [target.accountId, target.slot, target.loginSessionId];
     if (friendPending.get(...login).count >= MAX_PENDING) return false;
@@ -220,17 +220,20 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     // A terminal owner receipt has already been reserved. Let it precede
     // ordinary events without starving prompts or history publication.
     const receipts = take(2, 2);
-    const room = INBOX_BATCH - receipts.length;
+    // Controls can interrupt a turn even with a saturated input mailbox.
+    // Never mark a deferred request delivered or replay a control.
+    const controls = take(3,32).filter(row=>maiim.canDeliver(row,principal)).slice(0,2);
+    const room = INBOX_BATCH - receipts.length - controls.length;
     const direct = take(0, room);
     const updates = take(1, Math.max(PUBLICATION_MINIMUM, room - direct.length));
     // Keep the wire limit and reserve progress for both streams. Only mark
     // the final selection delivered, so deferred commands remain eligible.
-    const rows = receipts.concat(direct.slice(0, room - updates.length), updates);
+    const rows = receipts.concat(controls,direct.slice(0, room - updates.length), updates);
     const markCommand = db.prepare(`UPDATE sync_envelopes SET delivered_at=?
       WHERE id=?`);
     for (const row of rows) markCommand.run(timestamp, row.id);
     return rows.map(row => {
-      const epoch = row.kind === 'session.input' && maiim.epochFor(row.id);
+      const epoch = (row.kind === 'session.input' || row.kind === 'session.control') && maiim.forInbox(row.id);
       // Bind queued native input to the receiving login even if the client
       // reconnects between reading the inbox and reaching its owner queue.
       return { ...row, payload: JSON.parse(row.payload),
@@ -274,9 +277,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         previous.device_id !== body.device_id)) {
       maiim.revoke(principal.accountId,principal.slot);
     } else if (previous) {
-      for (const row of db.prepare(`SELECT session_id,receipt_epoch,input_parts FROM sync_sessions
+      for (const row of db.prepare(`SELECT session_id,receipt_epoch,input_parts,controls FROM sync_sessions
         WHERE account_id=? AND slot=? AND receipt_epoch IS NOT NULL`).all(principal.accountId,principal.slot))
-        if (row.input_parts && body.maiim_parts !== 1) maiim.revoke(principal.accountId,principal.slot,row.session_id);
+        if ((row.input_parts && body.maiim_parts !== 1) || (row.controls && body.maiim_controls !== 1)) maiim.revoke(principal.accountId,principal.slot,row.session_id);
         else epochs.set(row.session_id,row.receipt_epoch);
     }
     if (previous && previous.login_session_id !== principal.loginSessionId) {
@@ -292,13 +295,14 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     db.prepare('DELETE FROM sync_sessions WHERE account_id=? AND slot=?')
       .run(principal.accountId, principal.slot);
     const insert = db.prepare(`INSERT INTO sync_sessions(account_id,slot,login_session_id,
-      session_id,title,updated_at,busy,turn_id,receipt_epoch,input_parts) VALUES(?,?,?,?,?,?,?,?,?,?)`);
+      session_id,title,updated_at,busy,turn_id,receipt_epoch,input_parts,controls) VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
     for (const session of body.sessions) {
       const enabled = body.maiim_version === 1 && !session.id.startsWith('hcx_');
       const epoch = enabled ? epochs.get(session.id) || randomUUID() : null;
       if (enabled) epochs.delete(session.id);
       insert.run(principal.accountId, principal.slot, principal.loginSessionId, session.id,
-        session.title, session.updated_at, session.busy === true ? 1 : 0, session.turnId || '', epoch, enabled && body.maiim_parts === 1 ? 1 : 0);
+        session.title, session.updated_at, session.busy === true ? 1 : 0, session.turnId || '', epoch, enabled && body.maiim_parts === 1 ? 1 : 0,
+        enabled && body.maiim_controls === 1 ? 1 : 0);
     }
     for (const id of epochs.keys()) maiim.revoke(principal.accountId,principal.slot,id);
     return previous?.login_session_id;
@@ -327,7 +331,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       .filter(member => member.slot !== principal.slot && !(previousRuntime.receipt_epoch &&
         observers.has(key(principal.accountId,member.slot,member.login_session_id))));
     const inboxCount = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes WHERE account_id=?
-      AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication<>2`);
+      AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication NOT IN (2,3)`);
     const deliver = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
       from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,
       expires_at,publication) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)`);
@@ -529,7 +533,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         device_id,login_session_id,last_seen FROM sync_devices WHERE account_id=?
         ORDER BY slot`).all(principal.accountId);
       const rows = db.prepare(`SELECT sessions.session_id AS id,sessions.title,
-        sessions.updated_at,sessions.busy,sessions.turn_id AS turnId, sessions.receipt_epoch,sessions.input_parts,
+        sessions.updated_at,sessions.busy,sessions.turn_id AS turnId, sessions.receipt_epoch,sessions.input_parts,sessions.controls,
         (SELECT MAX(c.seq) FROM maiim_room_changes c WHERE c.account_id=sessions.account_id
           AND c.owner_slot=sessions.slot AND c.session_id=sessions.session_id
           AND c.epoch=sessions.receipt_epoch) AS change_seq,
@@ -542,8 +546,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         ON devices.account_id=sessions.account_id AND devices.slot=sessions.slot
         WHERE sessions.account_id=? ORDER BY sessions.updated_at DESC`)
         .all(principal.accountId);
-      return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, change_seq, attention, ...row }) => ({ ...row,
+      return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, controls, change_seq, attention, ...row }) => ({ ...row,
         ...(input_parts ? {maiim_parts:1} : {}),
+        ...(controls ? {maiim_controls:1} : {}),
         ...(receipt_epoch ? {session_epoch:receipt_epoch, change_seq:String(change_seq || 0), attention:!!attention} : {}),
         busy: row.busy === 1, online: last_seen > now() - ONLINE_TIMEOUT_MS })),
       devices: devices.map(({ last_seen, ...row }) => ({ ...row,
@@ -647,7 +652,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         return reply(400, { error: 'Invalid wait time' });
       return poll(principal, waitMs);
     }
-    if (method === 'POST' && ['/v1/session-sync/session.submit','/v1/session-sync/session.commit',
+    if (method === 'POST' && ['/v1/session-sync/session.submit','/v1/session-sync/session.control','/v1/session-sync/session.commit',
         '/v1/session-sync/session.query'].includes(url.pathname)) {
       if (!isCurrent(principal)) return reply(409, { error:'Device login was replaced' });
       return maiim.handle(url.pathname.split('/').pop(),principal,body);
@@ -723,8 +728,13 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
           ? body.to_slot : principal.slot;
         const ownerLogin = body.kind === 'command'
           ? body.to_login_session_id : principal.loginSessionId;
-        if (!currentSession.get(principal.accountId, ownerSlot, ownerLogin, body.session_id))
-          return reply(404, { error: 'Session is unavailable' });
+        const destination = currentSession.get(principal.accountId, ownerSlot, ownerLogin, body.session_id);
+        if (!destination) return reply(404, { error: 'Session is unavailable' });
+        // Once a native owner advertises controls, an older sender cannot
+        // bypass target validation or create a second execution via send.
+        if (destination.controls && body.kind==='command' &&
+            ['stop','permission','answer'].includes(body.payload.action))
+          return reply(409,{error:'Update the viewer to control this Session',errorCode:'CONTROL_REQUIRED'});
         if (body.kind === 'command' && body.payload.action === 'steer' &&
             (!validId(body.payload.turnId) || !validId(body.payload.requestId, 96) ||
              typeof body.payload.text !== 'string' || Buffer.byteLength(body.payload.text) > 16 * 1024 ||
@@ -741,7 +751,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         }
       }
       const count = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes
-        WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication<>2`)
+        WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication NOT IN (2,3)`)
         .get(principal.accountId, body.to_slot, body.to_login_session_id).count;
       if (count >= MAX_PENDING) return reply(429, { error: 'Device inbox is full' });
       const id = insertMessage(principal, body, payload, payloadHash);
@@ -755,7 +765,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         return reply(400, { error: 'Invalid acknowledgement' });
       // Only session.commit can settle a MaiIM input. A generic mailbox
       // ACK carries no proof that the owner accepted or rejected this prompt.
-      const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=? WHERE id=? AND kind<>'session.input'
+      const ack = db.prepare(`UPDATE sync_envelopes SET acked_at=? WHERE id=? AND kind NOT IN ('session.input','session.control')
         AND account_id=? AND to_slot=? AND to_login_session_id=?`);
       let acknowledged = 0;
       for (const id of body.ids) acknowledged += ack.run(now(), id, principal.accountId,

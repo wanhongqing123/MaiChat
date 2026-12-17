@@ -90,6 +90,8 @@ const connectorWorkspaces = [];
 const connectorCommands = [];
 let macPermissions = [];
 const macPermissionDecisions = [];
+const controlReceipts = [];
+const phoneControls = new Map();
 const modelCalls = [];
 const modelRequests = [];
 let holdInputReceipts = false;
@@ -187,7 +189,7 @@ async function fakeMacLoop() {
         if (sent.statusCode !== 200)
           throw new Error(`Fixture lifecycle result failed: ${sent.statusCode}`);
         await call(macToken, 'POST', '/v1/session-sync/presence', {
-          device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac', sessions: macSessions
+          device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions
         });
         await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
         continue;
@@ -233,6 +235,29 @@ async function fakeMacLoop() {
             session_id: sessionID, messages: [message], permissions: macPermissions, questions: []
           });
         }
+      }
+      if (envelope.kind === 'session.control') {
+        const {action,id,turnId,decision,request_id} = envelope.payload;
+        const target = action==='stop'?turnId:id;
+        const valid = action==='permission'
+          ? macPermissions.some(p=>p.id===id) && ['approved','denied'].includes(decision)
+          : action==='stop' && macSessions.some(s=>s.busy && s.turnId===turnId);
+        if (valid && action==='permission') {
+          macPermissionDecisions.push(decision);
+          macPermissions=[];
+        }
+        if (valid && action==='stop') macSessions=macSessions.map(s=>({...s,busy:false,turnId:''}));
+        const committed = await call(macToken,'POST','/v1/session-sync/session.commit',{
+          from_slot:envelope.from_slot,from_login_session_id:envelope.from_login_session_id,
+          session_id:envelope.session_id,session_epoch:envelope.session_epoch,input_id:envelope.id,
+          request_id,result:{ok:valid,action,target_id:target}
+        });
+        controlReceipts.push({action,target,state:committed.body.state});
+        await call(macToken,'POST','/v1/session-sync/publish',{
+          session_id:sessionID,messages:[],permissions:macPermissions,questions:[],
+          busy:macSessions[0].busy,turnId:macSessions[0].turnId
+        });
+        continue;
       }
       if (envelope.kind === 'command' && envelope.payload.action === 'permission') {
         macPermissionDecisions.push(envelope.payload.decision);
@@ -362,7 +387,7 @@ async function start() {
       maiimVersion = Number(query.get('maiim') || 0);
       macSessions = macSessions.map(session => ({ ...session, busy: query.get('busy') === '1', turnId: '' }));
       await call(macToken, 'POST', '/v1/session-sync/presence', {
-        device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac', sessions: macSessions });
+        device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions });
       if (!holdInputReceipts) {
         for (const { envelope, message } of heldInputReceipts.splice(0)) {
           await confirmInput(envelope, message);
@@ -391,7 +416,7 @@ async function start() {
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,
         phoneEvents: decodedPhoneEvents(), modelCalls, modelRequests, receivedInputs,
         macSessions: macSessions.map(session => session.id), workspaceSwitches, connectorWorkspaces, connectorCommands,
-        macPermissionDecisions,
+        macPermissionDecisions,controlReceipts,
         phoneLifecycleResults: phoneLifecycleResults(),
         phoneSessions: syncDb.prepare(`SELECT session_id FROM sync_sessions
           WHERE slot='ios_phone'`).all().map(row => row.session_id) }));
@@ -432,6 +457,12 @@ async function start() {
       return;
     }
     if (request.url === '/test/mac-permission') {
+      maiimVersion=1;
+      controlReceipts.length=macPermissionDecisions.length=0;
+      macSessions=macSessions.map(row=>({...row,busy:true,turnId:'control_turn'}));
+      await call(macToken,'POST','/v1/session-sync/presence',{
+        device_id:'localmacfixture',maiim_version:1,maiim_controls:1,name:'测试 Mac',sessions:macSessions
+      });
       macPermissions = [{ id: 'permission_delete_remote_session',
         tool: 'maichat_remote_session_delete',
         input: JSON.stringify({ device_slot: 'ios_phone', session_id: 'ses_test_delete' }),
@@ -450,6 +481,41 @@ async function start() {
         url.searchParams.get('target') || '');
       response.writeHead(result.statusCode, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(result.body));
+      return;
+    }
+    if (request.url.startsWith('/test/phone-control?')) {
+      // The fake Mac acts on a real pending request of the isolated phone.
+      // Only denial and interrupt are allowed in this fixture.
+      const params = new URL(request.url,'http://localhost').searchParams;
+      const action = params.get('action');
+      const request_id = params.get('request');
+      if (!['permission','stop'].includes(action) || !request_id) { response.writeHead(400);response.end();return; }
+      const prior = phoneControls.get(request_id);
+      let result;
+      if (prior) {
+        const lookup = await call(macToken,'POST','/v1/session-sync/session.query',
+          {...prior,request_ids:[request_id]});
+        result = lookup.body.receipts?.[0];
+      } else {
+        const catalog = await call(macToken,'GET','/v1/session-sync/sessions');
+        for (const row of catalog.body.sessions) {
+          if (row.device_slot!=='ios_phone' || !row.online || !row.maiim_controls || !row.busy || !row.turnId) continue;
+          const history = await call(macToken,'GET',
+            `/v1/session-sync/history?owner_slot=ios_phone&session_id=${row.id}&limit=1`);
+          const approval = history.body.permissions?.find(p=>p.tool==='apply_patch');
+          if (!approval) continue;
+          const route = {to_slot:row.device_slot,to_login_session_id:row.login_session_id,
+            session_id:row.id,session_epoch:row.session_epoch};
+          const submit = await call(macToken,'POST','/v1/session-sync/session.control',{
+            ...route,request_id,action,...(action==='stop'?{target_id:row.turnId}:{target_id:approval.id,decision:'denied'})
+          });
+          if (submit.statusCode===200) phoneControls.set(request_id,route);
+          result = submit.body;
+          break;
+        }
+      }
+      response.writeHead(200,{'Content-Type':'application/json'});
+      response.end(JSON.stringify(result || {state:'waiting'}));
       return;
     }
     if (request.url === '/test/phone-maiim') {
@@ -547,8 +613,14 @@ async function start() {
       ['open', 'status', 'close'].find(action => latestText.includes(`camera-${action}`));
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const events = [{ type: 'response.created' }];
-    if (cameraAction || remoteCreateTool || remoteDeleteTool || remoteWorkspaceTool || renameCurrentTitle) {
-      const call = renameCurrentTitle
+    // apply_patch requests real approval under the simulator's on-request
+    // policy. Its destination is the disposable workspace of this test.
+    const controlProbe = !toolOutput && latestText.includes('maiim-approval-fixture');
+    if (controlProbe || cameraAction || remoteCreateTool || remoteDeleteTool || remoteWorkspaceTool || renameCurrentTitle) {
+      const call = controlProbe
+        ? {type:'function_call',call_id:'patch_'+randomUUID().replaceAll('-',''),name:'apply_patch',
+          arguments:JSON.stringify({patch:'*** Begin Patch\n*** Add File: maiim-fixture.txt\n+fixture\n*** End Patch'})}
+        : renameCurrentTitle
         ? { type: 'function_call', call_id: `rename_${randomUUID().replaceAll('-', '')}`,
           name: 'session_rename', arguments: JSON.stringify({ title: renameCurrentTitle }) }
         : cameraAction
@@ -674,7 +746,7 @@ async function start() {
     return;
   }
   const present = await call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   });
   if (present.statusCode !== 200) throw new Error('Could not publish fake Mac Session');
@@ -683,7 +755,7 @@ async function start() {
   });
   if (seeded.statusCode !== 200) throw new Error('Could not publish fake Mac history');
   setInterval(() => call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   }), 15_000);
   fakeMacLoop().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

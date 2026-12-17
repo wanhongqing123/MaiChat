@@ -976,7 +976,8 @@ extension AIAssistantModel {
         installQuestionConversationUITestFixture(handler: handler)
         let peer = AIRemoteSession(sessionID: "switch-A", title: "自有远端问题", updatedAt: 1,
             busy: true, deviceSlot: "mac", deviceName: "Owned peer", deviceID: "owned-question-peer",
-            loginSessionID: "owned-question-login", online: true, turnId: "owned-question-turn")
+            loginSessionID: "owned-question-login", online: true, sessionEpoch: "question-epoch",
+            controlsVersion: 1, turnId: "owned-question-turn")
         uiTestSupport.remoteQuestionMessage = messages.first
         applyUITestMutation(.remoteSessions([peer]))
         publishRemoteQuestionEchoUITestHistory(completed: false)

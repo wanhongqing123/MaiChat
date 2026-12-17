@@ -2048,6 +2048,20 @@ struct MaiMobileAgent {
             MaiPermissionDecision decision = MaiPermissionDecision::Denied;
             if (!maiParsePermissionDecision(r.at("decision"), decision))
                 throw std::runtime_error("Unknown permission decision.");
+            // Remote approval IDs are controller-wide. A delayed request must
+            // still belong to this room and allow the selected grant scope.
+            if (r.value("remoteControl", "") == "1") {
+                bool allowed = false;
+                for (const auto& pending : agent->listPendingPermissions()) {
+                    if (pending.sessionId != session || pending.id != r.at("id").get<std::string>()) continue;
+                    allowed = decision != MaiPermissionDecision::ApprovedForSession ||
+                              (pending.allowForSession && !pending.rememberOnApproval);
+                    break;
+                }
+                if (!allowed)
+                    throw NativeOperationFailure(MaiError::make(MaiErrorCode::InvalidInput,
+                                                                "Approval is no longer available in this session."));
+            }
             result(agent->submit(MaiReplyPermission{r.at("id"), decision}));
         } else if (op == "answer") {
             if (!r.contains("id") || !r["id"].is_string() || !r.contains("text") || !r["text"].is_string() ||

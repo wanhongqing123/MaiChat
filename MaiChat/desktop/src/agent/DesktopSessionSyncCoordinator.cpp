@@ -486,8 +486,16 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         completion({}, QStringLiteral("Invalid command request identity"));
         return;
     }
-    // A transport attempt may be retried after the owner's mailbox receipt was
-    // lost. Keep the input identity stable, while using a new envelope to deliver it.
+    // Same-account native controls have no legacy retry path. External
+    // connectors use their own host-specific command authorization.
+    const auto operation = payload["action"].toString();
+    const bool control = !id.startsWith("hcx_") &&
+        (operation == "stop" || operation == "permission" || operation == "answer");
+    if (control && (current["maiim_controls"].toInt() != 1 || current["session_epoch"].toString().isEmpty() ||
+                    session["session_epoch"] != current["session_epoch"] || requestId.isEmpty())) {
+        completion({}, tr("请更新所属设备并重新打开会话后操作"));
+        return;
+    }
     const bool input =
         payload.value(QStringLiteral("action")).toString() == QStringLiteral("prompt") && !requestId.isEmpty();
     // A directory epoch opts a native room into MaiIM. Never downgrade an
@@ -500,14 +508,23 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         return key == "text" || key == "requestId" || key == "action" ||
                (supportsParts && (key == "quoteMessageId" || key == "attachments"));
     });
-    if (input && supported && payload["text"].isString() &&
-        payload["text"].toString().toUtf8().size() <= 16384 && !current["session_epoch"].toString().isEmpty()) {
+    if (control || (input && supported && payload["text"].isString() &&
+        payload["text"].toString().toUtf8().size() <= 16384 && !current["session_epoch"].toString().isEmpty())) {
         if (receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) {
             completion({}, tr("会话同步正在连接，请稍后重试"));
             return;
         }
-        const QJsonObject target{{"to_slot",slot}, {"to_login_session_id",login}, {"session_id",id},
-                                 {"session_epoch",current["session_epoch"]}};
+        QJsonObject target{{"to_slot",slot}, {"to_login_session_id",login}, {"session_id",id},
+                           {"session_epoch",current["session_epoch"]}};
+        if (control) {
+            const auto subject = payload[operation == "stop" ? "turnId" : "id"].toString();
+            if (subject.isEmpty() || payload.contains("attachments")) {
+                completion({}, tr("缺少原操作目标或包含不支持的附件"));
+                return;
+            }
+            target.insert("action",operation);
+            target.insert("target_id",subject);
+        }
         if (waitingReceipts_.contains(requestId) && waitingReceipts_.value(requestId) != target) {
             completion({}, tr("会话已变化，请先核对原消息"));
             return;
@@ -515,11 +532,12 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         waitingReceipts_.insert(requestId, target);
         QJsonObject body = target;
         body.insert("request_id",requestId);
-        body.insert("text",payload["text"]);
-        if (!payload["attachments"].toArray().isEmpty()) body.insert("attachments",payload["attachments"]);
-        if (!payload["quoteMessageId"].toString().isEmpty()) body.insert("quoteMessageId",payload["quoteMessageId"]);
+        if (!control || operation == "answer") body.insert("text",payload["text"]);
+        if (operation == "permission") body.insert("decision",payload["decision"]);
+        if (!control && !payload["attachments"].toArray().isEmpty()) body.insert("attachments",payload["attachments"]);
+        if (!control && !payload["quoteMessageId"].toString().isEmpty()) body.insert("quoteMessageId",payload["quoteMessageId"]);
         QPointer<DesktopSessionSyncCoordinator> guard(this);
-        requester_("session-sync/session.submit", "POST", body,
+        requester_(control ? "session-sync/session.control" : "session-sync/session.submit", "POST", body,
                    [guard, target, requestId, completion = std::move(completion)](const QJsonObject& response,
                                                                                 const QString& error) {
             if (!guard) return;
@@ -767,7 +785,7 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
@@ -864,6 +882,8 @@ void DesktopSessionSyncCoordinator::querySessionReceipt(const QString& request) 
     const auto target = waitingReceipts_.value(request);
     if (target.isEmpty() || receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) return;
     auto body = target;
+    body.remove("action");
+    body.remove("target_id");
     body.insert("request_ids", QJsonArray{request});
     QPointer<DesktopSessionSyncCoordinator> guard(this);
     requester_("session-sync/session.query", "POST", body,
@@ -879,8 +899,18 @@ void DesktopSessionSyncCoordinator::receiveSessionReceipt(const QJsonObject& tar
     if (localLoginSession_.isEmpty() || localLoginSession_ != receiptLogin_) return;
     const auto remote = matchingRemote(target["to_slot"].toString(), target["to_login_session_id"].toString(),
                                        target["session_id"].toString());
+    auto expected = waitingReceipts_.value(request);
+    const auto action = expected.take("action");
+    const auto subject = expected.take("target_id");
+    auto route = target;
+    route.remove("action");
+    route.remove("target_id");
+    const auto outcome = receipt["result"].toObject();
     if (request.isEmpty() || remote.isEmpty() || remote["session_epoch"] != target["session_epoch"] ||
-        waitingReceipts_.value(request) != target || !receipt["result"].isObject()) return;
+        expected != route || !outcome["ok"].isBool() || action != outcome["action"] ||
+        subject != outcome["target_id"]) return;
+    if (outcome["ok"].toBool() && !action.isUndefined() &&
+        (receipt["state"] != "applied" || (action == "answer" && outcome["question_id"] != subject))) return;
     waitingReceipts_.remove(request);
     // Adapt only at the panel boundary. The wire never carries a chunked result.
     if (payloadHandler_) payloadHandler_(remote, "event", {{"type","command_result"}, {"request_id",request},
@@ -908,7 +938,22 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
         return;
     }
     QJsonObject envelope = received;
-    if (received["kind"] == "session.input") {
+    if (received["kind"] == "session.control") {
+        const auto input = received["payload"].toObject();
+        const auto action = input["action"].toString();
+        const auto key = action == "stop" ? "turnId" : "id";
+        if (received["session_epoch"].toString().isEmpty() || localLoginSession_.isEmpty() ||
+            received["to_login_session_id"] != localLoginSession_ || input["request_id"].toString().isEmpty() ||
+            input[key].toString().isEmpty() || (action != "permission" && action != "stop" && action != "answer"))
+            return;
+        QJsonObject command{{"action",action},{"requestId",input["request_id"]},{key,input[key]}};
+        if (action == "permission") command.insert("decision",input["decision"]);
+        if (action == "answer") command.insert("text",input["text"]);
+        envelope.insert("_receipt_login",localLoginSession_);
+        envelope.insert("_control_target",input[key]);
+        envelope.insert("kind","command");
+        envelope.insert("payload",command);
+    } else if (received["kind"] == "session.input") {
         const auto input = received["payload"].toObject();
         if (received["session_epoch"].toString().isEmpty() || input["request_id"].toString().isEmpty() ||
             !input["text"].isString()) return;
@@ -1081,8 +1126,13 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
         QJsonObject outcome;
         for (const auto key : {"ok","user_message_id","turnId","unknown","delivery_unknown"})
             if (result.contains(key)) outcome.insert(key,result[key]);
-        if (outcome["ok"].toBool() && outcome["user_message_id"].toString().isEmpty())
+        if (envelope.contains("_control_target")) {
+            outcome.insert("action",envelope["payload"].toObject()["action"]);
+            outcome.insert("target_id",envelope["_control_target"]);
+            if (result.contains("question_id")) outcome.insert("question_id",result["question_id"]);
+        } else if (outcome["ok"].toBool() && outcome["user_message_id"].toString().isEmpty()) {
             outcome = {{"ok",false},{"delivery_unknown",true}};
+        }
         pendingCommits_.insert(id, {{"input_id",id}, {"from_slot",envelope["from_slot"]},
             {"from_login_session_id",envelope["from_login_session_id"]}, {"request_id",response["request_id"]},
             {"session_id",session}, {"session_epoch",envelope["session_epoch"]}, {"result",outcome}});
@@ -1353,6 +1403,9 @@ void DesktopSessionSyncCoordinator::handleRemoteChunk(const QJsonObject& envelop
     QJsonObject decoded = document.object();
     if (decoded.value(QStringLiteral("type")).toString() == QStringLiteral("command_result")) {
         const QString commandId = decoded.value(QStringLiteral("command_id")).toString();
+        // A delayed legacy event cannot settle a typed control operation.
+        if (waitingReceipts_.value(commandId).contains("action") ||
+            waitingReceipts_.value(decoded["request_id"].toString()).contains("action")) return;
         const QString fingerprint = fingerprintByCommandId_.take(commandId);
         if (!fingerprint.isEmpty()) retryIdByFingerprint_.remove(fingerprint);
         const QString request = inputRequestByCommandId_.take(commandId);

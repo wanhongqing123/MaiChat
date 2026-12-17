@@ -539,6 +539,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     let online: Bool
     var sessionEpoch: String? = nil
     var inputParts: Int? = nil
+    var controlsVersion: Int? = nil
     var turnId: String? = nil
     var model: String? = nil
     var reasoningEffort: String? = nil
@@ -563,6 +564,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
         case sessionID = "id"
         case sessionEpoch = "session_epoch"
         case inputParts = "maiim_parts"
+        case controlsVersion = "maiim_controls"
         case title, busy, online, turnId
         // Discovery never supplies model settings. Owner history/command ACKs do.
         case updatedAt = "updated_at"
@@ -637,6 +639,9 @@ private actor AIRemoteSessionTransport {
         struct Result: Decodable, Sendable {
             let ok: Bool
             let user_message_id: String?
+            let action: String?
+            let target_id: String?
+            let question_id: String?
         }
         let request_id: String
         let session_epoch: String?
@@ -1036,6 +1041,7 @@ private actor AIRemoteSessionTransport {
 
     enum InputOutcome: Sendable {
         case received(String)
+        case applied
         case rejected
         case unknown
     }
@@ -1043,11 +1049,19 @@ private actor AIRemoteSessionTransport {
     func commitInput(_ input: Envelope, outcome: InputOutcome) {
         guard let login = input.ownerLogin, login == receiptLogin,
               let epoch = input.sessionEpoch, let request = input.payload.inputRequestID else { return }
-        let result: [String: Any]
+        var result: [String: Any]
         switch outcome {
+        case .applied: result = ["ok": true]
         case .received(let messageID): result = ["ok": true, "user_message_id": messageID]
         case .rejected: result = ["ok": false]
         case .unknown: result = ["ok": false, "delivery_unknown": true]
+        }
+        if input.kind == "session.control", let action = input.payload.action {
+            result["action"] = action
+            result["target_id"] = action == "stop" ? input.payload.turnId : input.payload.requestID
+            if action == "answer", result["ok"] as? Bool == true {
+                result["question_id"] = input.payload.requestID
+            }
         }
         ownerCommits[input.id] = OwnerCommit(login: login, expires: .now.advanced(by: .seconds(600)), body: [
             "input_id": input.id, "request_id": request, "session_id": input.sessionID, "session_epoch": epoch,
@@ -1146,7 +1160,7 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1
+            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1
         ]
         lastPresenceBody = body
         try await connect()
@@ -1200,6 +1214,14 @@ private actor AIRemoteSessionTransport {
             // persisted their order and room binding in the outgoing queue.
             guard let payload = try JSONSerialization.jsonObject(with: input) as? [String: Any] else { return nil }
             body["request_id"] = requestID
+            if let action = payload["action"] as? String, ["stop", "permission", "answer"].contains(action) {
+                body["action"] = action
+                body["target_id"] = payload[action == "stop" ? "turnId" : "id"]
+                if action == "permission" { body["decision"] = payload["decision"] }
+                if action == "answer" { body["text"] = payload["text"] }
+                let data = try await request("session.control", body: body)
+                return try JSONDecoder().decode(InputReceipt.self, from: data)
+            }
             body["text"] = payload["text"]
             body["attachments"] = payload["attachments"]
             if let quote = payload["quoteMessageId"] as? String, !quote.isEmpty { body["quoteMessageId"] = quote }
@@ -2823,6 +2845,8 @@ final class AIAssistantModel: ObservableObject {
     private struct RemoteSteeringConfirmation {
         let remote: AIRemoteSession
         let questionID: String?
+        let control: String?
+        let target: String?
         let continuation: CheckedContinuation<String, Error>
     }
     private var remoteSteeringConfirmations: [String: RemoteSteeringConfirmation] = [:]
@@ -3086,6 +3110,15 @@ final class AIAssistantModel: ObservableObject {
     func deliverSessionModelUITestReceipt(owner: AIRemoteSession, id: String, result: [String: Any]) async {
         guard ProcessInfo.processInfo.arguments.contains("--ai-remote-session-model-ui-test") ||
               ProcessInfo.processInfo.arguments.contains("--ai-question-remote-echo-ui-test") else { return }
+        if owner.controlsVersion == 1, let question = result["question_id"] as? String {
+            let row: [String: Any] = ["request_id": id, "state": "applied",
+                "result": ["ok": true, "action": "answer", "question_id": question, "target_id": question]]
+            if let bytes = try? JSONSerialization.data(withJSONObject: row),
+               let receipt = try? JSONDecoder().decode(AIRemoteSessionTransport.InputReceipt.self, from: bytes) {
+                acceptInputReceipt(receipt, for: id, owner: owner)
+            }
+            return
+        }
         let payload: [String: Any] = ["type": "command_result", "command_id": id, "result": result]
         let value: [String: Any] = ["id": 1, "kind": "event", "session_id": owner.sessionID,
             "client_message_id": id, "from_slot": owner.deviceSlot,
@@ -3821,6 +3854,12 @@ final class AIAssistantModel: ObservableObject {
         logAIHistoryEvent("remote-envelope kind=\(envelope.kind) slot=\(envelope.fromSlot)")
         // Only session.commit settles a native input. Never send a generic
         // mailbox ACK or interpret input text as a control command.
+        if envelope.kind == "session.control" {
+            // Stop and decisions must not wait behind a pending attachment
+            // download. The host revalidates the exact target on execution.
+            await performRemoteCommand(envelope)
+            return
+        }
         if envelope.kind == "session.input" {
             await applyRemoteCommand(envelope)
             return
@@ -3945,7 +3984,7 @@ final class AIAssistantModel: ObservableObject {
         if let object = decoded,
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String,
-           let pending = remoteSteeringConfirmations[id],
+           let pending = remoteSteeringConfirmations[id], pending.control == nil,
            pending.remote.sessionID == envelope.sessionID,
            pending.remote.deviceSlot == envelope.fromSlot,
            pending.remote.loginSessionID == envelope.fromLoginSessionID {
@@ -4977,14 +5016,20 @@ final class AIAssistantModel: ObservableObject {
     // Both input formats use the same attachment importer and durable Agent queue.
     // Only the typed commit may settle MaiIM input, never a transport ACK.
     private func performRemoteCommand(_ envelope: AIRemoteSessionTransport.Envelope) async {
-        let native = envelope.kind == "session.input"
+        let control = envelope.kind == "session.control"
+        let native = envelope.kind == "session.input" || control
         let ownerGeneration = submissionGeneration
         let ownerAccount = screenFrameCurrentAccountID
         if native {
             guard await remoteTransport.acceptsInput(envelope),
                   ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID,
                   let id = envelope.payload.inputRequestID, !id.isEmpty, id.utf8.count <= 96,
-                  envelope.payload.action == nil, envelope.sessionID != Self.lifecycleSessionID else { return }
+                  envelope.sessionID != Self.lifecycleSessionID else { return }
+            if control {
+                guard let action = envelope.payload.action, ["stop", "permission", "answer"].contains(action),
+                      let target = action == "stop" ? envelope.payload.turnId : envelope.payload.requestID,
+                      !target.isEmpty else { return }
+            } else if envelope.payload.action != nil { return }
         }
         defer { if !native { Task { try? await remoteTransport.acknowledge(envelope.id) } } }
         if envelope.sessionID == Self.lifecycleSessionID {
@@ -5003,7 +5048,7 @@ final class AIAssistantModel: ObservableObject {
             if native { await remoteTransport.commitInput(envelope, outcome: .rejected) }
             return
         }
-        let action = native ? "prompt" : envelope.payload.action
+        let action = envelope.kind == "session.input" ? "prompt" : envelope.payload.action
         let isPrompt = action == "prompt" || action == "steer"
         var committed = false
         if isPrompt { remoteCommandsInProgress.insert(envelope.sessionID) }
@@ -5215,19 +5260,12 @@ final class AIAssistantModel: ObservableObject {
                 if let supported = choice.supportedReasoningEfforts { result["supportedReasoningEfforts"] = supported }
                 localSessionChanged(envelope.sessionID)
             case "stop":
-                let closeCamera = AIMobileLocalMediaRequests.shared.cameraSessionID == envelope.sessionID
-                do {
-                    // 原任务编号交给共享桥接校验；网络迟到的 Stop 不取消后续任务。
-                    var values = ["session": envelope.sessionID]
-                    if let turn = envelope.payload.turnId, !turn.isEmpty { values["turnId"] = turn }
-                    _ = try await backend.request("stop", values: values)
-                } catch {
-                    if closeCamera {
-                        AIMobileLocalMediaRequests.shared.closeCamera(in: envelope.sessionID)
-                    }
-                    throw error
+                // An expired operation must not close the current turn's camera.
+                guard let turn = envelope.payload.turnId, !turn.isEmpty else {
+                    throw AIBackendError(message: "停止请求缺少原任务编号")
                 }
-                if closeCamera {
+                _ = try await backend.request("stop", values: ["session": envelope.sessionID, "turnId": turn])
+                if AIMobileLocalMediaRequests.shared.cameraSessionID == envelope.sessionID {
                     AIMobileLocalMediaRequests.shared.closeCamera(in: envelope.sessionID)
                 }
             case "answer":
@@ -5240,13 +5278,14 @@ final class AIAssistantModel: ObservableObject {
                 questionAnswerDispatched = true
                 let receipt = try await backend.request("answer", values: ["session": envelope.sessionID,
                     "id": questionID, "text": envelope.payload.text ?? "",
-                    "requestId": envelope.payload.steeringRequestId ?? ""])
+                    "requestId": envelope.payload.inputRequestID ?? envelope.payload.steeringRequestId ?? ""])
                 guard receipt.questionID == questionID else {
                     throw AIBackendError(message: "所属设备未确认原问题的回答", definitive: false)
                 }
                 result["question_id"] = questionID
             case "permission", "rename":
                 var values = ["session": envelope.sessionID]
+                if action == "permission" { values["remoteControl"] = "1" }
                 if let id = envelope.payload.requestID { values["id"] = id }
                 if let decision = envelope.payload.decision { values["decision"] = decision }
                 if let text = envelope.payload.text { values["text"] = text }
@@ -5256,7 +5295,7 @@ final class AIAssistantModel: ObservableObject {
                 throw AIBackendError(message: "不支持的远端操作")
             }
         } catch {
-            let unknown = (steeringDispatched || questionAnswerDispatched) &&
+            let unknown = (control || steeringDispatched || questionAnswerDispatched) &&
                 (error as? AIBackendError)?.definitive != true
             if let key = steeringImportKey,
                remoteSteeringImports[key]?.identity.acceptedOrder == nil, !unknown {
@@ -5266,6 +5305,14 @@ final class AIAssistantModel: ObservableObject {
             result = ["ok": false, "error": error.localizedDescription]
             if let code = (error as? AIBackendError)?.code { result["errorCode"] = code }
             if unknown { result["delivery_unknown"] = true }
+        }
+        if control {
+            guard ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID else { return }
+            let unknown = result["delivery_unknown"] as? Bool == true
+            await remoteTransport.commitInput(envelope, outcome: result["ok"] as? Bool == true
+                ? .applied : (unknown ? .unknown : .rejected))
+            localSessionChanged(envelope.sessionID)
+            return
         }
         if native {
             // Decorating history can fail after durable acceptance. Never replace
@@ -6042,7 +6089,12 @@ final class AIAssistantModel: ObservableObject {
         guard receipt.request_id == id, let pending = remoteSteeringConfirmations[id],
               pending.remote.id == owner.id, pending.remote.sessionEpoch == owner.sessionEpoch,
               pending.remote.loginSessionID == owner.loginSessionID, let result = receipt.result else { return }
-        if receipt.state == "received", result.ok, let message = result.user_message_id, !message.isEmpty {
+        guard result.action == pending.control, result.target_id == pending.target else { return }
+        if let action = pending.control, receipt.state == "applied", result.ok, let target = pending.target {
+            guard action != "answer" || result.question_id == target else { return }
+            finishRemoteSteering(id, result: .success(target))
+        } else if pending.control == nil, receipt.state == "received", result.ok,
+                  let message = result.user_message_id, !message.isEmpty {
             finishRemoteSteering(id, result: .success(message))
         } else if !result.ok {
             finishRemoteSteering(id, result: .failure(AIBackendError(
@@ -6058,19 +6110,40 @@ final class AIAssistantModel: ObservableObject {
                                     onForwarded: (@MainActor () async -> Void)? = nil) async throws -> String {
         let encoded = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
         let text = payload["text"] as? String ?? ""
-        let useMaiIM = remote.sessionEpoch?.isEmpty == false && payload["action"] as? String == "prompt" &&
+        let action = payload["action"] as? String ?? ""
+        let control = !remote.isConnector && ["stop", "permission", "answer"].contains(action) ? action : nil
+        let target = control.flatMap { payload[$0 == "stop" ? "turnId" : "id"] as? String }
+        if control != nil {
+            guard remote.controlsVersion == 1, remote.sessionEpoch?.isEmpty == false,
+                  target?.isEmpty == false, payload["attachments"] == nil else {
+                throw AIBackendError(message: "请更新所属设备并重新打开会话后操作")
+            }
+        }
+        let useMaiIM = control != nil || (remote.sessionEpoch?.isEmpty == false && action == "prompt" &&
             (remote.inputParts == 1 || ((payload["quoteMessageId"] as? String ?? "").isEmpty && payload["attachments"] == nil)) &&
-            text.utf8.count <= 16384
-        let requestID = useMaiIM ? payload["requestId"] as? String : nil
-        let id = requestID ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            text.utf8.count <= 16384)
+        let id = (useMaiIM ? payload["requestId"] as? String : nil) ??
+            UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let requestID = useMaiIM ? id : nil
         guard remoteSteeringConfirmations[id] == nil else {
             throw AIBackendError(message: "原消息仍在等待确认", definitive: false)
         }
         return try await withCheckedThrowingContinuation { continuation in
             remoteSteeringConfirmations[id] = RemoteSteeringConfirmation(
-                remote: remote, questionID: questionID, continuation: continuation)
+                remote: remote, questionID: questionID, control: control, target: target, continuation: continuation)
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                #if DEBUG && targetEnvironment(simulator)
+                // Substitute the owned peer only. Decode its typed answer receipt normally.
+                if control == "answer", ProcessInfo.processInfo.arguments.contains("--ai-question-remote-echo-ui-test"),
+                   let handler = self.uiTestSupport.remoteQuestionCommandHandler {
+                    do {
+                        try await handler(remote, id, payload)
+                        await onForwarded?()
+                    } catch { finishRemoteSteering(id, result: .failure(error)) }
+                    return
+                }
+                #endif
                 if requestID != nil {
                     // A lost submit response may follow a successful host commit.
                     // Look up that request only. Never resubmit the prompt here.
@@ -6098,17 +6171,7 @@ final class AIAssistantModel: ObservableObject {
                     return
                 }
                 do {
-                    #if DEBUG && targetEnvironment(simulator)
-                    // Owned question fixtures replace peer I/O, retaining the production ACK decoder.
-                    if ProcessInfo.processInfo.arguments.contains("--ai-question-remote-echo-ui-test"),
-                       let handler = self.uiTestSupport.remoteQuestionCommandHandler {
-                        try await handler(remote, id, payload)
-                    } else {
-                        try await remoteTransport.sendCommand(to: remote, encodedPayload: encoded, messageID: id)
-                    }
-                    #else
                     try await remoteTransport.sendCommand(to: remote, encodedPayload: encoded, messageID: id)
-                    #endif
                     await onForwarded?()
                 } catch {
                     finishRemoteSteering(id, result: .failure(AIBackendError(
@@ -6118,7 +6181,8 @@ final class AIAssistantModel: ObservableObject {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(30))
                 self?.finishRemoteSteering(id, result: .failure(AIBackendError(
-                    message: "所属设备尚未确认接收，内容已保留；重试会复用原请求编号",
+                    message: control != nil ? "所属设备尚未确认操作，请先核对原会话" :
+                        "所属设备尚未确认接收，内容已保留；重试会复用原请求编号",
                     definitive: false)))
             }
         }
@@ -6756,6 +6820,11 @@ final class AIAssistantModel: ObservableObject {
             }
             var payload: [String: Any] = values
             payload["action"] = op
+            if !remote.isConnector && ["permission", "stop", "answer"].contains(op) {
+                do { _ = try await sendRemoteSteering(to: remote, payload: payload) }
+                catch { showTransientError(error.localizedDescription, duration: .seconds(8)) }
+                return
+            }
             do {
                 let id = try await enqueueRemoteCommand(to: remote, payload: payload)
                 _ = remoteResultByCommandID.removeValue(forKey: id)

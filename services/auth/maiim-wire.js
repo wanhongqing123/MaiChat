@@ -3,7 +3,7 @@
 // MaiIM binary v1 over an authenticated WSS. Network byte order. Control
 // responses may pass between history fragments. One ordered history stream
 // per socket, one outstanding fragment, and a hard buffer cap.
-const opcodes = [null,'session.submit','session.commit','session.query','room.sync','heartbeat'];
+const opcodes = [null,'session.submit','session.commit','session.query','room.sync','heartbeat','session.control'];
 const REQUEST = 1, RESPONSE = 2, PART = 3, LAST = 4, CREDIT = 5;
 const MAX_HISTORY = 1024*1024;
 function pack(type, opcode, payload) {

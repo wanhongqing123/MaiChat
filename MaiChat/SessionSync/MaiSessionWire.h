@@ -16,9 +16,9 @@ public:
         if (enabled && bytes.size()+8<=96*1024) {
             const auto value = nlohmann::json::parse(bytes,nullptr,false);
             if (value.is_object()) {
-                constexpr const char* names[] = {"session.submit","session.commit","session.query","room.sync","heartbeat"};
+                constexpr const char* names[] = {"session.submit","session.commit","session.query","room.sync","heartbeat","session.control"};
                 const auto op=value.value("op","");
-                for (int n=0;n<5;++n)
+                for (int n=0;n<6;++n)
                     if (op==names[n]) return send(pack(1,n+1,bytes),true);
             }
         }
@@ -31,7 +31,7 @@ public:
 
     bool receive(const std::string& frame, const std::function<void(const std::string&)>& emitFrame) {
         if (!enabled || frame.size()<8 || frame[0]!=1 || frame[2]!=0 ||
-            frame[3]<1 || frame[3]>5 || read(frame,4)!=frame.size()-8) return false;
+            frame[3]<1 || frame[3]>6 || read(frame,4)!=frame.size()-8) return false;
         if (frame[1]==2) {
             emitFrame(frame.substr(8));
             return true;

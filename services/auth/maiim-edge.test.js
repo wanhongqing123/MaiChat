@@ -100,11 +100,11 @@ test('edge loss mid-history leaves one authoritative input, recoverable on prima
     const c=await connect(url,slot);
     clients.push(Object.assign(c,{slot}));
     const presence=await c.request('p','presence',{name:slot,device_id:slot,sessions,
-      maiim_version:1,maiim_sync:1,maiim_wire:1});
+      maiim_version:1,maiim_controls:1,maiim_sync:1,maiim_wire:1});
     assert.equal(presence.body.maiim_wire,1);
     return c;
   }
-  const mac=await joinClient(primary,'mac',[{id:'room',title:'Room',updated_at:1}]);
+  const mac=await joinClient(primary,'mac',[{id:'room',title:'Room',updated_at:1,busy:true,turnId:'turn'}]);
   const phone=await joinClient(via,'ios_phone');
   const catalog=await phone.take(f=>f.type==='catalog');
   const epoch=catalog.sessions[0].session_epoch;
@@ -130,10 +130,23 @@ test('edge loss mid-history leaves one authoritative input, recoverable on prima
   assert.equal((await mac.request('c','session.commit',commit,2)).body.state,'received');
   const [notice]=(await phone.take(f=>f.type==='inbox')).messages;
   assert.equal(notice.kind,'session.receipt');
+  // Control request #6 must pass the blocked history stream via B as well.
+  const control={...target,request_id:'stop1',action:'stop',target_id:'turn'};
+  assert.equal((await phone.request('stop','session.control',control,6)).body.state,'accepted');
+  const [stop]=(await mac.take(f=>f.type==='inbox')).messages;
+  assert.equal(stop.kind,'session.control');
+  assert.equal(stop.payload.turnId,'turn');
   const disconnected=once(left,'ios_phone',{signal:AbortSignal.timeout(3000)});
   edge.drain();
   await disconnected;
+  const applied=await mac.request('apply','session.commit',{...commit,input_id:stop.id,request_id:'stop1',
+    result:{ok:true,action:'stop',target_id:'turn'}},2);
+  assert.equal(applied.body.state,'applied');
   const back=await joinClient(primary,'ios_phone');
+  const recovered=await back.request('controlStatus','session.query',{...target,request_ids:['stop1']},3);
+  assert.equal(recovered.body.receipts[0].state,'applied');
+  assert.equal((await back.request('again','session.control',control,6)).body.duplicate,true);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM sync_envelopes WHERE kind='session.control'").pluck().get(),1);
   const query={...target,request_ids:['intent']};
   const saved=(await back.request('q','session.query',query,3)).body.receipts[0];
   assert.equal(saved.result.user_message_id,'msg');

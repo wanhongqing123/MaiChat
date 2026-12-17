@@ -1108,7 +1108,9 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate:
             NSPredicate(format: "label == %@", "已回答 question-fixture · " + answer), object: receipt)],
             timeout: 10), .completed)
-        let echoes = app.staticTexts.matching(NSPredicate(format: "label == %@", answer))
+        // The shared renderer appends the message timestamp to the accessible label.
+        // Match only the actual answer bubble, excluding the debug receipt above it.
+        let echoes = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", answer))
         let answerVisible = echoes.firstMatch.waitForExistence(timeout: 5)
         XCTAssertEqual(echoes.count, 1, "An accepted answer remains visible while its owner message is outside history")
         XCTAssertTrue(answerVisible)
@@ -4345,6 +4347,61 @@ final class AIAssistantUITests: XCTestCase {
             .contains(where: { $0.hasPrefix("ses_remote_created_") }))
     }
 
+    @MainActor func testMaiIMPhoneOwnerRejectsRemoteApproval() async throws {
+        try await verifyOwnerControl("permission")
+    }
+
+    @MainActor func testMaiIMPhoneOwnerStopsBoundTurn() async throws {
+        try await verifyOwnerControl("stop")
+    }
+
+    @MainActor private func verifyOwnerControl(_ action: String) async throws {
+        let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
+        guard let probe = try? await URLSession.shared.data(from: statusURL),
+              (probe.1 as? HTTPURLResponse)?.statusCode == 200 else {
+            throw XCTSkip("需要本机 Session 同步测试服务")
+        }
+        let (certificate, _) = try await URLSession.shared.data(from:
+            URL(string: "http://127.0.0.1:18190/test/cert")!)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_PASSWORD"] = "local sync UI test passphrase"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_AUTH_PORT"] = "18190"
+        app.launchEnvironment["MAICHAT_LOCAL_UI_CA_BASE64"] = certificate.base64EncodedString()
+        app.launchEnvironment["MAICHAT_LOCAL_UI_MODEL"] = "1"
+        app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
+        app.buttons["创作中心"].tap()
+        let composer = app.textViews["ai-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("maiim-approval-fixture")
+        composer.typeText("\n")
+        let approve = app.buttons["允许一次"]
+        guard approve.waitForExistence(timeout: 20) else { return XCTFail("未出现本机审批") }
+        let request = UUID().uuidString
+        let endpoint = URL(string: "http://127.0.0.1:18190/test/phone-control?action=\(action)&request=\(request)")!
+        for _ in 0..<60 {
+            var command = URLRequest(url: endpoint)
+            command.httpMethod = "POST"
+            let (bytes, _) = try await URLSession.shared.data(for: command)
+            let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            if receipt["state"] as? String == "applied" {
+                let result = try XCTUnwrap(receipt["result"] as? [String: Any])
+                XCTAssertEqual(result["action"] as? String, action)
+                XCTAssertEqual(receipt["request_id"] as? String, request)
+                XCTAssertTrue(approve.waitForNonExistence(timeout: 5))
+                let (status, _) = try await URLSession.shared.data(from: statusURL)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: status) as? [String: Any])
+                XCTAssertTrue((body["macSessions"] as? [String] ?? []).contains("ses_mock_mac"))
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("手机未确认 MaiIM 操作")
+    }
+
     @MainActor func testRemoteDeleteToolRequiresApprovalOnIPhone() async throws {
         let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
         guard let probe = try? await URLSession.shared.data(from: statusURL),
@@ -4462,14 +4519,12 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
+        XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: end)
         let remote = app.buttons["ai-remote-conversation-mac:localmacfixture:ses_mock_mac"]
-        for _ in 0..<8 where !remote.isHittable {
-            app.scrollViews["ai-session-drawer"].swipeUp()
-        }
         XCTAssertTrue(remote.waitForExistence(timeout: 30))
         remote.tap()
         let approve = app.buttons["允许一次"]
@@ -4478,17 +4533,34 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertFalse(app.buttons["本会话允许"].exists,
                        "删除远端 Session 只能逐次批准")
         approve.tap()
-        var decisions: [String] = []
-        for _ in 0..<20 {
-            let (data, _) = try await URLSession.shared.data(from: statusURL)
-            let status = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: data) as? [String: Any])
-            decisions = status["macPermissionDecisions"] as? [String] ?? []
-            if decisions.contains("approved") { break }
-            try await Task.sleep(for: .milliseconds(500))
+        // Wait for a committed and acknowledged outcome, not just mailbox acceptance.
+        func controls(_ count: Int) async throws -> [[String: Any]] {
+            for _ in 0..<40 {
+                let (data, _) = try await URLSession.shared.data(from: statusURL)
+                let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let results = state["controlReceipts"] as? [[String: Any]] ?? []
+                let items = state["envelopes"] as? [[String: Any]] ?? []
+                if results.count == count && items.filter({
+                    $0["kind"] as? String == "session.receipt" && $0["acked_at"] as? Int64 != nil
+                }).count >= count {
+                    XCTAssertEqual(state["macPermissionDecisions"] as? [String], ["approved"])
+                    XCTAssertTrue(results.allSatisfy { $0["state"] as? String == "applied" })
+                    return results
+                }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("缺少 MaiIM 控制操作的宿主确认")
+            return []
         }
-        XCTAssertTrue(decisions.contains("approved"),
-                      "iPhone 没有以统一协议回传批准决定")
+        let approval = try await controls(1)
+        XCTAssertEqual(approval.first?["target"] as? String, "permission_delete_remote_session")
+        app.buttons["更多"].firstMatch.tap()
+        let stop = app.buttons["ai-stop-remote-turn"]
+        guard stop.waitForExistence(timeout: 5) else { return XCTFail("未显示当前远程任务停止入口") }
+        stop.tap()
+        let actions = try await controls(2)
+        XCTAssertEqual(actions.compactMap { $0["action"] as? String }, ["permission","stop"])
+        XCTAssertEqual(actions.last?["target"] as? String, "control_turn")
     }
 
     @MainActor func testLiveIPhoneCreatesAndDeletesMacSession() async throws {

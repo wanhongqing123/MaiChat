@@ -341,3 +341,126 @@ test('shadow projection matches legacy pages after mixed writes and a missed wak
   }
   unsubscribe();
 });
+
+async function controls(t) {
+  const f = await fixture(t,true);
+  const announce = () => f.call('desktop','presence',{device_id:'device-desktop',name:'desktop',
+    sessions:[{...room,busy:true,turnId:'turn1'}],maiim_version:1,maiim_controls:1});
+  await announce();
+  const [owner] = (await f.call('phone','sessions')).body.sessions;
+  assert.equal(owner.maiim_controls,1);
+  const publish = (extra={}) => f.call('desktop','publish',{session_id:'room',messages:[],
+    busy:true,turnId:'turn1',permissions:[{id:'a',allowForSession:false},{id:'b',allowForSession:true}],
+    questions:[{id:'q'}],...extra});
+  await publish();
+  const send = (action,target_id,extra={},key='phone') => f.call(key,'session.control',{
+    ...target,session_epoch:owner.session_epoch,request_id:'intent1',action,target_id,...extra});
+  const commit = (item,result) => f.complete({request_id:item.payload.request_id,
+    session_epoch:item.session_epoch,input_id:item.id,result});
+  return {f,announce,publish,send,commit};
+}
+
+test('control delivery binds stop to the original turn and reserves the result across reconnect', async t => {
+  const {f,announce,publish,send,commit}=await controls(t);
+  assert.equal((await send('stop','old')).statusCode,409);
+  assert.equal((await send('stop','turn1',{decision:'approved'})).statusCode,400);
+  assert.equal((await send('stop','turn1')).body.state,'accepted');
+  const [item]=(await f.call('desktop','poll')).body.messages;
+  assert.equal(item.kind,'session.control');
+  assert.deepEqual(item.payload,{action:'stop',request_id:'intent1',turnId:'turn1'});
+  await f.call('desktop','ack',{ids:[item.id]});
+  assert.equal((await commit(item,{ok:true,action:'stop',target_id:'wrong'})).statusCode,409);
+  const answer={ok:true,action:'stop',target_id:'turn1'};
+  await publish({turnId:'turn2'});
+  f.disconnect('phone');
+  assert.equal((await commit(item,answer)).body.state,'applied');
+  assert.equal((await commit(item,answer)).body.duplicate,true);
+  assert.equal((await send('stop','turn1')).body.duplicate,true);
+  assert.equal((await send('stop','turn2')).statusCode,409);
+  f.restart();
+  await announce(); await f.presence('phone');
+  const [row]=(await f.query()).body.receipts;
+  assert.equal(row.state,'applied');
+  assert.deepEqual(row.result,answer);
+  assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+});
+
+test('one permission decision per live request across devices, with no privilege widening', async t => {
+  const {f,send,commit}=await controls(t);
+  await f.presence('mac');
+  for (const [id,decision,status] of [['a','approved_for_session',409],['missing','approved',409],['a','allow_all',400]])
+    assert.equal((await send('permission',id,{decision})).statusCode,status);
+  assert.equal((await send('permission','a',{decision:'approved'})).body.state,'accepted');
+  assert.equal((await send('permission','a',{decision:'approved'})).body.duplicate,true);
+  assert.equal((await send('permission','a',{decision:'denied'})).statusCode,409);
+  assert.equal((await send('permission','a',{decision:'denied',request_id:'other'},'mac')).statusCode,409);
+  const [item]=(await f.call('desktop','poll')).body.messages;
+  assert.equal(item.payload.id,'a');
+  const result={action:'permission',target_id:'a',ok:true};
+  assert.equal((await commit(item,{...result,error:'private'})).body.state,'applied');
+  assert.deepEqual((await f.query()).body.receipts[0].result,result);
+  assert.equal((await send('permission','b',{decision:'approved_for_session',request_id:'next'})).statusCode,200);
+});
+
+test('question receipt requires original question, a stale stop is never replayed and cannot fall through to prompt', async t => {
+  const {f,send,commit}=await controls(t);
+  assert.equal((await send('answer','q',{text:'yes',attachments:[]})).statusCode,400);
+  assert.equal((await send('answer','q',{text:'yes'})).statusCode,200);
+  const [item]=(await f.call('desktop','poll')).body.messages;
+  const result={action:'answer',target_id:'q',ok:true};
+  assert.notEqual((await commit(item,{...result,question_id:'other'})).statusCode,200);
+  assert.equal((await commit(item,{...result,question_id:'q'})).body.state,'applied');
+  await send('stop','turn1',{request_id:'expire'});
+  f.advance(31000);
+  assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+  assert.equal((await f.query('phone',['expire'])).body.receipts[0].state,'unknown');
+  assert.equal((await send('stop','turn1',{request_id:'expire'})).body.duplicate,true);
+});
+
+test('controls bypass saturated prompts and cannot be downgraded or executed after a turn change', async t => {
+  const {f,send,publish}=await controls(t);
+  const legacy = await f.call('phone','send',{...target,client_message_id:'old',kind:'command',
+    payload:{action:'stop',turnId:'turn1'}});
+  assert.equal(legacy.body.errorCode,'CONTROL_REQUIRED');
+  for (let n=0;n<128;++n) assert.equal((await f.submit({request_id:'p'+n})).statusCode,200);
+  assert.equal((await f.submit({request_id:'over'})).statusCode,429);
+  assert.equal((await send('stop','turn1')).body.state,'accepted');
+  assert.equal((await f.call('desktop','poll')).body.messages[0].kind,'session.control');
+  await publish({turnId:'turn2'});
+  assert.equal((await send('stop','turn2',{request_id:'second'})).body.state,'accepted');
+  await publish({turnId:'turn3'});
+  const batch=(await f.call('desktop','poll')).body.messages;
+  assert.equal(batch.some(item=>item.kind==='session.control'),false);
+  assert.equal((await f.query('phone',['second'])).body.receipts[0].state,'rejected');
+  assert.equal((await send('stop','turn3',{request_id:'third'})).body.state,'accepted');
+  await f.presence('desktop',[room],false);
+  assert.ok(!(await f.call('desktop','poll')).body.messages.some(x=>x.kind==='session.control'));
+});
+
+test('a control never taken before expiry does not block a new explicit request', async t => {
+  const {f,send}=await controls(t);
+  await send('stop','turn1');
+  f.advance(31000);
+  assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+  assert.equal((await send('stop','turn1',{request_id:'renew'})).body.state,'accepted');
+  assert.equal((await f.call('desktop','poll')).body.messages.length,1);
+});
+
+test('control migration preserves the original input receipt and its deduplication window', async t => {
+  const f=await fixture(t,true);
+  await f.submit();
+  await f.call('desktop','poll');
+  assert.equal((await f.complete()).body.state,'received');
+  f.db.exec(`DROP INDEX maiim_control_target;
+    ALTER TABLE maiim_session_receipts DROP COLUMN operation;
+    ALTER TABLE maiim_session_receipts DROP COLUMN target_id;
+    ALTER TABLE sync_sessions DROP COLUMN controls;`);
+  f.restart();
+  await f.presence('desktop',[room]);
+  await f.presence('phone');
+  const [saved]=(await f.query()).body.receipts;
+  assert.equal(saved.state,'received');
+  assert.deepEqual(saved.result,result);
+  assert.equal((await f.submit()).body.duplicate,true);
+  assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+});
