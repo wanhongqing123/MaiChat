@@ -315,6 +315,9 @@ Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Wind
 | `send` | 给同账号指定设备的指定 Session 送唯一 ID 的操作与执行结果 |
 | `session.submit` | 向声明 MaiIM 的同账号原生 Session 提交一条短文本输入 |
 | `session.control` | 绑定当前轮次、审批或问题的同账号原生会话操作 |
+| `session.invoke` | 向指定设备或会话提交一次有明确类型的操作 |
+| `session.resolve` | 所属端按已领取的信封编号回报操作结果 |
+| `session.lookup` | 仅查询原操作收据，不触发新执行 |
 | `session.commit` | 所属端确认入队、执行控制、拒绝或报告结果未知 |
 | `session.query` | 在同一目标和登录范围内查询最多 32 个请求的接收结果 |
 | `history` | 从服务端持久群消息表按游标读取同一份 Session 历史 |
@@ -323,7 +326,7 @@ Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Wind
 | `ack` | 确认收件，服务随后清理临时正文；收据保留 30 天防重复提交 |
 | `reauth` | 连接期间提交新的账号访问令牌；仅同一账号、设备名额和登录代次可原位更新鉴权 |
 
-WebSocket 上的实时操作（`send` 和四个 `session.*` 操作）、`ack`、会话内容读写（`history`、`catalog`、`publish`）
+WebSocket 上的实时操作（`send` 和七个 `session.*` 操作）、`ack`、会话内容读写（`history`、`catalog`、`publish`）
 分别按到达顺序处理。不同类别的响应可能交错，客户端按请求 ID 匹配。
 `presence`、`reauth`、删除房间和好友操作等待此前的各类请求完成，
 执行期间后到请求等待。每个业务请求沿用原有鉴权。
@@ -361,7 +364,7 @@ WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普�
 `quoteMessageId` 和一到十个有序 `attachments`，每项仅含一个小写 UUID 格式的 `attachment_id`。
 无正文的图片允许空字符串。上传和授权下载沿用原有附件服务，发送前保存原引用，
 不转发本地文件名、路径、下载地址或媒体字节。规范化指纹包含引用和顺序。
-目录里没有代次的设备、未声明能力的附件目标和外部连接器保留原输入路径。审批、停止和回答按下节单独协商。
+目录里没有代次的设备和未声明能力的附件目标保留原输入路径。协商后的外部连接器走会话操作通道。审批、停止和回答按下节单独协商。
 已经选定新协议的输入不能在失败时降级重发。
 
 | 步骤 | 必填字段和语义 |
@@ -384,7 +387,7 @@ iOS 收件时，服务从已鉴权的收件人登录填写 `to_login_session_id`
 不重放输入。回执在手机内存中最多重试 10 分钟，切换登录、撤销能力或关闭同步时清除。
 操作系统终止进程后不能依赖这份内存状态。该功能要求所属设备的 App 能运行和收发消息。
 
-配置与发布沿用 Session Sync 服务。部署须同时携带 `maiim-session.js`、`maiim-history.js` 和
+配置与发布沿用 Session Sync 服务。部署须同时携带 `maiim-session.js`、`maiim-actions.js`、`maiim-history.js` 和
 `maiim-wire.js`。启动时按需增加 `sync_sessions.receipt_epoch`、`input_parts`、
 `maiim_session_receipts` 及 `maiim_room_changes`。删号工具一并清理新表。先升级服务再升级宿主和查看端。
 回滚先停新提交，等待未结算输入处理完毕，再回退程序。旧程序不能处理新类型的信封。
@@ -394,7 +397,7 @@ iOS 收件时，服务从已鉴权的收件人登录填写 `to_login_session_id`
 
 Qt 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录同名标志开启控制。
 升级顺序为服务、接收端、查看端，建议在同一发布窗口完成。新版查看端对未声明能力的原生会话提示更新。
-已启用的宿主拒绝通过旧 `send` 提交这三类控制。外部连接器和好友授权通道不在此次迁移范围内。
+已启用的宿主拒绝通过旧 `send` 提交这三类控制。外部连接器走下节的操作通道，好友授权通道独立。
 服务启动为 `sync_sessions` 增加 `controls`，为收据表增加 `operation`、`target_id` 和查询索引，旧输入收据继续有效。
 
 `session.control` 使用与输入相同的目标四元组和稳定 `request_id`，仅允许以下字段组合。
@@ -412,6 +415,34 @@ Qt 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录�
 只有匹配的 `applied` 表示操作已执行。提交响应 `accepted` 仅说明进入信箱。失败或不确定时保留
 `rejected` 或 `unknown`。查看端沿用 `session.receipt` 和 `session.query`，禁止把控制变为模型输入。
 [本地验收记录](../../docs/diagnostics/2026-12-18-maiim-controls.md)
+
+### MaiIM 设备和会话操作
+
+服务启动为 `sync_devices` 和 `sync_sessions` 增加 `invoke_epoch` 列。部署顺序为服务、所属端、查看端。
+Qt 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明能力。已升级设备在目录的设备项和会话项分别提供操作代次。
+两端启用后，通过 `session.invoke` 提交以下操作，同类操作不能改用 `send` 重发。没有协商能力的旧目标仍使用原路径。
+原生普通输入、停止、审批和回答继续走各自的 MaiIM 专用通道。好友授权和腾讯 IM 的消息路径保持独立。
+
+| 操作 | 目标和代次 |
+|---|---|
+| `session_create` | `session_lifecycle` 和设备代次。允许首个会话，连接器指定 `backend=host-codex` |
+| `session_delete`、`session_set_workspace` | `session_lifecycle`、`target_session_id` 和原目标会话的代次 |
+| `rename`、`get_session`、`set_model` | 原生会话。模型资格、推理选项和忙闲限制由所属端校验 |
+| `steer`、`get_tool_detail`、`prepare_image` | 会话代次，补充输入绑定轮次，详情按消息、部件、字段与字节范围读取 |
+| `session_task_list/get/create/update/cancel` | 原生会话。使用对应的任务字段和修订号，仍由现有任务核心处理 |
+| `agent_command`、`connector_command` | 各自的原生或外部会话。外部连接器的输入和控制仍由所属电脑核对共享授权、在线发起者及原任务 |
+
+每次请求提供 `to_slot`、`to_login_session_id`、`session_id`、`invoke_epoch`、`request_id` 和结构化 `operation`。
+操作内若含 `requestId`，必须与外层业务编号一致。操作名和参数按白名单处理。相同编号更换内容或目标返回 409。
+`accepted` 仅表示接纳。宿主领取后以 `input_id`、`request_id`、`invoke_epoch` 和 `result` 提交结果。
+服务从原始收据确定收件人，原子签收并发送 `session.result`。删除时只有已被原宿主领取的删除可在移除目录后交回结果。
+重连使用 `session.lookup` 查询原路由和编号，禁止自动重放命令。新登录不能继承旧请求。宿主进程在领取后退出时可能需要人工核对。
+
+工具正文、连接器输出、配置详情只保存在有期限的通知中，签收后不可通过查询重新获取。长期收据保留去重摘要和必要编号。
+过期的读取需要新的读取编号，不能从摘要伪造完整结果。大结果由共用 C++ 工作线程在 UTF-8 边界拆成不超过 32 KiB 的片段，
+复用同一请求 ID 和 `session.resolve`。每个连接至多组装一条，完整请求不超过 800 KiB，结果上限 792 KiB。
+只有完整且编号一致的请求才能提交，连接中断即丢弃半包。协商后的大结果回程复用历史分块的确认窗口。
+[实现和验收边界](../../docs/diagnostics/2026-12-18-maiim-actions.md)
 
 ### 增量同步和本地缓存
 
@@ -438,7 +469,7 @@ Qt 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录�
 
 客户端在上述协商中另行请求 `maiim_wire=1`。首帧保持文本格式。每个二进制帧头按网络字节序依次为
 版本 1（1 字节）、类别（1 字节）、操作（2 字节）、后续字节数（4 字节）。
-操作 1 到 6 分别对应提交、确认、查询、房间同步、心跳和控制。类别 1 和 2 是 UTF-8 JSON 请求和结果。
+操作 1 到 6 分别对应提交、确认、查询、房间同步、心跳和控制。7、8、9 对应 invoke、resolve、lookup。类别 1 和 2 是 UTF-8 JSON 请求和结果。
 类别 3 和 4 表示历史片和最后片，头后 4 字节为本连接的片序号，之后是原响应的连续字节。
 类别 5 仅带同一序号。完整响应最多 1 MiB，收到匹配确认才发下一片。起始 3 KiB，按反馈在
 1 至 32 KiB 之间调整。其他通道沿用文本，未协商、长度或序号错误时终止连接。
@@ -470,7 +501,7 @@ B 等待 A 验证用户并建立连接，再完成客户端握手。B 没有数�
 有界队列已满、导入失败或所属端尚未升级时保留可恢复的输入，并显示未受理/待确认。
 SQLite 所属端输入收据随会话历史保存；显式清空/删除历史会结束这一去重范围。
 
-当前任务补充使用 `send` 的 `action:"steer"`，包含原 `turnId`、稳定 `requestId`、
+旧端当前任务补充使用 `send` 的 `action:"steer"`，包含原 `turnId`、稳定 `requestId`、
 `text` 和可选 `attachments` / `quoteMessageId`。`presence`、`publish`、`history`
 和 Session 目录携带 `busy` 与 `turnId`；旧客户端缺少编号时不能猜测当前任务。
 所属设备通过共用 Agent 核心校验原轮次，在完整工具批次结束后消费补充；已经停止、
@@ -494,7 +525,7 @@ input/options 与完成后的 output 显示为普通问答，不能要求或伪�
 `question_messages TEXT NOT NULL DEFAULT '[]'`，旧 room state 默认为空，服务重启后仍可重放。
 上线需先升级同步服务，再升级各端；本次代码验证不等于线上已部署。
 
-远端创建、删除和切换 Session Workspace 复用 `send` 的设备信箱。客户端在 `catalog.devices`
+未升级的旧端创建、删除和切换 Session Workspace 复用 `send` 的设备信箱。客户端在 `catalog.devices`
 选择在线的所属设备，使用其 `device_slot` 与 `login_session_id` 作为 `to_slot`
 和 `to_login_session_id`。三种命令都使用保留的
 `session_id:"session_lifecycle"`；创建不要求目标设备已经有 Session：
