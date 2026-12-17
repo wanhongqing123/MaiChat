@@ -6,6 +6,7 @@
 #include "../../MaiAgent/third_party/sqlite/sqlite3.h"
 #include <openssl/sha.h>
 #include "MaiSessionWire.h"
+#include "MaiSessionActions.h"
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -32,6 +33,7 @@ class MaiSessionReplica {
     sqlite3* db = nullptr;
     Sink send, deliver;
     std::shared_ptr<MaiSessionWire> wire;
+    std::shared_ptr<MaiSessionActions> actions;
     static std::string field(const Json& value, const char* name) {
         const auto found = value.find(name);
         return found != value.end() && found->is_string() ? found->get<std::string>() : "";
@@ -239,8 +241,9 @@ class MaiSessionReplica {
     }
 public:
     MaiSessionReplica(std::string url,std::string path,Sink network,Sink platform,
-                      std::shared_ptr<MaiSessionWire> framing = {})
-        : cachePath(std::move(path)), origin(std::move(url)), send(std::move(network)), deliver(std::move(platform)), wire(std::move(framing)) {}
+                      std::shared_ptr<MaiSessionWire> framing = {},
+                      std::shared_ptr<MaiSessionActions> calls = std::make_shared<MaiSessionActions>())
+        : cachePath(std::move(path)), origin(std::move(url)), send(std::move(network)), deliver(std::move(platform)), wire(std::move(framing)), actions(std::move(calls)) {}
     ~MaiSessionReplica() { if (db) sqlite3_close(db); }
     MaiSessionReplica(const MaiSessionReplica&)=delete;
     MaiSessionReplica& operator=(const MaiSessionReplica&)=delete;
@@ -273,6 +276,10 @@ public:
             }
             return respond(id,Json::object());
         }
+        if (op=="session.invoke" || op=="session.resolve") {
+            if (!grant.is_object() || grant.value("maiim_actions",0)!=1) return respond(id,{{"error","Session actions unavailable"}},409);
+            return actions->outgoing(frame,send);
+        }
         if (op=="presence" && body.value("maiim_version",0)==1) {
             if (active && body.contains("sessions") && body==lastPresence) {
                 beats.insert(id);
@@ -302,7 +309,9 @@ public:
         auto frame=Json::parse(bytes,nullptr,false);
         if (!frame.is_object()) return deliver(bytes);
         const auto type=field(frame,"type"), id=field(frame,"id");
+        if (type=="inbox" && actions->inbox(frame,send)) return deliver(frame.dump());
         if (type=="response") {
+            if (actions->response(frame,deliver)) return;
             if (presences.count(id)) {
                 if (frame.value("status",0)==200) {
                     grant=frame.at("body");
@@ -310,6 +319,7 @@ public:
                     if (wire) wire->negotiate(active && grant.value("maiim_wire",0)==1);
                     login=field(grant,"login_session_id");
                     lastPresence=std::move(presences.at(id));
+                    actions->registered(login,grant.value("maiim_actions",0)==1,send);
                 }
                 presences.erase(id);
             } else if (beats.erase(id)) {

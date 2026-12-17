@@ -92,5 +92,54 @@ int main(int argc, char** argv) {
         select(replacement,"B",45);
         assert(sent.back()["id"]=="45" && !sent.back()["body"].contains("after"));
     }
+    {
+        // Reconnect while a command is outstanding. Only its route and
+        // stable request ID may be queried. The operation must not be replayed.
+        auto calls=std::make_shared<MaiSessionActions>();
+        auto ready=[&](MaiSessionReplica& worker,const std::string& login) {
+            worker.outgoing(presence.dump());
+            worker.incoming(Json{{"type","response"},{"id","p"},{"status",200},
+                {"body",{{"maiim_actions",1},{"login_session_id",login}}}}.dump());
+        };
+        MaiSessionReplica first("fixture","",send,deliver,{},calls);
+        ready(first,"viewer");
+        Json request={{"to_slot","mac"},{"to_login_session_id","host"},{"invoke_epoch","epoch"},
+                      {"session_id","a"},{"request_id","stable"},{"callback_id","attempt"},
+                      {"operation",{{"action","steer"},{"text","private"},{"turnId","turn"}}}};
+        first.outgoing(Json{{"op","session.invoke"},{"id","req"},{"body",request}}.dump());
+        assert(!sent.back()["body"].contains("callback_id"));
+        Json item={{"id",8},{"kind","session.result"},{"from_slot","mac"},{"from_login_session_id","other"},
+            {"session_id","a"},{"payload",{{"action","steer"},{"request_id","stable"},
+            {"invoke_epoch","epoch"},{"result",{{"ok",true}}}}}};
+        first.incoming(Json{{"type","inbox"},{"messages",Json::array({item})}}.dump());
+        assert(received.back()["messages"].empty());
+        MaiSessionReplica back("fixture","",send,deliver,{},calls);
+        ready(back,"viewer");
+        const auto lookup=sent.back();
+        assert(lookup["op"]=="session.lookup" && !lookup["body"].contains("operation"));
+        assert(lookup.dump().find("private")==std::string::npos);
+        back.incoming(Json{{"type","response"},{"id",lookup.at("id")},{"status",200},
+            {"body",item.at("payload")}}.dump());
+        const auto event=received.back()["messages"][0]["payload"];
+        assert(event["command_id"]=="attempt" && event["request_id"]=="stable");
+        // Large UTF-8 output stays intact across bounded network frames.
+        std::string text;
+        for (int n=0;n<48000;++n) text+="测试";
+        const Json result={{"id","ack"},{"op","session.resolve"},{"body",{{"input_id",1},
+            {"request_id","r"},{"invoke_epoch","epoch"},{"result",{{"ok",true},{"text",text}}}}}};
+        sent.clear();
+        back.outgoing(result.dump());
+        assert(sent.size()>2);
+        std::string joined;
+        for (const auto& part : sent) {
+            assert(part.dump().size()<=96*1024);
+            joined+=part.at("body").at("chunk").get<std::string>();
+        }
+        assert(Json::parse(joined)==result);
+        sent.clear();
+        MaiSessionReplica replacement("fixture","",send,deliver,{},calls);
+        ready(replacement,"newLogin");
+        assert(sent.size()==1 && sent.back()["op"]=="presence");
+    }
     std::puts("PASS: 40 selections, 2 reads, heartbeat, inactive isolation, delta, reopen and login change");
 }

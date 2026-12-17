@@ -125,7 +125,7 @@ function openSessionSyncStore(filename) {
   db.prepare('UPDATE sync_devices SET last_seen=0').run();
   // 未确认的事件可在新连接上立即重发；命令仍保持首次投递语义。
   db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
-    WHERE kind IN ('event','session.receipt') AND acked_at IS NULL`).run();
+    WHERE kind IN ('event','session.receipt','session.result') AND acked_at IS NULL`).run();
   return db;
 }
 

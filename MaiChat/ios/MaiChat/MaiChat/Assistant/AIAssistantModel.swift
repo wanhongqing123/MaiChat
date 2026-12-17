@@ -537,6 +537,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     let deviceID: String
     let loginSessionID: String
     let online: Bool
+    var invokeEpoch: String? = nil
     var sessionEpoch: String? = nil
     var inputParts: Int? = nil
     var controlsVersion: Int? = nil
@@ -562,6 +563,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "id"
+        case invokeEpoch = "invoke_epoch"
         case sessionEpoch = "session_epoch"
         case inputParts = "maiim_parts"
         case controlsVersion = "maiim_controls"
@@ -584,6 +586,7 @@ struct AISessionAttachmentReference: Decodable, Sendable {
 }
 
 struct AIRemoteDevice: Decodable, Identifiable, Sendable, Equatable {
+    var invokeEpoch: String? = nil
     let deviceSlot: String
     let deviceName: String
     let deviceID: String
@@ -594,6 +597,7 @@ struct AIRemoteDevice: Decodable, Identifiable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case online
+        case invokeEpoch = "invoke_epoch"
         case deviceSlot = "device_slot"
         case deviceName = "device_name"
         case deviceID = "device_id"
@@ -657,6 +661,8 @@ private actor AIRemoteSessionTransport {
         let fromSlot: String
         let fromLoginSessionID: String
         let ownerLogin: String?
+        let invokeEpoch: String?
+        var inlineResult: Data? = nil
         let sessionEpoch: String?
         let payload: Payload
 
@@ -667,6 +673,7 @@ private actor AIRemoteSessionTransport {
             case fromSlot = "from_slot"
             case fromLoginSessionID = "from_login_session_id"
             case ownerLogin = "to_login_session_id"
+            case invokeEpoch = "invoke_epoch"
             case sessionEpoch = "session_epoch"
         }
     }
@@ -879,10 +886,20 @@ private actor AIRemoteSessionTransport {
             cachedDevices = catalog.devices ?? []
             catalogHandler?(catalog.sessions, cachedDevices)
         } else if type == "inbox", let batch = try? JSONDecoder().decode(Inbox.self, from: data) {
+            // The worker already verified the result's sender, room and
+            // incarnation. Preserve arbitrary typed detail/task fields.
+            var messages = batch.messages
+            if let raw = frame["messages"] as? [[String: Any]], raw.count == messages.count {
+                for index in messages.indices where messages[index].invokeEpoch != nil && messages[index].kind == "event" {
+                    if let packet = raw[index]["payload"] as? [String: Any] {
+                        messages[index].inlineResult = try? JSONSerialization.data(withJSONObject: packet)
+                    }
+                }
+            }
             if let continuation = waitingInbox {
                 waitingInbox = nil
-                continuation.resume(returning: batch.messages)
-            } else { inbox.append(contentsOf: batch.messages) }
+                continuation.resume(returning: messages)
+            } else { inbox.append(contentsOf: messages) }
         }
     }
 
@@ -1160,7 +1177,7 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1
+            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1, "maiim_controls": 1, "maiim_actions": 1
         ]
         lastPresenceBody = body
         try await connect()
@@ -1239,15 +1256,32 @@ private actor AIRemoteSessionTransport {
         guard let payload = try JSONSerialization.jsonObject(with: encodedPayload) as? [String: Any] else {
             throw AIBackendError(message: "跨设备命令格式错误")
         }
-        _ = try await send(to: session, kind: "command", payload: payload,
-                           messageID: messageID)
+        if let epoch = session.invokeEpoch {
+            try await invoke(slot: session.deviceSlot, login: session.loginSessionID, room: session.sessionID,
+                             epoch: epoch, operation: payload, callback: messageID)
+        } else {
+            _ = try await send(to: session, kind: "command", payload: payload, messageID: messageID)
+        }
+    }
+
+    private func invoke(slot: String, login: String, room: String, epoch: String,
+                        operation: [String: Any], callback: String) async throws {
+        let requestID = operation["requestId"] as? String ?? callback
+        _ = try await request("session.invoke", body: ["to_slot": slot, "to_login_session_id": login,
+            "session_id": room, "invoke_epoch": epoch, "request_id": requestID,
+            "callback_id": callback, "operation": operation])
     }
 
     func sendEncoded(toSlot: String, toLogin: String, sessionID: String,
                      kind: String, encodedPayload: Data,
-                     messageID: String? = nil) async throws -> String {
+                     messageID: String? = nil, invokeEpoch: String? = nil) async throws -> String {
         guard let payload = try JSONSerialization.jsonObject(with: encodedPayload) as? [String: Any] else {
             throw AIBackendError(message: "跨设备操作格式错误")
+        }
+        if kind == "command", let epoch = invokeEpoch, let id = messageID {
+            try await invoke(slot: toSlot, login: toLogin, room: sessionID, epoch: epoch,
+                             operation: payload, callback: id)
+            return id
         }
         return try await send(toSlot: toSlot, toLogin: toLogin,
                               sessionID: sessionID, kind: kind,
@@ -1270,6 +1304,12 @@ private actor AIRemoteSessionTransport {
 
     func sendPayload(to envelope: Envelope, kind: String,
                      value: [String: Any]) async throws {
+        if let epoch = envelope.invokeEpoch, let result = value["result"] as? [String: Any] {
+            guard let login = envelope.ownerLogin, login == localLoginSessionID else { return }
+            _ = try await request("session.resolve", body: ["input_id": envelope.id,
+                "request_id": envelope.clientMessageID, "invoke_epoch": epoch, "result": result])
+            return
+        }
         let data = try JSONSerialization.data(withJSONObject: value)
         try await sendPayloadData(to: envelope, kind: kind, data: data)
     }
@@ -3865,7 +3905,7 @@ final class AIAssistantModel: ObservableObject {
             return
         }
         defer {
-            if envelope.kind != "command" { Task { try? await remoteTransport.acknowledge(envelope.id) } }
+            if envelope.kind != "command" && envelope.id > 0 { Task { try? await remoteTransport.acknowledge(envelope.id) } }
         }
         if envelope.kind == "session.receipt" {
             guard let receipt = envelope.payload.inputReceipt,
@@ -3895,6 +3935,13 @@ final class AIAssistantModel: ObservableObject {
         }
         if envelope.kind == "command" {
             await applyRemoteCommand(envelope)
+            return
+        }
+        if let data = envelope.inlineResult {
+            guard remoteSessions.contains(where: { $0.deviceSlot == envelope.fromSlot &&
+                $0.loginSessionID == envelope.fromLoginSessionID && $0.sessionID == envelope.sessionID &&
+                $0.invokeEpoch == envelope.invokeEpoch }) else { return }
+            await applyRemotePayload(data, envelope: envelope)
             return
         }
         if envelope.kind == "event", envelope.payload.type == "command_result",
@@ -5031,7 +5078,11 @@ final class AIAssistantModel: ObservableObject {
                       !target.isEmpty else { return }
             } else if envelope.payload.action != nil { return }
         }
-        defer { if !native { Task { try? await remoteTransport.acknowledge(envelope.id) } } }
+        if envelope.invokeEpoch != nil {
+            guard let login = envelope.ownerLogin, await remoteTransport.currentLoginSessionID() == login,
+                  ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID else { return }
+        }
+        defer { if !native && envelope.invokeEpoch == nil { Task { try? await remoteTransport.acknowledge(envelope.id) } } }
         if envelope.sessionID == Self.lifecycleSessionID {
             await applyRemoteLifecycleCommand(envelope)
             return
@@ -5430,7 +5481,9 @@ final class AIAssistantModel: ObservableObject {
             result = ["ok": false,
                       "error": String(error.localizedDescription.prefix(120))]
         }
-        if let encoded = try? JSONSerialization.data(withJSONObject: [
+        if envelope.invokeEpoch != nil {
+            try? await remoteTransport.sendPayload(to: envelope, kind: "event", value: ["result": result])
+        } else if let encoded = try? JSONSerialization.data(withJSONObject: [
             "type": "command_result", "command_id": envelope.clientMessageID,
             "result": result
         ]) {
@@ -5811,8 +5864,9 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
-    private func sendLifecycle(to slot: String, login: String,
-                               payload: [String: Any], fingerprint: String) async throws -> String {
+    private func sendLifecycle(to slot: String, login: String, epoch: String?,
+                               payload: [String: Any], fingerprint rawFingerprint: String) async throws -> String {
+        let fingerprint = rawFingerprint + ":" + (epoch ?? "")
         let encodedPayload = try JSONSerialization.data(withJSONObject: payload)
         let id = lifecycleRetryIDs[fingerprint] ??
             UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -5826,7 +5880,7 @@ final class AIAssistantModel: ObservableObject {
                     _ = try await self.remoteTransport.sendEncoded(
                         toSlot: slot, toLogin: login,
                         sessionID: Self.lifecycleSessionID, kind: "command",
-                        encodedPayload: encodedPayload, messageID: id)
+                        encodedPayload: encodedPayload, messageID: id, invokeEpoch: epoch)
                 } catch {
                     self.finishLifecycle(id, sessionID: nil, error: error, definitive: false)
                 }
@@ -5868,7 +5922,7 @@ final class AIAssistantModel: ObservableObject {
         let fingerprint = "create:\(kind):\(device.deviceSlot):\(device.loginSessionID):\(workspacePath ?? "")"
         do {
             let createdID = try await sendLifecycle(to: device.deviceSlot,
-                login: device.loginSessionID, payload: payload, fingerprint: fingerprint)
+                login: device.loginSessionID, epoch: device.invokeEpoch, payload: payload, fingerprint: fingerprint)
             if connector && !createdID.hasPrefix("hcx_") {
                 return fail("所属电脑没有返回 Codex 连接器会话，请更新桌面端")
             }
@@ -5903,7 +5957,7 @@ final class AIAssistantModel: ObservableObject {
         let fingerprint = "delete:\(session.deviceSlot):\(session.loginSessionID):\(session.sessionID)"
         do {
             _ = try await sendLifecycle(to: session.deviceSlot,
-                login: session.loginSessionID, payload: payload, fingerprint: fingerprint)
+                login: session.loginSessionID, epoch: session.invokeEpoch, payload: payload, fingerprint: fingerprint)
             if selectedRemote?.id == session.id {
                 selectedRemote = nil
                 pendingRemoteSelection = nil
@@ -5953,7 +6007,7 @@ final class AIAssistantModel: ObservableObject {
         let fingerprint = "workspace:\(session.deviceSlot):\(session.loginSessionID):\(session.sessionID):\(workspacePath)"
         do {
             _ = try await sendLifecycle(to: session.deviceSlot,
-                login: session.loginSessionID, payload: payload, fingerprint: fingerprint)
+                login: session.loginSessionID, epoch: session.invokeEpoch, payload: payload, fingerprint: fingerprint)
             return true
         } catch {
             showTransientError(error.localizedDescription, duration: .seconds(8))

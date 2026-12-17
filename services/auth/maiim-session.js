@@ -19,6 +19,7 @@ const conflict = () => reply(409, {error: 'Request identity conflict', errorCode
 const busy = () => reply(429, {error: 'Session queue full', errorCode: 'QUEUE_FULL'});
 
 function installSessionReceipts(db) {
+  require('./maiim-actions').installActions(db);
   if (!db.pragma('table_info(sync_sessions)').some(c => c.name === 'receipt_epoch'))
     db.exec('ALTER TABLE sync_sessions ADD COLUMN receipt_epoch TEXT');
   if (!db.pragma('table_info(sync_sessions)').some(c => c.name === 'input_parts'))
@@ -62,7 +63,7 @@ function installSessionReceipts(db) {
     (account_id,owner_slot,session_id,epoch,operation,target_id) WHERE operation<>'prompt'`);
 }
 
-function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, attachmentMs, maxPending}) {
+function sessionReceipts({db, device, now, wake, validId, validWorkspacePath, onlineMs, lifetimeMs, attachmentMs, maxPending}) {
   const room = db.prepare(`SELECT receipt_epoch,input_parts,controls,busy,turn_id FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
   const lookup = db.prepare(`SELECT * FROM maiim_session_receipts
@@ -86,6 +87,9 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
     from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,expires_at,publication)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
   const ack = db.prepare('UPDATE sync_envelopes SET acked_at=? WHERE id=? AND acked_at IS NULL');
+  const calls = require('./maiim-actions').actions({db,device,now,wake,validId,validWorkspacePath,
+    onlineMs,lifetimeMs,attachmentMs,maxPending,capacity,inFlight,reserve,lookup,enqueue,ack,record,
+    delivered,maxOpen:MAX_OPEN_RECEIPTS});
   const eraseEnvelope = db.prepare('DELETE FROM sync_envelopes WHERE id=?');
   const retire = db.prepare(`UPDATE maiim_session_receipts SET state='retired',result=NULL,reserve_until=0
     WHERE envelope_id=?`);
@@ -213,7 +217,7 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
         !validId(body.session_id) || typeof body.result?.ok !== 'boolean') return invalid();
     const row = lookup.get(accountId,body.from_slot,body.from_login_session_id,body.request_id);
     const sender = device.get(accountId,body.from_slot);
-    if (!row || row.owner_slot !== slot || row.owner_login !== loginSessionId ||
+    if (!row || row.operation.startsWith('invoke:') || row.owner_slot !== slot || row.owner_login !== loginSessionId ||
         row.session_id !== body.session_id || row.envelope_id !== body.input_id ||
         row.epoch !== body.session_epoch || sender?.login_session_id !== row.sender_login ||
         sender.device_id !== row.sender_device ||
@@ -258,7 +262,7 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
     const sender = device.get(accountId,slot);
     return reply(200,{receipts:body.request_ids.map(id=>{
       const row = lookup.get(accountId,slot,loginSessionId,id);
-      return snapshot(row && row.epoch === body.session_epoch && row.sender_device === sender?.device_id
+      return snapshot(row && !row.operation.startsWith('invoke:') && row.epoch === body.session_epoch && row.sender_device === sender?.device_id
         ? row : null,id);
     })});
   }
@@ -275,6 +279,16 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
           AND (owner_slot=? OR sender_slot=?) AND state<>'retired'`).all(account,slot,slot)
       : db.prepare(`SELECT envelope_id,result_id FROM maiim_session_receipts
           WHERE account_id=? AND owner_slot=? AND session_id=? AND state<>'retired'`).all(account,slot,session);
+    if (session!==undefined) {
+      // Room deletion can race the final owner reply. Only a delete already
+      // taken by the same device may outlive that directory entry.
+      rows.push(...db.prepare(`SELECT r.envelope_id,r.result_id FROM maiim_session_receipts r
+        LEFT JOIN sync_envelopes e ON e.id=r.envelope_id
+        WHERE r.account_id=? AND r.owner_slot=? AND r.session_id='session_lifecycle' AND r.target_id=?
+          AND r.state<>'retired' AND (r.operation='invoke:session_set_workspace' OR
+          (r.operation='invoke:session_delete' AND r.state='accepted' AND e.delivered_at IS NULL))`)
+        .all(account,slot,session));
+    }
     for (const row of rows) {
       eraseEnvelope.run(row.envelope_id);
       if (row.result_id) eraseEnvelope.run(row.result_id);
@@ -283,6 +297,7 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
   }
 
   function handle(op,principal,body) {
+    if (['session.invoke','session.resolve','session.lookup'].includes(op)) return calls.handle(op,principal,body);
     if (op === 'session.query') return query(principal,body);
     const sending = op==='session.submit' || op==='session.control';
     const res = sending ? submit(principal,body,op==='session.control') : complete(principal,body);
@@ -316,6 +331,6 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
     }
     return row?.epoch;
   }
-  return {handle, revoke, forInbox, canDeliver};
+  return {handle, revoke, forInbox, canDeliver, invocation:calls.delivery};
 }
 module.exports = {installSessionReceipts, sessionReceipts};

@@ -114,6 +114,7 @@ private:
         QString slot;
         QString login;
         Completion completion;
+        bool recoverable = false;
     };
 
     DesktopSessionSyncHost* host();
@@ -131,6 +132,7 @@ private:
     void publishAttachmentHistory(const QJsonObject& body, int attempts);
     void finishDeletedRoom(const QString& sessionId);
     void acknowledge(int id);
+    void deliverRemoteResult(const QJsonObject& remote, const QString& kind, QJsonObject decoded);
     void handleRemoteChunk(const QJsonObject& envelope);
     QJsonObject matchingRemote(const QString& slot, const QString& login, const QString& session) const;
     QJsonObject matchingDevice(const QJsonObject& device) const;

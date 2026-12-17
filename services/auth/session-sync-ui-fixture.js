@@ -95,7 +95,8 @@ const phoneControls = new Map();
 const modelCalls = [];
 const modelRequests = [];
 let holdInputReceipts = false;
-let maiimVersion = 0;
+let maiimVersion = 1;
+const invocations = [];
 async function confirmInput(envelope, message) {
   if (envelope.kind === 'session.input') {
     const committed = await call(macToken, 'POST', '/v1/session-sync/session.commit', {
@@ -121,7 +122,21 @@ async function call(token, method, path, body = {}) {
     headers: { authorization: `Bearer ${token}` } });
 }
 
+async function resolveAction(item,result) {
+  return call(macToken,'POST','/v1/session-sync/session.resolve',{input_id:item.id,
+    request_id:item.client_message_id,invoke_epoch:item.invoke_epoch,result});
+}
+
 async function sendPayload(to, kind, value) {
+  if (to.invoke_epoch) {
+    if (value.request_id && value.request_id!==to.client_message_id) {
+      const invalid=await resolveAction(to,{...value.result,requestId:value.request_id});
+      if (invalid.statusCode!==409) throw new Error('Unbound result accepted');
+      return;
+    }
+    if ((await resolveAction(to,value.result)).statusCode!==200) throw new Error('Action result failed');
+    return;
+  }
   const data = Buffer.from(JSON.stringify(value));
   const digest = createHash('sha256').update(data).digest('hex');
   const transferId = randomUUID().replaceAll('-', '');
@@ -145,6 +160,15 @@ async function fakeMacLoop() {
     const result = await call(macToken, 'GET', '/v1/session-sync/poll?wait_ms=1000');
     if (result.statusCode !== 200) throw new Error(`Fixture poll failed: ${result.statusCode}`);
     for (const envelope of result.body.messages) {
+      if (envelope.kind==='session.invoke') {
+        invocations.push(envelope.payload.action);
+        envelope.kind='command';
+        if (envelope.payload.action==='get_session') {
+          await resolveAction(envelope,{ok:true,session:envelope.session_id,model:'deepseek-flash',
+            reasoningEffort:'',wire:'responses'});
+          continue;
+        }
+      }
       if (envelope.kind === 'command' && envelope.session_id === 'session_lifecycle') {
         let lifecycleResult;
         if (envelope.payload.action === 'session_create') {
@@ -178,7 +202,8 @@ async function fakeMacLoop() {
             lifecycleResult = { ok: true, session_id: target };
           }
         } else lifecycleResult = { ok: false, error: '不支持的操作' };
-        const sent = await call(macToken, 'POST', '/v1/session-sync/send', {
+        const sent = envelope.invoke_epoch ? await resolveAction(envelope,lifecycleResult) :
+          await call(macToken, 'POST', '/v1/session-sync/send', {
           to_slot: envelope.from_slot,
           to_login_session_id: envelope.from_login_session_id,
           client_message_id: randomUUID().replaceAll('-', ''),
@@ -189,13 +214,13 @@ async function fakeMacLoop() {
         if (sent.statusCode !== 200)
           throw new Error(`Fixture lifecycle result failed: ${sent.statusCode}`);
         await call(macToken, 'POST', '/v1/session-sync/presence', {
-          device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions
+          device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_actions: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions
         });
         await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
         continue;
       }
-      // Exercise the real chunked event path, including an unrelated receipt
-      // that must not consume the pending command or become a model message.
+      // Check both negotiated and old peers. A mismatched request must
+      // never consume the pending command or become a model message.
       if (envelope.kind === 'command' && envelope.payload.action === 'connector_command') {
         const { name, argument, requestId } = envelope.payload;
         if (!envelope.session_id.startsWith('hcx_') || requestId !== envelope.client_message_id ||
@@ -309,10 +334,11 @@ async function targetPhoneLifecycle(action, targetSessionID = '') {
   const commandID = randomUUID().replaceAll('-', '');
   const payload = action === 'session_create'
     ? { action } : { action, target_session_id: targetSessionID };
-  const sent = await call(macToken, 'POST', '/v1/session-sync/send', {
-    to_slot: phone.device_slot, to_login_session_id: phone.login_session_id,
-    client_message_id: commandID, session_id: 'session_lifecycle',
-    kind: 'command', payload
+  const owner=action==='session_create'?phone:catalog.body.sessions.find(s=>
+    s.device_slot===phone.device_slot && s.id===targetSessionID);
+  const sent = await call(macToken,'POST','/v1/session-sync/session.invoke',{
+    to_slot:phone.device_slot,to_login_session_id:phone.login_session_id,request_id:commandID,
+    session_id:'session_lifecycle',invoke_epoch:owner?.invoke_epoch,operation:payload
   });
   return { statusCode: sent.statusCode,
     body: { ...sent.body, command_id: commandID } };
@@ -320,10 +346,10 @@ async function targetPhoneLifecycle(action, targetSessionID = '') {
 
 function phoneLifecycleResults() {
   return syncDb.prepare(`SELECT payload FROM sync_envelopes
-    WHERE from_slot='ios_phone' AND to_slot='mac' AND kind='event'
+    WHERE from_slot='ios_phone' AND to_slot='mac' AND kind='session.result'
       AND session_id='session_lifecycle' ORDER BY id`).all()
     .map(row => JSON.parse(row.payload))
-    .filter(payload => payload.type === 'command_result');
+    .map(payload=>({command_id:payload.request_id,result:payload.result}));
 }
 
 function decodedPhoneEvents() {
@@ -387,7 +413,7 @@ async function start() {
       maiimVersion = Number(query.get('maiim') || 0);
       macSessions = macSessions.map(session => ({ ...session, busy: query.get('busy') === '1', turnId: '' }));
       await call(macToken, 'POST', '/v1/session-sync/presence', {
-        device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions });
+        device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_actions: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac', sessions: macSessions });
       if (!holdInputReceipts) {
         for (const { envelope, message } of heldInputReceipts.splice(0)) {
           await confirmInput(envelope, message);
@@ -410,7 +436,7 @@ async function start() {
         'SELECT kind,from_slot,to_slot,acked_at FROM sync_envelopes ORDER BY id').all();
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ slots: devices.map(device => device.slot),
-        phoneSocketGeneration, pages, deltas,
+        phoneSocketGeneration, pages, deltas, invocations,
         phonePresenceMs: syncDb.prepare(`SELECT last_seen FROM sync_devices
           WHERE slot='ios_phone'`).get()?.last_seen || 0,
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,
@@ -461,7 +487,7 @@ async function start() {
       controlReceipts.length=macPermissionDecisions.length=0;
       macSessions=macSessions.map(row=>({...row,busy:true,turnId:'control_turn'}));
       await call(macToken,'POST','/v1/session-sync/presence',{
-        device_id:'localmacfixture',maiim_version:1,maiim_controls:1,name:'测试 Mac',sessions:macSessions
+        device_id:'localmacfixture',maiim_version:1,maiim_actions:1,maiim_controls:1,name:'测试 Mac',sessions:macSessions
       });
       macPermissions = [{ id: 'permission_delete_remote_session',
         tool: 'maichat_remote_session_delete',
@@ -746,7 +772,7 @@ async function start() {
     return;
   }
   const present = await call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_actions: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   });
   if (present.statusCode !== 200) throw new Error('Could not publish fake Mac Session');
@@ -755,7 +781,7 @@ async function start() {
   });
   if (seeded.statusCode !== 200) throw new Error('Could not publish fake Mac history');
   setInterval(() => call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, maiim_actions: maiimVersion, maiim_controls: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   }), 15_000);
   fakeMacLoop().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

@@ -164,3 +164,49 @@ test('edge loss mid-history leaves one authoritative input, recoverable on prima
     assert.deepEqual(result.body.receipts,[saved]);
   } finally { copy.close(); }
 });
+
+test('binary invocation returns a large diff intact and refuses mismatched fragment identity',async t=>{
+  const db=openSessionSyncStore(':memory:');
+  const auth=async h=>({accountId:'fixture',slot:h.authorization.slice(7),loginSessionId:h.authorization.slice(7)});
+  const server=createServer(createSessionSyncService({db,authorize:auth}),auth);
+  const url=await listen(server);
+  t.after(async()=>{
+    await server.drainSessions();
+    await new Promise(resolve=>server.close(resolve));
+    db.close();
+  });
+  const owner=await connect(url,'mac'),viewer=await connect(url,'ios_phone');
+  for(const [c,name,sessions] of [[owner,'mac',[{id:'hcx_1',title:'Test',updated_at:1}]],[viewer,'phone',[]]]) {
+    const r=await c.request('p','presence',{name,device_id:name,sessions,
+      maiim_version:1,maiim_actions:1,maiim_sync:1,maiim_wire:1});
+    assert.equal(r.body.maiim_actions,1);
+  }
+  const [room]=(await viewer.take(f=>f.type==='catalog')).sessions;
+  const body={to_slot:'mac',to_login_session_id:'mac',session_id:room.id,invoke_epoch:room.invoke_epoch,
+    request_id:'diff',operation:{action:'connector_command',name:'diff',argument:'',requestId:'diff'}};
+  assert.equal((await viewer.request('read','session.invoke',body,7)).body.state,'accepted');
+  const [item]=(await owner.take(f=>f.type==='inbox')).messages;
+  assert.equal(item.kind,'session.invoke');
+  const text='diff line 世界\n'.repeat(11000);
+  const data=JSON.stringify({op:'session.resolve',id:'answer',body:{
+    input_id:item.id,invoke_epoch:item.invoke_epoch,request_id:item.client_message_id,result:{ok:true,text}}});
+  for(let offset=0;offset<data.length;offset+=16000) {
+    const fragment={part:offset/16000,final:offset+16000>=data.length,chunk:data.slice(offset,offset+16000)};
+    owner.ws.send(pack(1,8,Buffer.from(JSON.stringify({id:'answer',op:'session.resolve',body:fragment}))));
+  }
+  const chunks=[];
+  for (;;) {
+    const frame=await viewer.take(f=>Buffer.isBuffer(f) && (f[1]===3 || f[1]===4));
+    chunks.push(frame.subarray(12));
+    viewer.ws.send(pack(5,4,frame.subarray(8,12)));
+    if (frame[1]===4) break;
+  }
+  assert.equal(JSON.parse(Buffer.concat(chunks)).messages[0].payload.result.text,text);
+  const closed=once(owner.ws,'close');
+  owner.ws.send(JSON.stringify({id:'wrong',op:'session.resolve',body:{part:0,final:true,
+    chunk:JSON.stringify({op:'session.resolve',id:'other',body:{}})}}));
+  assert.equal((await closed)[0],1008);
+  const oversized=once(viewer.ws,'close');
+  viewer.ws.send('x'.repeat(96*1024+1));
+  assert.equal((await oversized)[0],1009);
+});

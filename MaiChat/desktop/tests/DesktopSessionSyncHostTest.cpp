@@ -376,6 +376,7 @@ private slots:
     void remotePanelDisplaysCurlFailureSummaryAndRefreshesIt();
     void coordinatorRoutesPhoneCommandToTheExistingDesktopSession();
     void maiimSessionInputAndReceiptRecovery();
+    void maiimDeviceAndRoomActionsUseTypedResults();
     void maiimControlsStayBoundToTheOwnerAndTarget();
     void maiimDraftCannotTargetReplacementRoom();
     void coordinatorKeepsInputOrderDuringAttachmentPreparation_data();
@@ -3493,6 +3494,75 @@ void DesktopSessionSyncHostTest::maiimControlsStayBoundToTheOwnerAndTarget() {
     QVERIFY(commits.last().toObject()["ok"].toBool());
     QCOMPARE(commits.last().toObject()["target_id"].toString(),turn);
     QTRY_VERIFY_WITH_TIMEOUT(!controller.agent().isBusy(room.toStdString()), 3000);
+}
+
+void DesktopSessionSyncHostTest::maiimDeviceAndRoomActionsUseTypedResults() {
+    QTemporaryDir workspace;
+    AgentController controller(AgentController::ModelConfig{}, {});
+    const QString room = controller.createSession(workspace.path(),"owner");
+    const QJsonObject device{{"device_slot","ios_phone"},{"device_id","phone"},{"login_session_id","login"},
+                              {"online",true},{"invoke_epoch","deviceEpoch"}};
+    QJsonObject remote = device;
+    remote.insert("id","room");
+    remote.insert("invoke_epoch","roomEpoch");
+    QJsonArray sent, resolved;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path,const QByteArray&,const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            if (path=="session-sync/presence") {
+                QCOMPARE(body["maiim_actions"].toInt(),1);
+                done({{"maiim_version",1},{"maiim_actions",1},{"login_session_id","local"}},{});
+                return;
+            }
+            if (path=="session-sync/session.invoke") sent.append(body);
+            if (path=="session-sync/session.resolve") resolved.append(body);
+            QVERIFY(path!="session-sync/send");
+            done({},{});
+        },[&]{return &controller;},nullptr,"desktop","test");
+    sync.start();
+    sync.connectionReady();
+    sync.acceptDevices({device});
+    sync.acceptCatalog({remote});
+    const QJsonObject create{{"action","session_create"}};
+    int created = 0;
+    sync.sendRemoteLifecycle(device,create,[&](const auto& value,const auto& error) {
+        QVERIFY(error.isEmpty());
+        QCOMPARE(value["session_id"].toString(),QString("new"));
+        ++created;
+    });
+    sync.sendRemoteLifecycle(device,create,[](const auto&,const auto& error) { QVERIFY(!error.isEmpty()); });
+    QCOMPARE(sent.size(),1);
+    QCOMPARE(sent.first().toObject()["invoke_epoch"].toString(),QString("deviceEpoch"));
+    const auto id=sent.first().toObject()["request_id"];
+    sync.connectionLost();
+    sync.connectionReady();
+    sync.acceptDevices({device});
+    sync.acceptCatalog({remote});
+    sync.acceptInbox({QJsonObject{{"id",0},{"kind","event"},{"session_id","session_lifecycle"},
+        {"from_slot","ios_phone"},{"from_login_session_id","login"},{"invoke_epoch","deviceEpoch"},
+        {"payload",QJsonObject{{"command_id",id},{"type","command_result"},
+                               {"result",QJsonObject{{"ok",true},{"session_id","new"}}}}}}});
+    QCOMPARE(created,1);
+    sync.sendRemoteLifecycle(device,{{"action","session_set_workspace"},{"target_session_id","room"},
+        {"workspace_path","/tmp"}},[](const auto&,const auto&){});
+    QCOMPARE(sent.last().toObject()["invoke_epoch"].toString(),QString("roomEpoch"));
+    for (const auto name : {"rename","get_session","set_model","get_tool_detail","session_task_list","steer"}) {
+        sync.sendRemoteCommand(remote,{{"action",name}},[](const auto&,const auto& error){ QVERIFY(error.isEmpty()); });
+        const auto packet = sent.last().toObject();
+        QCOMPARE(packet["invoke_epoch"].toString(),QString("roomEpoch"));
+        QCOMPARE(packet["operation"].toObject()["action"].toString(),QString(name));
+    }
+    // Use the real desktop host with a disposable local session.
+    const QJsonObject rename{{"action","rename"},{"title","renamed"}};
+    sync.acceptInbox({QJsonObject{{"id",101},{"kind","command"},{"session_id",room},{"from_slot","ios_phone"},
+        {"from_login_session_id","login"},{"client_message_id","renameId"},{"to_login_session_id","local"},
+        {"invoke_epoch","ownerEpoch"},{"payload",rename}}});
+    QCOMPARE(resolved.size(),1);
+    QCOMPARE(resolved.first().toObject()["request_id"].toString(),QString("renameId"));
+    QVERIFY(resolved.first().toObject()["result"].toObject()["ok"].toBool());
+    MaiSession updated;
+    QVERIFY(controller.agent().getSession(room.toStdString(),updated));
+    QCOMPARE(QString::fromStdString(updated.title),QString("renamed"));
 }
 
 void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {

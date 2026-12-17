@@ -38,7 +38,7 @@ int maiSessionSyncStart(MaiSessionSyncHandle* handle, const char* url, const cha
 }
 
 int maiSessionSyncSend(MaiSessionSyncHandle* handle, const char* bytes, size_t length) {
-    if (!handle || !bytes || length == 0 || length > 96 * 1024) return 0;
+    if (!handle || !bytes || length == 0 || length > 800 * 1024) return 0;
     try {
         return handle->socket.send(std::string(bytes, length)) ? 1 : 0;
     } catch (...) {

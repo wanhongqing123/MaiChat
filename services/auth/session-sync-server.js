@@ -88,9 +88,12 @@ function attachWebSocket(server, service, authorize = async () => null, options 
     if (previous && previous !== socket) previous.close(4001, 'Device connection replaced');
     sockets.set(route, socket);
     connected.add(socket);
+    // Framing errors (including payload budget violations) are isolated
+    // to the offending connection. ws initiates its protocol close.
+    socket.on('error',()=>{ if (socket.readyState===WebSocket.OPEN) socket.terminate(); });
     let alive = true;
     let announced = false;
-    let directory, wire;
+    let directory, wire, resolving;
     let incremental = false, releaseObserver, catalogTimer, snapshot;
     let catalogRevision = 0, catalogReading = false, catalogDirty = false;
     const identity = row => row.device_slot + '/' + row.id;
@@ -160,8 +163,21 @@ function attachWebSocket(server, service, authorize = async () => null, options 
             return;
           }
           if (result.statusCode !== 200) return;
-          if (result.body.messages.length)
-            send(socket, { type: 'inbox', messages: result.body.messages });
+          const messages = result.body.messages;
+          // Keep large responses out of the control frame. Reuse ordered
+          // binary credits so a stalled diff cannot block a stop receipt.
+          const ordinary = [], large = [];
+          for (const row of messages) {
+            if (row.kind==='session.result' && Buffer.byteLength(JSON.stringify(row))>88*1024)
+              large.push(row);
+            else ordinary.push(row);
+          }
+          if (ordinary.length) send(socket,{type:'inbox',messages:ordinary});
+          for (const row of large) {
+            const page={type:'inbox',messages:[row]};
+            if (wire) wire.respond('room.sync',page);
+            else send(socket,page);
+          }
         } while (pushAgain && socket.readyState === WebSocket.OPEN);
       } finally { pushing = false; }
     }
@@ -220,10 +236,31 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       const op = frame?.op;
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
           !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-            'room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.control', 'session.commit', 'session.query'].includes(op) ||
+            'room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.control', 'session.commit', 'session.query',
+            'session.invoke','session.resolve','session.lookup'].includes(op) ||
           !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
         socket.close(1008, 'Invalid device request');
         return;
+      }
+      // One bounded response assembly per authenticated connection. Check
+      // the inner ID and opcode before dispatch through normal authorization.
+      if (op==='session.resolve' && frame.body.part!==undefined) {
+        const {part,final,chunk}=frame.body;
+        if (!announced || typeof chunk!=='string' || !chunk.length || typeof final!=='boolean' ||
+            (!resolving && part!==0) || (resolving && (resolving.id!==id || resolving.count!==part))) {
+          socket.close(1008,'Invalid result part'); return;
+        }
+        resolving ??= {id,count:0,bytes:0,chunks:[]};
+        resolving.bytes+=Buffer.byteLength(chunk);
+        if (++resolving.count>32 || resolving.bytes>800*1024) { socket.close(1009,'Result too large');return; }
+        resolving.chunks.push(chunk);
+        if (!final) return;
+        try { frame=JSON.parse(resolving.chunks.join('')); } catch { socket.close(1007,'Invalid result');return; }
+        resolving=undefined;
+        if (frame?.op!==op || frame.id!==id || !frame.body || typeof frame.body!=='object' ||
+            Array.isArray(frame.body) || frame.body.part!==undefined) {
+          socket.close(1008,'Mismatched result');return;
+        }
       }
       const execute = async () => {
         if (socket.readyState !== WebSocket.OPEN || sockets.get(route) !== socket) return;
@@ -304,7 +341,9 @@ function attachWebSocket(server, service, authorize = async () => null, options 
             errorCode:'HISTORY_RESPONSE_TOO_LARGE'
           } };
         }
-        if (binary) wire.respond(op,response);
+        if (binary && ['session.invoke','session.lookup'].includes(op) &&
+            Buffer.byteLength(JSON.stringify(response))>88*1024) wire.respond('room.sync',response);
+        else if (binary) wire.respond(op,response);
         else send(socket,response);
         if (op==='heartbeat' && result.statusCode===200) {
           if (frame.body.revision!==String(catalogRevision)) snapshot = undefined;
@@ -322,7 +361,7 @@ function attachWebSocket(server, service, authorize = async () => null, options 
       // deletion or friend operation fences all three. A burst of per-message
       // delivery ACKs must not block the user's next command or its result.
       // Each operation still authenticates independently in service.handle.
-      if (['send','session.submit','session.control','session.commit','session.query'].includes(op)) {
+      if (['send','session.submit','session.control','session.commit','session.query','session.invoke','session.resolve','session.lookup'].includes(op)) {
         live = live.then(execute).catch(failed);
       } else if (op === 'ack') {
         acknowledgements = acknowledgements.then(execute).catch(failed);

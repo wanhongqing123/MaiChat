@@ -196,6 +196,7 @@ struct MaiSessionSyncSocket::Runtime {
     void loop() {
         MaiThread::setCurrentName("mai-sync-ws");
         std::pair<std::string,std::string> selection;
+        auto actions=std::make_shared<MaiSessionActions>();
         unsigned fallback = 0;
         std::string dialAddress;
         while (true) {
@@ -231,7 +232,7 @@ struct MaiSessionSyncSocket::Runtime {
             bool opened = false;
             std::string failure;
             bool httpRejected = false;
-            endpoint->set_open_handler([this, &opened, &selection](websocketpp::connection_hdl handle) {
+            endpoint->set_open_handler([this, &opened, &selection, actions](websocketpp::connection_hdl handle) {
                 opened = true;
                 {
                     std::lock_guard<std::mutex> guard(mutex);
@@ -248,7 +249,7 @@ struct MaiSessionSyncSocket::Runtime {
                         });
                     replica = std::make_shared<MaiSessionReplica>(configuration.url,configuration.cachePath,
                         [framing](const std::string& bytes) { framing->write(bytes); },
-                        [this](const std::string& bytes) { notify(Event::Message,bytes); },framing);
+                        [this](const std::string& bytes) { notify(Event::Message,bytes); },framing,actions);
                     replica->restoreSelection(selection);
                     connected = true;
                 }
@@ -373,7 +374,12 @@ bool MaiSessionSyncSocket::updateBearer(std::string bearer) {
 }
 
 bool MaiSessionSyncSocket::send(std::string message) {
-    if (message.empty() || message.size() > 96 * 1024) return false;
+    // Only the local result adapter may exceed a single network frame.
+    if (message.empty() || message.size() > 800 * 1024) return false;
+    if (message.size()>96*1024) {
+        const auto frame=nlohmann::json::parse(message,nullptr,false);
+        if (!frame.is_object() || frame.value("op","")!="session.resolve") return false;
+    }
     const auto runtime = mRuntime;
     std::shared_ptr<Client> endpoint;
     std::shared_ptr<MaiSessionReplica> replica;

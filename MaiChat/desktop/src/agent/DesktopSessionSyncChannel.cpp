@@ -22,6 +22,7 @@ namespace {
 
 QString requestOperation(const QString& path, const QByteArray& method) {
     if (method == "POST" && (path == "session-sync/local.watch" || path == "session-sync/session.submit" || path == "session-sync/session.commit" ||
+                             path == "session-sync/session.invoke" || path == "session-sync/session.resolve" ||
                              path == "session-sync/session.query" || path == "session-sync/session.control"))
         return path.section('/', -1);
     if (method == "POST" && path == "session-sync/friend-session") return "friend-session";
@@ -246,7 +247,10 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
         }
     } else packets.append(bytes);
     if (packets.isEmpty() || rows.size() > 4096 || std::any_of(packets.cbegin(), packets.cend(),
-        [](const auto& packet) { return packet.isEmpty() || packet.size() > 96 * 1024; })) {
+        [&operation](const auto& packet) {
+            const int limit = operation == "session.resolve" ? 800 : 96;
+            return packet.isEmpty() || packet.size() > limit * 1024;
+        })) {
         completion({}, QStringLiteral("设备同步请求过大"));
         return;
     }

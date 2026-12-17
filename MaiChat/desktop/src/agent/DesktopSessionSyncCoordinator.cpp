@@ -142,10 +142,13 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     const auto friends = std::exchange(friendCommands_, {});
     for (const auto& command : friends)
         command.done({}, tr("设备连接中断，操作状态未知，请先查看会话记录"));
-    const auto pending = pendingLifecycle_;
-    pendingLifecycle_.clear();
-    for (const PendingLifecycle& command : pending)
+    // Keep typed callbacks through a transient disconnect. The shared
+    // worker queries by request ID, never replays a create/delete.
+    for (const auto& id : pendingLifecycle_.keys()) {
+        if (pendingLifecycle_.value(id).recoverable) continue;
+        const auto command = pendingLifecycle_.take(id);
         command.completion({}, QStringLiteral("设备连接中断，操作状态未知，请先查看会话列表"));
+    }
     // Loss of our own transport blocks commands, but is not evidence that
     // every other computer went offline. A new catalog replaces this marker.
     QJsonArray offline;
@@ -564,6 +567,18 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         retryIdByFingerprint_.insert(fingerprint, commandId);
         fingerprintByCommandId_.insert(commandId, fingerprint);
     }
+    const auto epoch = current["invoke_epoch"].toString();
+    if (!epoch.isEmpty()) {
+        if (session["invoke_epoch"] != epoch) {
+            completion({}, tr("原会话已更换，请重新选择"));
+            return;
+        }
+        requester_("session-sync/session.invoke","POST",
+                   {{"to_slot",slot},{"to_login_session_id",login},{"session_id",id},
+                    {"invoke_epoch",epoch},{"request_id",requestId.isEmpty() ? commandId : requestId},
+                    {"callback_id",commandId},{"operation",payload}},std::move(completion));
+        return;
+    }
     requester_(QStringLiteral("session-sync/send"), "POST",
                {{QStringLiteral("to_slot"), slot},
                 {QStringLiteral("to_login_session_id"), login},
@@ -587,18 +602,44 @@ void DesktopSessionSyncCoordinator::sendRemoteLifecycle(const QJsonObject& devic
         completion({}, QStringLiteral("不支持的会话操作"));
         return;
     }
-    const QString id = newId();
+    QString id = newId();
     const QString slot = current.value(QStringLiteral("device_slot")).toString();
     const QString login = current.value(QStringLiteral("login_session_id")).toString();
-    pendingLifecycle_.insert(id, {slot, login, std::move(completion)});
+    // A new room has no room epoch yet. For existing rooms bind the
+    // captured incarnation, including if deletion races the next catalog.
+    const auto target = payload["target_session_id"].toString();
+    const auto room = target.isEmpty() ? current : matchingRemote(slot,login,target);
+    const auto epoch = room["invoke_epoch"].toString();
+    const bool typed = !current["invoke_epoch"].toString().isEmpty();
+    if (typed && (epoch.isEmpty() || (device.contains("invoke_epoch") &&
+        device["invoke_epoch"] != current["invoke_epoch"] && device["invoke_epoch"] != epoch))) {
+        completion({}, tr("所属设备或原会话已更换"));
+        return;
+    }
+    if (typed) {
+        const auto identity = QJsonDocument(QJsonArray{slot,login,epoch,payload}).toJson(QJsonDocument::Compact);
+        const auto fingerprint = QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
+        id = retryIdByFingerprint_.value(fingerprint,id);
+        if (pendingLifecycle_.contains(id)) {
+            completion({},tr("此操作正在等待所属设备确认"));
+            return;
+        }
+        retryIdByFingerprint_.insert(fingerprint,id);
+        fingerprintByCommandId_.insert(id,fingerprint);
+    }
+    pendingLifecycle_.insert(id, {slot, login, std::move(completion), typed});
     QPointer<DesktopSessionSyncCoordinator> guard(this);
-    requester_(QStringLiteral("session-sync/send"), "POST",
-               {{QStringLiteral("to_slot"), slot},
-                {QStringLiteral("to_login_session_id"), login},
-                {QStringLiteral("client_message_id"), id},
-                {QStringLiteral("session_id"), QStringLiteral("session_lifecycle")},
-                {QStringLiteral("kind"), QStringLiteral("command")},
-                {QStringLiteral("payload"), payload}},
+    QJsonObject body{{"to_slot",slot},{"to_login_session_id",login},{"session_id","session_lifecycle"}};
+    if (typed) {
+        body.insert("request_id",id);
+        body.insert("invoke_epoch",epoch);
+        body.insert("operation",payload);
+    } else {
+        body.insert("client_message_id",id);
+        body.insert("kind","command");
+        body.insert("payload",payload);
+    }
+    requester_(typed ? "session-sync/session.invoke" : "session-sync/send", "POST",body,
                [guard, id](const QJsonObject&, const QString& error) {
                    if (!guard || error.isEmpty() || !guard->pendingLifecycle_.contains(id)) return;
                    const PendingLifecycle command = guard->pendingLifecycle_.take(id);
@@ -785,7 +826,7 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
@@ -981,7 +1022,12 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     const QString session = envelope.value(QStringLiteral("session_id")).toString();
     const QString fromSlot = envelope.value(QStringLiteral("from_slot")).toString();
     const QString fromLogin = envelope.value(QStringLiteral("from_login_session_id")).toString();
-    if (id <= 0 || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
+    const bool invoked = !envelope["invoke_epoch"].toString().isEmpty();
+    if ((id <= 0 && !(invoked && kind == "event")) || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
+    if (invoked && kind == "command") {
+        if (localLoginSession_.isEmpty() || envelope["to_login_session_id"] != localLoginSession_) return;
+        envelope.insert("_receipt_login",localLoginSession_);
+    }
     if (kind == "session.receipt") {
         const auto receipt = envelope["payload"].toObject();
         receiveSessionReceipt({{"to_slot",fromSlot}, {"to_login_session_id",fromLogin}, {"session_id",session},
@@ -1092,17 +1138,25 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
                     const PendingLifecycle command = it.value();
                     pendingLifecycle_.erase(it);
                     const QJsonObject result = payload.value(QStringLiteral("result")).toObject();
+                    if (!result["delivery_unknown"].toBool() && !result["unknown"].toBool()) {
+                        const auto key = fingerprintByCommandId_.take(commandId);
+                        if (!key.isEmpty()) retryIdByFingerprint_.remove(key);
+                    }
                     command.completion(
                         result, result.value(QStringLiteral("ok")).toBool()
                                     ? QString()
                                     : result.value(QStringLiteral("error")).toString(QStringLiteral("会话操作失败")));
                 }
             }
+        } else if (invoked) {
+            const auto remote = matchingRemote(fromSlot,fromLogin,session);
+            if (!remote.isEmpty() && remote["invoke_epoch"] == envelope["invoke_epoch"])
+                deliverRemoteResult(remote,kind,envelope["payload"].toObject());
         } else {
             handleRemoteChunk(envelope);
         }
     }
-    acknowledge(id);
+    if (id > 0) acknowledge(id);
 }
 
 void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope, QJsonObject result) {
@@ -1119,7 +1173,20 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
         {QStringLiteral("request_id"),
          envelope.value(QStringLiteral("payload")).toObject().value(QStringLiteral("requestId"))}};
     const bool maiim = !envelope["session_epoch"].toString().isEmpty();
-    if (maiim) {
+    const bool invoked = !envelope["invoke_epoch"].toString().isEmpty();
+    if (invoked) {
+        // The relay derives the recipient from the taken input. No arbitrary
+        // return address or payload transfer ID is accepted.
+        if (!result["ok"].isBool()) result.insert("ok", false);
+        if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > 792 * 1024)
+            result = {{"ok",false},{"errorCode","RESULT_TOO_LARGE"},{"error",tr("操作结果过大，请在所属设备查看")}};
+        requester_("session-sync/session.resolve","POST",
+                   {{"input_id",envelope["id"]},{"request_id",envelope["client_message_id"]},
+                    {"invoke_epoch",envelope["invoke_epoch"]},{"result",result}},
+                   [](const QJsonObject&,const QString&){});
+        if (session == "session_lifecycle") publishPresence();
+        else if (!codex_) scheduleSnapshot(session);
+    } else if (maiim) {
         // Only the host can attest to a canonical message ID. Do not copy
         // error strings, paths or any model data into a receipt.
         const int id = envelope["id"].toInt();
@@ -1155,7 +1222,7 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
                      QStringLiteral("event"), response);
         if (!codex_) scheduleSnapshot(session);
     }
-    if (!maiim) acknowledge(envelope.value(QStringLiteral("id")).toInt());
+    if (!maiim && !invoked) acknowledge(envelope.value(QStringLiteral("id")).toInt());
     if (isCurrentInput(envelope, inputCommandGeneration_)) {
         pendingInputEnvelopeIds_.remove(envelope.value(QStringLiteral("id")).toInt());
         auto& queue = inputCommands_[session];
@@ -1400,7 +1467,11 @@ void DesktopSessionSyncCoordinator::handleRemoteChunk(const QJsonObject& envelop
     if (actual != digest) return;
     const QJsonDocument document = QJsonDocument::fromJson(complete);
     if (!document.isObject()) return;
-    QJsonObject decoded = document.object();
+    deliverRemoteResult(remote,transfer.kind,document.object());
+}
+
+void DesktopSessionSyncCoordinator::deliverRemoteResult(const QJsonObject& remote, const QString& kind,
+                                                        QJsonObject decoded) {
     if (decoded.value(QStringLiteral("type")).toString() == QStringLiteral("command_result")) {
         const QString commandId = decoded.value(QStringLiteral("command_id")).toString();
         // A delayed legacy event cannot settle a typed control operation.
@@ -1411,7 +1482,7 @@ void DesktopSessionSyncCoordinator::handleRemoteChunk(const QJsonObject& envelop
         const QString request = inputRequestByCommandId_.take(commandId);
         if (!request.isEmpty()) decoded.insert(QStringLiteral("request_id"), request);
     }
-    if (payloadHandler_) payloadHandler_(remote, transfer.kind, decoded);
+    if (payloadHandler_) payloadHandler_(remote, kind, decoded);
 }
 
 void DesktopSessionSyncCoordinator::acknowledge(int id) {

@@ -476,7 +476,7 @@ void DesktopCodexSyncHost::publishPresence() {
     const auto epoch = sync_.publishEpoch_;
     QPointer<DesktopCodexSyncHost> guard(this);
     sync_.requester_("session-sync/presence", "POST",
-        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
+        {{"device_id", sync_.deviceId_}, {"name", sync_.deviceName_}, {"sessions", sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"maiim_controls",1}, {"maiim_actions",1}, {"friend_transport","websocket"}, {"friend_controls","codex"}},
         [guard, ids, sessions, epoch](const QJsonObject& response, const QString& error) {
             if (!guard || guard->sync_.publishEpoch_ != epoch) return;
             auto& self = *guard;
@@ -893,7 +893,8 @@ void DesktopCodexSyncHost::finish(const QString& id, const QJsonObject& result) 
     while (resultOrder_.size() > 512) results_.remove(resultOrder_.dequeue());
     // A submitted input can become official while the owner's socket is
     // reconnecting. Retain its minimal result only for the original login.
-    const bool pendingReceipt = !command.envelope["session_epoch"].toString().isEmpty() &&
+    const bool pendingReceipt = (!command.envelope["session_epoch"].toString().isEmpty() ||
+        !command.envelope["invoke_epoch"].toString().isEmpty()) &&
         !sync_.receiptLogin_.isEmpty() && command.envelope["_receipt_login"] == sync_.receiptLogin_;
     if (valid() && (pendingReceipt || (!command.login.isEmpty() && command.login == sync_.localLoginSession_)))
         sync_.respondToCommand(command.envelope, result);

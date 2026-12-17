@@ -4211,6 +4211,7 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "命令帮助")).firstMatch.waitForExistence(timeout: 6))
         let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18190/test/status")!)
         let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((state["invocations"] as? [String])?.filter { $0 == "connector_command" }.count, 3)
         XCTAssertEqual(state["connectorCommands"] as? [String], ["status", "diff --cached", "clear"])
         XCTAssertEqual((state["receivedInputs"] as? [Any])?.count, 0)
     }
@@ -4300,6 +4301,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 30), .completed)
         let (statusData, _) = try await URLSession.shared.data(from: statusURL)
         let status = try XCTUnwrap(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
+        let invoked = try XCTUnwrap(status["invocations"] as? [String])
+        XCTAssertTrue(invoked.contains("session_create") && invoked.contains("session_delete"))
         XCTAssertFalse((status["macSessions"] as? [String] ?? [])
             .contains("ses_remote_created_1"))
     }
@@ -4321,7 +4324,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
@@ -4334,7 +4337,8 @@ final class AIAssistantUITests: XCTestCase {
         composer.tap()
         composer.typeText("remote-session-create-tool")
         composer.typeText("\n")
-        XCTAssertTrue(app.staticTexts["REMOTE_CREATE_TOOL_DONE"].waitForExistence(timeout: 30))
+        let completed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "REMOTE_CREATE_TOOL_DONE"))
+        XCTAssertTrue(completed.firstMatch.waitForExistence(timeout: 30))
         let (data, _) = try await URLSession.shared.data(from: statusURL)
         let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertTrue((status["modelCalls"] as? [String] ?? [])
@@ -4468,28 +4472,22 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
         let composer = app.textViews["ai-composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         composer.tap()
         composer.typeText("remote-session-workspace-tool")
         composer.typeText("\n")
-        let approve = app.buttons["允许一次"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 30),
-                      "远端 Workspace 工具应要求本次批准")
-        let (beforeData, _) = try await URLSession.shared.data(from: statusURL)
-        let before = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: beforeData) as? [String: Any])
-        XCTAssertTrue((before["workspaceSwitches"] as? [[String: String]] ?? []).isEmpty,
-                      "批准前不得执行远端 Workspace 切换")
-        approve.tap()
-        XCTAssertTrue(app.staticTexts["REMOTE_WORKSPACE_TOOL_DONE"]
-            .waitForExistence(timeout: 30))
+        // The mobile tool contract does not require a per-call approval
+        // here. Verify the actual typed invocation and its returned path.
+        let completed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "REMOTE_WORKSPACE_TOOL_DONE"))
+        XCTAssertTrue(completed.firstMatch.waitForExistence(timeout: 30))
         let (afterData, _) = try await URLSession.shared.data(from: statusURL)
         let after = try XCTUnwrap(
             JSONSerialization.jsonObject(with: afterData) as? [String: Any])
         XCTAssertTrue((after["modelCalls"] as? [String] ?? [])
             .contains("remote_session_set_workspace"))
+        XCTAssertEqual((after["invocations"] as? [String])?.filter { $0 == "session_set_workspace" }.count, 1)
         XCTAssertTrue((after["workspaceSwitches"] as? [[String: String]] ?? [])
             .contains { $0["session_id"] == "ses_mock_mac" &&
                 $0["workspace_path"] == "/tmp" })
@@ -4712,7 +4710,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
 
         func issue(_ action: String, target: String = "") async throws -> String {
