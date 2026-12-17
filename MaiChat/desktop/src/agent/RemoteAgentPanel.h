@@ -1,7 +1,9 @@
 // 文件作用：桌面端显示同账号其他设备的 Session；所有执行请求都回到所属设备。
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
 #include <QWidget>
 #include "auth/DesktopVideoCircleAccess.h"
@@ -80,7 +82,9 @@ private:
     void sendAction(const QJsonObject& action, bool clearDraft, const QJsonObject& question = {});
     void sendPrompt(const QJsonObject& action, const QString& retryId = {});
     void removeOptimisticMessage(const QString& id);
-    void renderMessages();
+    void renderMessages(const QString& appendedRequest = {});
+    void renderRows(const QList<QJsonObject>& ordered, const QHash<QString, QString>& answerEchoes,
+                    const QSet<QString>& unconfirmedImages, bool appendOnly);
     void bindSharedMessageRow(const QString& itemId);
     void prepareVideoPlayback(const QString& itemId,
                               ConversationMessageView::VideoPlaybackCompletion completion);

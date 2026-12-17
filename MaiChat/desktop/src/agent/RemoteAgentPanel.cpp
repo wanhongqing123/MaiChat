@@ -528,6 +528,9 @@ struct RemoteAgentPanel::Runtime {
     QString imageAccount;
     QHash<QString, std::shared_ptr<ImageCancellation>> imageTransfers;
     QSet<QString> optimisticMessages;
+    // Local sends have no owner timestamp until the corresponding published
+    // row arrives. Preserve submission order even if receipts arrive backwards.
+    QStringList localTail;
     // Only this panel's durable draft may supply a local path. Incoming JSON
     // cannot request access to a file on the viewer's computer.
     QHash<QString, QStringList> localImages;
@@ -1837,8 +1840,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         renderRequests({});
         runtime_->rendered.clear();
         runtime_->messageRows.clear();
-    runtime_->toolRunExpanded.clear();
+        runtime_->toolRunExpanded.clear();
         runtime_->optimisticMessages.clear();
+        runtime_->localTail.clear();
         runtime_->localImages.clear();
         runtime_->uploadedImages.clear();
         runtime_->view->clear();
@@ -1910,6 +1914,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
     if (previous != next) updateContextUsage();
     invalidateReplacedModelOwner(remote);
     runtime_->owners.insert(next, remote);
+    // Restoring the view must not make existing local prompts wait for a
+    // history round trip. Render only the newly selected room's outbox.
+    if ((previous != next || cleared) && !runtime_->outbox.isEmpty()) renderMessages();
     dispatchQueued();
     updateControls();
     refreshTaskEntry();
@@ -1918,8 +1925,8 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         return;
     }
     // The device indicator and disabled Send button already show availability.
-    showStatus(remote.value(QStringLiteral("online")).toBool() ? QStringLiteral("正在读取所属设备的会话…")
-                                                               : QString());
+    showStatus(runtime_->messages.isEmpty() && remote.value(QStringLiteral("online")).toBool()
+                   ? QStringLiteral("正在读取所属设备的会话…") : QString());
     requestHistory({}, kRemoteHistoryPageSize);
     requestSessionModel();
 }
@@ -2226,12 +2233,17 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
         return;
     }
     if (isAnswer) runtime_->reserveQuestion(key + QLatin1Char('|') + action.value(QStringLiteral("id")).toString());
-    // renderMessages reconstructs the same row from the saved outbox after a restart.
+    // A new durable send supersedes an old notice immediately. A later
+    // transport callback must not clear errors from the next operation.
+    if (!runtime_->status->text().isEmpty()) showStatus({});
     runtime_->editor->clear();
     if (!isAnswer) clearReply();
     if (!isAnswer) runtime_->attachments.clear();
     refreshAttachments();
-    renderMessages();
+    // A new prompt cannot change existing groups. Mount just its local rows
+    // before dispatch. An answer instead belongs inside its original question.
+    ++runtime_->historyScrollRevision;
+    renderMessages(isAnswer ? QString() : requestId);
     runtime_->view->scrollToBottom();
     dispatchQueued();
     updateControls();
@@ -2298,11 +2310,10 @@ void RemoteAgentPanel::dispatchQueued(const QString& requestedOwner) {
                 guard->persistOutbox();
                 break;
             }
-            if (sessionKey(current) == sessionKey(guard->runtime_->session)) {
-                if (!guard->runtime_->localImages.contains("msg_z_pending_" + requestId))
-                    guard->showStatus(QStringLiteral("已发出，等待所属设备接收"));
+            // Forwarding is silent. In particular a late ACK must not
+            // overwrite a newer error or change the height of the composer.
+            if (sessionKey(current) == sessionKey(guard->runtime_->session))
                 guard->updateControls();
-            }
             guard->dispatchQueued(sessionKey(current));
         });
         const int timeout =
@@ -2393,6 +2404,11 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                 QJsonObject message = runtime_->messages.value(optimisticId);
                 if (!isAnswer && !canonical.isEmpty()) {
                     const auto local = runtime_->localImages.take(optimisticId);
+                    // A receipt may give us the final ID before its owner row.
+                    // Keep its position until the authoritative timestamp arrives.
+                    const auto index = runtime_->localTail.indexOf(optimisticId);
+                    if (index >= 0 && !runtime_->messages.contains(canonical))
+                        runtime_->localTail[index] = canonical;
                     removeOptimisticMessage(optimisticId);
                     if (!runtime_->messages.contains(canonical)) {
                         if (!local.isEmpty()) runtime_->localImages.insert(canonical, local);
@@ -2442,7 +2458,6 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                 recoverQueuedDraft();
             updateThinking();
             updateControls();
-            if (accepted) showStatus({});
         }
         dispatchQueued(key);
         return;
@@ -2520,8 +2535,10 @@ void RemoteAgentPanel::removeOptimisticMessage(const QString& id) {
     if (id.isEmpty()) return;
     runtime_->localImages.remove(id);
     runtime_->optimisticMessages.remove(id);
+    runtime_->localTail.removeAll(id);
     runtime_->messages.remove(id);
     runtime_->rendered.remove(id);
+    if (const auto row = runtime_->messageRows.take(id).row) row->hide();
     runtime_->view->removeItem(id);
 }
 
@@ -2615,6 +2632,7 @@ void RemoteAgentPanel::sendPrompt(const QJsonObject&, const QString& retryId) {
         entry.insert(QStringLiteral("state"), QStringLiteral("queued"));
         runtime_->outbox[i] = entry;
         if (!persistOutbox()) return;
+        if (!runtime_->status->text().isEmpty()) showStatus({});
         dispatchQueued();
         renderMessages();
         updateControls();
@@ -2817,6 +2835,7 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
                 runtime_->retainWindowUpdate(id, message);
             else {
                 runtime_->localImages.remove(id);
+                runtime_->localTail.removeAll(id);
                 runtime_->messages.insert(id, message);
                 runtime_->windowUpdates.remove(id);
                 runtime_->windowUpdateOrder.removeAll(id);
@@ -2874,7 +2893,7 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
     if (!runtime_->pendingCommand && !modelFailure) showStatus({});
 }
 
-void RemoteAgentPanel::renderMessages() {
+void RemoteAgentPanel::renderMessages(const QString& appendedRequest) {
     QSet<QString> unconfirmedImages;
     QHash<QString, QString> optimisticByAttachment;
     for (const QJsonValue& value : runtime_->outbox) {
@@ -2886,6 +2905,7 @@ void RemoteAgentPanel::renderMessages() {
             continue;
         const QString state = entry.value(QStringLiteral("state")).toString();
         const QString request = entry.value(QStringLiteral("requestId")).toString();
+        if (!appendedRequest.isEmpty() && request != appendedRequest) continue;
         const QString optimistic = QStringLiteral("msg_z_pending_%1").arg(request);
         const auto action = entry["action"].toObject();
         const auto files = entry.contains("draftFiles") ? entry["draftFiles"].toArray() : action["local_files"].toArray();
@@ -2920,19 +2940,12 @@ void RemoteAgentPanel::renderMessages() {
         QJsonObject message{{"id", optimistic}, {"role", "user"}, {"created", entry["created"]}, {"parts", parts}};
         runtime_->messages.insert(optimistic, message);
         runtime_->optimisticMessages.insert(optimistic);
+        if (!runtime_->localTail.contains(optimistic)) runtime_->localTail.append(optimistic);
+        if (!appendedRequest.isEmpty()) {
+            renderRows({message}, {}, unconfirmedImages, true);
+            return;
+        }
     }
-    struct Segment {
-        QString id;
-        QString text;
-        MarkdownView::Style style;
-        QJsonArray tools;
-        QJsonObject image;
-        QString sourceMessageId;
-        QJsonObject source;
-        QStringList partIds;
-        QString logicalId;
-        bool ordinary = false;
-    };
     const QString ownerKey = sessionKey(runtime_->session);
     QMap<QString, QJsonObject> displayed = runtime_->messages;
     const double cutoff = runtime_->messages.value(runtime_->oldest).value(QStringLiteral("created")).toDouble();
@@ -3026,7 +3039,34 @@ void RemoteAgentPanel::renderMessages() {
         }
         for (const auto& key : superseded) displayed.remove(key);
     }
-    const QList<QJsonObject> ordered = questionDisplayTimeline(displayed);
+    // Pending rows are scoped to this page and local clock. Never sort
+    // them into the owner's history or infer identity from the message text.
+    QList<QJsonObject> tail;
+    for (const auto& id : std::as_const(runtime_->localTail)) {
+        const auto row = displayed.take(id);
+        if (!row.isEmpty()) tail.append(row);
+    }
+    auto ordered = questionDisplayTimeline(displayed);
+    ordered.append(tail);
+    renderRows(ordered, answerEchoes, unconfirmedImages, false);
+}
+
+void RemoteAgentPanel::renderRows(const QList<QJsonObject>& ordered,
+                                  const QHash<QString, QString>& answerEchoes,
+                                  const QSet<QString>& unconfirmedImages, bool appendOnly) {
+    const QString ownerKey = sessionKey(runtime_->session);
+    struct Segment {
+        QString id;
+        QString text;
+        MarkdownView::Style style;
+        QJsonArray tools;
+        QJsonObject image;
+        QString sourceMessageId;
+        QJsonObject source;
+        QStringList partIds;
+        QString logicalId;
+        bool ordinary = false;
+    };
     QVector<Segment> segments;
     QSet<QString> renderedQuestions;
     for (const QJsonObject& message : ordered) {
@@ -3245,20 +3285,22 @@ void RemoteAgentPanel::renderMessages() {
         flush();
     }
     const bool followedLatest = runtime_->view->isAtBottom();
-    QSet<QString> wanted;
-    for (const Segment& segment : segments) wanted.insert(segment.id);
     runtime_->view->beginBatchUpdates();
-    for (const QString& old : runtime_->rendered.keys()) {
-        if (wanted.contains(old)) continue;
-        // MarkdownView defers widget destruction. A merged/split group must
-        // stop painting and receiving input during this update immediately.
-        if (const auto row = runtime_->messageRows.value(old).row)
-            if (const auto transfer =
-                    runtime_->imageTransfers.take(row->property("imageIdentity").toString()))
-                transfer->cancel();
-        if (const auto binding = runtime_->messageRows.take(old); binding.row) binding.row->hide();
-        runtime_->view->removeItem(old);
-        runtime_->rendered.remove(old);
+    if (!appendOnly) {
+        QSet<QString> wanted;
+        for (const Segment& segment : segments) wanted.insert(segment.id);
+        for (const QString& old : runtime_->rendered.keys()) {
+            if (wanted.contains(old)) continue;
+            // MarkdownView defers widget destruction. A merged/split group must
+            // stop painting and receiving input during this update immediately.
+            if (const auto row = runtime_->messageRows.value(old).row)
+                if (const auto transfer =
+                        runtime_->imageTransfers.take(row->property("imageIdentity").toString()))
+                    transfer->cancel();
+            if (const auto binding = runtime_->messageRows.take(old); binding.row) binding.row->hide();
+            runtime_->view->removeItem(old);
+            runtime_->rendered.remove(old);
+        }
     }
     for (const Segment& segment : segments) {
         {
@@ -3412,6 +3454,7 @@ void RemoteAgentPanel::renderMessages() {
                     : QString());
         }
     runtime_->view->endBatchUpdates();
+    if (appendOnly) return;  // The sender scrolls once, after the new row is mounted.
     const auto refresh = runtime_->toolRefresh;
     runtime_->toolRefresh.clear();
     for (const QString& key : refresh)

@@ -2,6 +2,7 @@
 // 图片接收；不读写系统剪贴板或调用供应商。
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -17,6 +18,8 @@
 #include <QtTest>
 
 #include "agent/RemoteAgentPanel.h"
+#include "markdown/MarkdownLabel.h"
+#include "markdown/MarkdownView.h"
 
 namespace {
 QJsonObject owner() {
@@ -72,6 +75,9 @@ void setup(RemoteAgentPanel &panel, QJsonObject &sent) {
 class RemoteComposerAttachmentTest : public QObject {
   Q_OBJECT
 private slots:
+  void textAppearsBeforeRelayAndOwnerReceipt_data();
+  void textAppearsBeforeRelayAndOwnerReceipt();
+  void pendingTextOrderSurvivesRefreshAndLateAcks();
   void emptyComposerAndOfflineDraftStayQuiet();
   void receivesImageMimeAndSendsWithoutText();
   void outgoingImageUsesLocalPreviewUntilReceipt();
@@ -81,6 +87,179 @@ private slots:
   void clearedImagesDoNotReappear();
   void droppedFilesRespectAttachmentLimit();
 };
+
+namespace {
+// Measure the first visible body paint, not just insertion into the layout.
+// The test keeps both network callbacks blocked until this has happened.
+struct FirstPromptPaint final : QObject {
+  QElapsedTimer timer;
+  qint64 elapsed = -1;
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (elapsed < 0 && event->type() == QEvent::Paint) {
+      auto *body = qobject_cast<MarkdownLabel *>(object);
+      if (body && body->markdown() == "Immediate text") elapsed = timer.elapsed();
+    }
+    return false;
+  }
+};
+} // namespace
+
+void RemoteComposerAttachmentTest::textAppearsBeforeRelayAndOwnerReceipt_data() {
+  QTest::addColumn<int>("count");
+  QTest::addColumn<int>("ahead");
+  QTest::newRow("short") << 8 << 0;
+  QTest::newRow("long") << 300 << 0;
+  QTest::newRow("owner-clock-ahead") << 12 << 60000;
+}
+
+void RemoteComposerAttachmentTest::textAppearsBeforeRelayAndOwnerReceipt() {
+  QFETCH(int, count);
+  QFETCH(int, ahead);
+  QTemporaryDir data;
+  QVERIFY(data.isValid());
+  QJsonObject sent;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  auto *status = panel.findChild<QLabel *>("remoteAgentStatus");
+  auto *view = panel.findChild<MarkdownView *>();
+  QVERIFY(editor && status && view);
+  QJsonArray history;
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  for (int i = 0; i < count; ++i) {
+    const auto id = QString("cx%1").arg(count - i, 6, 10, QChar('0'));
+    history.append(QJsonObject{{"id", id}, {"role", "assistant"},
+      {"created", now + ahead - 50 * i},
+      {"parts", QJsonArray{QJsonObject{{"id", id}, {"kind", "text"},
+          {"text", "Earlier reply " + id}}}}});
+  }
+  panel.receivePayload(owner(), "event", {{"ok", true}, {"messages", history}});
+  QCOMPARE(view->orderedWidgets().size(), count);
+  RemoteAgentPanel::Completion relay;
+  panel.setCommandHandler([&](const QJsonObject &, const QJsonObject &request,
+                              RemoteAgentPanel::Completion done) {
+    if (request["action"] != "prompt") return done({});
+    sent = request;
+    relay = std::move(done);
+  });
+  QTest::qWait(80);
+  editor->setPlainText("Immediate text");
+  FirstPromptPaint paint;
+  paint.timer.start();
+  qApp->installEventFilter(&paint);
+  QTest::keyClick(editor, Qt::Key_Return);
+  const auto keyTime = paint.timer.elapsed();
+  QVERIFY(relay);
+  QVERIFY(editor->toPlainText().isEmpty());
+  const auto id = "msg_z_pending_" + sent["requestId"].toString();
+  QVERIFY(view->contains(id));
+  QTRY_VERIFY_WITH_TIMEOUT(paint.elapsed >= 0, 1000);
+  qApp->removeEventFilter(&paint);
+  const auto widgets = view->orderedWidgets();
+  QVERIFY(!widgets.isEmpty());
+  auto *tail = widgets.last();
+  qInfo() << "Return ms" << keyTime << "first paint ms" << paint.elapsed;
+  const auto capture = qEnvironmentVariable("MAICHAT_FAST_TEXT_SHOT");
+  if (!capture.isEmpty()) QVERIFY(panel.grab().save(capture + QTest::currentDataTag() + ".png"));
+  QCOMPARE(tail->property("sourceItemId").toString(), id);
+  QVERIFY(tail->isVisible() && tail->geometry().intersects(view->viewport()->rect()));
+  auto *body = tail->findChild<MarkdownLabel *>("messageMarkdownView");
+  QVERIFY(body && body->markdown() == "Immediate text");
+  editor->setPlainText("Keep this draft");
+  relay({});
+  QVERIFY(!status->isVisible());
+  QVERIFY(view->contains(id));
+  panel.receivePayload(owner(), "event", {{"type", "command_result"},
+      {"request_id", sent["requestId"]}, {"result", QJsonObject{{"ok", true},
+        {"user_message_id", "cx999999"}}}});
+  QVERIFY(view->contains("cx999999"));
+  // The canonical ID may arrive without an owner timestamp.
+  QVERIFY(view->orderedWidgets().size() > count);
+  QCOMPARE(view->orderedWidgets().at(count)->property("sourceItemId").toString(), QString("cx999999"));
+  QVERIFY(!view->contains(id));
+  QCOMPARE(editor->toPlainText(), QString("Keep this draft"));
+}
+
+// Two equal messages must survive reversed owner receipts without matching on
+// text. Neither a live refresh nor a late relay ACK may displace the next draft.
+void RemoteComposerAttachmentTest::pendingTextOrderSurvivesRefreshAndLateAcks() {
+  QTemporaryDir data;
+  QVERIFY(data.isValid());
+  QJsonObject sent;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  auto *status = panel.findChild<QLabel *>("remoteAgentStatus");
+  auto *view = panel.findChild<MarkdownView *>();
+  QVERIFY(editor && status && view);
+  QList<QString> requests;
+  QList<RemoteAgentPanel::Completion> relays;
+  panel.setCommandHandler([&](const QJsonObject &, const QJsonObject &request,
+                              RemoteAgentPanel::Completion done) {
+    if (request["action"] != "prompt") return done({});
+    requests.append(request["requestId"].toString());
+    relays.append(std::move(done));
+  });
+  const auto rowIds = [&] {
+    QStringList ids;
+    for (auto *row : view->orderedWidgets()) {
+      const auto id = row->property("sourceItemId").toString();
+      if (!id.isEmpty()) ids.append(id);
+    }
+    return ids;
+  };
+  const auto now = QDateTime::currentMSecsSinceEpoch() + 60000;
+  const auto publish = [&](const QString &id, const QString &role, qint64 time) {
+    const QJsonObject message{{"id", id}, {"created", time}, {"role", role},
+      {"parts", QJsonArray{QJsonObject{{"kind", "text"}, {"text", "Same"}}}}};
+    panel.receivePayload(owner(), "event", {{"ok", true}, {"messages", QJsonArray{message}}});
+  };
+  const auto accept = [&](int index, const QString &id) {
+    panel.receivePayload(owner(), "event", {{"type", "command_result"},
+        {"request_id", requests.at(index)}, {"result", QJsonObject{
+        {"ok", true}, {"user_message_id", id}}}});
+  };
+  publish("cx01", "assistant", now);
+  for (int i = 0; i != 2; ++i) {
+    editor->setPlainText("Same");
+    QTest::keyClick(editor, Qt::Key_Return);
+  }
+  QCOMPARE(requests.size(), 1);
+  const auto initial = rowIds();
+  QCOMPARE(initial.size(), 3);
+  QCOMPARE(initial.first(), QString("cx01"));
+  QCOMPARE(initial[1], "msg_z_pending_" + requests.first());
+  editor->setPlainText("Do not replace");
+  publish("cx01", "assistant", now);
+  QCOMPARE(rowIds(), initial);
+  auto other = owner();
+  other["id"] = "another-session";
+  // Hold history too. The original two rows must be restored locally.
+  panel.setHistoryHandler([](const QJsonObject &, const QString &, int,
+                             RemoteAgentPanel::Completion) {});
+  panel.openSession(other);
+  QVERIFY(rowIds().isEmpty());
+  panel.openSession(owner());
+  QCOMPARE(rowIds(), initial.mid(1));
+  QVERIFY(!status->isVisible());
+  publish("cx01", "assistant", now);
+  QCOMPARE(rowIds(), initial);
+  auto forwarded = relays.takeFirst();
+  forwarded({});
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(initial[2], "msg_z_pending_" + requests.last());
+  accept(1, "cx03");
+  QCOMPARE(rowIds(), QStringList({"cx01", initial[1], "cx03"}));
+  accept(0, "cx02");
+  relays.takeFirst()({});
+  QVERIFY(!status->isVisible());
+  QCOMPARE(rowIds(), QStringList({"cx01", "cx02", "cx03"}));
+  publish("cx02", "user", now + 1);
+  publish("cx03", "user", now + 2);
+  publish("cx04", "assistant", now + 3);
+  QCOMPARE(rowIds(), QStringList({"cx01", "cx02", "cx03", "cx04"}));
+  QCOMPARE(editor->toPlainText(), QString("Do not replace"));
+}
 
 void RemoteComposerAttachmentTest::outgoingImageUsesLocalPreviewUntilReceipt() {
   QTemporaryDir data;
