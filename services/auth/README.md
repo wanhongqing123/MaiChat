@@ -356,12 +356,16 @@ iOS 和 Qt 桌面端均可发送和接收原生会话的普通短文本。复用
 WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普通聊天和好友仍由腾讯 IM 负责。
 所属设备通过 `presence.maiim_version=1` 登记接收能力，服务为原生会话分配 `session_epoch`。
 同一安装和登录重连保持代次。换登录、换安装、撤销能力、目录移除或删除后重建都会终止旧绑定。
-目录里没有代次的设备、外部连接器、引用、附件和控制操作继续使用原路径。
+所属端同时声明 `maiim_parts=1` 时，目录公开同名能力。查看端可在同一个请求中附带
+`quoteMessageId` 和一到十个有序 `attachments`，每项仅含一个小写 UUID 格式的 `attachment_id`。
+无正文的图片允许空字符串。上传和授权下载沿用原有附件服务，发送前保存原引用，
+不转发本地文件名、路径、下载地址或媒体字节。规范化指纹包含引用和顺序。
+目录里没有代次的设备、未声明能力的附件目标、外部连接器和控制操作继续使用原路径。
 已经选定新协议的输入不能在失败时降级重发。
 
 | 步骤 | 必填字段和语义 |
 |---|---|
-| 查看端提交 `session.submit` | 目标四元组 `to_slot, to_login_session_id, session_id, session_epoch`，另加 `request_id, text`。正文非空，UTF-8 最多 16 KiB。写入和预留回执位在同一事务中完成，返回 `accepted` |
+| 查看端提交 `session.submit` | 目标四元组 `to_slot, to_login_session_id, session_id, session_epoch`，另加 `request_id, text`。纯文本正文非空，UTF-8 最多 16 KiB。写入和预留回执位在同一事务中完成，返回 `accepted` |
 | 所属端收到 `session.input` | 收件箱提供 `id, from_slot, from_login_session_id, to_login_session_id, session_id, session_epoch`。正文仅有 `request_id, text`，禁止按可执行命令解析附加字段 |
 | 所属端提交 `session.commit` | 原信封 ID 作为 `input_id`，带原发起槽位及登录、会话 ID、代次、请求号和 `result`。成功要求 `ok=true` 和正式 `user_message_id`，可带 `turnId`。失败用 `ok=false`，结果不确定时附 `delivery_unknown=true` |
 | 查看端收到 `session.receipt` | 直接携带 `request_id, session_epoch, state, result`。无需分片。只有 `received` 且有正式编号才代表宿主已接收。模型任务单独更新。查看端处理后用 `ack` 释放回执位 |
@@ -369,7 +373,7 @@ WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普�
 
 服务从登录态取得账号、槽位和登录编号。相同请求再次提交只返回原状态，换内容或目标返回
 409。回执结果和通知与原输入签收一并提交。普通 `ack` 无法签收新输入。
-输入和通知各有 10 分钟有效期，未签收的通知可重投。正式收据与去重记录自提交保留
+普通输入和通知各有 10 分钟有效期，带附件输入有效期为 2 小时，未签收的通知可重投。正式收据与去重记录自提交保留
 30 天，期间按请求清理。撤销时移除待投递正文及可读结果，保留去重标记。宿主首次
 取件之后崩溃且未提交结果时，查看端应核对历史，服务不自行重新执行。
 
@@ -379,10 +383,52 @@ iOS 收件时，服务从已鉴权的收件人登录填写 `to_login_session_id`
 不重放输入。回执在手机内存中最多重试 10 分钟，切换登录、撤销能力或关闭同步时清除。
 操作系统终止进程后不能依赖这份内存状态。该功能要求所属设备的 App 能运行和收发消息。
 
-配置与发布沿用 Session Sync 服务。部署须带上 `maiim-session.js`，启动时新增
-`sync_sessions.receipt_epoch` 和 `maiim_session_receipts` 及索引。先升级服务再升级宿主和查看端。
+配置与发布沿用 Session Sync 服务。部署须同时携带 `maiim-session.js`、`maiim-history.js` 和
+`maiim-wire.js`。启动时按需增加 `sync_sessions.receipt_epoch`、`input_parts`、
+`maiim_session_receipts` 及 `maiim_room_changes`。删号工具一并清理新表。先升级服务再升级宿主和查看端。
 回滚先停新提交，等待未结算输入处理完毕，再回退程序。旧程序不能处理新类型的信封。
 本阶段未改动线上服务。
+
+### 增量同步和本地缓存
+
+首个完整 `presence` 通过文本 WSS 协商 `maiim_sync=1`。新客户端仅在成功响应确认后启用以下能力。
+普通会话和外部连接器仍使用各自的授权路径。可在服务进程配置 `MAIIM_INCREMENTAL=0` 关闭增量同步，
+或配置 `MAIIM_BINARY=0` 只关闭二进制传输。重启后客户端重新协商。两个开关均不关闭已接纳输入的收据查询。
+
+- 首次目录按需分页，`catalog.delta` 包含当前连接的基线、版本、更新的行、删除键和设备列表。
+  目录键由槽位和会话 ID 组成，行中包含所属登录、代次、`change_seq` 和待处理提示 `attention`。
+  目录未变时客户端发送 `heartbeat` 续租。版本不一致时重新发送完整目录，重连不继承旧目录版本。
+- 同一发布事务更新唯一的历史表和最近 512 个变更引用。空 ID 表示状态变化。显式删除由所属设备的
+  `publish` 携带本代 `session_epoch` 和 `removed_ids`。未出现在某一页的行保留。旧格式的写入也更新索引。
+- 新观察端对有代次的房间不再接收逐设备正文分片。共用 C++ 层根据当前关注的房间拉取 `room.sync`。
+  请求带 `owner_slot, owner_login, session_id, session_epoch`。首次或翻页带 `limit`（最多 8）和可选
+  `before`。返回 `page` 及显式 `next_before`，空串表示末页。增量带十进制字符串 `after`。
+  无变化返回 `unchanged`。连续变更按最终对象合并为 `delta`，带 `deleted` 和新的 `change_seq`。
+  越界、缺口或更新超过 8 个不同对象时返回 `reset` 和最新页。客户端翻页不得推进最近页游标。
+- 最近 64 个窗口各缓存 8 条，正文、状态和连续游标同一 SQLite 行提交。首次鉴权目录决定可读取的窗口，
+  服务地址、登录、房间和代次共同区分缓存。撤销后清理旧窗口。历史缓存仅放在应用缓存目录，
+  不包含模型请求、身份凭据或发送队列。目录仍需联网获取，未承诺离线冷启动读取。
+  `local.watch` 是平台到本地同步线程的可见性通知，绝不发送到服务端。
+
+### 二进制分帧和接入节点
+
+客户端在上述协商中另行请求 `maiim_wire=1`。首帧保持文本格式。每个二进制帧头按网络字节序依次为
+版本 1（1 字节）、类别（1 字节）、操作（2 字节）、后续字节数（4 字节）。
+操作 1 到 5 分别对应提交、确认、查询、房间同步和心跳。类别 1 和 2 是 UTF-8 JSON 请求和结果。
+类别 3 和 4 表示历史片和最后片，头后 4 字节为本连接的片序号，之后是原响应的连续字节。
+类别 5 仅带同一序号。完整响应最多 1 MiB，收到匹配确认才发下一片。起始 3 KiB，按反馈在
+1 至 32 KiB 之间调整。其他通道沿用文本，未协商、长度或序号错误时终止连接。
+
+主节点 A 是唯一写入者。可选节点 B 以 `node maiim-edge.js` 启动，仅绑定回环接口（默认 9103），
+外层须提供 WSS。配置 `MAIIM_PRIMARY_WSS` 为 A 的专用 WSS 地址，路径固定为 `/v1/session-sync/ws`。
+`MAIIM_PRIMARY_CA`、`MAIIM_EDGE_CERT`、`MAIIM_EDGE_KEY` 只接受文件路径。A 的上游入口必须验证节点证书。
+B 等待 A 验证用户并建立连接，再完成客户端握手。B 没有数据库，不重放断线请求。切换入口交由部署路由，
+需先确认原写入者已隔离。不能把两个独立写入库放在负载均衡后。
+
+在 A 上用 `node maiim-backup.js "$SOURCE" "$NEW_SNAPSHOT"` 生成新文件并检查完整性。
+恢复时用同一命令把已验证的快照复制到另一个不存在的路径，隔离旧写入者后再切换配置。
+禁止覆盖活动数据库。备份须按线上数据保护要求独立保管。回环演练与实验入口见
+[验收记录](../../docs/diagnostics/2026-12-18-maiim-session-sync.md)。
 
 ### 其余远端操作
 
