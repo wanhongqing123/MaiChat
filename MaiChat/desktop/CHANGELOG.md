@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [6.0.10] - 2026-12-17
+
+### Windows x64 和 macOS Apple Silicon
+
+- 修复电脑重启或重新连接 Codex 后，从手机首次查询旧会话的 `/status` 可能缺少 `Limits`、协作模式和上下文用量的问题。查询会先恢复对应会话，无需在电脑上手动点开，也不会发送新任务。
+- 将 Codex 连接器的「操作权限」移到会话右上角的「更多」菜单。手动输入 `/permissions` 仍可打开同一个设置面板。
+
 ## [6.0.9] - 2026-12-17
 
 ### Windows x64 和 macOS Apple Silicon
