@@ -23,7 +23,43 @@ bool same(const MaiConversationScope& a, const MaiConversationScope& b) {
     return a.generation == b.generation && a.identity.backendId == b.identity.backendId &&
            a.identity.accountId == b.identity.accountId && a.identity.conversationId == b.identity.conversationId;
 }
+// This is a private display projection only. Leave model input and the
+// server's attachment_id publication unchanged. Match only imported images,
+// never arbitrary Markdown paths, generated answers or ordinary files.
+void restoreImages(MaiConversationMessage& message, const MaiConversationScope& scope,
+                   const QString& workspace, QHash<QString, QString>& paths) {
+    if (workspace.isEmpty() || message.role != MaiConversationRole::User || message.parts.size() != 1 ||
+        message.parts.front().kind != MaiConversationPartKind::Text ||
+        message.parts.front().text.find(".maichat/session-attachments/") == std::string::npos) return;
+    auto& body = message.parts.front();
+    const QString prefix = QStringLiteral("[附件] .maichat/session-attachments/");
+    auto lines = text(body.text).split('\n');
+    std::vector<MaiConversationPart> images;
+    // The sender appends at most ten references after the optional caption.
+    for (int i = lines.size() - 1, remaining = 10; i >= 0 && remaining-- > 0; --i) {
+        if (!lines[i].startsWith(prefix)) break;
+        const auto item = DesktopSessionAttachments::importedImage(text(scope.identity.accountId),
+            text(scope.identity.conversationId), workspace, lines[i].mid(prefix.size()));
+        if (item.path.isEmpty()) continue;
+        const auto id = item.metadata["attachment_id"].toString();
+        paths.insert(id, item.path);
+        MaiConversationPart part;
+        part.kind = MaiConversationPartKind::Image;
+        part.id = part.attachmentId = id.toStdString();
+        images.push_back(std::move(part));
+        lines.removeAt(i);
+    }
+    if (images.empty()) return;
+    body.text = lines.join('\n').toStdString();
+    if (body.text.empty()) message.parts.clear();
+    for (auto it = images.rbegin(); it != images.rend(); ++it) message.parts.push_back(std::move(*it));
+}
 }  // namespace
+
+QString DesktopCodexConversationSource::preparedImagePath(const std::string& id) const {
+    return preparedImages_.value(text(id));
+}
+
 DesktopCodexConversationSource::DesktopCodexConversationSource(DesktopCodexRuntime& runtime, std::string account,
                                                                std::string nativeThread, QObject* parent)
     : QObject(parent), runtime_(&runtime), account_(std::move(account)), thread_(std::move(nativeThread)) {
@@ -104,6 +140,7 @@ void DesktopCodexConversationSource::requestLiveControls() {
 void DesktopCodexConversationSource::close() {
     tasksChanged_ = {};
     imageRequest_.clear();
+    preparedImages_.clear();
     Q_ASSERT(thread() == QThread::currentThread());
     ++activation_;
     handler_ = {};
@@ -318,13 +355,16 @@ void DesktopCodexConversationSource::parseNext() {
     auto batch = takeCodexBatch(pending_, pendingBytes_);
     const auto scope = scope_;
     const auto activation = activation_;
+    const auto workspace = workspace_ ? workspace_() : QString();
+    const auto paths = std::make_shared<QHash<QString, QString>>();
     auto* watcher = new QFutureWatcher<std::vector<MaiConversationEvent>>(this);
     connect(watcher, &QFutureWatcher<std::vector<MaiConversationEvent>>::finished, this,
-            [this, watcher, scope, activation] {
+            [this, watcher, scope, activation, paths] {
                 const auto events = watcher->future().takeResult();
                 watcher->deleteLater();
                 parsing_ = false;
                 if (activation == activation_ && same(scope, scope_) && handler_) {
+                    preparedImages_.insert(*paths);
                     QPointer<DesktopCodexConversationSource> guard(this);
                     for (const auto& event : events) {
                         if (const auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
@@ -375,7 +415,7 @@ void DesktopCodexConversationSource::parseNext() {
                 }
                 parseNext();
             });
-    watcher->setFuture(QtConcurrent::run([batch = std::move(batch), scope] {
+    watcher->setFuture(QtConcurrent::run([batch = std::move(batch), scope, workspace, paths] {
         std::vector<MaiConversationEvent> events;
         for (const auto& bytes : batch) {
             auto projected = maiProjectCodexConversationEvent(scope,
@@ -384,6 +424,13 @@ void DesktopCodexConversationSource::parseNext() {
                 // A passive history read reports only to the sync owner.
                 if (const auto* failure = std::get_if<MaiConversationFailure>(&event.body);
                     failure && failure->requestId.rfind("sync-", 0) == 0) continue;
+                if (auto* message = std::get_if<MaiConversationMessage>(&event.body))
+                    restoreImages(*message, scope, workspace, *paths);
+                else if (auto* snapshot = std::get_if<MaiConversationLiveSnapshot>(&event.body)) {
+                    for (auto& item : snapshot->messages) restoreImages(item, scope, workspace, *paths);
+                } else if (auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) {
+                    for (auto& item : page->messages) restoreImages(item, scope, workspace, *paths);
+                }
                 events.push_back(std::move(event));
             }
         }

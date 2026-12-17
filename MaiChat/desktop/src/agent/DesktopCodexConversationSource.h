@@ -4,6 +4,7 @@
 #include "ui/ConversationTaskSource.h"
 #include <QObject>
 #include <QPointer>
+#include <QHash>
 #include "agent/DesktopCodexRuntime.h"
 #include <QByteArray>
 #include <QString>
@@ -27,6 +28,7 @@ public:
     void open(const MaiConversationScope&, EventHandler) override;
     void dispatch(MaiConversationCommand) override;
     void dispatchImages(MaiConversationCommand, QList<QImage>) override;
+    QString preparedImagePath(const std::string& id) const override;
     void setImageWorkspace(std::function<QString()> provider) { workspace_ = std::move(provider); }
     void setTaskRequest(AgentSessionTaskDialog::Request request) { taskRequest_ = std::move(request); }
     AgentSessionTaskDialog::Request bindSessionTasks(std::function<void()> changed) override {
@@ -46,6 +48,7 @@ private:
     AgentSessionTaskDialog::Request taskRequest_;
     std::function<void()> tasksChanged_;
     std::string imageRequest_;
+    QHash<QString, QString> preparedImages_;
     std::string account_, thread_;
     MaiConversationScope scope_;
     std::optional<MaiConversationUsage> lastUsage_;

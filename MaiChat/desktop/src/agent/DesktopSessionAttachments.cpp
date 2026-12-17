@@ -466,6 +466,51 @@ QString DesktopSessionAttachments::attachmentDirectory(const QString& workspace)
     return QFileInfo(directory).canonicalFilePath();
 }
 
+namespace {
+// No paths, prompts or credentials are persisted. A file with the same name in
+// another account, conversation or workspace must not become a local preview.
+QString importJournal(const QString& account, const QString& thread, const QString& directoryPath,
+                      const QString& name) {
+    const auto folder = directory(QStringLiteral("imported-images"), account);
+    if (folder.isEmpty()) return {};
+    const auto key = QJsonDocument(QJsonArray{thread, directoryPath, name}).toJson(QJsonDocument::Compact);
+    return QDir(folder).filePath(QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex()));
+}
+
+QString verifiedImport(const QString& workspace, const QString& name) {
+    if (!QDir::isAbsolutePath(workspace) || name.isEmpty() || name.contains('/') || name.contains('\\') ||
+        name.contains(':') || name.contains(QChar::Null)) return {};
+    const auto root = QFileInfo(workspace).canonicalFilePath();
+    if (root.isEmpty() || QDir(root).isRoot()) return {};
+    const auto dir = QDir(root).filePath(".maichat/session-attachments");
+    const QFileInfo file(QDir(dir).filePath(name));
+    if (QFileInfo(QDir(root).filePath(".maichat")).isSymLink() || QFileInfo(dir).isSymLink() ||
+        file.isSymLink() || !file.isFile() || file.canonicalPath() != dir) return {};
+    return file.canonicalFilePath();
+}
+}  // namespace
+
+bool DesktopSessionAttachments::rememberImportedImage(const QString& account, const QString& thread,
+                                                      const QString& workspace, const QString& path,
+                                                      const QString& attachmentId) {
+    const QFileInfo file(path);
+    if (account.isEmpty() || thread.isEmpty() || attachmentId.isEmpty() || path.isEmpty() ||
+        verifiedImport(workspace, file.fileName()) != path) return false;
+    return writeJournal(importJournal(account, thread, file.canonicalPath(), file.fileName()),
+                        {{"attachment_id", attachmentId}});
+}
+
+DesktopSessionAttachmentResult DesktopSessionAttachments::importedImage(const QString& account, const QString& thread,
+                                                                       const QString& workspace, const QString& name) {
+    DesktopSessionAttachmentResult result;
+    if (account.isEmpty() || thread.isEmpty()) return result;
+    const auto path = verifiedImport(workspace, name);
+    if (path.isEmpty()) return result;
+    result.metadata = readJournal(importJournal(account, thread, QFileInfo(path).canonicalPath(), name));
+    if (!result.metadata["attachment_id"].toString().isEmpty()) result.path = path;
+    return result;
+}
+
 QPair<QJsonArray, QString> DesktopSessionAttachments::resolve(const DesktopVideoCircleAccess& access,
     const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,
     const QString& retryNamespace, std::vector<std::string>* inlineImages) {

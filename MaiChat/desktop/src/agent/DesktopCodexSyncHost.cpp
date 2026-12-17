@@ -1294,8 +1294,17 @@ void DesktopCodexSyncHost::resolveFiles(const QString& id, const QString& worksp
         pending_[id].attachments = result.first;
         dispatchCommand(id);
     });
-    watcher->setFuture(QtConcurrent::run([access, room, refs, workspace, key = command.key] {
-        return DesktopSessionAttachments::resolve(access, room, workspace, refs, key);
+    watcher->setFuture(QtConcurrent::run([access, room, refs, workspace, key = command.key, account = backend_->account()] {
+        auto result = DesktopSessionAttachments::resolve(access, room, workspace, refs, key);
+        // Only successfully resolved room objects can authorize a thumbnail.
+        // A failed cache write leaves the original text and model input intact.
+        for (const auto& value : std::as_const(result.first)) {
+            const auto file = value.toObject();
+            if (file["kind"] == "image")
+                DesktopSessionAttachments::rememberImportedImage(account, room.session, workspace,
+                                                                 file["path"].toString(), file["attachment_id"].toString());
+        }
+        return result;
     }));
 }
 

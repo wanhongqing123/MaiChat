@@ -34,6 +34,12 @@ class DesktopSessionAttachments final {
 public:
     // All images pass the same canonical workspace and no-symlink checks.
     static QString attachmentDirectory(const QString& workspace);
+    // Embedded Codex retains only text in its native history. Record opaque
+    // provenance for imports before dispatch. Never trust paths in a transcript.
+    static bool rememberImportedImage(const QString& account, const QString& thread, const QString& workspace,
+                                      const QString& path, const QString& attachmentId);
+    static DesktopSessionAttachmentResult importedImage(const QString& account, const QString& thread,
+                                                        const QString& workspace, const QString& name);
     // Both desktop owners resolve opaque room references on a worker.
     static QPair<QJsonArray, QString> resolve(const DesktopVideoCircleAccess& access,
         const DesktopSessionRoom& room, const QString& workspace, const QJsonArray& references,

@@ -1336,17 +1336,27 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
     if (!fromHistory) state_->liveMessages.insert(message.id);
     state_->messages[message.id] = message;
     for (const auto& part : message.parts) {
-        if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
+        // Resolve only an opaque ID prepared by this scoped source. A text
+        // path in an incoming message never goes directly to the image loader.
+        RemoteIMMessage media;
+        if (part.kind == MaiConversationPartKind::Image) {
+            const auto* provider = dynamic_cast<const ConversationImageInput*>(state_->source.get());
+            if (!provider) continue;
+            media.image.localPath = provider->preparedImagePath(part.attachmentId);
+            if (media.image.localPath.isEmpty()) continue;
+            media.hasImage = true;
+        } else if (part.kind != MaiConversationPartKind::Text && part.kind != MaiConversationPartKind::Tool) continue;
         const auto key = rowKey(message.id, part.id);
         auto row = state_->rows.value(key);
         const bool deferred = !row && state_->rows.contains(key);
         // Like IM, tool disclosures carry their own status and duration. A
         // separate timestamp would add a blank footer below every tool.
-        const auto timestamp = part.kind == MaiConversationPartKind::Text && message.createdMillis > 0
+        const auto timestamp = part.kind != MaiConversationPartKind::Tool && &part == &message.parts.back() &&
+                                   message.createdMillis > 0
                                    ? QDateTime::fromMSecsSinceEpoch(message.createdMillis).toString("HH:mm")
                                    : QString();
         if (!row) {
-            auto presentation = conversationProtocolPresentation(message, &part, {}, timestamp);
+            auto presentation = conversationProtocolPresentation(message, &part, std::move(media), timestamp);
             presentation.availableWidth =
                 qMax(1, state_->timeline->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
             if (part.kind == MaiConversationPartKind::Tool) {
@@ -1476,6 +1486,10 @@ void ConversationSourceView::bindRowActions(ConversationMessageView* row, const 
         }
     };
     if (state_->binder && state_->messages.count(messageId) &&
+        std::any_of(state_->messages.at(messageId).parts.begin(), state_->messages.at(messageId).parts.end(),
+                    [&](const auto& part) { return part.id == partId && part.kind == MaiConversationPartKind::Image; })) {
+        state_->binder(row, std::move(actions), {});
+    } else if (state_->binder && state_->messages.count(messageId) &&
         std::any_of(
             state_->messages.at(messageId).parts.begin(), state_->messages.at(messageId).parts.end(),
             [&](const auto& part) { return part.id == partId && part.kind == MaiConversationPartKind::Text; })) {

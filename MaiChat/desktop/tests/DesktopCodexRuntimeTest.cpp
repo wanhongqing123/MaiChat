@@ -2,6 +2,7 @@
 #include "agent/DesktopAgentIdentity.h"
 #include "agent/DesktopCodexConversationSource.h"
 #include "agent/DesktopCodexBackend.h"
+#include "agent/DesktopSessionAttachments.h"
 #include "agent/RemoteIMToolCardWidget.h"
 #include <QLabel>
 #include <QProgressBar>
@@ -59,6 +60,7 @@ private slots:
     void sourceDrainsLargeBacklogInOrder();
     void nativeResyncFailureInvalidatesLaterCoreEvents();
     void historyResultDoesNotCrossReopen();
+    void importedImagesStayScopedAcrossLiveAndHistory();
     void transcriptResyncFailureStillRoutesAnExplicitStop();
     void reopeningAnActiveThreadKeepsTextGeneratedWhileAway();
     void sharedWorkspaceBurstKeepsBothSessionsUsable() { exerciseOwnedStream(false,true); }
@@ -1042,6 +1044,71 @@ void DesktopCodexRuntimeTest::nativeResyncFailureInvalidatesLaterCoreEvents() {
     source.dispatch({scope, "owned-after-native-gap", MaiConversationSend{"Owned", {}, {}}});
     QCOMPARE(failures, 2);
 }
+void DesktopCodexRuntimeTest::importedImagesStayScopedAcrossLiveAndHistory() {
+    QTemporaryDir workspace;
+    const auto dir = DesktopSessionAttachments::attachmentDirectory(workspace.path());
+    QVERIFY(!dir.isEmpty());
+    const auto name = QStringLiteral("0123456789abcdef01234567-owned.png");
+    const auto path = QDir(dir).filePath(name);
+    QImage picture(156, 100, QImage::Format_RGB32);
+    picture.fill(Qt::darkGreen);
+    QVERIFY(picture.save(path));
+    const auto thread = QStringLiteral("owned-thread");
+    const auto marker = QStringLiteral("[附件] .maichat/session-attachments/") + name;
+    QVERIFY(DesktopSessionAttachments::rememberImportedImage("owned", thread, workspace.path(), path, "owned-image"));
+    QVERIFY(DesktopSessionAttachments::importedImage("other", thread, workspace.path(), name).path.isEmpty());
+    QVERIFY(DesktopSessionAttachments::importedImage("owned", "other", workspace.path(), name).path.isEmpty());
+    QVERIFY(DesktopSessionAttachments::importedImage("owned", thread, workspace.path(), "../" + name).path.isEmpty());
+    DesktopCodexRuntime runtime({});
+    auto source = [&] {
+        auto local = std::make_shared<DesktopCodexConversationSource>(runtime, "owned", thread.toStdString());
+        local->setImageWorkspace([&] { return workspace.path(); });
+        return local;
+    };
+    auto item = [&](QString id, QString body, QString type = "UserMessage") {
+        return QJsonObject{{"item", QJsonObject{{"id", id}, {"type", type}, {"content",
+                           QJsonArray{QJsonObject{{"type", "text"}, {"text", body}}}}}},
+                           {"turn_id", "owned-turn"}, {"type", "item_started"}};
+    };
+    const auto photo = item("photo", "\n" + marker);
+    const auto caption = item("caption", "Owned caption\n" + marker + "\n[附件] .maichat/session-attachments/notes.pdf");
+    const auto fake = item("fake", marker, "AgentMessage");
+    const auto missing = item("missing", marker + ".png");
+    {
+        ConversationSourceView view;
+        view.resize(800, 680);
+        view.show();
+        view.setSource(source(), {"codex", "owned", thread.toStdString()});
+        int sequence = 0;
+        for (const auto& msg : {photo, caption, fake, missing})
+            runtime.eventReady(QJsonDocument(QJsonObject{{"kind", "core_event"}, {"thread_id", thread},
+                {"sequence", ++sequence}, {"payload", QJsonObject{{"msg", msg}}}}).toJson());
+        QTRY_COMPARE(view.findChildren<QLabel*>("messageImageLabel").size(), 2);
+        for (auto* image : view.findChildren<QLabel*>("messageImageLabel"))
+            QTRY_VERIFY(!image->pixmap().isNull());
+        if (const auto shot = qEnvironmentVariable("MAICHAT_OWNER_IMAGE_SHOT"); !shot.isEmpty())
+            QVERIFY(view.grab().save(shot));
+    }
+    // A new source must recover the authorized image without any live receipt.
+    auto reopened = source();
+    std::vector<MaiConversationMessage> history;
+    reopened->open({{"codex", "owned", thread.toStdString()}, 2}, [&](MaiConversationEvent event) {
+        if (auto* page = std::get_if<MaiConversationHistoryResult>(&event.body)) history = page->messages;
+    });
+    runtime.eventReady(QJsonDocument(QJsonObject{{"kind", "history_page"}, {"thread_id", thread},
+        {"sequence", 20}, {"request_id", "history"}, {"payload", QJsonObject{{"items", QJsonArray{caption, photo}}}}}).toJson());
+    QTRY_COMPARE(history.size(), size_t(2));
+    QCOMPARE(history[0].parts.size(), size_t(1));
+    QCOMPARE(history[0].parts[0].kind, MaiConversationPartKind::Image);
+    QCOMPARE(history[1].parts.size(), size_t(2));
+    QCOMPARE(history[1].parts[0].text, std::string("Owned caption\n[附件] .maichat/session-attachments/notes.pdf"));
+    QCOMPARE(reopened->preparedImagePath(history[1].parts[1].attachmentId), path);
+    reopened->close();
+    QVERIFY(reopened->preparedImagePath("owned-image").isEmpty());
+    QVERIFY(QFile::remove(path));
+    QVERIFY(DesktopSessionAttachments::importedImage("owned", thread, workspace.path(), name).path.isEmpty());
+}
+
 void DesktopCodexRuntimeTest::historyResultDoesNotCrossReopen() {
     QFile fixture(
         QFileInfo(QStringLiteral(MAICHAT_CODEX_MESSAGE_FIXTURE)).dir().filePath("owned_codex_history_events.json"));
