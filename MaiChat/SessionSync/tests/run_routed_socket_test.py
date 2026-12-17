@@ -83,8 +83,16 @@ def main():
                         '-I' + str(include / 'asio/asio/include'), '-I/opt/homebrew/opt/openssl@3/include',
                         str(ROOT / 'MaiChat/SessionSync/MaiSessionSyncSocket.cpp'),
                         str(ROOT / 'MaiChat/SessionSync/tests/RoutedSocketTest.cpp'),
-                        '-L/opt/homebrew/opt/openssl@3/lib', '-lcurl', '-lssl', '-lcrypto', '-o', str(binary)],
+                        '-L/opt/homebrew/opt/openssl@3/lib', '-lcurl', '-lssl', '-lcrypto', '-lsqlite3', '-o', str(binary)],
                        check=True)
+        # Exercise the same replica class as the product on a disposable
+        # database. Keeping the file between socket instances tests cold reads.
+        replica = directory / 'replica'
+        subprocess.run(['clang++', '-std=c++17', '-I/opt/homebrew/opt/openssl@3/include',
+                        str(ROOT / 'MaiChat/SessionSync/tests/MaiSessionReplicaTest.cpp'),
+                        '-L/opt/homebrew/opt/openssl@3/lib', '-lcrypto', '-lsqlite3', '-o', str(replica)],
+                       check=True)
+        subprocess.run([str(replica), str(directory / 'recent.sqlite')], check=True)
         run_fixture(binary, directory, 'ichat.life', False)
         # 首个 DoH 地址的 TCP 连接失败时必须尝试第二个地址，不能一直重复首路。
         run_fixture(binary, directory, 'ichat.life', False, first_route_fails=True)

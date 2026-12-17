@@ -1,4 +1,5 @@
 #include "MaiSessionSyncSocket.h"
+#include "MaiSessionReplica.h"
 
 #include <MaiThread.h>
 
@@ -180,6 +181,7 @@ struct MaiSessionSyncSocket::Runtime {
     Configuration configuration;
     Handler handler;
     std::shared_ptr<Client> client;
+    std::shared_ptr<MaiSessionReplica> replica;
     websocketpp::connection_hdl connection;
     bool stopped = true;
     bool connected = false;
@@ -193,6 +195,7 @@ struct MaiSessionSyncSocket::Runtime {
 
     void loop() {
         MaiThread::setCurrentName("mai-sync-ws");
+        std::pair<std::string,std::string> selection;
         unsigned fallback = 0;
         std::string dialAddress;
         while (true) {
@@ -228,18 +231,36 @@ struct MaiSessionSyncSocket::Runtime {
             bool opened = false;
             std::string failure;
             bool httpRejected = false;
-            endpoint->set_open_handler([this, &opened](websocketpp::connection_hdl handle) {
+            endpoint->set_open_handler([this, &opened, &selection](websocketpp::connection_hdl handle) {
                 opened = true;
                 {
                     std::lock_guard<std::mutex> guard(mutex);
                     this->connection = handle;
+                    // Serialize both directions on this endpoint's worker. An
+                    // old connection cannot enqueue work onto its replacement.
+                    auto framing = std::make_shared<MaiSessionWire>(
+                        [weak=std::weak_ptr<Client>(client),handle](const std::string& bytes,bool binary) {
+                            if (auto current=weak.lock()) {
+                                websocketpp::lib::error_code ec;
+                                current->send(handle,bytes,binary ? websocketpp::frame::opcode::binary :
+                                    websocketpp::frame::opcode::text,ec);
+                            }
+                        });
+                    replica = std::make_shared<MaiSessionReplica>(configuration.url,configuration.cachePath,
+                        [framing](const std::string& bytes) { framing->write(bytes); },
+                        [this](const std::string& bytes) { notify(Event::Message,bytes); },framing);
+                    replica->restoreSelection(selection);
                     connected = true;
                 }
                 notify(Event::Connected);
             });
             endpoint->set_message_handler([this](websocketpp::connection_hdl, Client::message_ptr message) {
-                if (message->get_opcode() != websocketpp::frame::opcode::text) return;
-                notify(Event::Message, message->get_payload());
+                if (message->get_opcode()==websocketpp::frame::opcode::text)
+                    replica->incoming(message->get_payload());
+                else if (!replica->receiveBinary(message->get_payload())) {
+                    websocketpp::lib::error_code error;
+                    client->close(connection,websocketpp::close::status::protocol_error,"Invalid session frame",error);
+                }
             });
             endpoint->set_close_handler([this](websocketpp::connection_hdl) {
                 {
@@ -317,6 +338,8 @@ struct MaiSessionSyncSocket::Runtime {
             {
                 std::unique_lock<std::mutex> guard(mutex);
                 connected = false;
+                if (replica) selection = replica->selection();
+                replica.reset();
                 if (client == endpoint) client.reset();
                 if (stopped) return;
                 wake.wait_for(guard, std::chrono::seconds(2), [this] { return stopped; });
@@ -353,16 +376,15 @@ bool MaiSessionSyncSocket::send(std::string message) {
     if (message.empty() || message.size() > 96 * 1024) return false;
     const auto runtime = mRuntime;
     std::shared_ptr<Client> endpoint;
-    websocketpp::connection_hdl connection;
+    std::shared_ptr<MaiSessionReplica> replica;
     {
         std::lock_guard<std::mutex> guard(runtime->mutex);
-        if (runtime->stopped || !runtime->connected || !runtime->client) return false;
+        if (runtime->stopped || !runtime->connected || !runtime->client || !runtime->replica) return false;
         endpoint = runtime->client;
-        connection = runtime->connection;
+        replica = runtime->replica;
     }
-    endpoint->get_io_service().post([endpoint, connection, text = std::move(message)] {
-        websocketpp::lib::error_code error;
-        endpoint->send(connection, text, websocketpp::frame::opcode::text, error);
+    endpoint->get_io_service().post([replica, text = std::move(message)] {
+        replica->outgoing(text);
     });
     return true;
 }

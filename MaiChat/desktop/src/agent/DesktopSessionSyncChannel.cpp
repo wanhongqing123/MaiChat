@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <QFile>
+#include <QDir>
+#include <QStandardPaths>
 #include <QDebug>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -19,7 +21,7 @@
 namespace {
 
 QString requestOperation(const QString& path, const QByteArray& method) {
-    if (method == "POST" && (path == "session-sync/session.submit" || path == "session-sync/session.commit" ||
+    if (method == "POST" && (path == "session-sync/local.watch" || path == "session-sync/session.submit" || path == "session-sync/session.commit" ||
                              path == "session-sync/session.query"))
         return path.section('/', -1);
     if (method == "POST" && path == "session-sync/friend-session") return "friend-session";
@@ -195,8 +197,11 @@ void DesktopSessionSyncChannel::openConnection(const QString& proxy) {
                 },
                 Qt::QueuedConnection);
         });
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const auto path = !directory.isEmpty() && QDir().mkpath(directory)
+        ? QDir(directory).filePath("session-recent.sqlite") : QString();
     const MaiSessionSyncSocket::Configuration settings{url_.toString(QUrl::FullyEncoded).toStdString(),
-                                                       token.toStdString(), ca.toStdString(), proxy.toStdString()};
+                                                       token.toStdString(), ca.toStdString(), proxy.toStdString(), path.toStdString()};
     if (!socket_->start(settings)) {
         socket_.reset();
         connectingBearer_.clear();
@@ -306,6 +311,8 @@ void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const
     if (type == QStringLiteral("catalog")) {
         if (catalogHandler_) catalogHandler_(frame.value(QStringLiteral("sessions")).toArray());
         if (deviceHandler_) deviceHandler_(frame.value(QStringLiteral("devices")).toArray());
+    } else if (type == "room.update") {
+        if (inboxHandler_) inboxHandler_(QJsonArray{frame});
     } else if (type == QStringLiteral("inbox")) {
         if (inboxHandler_) inboxHandler_(frame.value(QStringLiteral("messages")).toArray());
     } else if (type == QStringLiteral("response")) {

@@ -32,6 +32,7 @@ public:
     // The authenticated host supplies this scope; discovery JSON is not an
     // authority for account identity. Changes invalidate owner-bound reads/tasks.
     void setToolDetailScope(const QString& accountId, quint64 generation);
+    void setWatchHandler(std::function<void(const QJsonObject&,bool)> handler);
     void setHistoryHandler(HistoryHandler handler);
     void setDownloadHandler(DownloadHandler handler);
     void setImageAccessProvider(ImageAccessProvider provider);
@@ -57,6 +58,7 @@ private:
     void showSessionModelFailure(const QString& ownerKey, const QString& message);
     void invalidateReplacedModelOwner(const QJsonObject& owner);
     void updateSessionModelControls();
+    void hideEvent(QHideEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void refreshTaskEntry();
     void openSessionTasks();

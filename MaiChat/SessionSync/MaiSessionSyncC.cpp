@@ -9,6 +9,7 @@ struct MaiSessionSyncHandle {
     MaiSessionSyncEventCallback callback = nullptr;
     void* context = nullptr;
     MaiSessionSyncSocket socket;
+    std::string cachePath;
 
     MaiSessionSyncHandle(MaiSessionSyncEventCallback value, void* user)
         : callback(value), context(user), socket([this](MaiSessionSyncSocket::Event event, const std::string& detail) {
@@ -21,11 +22,16 @@ MaiSessionSyncHandle* maiSessionSyncCreate(MaiSessionSyncEventCallback callback,
     return new (std::nothrow) MaiSessionSyncHandle(callback, context);
 }
 
+void maiSessionSyncSetCache(MaiSessionSyncHandle* handle, const char* path) {
+    if (!handle || !path) return;
+    try { handle->cachePath = path; } catch (...) { handle->cachePath.clear(); }
+}
+
 int maiSessionSyncStart(MaiSessionSyncHandle* handle, const char* url, const char* bearer, const char* caPem,
                         const char* proxyUrl) {
     if (!handle || !url || !bearer || !caPem) return 0;
     try {
-        return handle->socket.start({url, bearer, caPem, proxyUrl ? proxyUrl : ""}) ? 1 : 0;
+        return handle->socket.start({url, bearer, caPem, proxyUrl ? proxyUrl : "", handle->cachePath}) ? 1 : 0;
     } catch (...) {
         return 0;
     }

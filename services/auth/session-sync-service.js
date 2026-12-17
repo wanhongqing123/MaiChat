@@ -131,6 +131,16 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
   const waiters = new Map();
   const mailboxes = new Map();
   const catalogs = new Map();
+  const history = require('./maiim-history').roomHistory(db,validId);
+  // Live, negotiated destinations consume revisions instead of duplicate
+  // publication fragments. Legacy observers keep their original mailbox.
+  const observers = new Map();
+  function observe(principal) {
+    const id = key(principal.accountId,principal.slot,principal.loginSessionId);
+    const token = {};
+    observers.set(id,token);
+    return () => { if (observers.get(id)===token) observers.delete(id); };
+  }
   const device = db.prepare('SELECT * FROM sync_devices WHERE account_id=? AND slot=?');
   const currentSession = db.prepare(`SELECT 1 FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
@@ -151,8 +161,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     if (callbacks) for (const callback of callbacks) callback();
     for (const callback of mailboxes.get(target) || []) callback();
   }
-  function publishCatalog(accountId) {
-    for (const callback of catalogs.get(accountId) || []) callback();
+  function publishCatalog(accountId, change) {
+    for (const callback of catalogs.get(accountId) || []) callback(change);
   }
   function subscribe(principal, onMailbox, onCatalog) {
     const target = key(principal.accountId, principal.slot, principal.loginSessionId);
@@ -255,7 +265,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     return id;
   });
   const maiim = sessionReceipts({db, device, now, wake, validId,
-    onlineMs:ONLINE_TIMEOUT_MS, lifetimeMs:ENVELOPE_LIFETIME_MS, maxPending:MAX_PENDING});
+    onlineMs:ONLINE_TIMEOUT_MS, lifetimeMs:ENVELOPE_LIFETIME_MS, attachmentMs:ATTACHMENT_COMMAND_LIFETIME_MS, maxPending:MAX_PENDING});
   const updatePresence = db.transaction((principal, body) => {
     const previous = device.get(principal.accountId, principal.slot);
     // Only keep an epoch across a continuous grant for the same installation.
@@ -264,9 +274,10 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         previous.device_id !== body.device_id)) {
       maiim.revoke(principal.accountId,principal.slot);
     } else if (previous) {
-      for (const row of db.prepare(`SELECT session_id,receipt_epoch FROM sync_sessions
+      for (const row of db.prepare(`SELECT session_id,receipt_epoch,input_parts FROM sync_sessions
         WHERE account_id=? AND slot=? AND receipt_epoch IS NOT NULL`).all(principal.accountId,principal.slot))
-        epochs.set(row.session_id,row.receipt_epoch);
+        if (row.input_parts && body.maiim_parts !== 1) maiim.revoke(principal.accountId,principal.slot,row.session_id);
+        else epochs.set(row.session_id,row.receipt_epoch);
     }
     if (previous && previous.login_session_id !== principal.loginSessionId) {
       db.prepare(`DELETE FROM sync_envelopes WHERE account_id=? AND to_slot=?
@@ -281,20 +292,20 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     db.prepare('DELETE FROM sync_sessions WHERE account_id=? AND slot=?')
       .run(principal.accountId, principal.slot);
     const insert = db.prepare(`INSERT INTO sync_sessions(account_id,slot,login_session_id,
-      session_id,title,updated_at,busy,turn_id,receipt_epoch) VALUES(?,?,?,?,?,?,?,?,?)`);
+      session_id,title,updated_at,busy,turn_id,receipt_epoch,input_parts) VALUES(?,?,?,?,?,?,?,?,?,?)`);
     for (const session of body.sessions) {
       const enabled = body.maiim_version === 1 && !session.id.startsWith('hcx_');
       const epoch = enabled ? epochs.get(session.id) || randomUUID() : null;
       if (enabled) epochs.delete(session.id);
       insert.run(principal.accountId, principal.slot, principal.loginSessionId, session.id,
-        session.title, session.updated_at, session.busy === true ? 1 : 0, session.turnId || '', epoch);
+        session.title, session.updated_at, session.busy === true ? 1 : 0, session.turnId || '', epoch, enabled && body.maiim_parts === 1 ? 1 : 0);
     }
     for (const id of epochs.keys()) maiim.revoke(principal.accountId,principal.slot,id);
     return previous?.login_session_id;
   });
 
   const publishMessages = db.transaction((principal, sessionId, messages, permissions, questions, runtime) => {
-    const previousRuntime = db.prepare(`SELECT busy,turn_id FROM sync_sessions
+    const previousRuntime = db.prepare(`SELECT busy,turn_id,receipt_epoch FROM sync_sessions
       WHERE account_id=? AND slot=? AND session_id=?`).get(principal.accountId, principal.slot, sessionId);
     const nextRuntime = {
       busy: runtime.busy === undefined ? previousRuntime.busy === 1 : runtime.busy,
@@ -313,7 +324,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       AND owner_slot=? AND session_id=? AND message_id=?`);
     const members = db.prepare(`SELECT slot,login_session_id FROM sync_devices WHERE account_id=?
       AND last_seen>?`).all(principal.accountId, now() - ONLINE_TIMEOUT_MS)
-      .filter(member => member.slot !== principal.slot);
+      .filter(member => member.slot !== principal.slot && !(previousRuntime.receipt_epoch &&
+        observers.has(key(principal.accountId,member.slot,member.login_session_id))));
     const inboxCount = db.prepare(`SELECT COUNT(*) AS count FROM sync_envelopes WHERE account_id=?
       AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL AND publication<>2`);
     const deliver = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
@@ -368,6 +380,15 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         serialized, hash, now());
       changed.push(merged);
     }
+    // Only an explicitly bound owner can remove a projection. Do not infer
+    // deletion from omissions in a partial publication or backfill.
+    const removed = runtime.removed_ids || [];
+    for (const id of removed)
+      db.prepare(`DELETE FROM sync_room_messages WHERE account_id=? AND owner_slot=? AND session_id=? AND message_id=?`)
+        .run(principal.accountId,principal.slot,sessionId,id);
+    const revision = history.record(principal.accountId,principal.slot,sessionId,
+      previousRuntime.receipt_epoch,changed.map(row=>row.id).concat(removed),stateChanged);
+    if (!members.length) return {changed,members,stateChanged,revision};
     const updates = changed.map(message => [message]);
     if (!updates.length && stateChanged) updates.push([]);
     for (const update of updates) {
@@ -389,7 +410,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         }
       }
     }
-    return { changed, members, stateChanged };
+    return { changed, members, stateChanged, revision };
   });
 
   async function poll(principal, waitMs) {
@@ -465,6 +486,19 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/friend-session')
       return friends.handle(principal, headers, body);
+    if (method==='POST' && url.pathname==='/v1/session-sync/room.sync') {
+      if (!isCurrent(principal)) return reply(409,{error:'Device login was replaced'});
+      return history.read(principal,body);
+    }
+    if (method==='POST' && url.pathname==='/v1/session-sync/heartbeat') {
+      const row = device.get(principal.accountId,principal.slot);
+      if (row?.login_session_id!==principal.loginSessionId || row.device_id!==body.device_id)
+        return reply(409,{error:'Device login was replaced'});
+      db.prepare('UPDATE sync_devices SET last_seen=? WHERE account_id=? AND slot=?')
+        .run(now(),principal.accountId,principal.slot);
+      if (row.last_seen<=now()-ONLINE_TIMEOUT_MS) publishCatalog(principal.accountId);
+      return reply(200,{online:true,login_session_id:principal.loginSessionId});
+    }
     if (method === 'POST' && url.pathname === '/v1/session-sync/presence') {
       if (!validId(body.device_id, 64) || !validTitle(body.name) ||
           !body.name || !Array.isArray(body.sessions) ||
@@ -495,15 +529,22 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
         device_id,login_session_id,last_seen FROM sync_devices WHERE account_id=?
         ORDER BY slot`).all(principal.accountId);
       const rows = db.prepare(`SELECT sessions.session_id AS id,sessions.title,
-        sessions.updated_at,sessions.busy,sessions.turn_id AS turnId, sessions.receipt_epoch,
+        sessions.updated_at,sessions.busy,sessions.turn_id AS turnId, sessions.receipt_epoch,sessions.input_parts,
+        (SELECT MAX(c.seq) FROM maiim_room_changes c WHERE c.account_id=sessions.account_id
+          AND c.owner_slot=sessions.slot AND c.session_id=sessions.session_id
+          AND c.epoch=sessions.receipt_epoch) AS change_seq,
+        EXISTS(SELECT 1 FROM sync_room_state r WHERE r.account_id=sessions.account_id
+          AND r.owner_slot=sessions.slot AND r.session_id=sessions.session_id
+          AND (r.permissions<>'[]' OR r.questions<>'[]')) AS attention,
         sessions.slot AS device_slot,devices.name AS device_name,
         devices.device_id,devices.login_session_id,devices.last_seen
         FROM sync_sessions AS sessions JOIN sync_devices AS devices
         ON devices.account_id=sessions.account_id AND devices.slot=sessions.slot
         WHERE sessions.account_id=? ORDER BY sessions.updated_at DESC`)
         .all(principal.accountId);
-      return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, ...row }) => ({ ...row,
-        ...(receipt_epoch ? {session_epoch:receipt_epoch} : {}),
+      return reply(200, { sessions: rows.map(({ last_seen, receipt_epoch, input_parts, change_seq, attention, ...row }) => ({ ...row,
+        ...(input_parts ? {maiim_parts:1} : {}),
+        ...(receipt_epoch ? {session_epoch:receipt_epoch, change_seq:String(change_seq || 0), attention:!!attention} : {}),
         busy: row.busy === 1, online: last_seen > now() - ONLINE_TIMEOUT_MS })),
       devices: devices.map(({ last_seen, ...row }) => ({ ...row,
         online: last_seen > now() - ONLINE_TIMEOUT_MS })) });
@@ -554,9 +595,18 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       if (!currentSession.get(principal.accountId, principal.slot,
         principal.loginSessionId, body.session_id))
         return reply(404, { error: 'Session is unavailable' });
-      let changed, members, stateChanged;
+      if (body.removed_ids !== undefined) {
+        const ids = body.removed_ids;
+        if (!Array.isArray(ids) || !ids.length || ids.length>20 || new Set(ids).size!==ids.length ||
+            ids.some(id=>!validId(id) || body.messages.some(m=>m.id===id)) || !validId(body.session_epoch) ||
+            !db.prepare(`SELECT 1 FROM sync_sessions WHERE account_id=? AND slot=? AND login_session_id=?
+              AND session_id=? AND receipt_epoch=?`).get(principal.accountId,principal.slot,
+              principal.loginSessionId,body.session_id,body.session_epoch))
+          return reply(400,{error:'Invalid removal'});
+      }
+      let changed, members, stateChanged, revision;
       try {
-        ({ changed, members, stateChanged } = publishMessages(principal,
+        ({ changed, members, stateChanged, revision } = publishMessages(principal,
           body.session_id, body.messages, body.permissions || [], body.questions || [], body));
       } catch (error) {
         if (error.code === 'IMAGE_PUBLICATION_CONFLICT')
@@ -568,7 +618,8 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       for (const member of members)
         if (changed.length || stateChanged)
           wake(principal.accountId, member.slot, member.login_session_id);
-      if (stateChanged) publishCatalog(principal.accountId);
+      if (revision) publishCatalog(principal.accountId,{slot:principal.slot,session:body.session_id,revision,stateChanged});
+      else if (stateChanged) publishCatalog(principal.accountId);
       return reply(200, { published: changed.length });
     }
     if (method === 'POST' && url.pathname === '/v1/session-sync/room-delete') {
@@ -587,6 +638,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
           AND session_id=?`).run(principal.accountId, principal.slot, body.session_id);
         return messages;
       })();
+      publishCatalog(principal.accountId);
       return reply(200, { removed });
     }
     if (method === 'GET' && url.pathname === '/v1/session-sync/poll') {
@@ -714,7 +766,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     return reply(404, { error: 'Not found' });
   }
 
-  return { handle, cleanup, subscribe, markDisconnected };
+  return { observe, handle, cleanup, subscribe, markDisconnected };
 }
 
 module.exports = { createSessionSyncService };

@@ -12,6 +12,7 @@ public:
         std::string bearer;
         std::string caPem;
         std::string proxyUrl;
+        std::string cachePath;  // Empty selects an in-memory history window.
     };
 
     enum class Event { Connected, Disconnected, Message, Error };

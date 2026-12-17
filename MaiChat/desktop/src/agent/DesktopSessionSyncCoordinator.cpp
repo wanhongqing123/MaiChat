@@ -418,6 +418,12 @@ void DesktopSessionSyncCoordinator::receiveFriendCommand(const QJsonObject& noti
         });
 }
 
+void DesktopSessionSyncCoordinator::setWatchVisible(QJsonObject room, bool visible) {
+    if (!connected_ || room["session_epoch"].toString().isEmpty()) return;
+    room.insert("visible",visible);
+    requester_("session-sync/local.watch","POST",room,[](const QJsonObject&,const QString&) {});
+}
+
 void DesktopSessionSyncCoordinator::requestRemoteHistory(const QJsonObject& session, const QString& before, int limit,
                                                          Completion completion) {
     if (limit < 1 || limit > 20) {
@@ -486,7 +492,15 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         payload.value(QStringLiteral("action")).toString() == QStringLiteral("prompt") && !requestId.isEmpty();
     // A directory epoch opts a native room into MaiIM. Never downgrade an
     // ambiguous submit to a second send on another protocol.
-    if (input && payload.size() == 3 && payload["text"].isString() &&
+    // Preserve the order of the uploader's immutable references. Do not
+    // downgrade a submitted request to a second transport after a timeout.
+    const bool supportsParts = current["maiim_parts"].toInt() == 1;
+    const auto fields = payload.keys();
+    const bool supported = std::all_of(fields.begin(), fields.end(), [supportsParts](const QString& key) {
+        return key == "text" || key == "requestId" || key == "action" ||
+               (supportsParts && (key == "quoteMessageId" || key == "attachments"));
+    });
+    if (input && supported && payload["text"].isString() &&
         payload["text"].toString().toUtf8().size() <= 16384 && !current["session_epoch"].toString().isEmpty()) {
         if (receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) {
             completion({}, tr("会话同步正在连接，请稍后重试"));
@@ -502,6 +516,8 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
         QJsonObject body = target;
         body.insert("request_id",requestId);
         body.insert("text",payload["text"]);
+        if (!payload["attachments"].toArray().isEmpty()) body.insert("attachments",payload["attachments"]);
+        if (!payload["quoteMessageId"].toString().isEmpty()) body.insert("quoteMessageId",payload["quoteMessageId"]);
         QPointer<DesktopSessionSyncCoordinator> guard(this);
         requester_("session-sync/session.submit", "POST", body,
                    [guard, target, requestId, completion = std::move(completion)](const QJsonObject& response,
@@ -751,7 +767,7 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"maiim_parts",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
@@ -883,17 +899,27 @@ void DesktopSessionSyncCoordinator::commitSessionInput(int id) {
 }
 
 void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) {
+    if (received["type"] == "room.update") {
+        const auto source = received["owner"].toObject();
+        const auto current = matchingRemote(source["device_slot"].toString(),source["login_session_id"].toString(),
+                                            source["id"].toString());
+        if (payloadHandler_ && !current.isEmpty() && current["session_epoch"] == source["session_epoch"])
+            payloadHandler_(current,"event",received["body"].toObject());
+        return;
+    }
     QJsonObject envelope = received;
     if (received["kind"] == "session.input") {
         const auto input = received["payload"].toObject();
         if (received["session_epoch"].toString().isEmpty() || input["request_id"].toString().isEmpty() ||
             !input["text"].isString()) return;
         // Both native hosts consume the same typed prompt. No arbitrary
-        // command parameters can pass through the text-only input operation.
+        // command parameters can pass through the input operation.
         envelope.insert("_receipt_login",localLoginSession_);
         envelope.insert("kind","command");
-        envelope.insert("payload",QJsonObject{{"action","prompt"}, {"requestId",input["request_id"]},
-                                             {"text",input["text"]}});
+        QJsonObject prompt{{"action","prompt"}, {"requestId",input["request_id"]}, {"text",input["text"]}};
+        for (const auto key : {"attachments", "quoteMessageId"})
+            if (input.contains(key)) prompt.insert(key, input[key]);
+        envelope.insert("payload",prompt);
     }
     if (envelope.value(QStringLiteral("kind")).toString() == QStringLiteral("command")) {
         QJsonObject payload = envelope.value(QStringLiteral("payload")).toObject();

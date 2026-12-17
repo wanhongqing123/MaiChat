@@ -538,6 +538,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     let loginSessionID: String
     let online: Bool
     var sessionEpoch: String? = nil
+    var inputParts: Int? = nil
     var turnId: String? = nil
     var model: String? = nil
     var reasoningEffort: String? = nil
@@ -561,6 +562,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case sessionID = "id"
         case sessionEpoch = "session_epoch"
+        case inputParts = "maiim_parts"
         case title, busy, online, turnId
         // Discovery never supplies model settings. Owner history/command ACKs do.
         case updatedAt = "updated_at"
@@ -772,6 +774,8 @@ private actor AIRemoteSessionTransport {
     private var connected = false
     private var connectionGeneration = 0
     private var announcedGeneration: Int?
+    private var presenceOrder: [String] = []
+    private var presenceTimestamp: Int64 = 0
     private var lastPresenceBody: [String: Any]?
     private var authorizedBearer: String?
     private var reauthTask: Task<Void, Error>?
@@ -792,6 +796,7 @@ private actor AIRemoteSessionTransport {
     private var committing = Set<Int>()
     private var localLoginSessionID: String?
     private var cachedDevices: [AIRemoteDevice] = []
+    private var roomHandler: (@Sendable (AIRemoteSession, Data) -> Void)?
     private var catalogHandler: (@Sendable ([AIRemoteSession], [AIRemoteDevice]) -> Void)?
     private var connectionEventSequence = 0
     private var connectionHandler: (@Sendable (Bool, Int) -> Void)?
@@ -799,6 +804,10 @@ private actor AIRemoteSessionTransport {
     func setConnectionHandler(_ handler: @escaping @Sendable (Bool, Int) -> Void) {
         connectionHandler = handler
         if connected { handler(true, connectionEventSequence) }
+    }
+
+    func setRoomHandler(_ handler: @escaping @Sendable (AIRemoteSession, Data) -> Void) {
+        roomHandler = handler
     }
 
     func setCatalogHandler(_ handler: @escaping @Sendable ([AIRemoteSession], [AIRemoteDevice]) -> Void) {
@@ -854,6 +863,12 @@ private actor AIRemoteSessionTransport {
                 do { continuation.resume(returning: try JSONSerialization.data(withJSONObject: body)) }
                 catch { continuation.resume(throwing: error) }
             }
+        } else if type == "room.update", let identity = frame["owner"] as? [String: Any],
+                  let bytes = try? JSONSerialization.data(withJSONObject: identity),
+                  let owner = try? JSONDecoder().decode(AIRemoteSession.self, from: bytes),
+                  let body = frame["body"] as? [String: Any],
+                  let page = try? JSONSerialization.data(withJSONObject: body) {
+            roomHandler?(owner, page)
         } else if type == "catalog", let catalog = try? JSONDecoder().decode(Catalog.self, from: data) {
             cachedCatalog = catalog.sessions
             cachedDevices = catalog.devices ?? []
@@ -924,6 +939,9 @@ private actor AIRemoteSessionTransport {
             guard let created = maiSessionSyncCreate(aiRemoteSocketEvent,
                 Unmanaged.passUnretained(sink).toOpaque()) else {
                 throw AIBackendError(message: "设备同步连接初始化失败")
+            }
+            if let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                cache.appendingPathComponent("session-recent.sqlite").path.withCString { maiSessionSyncSetCache(created, $0) }
             }
             let started = url.withCString { address in
                 token.withCString { bearer in
@@ -1114,7 +1132,12 @@ private actor AIRemoteSessionTransport {
     }
 
     func presence(deviceID: String, name: String, sessions: [AISession]) async throws {
-        let updated = Int64(Date().timeIntervalSince1970 * 1_000)
+        let order = sessions.prefix(200).map(\.id)
+        if order != presenceOrder {
+            presenceOrder = order
+            presenceTimestamp = Int64(Date().timeIntervalSince1970 * 1_000)
+        }
+        let updated = presenceTimestamp
         let entries: [[String: Any]] = sessions.prefix(200).enumerated().map { index, item in
             let safeTitle = String(String(item.title.prefix(120)).unicodeScalars.filter {
                 !CharacterSet.controlCharacters.contains($0)
@@ -1123,11 +1146,18 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1
+            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1, "maiim_parts": 1
         ]
         lastPresenceBody = body
         try await connect()
         try await announcePresence(body)
+    }
+
+    // Local-only worker control. It must never initiate a connection.
+    func watch(_ room: AIRemoteSession, visible: Bool) async {
+        guard let epoch = room.sessionEpoch, connected, announcedGeneration == connectionGeneration else { return }
+        _ = try? await requestConnected("local.watch",body:["id":room.sessionID,"device_slot":room.deviceSlot,
+            "session_epoch":epoch,"visible":visible])
     }
 
     func currentLoginSessionID() -> String? { localLoginSessionID }
@@ -1161,13 +1191,18 @@ private actor AIRemoteSessionTransport {
                        messageID: messageID)
     }
 
-    func sessionInput(_ owner: AIRemoteSession, requestID: String, text: String?) async throws -> InputReceipt? {
+    func sessionInput(_ owner: AIRemoteSession, requestID: String, input: Data?) async throws -> InputReceipt? {
         guard let epoch = owner.sessionEpoch, !epoch.isEmpty else { return nil }
         var body: [String: Any] = ["to_slot": owner.deviceSlot, "to_login_session_id": owner.loginSessionID,
                                    "session_id": owner.sessionID, "session_epoch": epoch]
-        if let text {
+        if let input {
+            // Only immutable references cross the relay. The uploader has already
+            // persisted their order and room binding in the outgoing queue.
+            guard let payload = try JSONSerialization.jsonObject(with: input) as? [String: Any] else { return nil }
             body["request_id"] = requestID
-            body["text"] = text
+            body["text"] = payload["text"]
+            body["attachments"] = payload["attachments"]
+            if let quote = payload["quoteMessageId"] as? String, !quote.isEmpty { body["quoteMessageId"] = quote }
             let data = try await request("session.submit", body: body)
             return try JSONDecoder().decode(InputReceipt.self, from: data)
         }
@@ -1813,6 +1848,7 @@ struct AIAssistantOpenResult: Sendable {
 }
 struct AIResponse: Codable, Sendable {
     let ok: Bool
+    var nextBefore: String?
     var id: String?
     var userMessageID: String?
     var questionID: String?
@@ -1846,6 +1882,7 @@ struct AIResponse: Codable, Sendable {
     var localGpuBackend: String?
 
     enum CodingKeys: String, CodingKey {
+        case nextBefore = "next_before"
         case ok, id, path, error, errorCode, changed, sessions, messages, messageUpdates, hasMessageUpdates, questionMessages, rootSessionId, permissions, questions
         case busy, turnId, modelRetry, configured, model, reasoningEffort, defaultReasoningEffort, supportedReasoningEfforts, session, selectedModel, selectedReasoningEffort, selectedWire, wire, localGpuSelected, localGpuModelBytes, localGpuBackend
         case userMessageID = "user_message_id"
@@ -2593,6 +2630,9 @@ final class AIAssistantModel: ObservableObject {
     @Published private(set) var remoteSessionMutationInProgress = false
     @Published private(set) var selectedRemote: AIRemoteSession? {
         didSet {
+            if let previous = oldValue, selectedRemote == nil {
+                Task { await remoteTransport.watch(previous, visible: false) }
+            }
             if oldValue?.id != selectedRemote?.id || oldValue?.loginSessionID != selectedRemote?.loginSessionID {
                 pendingConnectorCommands.removeAll()
                 if !connectorRows.isEmpty { connectorRows.removeAll() }
@@ -3470,6 +3510,9 @@ final class AIAssistantModel: ObservableObject {
         messagePresentationPageGeneration &+= 1
     }
     func setPageActive(_ active: Bool) {
+        if let room = selectedRemote, pageActive != active {
+            Task { await remoteTransport.watch(room, visible: active) }
+        }
         setMessagePresentationPageActive(active)
         if active && poll == nil && ready { appear() }
     }
@@ -3601,6 +3644,13 @@ final class AIAssistantModel: ObservableObject {
             await self.remoteTransport.setConnectionHandler { [weak self] connected, sequence in
                 Task { @MainActor [weak self] in
                     await self?.remoteConfigurationConnectionChanged(connected: connected, sequence: sequence)
+                }
+            }
+            await self.remoteTransport.setRoomHandler { [weak self] owner, page in
+                Task { @MainActor [weak self] in
+                    guard let self, let current = self.selectedRemote, current.id == owner.id,
+                          current.loginSessionID == owner.loginSessionID, current.sessionEpoch == owner.sessionEpoch else { return }
+                    self.applyRemoteHistory(page, source: current, older: false)
                 }
             }
             await self.remoteTransport.setCatalogHandler { [weak self] catalog, devices in
@@ -4069,6 +4119,16 @@ final class AIAssistantModel: ObservableObject {
                                     older: Bool) {
         guard let page = try? JSONDecoder().decode(AIResponse.self, from: data),
               page.ok else { return }
+        if selectedRemote?.id == source.id, selectedRemote?.sessionEpoch == source.sessionEpoch,
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if raw["mode"] as? String == "reset" {
+                hasOlderMessages = page.nextBefore?.isEmpty == false
+                messages.removeAll { !$0.id.hasPrefix("msg_z_pending_") }
+            }
+            if let deleted = raw["deleted"] as? [String] {
+                messages.removeAll { deleted.contains($0.id) }
+            }
+        }
         applyRemotePage(page, source: source, older: older)
     }
 
@@ -4131,7 +4191,7 @@ final class AIAssistantModel: ObservableObject {
                 quotedMessage = nil
                 visibleMessageLimit = Self.remoteHistoryPageCount
                 historyLoaded = true
-                hasOlderMessages = received.count == Self.remoteHistoryPageCount
+                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.remoteHistoryPageCount)
                 scrollRequest += 1
             }
         } else if selectedRemote?.id == source.id {
@@ -4141,7 +4201,7 @@ final class AIAssistantModel: ObservableObject {
             if let projections = page.questionMessages { questionMessages = projections.map(remoteDisplayMessage) }
             if older {
                 visibleMessageLimit += received.count
-                hasOlderMessages = received.count == Self.remoteHistoryPageCount
+                hasOlderMessages = page.nextBefore.map { !$0.isEmpty } ?? (received.count == Self.remoteHistoryPageCount)
             }
         }
         if !older, selectedRemote?.id == source.id, selectedRemote?.loginSessionID == source.loginSessionID {
@@ -4914,50 +4974,19 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
-    // Enter through the same per-session FIFO and durable Agent queue as
-    // other prompts. A receipt is independent of history and model output.
-    private func acceptSessionInput(_ input: AIRemoteSessionTransport.Envelope) async {
-        let generation = submissionGeneration
-        let account = screenFrameCurrentAccountID
-        guard await remoteTransport.acceptsInput(input),
-              generation == submissionGeneration, account == screenFrameCurrentAccountID,
-              let requestID = input.payload.inputRequestID, !requestID.isEmpty, requestID.utf8.count <= 96 else { return }
-        guard let text = input.payload.text, !text.isEmpty, text.utf8.count <= 16384,
-              sessions.contains(where: { $0.id == input.sessionID }) else {
-            await remoteTransport.commitInput(input, outcome: .rejected)
-            return
-        }
-        remoteCommandsInProgress.insert(input.sessionID)
-        defer {
-            remoteCommandsInProgress.remove(input.sessionID)
-            if generation == submissionGeneration && account == screenFrameCurrentAccountID {
-                localSessionChanged(input.sessionID)
-            }
-        }
-        do {
-            let accepted = try await backend.enqueue(session: input.sessionID, requestID: requestID, text: text,
-                                                     images: [], videos: [], quoteMessageId: "")
-            guard generation == submissionGeneration, account == screenFrameCurrentAccountID else { return }
-            guard let id = accepted.id, !id.isEmpty else {
-                await remoteTransport.commitInput(input, outcome: .unknown)
-                return
-            }
-            await remoteTransport.commitInput(input, outcome: .received(id))
-        } catch {
-            guard generation == submissionGeneration, account == screenFrameCurrentAccountID else { return }
-            let rejected = (error as? AIBackendError)?.definitive == true
-            await remoteTransport.commitInput(input, outcome: rejected ? .rejected : .unknown)
-        }
-    }
-
+    // Both input formats use the same attachment importer and durable Agent queue.
+    // Only the typed commit may settle MaiIM input, never a transport ACK.
     private func performRemoteCommand(_ envelope: AIRemoteSessionTransport.Envelope) async {
-        if envelope.kind == "session.input" {
-            await acceptSessionInput(envelope)
-            return
+        let native = envelope.kind == "session.input"
+        let ownerGeneration = submissionGeneration
+        let ownerAccount = screenFrameCurrentAccountID
+        if native {
+            guard await remoteTransport.acceptsInput(envelope),
+                  ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID,
+                  let id = envelope.payload.inputRequestID, !id.isEmpty, id.utf8.count <= 96,
+                  envelope.payload.action == nil, envelope.sessionID != Self.lifecycleSessionID else { return }
         }
-        // 入站消息已经排入所属端队列，收到前一条的模型输出不再阻挡 socket 继续接收。
-        // 只有持久接收/明确拒绝后才 ACK 信箱，进程退出时未处理的控制消息仍可重送。
-        defer { Task { try? await remoteTransport.acknowledge(envelope.id) } }
+        defer { if !native { Task { try? await remoteTransport.acknowledge(envelope.id) } } }
         if envelope.sessionID == Self.lifecycleSessionID {
             await applyRemoteLifecycleCommand(envelope)
             return
@@ -4970,10 +4999,13 @@ final class AIAssistantModel: ObservableObject {
             await performSessionTaskCommand(envelope)
             return
         }
-        guard sessions.contains(where: { $0.id == envelope.sessionID }) else { return }
-        let isPrompt = ["prompt", "steer"].contains(envelope.payload.action ?? "")
-        let ownerGeneration = submissionGeneration
-        let ownerAccount = screenFrameCurrentAccountID
+        guard sessions.contains(where: { $0.id == envelope.sessionID }) else {
+            if native { await remoteTransport.commitInput(envelope, outcome: .rejected) }
+            return
+        }
+        let action = native ? "prompt" : envelope.payload.action
+        let isPrompt = action == "prompt" || action == "steer"
+        var committed = false
         if isPrompt { remoteCommandsInProgress.insert(envelope.sessionID) }
         defer {
             if isPrompt {
@@ -4986,7 +5018,7 @@ final class AIAssistantModel: ObservableObject {
         var steeringDispatched = false
         var questionAnswerDispatched = false
         do {
-            switch envelope.payload.action {
+            switch action {
             case "prompt", "steer":
                 let isSteering = envelope.payload.action == "steer"
                 guard let text = envelope.payload.text,
@@ -5002,7 +5034,7 @@ final class AIAssistantModel: ObservableObject {
                     throw AIBackendError(message: "会话同步登录状态不可用")
                 }
                 let turnID = isSteering ? envelope.payload.turnId ?? "" : "input"
-                let requestID = envelope.payload.steeringRequestId ?? envelope.clientMessageID
+                let requestID = (native ? envelope.payload.inputRequestID : envelope.payload.steeringRequestId) ?? envelope.clientMessageID
                 if isSteering && (turnID.isEmpty || requestID.isEmpty) {
                     throw AIBackendError(message: "补充内容缺少原任务编号，请更新发起设备")
                 }
@@ -5073,7 +5105,7 @@ final class AIAssistantModel: ObservableObject {
                 let currentOwnerLogin = await remoteTransport.currentLoginSessionID()
                 guard submissionGeneration == ownerGeneration,
                       screenFrameCurrentAccountID == ownerAccount,
-                      currentOwnerLogin == ownLogin else {
+                      currentOwnerLogin == ownLogin, !native || envelope.ownerLogin == ownLogin else {
                     throw AIBackendError(message: "账号或所属设备登录状态已变化，未发送内容")
                 }
                 var prompt = text
@@ -5098,7 +5130,7 @@ final class AIAssistantModel: ObservableObject {
                     steeringDispatched = true
                     sent = try await backend.enqueue(session: envelope.sessionID, requestID: requestID, text: prompt,
                         images: images, videos: videos, quoteMessageId: envelope.payload.quoteMessageId ?? "")
-                    guard let id = sent.id, !id.isEmpty else { throw AIBackendError(message: "所属设备未确认接收") }
+                    guard let id = sent.id, !id.isEmpty else { throw AIBackendError(message: "所属设备未确认接收", definitive: false) }
                     result["user_message_id"] = id
                 }
                 // Queue receipts identify the persisted user row, independently of
@@ -5109,6 +5141,12 @@ final class AIAssistantModel: ObservableObject {
                 }
                 result["user_message_id"] = acceptedID
                 if isSteering { result["turnId"] = turnID }
+                if native {
+                    guard ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID else { return }
+                    await remoteTransport.commitInput(envelope, outcome: .received(acceptedID))
+                    committed = true
+                }
+                guard !synced.isEmpty else { break }
                 let latest = try? await backend.remoteSnapshot(session: envelope.sessionID, limit: 1)
                 let receiptUser = try? await backend.userMessage(session: envelope.sessionID, id: acceptedID)
                 if let userMessage = receiptUser {
@@ -5228,6 +5266,15 @@ final class AIAssistantModel: ObservableObject {
             result = ["ok": false, "error": error.localizedDescription]
             if let code = (error as? AIBackendError)?.code { result["errorCode"] = code }
             if unknown { result["delivery_unknown"] = true }
+        }
+        if native {
+            // Decorating history can fail after durable acceptance. Never replace
+            // the canonical receipt with a later media publication error.
+            if !committed, ownerGeneration == submissionGeneration, ownerAccount == screenFrameCurrentAccountID {
+                let unknown = result["delivery_unknown"] as? Bool == true
+                await remoteTransport.commitInput(envelope, outcome: unknown ? .unknown : .rejected)
+            }
+            return
         }
         try? await remoteTransport.sendPayload(
             to: envelope, kind: "event",
@@ -6005,14 +6052,14 @@ final class AIAssistantModel: ObservableObject {
     }
 
     /// Keep the stable input ID through both push and lookup. Control operations
-    /// and attachments still require their own scoped command parameters.
+    /// still require their own scoped command parameters.
     private func sendRemoteSteering(to remote: AIRemoteSession,
                                     payload: [String: Any], questionID: String? = nil,
                                     onForwarded: (@MainActor () async -> Void)? = nil) async throws -> String {
         let encoded = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
         let text = payload["text"] as? String ?? ""
         let useMaiIM = remote.sessionEpoch?.isEmpty == false && payload["action"] as? String == "prompt" &&
-            (payload["quoteMessageId"] as? String ?? "").isEmpty && payload["attachments"] == nil &&
+            (remote.inputParts == 1 || ((payload["quoteMessageId"] as? String ?? "").isEmpty && payload["attachments"] == nil)) &&
             text.utf8.count <= 16384
         let requestID = useMaiIM ? payload["requestId"] as? String : nil
         let id = requestID ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -6028,7 +6075,7 @@ final class AIAssistantModel: ObservableObject {
                     // A lost submit response may follow a successful host commit.
                     // Look up that request only. Never resubmit the prompt here.
                     do {
-                        if let receipt = try await remoteTransport.sessionInput(remote, requestID: id, text: text) {
+                        if let receipt = try await remoteTransport.sessionInput(remote, requestID: id, input: encoded) {
                             await onForwarded?()
                             acceptInputReceipt(receipt, for: id, owner: remote)
                         }
@@ -6044,7 +6091,7 @@ final class AIAssistantModel: ObservableObject {
                     for delay in [3, 12] {
                         try? await Task.sleep(for: .seconds(delay))
                         guard remoteSteeringConfirmations[id] != nil else { return }
-                        if let receipt = try? await remoteTransport.sessionInput(remote, requestID: id, text: nil) {
+                        if let receipt = try? await remoteTransport.sessionInput(remote, requestID: id, input: nil) {
                             acceptInputReceipt(receipt, for: id, owner: remote)
                         }
                     }

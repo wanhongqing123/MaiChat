@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const { wireFor } = require('./maiim-wire');
 const { WebSocket, WebSocketServer } = require('ws');
 const { openSessionSyncStore } = require('./session-sync-store');
 const { createSessionSyncService } = require('./session-sync-service');
@@ -10,7 +11,7 @@ const MAX_BODY_BYTES = 96 * 1024;
 // Live events are chunked, but a history response is one correlated message.
 const MAX_HISTORY_RESPONSE_BYTES = 1024 * 1024;
 
-function createServer(service, authorize = async () => null) {
+function createServer(service, authorize = async () => null, options = {}) {
   const server = http.createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
     response.setHeader('Cache-Control', 'no-store');
@@ -52,11 +53,20 @@ function createServer(service, authorize = async () => null) {
         ? 'Account service is unavailable' : 'Internal service error' }));
     }
   });
-  return attachWebSocket(server, service, authorize);
+  return attachWebSocket(server, service, authorize, options);
 }
 
-function attachWebSocket(server, service, authorize = async () => null) {
+function attachWebSocket(server, service, authorize = async () => null, options = {}) {
   const sockets = new Map();
+  const connected = new Set();
+  const drains = new Set();
+  // The HTTP close event may precede WebSocket close callbacks. Keep the
+  // database alive until even superseded sockets have released their routes.
+  server.drainSessions = () => new Promise(resolve=>{
+    if (!connected.size) return resolve();
+    drains.add(resolve);
+    for (const socket of connected) socket.terminate();
+  });
   const upgrades = new WebSocketServer({ noServer: true, clientTracking: false,
     maxPayload: MAX_BODY_BYTES, perMessageDeflate: false });
 
@@ -77,9 +87,13 @@ function attachWebSocket(server, service, authorize = async () => null) {
     const previous = sockets.get(route);
     if (previous && previous !== socket) previous.close(4001, 'Device connection replaced');
     sockets.set(route, socket);
+    connected.add(socket);
     let alive = true;
     let announced = false;
-    let directory;
+    let directory, wire;
+    let incremental = false, releaseObserver, catalogTimer, snapshot;
+    let catalogRevision = 0, catalogReading = false, catalogDirty = false;
+    const identity = row => row.device_slot + '/' + row.id;
     // One synchronous write per directory. Split large directories on row
     // boundaries, never expose a partial directory to a desktop observer.
     function sendDirectory(frame, rows) {
@@ -98,13 +112,39 @@ function attachWebSocket(server, service, authorize = async () => null) {
     let framesInWindow = 0;
     const headers = { ...request.headers };
     const call = (method, path, body = {}) => service.handle({ method, path, body, headers });
+    function emitCatalog({sessions,devices}) {
+      if (!incremental) return sendDirectory({type:'catalog',sessions,devices},sessions);
+      const rows = new Map(sessions.map(row=>[identity(row),JSON.stringify(row)]));
+      const previous = snapshot;
+      snapshot = {rows,devices:JSON.stringify(devices)};
+      const base = String(catalogRevision);
+      if (previous) {
+        const changed = sessions.filter(row=>previous.rows.get(identity(row))!==rows.get(identity(row)));
+        const removed = [...previous.rows.keys()].filter(id=>!rows.has(id));
+        if (!changed.length && !removed.length && previous.devices===snapshot.devices) return;
+        const delta = {type:'catalog.delta',base,revision:String(catalogRevision+1),sessions:changed,removed,devices};
+        if (Buffer.byteLength(JSON.stringify(delta)) < 96*1024) {
+          ++catalogRevision;
+          return send(socket,delta);
+        }
+      }
+      return sendDirectory({type:'catalog',revision:String(++catalogRevision),sessions,devices},sessions);
+    }
+    // Coalesce bursts before fetching a directory. Serialize reads so a
+    // slower authorization cannot overwrite a newer directory snapshot.
     async function pushCatalog() {
-      if (socket.readyState !== WebSocket.OPEN) return;
-      const result = await call('GET', '/v1/session-sync/sessions');
-      if (socket.readyState !== WebSocket.OPEN) return;
-      if (result.statusCode !== 200) { socket.close(1008, 'Account session expired'); return; }
-      sendDirectory({type:'catalog',sessions:result.body.sessions,
-        devices:result.body.devices},result.body.sessions);
+      if (catalogReading) { catalogDirty = true; return; }
+      catalogReading = true;
+      try {
+        do {
+          catalogDirty = false;
+          if (socket.readyState !== WebSocket.OPEN) return;
+          const result = await call('GET','/v1/session-sync/sessions');
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (result.statusCode !== 200) { socket.close(1008,'Account session expired'); return; }
+          emitCatalog(result.body);
+        } while (catalogDirty);
+      } finally { catalogReading = false; }
     }
     async function pushInbox() {
       if (!announced) return;
@@ -127,8 +167,13 @@ function attachWebSocket(server, service, authorize = async () => null) {
     }
     const unsubscribe = service.subscribe(principal,
       () => { void pushInbox().catch(() => socket.close(1011)); },
-      () => {
-        if (announced) void pushCatalog().catch(() => socket.close(1011));
+      change => {
+        if (!announced || (change && !incremental && !change.stateChanged)) return;
+        if (!incremental || !change) return void pushCatalog().catch(() => socket.close(1011));
+        if (!catalogTimer) catalogTimer = setTimeout(() => {
+          catalogTimer = undefined;
+          void pushCatalog().catch(() => socket.close(1011));
+        },60);
       });
     const heartbeat = setInterval(() => {
       if (!alive) { socket.terminate(); return; }
@@ -138,10 +183,17 @@ function attachWebSocket(server, service, authorize = async () => null) {
     socket.on('pong', () => { alive = true; });
     socket.on('close', () => {
       clearInterval(heartbeat);
+      clearTimeout(catalogTimer);
+      releaseObserver?.();
       unsubscribe();
       if (sockets.get(route) === socket) {
         sockets.delete(route);
         service.markDisconnected(principal);
+      }
+      connected.delete(socket);
+      if (!connected.size) {
+        for (const resolve of drains) resolve();
+        drains.clear();
       }
     });
     // Validate and charge each incoming frame before scheduling. Limit work
@@ -152,20 +204,23 @@ function attachWebSocket(server, service, authorize = async () => null) {
     const failed = () => socket.close(1011, 'Device request failed');
     socket.on('message', (data, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return;
-      if (binary) { socket.close(1003, 'Text frames only'); return; }
+      if (binary && !wire) { socket.close(1003, 'Negotiate binary frames first'); return; }
+      let frame;
+      try {
+        frame = binary ? wire.receive(data) : JSON.parse(data.toString('utf8'));
+        // Only a matching outstanding history fragment earns a credit.
+        if (binary && frame===null) return;
+      } catch { socket.close(1007, 'Invalid device frame'); return; }
       if (Date.now() - windowStarted >= 60_000) {
         windowStarted = Date.now();
         framesInWindow = 0;
       }
       if (++framesInWindow > 600) { socket.close(1008, 'Device request rate exceeded'); return; }
-      let frame;
-      try { frame = JSON.parse(data.toString('utf8')); }
-      catch { socket.close(1007, 'Invalid JSON'); return; }
       const id = frame?.id;
       const op = frame?.op;
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
           !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-            'room-delete', 'friend-session', 'reauth', 'session.submit', 'session.commit', 'session.query'].includes(op) ||
+            'room-delete', 'friend-session', 'reauth', 'room.sync', 'heartbeat', 'session.submit', 'session.commit', 'session.query'].includes(op) ||
           !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
         socket.close(1008, 'Invalid device request');
         return;
@@ -216,18 +271,32 @@ function attachWebSocket(server, service, authorize = async () => null) {
             body: { error: 'Device presence is required' } });
           return;
         }
+        if ((op==='room.sync' || op==='heartbeat') && !incremental) {
+          send(socket,{type:'response',id,status:409,body:{error:'Negotiate sync first'}});
+          return;
+        }
         const method = op === 'catalog' || op === 'history' ? 'GET' : 'POST';
         const path = op === 'history'
           ? `/v1/session-sync/history?${new URLSearchParams(frame.body)}`
           : `/v1/session-sync/${op === 'catalog' ? 'sessions' : op}`;
         const result = await call(method, path, frame.body);
+        if (result.statusCode===200 && op==='presence' && frame.body.maiim_sync===1 && service.observe && options.incremental!==false) {
+          incremental = true;
+          releaseObserver ??= service.observe(principal);
+          result.body.maiim_sync = 1;
+          result.body.maiim_parts = 1;
+          if (frame.body.maiim_wire===1 && options.binary!==false) {
+            wire ??= wireFor(socket);
+            result.body.maiim_wire = 1;
+          }
+        }
         let response = { type:'response',id,status:result.statusCode,body:result.body };
         if (result.statusCode === 200 && (op === 'catalog' || (op === 'friend-session' &&
             frame.body.action === 'catalog')) && Array.isArray(result.body.sessions)) {
           sendDirectory(response,result.body.sessions);
           return;
         }
-        if ((op === 'history' || op === 'friend-session') && Buffer.byteLength(JSON.stringify(response)) > MAX_HISTORY_RESPONSE_BYTES) {
+        if ((op === 'history' || op === 'room.sync' || op === 'friend-session') && Buffer.byteLength(JSON.stringify(response)) > MAX_HISTORY_RESPONSE_BYTES) {
           // Preserve the request and the socket. Shortening the successful page
           // would make count-based clients falsely mark history as exhausted.
           response = { type:'response',id,status:413,body:{
@@ -235,7 +304,12 @@ function attachWebSocket(server, service, authorize = async () => null) {
             errorCode:'HISTORY_RESPONSE_TOO_LARGE'
           } };
         }
-        send(socket,response);
+        if (binary) wire.respond(op,response);
+        else send(socket,response);
+        if (op==='heartbeat' && result.statusCode===200) {
+          if (frame.body.revision!==String(catalogRevision)) snapshot = undefined;
+          await pushCatalog();
+        }
         if (op === 'presence' && result.statusCode === 200) {
           announced = true;
           await pushInbox();
@@ -252,7 +326,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
         live = live.then(execute).catch(failed);
       } else if (op === 'ack') {
         acknowledgements = acknowledgements.then(execute).catch(failed);
-      } else if (op === 'history' || op === 'catalog' || op === 'publish') {
+      } else if (op === 'history' || op === 'room.sync' || op === 'catalog' || op === 'publish') {
         background = background.then(execute).catch(failed);
       } else {
         const barrier = Promise.all([live, acknowledgements, background]).then(execute).catch(failed);
@@ -325,10 +399,16 @@ function start(env = process.env) {
   const authorize = createAccountAuthorizer(`http://127.0.0.1:${authPort}`);
   const friendAccess = createFriendAccess(`http://127.0.0.1:${authPort}`);
   const service = createSessionSyncService({ db, authorize, friendAccess });
-  const server = createServer(service, authorize);
+  // Roll back framing independently of the durable input/receipt ledger.
+  const server = createServer(service, authorize, {
+    incremental:env.MAIIM_INCREMENTAL !== '0', binary:env.MAIIM_BINARY !== '0'
+  });
   const maintenance = setInterval(() => service.cleanup(), 60_000);
   maintenance.unref();
-  server.on('close', () => { clearInterval(maintenance); db.close(); });
+  server.on('close', () => {
+    clearInterval(maintenance);
+    void server.drainSessions().then(()=>db.close());
+  });
   server.listen(port, '127.0.0.1');
   return server;
 }

@@ -60,6 +60,8 @@ let disconnectCommit = false;
 let commitAttempts = 0;
 let genericInputAcks = 0;
 let inputGeneration = 0;
+let pages = 0, deltas = 0;
+
 const phoneService = {...sync, async handle(request) {
   if (request.path === '/v1/session-sync/ack' && request.body.ids.some(id =>
       syncDb.prepare("SELECT 1 FROM sync_envelopes WHERE id=? AND kind='session.input'").get(id)))
@@ -73,7 +75,12 @@ const phoneService = {...sync, async handle(request) {
       return {statusCode:503, body:{}};
     }
   }
-  return sync.handle(request);
+  const answer = await sync.handle(request);
+  if (request.path === '/v1/session-sync/room.sync' && request.body.session_id === sessionID) {
+    if (answer.body.mode === 'page') ++pages;
+    if (answer.body.mode === 'delta') ++deltas;
+  }
+  return answer;
 }};
 let macCreatedCount = 0;
 let macSessions = [{ id: sessionID, title: 'Mac 本地测试任务',
@@ -347,7 +354,10 @@ async function start() {
       const query = new URL(request.url, 'http://localhost').searchParams;
       // Each held batch is a separate scenario, even when two simulator
       // tests share this running fixture.
-      if (!holdInputReceipts && query.get('hold') === '1') receivedInputs.length = 0;
+      if (!holdInputReceipts && query.get('hold') === '1') {
+        receivedInputs.length = 0;
+        pages = deltas = 0;
+      }
       holdInputReceipts = query.get('hold') === '1';
       maiimVersion = Number(query.get('maiim') || 0);
       macSessions = macSessions.map(session => ({ ...session, busy: query.get('busy') === '1', turnId: '' }));
@@ -375,7 +385,7 @@ async function start() {
         'SELECT kind,from_slot,to_slot,acked_at FROM sync_envelopes ORDER BY id').all();
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ slots: devices.map(device => device.slot),
-        phoneSocketGeneration,
+        phoneSocketGeneration, pages, deltas,
         phonePresenceMs: syncDb.prepare(`SELECT last_seen FROM sync_devices
           WHERE slot='ios_phone'`).get()?.last_seen || 0,
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,

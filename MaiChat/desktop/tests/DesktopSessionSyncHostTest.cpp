@@ -1366,6 +1366,17 @@ void DesktopSessionSyncHostTest::temporaryImageLocalTlsCachesAcrossExpiryAndOwne
                 {QStringLiteral("kind"), QStringLiteral("image")}, {QStringLiteral("remoteImage"), image}}}}}}}};
     };
     const auto show = [&](RemoteAgentPanel& panel) {
+        // The common row delegates opening a verified local file to its host.
+        // Use the real preview widget in this isolated panel without MainWindow.
+        panel.setConversationHostBinder([&panel](ConversationMessageView* row,
+                ConversationMessageView::Actions actions, ConversationMessageView::ForwardPreparer) {
+            actions.previewImage = [&panel](const QString& path, QWidget*) {
+                auto* preview = new ImagePreviewDialog(path, &panel);
+                preview->setAttribute(Qt::WA_DeleteOnClose);
+                preview->show();
+            };
+            row->updateActions(std::move(actions));
+        });
         panel.setImageAccessProvider([&] { return access; });
         panel.openSession(owner);
         panel.receivePayload(owner, QStringLiteral("history_page"), payload(ready));
@@ -1374,7 +1385,7 @@ void DesktopSessionSyncHostTest::temporaryImageLocalTlsCachesAcrossExpiryAndOwne
     };
     RemoteAgentPanel first(nullptr, files.filePath(QStringLiteral("first.json")));
     show(first);
-    auto* card = first.findChild<QLabel*>(QStringLiteral("remoteSessionImage"));
+    auto* card = first.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
     QVERIFY(card);
     QTRY_VERIFY_WITH_TIMEOUT(!card->pixmap().isNull(), 3000);
     QCOMPARE(card->pixmap().size(), QSize(80, 40));
@@ -1389,10 +1400,11 @@ void DesktopSessionSyncHostTest::temporaryImageLocalTlsCachesAcrossExpiryAndOwne
         qPrintable(QStringLiteral("Displayed 2:1 image was stretched to %1x%2 in a %3x%4 card")
             .arg(blueBounds.width()).arg(blueBounds.height()).arg(card->width()).arg(card->height())));
     QTest::mouseClick(card, Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(first.findChild<ImagePreviewDialog*>(QStringLiteral("remoteSessionImagePreview")), 1000);
-    auto* preview = first.findChild<ImagePreviewDialog*>(QStringLiteral("remoteSessionImagePreview"));
+    QTRY_VERIFY_WITH_TIMEOUT(first.findChild<ImagePreviewDialog*>(), 1000);
+    auto* preview = first.findChild<ImagePreviewDialog*>();
     QVERIFY(preview->isVisible());
-    QVERIFY(!preview->isModal());
+    // Shared previews follow MainWindow::openImagePreview's application modality.
+    QCOMPARE(preview->windowModality(), Qt::ApplicationModal);
     QCOMPARE(preview->sourceImage().size(), QSize(80, 40));
     preview->close();
     const auto screenshot = qEnvironmentVariable("MAICHAT_IMAGE_TEST_SCREENSHOT");
@@ -1401,7 +1413,7 @@ void DesktopSessionSyncHostTest::temporaryImageLocalTlsCachesAcrossExpiryAndOwne
     QTest::qWait(int(qMax<qint64>(0, expiry - QDateTime::currentMSecsSinceEpoch()) + 30));
     RemoteAgentPanel reopened(nullptr, files.filePath(QStringLiteral("second.json")));
     show(reopened);
-    auto* cached = reopened.findChild<QLabel*>(QStringLiteral("remoteSessionImage"));
+    auto* cached = reopened.findChild<QLabel*>(QStringLiteral("messageImageLabel"));
     QVERIFY(cached);
     QTRY_VERIFY_WITH_TIMEOUT(!cached->pixmap().isNull(), 3000);
     QCOMPARE(cached->pixmap().size(), QSize(80, 40));
@@ -3413,8 +3425,10 @@ void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {
     const auto room = controller.createSession({}, QStringLiteral("MaiIM"));
     QVERIFY(!room.isEmpty());
     const QString request = "00000000-0000-4000-8000-000000000001";
+    const QJsonArray parts{QJsonObject{{"attachment_id","01234567-1234-1234-1234-123456789001"}},
+                           QJsonObject{{"attachment_id","01234567-1234-1234-1234-123456789002"}}};
     const QJsonObject remote{{"device_slot","ios_phone"},{"login_session_id","sender"},{"session_epoch","epoch"},
-                             {"id","remote"},{"online",true}};
+                             {"id","remote"},{"online",true},{"maiim_parts",1}};
     const QJsonObject receipt{{"request_id",request},{"state","received"},
                               {"result",QJsonObject{{"ok",true},{"user_message_id","msg_1"}}}};
     int sends = 0, commits = 0, queries = 0, results = 0, acks = 0;
@@ -3427,6 +3441,13 @@ void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {
                 response = {{"online",true},{"login_session_id","local"},{"maiim_version",1}};
             } else if (path == "session-sync/session.submit") {
                 ++sends;
+                if (sends==2) {
+                    QCOMPARE(body["attachments"].toArray(),parts);
+                    QCOMPARE(body["quoteMessageId"].toString(),QString("msg_first"));
+                    QCOMPARE(body.size(),8);
+                    done({}, {});
+                    return;
+                }
                 QCOMPARE(body["request_id"].toString(),request);
                 QCOMPARE(body["session_epoch"].toString(),QString("epoch"));
                 QVERIFY(!body.contains("payload"));
@@ -3470,6 +3491,11 @@ void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {
     QCOMPARE(results,1);
     QCOMPARE(commits,2);
     QCOMPARE(sends,1);
+    sync.acceptCatalog({remote});
+    sync.sendRemoteCommand(remote, {{"action","prompt"},{"requestId","00000000-0000-4000-8000-000000000002"},
+        {"text",""},{"attachments",parts},{"quoteMessageId","msg_first"}},
+        [](const auto&,const auto& error) { QVERIFY(error.isEmpty()); });
+    QCOMPARE(sends,2);
 }
 
 void DesktopSessionSyncHostTest::coordinatorRoutesPhoneCommandToTheExistingDesktopSession() {

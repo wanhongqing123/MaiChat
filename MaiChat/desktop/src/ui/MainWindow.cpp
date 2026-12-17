@@ -4963,6 +4963,10 @@ void MainWindow::wireRemoteAgentPanel(RemoteAgentPanel* target) {
   // the remote slot/login/session, so replaced callbacks cannot fill new pages.
   target->setToolDetailScope(app_.chatState().ownerUserId(), agentControllerGeneration_);
   QPointer<RemoteAgentPanel> panel(target);
+  target->setWatchHandler([sync = QPointer<DesktopSessionSyncCoordinator>(sessionSync_)](
+                              const QJsonObject& session, bool visible) {
+    if (sync) sync->setWatchVisible(session, visible);
+  });
   target->setHistoryHandler([this, panel](const QJsonObject& session, const QString& before, int limit,
                                                       RemoteAgentPanel::Completion completion) {
     sessionSync_->requestRemoteHistory(session, before, limit,

@@ -13,6 +13,8 @@ typedef void (*MaiSessionSyncEventCallback)(void* context, int event, const char
 // Events: 1 connected, 2 disconnected, 3 text message, 4 transport error.
 // The callback runs on the transport thread and may not destroy its handle.
 MaiSessionSyncHandle* maiSessionSyncCreate(MaiSessionSyncEventCallback callback, void* context);
+// Configure the app-private cache before starting. Default is memory only.
+void maiSessionSyncSetCache(MaiSessionSyncHandle* handle, const char* path);
 int maiSessionSyncStart(MaiSessionSyncHandle* handle, const char* url, const char* bearer, const char* caPem,
                         const char* proxyUrl);
 int maiSessionSyncUpdateBearer(MaiSessionSyncHandle* handle, const char* bearer);

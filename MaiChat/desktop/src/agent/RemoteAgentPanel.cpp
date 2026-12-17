@@ -562,6 +562,7 @@ struct RemoteAgentPanel::Runtime {
     CommandHandler command;
     ConversationMessageView::HostBinder hostBinder;
     HistoryHandler history;
+    std::function<void(const QJsonObject&,bool)> watch;
     DownloadHandler download;
 };
 
@@ -1013,7 +1014,17 @@ bool RemoteAgentPanel::sessionTasksAvailable() const {
     return true;
 }
 
+void RemoteAgentPanel::setWatchHandler(std::function<void(const QJsonObject&,bool)> handler) {
+    runtime_->watch = std::move(handler);
+}
+
+void RemoteAgentPanel::hideEvent(QHideEvent* event) {
+    if (runtime_->watch) runtime_->watch(runtime_->session,false);
+    QWidget::hideEvent(event);
+}
+
 void RemoteAgentPanel::showEvent(QShowEvent* event) {
+    if (runtime_->watch) runtime_->watch(runtime_->session,true);
     QWidget::showEvent(event);
     refreshTaskEntry();
 }
@@ -2750,6 +2761,16 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
     if (payload.contains(QStringLiteral("contextUsage")))
         updateContextUsage(payload);
     const QJsonArray received = payload.value(QStringLiteral("messages")).toArray();
+    // A cursor reset invalidates only the remote projection. Optimistic
+    // messages still belong to the durable outbox.
+    if (payload["mode"] == "reset") {
+        runtime_->historyMessageIds.clear();
+        runtime_->oldest = received.isEmpty() ? QString() : received.last().toObject()["id"].toString();
+        runtime_->hasEarlierHistory = !payload["next_before"].toString().isEmpty();
+        for (const auto& key : runtime_->messages.keys())
+            if (!key.startsWith("msg_z_pending_")) runtime_->messages.remove(key);
+    }
+    for (const auto& key : payload["deleted"].toArray()) runtime_->messages.remove(key.toString());
     // A live publication carries the owner state at commit. Do not let
     // history pagination, or a delayed final row from an earlier turn,
     // cancel a newer task. Empty state-only publications also end a turn.
@@ -2878,7 +2899,8 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
         }
     }
     if (kind == QStringLiteral("history_page"))
-        runtime_->hasEarlierHistory = received.size() >= kRemoteHistoryPageSize;
+        runtime_->hasEarlierHistory = payload.contains("next_before") ? !payload["next_before"].toString().isEmpty()
+                                                                     : received.size() >= kRemoteHistoryPageSize;
     if (!received.isEmpty()) runtime_->bindingsValidatedRevision = runtime_->replyScopeRevision;
     // Determine whether approval takes precedence before laying out the tail.
     renderRequests(payload);

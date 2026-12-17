@@ -1,6 +1,6 @@
 'use strict';
 
-// MaiIM v1: same-account text prompts only. The owner remains the sole writer
+// MaiIM v1: same-account prompts and ordered media references. The owner remains the sole writer
 // of Session history. The relay stores routing facts, hashes and receipt IDs,
 // never a second prompt body or a model response.
 const { createHash, randomUUID } = require('node:crypto');
@@ -17,6 +17,8 @@ const busy = () => reply(429, {error: 'Session queue full', errorCode: 'QUEUE_FU
 function installSessionReceipts(db) {
   if (!db.pragma('table_info(sync_sessions)').some(c => c.name === 'receipt_epoch'))
     db.exec('ALTER TABLE sync_sessions ADD COLUMN receipt_epoch TEXT');
+  if (!db.pragma('table_info(sync_sessions)').some(c => c.name === 'input_parts'))
+    db.exec('ALTER TABLE sync_sessions ADD COLUMN input_parts INTEGER NOT NULL DEFAULT 0');
   db.exec(`
     CREATE TABLE IF NOT EXISTS maiim_session_receipts (
       account_id TEXT NOT NULL,
@@ -45,8 +47,8 @@ function installSessionReceipts(db) {
   `);
 }
 
-function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, maxPending}) {
-  const room = db.prepare(`SELECT receipt_epoch FROM sync_sessions
+function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, attachmentMs, maxPending}) {
+  const room = db.prepare(`SELECT receipt_epoch,input_parts FROM sync_sessions
     WHERE account_id=? AND slot=? AND login_session_id=? AND session_id=?`);
   const lookup = db.prepare(`SELECT * FROM maiim_session_receipts
     WHERE account_id=? AND sender_slot=? AND sender_login=? AND request_id=?`);
@@ -90,15 +92,25 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
     // are assigned by the relay and never reused as retry tokens.
     if (!validId(body.request_id,96) || !validId(body.session_id) ||
         !validId(body.to_slot) || !validId(body.to_login_session_id) || body.to_slot === slot ||
-        typeof body.text !== 'string' || !body.text.trim() || Buffer.byteLength(body.text)>16384 ||
+        typeof body.text !== 'string' || (!body.text.trim() && !body.attachments) || Buffer.byteLength(body.text)>16384 ||
         Object.keys(body).some(k => !['to_slot','to_login_session_id','session_id',
-          'session_epoch','text','request_id'].includes(k))) return invalid();
+          'session_epoch','text','request_id','attachments','quoteMessageId'].includes(k))) return invalid();
+    // Resolve bytes only at the owner using its existing room-scoped grant.
+    // Reject extra keys instead of blindly forwarding paths or signed URLs.
+    const refs = body.attachments;
+    if (refs !== undefined && (!Array.isArray(refs) || !refs.length || refs.length > 10 ||
+        refs.some(item => !item || Object.keys(item).length !== 1 || typeof item.attachment_id !== 'string' ||
+          !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.attachment_id)))) return invalid();
+    if (body.quoteMessageId !== undefined && !validId(body.quoteMessageId)) return invalid();
+    if ((refs || body.quoteMessageId) && !room.get(accountId,body.to_slot,body.to_login_session_id,
+        body.session_id)?.input_parts) return stale();
     if (!matches(accountId,body.to_slot,body.to_login_session_id,body.session_id,body.session_epoch)) return stale();
     const sender = device.get(accountId,slot);
     const owner = device.get(accountId,body.to_slot);
     if (!sender || sender.login_session_id !== loginSessionId ||
         owner?.login_session_id !== body.to_login_session_id) return stale();
-    const payload = JSON.stringify({request_id:body.request_id,text:body.text});
+    const payload = JSON.stringify({request_id:body.request_id,text:body.text,
+      attachments:refs,quoteMessageId:body.quoteMessageId});
     if (Buffer.byteLength(payload)>65536) return reply(413,{error:'Prompt is too large'});
     const hash = createHash('sha256').update(payload).digest('hex');
     const previous = lookup.get(accountId,slot,loginSessionId,body.request_id);
@@ -113,11 +125,12 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
     if (owner.last_seen <= timestamp-onlineMs) return reply(409,{error:'Target device is offline'});
     if (capacity.get(accountId,body.to_slot,body.to_login_session_id).n >= maxPending ||
         inFlight.get(accountId,slot,loginSessionId,timestamp).n >= MAX_OPEN_RECEIPTS) return busy();
+    const expires = timestamp + (refs ? attachmentMs : lifetimeMs);
     const id = enqueue.run(accountId,body.to_slot,body.to_login_session_id,slot,loginSessionId,
-      randomUUID(),body.session_id,'session.input',payload,timestamp,timestamp+lifetimeMs,0).lastInsertRowid;
+      randomUUID(),body.session_id,'session.input',payload,timestamp,expires,0).lastInsertRowid;
     reserve.run(accountId,slot,loginSessionId,sender.device_id,body.request_id,body.to_slot,
       body.to_login_session_id,body.session_id,body.session_epoch,id,hash,
-      timestamp,timestamp+lifetimeMs);
+      timestamp,expires);
     return reply(200,{id,request_id:body.request_id,state:'accepted'});
   });
 
@@ -175,6 +188,10 @@ function sessionReceipts({db, device, now, wake, validId, onlineMs, lifetimeMs, 
   // Called within the directory/room transaction. Keep a dedup tombstone
   // but remove pending input, return payload and readable result together.
   function revoke(account, slot, session) {
+    // Retire only indexes owned by this slot, never rooms it merely viewed.
+    if (session === undefined) db.prepare('DELETE FROM maiim_room_changes WHERE account_id=? AND owner_slot=?').run(account,slot);
+    else db.prepare('DELETE FROM maiim_room_changes WHERE account_id=? AND owner_slot=? AND session_id=?')
+      .run(account,slot,session);
     const rows = session === undefined
       ? db.prepare(`SELECT envelope_id,result_id FROM maiim_session_receipts WHERE account_id=?
           AND (owner_slot=? OR sender_slot=?) AND state<>'retired'`).all(account,slot,slot)

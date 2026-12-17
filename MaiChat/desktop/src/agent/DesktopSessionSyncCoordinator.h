@@ -78,6 +78,7 @@ public:
     void updateAcceptedFriends(const QSet<QString>& peers);
     void friendRequest(const QString& peer, QJsonObject body, Completion completion);
     void sendFriendCommand(const QString& peer, const QString& room, const QJsonObject& operation, Completion done);
+    void setWatchVisible(QJsonObject room, bool visible);
     void requestRemoteHistory(const QJsonObject& session, const QString& before, int limit, Completion completion);
     void sendRemoteCommand(const QJsonObject& session, const QJsonObject& payload, Completion completion);
     void sendRemoteLifecycle(const QJsonObject& device, const QJsonObject& payload, Completion completion);

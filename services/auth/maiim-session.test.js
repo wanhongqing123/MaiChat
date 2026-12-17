@@ -41,7 +41,9 @@ async function fixture(t, persistent = false) {
   const epoch = async () => (await call('phone', 'sessions')).body.sessions.find(s => s.id === 'room')?.session_epoch;
   const session_epoch = await epoch();
   assert.ok(session_epoch);
-  return {call, presence, epoch, restart, advance: ms => { now += ms; },
+  return {call, presence, epoch, restart, observe: key => service.observe(principal(key)), advance: ms => { now += ms; },
+    legacyHistory: async () => (await service.handle({method:'GET',headers:{key:'phone'},
+      path:'/v1/session-sync/history?owner_slot=windows&session_id=room&limit=8'})).body,
     disconnect: key => service.markDisconnected(principal(key)),
     submit: (extra = {}) => call('phone', 'session.submit', {...command, session_epoch, ...extra}),
     complete: (extra = {}, key = 'desktop') => call(key, 'session.commit', {...receipt, session_epoch, input_id:1, ...extra}),
@@ -234,4 +236,108 @@ test('a phone owner can reconnect to commit, but cannot carry an old input into 
   for (const login of ['phone','newPhone']) assert.equal((await commit(queued,login)).statusCode,409);
   assert.equal((await submit('second')).statusCode,409);
   assert.deepEqual((await f.call('newPhone','poll')).body.messages,[]);
+});
+
+test('ordered attachment references and quotes bind to the same persistent input', async t => {
+  const f = await fixture(t);
+  const attachments = [1,2].map(n => ({attachment_id:'01234567-1234-1234-1234-12345678900'+n}));
+  const input = {text:'',attachments,quoteMessageId:'msg_0'};
+  assert.notEqual((await f.submit(input)).statusCode,200);
+  await f.call('desktop','presence',{device_id:'device-desktop',name:'desktop',sessions:[room],
+    maiim_version:1,maiim_parts:1});
+  const [owner] = (await f.call('phone','sessions')).body.sessions;
+  assert.equal(owner.maiim_parts,1);
+  const submit = extra => f.submit({...input,session_epoch:owner.session_epoch,...extra});
+  for (const invalid of [[{attachment_id:'/tmp/img'}],[{...attachments[0],path:'file'}],
+      Array(11).fill(attachments[0]),[],[null]])
+    assert.equal((await submit({attachments:invalid})).statusCode,400);
+  assert.equal((await submit()).body.state,'accepted');
+  assert.equal((await submit({attachments:[...attachments].reverse()})).statusCode,409);
+  assert.equal((await submit({quoteMessageId:'msg_1'})).statusCode,409);
+  f.advance(610000);
+  const [envelope] = (await f.call('desktop','poll')).body.messages;
+  assert.deepEqual(envelope.payload,{...input,request_id:'intent1'});
+  assert.equal((await f.complete({session_epoch:owner.session_epoch})).body.state,'received');
+  assert.equal((await submit()).body.duplicate,true);
+  assert.deepEqual((await f.call('desktop','poll')).body.messages,[]);
+});
+
+test('incremental reads cover edits, deletions, lost pushes, mixed observers and expired snapshots', async t => {
+  const f = await fixture(t,true);
+  await f.presence('mac');
+  const route = {owner_slot:'windows',owner_login:'desktop',session_id:'room',session_epoch:f.session_epoch};
+  const read = (body={}) => f.call('phone','room.sync',{...route,...body});
+  const publish = (messages,extra={})=>f.call('desktop','publish',{session_id:'room',messages,...extra});
+  const message = (n,text='origin') => ({id:'msg_'+String(n).padStart(3,'0'),role:'assistant',
+    parts:[{id:'body',kind:'text',text}]});
+  const unsubscribe = f.observe('phone');
+  const rows = Array.from({length:12},(_,n)=>message(n));
+  assert.equal((await publish(rows)).body.published,12);
+  const original = (await read()).body;
+  assert.equal(original.messages.length,8);
+  assert.equal(original.next_before,'msg_004');
+  const older = (await read({before:original.next_before})).body;
+  assert.equal(older.messages.length,4);
+  assert.equal(older.next_before,'');
+  assert.equal((await publish(rows)).body.published,0);
+  const after = original.change_seq;
+  assert.equal((await read({after})).body.mode,'unchanged');
+  await publish([message(1,'edit'),message(9,'new')],{busy:true,turnId:'turn'});
+  await publish([message(1,'final')],{session_epoch:f.session_epoch,removed_ids:['msg_009']});
+  const delta = (await read({after})).body;
+  assert.equal(delta.mode,'delta');
+  assert.deepEqual(delta.messages,[message(1,'final')]);
+  assert.deepEqual(delta.deleted,['msg_009']);
+  assert.equal(delta.busy,true);
+  assert.equal((await read({session_epoch:'stale'})).statusCode,409);
+  assert.equal((await read({owner_login:'other'})).statusCode,409);
+  assert.equal((await read({after:'-2'})).statusCode,400);
+  assert.deepEqual((await f.call('phone','poll')).body.messages,[]);
+  assert.ok((await f.call('mac','poll')).body.messages.length);
+  // The old projection is never used as a second log. The recent window
+  // and explicit reset can be rebuilt from one authoritative snapshot.
+  for (let n=0;n<520;++n) await publish([message(1,'update'+n)]);
+  assert.equal((await read({after})).body.mode,'reset');
+  assert.equal(f.db.prepare('SELECT COUNT(*) FROM maiim_room_changes').pluck().get(),512);
+  unsubscribe();
+  f.restart();
+  await f.presence('phone');
+  await f.presence('desktop',[room]);
+  assert.equal((await read({after})).body.mode,'reset');
+  await f.call('desktop','room-delete',{session_id:'room'});
+  assert.equal((await read()).statusCode,409);
+  assert.equal(f.db.prepare('SELECT COUNT(*) FROM maiim_room_changes').pluck().get(),0);
+});
+
+test('shadow projection matches legacy pages after mixed writes and a missed wake', async t => {
+  const f=await fixture(t);
+  const target={owner_slot:'windows',owner_login:'desktop',session_id:'room',session_epoch:f.session_epoch};
+  const read=async extra=>(await f.call('phone','room.sync',{...target,...extra})).body;
+  let latest=await read({}), expected=new Map();
+  const unsubscribe=f.observe('phone');
+  for (let n=0;n<100;++n) {
+    const message={id:'m'+String((n*11)%30).padStart(3,'0'),role:'assistant',
+      parts:[{id:'p',kind:'text',text:String(n)}]};
+    const write=await f.call('desktop','publish',{session_id:'room',messages:[message],
+      busy:n%4!==0,turnId:n%4===0?'':'turn'});
+    assert.equal(write.statusCode,200);
+    expected.set(message.id,message);
+    if (n%4!==3) continue;
+    const delta=await read({after:latest.change_seq});
+    assert.equal(delta.mode,'delta');
+    assert.equal(delta.after,latest.change_seq);
+    const merged=new Map(latest.messages.map(m=>[m.id,m]));
+    for (const row of delta.messages) merged.set(row.id,row);
+    const sorted=rows=>[...rows.values()].sort((a,b)=>b.id.localeCompare(a.id)).slice(0,8);
+    latest={...delta,messages:sorted(merged)};
+    const current=await read({});
+    assert.deepEqual(latest.messages,sorted(expected));
+    assert.deepEqual(latest.messages,current.messages);
+    assert.equal(latest.busy,current.busy);
+    assert.equal(latest.change_seq,current.change_seq);
+    const legacy=await f.legacyHistory();
+    assert.deepEqual(latest.messages,legacy.messages);
+    assert.equal(latest.turnId,legacy.turnId);
+  }
+  unsubscribe();
 });

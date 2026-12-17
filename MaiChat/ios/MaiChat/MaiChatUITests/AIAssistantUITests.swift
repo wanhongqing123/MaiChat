@@ -3879,6 +3879,10 @@ final class AIAssistantUITests: XCTestCase {
             let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let envelopes = try XCTUnwrap(status["envelopes"] as? [[String: Any]])
             let receipts = envelopes.filter { $0["kind"] as? String == "session.receipt" }
+            // Initial recent page followed by one or more coalesced changes.
+            // A receipt alone would not prove that the observer caught up.
+            XCTAssertEqual(status["pages"] as? Int, 1)
+            XCTAssertGreaterThanOrEqual(status["deltas"] as? Int ?? 0, 1)
             XCTAssertEqual(receipts.count, 3)
             XCTAssertTrue(receipts.allSatisfy { $0["acked_at"] as? Int64 != nil })
         }

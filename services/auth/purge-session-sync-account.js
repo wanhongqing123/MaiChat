@@ -25,8 +25,8 @@ function main(args = process.argv.slice(2), env = process.env) {
     { timeout: 5000, fileMustExist: true });
   try {
     // The purge utility must also work before the additive MaiIM migration.
-    const tables = sync.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maiim_session_receipts'").get()
-      ? ['maiim_session_receipts', ...TABLES] : TABLES;
+    const exists = sync.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    const tables = [...TABLES, ...['maiim_session_receipts','maiim_room_changes'].filter(name=>exists.get(name))];
     const counts = Object.fromEntries(tables.map(table => [table,
       sync.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_id=?`)
         .get(request.account_id).count]));
