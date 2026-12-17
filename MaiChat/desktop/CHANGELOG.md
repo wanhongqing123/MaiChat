@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [6.0.9] - 2026-12-17
+
+### Windows x64 和 macOS Apple Silicon
+
+- 在同一 MaiChat 账号的手机或另一台电脑上，对远端 Codex 连接器会话发送 `/status`，现在能看到与所属电脑本机一致的状态报告。使用 ChatGPT 登录时，报告会显示 Codex 实际返回的账号、套餐、用量入口和剩余额度。
+- 发送报告前再次核对设备登录和会话授权。好友无法通过共享会话查询这些订阅信息。
+
 ## [6.0.8] - 2026-12-17
 
 ### Windows x64 和 macOS Apple Silicon
