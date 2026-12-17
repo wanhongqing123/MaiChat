@@ -14,6 +14,8 @@ const MAX_PAYLOAD_BYTES = 64 * 1024;
 // incoming WebSocket frame still has the original 96 KiB budget.
 const MAX_SESSIONS = 4096;
 const MAX_PENDING = 1000;
+const INBOX_BATCH = 8;
+const PUBLICATION_MINIMUM = 2;
 const RECEIPT_LIFETIME_MS = 30 * 24 * 60 * 60_000;
 // Match the existing clients' complete publish-body budget. Image receipts and
 // tool metadata can push a finished report past 48 KiB without exceeding that
@@ -134,9 +136,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
   const pending = db.prepare(`SELECT id,from_slot,from_login_session_id,
     client_message_id,session_id,kind,payload,created_at FROM sync_envelopes
     WHERE account_id=? AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL
-      AND expires_at>? AND (delivered_at IS NULL OR
+      AND publication=? AND expires_at>? AND (delivered_at IS NULL OR
         (kind='event' AND delivered_at<=?))
-    ORDER BY id LIMIT 8`);
+    ORDER BY id LIMIT ?`);
 
   function key(accountId, slot, loginSessionId) {
     return `${accountId}:${slot}:${loginSessionId}`;
@@ -200,8 +202,15 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
   }
   const readPending = db.transaction(principal => {
     const timestamp = now();
-    const rows = pending.all(principal.accountId, principal.slot,
-      principal.loginSessionId, timestamp, timestamp - EVENT_RETRY_MS);
+    // Both replies and publications may contain opaque event chunks. Classify
+    // by their write path, never by client fields or decoded chunk contents.
+    const take = (publication, limit) => pending.all(principal.accountId, principal.slot,
+      principal.loginSessionId, publication, timestamp, timestamp - EVENT_RETRY_MS, limit);
+    const direct = take(0, INBOX_BATCH);
+    const updates = take(1, Math.max(PUBLICATION_MINIMUM, INBOX_BATCH - direct.length));
+    // Keep the wire limit and reserve progress for both streams. Only mark
+    // the final selection delivered, so deferred commands remain eligible.
+    const rows = direct.slice(0, INBOX_BATCH - updates.length).concat(updates);
     const markCommand = db.prepare(`UPDATE sync_envelopes SET delivered_at=?
       WHERE id=?`);
     for (const row of rows) markCommand.run(timestamp, row.id);
@@ -280,7 +289,7 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       AND to_slot=? AND to_login_session_id=? AND acked_at IS NULL`);
     const deliver = db.prepare(`INSERT INTO sync_envelopes(account_id,to_slot,to_login_session_id,
       from_slot,from_login_session_id,client_message_id,session_id,kind,payload,created_at,
-      expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
+      expires_at,publication) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)`);
     const encodedPermissions = JSON.stringify(permissions);
     const encodedQuestions = JSON.stringify(questions);
     const questionMessages = runtime.questionMessages || [];

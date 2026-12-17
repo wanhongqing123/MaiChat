@@ -409,6 +409,15 @@ test('WebSocket refreshes its bearer without dropping the device connection', as
     [anotherAccount, { ...principal, accountId: 'bob' }]]);
   const authorize = async headers => principals.get(headers.authorization?.slice(7)) || null;
   const service = createSessionSyncService({ db, authorize });
+  // Requests already queued behind an invalid reauth must never be
+  // dispatched with the previous account, regardless of their lane.
+  const forwarded = [];
+  const originalHandle = service.handle;
+  service.handle = request => {
+    if (request.method === 'POST' && !request.path.endsWith('/presence'))
+      forwarded.push(request.path);
+    return originalHandle(request);
+  };
   let resolveDisconnected;
   const disconnected = new Promise(resolve => { resolveDisconnected = resolve; });
   const markDisconnected = service.markDisconnected;
@@ -437,7 +446,10 @@ test('WebSocket refreshes its bearer without dropping the device connection', as
     const closed = once(client.socket, 'close');
     client.socket.send(JSON.stringify({ id: 'wrong-account', op: 'reauth',
       body: { access_token: anotherAccount } }));
+    for (const op of ['send', 'ack', 'publish'])
+      client.socket.send(JSON.stringify({id: 'blocked-' + op, op, body: {}}));
     assert.equal((await closed)[0], 1008);
+    assert.deepEqual(forwarded, []);
   } finally {
     if (client.socket.readyState !== WebSocket.CLOSED) {
       const closed = once(client.socket, 'close');
@@ -595,3 +607,67 @@ test('accepted friends can immediately exchange session inputs, removing and re-
     db.close(); accounts.close();
   }
 });
+
+for (const delayed of ['history', 'ack', 'publish']) {
+  test('live commands stay ordered while ' + delayed + ' is blocked', async () => {
+    const db = openSessionSyncStore(':memory:');
+    const authorize = async headers => {
+      const slot = headers.authorization.slice(7);
+      return { accountId: 'fixture', slot, loginSessionId: slot + '-login' };
+    };
+    const service = createSessionSyncService({ db, authorize });
+    const handle = service.handle;
+    let resume, entered;
+    const gate = new Promise(resolve => { resume = resolve; });
+    const reading = new Promise(resolve => { entered = resolve; });
+    service.handle = async request => {
+      if (request.path.split('?')[0] === '/v1/session-sync/' + delayed) {
+        entered();
+        await gate;
+      }
+      return handle(request);
+    };
+    const server = createServer(service, authorize);
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    const url = 'ws://127.0.0.1:' + server.address().port + '/v1/session-sync/ws';
+    const mac = connected(url, 'mac'), pc = connected(url, 'windows');
+    try {
+      await Promise.all([once(mac.socket, 'open'), once(pc.socket, 'open')]);
+      await pc.request('p1', 'presence', { device_id: 'pc', name: 'PC',
+        sessions: [{ id: 'room', title: 'Project', updated_at: Date.now() }] });
+      await mac.request('p2', 'presence', { device_id: 'mac', name: 'Mac',
+        sessions: [{ id: 'own', title: 'Other project', updated_at: Date.now() }] });
+      const pending = mac.request('slow', delayed, {
+        history: { owner_slot: 'windows', session_id: 'room', limit: 8 },
+        ack: { ids: [999999] },
+        publish: { session_id: 'own', messages: [] }
+      }[delayed]);
+      await reading;
+      const sends = ['first', 'second'].map(id => mac.request(id, 'send', {
+        to_slot: 'windows', to_login_session_id: 'windows-login', session_id: 'room',
+        client_message_id: id, kind: 'command', payload: { action: 'prompt', requestId: id, text: id }
+      }));
+      const delivered = [];
+      // The timer only unblocks a broken implementation. Assert causal order
+      // instead of depending on a particular machine's millisecond timing.
+      let timedOut = false;
+      const release = setTimeout(() => { timedOut = true; resume(); }, 1200);
+      while (delivered.length < 2) {
+        const frame = await pc.next(packet => packet.type === 'inbox');
+        delivered.push(...frame.messages.map(message => message.client_message_id));
+      }
+      clearTimeout(release);
+      resume();
+      for (const result of await Promise.all(sends)) assert.equal(result.status, 200);
+      assert.equal((await pending).status, 200);
+      assert.equal(timedOut, false, 'the command waited for ' + delayed);
+      assert.deepEqual(delivered, ['first', 'second']);
+    } finally {
+      resume();
+      mac.socket.terminate(); pc.socket.terminate();
+      await new Promise(resolve => server.close(resolve));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      db.close();
+    }
+  });
+}

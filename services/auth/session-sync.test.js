@@ -667,8 +667,12 @@ test('Session directory and pending envelopes survive a service restart', async 
         parts: [{ kind: 'text', text: 'Persisted reply' }] }],
       permissions: [], questions: [], questionMessages: [questionProjection('completed')]
     })).statusCode, 200);
+    // Model an upgrade from a deployment without the delivery classifier.
+    // In-flight payloads and receipts must survive the additive migration.
+    db.exec('DROP INDEX sync_envelopes_delivery; ALTER TABLE sync_envelopes DROP COLUMN publication');
     db.close();
     db = openSessionSyncStore(filename);
+    assert.equal(db.prepare('SELECT publication FROM sync_envelopes WHERE id=?').get(sent.body.id).publication, 0);
     service = createSessionSyncService({ db, authorize });
     const sessions = await call('phone-token', 'GET', '/v1/session-sync/sessions');
     assert.equal(sessions.body.sessions[0].title, 'A project');
@@ -770,4 +774,48 @@ test('existing room state upgrades with an empty child projection without changi
     if (db.open) db.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('direct commands and chunked replies bypass publication backlog without starving the oldest update', async () => {
+  const setup = fixture();
+  try {
+    await setup.macPresence();
+    await setup.call('phone-token', 'POST', '/v1/session-sync/presence', {
+      device_id: 'phone', name: 'Phone', sessions: [{ id: 'phone-room', title: 'Owner', updated_at: 1 }]
+    });
+    // Real publication chunks and a direct response look identical on the wire.
+    for (let i = 0; i < 18; i++) {
+      const sent = await setup.call('mac-token', 'POST', '/v1/session-sync/publish', {
+        session_id: 'ses_mac_1', messages: [{ id: 'msg1', role: 'assistant', created: 1,
+          parts: [{ id: 'part1', kind: 'text', text: 'revision ' + i }] }]
+      });
+      assert.equal(sent.statusCode, 200);
+    }
+    for (let i = 0; i < 10; i++) {
+      const event = i === 1;
+      const sent = await setup.call('mac-token', 'POST', '/v1/session-sync/send', {
+        to_slot: 'ios_phone', to_login_session_id: 'phone-login', client_message_id: 'live-' + i,
+        session_id: event ? 'ses_mac_1' : 'phone-room', kind: event ? 'event' : 'command',
+        payload: event ? {transfer_id:'chunk',chunk_index:0,chunk_count:1,data_base64:'e30='} :
+          {action:'prompt', requestId:'r-' + i, text:'input'}
+      });
+      assert.equal(sent.statusCode, 200);
+    }
+    const received = [];
+    for (let i = 0; i < 4; i++) {
+      const page = (await setup.call('phone-token', 'GET', '/v1/session-sync/poll')).body.messages;
+      if (!i) {
+        assert.equal(page.length, 8);
+        assert.equal(page[0].client_message_id, 'live-0');
+        assert.equal(page[1].client_message_id, 'live-1');
+        assert.ok(page.some(m => m.id === 1));
+      }
+      received.push(...page);
+    }
+    assert.equal(new Set(received.map(m => m.id)).size, 28);
+    for (const direct of [true, false]) {
+      const ids = received.filter(m => m.client_message_id.startsWith('live-') === direct).map(m => m.id);
+      assert.deepEqual(ids, [...ids].sort((a,b) => a-b));
+    }
+  } finally { setup.db.close(); }
 });

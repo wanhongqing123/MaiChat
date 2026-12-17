@@ -80,7 +80,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
     let alive = true;
     let announced = false;
     let directory;
-    // Each socket handles requests serially. Split large directories on row
+    // One synchronous write per directory. Split large directories on row
     // boundaries, never expose a partial directory to a desktop observer.
     function sendDirectory(frame, rows) {
       if (rows.length <= 500 || Buffer.byteLength(JSON.stringify(frame)) <= MAX_HISTORY_RESPONSE_BYTES)
@@ -144,27 +144,34 @@ function attachWebSocket(server, service, authorize = async () => null) {
         service.markDisconnected(principal);
       }
     });
-    let processing = Promise.resolve();
+    // Validate and charge each incoming frame before scheduling. Limit work
+    // to one active request per lane, even during large history backfills.
+    let live = Promise.resolve();
+    let acknowledgements = Promise.resolve();
+    let background = Promise.resolve();
+    const failed = () => socket.close(1011, 'Device request failed');
     socket.on('message', (data, binary) => {
-      processing = processing.then(async () => {
-        if (binary) { socket.close(1003, 'Text frames only'); return; }
-        if (Date.now() - windowStarted >= 60_000) {
-          windowStarted = Date.now();
-          framesInWindow = 0;
-        }
-        if (++framesInWindow > 600) { socket.close(1008, 'Device request rate exceeded'); return; }
-        let frame;
-        try { frame = JSON.parse(data.toString('utf8')); }
-        catch { socket.close(1007, 'Invalid JSON'); return; }
-        const id = frame?.id;
-        const op = frame?.op;
-        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
-            !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-              'room-delete', 'friend-session', 'reauth'].includes(op) ||
-            !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
-          socket.close(1008, 'Invalid device request');
-          return;
-        }
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (binary) { socket.close(1003, 'Text frames only'); return; }
+      if (Date.now() - windowStarted >= 60_000) {
+        windowStarted = Date.now();
+        framesInWindow = 0;
+      }
+      if (++framesInWindow > 600) { socket.close(1008, 'Device request rate exceeded'); return; }
+      let frame;
+      try { frame = JSON.parse(data.toString('utf8')); }
+      catch { socket.close(1007, 'Invalid JSON'); return; }
+      const id = frame?.id;
+      const op = frame?.op;
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
+          !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
+            'room-delete', 'friend-session', 'reauth'].includes(op) ||
+          !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
+        socket.close(1008, 'Invalid device request');
+        return;
+      }
+      const execute = async () => {
+        if (socket.readyState !== WebSocket.OPEN || sockets.get(route) !== socket) return;
         if (op === 'presence' && frame.body.page !== undefined) {
           // All pages share one response ID and socket. Older servers reject
           // these packets (no sessions field) instead of replacing the catalog.
@@ -236,7 +243,21 @@ function attachWebSocket(server, service, authorize = async () => null) {
         }
         if (result.statusCode === 401 || result.statusCode === 403)
           socket.close(1008, 'Account session expired');
-      }).catch(() => socket.close(1011, 'Device request failed'));
+      };
+      // Keep FIFO within each lane. A directory change, reauth, room
+      // deletion or friend operation fences all three. A burst of per-message
+      // delivery ACKs must not block the user's next command or its result.
+      // Each operation still authenticates independently in service.handle.
+      if (op === 'send') {
+        live = live.then(execute).catch(failed);
+      } else if (op === 'ack') {
+        acknowledgements = acknowledgements.then(execute).catch(failed);
+      } else if (op === 'history' || op === 'catalog' || op === 'publish') {
+        background = background.then(execute).catch(failed);
+      } else {
+        const barrier = Promise.all([live, acknowledgements, background]).then(execute).catch(failed);
+        live = acknowledgements = background = barrier;
+      }
     });
   }
   server.on('upgrade', async (request, socket, head) => {

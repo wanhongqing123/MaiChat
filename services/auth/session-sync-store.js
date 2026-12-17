@@ -48,6 +48,7 @@ function openSessionSyncStore(filename) {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       delivered_at INTEGER,
+      publication INTEGER NOT NULL DEFAULT 0,
       acked_at INTEGER,
       UNIQUE(account_id, from_slot, from_login_session_id, client_message_id)
     );
@@ -95,6 +96,18 @@ function openSessionSyncStore(filename) {
   const envelopeColumns = new Set(db.pragma('table_info(sync_envelopes)').map(row => row.name));
   if (!envelopeColumns.has('delivered_at'))
     db.exec('ALTER TABLE sync_envelopes ADD COLUMN delivered_at INTEGER');
+  // Only the server's publish transaction marks background fragments.
+  // Existing envelopes keep their previous FIFO treatment until drained.
+  if (!envelopeColumns.has('publication'))
+    db.exec('ALTER TABLE sync_envelopes ADD COLUMN publication INTEGER NOT NULL DEFAULT 0');
+  db.exec(`CREATE INDEX IF NOT EXISTS sync_envelopes_delivery
+    ON sync_envelopes(account_id, to_slot, to_login_session_id, publication, id)
+    WHERE acked_at IS NULL;
+    -- Both sides of cleanup's OR need an index. Otherwise a poll or send
+    -- scans the payload pages of every other account before it can proceed.
+    CREATE INDEX IF NOT EXISTS sync_envelopes_expiry ON sync_envelopes(expires_at);
+    CREATE INDEX IF NOT EXISTS sync_envelopes_acked ON sync_envelopes(acked_at)
+      WHERE acked_at IS NOT NULL;`);
   const sessionColumns = new Set(db.pragma('table_info(sync_sessions)').map(row => row.name));
   if (!sessionColumns.has('busy'))
     db.exec('ALTER TABLE sync_sessions ADD COLUMN busy INTEGER NOT NULL DEFAULT 0');
