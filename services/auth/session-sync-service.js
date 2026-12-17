@@ -221,7 +221,10 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
     for (const row of rows) markCommand.run(timestamp, row.id);
     return rows.map(row => {
       const epoch = row.kind === 'session.input' && maiim.epochFor(row.id);
-      return { ...row, payload: JSON.parse(row.payload), ...(epoch ? {session_epoch:epoch} : {}) };
+      // Bind queued native input to the receiving login even if the client
+      // reconnects between reading the inbox and reaching its owner queue.
+      return { ...row, payload: JSON.parse(row.payload),
+        ...(epoch ? {session_epoch:epoch, to_login_session_id:principal.loginSessionId} : {}) };
     });
   });
   function cleanup() {

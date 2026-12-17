@@ -352,9 +352,9 @@ WebSocket 历史响应（含响应信封）最多 1 MiB，超出时保留原请�
 
 ### MaiIM Session 短文本协议 v1
 
-首批接入 iOS 发送端和 Qt 桌面收发端。复用账号鉴权、WSS 和目录。每个操作使用独立的
+iOS 和 Qt 桌面端均可发送和接收原生会话的普通短文本。复用账号鉴权、WSS 和目录。每个操作使用独立的
 WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普通聊天和好友仍由腾讯 IM 负责。
-桌面通过 `presence.maiim_version=1` 登记接收能力，服务为原生会话分配 `session_epoch`。
+所属设备通过 `presence.maiim_version=1` 登记接收能力，服务为原生会话分配 `session_epoch`。
 同一安装和登录重连保持代次。换登录、换安装、撤销能力、目录移除或删除后重建都会终止旧绑定。
 目录里没有代次的设备、外部连接器、引用、附件和控制操作继续使用原路径。
 已经选定新协议的输入不能在失败时降级重发。
@@ -362,7 +362,7 @@ WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普�
 | 步骤 | 必填字段和语义 |
 |---|---|
 | 查看端提交 `session.submit` | 目标四元组 `to_slot, to_login_session_id, session_id, session_epoch`，另加 `request_id, text`。正文非空，UTF-8 最多 16 KiB。写入和预留回执位在同一事务中完成，返回 `accepted` |
-| 所属端收到 `session.input` | 收件箱提供 `id, from_slot, from_login_session_id, session_id, session_epoch`。正文仅有 `request_id, text`，禁止按可执行命令解析附加字段 |
+| 所属端收到 `session.input` | 收件箱提供 `id, from_slot, from_login_session_id, to_login_session_id, session_id, session_epoch`。正文仅有 `request_id, text`，禁止按可执行命令解析附加字段 |
 | 所属端提交 `session.commit` | 原信封 ID 作为 `input_id`，带原发起槽位及登录、会话 ID、代次、请求号和 `result`。成功要求 `ok=true` 和正式 `user_message_id`，可带 `turnId`。失败用 `ok=false`，结果不确定时附 `delivery_unknown=true` |
 | 查看端收到 `session.receipt` | 直接携带 `request_id, session_epoch, state, result`。无需分片。只有 `received` 且有正式编号才代表宿主已接收。模型任务单独更新。查看端处理后用 `ack` 释放回执位 |
 | 查看端查询 `session.query` | 目标四元组加 `request_ids`。按请求顺序返回 `receipts`，未找到或过期未完成返回 `unknown`。查询不触发执行 |
@@ -372,6 +372,12 @@ WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普�
 输入和通知各有 10 分钟有效期，未签收的通知可重投。正式收据与去重记录自提交保留
 30 天，期间按请求清理。撤销时移除待投递正文及可读结果，保留去重标记。宿主首次
 取件之后崩溃且未提交结果时，查看端应核对历史，服务不自行重新执行。
+
+iOS 收件时，服务从已鉴权的收件人登录填写 `to_login_session_id`，以便手机在实际入队前
+校验登录归属。手机通过原生会话队列调用 Agent 的持久入队操作，直接用返回的正式消息编号
+提交回执，无需等待模型完成或历史发布。发送中断后，同一登录重新登记时只重交未确认的结果，
+不重放输入。回执在手机内存中最多重试 10 分钟，切换登录、撤销能力或关闭同步时清除。
+操作系统终止进程后不能依赖这份内存状态。该功能要求所属设备的 App 能运行和收发消息。
 
 配置与发布沿用 Session Sync 服务。部署须带上 `maiim-session.js`，启动时新增
 `sync_sessions.receipt_epoch` 和 `maiim_session_receipts` 及索引。先升级服务再升级宿主和查看端。

@@ -649,6 +649,8 @@ private actor AIRemoteSessionTransport {
         let clientMessageID: String
         let fromSlot: String
         let fromLoginSessionID: String
+        let ownerLogin: String?
+        let sessionEpoch: String?
         let payload: Payload
 
         enum CodingKeys: String, CodingKey {
@@ -657,6 +659,8 @@ private actor AIRemoteSessionTransport {
             case clientMessageID = "client_message_id"
             case fromSlot = "from_slot"
             case fromLoginSessionID = "from_login_session_id"
+            case ownerLogin = "to_login_session_id"
+            case sessionEpoch = "session_epoch"
         }
     }
     struct Payload: Decodable, Sendable {
@@ -700,6 +704,7 @@ private actor AIRemoteSessionTransport {
         let type: String?
         let commandID: String?
         let result: LifecycleResult?
+        let inputRequestID: String?
         let inputReceipt: InputReceipt?
         let toolDetailInputsAreTyped: Bool
         let sessionTaskRequest: AISessionTaskRequest?
@@ -710,6 +715,7 @@ private actor AIRemoteSessionTransport {
         // retain their original strict behavior.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            inputRequestID = try? c.decode(String.self, forKey: .inputRequestID)
             inputReceipt = try? InputReceipt(from: decoder)
             let actionName = try? c.decode(String.self, forKey: .action)
             let taskAction = actionName.flatMap(AISessionTaskAction.init(rawValue:))
@@ -750,6 +756,7 @@ private actor AIRemoteSessionTransport {
             case before, limit, action, model, reasoningEffort, text, attachments, decision, title
             case requestID = "id"
             case turnId, quoteMessageId
+            case inputRequestID = "request_id"
             case steeringRequestId = "requestId"
             case messageId, partId, field, offset, detailRevision
             case workspacePath = "workspace_path"
@@ -773,6 +780,16 @@ private actor AIRemoteSessionTransport {
     private var waitingInbox: CheckedContinuation<[Envelope], any Error>?
     private var inbox: [Envelope] = []
     private var cachedCatalog: [AIRemoteSession] = []
+    // Only the result can cross a reconnect. Never retain the input text,
+    // credentials or a copy of the command in this transport retry queue.
+    private struct OwnerCommit {
+        let login: String
+        let expires: ContinuousClock.Instant
+        let body: [String: Any]
+    }
+    private var receiptLogin: String?
+    private var ownerCommits: [Int: OwnerCommit] = [:]
+    private var committing = Set<Int>()
     private var localLoginSessionID: String?
     private var cachedDevices: [AIRemoteDevice] = []
     private var catalogHandler: (@Sendable ([AIRemoteSession], [AIRemoteDevice]) -> Void)?
@@ -981,6 +998,63 @@ private actor AIRemoteSessionTransport {
         }
         localLoginSessionID = login
         announcedGeneration = generation
+        receiptLogin = value["maiim_version"] as? Int == 1 ? login : nil
+        ownerCommits = ownerCommits.filter { $0.value.login == receiptLogin && $0.value.expires > .now }
+        for id in ownerCommits.keys { flushCommit(id) }
+    }
+
+    // The first inbox may precede our directory push. If a newer catalog
+    // already replaced this binding, the queued input must not cross rooms.
+    func acceptsInput(_ input: Envelope) -> Bool {
+        guard let login = input.ownerLogin, login == localLoginSessionID, login == receiptLogin,
+              let epoch = input.sessionEpoch, !epoch.isEmpty else { return false }
+        if let room = cachedCatalog.first(where: {
+            $0.loginSessionID == login && $0.sessionID == input.sessionID
+        }) {
+            return room.sessionEpoch == epoch
+        }
+        return true
+    }
+
+    enum InputOutcome: Sendable {
+        case received(String)
+        case rejected
+        case unknown
+    }
+
+    func commitInput(_ input: Envelope, outcome: InputOutcome) {
+        guard let login = input.ownerLogin, login == receiptLogin,
+              let epoch = input.sessionEpoch, let request = input.payload.inputRequestID else { return }
+        let result: [String: Any]
+        switch outcome {
+        case .received(let messageID): result = ["ok": true, "user_message_id": messageID]
+        case .rejected: result = ["ok": false]
+        case .unknown: result = ["ok": false, "delivery_unknown": true]
+        }
+        ownerCommits[input.id] = OwnerCommit(login: login, expires: .now.advanced(by: .seconds(600)), body: [
+            "input_id": input.id, "request_id": request, "session_id": input.sessionID, "session_epoch": epoch,
+            "from_slot": input.fromSlot, "from_login_session_id": input.fromLoginSessionID, "result": result
+        ])
+        flushCommit(input.id)
+    }
+
+    // Keep the next input independent of the receipt round trip. A fresh
+    // presence is the retry boundary, including when the socket was replaced.
+    private func flushCommit(_ id: Int) {
+        guard connected, announcedGeneration == connectionGeneration, committing.insert(id).inserted else { return }
+        Task {
+            defer { committing.remove(id) }
+            guard let item = ownerCommits[id], item.login == localLoginSessionID,
+                  item.expires > .now, connected, announcedGeneration == connectionGeneration else { return }
+            do {
+                _ = try await requestConnected("session.commit", body: item.body)
+                ownerCommits.removeValue(forKey: id)
+            } catch let error as AIBackendError where error.code == "SESSION_REPLACED" || error.code == "REQUEST_CONFLICT" {
+                ownerCommits.removeValue(forKey: id)
+            } catch {
+                // Missing response is ambiguous. The relay accepts the same result idempotently.
+            }
+        }
     }
 
     private func ensurePresence() async throws {
@@ -1049,7 +1123,7 @@ private actor AIRemoteSessionTransport {
                     "busy": item.busy, "updated_at": updated - Int64(index)]
         }
         let body: [String: Any] = [
-            "device_id": deviceID, "name": name, "sessions": entries
+            "device_id": deviceID, "name": name, "sessions": entries, "maiim_version": 1
         ]
         lastPresenceBody = body
         try await connect()
@@ -1185,6 +1259,10 @@ private actor AIRemoteSessionTransport {
         waitingInbox?.resume(throwing: failure)
         waitingInbox = nil
         inbox.removeAll()
+        ownerCommits.removeAll()
+        receiptLogin = nil
+        localLoginSessionID = nil
+        lastPresenceBody = nil
         cachedCatalog.removeAll()
     }
 }
@@ -3691,6 +3769,12 @@ final class AIAssistantModel: ObservableObject {
 
     private func handleRemoteEnvelope(_ envelope: AIRemoteSessionTransport.Envelope) async {
         logAIHistoryEvent("remote-envelope kind=\(envelope.kind) slot=\(envelope.fromSlot)")
+        // Only session.commit settles a native input. Never send a generic
+        // mailbox ACK or interpret input text as a control command.
+        if envelope.kind == "session.input" {
+            await applyRemoteCommand(envelope)
+            return
+        }
         defer {
             if envelope.kind != "command" { Task { try? await remoteTransport.acknowledge(envelope.id) } }
         }
@@ -4830,7 +4914,47 @@ final class AIAssistantModel: ObservableObject {
         }
     }
 
+    // Enter through the same per-session FIFO and durable Agent queue as
+    // other prompts. A receipt is independent of history and model output.
+    private func acceptSessionInput(_ input: AIRemoteSessionTransport.Envelope) async {
+        let generation = submissionGeneration
+        let account = screenFrameCurrentAccountID
+        guard await remoteTransport.acceptsInput(input),
+              generation == submissionGeneration, account == screenFrameCurrentAccountID,
+              let requestID = input.payload.inputRequestID, !requestID.isEmpty, requestID.utf8.count <= 96 else { return }
+        guard let text = input.payload.text, !text.isEmpty, text.utf8.count <= 16384,
+              sessions.contains(where: { $0.id == input.sessionID }) else {
+            await remoteTransport.commitInput(input, outcome: .rejected)
+            return
+        }
+        remoteCommandsInProgress.insert(input.sessionID)
+        defer {
+            remoteCommandsInProgress.remove(input.sessionID)
+            if generation == submissionGeneration && account == screenFrameCurrentAccountID {
+                localSessionChanged(input.sessionID)
+            }
+        }
+        do {
+            let accepted = try await backend.enqueue(session: input.sessionID, requestID: requestID, text: text,
+                                                     images: [], videos: [], quoteMessageId: "")
+            guard generation == submissionGeneration, account == screenFrameCurrentAccountID else { return }
+            guard let id = accepted.id, !id.isEmpty else {
+                await remoteTransport.commitInput(input, outcome: .unknown)
+                return
+            }
+            await remoteTransport.commitInput(input, outcome: .received(id))
+        } catch {
+            guard generation == submissionGeneration, account == screenFrameCurrentAccountID else { return }
+            let rejected = (error as? AIBackendError)?.definitive == true
+            await remoteTransport.commitInput(input, outcome: rejected ? .rejected : .unknown)
+        }
+    }
+
     private func performRemoteCommand(_ envelope: AIRemoteSessionTransport.Envelope) async {
+        if envelope.kind == "session.input" {
+            await acceptSessionInput(envelope)
+            return
+        }
         // 入站消息已经排入所属端队列，收到前一条的模型输出不再阻挡 socket 继续接收。
         // 只有持久接收/明确拒绝后才 ACK 信箱，进程退出时未处理的控制消息仍可重送。
         defer { Task { try? await remoteTransport.acknowledge(envelope.id) } }

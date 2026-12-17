@@ -4724,6 +4724,14 @@ final class AIAssistantUITests: XCTestCase {
     }
 
     @MainActor func testPhoneSessionPublishesSharedRoomMessages() async throws {
+        try await verifyPhoneOwner(maiim: false)
+    }
+
+    @MainActor func testMaiIMPhoneOwnerResumesCommitAfterDisconnect() async throws {
+        try await verifyPhoneOwner(maiim: true)
+    }
+
+    @MainActor private func verifyPhoneOwner(maiim: Bool) async throws {
         let statusURL = URL(string: "http://127.0.0.1:18190/test/status")!
         guard let probe = try? await URLSession.shared.data(from: statusURL),
               (probe.1 as? HTTPURLResponse)?.statusCode == 200 else {
@@ -4740,7 +4748,7 @@ final class AIAssistantUITests: XCTestCase {
         app.launchEnvironment["MAICHAT_AI_TEST_ID"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(app.buttons["创作中心"].waitForExistence(timeout: 30))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.375, dy: 0.93)).tap()
+        app.buttons["创作中心"].tap()
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 20))
 
         func sendFixture(_ path: String) async throws -> Int {
@@ -4758,6 +4766,30 @@ final class AIAssistantUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(500))
         }
         XCTAssertTrue(subscribed, "iPhone 未上报本地会话")
+        if maiim {
+            let admission = try await sendFixture("phone-maiim")
+            guard admission == 200 else { return XCTFail("手机未启用 MaiIM，返回 \(admission)") }
+            let lookup = URL(string: "http://127.0.0.1:18190/test/phone-receipt")!
+            for _ in 0..<80 {
+                let (bytes, _) = try await URLSession.shared.data(from: lookup)
+                let state = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                let receipt = state["receipt"] as? [String: Any]
+                let rows = state["prompts"] as? [[String: Any]] ?? []
+                if receipt?["state"] as? String == "received", !rows.isEmpty, state["calls"] as? Int == 1 {
+                    let result = try XCTUnwrap(receipt?["result"] as? [String: Any])
+                    XCTAssertEqual(try XCTUnwrap(result["user_message_id"] as? String), rows[0]["message_id"] as? String)
+                    XCTAssertEqual(rows.count, 1)
+                    XCTAssertEqual(state["duplicate"] as? Bool, true)
+                    XCTAssertEqual(state["deliveries"] as? Int, 1)
+                    XCTAssertEqual(state["genericInputAcks"] as? Int, 0)
+                    XCTAssertEqual(state["reconnected"] as? Bool, true)
+                    XCTAssertGreaterThanOrEqual(state["commitAttempts"] as? Int ?? 0, 2)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            return XCTFail("手机重连后未找回对应正式消息的接收确认")
+        }
         let promptStatus = try await sendFixture("phone-prompt")
         XCTAssertEqual(promptStatus, 200)
 

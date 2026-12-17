@@ -53,6 +53,28 @@ let macToken;
 let phoneSession;
 let phoneSocket;
 let phoneSocketGeneration = 0;
+// Cut the test phone's first commit before it reaches storage. The app
+// must reconnect and report the same input without another model call.
+let phoneInput;
+let disconnectCommit = false;
+let commitAttempts = 0;
+let genericInputAcks = 0;
+let inputGeneration = 0;
+const phoneService = {...sync, async handle(request) {
+  if (request.path === '/v1/session-sync/ack' && request.body.ids.some(id =>
+      syncDb.prepare("SELECT 1 FROM sync_envelopes WHERE id=? AND kind='session.input'").get(id)))
+    ++genericInputAcks;
+  if (request.path === '/v1/session-sync/session.commit' &&
+      request.body.request_id === phoneInput?.request_id) {
+    ++commitAttempts;
+    if (disconnectCommit) {
+      disconnectCommit = false;
+      phoneSocket.destroy();
+      return {statusCode:503, body:{}};
+    }
+  }
+  return sync.handle(request);
+}};
 let macCreatedCount = 0;
 let macSessions = [{ id: sessionID, title: 'Mac 本地测试任务',
   updated_at: Date.now(), busy: false }];
@@ -229,6 +251,15 @@ async function targetPhone(kind, payload) {
     entry.online && entry.id !== sessionID);
   if (!phone) return { statusCode: 404, body: { error: 'Phone Session unavailable' } };
   phoneSession = phone;
+  if (kind === 'session.input') {
+    if (!phone.session_epoch) return {statusCode:409,body:{error:'Phone has not enabled MaiIM'}};
+    commitAttempts = genericInputAcks = 0;
+    inputGeneration = phoneSocketGeneration;
+    disconnectCommit = true;
+    phoneInput = {to_slot:phone.device_slot, to_login_session_id:phone.login_session_id,
+      session_id:phone.id, session_epoch:phone.session_epoch, request_id:randomUUID(), text:payload.text};
+    return call(macToken,'POST','/v1/session-sync/session.submit',phoneInput);
+  }
   if (kind === 'history') return call(macToken, 'GET',
     `/v1/session-sync/history?owner_slot=ios_phone&session_id=${phone.id}&limit=10`);
   return call(macToken, 'POST', '/v1/session-sync/send', {
@@ -411,6 +442,33 @@ async function start() {
       response.end(JSON.stringify(result.body));
       return;
     }
+    if (request.url === '/test/phone-maiim') {
+      const result = await targetPhone('session.input',{text:'maiim-owner-test'});
+      response.writeHead(result.statusCode, {'Content-Type':'application/json'});
+      response.end(JSON.stringify(result.body));
+      return;
+    }
+    if (request.url === '/test/phone-receipt' && phoneInput) {
+      const {request_id,text,...target} = phoneInput;
+      const lookup = await call(macToken,'POST','/v1/session-sync/session.query',
+        {...target,request_ids:[request_id]});
+      const receipt = lookup.body.receipts?.[0];
+      let duplicate = false;
+      if (receipt?.state === 'received') {
+        const retry = await call(macToken,'POST','/v1/session-sync/session.submit',phoneInput);
+        duplicate = retry.body.duplicate === true && retry.body.result?.user_message_id === receipt.result.user_message_id;
+      }
+      const prompts = syncDb.prepare(`SELECT message_id FROM sync_room_messages WHERE owner_slot='ios_phone'
+        AND session_id=? AND json_extract(payload,'$.role')='user' AND instr(payload,?)>0`)
+        .all(target.session_id,text);
+      const deliveries = syncDb.prepare(`SELECT COUNT(*) n FROM sync_envelopes WHERE kind='session.input'
+        AND to_slot='ios_phone' AND json_extract(payload,'$.request_id')=?`).get(request_id).n;
+      response.writeHead(200, {'Content-Type':'application/json'});
+      response.end(JSON.stringify({receipt,duplicate,commitAttempts,prompts,deliveries,genericInputAcks,
+        reconnected:phoneSocketGeneration > inputGeneration,
+        calls:modelRequests.filter(row=>row.latestText.includes(text)).length}));
+      return;
+    }
     if (request.url === '/test/phone-subscribe' ||
         request.url.startsWith('/test/phone-prompt')) {
       const subscribe = request.url === '/test/phone-subscribe';
@@ -525,7 +583,7 @@ async function start() {
     https.createServer({ key, cert: certificate }, (_request, response) => {
       response.writeHead(404);
       response.end();
-    }), sync, createAccountAuthorizer(`http://127.0.0.1:${port}`)
+    }), phoneService, createAccountAuthorizer(`http://127.0.0.1:${port}`)
   );
   socketServer.on('upgrade', (request, socket) => {
     if (request.url !== '/v1/session-sync/ws') return;

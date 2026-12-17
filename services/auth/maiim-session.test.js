@@ -57,6 +57,7 @@ test('accept, owner commit and receipt lookup survive a dropped connection and r
   assert.equal(sent.body.state, 'accepted');
   const [item] = (await f.call('desktop','poll')).body.messages;
   assert.equal(item.session_epoch, f.session_epoch);
+  assert.equal(item.to_login_session_id, target.to_login_session_id);
   assert.equal(item.kind,'session.input');
   assert.deepEqual(item.payload, {request_id:command.request_id,text:command.text});
   await f.call('desktop','ack',{ids:[item.id]});
@@ -199,4 +200,38 @@ test('identical text with distinct IDs is independent and only ACK frees a reser
   const [notice] = (await f.call('phone','poll')).body.messages;
   await f.call('phone','ack',{ids:[notice.id]});
   assert.equal((await f.submit()).body.state,'accepted');
+});
+
+test('a phone owner can reconnect to commit, but cannot carry an old input into a new login', async t => {
+  const f = await fixture(t);
+  const mobile = {...room, id:'phone_room'};
+  await f.presence('phone',[mobile]);
+  const catalog = (await f.call('desktop','sessions')).body.sessions;
+  const owner = catalog.find(s=>s.id === mobile.id);
+  const route = {to_slot:owner.device_slot, to_login_session_id:owner.login_session_id,
+    session_id:owner.id, session_epoch:owner.session_epoch};
+  const submit = request_id => f.call('desktop','session.submit',{...route,request_id,text:'phone input'});
+  const commit = (item, key) => f.call(key,'session.commit',{
+    input_id:item.id, session_id:item.session_id, session_epoch:item.session_epoch,
+    request_id:item.payload.request_id, from_slot:item.from_slot,
+    from_login_session_id:item.from_login_session_id, result
+  });
+  await submit('first');
+  const [input] = (await f.call('phone','poll')).body.messages;
+  assert.equal(input.to_login_session_id,owner.login_session_id);
+  f.disconnect('phone');
+  await f.presence('phone',[mobile]);
+  assert.deepEqual((await f.call('phone','poll')).body.messages,[]);
+  assert.equal((await commit(input,'phone')).body.state,'received');
+  assert.equal((await commit(input,'phone')).body.duplicate,true);
+  const notices = (await f.call('desktop','poll')).body.messages;
+  assert.equal(notices.length,1);
+  assert.equal(notices[0].payload.result.user_message_id,result.user_message_id);
+
+  await submit('second');
+  const [queued] = (await f.call('phone','poll')).body.messages;
+  await f.presence('newPhone',[mobile]);
+  for (const login of ['phone','newPhone']) assert.equal((await commit(queued,login)).statusCode,409);
+  assert.equal((await submit('second')).statusCode,409);
+  assert.deepEqual((await f.call('newPhone','poll')).body.messages,[]);
 });
