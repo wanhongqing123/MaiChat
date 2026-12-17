@@ -210,6 +210,8 @@ struct ConversationSourceView::State {
     std::map<PageKey, RetainedPage> pages;
     quint64 pageSerial = 0;
     bool restoringHistory = false;
+    // Keys already on screen before this activation's live events arrived.
+    QSet<QString> restoredKeys;
     QStringList order;
     std::unordered_map<std::string, MaiConversationMessage> messages;
     std::unordered_set<std::string> liveMessages;
@@ -1188,6 +1190,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
     refreshImages();
     if (!state_->source) return;
     state_->restoringHistory = false;
+    state_->restoredKeys.clear();
     if (requested) {
         auto saved = std::move(*requested);
         state_->rows = std::move(saved.rows);
@@ -1219,6 +1222,7 @@ void ConversationSourceView::setSource(std::shared_ptr<MaiConversationSource> so
         state_->timeline->restorePage(saved.page);
         refreshToolGroups();
         state_->restoringHistory = true;
+        state_->restoredKeys = QSet<QString>(state_->order.cbegin(), state_->order.cend());
     }
     auto delivery = state_->delivery;
     state_->source->open(state_->scope, [delivery](MaiConversationEvent event) {
@@ -1351,8 +1355,11 @@ void ConversationSourceView::upsert(const MaiConversationMessage& message, bool 
         const bool deferred = !row && state_->rows.contains(key);
         // Like IM, tool disclosures carry their own status and duration. A
         // separate timestamp would add a blank footer below every tool.
-        const auto timestamp = part.kind != MaiConversationPartKind::Tool && &part == &message.parts.back() &&
-                                   message.createdMillis > 0
+        // Keep timestamps on independent text rows around tool calls. An
+        // image caption shares the timestamp of its final image only.
+        const bool hasTime = message.parts.back().kind == MaiConversationPartKind::Image
+                                 ? &part == &message.parts.back() : part.kind == MaiConversationPartKind::Text;
+        const auto timestamp = hasTime && message.createdMillis > 0
                                    ? QDateTime::fromMSecsSinceEpoch(message.createdMillis).toString("HH:mm")
                                    : QString();
         if (!row) {
@@ -2017,6 +2024,17 @@ bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
     const int offset = bar->value();
     const bool keepReading = !state_->order.isEmpty() && offset < before - 2;
     const auto anchor = state_->order.isEmpty() ? QString() : state_->order.front();
+    QString readingKey;
+    qreal readingTop = 0;
+    if (state_->restoringHistory && keepReading) {
+        for (const auto& key : std::as_const(state_->order)) {
+            const auto rect = state_->timeline->itemRect(key);
+            if (rect.isEmpty() || rect.bottom() <= offset) continue;
+            readingKey = key;
+            readingTop = rect.top();
+            break;
+        }
+    }
     state_->timeline->beginBatchUpdates();
     const auto previousSize = state_->order.size();
     std::optional<std::string> previousGroup;
@@ -2025,7 +2043,37 @@ bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
         upsert(*it, true, group && group == previousGroup && it->parts.size() == 1);
         previousGroup = group;
     }
-    if (previousSize) {
+    if (state_->restoringHistory && previousSize) {
+        // This is the newest page, not an upward scroll. Merge newly discovered
+        // rows before their next retained neighbour, or before the first live
+        // push of this activation. Preserve existing widget and selection IDs.
+        QStringList merged = state_->order.mid(0, previousSize);
+        auto at = merged.size();
+        for (qsizetype i = 0; i < merged.size(); ++i) {
+            if (!state_->restoredKeys.contains(merged[i])) { at = i; break; }
+        }
+        const QSet<QString> added(state_->order.cbegin() + previousSize, state_->order.cend());
+        for (const auto& message : batch.newestFirst) {
+            for (auto part = message.parts.crbegin(); part != message.parts.crend(); ++part) {
+                const auto key = rowKey(message.id, part->id);
+                if (added.contains(key)) {
+                    merged.insert(at, key);
+                } else if (state_->restoredKeys.contains(key)) {
+                    const auto position = merged.indexOf(key);
+                    if (position >= 0) at = position;
+                }
+            }
+        }
+        // Deferred tool members have no widget until expanded. Anchor only
+        // against materialized rows, while retaining all keys in logical order.
+        QString next;
+        for (auto it = merged.crbegin(); it != merged.crend(); ++it) {
+            if (!state_->rows.value(*it)) continue;
+            if (added.contains(*it) && !next.isEmpty()) state_->timeline->moveItemBefore(*it, next);
+            next = *it;
+        }
+        state_->order = std::move(merged);
+    } else if (previousSize) {
         for (auto index = previousSize; index < state_->order.size(); ++index) {
             const auto& key = state_->order.at(index);
             if (state_->rows.value(key)) state_->timeline->moveItemBefore(key, anchor);
@@ -2036,7 +2084,10 @@ bool ConversationSourceView::acceptHistory(MaiConversationHistoryResult page) {
     // Use the position at delivery time, after any intervening wheel steps.
     refreshToolGroups();
     state_->timeline->endBatchUpdates();
-    if (keepReading) bar->setValue(offset + bar->maximum() - before);
+    if (!readingKey.isEmpty())
+        bar->setValue(offset + qRound(state_->timeline->itemRect(readingKey).top() - readingTop));
+    else if (keepReading) bar->setValue(offset + bar->maximum() - before);
+    state_->restoredKeys.clear();
     if (!state_->restoringHistory) {
         state_->remainder = std::move(page.messages);
         state_->cursor = page.hasMore ? std::move(page.nextCursor) : std::string{};

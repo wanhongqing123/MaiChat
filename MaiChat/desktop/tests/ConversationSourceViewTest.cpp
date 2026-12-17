@@ -102,6 +102,7 @@ private slots:
     void permissionSelectionIsDirectAndScoped();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
+    void retainedPageMergesMissingTailAfterToolsBeforeLiveReply();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
     void receiptOwnsDraftClearingAndBackendOwnsMessageIdentity();
     void switchRejectsOldEventsAndRestoresItsOwnDraft();
@@ -610,6 +611,52 @@ void ConversationSourceViewTest::selectedPageSurvivesFourInactivePageAdmission()
     QVERIFY(rows.front());
     QVERIFY(!rows[1]);
     for (int index = 2; index < rows.size(); ++index) QVERIFY(rows[index]);
+}
+
+void ConversationSourceViewTest::retainedPageMergesMissingTailAfterToolsBeforeLiveReply() {
+    auto source = std::make_shared<OwnedSource>();
+    source->history = true;
+    ConversationSourceView view;
+    view.resize(850, 780);
+    view.show();
+    auto make = [](std::string id, bool tool = false) {
+        MaiConversationMessage m;
+        m.id = id;
+        m.turnId = "turn";
+        m.parts.push_back({id, tool ? MaiConversationPartKind::Tool : MaiConversationPartKind::Text, id});
+        if (tool) {
+            m.parts.back().toolName = "exec_command";
+            m.parts.back().toolState = MaiConversationToolState::Completed;
+        }
+        return m;
+    };
+    const MaiConversationIdentity scope{"codex", "owned", "room"};
+    view.setSource(source, scope);
+    QTRY_COMPARE(source->commands.size(), size_t(1));
+    const auto intro = make("intro");
+    const auto shell = make("shell", true);
+    const auto second = make("second", true);
+    const auto third = make("third", true);
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId,
+                                                  {intro, shell, second, third}, {}, false});
+    QTRY_COMPARE(sourceRows(view).size(), 2);
+    const auto* original = sourceRows(view).front();
+    view.setSource(std::make_shared<OwnedSource>(), {"codex", "owned", "other"});
+    view.setSource(source, scope);
+    QTRY_COMPARE(source->commands.size(), size_t(2));
+    // The owner finished while this page was retained. A new push beats the
+    // history response, which contains both old rows and previously unseen ones.
+    source->emitEvent(make("next"));
+    source->emitEvent(MaiConversationHistoryResult{source->commands.back().requestId,
+        {intro, shell, second, third, make("progress"), make("next-shell", true), make("final")}, {}, false});
+    QTRY_COMPARE(sourceRows(view).size(), 6);
+    QStringList ids;
+    for (auto* row : sourceRows(view)) ids.append(row->logicalMessageId());
+    QCOMPARE(ids, QStringList({"intro", "shell", "progress", "next-shell", "final", "next"}));
+    QCOMPARE(sourceRows(view).front(), original);
+    QVERIFY(sourceRows(view)[4]->isVisible());
+    if (const auto shot = qEnvironmentVariable("MAICHAT_RESTORED_TAIL_SHOT"); !shot.isEmpty())
+        QVERIFY(view.grab().save(shot));
 }
 
 void ConversationSourceViewTest::retainedPageKeepsBodyAndScrollButExpiresOldActionLeases() {
