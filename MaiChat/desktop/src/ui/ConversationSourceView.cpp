@@ -1295,11 +1295,9 @@ void ConversationSourceView::sendText() {
     state_->status->clear();
     state_->status->hide();
     refreshComposer();
-    // Native history exposes text only. Keep a readable image indicator
-    // without passing a private path in the message text.
-    const auto body = state_->images.isEmpty() || state_->inlineImages ? value :
-        tr("[图片 × %1]").arg(state_->images.size()) + (value.isEmpty() ? QString() : "\n" + value);
-    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(body),{}, {}}};
+    // Images travel separately. Neither the model nor persisted user text
+    // should receive a UI-generated image count or a private filename.
+    MaiConversationCommand command{state_->scope,state_->pendingInput,MaiConversationSend{bytes(value),{}, {}}};
     if (state_->images.isEmpty()) state_->source->dispatch(std::move(command));
     else if (receiver) receiver->dispatchImages(std::move(command),state_->images);
     else {

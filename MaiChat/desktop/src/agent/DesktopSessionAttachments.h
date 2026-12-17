@@ -34,6 +34,8 @@ class DesktopSessionAttachments final {
 public:
     // All images pass the same canonical workspace and no-symlink checks.
     static QString attachmentDirectory(const QString& workspace);
+    // Read-only lookup of a desktop-staged PNG. No directory creation on replay.
+    static QString composerImagePath(const QString& workspace, const QString& key);
     // Embedded Codex retains only text in its native history. Record opaque
     // provenance for imports before dispatch. Never trust paths in a transcript.
     static bool rememberImportedImage(const QString& account, const QString& thread, const QString& workspace,

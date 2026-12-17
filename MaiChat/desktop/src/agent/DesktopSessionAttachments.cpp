@@ -18,6 +18,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QUuid>
+#include <algorithm>
 #include <cmath>
 
 static QByteArray trustedRoots(const DesktopVideoCircleAccess& access) {
@@ -489,6 +490,13 @@ QString verifiedImport(const QString& workspace, const QString& name) {
     return file.canonicalFilePath();
 }
 }  // namespace
+
+QString DesktopSessionAttachments::composerImagePath(const QString& workspace, const QString& key) {
+    if (key.size() != 12 || !std::all_of(key.cbegin(), key.cend(), [](QChar c) {
+            return c.unicode() < 128 && c.isLetterOrNumber();
+        })) return {};
+    return verifiedImport(workspace, "image-" + key + ".png");
+}
 
 bool DesktopSessionAttachments::rememberImportedImage(const QString& account, const QString& thread,
                                                       const QString& workspace, const QString& path,

@@ -123,8 +123,30 @@ Snapshot projectSnapshot(const Json& msg) {
         for (const auto& entry : content) {
             const auto entryType = string(entry, "type");
             if (entryType == "Text" || entryType == "text") part.text += string(entry, "text");
+            // Only managed, typed desktop references are eligible for local
+            // preview. Never interpret user text, image URLs or arbitrary paths.
+            if (user && entryType == "desktop_image" && message.parts.size() < 10) {
+                const auto key = string(entry, "key");
+                if (key.size() != 12 || key.find_first_not_of(
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
+                    continue;
+                MaiConversationPart image;
+                image.kind = MaiConversationPartKind::Image;
+                image.id = image.attachmentId = "local-image-" + key;
+                message.parts.push_back(std::move(image));
+            }
         }
         part.kind = MaiConversationPartKind::Text;
+        if (!message.parts.empty()) {
+            // Older desktop builds prepended this marker. Strip it only when
+            // the native item itself supplies exactly the matching image count.
+            const auto marker = std::string("[图片 × ") + std::to_string(message.parts.size()) + "]";
+            if (part.text == marker) part.text.clear();
+            else if (part.text.rfind(marker + "\n", 0) == 0) part.text.erase(0, marker.size() + 1);
+            if (!part.text.empty()) message.parts.insert(message.parts.begin(), std::move(part));
+            snapshot.message = std::move(message);
+            return snapshot;
+        }
     } else if (itemType == "CommandExecution" || itemType == "McpToolCall" || itemType == "DynamicToolCall") {
         part.kind = MaiConversationPartKind::Tool;
         part.toolName = itemType == "CommandExecution" ? "exec_command" : string(item, "tool");

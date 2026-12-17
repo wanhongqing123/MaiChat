@@ -87,6 +87,17 @@ QJsonObject messageJson(const QString& thread, const MaiConversationMessage& mes
         } else continue;  // Never publish reasoning, paths or tool output.
         parts.append(entry);
     }
+    // The owner's local image key is never an authenticated remote attachment.
+    // Keep a readable fallback on viewers without sending local IDs or paths.
+    const auto images = std::count_if(message.parts.begin(), message.parts.end(), [](const auto& part) {
+        return part.kind == MaiConversationPartKind::Image && part.attachmentId.rfind("local-image-", 0) == 0;
+    });
+    if (images && message.role == MaiConversationRole::User) {
+        auto caption = parts.isEmpty() ? QJsonObject{{"id", id}, {"kind", "text"}} : parts.first().toObject();
+        const auto body = caption["text"].toString();
+        caption["text"] = QStringLiteral("[图片 × %1]").arg(images) + (body.isEmpty() ? QString() : "\n" + body);
+        parts = QJsonArray{caption};
+    }
     if (parts.isEmpty()) return {};
     // Session viewers must compare the real turn, not the sortable row ID.
     return {{"id", id}, {"sessionId", thread}, {"turnId", text(message.turnId)}, {"role", message.role == MaiConversationRole::User ? "user" : "assistant"},

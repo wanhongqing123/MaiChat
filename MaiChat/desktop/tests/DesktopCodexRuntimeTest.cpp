@@ -380,20 +380,23 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     QTest::addColumn<bool>("requestQuestion");
     QTest::addColumn<bool>("localEnvironment");
     QTest::addColumn<bool>("requestApproval");
-    QTest::addColumn<bool>("routedModels");
-    QTest::newRow("direct-host-credential") << false << false << false << false << false;
-    QTest::newRow("401-refresh-through-host-only") << true << false << false << false << false;
-    QTest::newRow("original-live-question-through-neutral-source") << false << true << false << false << false;
-    QTest::newRow("normal-bundled-local-environment") << false << false << true << false << false;
-    QTest::newRow("original-approval-through-shared-ui") << false << false << true << true << false;
-    QTest::newRow("routed-host-model-picker") << false << false << false << false << true;
+    QTest::addColumn<int>("imageCount");
+    QTest::newRow("direct-host-credential") << false << false << false << false << 0;
+    QTest::newRow("401-refresh-through-host-only") << true << false << false << false << 0;
+    QTest::newRow("original-live-question-through-neutral-source") << false << true << false << false << 0;
+    QTest::newRow("normal-bundled-local-environment") << false << false << true << false << 0;
+    QTest::newRow("original-approval-through-shared-ui") << false << false << true << true << 0;
+    QTest::newRow("routed-host-model-picker") << false << false << false << false << 1;
+    QTest::newRow("routed-images-only") << false << false << false << false << 2;
 }
 void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswer() {
     QFETCH(bool, recoverAfterUnauthorized);
     QFETCH(bool, requestQuestion);
     QFETCH(bool, localEnvironment);
     QFETCH(bool, requestApproval);
-    QFETCH(bool, routedModels);
+    QFETCH(int, imageCount);
+    const bool routedModels = imageCount > 0;
+    const bool captioned = imageCount == 1;
     const auto helper = qEnvironmentVariable("MAICHAT_CODEX_TEST_HELPER");
     if (localEnvironment && helper.isEmpty()) QSKIP("Requires the real bundled owned executor helper");
     const auto library = qEnvironmentVariable("MAICHAT_CODEX_TEST_LIBRARY");
@@ -433,19 +436,20 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             rawBody.contains("owned-login-poison") || rawBody.contains("owned-env-must-not-be-used"))
             correctRequest.store(false);
         if (routedModels) {
-            bool gotPixels = false;
+            int gotPixels = 0;
             for (auto item : body["input"].toArray())
                 for (auto part : item.toObject()["content"].toArray()) {
                     const auto content = part.toObject();
                     const auto url = content["image_url"].toString();
                     if (content["type"] == "input_image" && url.startsWith("data:image/") &&
-                        QByteArray::fromBase64(url.section(',',1).toLatin1()).size() > 20) gotPixels = true;
+                        QByteArray::fromBase64(url.section(',',1).toLatin1()).size() > 20) ++gotPixels;
                 }
             qInfo("loopback image present=%d text=%d staged-reference=%d",gotPixels,
                   rawBody.contains("Owned Qt prompt"),rawBody.contains(".maichat/session-attachments"));
             // Core may include its generated LocalImage tag. Never reveal
             // the selected file name or send a path in place of the pixels.
-            if (!gotPixels || !rawBody.contains("Owned Qt prompt") || rawBody.contains("private-original.png"))
+            if (gotPixels != imageCount || rawBody.contains("Owned Qt prompt") != captioned ||
+                rawBody.contains("private-original.png") || rawBody.contains("[图片 ×"))
                 correctRequest = false;
         }
         if (recoverAfterUnauthorized && index == 0) {
@@ -731,7 +735,16 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
             modelUi->appendFiles({file});
         }
         QTRY_VERIFY(modelUi->findChild<QLabel*>("draftImageThumbnail"));
-        editor->setPlainText("Owned Qt prompt");
+        if (captioned) {
+            editor->setPlainText("Owned Qt prompt");
+        } else {
+            editor->clear();
+            picture.fill(Qt::darkGreen);
+            const auto second = home.filePath("private-second.png");
+            QVERIFY(picture.save(second));
+            modelUi->appendFiles({second});
+            QTRY_COMPARE(modelUi->findChildren<QLabel*>("draftImageThumbnail").size(), imageCount);
+        }
         auto* send = modelUi->findChild<QPushButton*>("conversationSourceSend");
         QVERIFY(send);
         QTRY_VERIFY(send->isEnabled());
@@ -769,6 +782,12 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     if (routedModels) {
         if (const auto path = qEnvironmentVariable("MAICHAT_OWNED_MODEL_UI_CAPTURE"); !path.isEmpty())
             QVERIFY(modelUi->grab().save(path));
+        // The model receiving pixels does not guarantee that the local row did.
+        QTRY_COMPARE_WITH_TIMEOUT(modelUi->findChildren<QLabel*>("messageImageLabel").size(), imageCount, 1500);
+        for (auto* label : modelUi->findChildren<QLabel*>("messageImageLabel"))
+            QTRY_VERIFY(!label->pixmap().isNull());
+        for (auto* label : modelUi->findChildren<MarkdownLabel*>("messageMarkdownView"))
+            QVERIFY(!label->markdown().contains("[图片 ×"));
         QVERIFY(runtime->dispatch(
             {{"command", "start"}, {"request_id", "owned-other-start"}, {"model_route", "owned-qt-other"}}));
         const auto otherReady = [&] {
@@ -938,6 +957,17 @@ void DesktopCodexRuntimeTest::actualModuleProjectsHostAuthenticatedSupplierAnswe
     };
     QTRY_VERIFY_WITH_TIMEOUT(hasOriginalAnswer(), 10000);
     if (routedModels) {
+        QTRY_COMPARE_WITH_TIMEOUT(sharedView.findChildren<QLabel*>("messageImageLabel").size(), imageCount, 3000);
+        for (auto* label : sharedView.findChildren<QLabel*>("messageImageLabel"))
+            QTRY_VERIFY(!label->pixmap().isNull());
+        for (auto* label : sharedView.findChildren<MarkdownLabel*>("messageMarkdownView"))
+            QVERIFY(!label->markdown().contains("[图片 ×"));
+        if (const auto path = qEnvironmentVariable("MAICHAT_OWNED_MODEL_UI_CAPTURE"); !path.isEmpty()) {
+            sharedView.resize(1000, 800);
+            sharedView.show();
+            QTest::qWait(60);
+            QVERIFY(sharedView.grab().save(path + ".reopened.png"));
+        }
         auto* model = sharedView.findChild<QPushButton*>("conversationModelPicker");
         auto* effort = sharedView.findChild<QPushButton*>("conversationEffortPicker");
         QVERIFY(model && effort);

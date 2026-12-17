@@ -19,7 +19,33 @@ private slots:
     void failureWithoutUserItemReleasesOnlyBoundInput();
     void usageAndFailureMetadataBelongToTheOriginalThread();
     void allThreeSourcesUseOneProtocolAndOneConcreteRow();
+    void localPictureReplayUsesTypedKeysOnly();
 };
+void ConversationProtocolIntegrationTest::localPictureReplayUsesTypedKeysOnly() {
+    const MaiConversationScope scope{{"codex", "owned", "thread"}, 1};
+    const auto project = [&](QString key, const QString& marker) {
+        const QJsonArray content{QJsonObject{{"type", "text"}, {"text", marker}},
+                                 QJsonObject{{"type", "desktop_image"}, {"key", key}}};
+        const QJsonObject item{{"id", "message"}, {"type", "UserMessage"}, {"content", content}};
+        const QJsonObject page{{"items", QJsonArray{QJsonObject{{"item", item}}}}};
+        const QJsonObject packet{{"kind", "history_page"}, {"sequence", 1}, {"thread_id", "thread"},
+                                 {"request_id", "history"}, {"payload", page}};
+        return maiProjectCodexConversationEvent(scope, QJsonDocument(packet).toJson().toStdString());
+    };
+    const auto original = QStringLiteral("[图片 × 1]\nCaption");
+    const auto events = project("AbCd01234567", original);
+    QCOMPARE(events.size(), size_t(1));
+    const auto& parts = std::get<MaiConversationHistoryResult>(events.front().body).messages.at(0).parts;
+    QCOMPARE(parts.size(), size_t(2));
+    QCOMPARE(parts[0].text, std::string("Caption"));
+    QCOMPARE(parts[1].kind, MaiConversationPartKind::Image);
+    QCOMPARE(parts[1].attachmentId, std::string("local-image-AbCd01234567"));
+    const auto forged = project("../bad-path!", original);
+    const auto& rejected = std::get<MaiConversationHistoryResult>(forged.at(0).body).messages.at(0).parts;
+    QCOMPARE(rejected.size(), size_t(1));
+    QCOMPARE(rejected[0].text, original.toStdString());
+}
+
 void ConversationProtocolIntegrationTest::allThreeSourcesUseOneProtocolAndOneConcreteRow() {
     QStandardPaths::setTestModeEnabled(true);
     std::vector<MaiConversationMessage> snapshots;

@@ -28,7 +28,22 @@ bool same(const MaiConversationScope& a, const MaiConversationScope& b) {
 // never arbitrary Markdown paths, generated answers or ordinary files.
 void restoreImages(MaiConversationMessage& message, const MaiConversationScope& scope,
                    const QString& workspace, QHash<QString, QString>& paths) {
-    if (workspace.isEmpty() || message.role != MaiConversationRole::User || message.parts.size() != 1 ||
+    if (message.role != MaiConversationRole::User) return;
+    // This runs on the projection worker, for new messages, live snapshots
+    // and paged history alike. The view receives only an opaque attachment ID.
+    for (auto& part : message.parts) {
+        if (part.kind != MaiConversationPartKind::Image || part.attachmentId.rfind("local-image-", 0) != 0) continue;
+        const auto id = text(part.attachmentId);
+        const auto path = DesktopSessionAttachments::composerImagePath(workspace, id.mid(12));
+        if (!path.isEmpty()) {
+            paths.insert(id, path);
+        } else {
+            part.kind = MaiConversationPartKind::Text;
+            part.text = DesktopCodexConversationSource::tr("图片已移走或不可访问").toStdString();
+            part.attachmentId.clear();
+        }
+    }
+    if (workspace.isEmpty() || message.parts.size() != 1 ||
         message.parts.front().kind != MaiConversationPartKind::Text ||
         message.parts.front().text.find(".maichat/session-attachments/") == std::string::npos) return;
     auto& body = message.parts.front();
