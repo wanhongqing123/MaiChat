@@ -113,6 +113,7 @@ void DesktopSessionSyncCoordinator::connectionReady() {
 
 void DesktopSessionSyncCoordinator::connectionLost() {
     connected_ = false;
+    recoveringReceipts_ = true;
     if (codex_) codex_->disconnected();
     pendingTaskEnvelopeIds_.clear();
     cancelImageWork();
@@ -464,7 +465,8 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
     const QString slot = session.value(QStringLiteral("device_slot")).toString();
     const QString login = session.value(QStringLiteral("login_session_id")).toString();
     const QString id = session.value(QStringLiteral("id")).toString();
-    if (matchingRemote(slot, login, id).isEmpty()) {
+    const auto current = matchingRemote(slot, login, id);
+    if (current.isEmpty() || (session.contains("session_epoch") && session["session_epoch"] != current["session_epoch"])) {
         completion({}, QStringLiteral("所属设备登录已变化，请刷新列表"));
         return;
     }
@@ -482,6 +484,38 @@ void DesktopSessionSyncCoordinator::sendRemoteCommand(const QJsonObject& session
     // lost. Keep the input identity stable, while using a new envelope to deliver it.
     const bool input =
         payload.value(QStringLiteral("action")).toString() == QStringLiteral("prompt") && !requestId.isEmpty();
+    // A directory epoch opts a native room into MaiIM. Never downgrade an
+    // ambiguous submit to a second send on another protocol.
+    if (input && payload.size() == 3 && payload["text"].isString() &&
+        payload["text"].toString().toUtf8().size() <= 16384 && !current["session_epoch"].toString().isEmpty()) {
+        if (receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) {
+            completion({}, tr("会话同步正在连接，请稍后重试"));
+            return;
+        }
+        const QJsonObject target{{"to_slot",slot}, {"to_login_session_id",login}, {"session_id",id},
+                                 {"session_epoch",current["session_epoch"]}};
+        if (waitingReceipts_.contains(requestId) && waitingReceipts_.value(requestId) != target) {
+            completion({}, tr("会话已变化，请先核对原消息"));
+            return;
+        }
+        waitingReceipts_.insert(requestId, target);
+        QJsonObject body = target;
+        body.insert("request_id",requestId);
+        body.insert("text",payload["text"]);
+        QPointer<DesktopSessionSyncCoordinator> guard(this);
+        requester_("session-sync/session.submit", "POST", body,
+                   [guard, target, requestId, completion = std::move(completion)](const QJsonObject& response,
+                                                                                const QString& error) {
+            if (!guard) return;
+            completion(response, error);
+            if (guard && error.isEmpty() && response["request_id"] == requestId)
+                guard->receiveSessionReceipt(target, response);
+        });
+        QTimer::singleShot(3000, this, [this, requestId] { querySessionReceipt(requestId); });
+        QTimer::singleShot(15000, this, [this, requestId] { querySessionReceipt(requestId); });
+        QTimer::singleShot(600000, this, [this, requestId] { waitingReceipts_.remove(requestId); });
+        return;
+    }
     QString commandId = input ? newId() : (requestId.isEmpty() ? retryIdByFingerprint_.value(fingerprint) : requestId);
     if (commandId.isEmpty()) commandId = newId();
     const QString previousFingerprint = fingerprintByCommandId_.value(commandId);
@@ -717,10 +751,11 @@ void DesktopSessionSyncCoordinator::publishPresence() {
     requester_(QStringLiteral("session-sync/presence"), "POST",
                {{QStringLiteral("device_id"), deviceId_},
                 {QStringLiteral("name"), deviceName_},
-                {QStringLiteral("sessions"), sessions}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
+                {QStringLiteral("sessions"), sessions}, {"maiim_version",1}, {"friend_transport","websocket"}, {"friend_controls","mai"}},
                [this, sessions](const QJsonObject& response, const QString& error) {
                    if (!error.isEmpty()) return;
                    localLoginSession_ = response.value(QStringLiteral("login_session_id")).toString();
+                   resumeSessionReceipts(response);
                    friendSessionsAvailable_ = response["friend_wss"].toBool();
                    prefetchFriendCatalogs();
                    QSet<QString> currentIds;
@@ -797,8 +832,69 @@ void DesktopSessionSyncCoordinator::finishDeletedRoom(const QString& oldId) {
     }
 }
 
+void DesktopSessionSyncCoordinator::resumeSessionReceipts(const QJsonObject& response) {
+    if (response["maiim_version"].toInt() != 1 || receiptLogin_ != localLoginSession_) {
+        waitingReceipts_.clear();
+        pendingCommits_.clear();
+    }
+    receiptLogin_ = response["maiim_version"].toInt() == 1 ? localLoginSession_ : QString();
+    // Presence also fires after reconnect. Repeat only idempotent operations.
+    for (const auto id : pendingCommits_.keys()) commitSessionInput(id);
+    if (std::exchange(recoveringReceipts_, false))
+        for (const auto& request : waitingReceipts_.keys()) querySessionReceipt(request);
+}
+
+void DesktopSessionSyncCoordinator::querySessionReceipt(const QString& request) {
+    const auto target = waitingReceipts_.value(request);
+    if (target.isEmpty() || receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) return;
+    auto body = target;
+    body.insert("request_ids", QJsonArray{request});
+    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    requester_("session-sync/session.query", "POST", body,
+               [guard, target, request](const QJsonObject& response, const QString& error) {
+        if (!guard || !error.isEmpty()) return;
+        const auto receipt = response["receipts"].toArray().at(0).toObject();
+        if (receipt["request_id"] == request) guard->receiveSessionReceipt(target, receipt);
+    });
+}
+
+void DesktopSessionSyncCoordinator::receiveSessionReceipt(const QJsonObject& target, const QJsonObject& receipt) {
+    const auto request = receipt["request_id"].toString();
+    if (localLoginSession_.isEmpty() || localLoginSession_ != receiptLogin_) return;
+    const auto remote = matchingRemote(target["to_slot"].toString(), target["to_login_session_id"].toString(),
+                                       target["session_id"].toString());
+    if (request.isEmpty() || remote.isEmpty() || remote["session_epoch"] != target["session_epoch"] ||
+        waitingReceipts_.value(request) != target || !receipt["result"].isObject()) return;
+    waitingReceipts_.remove(request);
+    // Adapt only at the panel boundary. The wire never carries a chunked result.
+    if (payloadHandler_) payloadHandler_(remote, "event", {{"type","command_result"}, {"request_id",request},
+                                                           {"result",receipt["result"]}});
+}
+
+void DesktopSessionSyncCoordinator::commitSessionInput(int id) {
+    const auto body = pendingCommits_.value(id);
+    if (body.isEmpty() || receiptLogin_.isEmpty() || receiptLogin_ != localLoginSession_) return;
+    QPointer<DesktopSessionSyncCoordinator> guard(this);
+    requester_("session-sync/session.commit", "POST", body,
+               [guard, body, id](const QJsonObject&, const QString& error) {
+        if (guard && error.isEmpty() && guard->pendingCommits_.value(id) == body)
+            guard->pendingCommits_.remove(id);
+    });
+}
+
 void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) {
     QJsonObject envelope = received;
+    if (received["kind"] == "session.input") {
+        const auto input = received["payload"].toObject();
+        if (received["session_epoch"].toString().isEmpty() || input["request_id"].toString().isEmpty() ||
+            !input["text"].isString()) return;
+        // Both native hosts consume the same typed prompt. No arbitrary
+        // command parameters can pass through the text-only input operation.
+        envelope.insert("_receipt_login",localLoginSession_);
+        envelope.insert("kind","command");
+        envelope.insert("payload",QJsonObject{{"action","prompt"}, {"requestId",input["request_id"]},
+                                             {"text",input["text"]}});
+    }
     if (envelope.value(QStringLiteral("kind")).toString() == QStringLiteral("command")) {
         QJsonObject payload = envelope.value(QStringLiteral("payload")).toObject();
         if (payload.value(QStringLiteral("action")).toString() == QStringLiteral("prompt") &&
@@ -815,6 +911,13 @@ void DesktopSessionSyncCoordinator::handleEnvelope(const QJsonObject& received) 
     const QString fromSlot = envelope.value(QStringLiteral("from_slot")).toString();
     const QString fromLogin = envelope.value(QStringLiteral("from_login_session_id")).toString();
     if (id <= 0 || session.isEmpty() || fromSlot.isEmpty() || fromLogin.isEmpty()) return;
+    if (kind == "session.receipt") {
+        const auto receipt = envelope["payload"].toObject();
+        receiveSessionReceipt({{"to_slot",fromSlot}, {"to_login_session_id",fromLogin}, {"session_id",session},
+                               {"session_epoch",receipt["session_epoch"]}}, receipt);
+        acknowledge(id);
+        return;
+    }
     if (kind == "friend_command" || kind == "friend_result") {
         const auto notice = envelope["payload"].toObject();
         if (fromSlot == "friend" && fromLogin == notice["ticket"] && session == notice["room"] &&
@@ -944,7 +1047,23 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
         {QStringLiteral("result"), result},
         {QStringLiteral("request_id"),
          envelope.value(QStringLiteral("payload")).toObject().value(QStringLiteral("requestId"))}};
-    if (session == QStringLiteral("session_lifecycle")) {
+    const bool maiim = !envelope["session_epoch"].toString().isEmpty();
+    if (maiim) {
+        // Only the host can attest to a canonical message ID. Do not copy
+        // error strings, paths or any model data into a receipt.
+        const int id = envelope["id"].toInt();
+        QJsonObject outcome;
+        for (const auto key : {"ok","user_message_id","turnId","unknown","delivery_unknown"})
+            if (result.contains(key)) outcome.insert(key,result[key]);
+        if (outcome["ok"].toBool() && outcome["user_message_id"].toString().isEmpty())
+            outcome = {{"ok",false},{"delivery_unknown",true}};
+        pendingCommits_.insert(id, {{"input_id",id}, {"from_slot",envelope["from_slot"]},
+            {"from_login_session_id",envelope["from_login_session_id"]}, {"request_id",response["request_id"]},
+            {"session_id",session}, {"session_epoch",envelope["session_epoch"]}, {"result",outcome}});
+        commitSessionInput(id);
+        QTimer::singleShot(600000, this, [this,id] { pendingCommits_.remove(id); });
+        if (!codex_) scheduleSnapshot(session);
+    } else if (session == QStringLiteral("session_lifecycle")) {
         requester_(QStringLiteral("session-sync/send"), "POST",
                    {{QStringLiteral("to_slot"), envelope.value(QStringLiteral("from_slot"))},
                     {QStringLiteral("to_login_session_id"), envelope.value(QStringLiteral("from_login_session_id"))},
@@ -960,7 +1079,7 @@ void DesktopSessionSyncCoordinator::respondToCommand(const QJsonObject& envelope
                      QStringLiteral("event"), response);
         if (!codex_) scheduleSnapshot(session);
     }
-    acknowledge(envelope.value(QStringLiteral("id")).toInt());
+    if (!maiim) acknowledge(envelope.value(QStringLiteral("id")).toInt());
     if (isCurrentInput(envelope, inputCommandGeneration_)) {
         pendingInputEnvelopeIds_.remove(envelope.value(QStringLiteral("id")).toInt());
         auto& queue = inputCommands_[session];

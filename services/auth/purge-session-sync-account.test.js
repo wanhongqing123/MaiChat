@@ -29,9 +29,15 @@ test('account deletion purges persisted Session room messages and state', () => 
     sync.prepare(`INSERT INTO sync_room_state(account_id,owner_slot,session_id,
       permissions,questions,updated_at) VALUES(?,?,?,?,?,?)`)
       .run('alice', 'mac', 'ses_1', '[]', '[]', 1);
+    sync.exec(`INSERT INTO maiim_session_receipts
+      (account_id,sender_slot,sender_login,sender_device,request_id,owner_slot,owner_login,
+       session_id,epoch,envelope_id,content_hash,state,created_at,reserve_until)
+      VALUES ('alice','mac','a','dev','r','windows','b','room','epoch',1,'hash','accepted',1,2)`);
     main([requestId], env);
+    assert.equal(sync.prepare('SELECT COUNT(*) FROM maiim_session_receipts').pluck().get(),1);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_messages`).get().count, 1);
     main(['--execute', requestId], env);
+    assert.equal(sync.prepare('SELECT COUNT(*) FROM maiim_session_receipts').pluck().get(),0);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_messages`).get().count, 0);
     assert.equal(sync.prepare(`SELECT COUNT(*) AS count FROM sync_room_state`).get().count, 0);
   } finally {

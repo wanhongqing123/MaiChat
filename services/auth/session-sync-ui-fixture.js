@@ -64,6 +64,21 @@ const macPermissionDecisions = [];
 const modelCalls = [];
 const modelRequests = [];
 let holdInputReceipts = false;
+let maiimVersion = 0;
+async function confirmInput(envelope, message) {
+  if (envelope.kind === 'session.input') {
+    const committed = await call(macToken, 'POST', '/v1/session-sync/session.commit', {
+      from_slot: envelope.from_slot, from_login_session_id: envelope.from_login_session_id,
+      session_id: envelope.session_id, session_epoch: envelope.session_epoch,
+      input_id: envelope.id, request_id: envelope.payload.request_id,
+      result: {ok:true, user_message_id:message.id}
+    });
+    if (committed.statusCode !== 200) throw new Error('Fixture commit failed');
+    return;
+  }
+  await sendPayload(envelope, 'event', {type:'command_result', command_id:envelope.client_message_id,
+    result:{ok:true,user_message_id:message.id}});
+}
 const heldInputReceipts = [];
 const receivedInputs = [];
 const messages = [{ id: 'msg_0001', role: 'assistant', created: 1,
@@ -143,7 +158,7 @@ async function fakeMacLoop() {
         if (sent.statusCode !== 200)
           throw new Error(`Fixture lifecycle result failed: ${sent.statusCode}`);
         await call(macToken, 'POST', '/v1/session-sync/presence', {
-          device_id: 'localmacfixture', name: '测试 Mac', sessions: macSessions
+          device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac', sessions: macSessions
         });
         await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
         continue;
@@ -164,7 +179,7 @@ async function fakeMacLoop() {
           : { ok: false, error: 'Unsupported test command' };
         await sendPayload(envelope, 'event', { ...receipt, result });
       }
-      if (envelope.kind === 'command' && envelope.payload.action === 'prompt') {
+      if (envelope.kind === 'session.input' || (envelope.kind === 'command' && envelope.payload.action === 'prompt')) {
         const text = envelope.payload.text;
         if (text === '从 iPhone 请求本机假 Mac')
           await new Promise(resolve => setTimeout(resolve, 2000));
@@ -180,12 +195,11 @@ async function fakeMacLoop() {
           completed: messages.length + 2, active: false,
           parts: [{ id: `part_${id}`, kind: 'text', text }] });
         const message = messages[messages.length - 1];
-        receivedInputs.push({ text, request_id: envelope.payload.requestId,
+        receivedInputs.push({ text, kind:envelope.kind, request_id: envelope.payload.request_id ?? envelope.payload.requestId,
           has_turn_id: Boolean(envelope.payload.turnId), command_id: envelope.client_message_id });
         if (holdInputReceipts) heldInputReceipts.push({ envelope, message });
         else {
-          await sendPayload(envelope, 'event', { type: 'command_result',
-            command_id: envelope.client_message_id, result: { ok: true, user_message_id: message.id } });
+          await confirmInput(envelope, message);
           await call(macToken, 'POST', '/v1/session-sync/publish', {
             session_id: sessionID, messages: [message], permissions: macPermissions, questions: []
           });
@@ -203,7 +217,8 @@ async function fakeMacLoop() {
           session_id: sessionID, messages: [], permissions: macPermissions, questions: []
         });
       }
-      await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
+      if (envelope.kind !== 'session.input')
+        await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
     }
   }
 }
@@ -299,14 +314,17 @@ async function start() {
     }
     if (request.url.startsWith('/test/mac-input-control')) {
       const query = new URL(request.url, 'http://localhost').searchParams;
+      // Each held batch is a separate scenario, even when two simulator
+      // tests share this running fixture.
+      if (!holdInputReceipts && query.get('hold') === '1') receivedInputs.length = 0;
       holdInputReceipts = query.get('hold') === '1';
+      maiimVersion = Number(query.get('maiim') || 0);
       macSessions = macSessions.map(session => ({ ...session, busy: query.get('busy') === '1', turnId: '' }));
       await call(macToken, 'POST', '/v1/session-sync/presence', {
-        device_id: 'localmacfixture', name: '测试 Mac', sessions: macSessions });
+        device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac', sessions: macSessions });
       if (!holdInputReceipts) {
         for (const { envelope, message } of heldInputReceipts.splice(0)) {
-          await sendPayload(envelope, 'event', { type: 'command_result', command_id: envelope.client_message_id,
-            result: { ok: true, user_message_id: message.id } });
+          await confirmInput(envelope, message);
           await call(macToken, 'POST', '/v1/session-sync/publish', {
             session_id: sessionID, messages: [message], permissions: macPermissions, questions: [] });
         }
@@ -588,7 +606,7 @@ async function start() {
     return;
   }
   const present = await call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   });
   if (present.statusCode !== 200) throw new Error('Could not publish fake Mac Session');
@@ -597,7 +615,7 @@ async function start() {
   });
   if (seeded.statusCode !== 200) throw new Error('Could not publish fake Mac history');
   setInterval(() => call(macToken, 'POST', '/v1/session-sync/presence', {
-    device_id: 'localmacfixture', name: '测试 Mac',
+    device_id: 'localmacfixture', maiim_version: maiimVersion, name: '测试 Mac',
     sessions: macSessions
   }), 15_000);
   fakeMacLoop().catch(error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

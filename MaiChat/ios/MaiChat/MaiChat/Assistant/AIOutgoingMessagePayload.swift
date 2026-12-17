@@ -7,6 +7,8 @@ struct AIOutgoingMessagePayload: Codable, Sendable {
         let slot: String
         let login: String
         let session: String
+        // Bind queued input to the room advertised at composition time.
+        var sessionEpoch: String? = nil
     }
 
     struct File: Codable, Sendable {

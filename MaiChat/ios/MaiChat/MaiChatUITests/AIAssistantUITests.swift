@@ -3818,10 +3818,18 @@ final class AIAssistantUITests: XCTestCase {
     }
 
     @MainActor func testRemoteInputsPipelineWhileOwnerBusyAndReceiptHeld() async throws {
+        try await verifyRemoteInputPipeline(maiim: false)
+    }
+
+    @MainActor func testMaiIMInputsPipelineWhileOwnerBusyAndReceiptHeld() async throws {
+        try await verifyRemoteInputPipeline(maiim: true)
+    }
+
+    @MainActor private func verifyRemoteInputPipeline(maiim: Bool) async throws {
         let base = "http://127.0.0.1:18190"
         guard let probe = try? await URLSession.shared.data(from: URL(string: base + "/test/status")!),
               (probe.1 as? HTTPURLResponse)?.statusCode == 200 else { throw XCTSkip("需要本地同步测试服务") }
-        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-input-control?hold=1&busy=1")!)
+        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-input-control?maiim=\(maiim ? 1 : 0)&hold=1&busy=1")!)
         let (certificate, _) = try await URLSession.shared.data(from: URL(string: base + "/test/cert")!)
         let app = XCUIApplication()
         app.launchEnvironment["MAICHAT_LOCAL_UI_PHONE"] = "sync-ui-test"
@@ -3858,13 +3866,22 @@ final class AIAssistantUITests: XCTestCase {
             if received.count >= 3 { break }
             try await Task.sleep(for: .milliseconds(250))
         }
+        XCTAssertTrue(received.allSatisfy { $0["kind"] as? String == (maiim ? "session.input" : "command") })
         XCTAssertEqual(received.map { $0["text"] as? String }, texts)
         XCTAssertEqual(Set(received.compactMap { $0["request_id"] as? String }).count, 3)
         XCTAssertTrue(received.allSatisfy { $0["has_turn_id"] as? Bool == false })
         let before = XCTAttachment(screenshot: app.screenshot()); before.name = "remote-three-inputs-before-owner-receipts"
         before.lifetime = .keepAlways; add(before)
-        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-input-control?hold=0&busy=0")!)
+        _ = try await URLSession.shared.data(from: URL(string: base + "/test/mac-input-control?maiim=\(maiim ? 1 : 0)&hold=0&busy=0")!)
         try await Task.sleep(for: .seconds(2))
+        if maiim {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: base + "/test/status")!)
+            let status = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let envelopes = try XCTUnwrap(status["envelopes"] as? [[String: Any]])
+            let receipts = envelopes.filter { $0["kind"] as? String == "session.receipt" }
+            XCTAssertEqual(receipts.count, 3)
+            XCTAssertTrue(receipts.allSatisfy { $0["acked_at"] as? Int64 != nil })
+        }
         let after = XCTAttachment(screenshot: app.screenshot()); after.name = "remote-three-inputs-owner-confirmed"
         after.lifetime = .keepAlways; add(after)
         XCTAssertFalse(app.staticTexts["所属设备需更新后才能接收补充"].exists)

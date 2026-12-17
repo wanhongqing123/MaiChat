@@ -2261,6 +2261,19 @@ void RemoteAgentPanel::dispatchQueued(const QString& requestedOwner) {
         if (state != QStringLiteral("queued")) continue;
         const QJsonObject current = runtime_->owners.value(ownerKey);
         if (!current.value(QStringLiteral("online")).toBool()) return;
+        // A replacement room can reuse both the session ID and login.
+        // Never retarget a saved draft or retry to the new incarnation.
+        const auto epoch = entry["owner"].toObject()["session_epoch"].toString();
+        if (!epoch.isEmpty() && current["session_epoch"] != epoch) {
+            entry.insert("state", "held");
+            runtime_->outbox[i] = entry;
+            persistOutbox();
+            if (visible) {
+                showStatus(tr("原会话已更换，待发草稿已保留"), true);
+                updateControls();
+            }
+            return;
+        }
         const QJsonObject action = entry.value(QStringLiteral("action")).toObject();
         const bool isAnswer = action.value(QStringLiteral("action")) == QStringLiteral("answer");
         const QString turn = action.value(QStringLiteral("turnId")).toString();

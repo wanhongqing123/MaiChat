@@ -537,6 +537,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
     let deviceID: String
     let loginSessionID: String
     let online: Bool
+    var sessionEpoch: String? = nil
     var turnId: String? = nil
     var model: String? = nil
     var reasoningEffort: String? = nil
@@ -559,6 +560,7 @@ struct AIRemoteSession: Decodable, Identifiable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "id"
+        case sessionEpoch = "session_epoch"
         case title, busy, online, turnId
         // Discovery never supplies model settings. Owner history/command ACKs do.
         case updatedAt = "updated_at"
@@ -628,6 +630,17 @@ private actor AIRemoteSessionTransport {
         let sessions: [AIRemoteSession]
         let devices: [AIRemoteDevice]?
     }
+    // A typed MaiIM receipt never enters the history chunk assembler.
+    struct InputReceipt: Decodable, Sendable {
+        struct Result: Decodable, Sendable {
+            let ok: Bool
+            let user_message_id: String?
+        }
+        let request_id: String
+        let session_epoch: String?
+        let state: String
+        let result: Result?
+    }
     private struct Inbox: Decodable { let messages: [Envelope] }
     struct Envelope: Decodable, Sendable {
         let id: Int
@@ -687,6 +700,7 @@ private actor AIRemoteSessionTransport {
         let type: String?
         let commandID: String?
         let result: LifecycleResult?
+        let inputReceipt: InputReceipt?
         let toolDetailInputsAreTyped: Bool
         let sessionTaskRequest: AISessionTaskRequest?
         let sessionTaskResponse: AISessionTaskResponse?
@@ -696,6 +710,7 @@ private actor AIRemoteSessionTransport {
         // retain their original strict behavior.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            inputReceipt = try? InputReceipt(from: decoder)
             let actionName = try? c.decode(String.self, forKey: .action)
             let taskAction = actionName.flatMap(AISessionTaskAction.init(rawValue:))
             let detail = actionName == "get_tool_detail" || taskAction != nil
@@ -817,7 +832,7 @@ private actor AIRemoteSessionTransport {
             let status = frame["status"] as? Int ?? 0
             if status != 200 {
                 continuation.resume(throwing: AIBackendError(
-                    message: body["error"] as? String ?? "设备同步请求失败"))
+                    message: body["error"] as? String ?? "设备同步请求失败", code: body["errorCode"] as? String))
             } else {
                 do { continuation.resume(returning: try JSONSerialization.data(withJSONObject: body)) }
                 catch { continuation.resume(throwing: error) }
@@ -1070,6 +1085,22 @@ private actor AIRemoteSessionTransport {
         try await send(toSlot: session.deviceSlot, toLogin: session.loginSessionID,
                        sessionID: session.sessionID, kind: kind, payload: payload,
                        messageID: messageID)
+    }
+
+    func sessionInput(_ owner: AIRemoteSession, requestID: String, text: String?) async throws -> InputReceipt? {
+        guard let epoch = owner.sessionEpoch, !epoch.isEmpty else { return nil }
+        var body: [String: Any] = ["to_slot": owner.deviceSlot, "to_login_session_id": owner.loginSessionID,
+                                   "session_id": owner.sessionID, "session_epoch": epoch]
+        if let text {
+            body["request_id"] = requestID
+            body["text"] = text
+            let data = try await request("session.submit", body: body)
+            return try JSONDecoder().decode(InputReceipt.self, from: data)
+        }
+        struct Lookup: Decodable { let receipts: [InputReceipt] }
+        body["request_ids"] = [requestID]
+        let data = try await request("session.query", body: body)
+        return try JSONDecoder().decode(Lookup.self, from: data).receipts.first
     }
 
     func sendCommand(to session: AIRemoteSession, encodedPayload: Data,
@@ -3663,6 +3694,15 @@ final class AIAssistantModel: ObservableObject {
         defer {
             if envelope.kind != "command" { Task { try? await remoteTransport.acknowledge(envelope.id) } }
         }
+        if envelope.kind == "session.receipt" {
+            guard let receipt = envelope.payload.inputReceipt,
+                  let owner = remoteSteeringConfirmations[receipt.request_id]?.remote,
+                  owner.sessionID == envelope.sessionID, owner.deviceSlot == envelope.fromSlot,
+                  owner.loginSessionID == envelope.fromLoginSessionID,
+                  receipt.session_epoch != nil, receipt.session_epoch == owner.sessionEpoch else { return }
+            acceptInputReceipt(receipt, for: receipt.request_id, owner: owner)
+            return
+        }
         if envelope.sessionID == Self.lifecycleSessionID {
             if envelope.kind == "command" {
                 await applyRemoteCommand(envelope)
@@ -5826,18 +5866,66 @@ final class AIAssistantModel: ObservableObject {
         remoteSteeringConfirmations.removeValue(forKey: id)?.continuation.resume(with: result)
     }
 
-    /// Transport acknowledgement is not owner acceptance. Each delivery attempt
-    /// uses a new envelope ID, while requestId stays stable for core deduplication.
+    private func acceptInputReceipt(_ receipt: AIRemoteSessionTransport.InputReceipt, for id: String,
+                                    owner: AIRemoteSession) {
+        guard receipt.request_id == id, let pending = remoteSteeringConfirmations[id],
+              pending.remote.id == owner.id, pending.remote.sessionEpoch == owner.sessionEpoch,
+              pending.remote.loginSessionID == owner.loginSessionID, let result = receipt.result else { return }
+        if receipt.state == "received", result.ok, let message = result.user_message_id, !message.isEmpty {
+            finishRemoteSteering(id, result: .success(message))
+        } else if !result.ok {
+            finishRemoteSteering(id, result: .failure(AIBackendError(
+                message: receipt.state == "rejected" ? "所属设备拒绝了操作" : "接收状态未知，请先核对原会话",
+                definitive: receipt.state == "rejected")))
+        }
+    }
+
+    /// Keep the stable input ID through both push and lookup. Control operations
+    /// and attachments still require their own scoped command parameters.
     private func sendRemoteSteering(to remote: AIRemoteSession,
                                     payload: [String: Any], questionID: String? = nil,
                                     onForwarded: (@MainActor () async -> Void)? = nil) async throws -> String {
         let encoded = try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let text = payload["text"] as? String ?? ""
+        let useMaiIM = remote.sessionEpoch?.isEmpty == false && payload["action"] as? String == "prompt" &&
+            (payload["quoteMessageId"] as? String ?? "").isEmpty && payload["attachments"] == nil &&
+            text.utf8.count <= 16384
+        let requestID = useMaiIM ? payload["requestId"] as? String : nil
+        let id = requestID ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        guard remoteSteeringConfirmations[id] == nil else {
+            throw AIBackendError(message: "原消息仍在等待确认", definitive: false)
+        }
         return try await withCheckedThrowingContinuation { continuation in
             remoteSteeringConfirmations[id] = RemoteSteeringConfirmation(
                 remote: remote, questionID: questionID, continuation: continuation)
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if requestID != nil {
+                    // A lost submit response may follow a successful host commit.
+                    // Look up that request only. Never resubmit the prompt here.
+                    do {
+                        if let receipt = try await remoteTransport.sessionInput(remote, requestID: id, text: text) {
+                            await onForwarded?()
+                            acceptInputReceipt(receipt, for: id, owner: remote)
+                        }
+                    } catch let rejection as AIBackendError where rejection.code != nil {
+                        // An explicit admission rejection can release the queue immediately.
+                        finishRemoteSteering(id, result: .failure(AIBackendError(
+                            message: rejection.code == "QUEUE_FULL" ? "设备收件箱已满，请稍后重试" : "会话已变化，请核对原消息",
+                            definitive: rejection.code == "QUEUE_FULL")))
+                        return
+                    } catch {
+                        // Transport failure is ambiguous. Only lookup can resolve it.
+                    }
+                    for delay in [3, 12] {
+                        try? await Task.sleep(for: .seconds(delay))
+                        guard remoteSteeringConfirmations[id] != nil else { return }
+                        if let receipt = try? await remoteTransport.sessionInput(remote, requestID: id, text: nil) {
+                            acceptInputReceipt(receipt, for: id, owner: remote)
+                        }
+                    }
+                    return
+                }
                 do {
                     #if DEBUG && targetEnvironment(simulator)
                     // Owned question fixtures replace peer I/O, retaining the production ACK decoder.
@@ -6009,7 +6097,7 @@ final class AIAssistantModel: ObservableObject {
                 let owner = AIOutgoingMessageQueueOwner(accountID: intake.account, workspaceID: "assistant",
                     conversationID: outgoingConversationID(session: session, remote: intake.remote))
                 let remote = intake.remote.map { AIOutgoingMessagePayload.RemoteOwner(
-                    slot: $0.deviceSlot, login: $0.loginSessionID, session: $0.sessionID) }
+                    slot: $0.deviceSlot, login: $0.loginSessionID, session: $0.sessionID, sessionEpoch: $0.sessionEpoch) }
                 var payload = AIOutgoingMessagePayload(text: intake.text, quotedMessageID: intake.quote,
                     files: intake.files.map(AIOutgoingMessagePayload.File.init), localSession: session,
                     emptyDraftToken: nil, remote: remote)
@@ -6159,6 +6247,11 @@ final class AIAssistantModel: ObservableObject {
                 $0.sessionID == remote.session }),
                   entry.owner.conversationID == outgoingConversationID(session: target.sessionID, remote: target)
             else { throw AIBackendError(message: "原设备或登录状态已变化") }
+            // Check before preparation as well as delivery, so stale drafts
+            // cannot import attachments into a replacement room either.
+            guard remote.sessionEpoch == nil || remote.sessionEpoch == target.sessionEpoch else {
+                throw AIBackendError(message: "原会话已更换，请先核对消息", definitive: false)
+            }
         } else if deletedDraftSessions.contains(payload.localSession) {
             throw AIBackendError(message: "原会话已关闭", code: "not_found")
         } else if entry.owner.conversationID != outgoingConversationID(session: payload.localSession, remote: nil) {

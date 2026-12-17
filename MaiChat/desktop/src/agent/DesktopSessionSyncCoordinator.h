@@ -119,6 +119,10 @@ private:
     void publishPresence();
     void handleEnvelope(const QJsonObject& envelope);
     void respondToCommand(const QJsonObject& envelope, QJsonObject result);
+    void resumeSessionReceipts(const QJsonObject& response);
+    void querySessionReceipt(const QString& request);
+    void receiveSessionReceipt(const QJsonObject& target, const QJsonObject& receipt);
+    void commitSessionInput(int id);
     void dispatchQueuedInput(const QString& sessionId);
     void cancelQueuedInputs(const QString& sessionId, const QString& reason);
     bool isCurrentInput(const QJsonObject& envelope, quint64 generation) const;
@@ -205,6 +209,12 @@ private:
     quint64 inputCommandGeneration_ = 0;
     QHash<QString, QString> retryIdByFingerprint_;
     QHash<QString, QString> fingerprintByCommandId_;
+    // Keep only routing metadata and owner results across a socket reconnect.
+    // The panel owns drafts. Reconciliation must never submit text a second time.
+    QString receiptLogin_;
+    bool recoveringReceipts_ = false;
+    QHash<QString, QJsonObject> waitingReceipts_;
+    QHash<int, QJsonObject> pendingCommits_;
     QHash<QString, QString> inputRequestByCommandId_;
     QHash<QString, PendingLifecycle> pendingLifecycle_;
     // Read callbacks have local identities even though the history body has no

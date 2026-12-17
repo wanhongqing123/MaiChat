@@ -671,3 +671,70 @@ for (const delayed of ['history', 'ack', 'publish']) {
     }
   });
 }
+
+test('MaiIM live input commits while viewer is disconnected and can be queried after ACK', async t => {
+  const db = openSessionSyncStore(':memory:');
+  const principals = {
+    host: {accountId:'test',slot:'mac',loginSessionId:'mac-login'},
+    viewer: {accountId:'test',slot:'ios_phone',loginSessionId:'ios-login'}
+  };
+  const authorize = async headers => principals[headers.authorization?.slice(7)];
+  const service = createSessionSyncService({db,authorize});
+  const departures = new Map();
+  const server = createServer({...service, markDisconnected(principal) {
+    service.markDisconnected(principal);
+    departures.get(principal.slot)?.();
+  }},authorize);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const url = `ws://127.0.0.1:${server.address().port}/v1/session-sync/ws`;
+  const clients = [];
+  t.after(async () => {
+    // Let the server finish its close handlers (which update presence)
+    // before closing the store.
+    await Promise.all(clients.map(async ({socket,departed}) => {
+      if (socket.readyState === WebSocket.CLOSED) return departed;
+      const closed = once(socket,'close');
+      socket.close();
+      await Promise.all([closed,departed]);
+    }));
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+  });
+  async function join(token, sessions) {
+    const client = connected(url, token);
+    await once(client.socket,'open');
+    client.departed = new Promise(resolve => departures.set(principals[token].slot,resolve));
+    clients.push(client);
+    assert.equal((await client.request('p','presence',{
+      device_id:token,name:token,sessions,maiim_version:1
+    })).status,200);
+    return client;
+  }
+  const host = await join('host',[{id:'room',title:'Test',updated_at:1}]);
+  const viewer = await join('viewer',[]);
+  const [room] = (await viewer.request('dir','catalog')).body.sessions;
+  const target = {to_slot:'mac',to_login_session_id:'mac-login',session_id:room.id,session_epoch:room.session_epoch};
+  const input = {...target,request_id:'r',text:'test'};
+  assert.equal((await viewer.request('s','session.submit',input)).body.state,'accepted');
+  const [item] = (await host.next(frame=>frame.type==='inbox')).messages;
+  assert.equal(item.kind,'session.input');
+  assert.equal(item.payload.request_id,'r');
+  viewer.socket.close();
+  await Promise.all([once(viewer.socket,'close'),viewer.departed]);
+  const committed = await host.request('c','session.commit',{
+    input_id:item.id,from_slot:item.from_slot,from_login_session_id:item.from_login_session_id,
+    session_id:item.session_id,session_epoch:item.session_epoch,request_id:item.payload.request_id,
+    result:{ok:true,user_message_id:'msg1',error:'not forwarded'}
+  });
+  assert.equal(committed.body.state,'received');
+  const back = await join('viewer',[]);
+  const [notice] = (await back.next(frame=>frame.type==='inbox')).messages;
+  assert.equal(notice.kind,'session.receipt');
+  assert.deepEqual(notice.payload.result,{ok:true,user_message_id:'msg1'});
+  await back.request('ack','ack',{ids:[notice.id]});
+  const lookup = await back.request('q','session.query',{...target,request_ids:['r']});
+  assert.deepEqual(lookup.body.receipts[0].result,notice.payload.result);
+  assert.equal((await back.request('s2','session.submit',input)).body.duplicate,true);
+  assert.equal(db.prepare("SELECT COUNT(*) FROM sync_envelopes WHERE kind='session.input'").pluck().get(),1);
+});

@@ -375,6 +375,8 @@ private slots:
     void remoteToolDetailMetadataAndInvalidEchoStayWithinWireBudget();
     void remotePanelDisplaysCurlFailureSummaryAndRefreshesIt();
     void coordinatorRoutesPhoneCommandToTheExistingDesktopSession();
+    void maiimSessionInputAndReceiptRecovery();
+    void maiimDraftCannotTargetReplacementRoom();
     void coordinatorKeepsInputOrderDuringAttachmentPreparation_data();
     void coordinatorKeepsInputOrderDuringAttachmentPreparation();
     void coordinatorDropsPreparedInputWhenOwnerIsDestroyed();
@@ -3369,6 +3371,107 @@ void DesktopSessionSyncHostTest::coordinatorDropsPreparedInputWhenOwnerIsDestroy
     QCOMPARE(replies, 0);
 }
 
+void DesktopSessionSyncHostTest::maiimDraftCannotTargetReplacementRoom() {
+    QTemporaryDir spool;
+    const auto path = spool.filePath("outbox.json");
+    QJsonObject owner{{"device_slot","mac"},{"login_session_id","login"},{"id","room"},
+                      {"session_epoch","first"},{"online",true}};
+    QString request;
+    int sends = 0;
+    const auto capture = [&](const QJsonObject&, const QJsonObject& action, RemoteAgentPanel::Completion done) {
+        ++sends;
+        request = action["requestId"].toString();
+        done({});
+    };
+    {
+        RemoteAgentPanel panel(nullptr,path);
+        setBusinessCommandHandler(panel,capture);
+        panel.openSession(owner);
+        auto* editor = panel.findChild<QTextEdit*>("remoteAgentComposer");
+        editor->setPlainText("first incarnation only");
+        QTest::keyClick(editor, Qt::Key_Return);
+        QCOMPARE(sends,1);
+        QVERIFY(!request.isEmpty());
+    }
+    owner.insert("session_epoch","replacement");
+    RemoteAgentPanel restored(nullptr,path);
+    setBusinessCommandHandler(restored,capture);
+    restored.openSession(owner);
+    auto* recover = restored.findChild<QPushButton*>("remoteAgentRecoverDraftButton");
+    QVERIFY(recover);
+    recover->click();
+    QCOMPARE(sends,1);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto saved = file.readAll();
+    QVERIFY(saved.contains(request.toUtf8()));
+    QVERIFY(saved.contains("\"held\""));
+}
+
+void DesktopSessionSyncHostTest::maiimSessionInputAndReceiptRecovery() {
+    AgentController controller(AgentController::ModelConfig{}, {});
+    const auto room = controller.createSession({}, QStringLiteral("MaiIM"));
+    QVERIFY(!room.isEmpty());
+    const QString request = "00000000-0000-4000-8000-000000000001";
+    const QJsonObject remote{{"device_slot","ios_phone"},{"login_session_id","sender"},{"session_epoch","epoch"},
+                             {"id","remote"},{"online",true}};
+    const QJsonObject receipt{{"request_id",request},{"state","received"},
+                              {"result",QJsonObject{{"ok",true},{"user_message_id","msg_1"}}}};
+    int sends = 0, commits = 0, queries = 0, results = 0, acks = 0;
+    DesktopSessionSyncCoordinator sync(
+        [&](const QString& path, const QByteArray&, const QJsonObject& body,
+            DesktopSessionSyncCoordinator::Completion done) {
+            QJsonObject response;
+            if (path == "session-sync/presence") {
+                QCOMPARE(body["maiim_version"].toInt(),1);
+                response = {{"online",true},{"login_session_id","local"},{"maiim_version",1}};
+            } else if (path == "session-sync/session.submit") {
+                ++sends;
+                QCOMPARE(body["request_id"].toString(),request);
+                QCOMPARE(body["session_epoch"].toString(),QString("epoch"));
+                QVERIFY(!body.contains("payload"));
+                response = {{"state","accepted"},{"request_id",request}};
+            } else if (path == "session-sync/session.commit") {
+                QCOMPARE(body["input_id"].toInt(),7);
+                QCOMPARE(body["session_epoch"].toString(),QString("local_epoch"));
+                QCOMPARE(body["request_id"].toString(),request);
+                QVERIFY(!body["result"].toObject().contains("error"));
+                QVERIFY(body["result"].toObject()["ok"].toBool());
+                QVERIFY(!body["result"].toObject()["user_message_id"].toString().isEmpty());
+                if (++commits == 1) { done({}, "disconnect"); return; }
+                response = {{"duplicate",true}};
+            } else if (path == "session-sync/session.query") {
+                ++queries;
+                QCOMPARE(body["request_ids"].toArray(),QJsonArray{request});
+                response = {{"receipts",QJsonArray{receipt}}};
+            } else if (path == "session-sync/ack") ++acks;
+            else if (path == "session-sync/send") QFAIL("unexpected legacy send");
+            done(response, {});
+        }, [&] { return &controller; }, nullptr, "local", "Mac");
+    sync.setPayloadHandler([&](const QJsonObject&, const QString&, const QJsonObject& value) {
+        QCOMPARE(value["request_id"].toString(),request);
+        ++results;
+    });
+    sync.start();
+    sync.connectionReady();
+    sync.acceptCatalog({remote});
+    sync.sendRemoteCommand(remote, {{"action","prompt"},{"requestId",request},{"text","test"}},
+                           [](const auto&, const auto& error) { QVERIFY(error.isEmpty()); });
+    QCOMPARE(sends,1);
+    QCOMPARE(results,0);
+    sync.acceptInbox({QJsonObject{{"kind","session.input"},{"id",7},{"session_id",room},
+        {"from_slot","ios_phone"},{"from_login_session_id","sender"},{"session_epoch","local_epoch"},
+        {"client_message_id","relay"},{"payload",QJsonObject{{"text","test"},{"request_id",request}}}}});
+    QTRY_COMPARE(commits,1);
+    QCOMPARE(acks,0);
+    sync.connectionLost();
+    sync.connectionReady();
+    QCOMPARE(queries,1);
+    QCOMPARE(results,1);
+    QCOMPARE(commits,2);
+    QCOMPARE(sends,1);
+}
+
 void DesktopSessionSyncHostTest::coordinatorRoutesPhoneCommandToTheExistingDesktopSession() {
     AgentController::ModelConfig model;
     AgentController controller(model, {});
@@ -3741,14 +3844,20 @@ void DesktopSessionSyncHostTest::remoteQueueMatchesOwnerReceiptAndRetainsPrivate
     editor->setPlainText(QStringLiteral("Fresh independent input"));
     QTest::keyClick(editor, Qt::Key_Return);
     QCOMPARE(sent.size(), 3);
-    auto* transcript = restored.findChild<MarkdownView*>();
-    QVERIFY(transcript);
+    // Text recovery uses the current composer button. A non-empty draft
+    // blocks recovery, and a subsequent explicit retry retains its identity.
+    auto* recover = restored.findChild<QPushButton*>("remoteAgentRecoverDraftButton");
+    QVERIFY(recover);
     editor->setPlainText(QStringLiteral("New draft must survive the retry"));
-    transcript->linkActivated(QStringLiteral("maichat-input-retry:") + second);
+    recover->click();
+    QCOMPARE(sent.size(), 3);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("New draft must survive the retry"));
+    editor->clear();
+    recover->click();
     QCOMPARE(sent.size(), 4);
     QCOMPARE(sent.last().value(QStringLiteral("requestId")).toString(), second);
     QCOMPARE(sent.last().value(QStringLiteral("text")).toString(), QStringLiteral("Retained fixture two"));
-    QCOMPARE(editor->toPlainText(), QStringLiteral("New draft must survive the retry"));
+    QVERIFY(editor->toPlainText().isEmpty());
 }
 
 void DesktopSessionSyncHostTest::remoteIdleConsecutiveInputsDoNotWaitForTurnAcknowledgement() {

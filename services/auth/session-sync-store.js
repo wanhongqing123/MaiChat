@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
+const { installSessionReceipts } = require('./maiim-session');
 
 function openSessionSyncStore(filename) {
   if (filename !== ':memory:')
@@ -118,11 +119,12 @@ function openSessionSyncStore(filename) {
   const roomStateColumns = new Set(db.pragma('table_info(sync_room_state)').map(row => row.name));
   if (!roomStateColumns.has('question_messages'))
     db.exec("ALTER TABLE sync_room_state ADD COLUMN question_messages TEXT NOT NULL DEFAULT '[]'");
+  installSessionReceipts(db);
   // 进程重启后，旧心跳不能证明设备仍连着新进程；等待它重新上报。
   db.prepare('UPDATE sync_devices SET last_seen=0').run();
   // 未确认的事件可在新连接上立即重发；命令仍保持首次投递语义。
   db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
-    WHERE kind='event' AND acked_at IS NULL`).run();
+    WHERE kind IN ('event','session.receipt') AND acked_at IS NULL`).run();
   return db;
 }
 

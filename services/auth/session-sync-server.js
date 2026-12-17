@@ -165,7 +165,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
       const op = frame?.op;
       if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
           !['presence', 'catalog', 'send', 'ack', 'publish', 'history',
-            'room-delete', 'friend-session', 'reauth'].includes(op) ||
+            'room-delete', 'friend-session', 'reauth', 'session.submit', 'session.commit', 'session.query'].includes(op) ||
           !frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body)) {
         socket.close(1008, 'Invalid device request');
         return;
@@ -248,7 +248,7 @@ function attachWebSocket(server, service, authorize = async () => null) {
       // deletion or friend operation fences all three. A burst of per-message
       // delivery ACKs must not block the user's next command or its result.
       // Each operation still authenticates independently in service.handle.
-      if (op === 'send') {
+      if (['send','session.submit','session.commit','session.query'].includes(op)) {
         live = live.then(execute).catch(failed);
       } else if (op === 'ack') {
         acknowledgements = acknowledgements.then(execute).catch(failed);

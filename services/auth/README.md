@@ -313,23 +313,25 @@ Android 模拟器完成 JNI/WSS 握手及远端会话界面测试；Mac 和 Wind
 | `catalog` 推送 | 同账号设备和 Session 目录变化时立即推送；`devices` 包含尚无 Session 的设备，45 秒无上报标记离线 |
 | `inbox` 推送 | 向当前登录设备投递消息；客户端处理后明确确认 |
 | `send` | 给同账号指定设备的指定 Session 送唯一 ID 的操作与执行结果 |
+| `session.submit` | 向声明 MaiIM 的同账号原生 Session 提交一条短文本输入 |
+| `session.commit` | 所属端确认入队、拒绝或报告结果未知 |
+| `session.query` | 在同一目标和登录范围内查询最多 32 个请求的接收结果 |
 | `history` | 从服务端持久群消息表按游标读取同一份 Session 历史 |
 | `publish` | 所属设备提交正式消息和待处理状态，服务保存并通知其他槽位 |
 | `room-delete` | 所属设备删除该 Session 的持久群消息及状态 |
 | `ack` | 确认收件，服务随后清理临时正文；收据保留 30 天防重复提交 |
 | `reauth` | 连接期间提交新的账号访问令牌；仅同一账号、设备名额和登录代次可原位更新鉴权 |
 
-WebSocket 上的 `send`、`ack`、会话内容读写（`history`、`catalog`、`publish`）
+WebSocket 上的实时操作（`send` 和三个 `session.*` 操作）、`ack`、会话内容读写（`history`、`catalog`、`publish`）
 分别按到达顺序处理。不同类别的响应可能交错，客户端按请求 ID 匹配。
 `presence`、`reauth`、删除房间和好友操作等待此前的各类请求完成，
 执行期间后到请求等待。每个业务请求沿用原有鉴权。
 
-投递表 `sync_envelopes` 的 `publication` 仅由服务写入。
-`publish` 生成的会话更新为 1，指令、直发回执等为 0。
-每次最多 8 条，双方都有足够积压时优先取 6 条直发消息，另取 2 条会话更新，
-不足时另一类补齐。各类内部按原 ID 排序，确认仍逐个按 ID 处理。
-只有发出的项目会标记已投递。历史页和会话更新不保证先于对应回执到达。
-单设备未确认总量上限仍为 1,000，满载时直发可能收到 429。
+投递表 `sync_envelopes` 的 `publication` 由服务指定。每批最多 8 条，先取最多 2 条
+MaiIM 宿主回执（2），余量给直发（0，含新输入）和会话更新（1）。更新有积压时为其
+保留最多 2 条。各类内部按 ID 排序，只标记实际发出的项目。每个目标登录的普通收件箱
+上限为 1,000，另有最多 128 个待完成或未签收的回执位。容量用尽时提交返回 429。
+该预留只保证队列配额，磁盘写满仍可能导致事务失败。
 
 首次启动会给旧投递表添加默认值为 0 的列，并创建待投递、过期时间与已确认时间索引。
 旧记录保留原顺序，保留期内的旧积压仍可能排在新指令之前。部署前应制作数据库一致性备份，
@@ -348,7 +350,37 @@ WebSocket 历史响应（含响应信封）最多 1 MiB，超出时保留原请�
 可见事件在确认前可重投。
 服务重启后所有设备先显示离线，直到重新上报心跳。
 
-普通远端输入使用 `action:"prompt"`、稳定 `requestId`、`text` 和可选
+### MaiIM Session 短文本协议 v1
+
+首批接入 iOS 发送端和 Qt 桌面收发端。复用账号鉴权、WSS 和目录。每个操作使用独立的
+WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普通聊天和好友仍由腾讯 IM 负责。
+桌面通过 `presence.maiim_version=1` 登记接收能力，服务为原生会话分配 `session_epoch`。
+同一安装和登录重连保持代次。换登录、换安装、撤销能力、目录移除或删除后重建都会终止旧绑定。
+目录里没有代次的设备、外部连接器、引用、附件和控制操作继续使用原路径。
+已经选定新协议的输入不能在失败时降级重发。
+
+| 步骤 | 必填字段和语义 |
+|---|---|
+| 查看端提交 `session.submit` | 目标四元组 `to_slot, to_login_session_id, session_id, session_epoch`，另加 `request_id, text`。正文非空，UTF-8 最多 16 KiB。写入和预留回执位在同一事务中完成，返回 `accepted` |
+| 所属端收到 `session.input` | 收件箱提供 `id, from_slot, from_login_session_id, session_id, session_epoch`。正文仅有 `request_id, text`，禁止按可执行命令解析附加字段 |
+| 所属端提交 `session.commit` | 原信封 ID 作为 `input_id`，带原发起槽位及登录、会话 ID、代次、请求号和 `result`。成功要求 `ok=true` 和正式 `user_message_id`，可带 `turnId`。失败用 `ok=false`，结果不确定时附 `delivery_unknown=true` |
+| 查看端收到 `session.receipt` | 直接携带 `request_id, session_epoch, state, result`。无需分片。只有 `received` 且有正式编号才代表宿主已接收。模型任务单独更新。查看端处理后用 `ack` 释放回执位 |
+| 查看端查询 `session.query` | 目标四元组加 `request_ids`。按请求顺序返回 `receipts`，未找到或过期未完成返回 `unknown`。查询不触发执行 |
+
+服务从登录态取得账号、槽位和登录编号。相同请求再次提交只返回原状态，换内容或目标返回
+409。回执结果和通知与原输入签收一并提交。普通 `ack` 无法签收新输入。
+输入和通知各有 10 分钟有效期，未签收的通知可重投。正式收据与去重记录自提交保留
+30 天，期间按请求清理。撤销时移除待投递正文及可读结果，保留去重标记。宿主首次
+取件之后崩溃且未提交结果时，查看端应核对历史，服务不自行重新执行。
+
+配置与发布沿用 Session Sync 服务。部署须带上 `maiim-session.js`，启动时新增
+`sync_sessions.receipt_epoch` 和 `maiim_session_receipts` 及索引。先升级服务再升级宿主和查看端。
+回滚先停新提交，等待未结算输入处理完毕，再回退程序。旧程序不能处理新类型的信封。
+本阶段未改动线上服务。
+
+### 其余远端操作
+
+原路径的普通远端输入使用 `action:"prompt"`、稳定 `requestId`、`text` 和可选
 `attachments` / `quoteMessageId`，不携带观察端猜测的 `turnId`。发送端将点击快照
 持久保存后即可清空当前输入栏；信箱接收回执只标记“已发出”，并释放发送通道，
 后续消息不等待前一条所属端回执或模型结束。服务不按 `busy` 阻挡这些消息，也不执行模型。

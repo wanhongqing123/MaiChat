@@ -24,11 +24,14 @@ function main(args = process.argv.slice(2), env = process.env) {
   const sync = new Database(env.MAICHAT_SESSION_SYNC_DB_PATH,
     { timeout: 5000, fileMustExist: true });
   try {
-    const counts = Object.fromEntries(TABLES.map(table => [table,
+    // The purge utility must also work before the additive MaiIM migration.
+    const tables = sync.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maiim_session_receipts'").get()
+      ? ['maiim_session_receipts', ...TABLES] : TABLES;
+    const counts = Object.fromEntries(tables.map(table => [table,
       sync.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE account_id=?`)
         .get(request.account_id).count]));
     if (execute) sync.transaction(() => {
-      for (const table of TABLES)
+      for (const table of tables)
         sync.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(request.account_id);
     })();
     process.stdout.write(`${JSON.stringify({ request_id: requestId,
