@@ -73,11 +73,112 @@ class RemoteComposerAttachmentTest : public QObject {
   Q_OBJECT
 private slots:
   void receivesImageMimeAndSendsWithoutText();
+  void outgoingImageUsesLocalPreviewUntilReceipt();
+  void imageRetryAndEarlyPushKeepOneMessage();
   void receivesLocalFileDropAndKeepsText();
   void pastedImageDraftSurvivesPanelReopen();
   void clearedImagesDoNotReappear();
   void droppedFilesRespectAttachmentLimit();
 };
+
+void RemoteComposerAttachmentTest::outgoingImageUsesLocalPreviewUntilReceipt() {
+  QTemporaryDir data;
+  QVERIFY(data.isValid());
+  QJsonObject sent;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  auto *send = panel.findChild<QPushButton *>("remoteAgentSendButton");
+  auto *status = panel.findChild<QLabel *>("remoteAgentStatus");
+  QVERIFY(editor && send && status);
+  RemoteAgentPanel::Completion upload;
+  panel.setCommandHandler([&](const QJsonObject &, const QJsonObject &request,
+                              RemoteAgentPanel::Completion done) {
+    if (request["action"] != "prompt") return done({});
+    sent = request;
+    upload = std::move(done);
+  });
+  QImage picture(80, 50, QImage::Format_RGB32);
+  picture.fill(Qt::blue);
+  QMimeData mime;
+  mime.setImageData(picture);
+  drop(editor, mime);
+  editor->setPlainText("Image caption");
+  send->click();
+  QVERIFY(upload);
+  const auto request = sent["requestId"].toString();
+  QVERIFY(!request.isEmpty());
+  // The server has not seen any bytes yet. Only local outbox data can supply the image.
+  auto *thumb = panel.findChild<QLabel *>("messageImageLabel");
+  QVERIFY(thumb);
+  QTRY_VERIFY(!thumb->pixmap().isNull());
+  auto prepared = sent;
+  prepared.remove("local_files");
+  prepared["attachments"] = QJsonArray{QJsonObject{{"attachment_id", "owned"}}};
+  panel.rememberPreparedPrompt(request, prepared);
+  upload({});
+  QVERIFY(!status->isVisible() || !status->text().contains("已发出"));
+  editor->setPlainText("New draft");
+  auto receipt = [&](QJsonObject result) {
+    panel.receivePayload(owner(), "event", {{"type", "command_result"},
+        {"request_id", request}, {"result", result}});
+  };
+  receipt({{"ok", false}, {"error", "Rejected"}});
+  QTRY_VERIFY(panel.findChild<QLabel *>("messageStatusLabel"));
+  QCOMPARE(editor->toPlainText(), QString("New draft"));
+  QVERIFY(panel.findChild<QLabel *>("messageImageLabel"));
+  if (const auto path = qEnvironmentVariable("MAICHAT_FAILED_IMAGE_SHOT"); !path.isEmpty())
+    QVERIFY(panel.grab().save(path));
+  editor->clear();
+  QVERIFY(!panel.findChild<QPushButton *>("remoteAgentRecoverDraftButton")->isVisible());
+  QTest::mouseClick(panel.findChild<QLabel *>("messageStatusLabel"), Qt::LeftButton);
+  QTRY_VERIFY(!panel.findChild<QLabel *>("messageStatusLabel"));
+  QVERIFY(panel.findChild<QLabel *>("draftImageThumbnail"));
+  QCOMPARE(editor->toPlainText(), QString("Image caption"));
+}
+
+void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
+  QTemporaryDir data;
+  QJsonObject sent;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  int attempts = 0;
+  panel.setCommandHandler([&](const QJsonObject &, const QJsonObject &request,
+                              RemoteAgentPanel::Completion done) {
+    if (request["action"] != "prompt") return done({});
+    sent = request;
+    done(++attempts == 1 ? "Connection dropped" : QString());
+  });
+  QImage picture(80, 50, QImage::Format_RGB32);
+  picture.fill(Qt::blue);
+  QMimeData mime;
+  mime.setImageData(picture);
+  drop(panel.findChild<QTextEdit *>("remoteAgentComposer"), mime);
+  panel.findChild<QPushButton *>("remoteAgentSendButton")->click();
+  const auto original = sent;
+  QCOMPARE(attempts, 1);
+  auto *badge = panel.findChild<QLabel *>("messageStatusLabel");
+  QVERIFY(badge);
+  QTest::mouseClick(badge, Qt::LeftButton);
+  QTRY_COMPARE(attempts, 2);
+  QCOMPARE(sent, original);
+  QTRY_VERIFY(!panel.findChild<QLabel *>("messageStatusLabel"));
+  auto prepared = sent;
+  prepared.remove("local_files");
+  prepared["attachments"] = QJsonArray{QJsonObject{{"attachment_id", "upload"}}};
+  panel.rememberPreparedPrompt(sent["requestId"].toString(), prepared);
+  int downloads = 0;
+  panel.setDownloadHandler([&](const QJsonObject &, const QString &, auto) { ++downloads; });
+  QJsonObject part{{"id", "photo"}, {"attachment_id", "upload"}, {"kind", "image"}};
+  QJsonObject message{{"id", "msg_final"}, {"role", "user"}, {"parts", QJsonArray{part}}};
+  panel.receivePayload(owner(), "event", {{"ok", true}, {"messages", QJsonArray{message}}});
+  QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
+  panel.receivePayload(owner(), "event", {{"type", "command_result"},
+      {"request_id", sent["requestId"]}, {"result", QJsonObject{{"ok", true}, {"user_message_id", "msg_final"}}}});
+  QCOMPARE(downloads, 0);
+  QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
+  QTRY_VERIFY(!panel.findChild<QLabel *>("messageImageLabel")->pixmap().isNull());
+}
 
 void RemoteComposerAttachmentTest::receivesImageMimeAndSendsWithoutText() {
   QTemporaryDir data;
@@ -108,6 +209,13 @@ void RemoteComposerAttachmentTest::receivesImageMimeAndSendsWithoutText() {
   QCOMPARE(QImage(files[0].toString()).size(), image.size());
   QCOMPARE(sent.value("action").toString(), QString("prompt"));
   QCOMPARE(sent.value("text").toString(), QString());
+  auto *thumb = panel.findChild<QLabel *>("messageImageLabel");
+  QVERIFY(thumb);
+  QTRY_VERIFY(!thumb->pixmap().isNull());
+  panel.receivePayload(owner(), "event", {{"type", "command_result"},
+      {"request_id", sent["requestId"]}, {"result", QJsonObject{{"ok", true}, {"user_message_id", "msg_final"}}}});
+  QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
+  QTRY_VERIFY(!panel.findChild<QLabel *>("messageImageLabel")->pixmap().isNull());
 }
 
 void RemoteComposerAttachmentTest::receivesLocalFileDropAndKeepsText() {

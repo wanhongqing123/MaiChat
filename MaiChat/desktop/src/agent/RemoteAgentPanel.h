@@ -73,7 +73,7 @@ private:
     bool persistOutbox();
     void dispatchQueued(const QString& ownerKey = {});
     void finishQueued(const QString& requestId, const QJsonObject& result, bool unknown = false);
-    void recoverQueuedDraft();
+    void recoverQueuedDraft(const QString& targetRequest = {});
     bool insertComposerMimeData(const class QMimeData* mime);
     void addComposerAttachments(const QStringList& paths);
     void refreshAttachments();

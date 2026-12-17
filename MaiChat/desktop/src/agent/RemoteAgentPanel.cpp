@@ -15,6 +15,7 @@
 #include "agent/AgentContextUsagePresentation.h"
 #include "agent/AgentSessionTaskDialog.h"
 
+#include <QCache>
 #include <QDateTime>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -527,6 +528,12 @@ struct RemoteAgentPanel::Runtime {
     QString imageAccount;
     QHash<QString, std::shared_ptr<ImageCancellation>> imageTransfers;
     QSet<QString> optimisticMessages;
+    // Only this panel's durable draft may supply a local path. Incoming JSON
+    // cannot request access to a file on the viewer's computer.
+    QHash<QString, QStringList> localImages;
+    // Bounded, session-local cache of files we just uploaded. Reconcile
+    // pushes by the server attachment ID, never by text or timestamp.
+    QCache<QString, QString> uploadedImages{100};
     QHash<QString, QString> drafts;
     QHash<QString, QStringList> attachmentDrafts;
     QHash<QString, QString> copiedUnknownRequests;
@@ -890,7 +897,7 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->recover->setObjectName(QStringLiteral("remoteAgentRecoverDraftButton"));
     runtime_->recover->hide();
     composerLayout->addWidget(runtime_->recover);
-    connect(runtime_->recover, &QPushButton::clicked, this, &RemoteAgentPanel::recoverQueuedDraft);
+    connect(runtime_->recover, &QPushButton::clicked, this, [this] { recoverQueuedDraft(); });
     runtime_->send = new QPushButton(runtime_->editor);
     runtime_->send->setObjectName(QStringLiteral("remoteAgentSendButton"));
     runtime_->send->setCursor(Qt::PointingHandCursor);
@@ -971,6 +978,7 @@ void RemoteAgentPanel::setToolDetailScope(const QString& accountId, quint64 gene
     ++runtime_->replyScopeRevision;
     clearReply();
     invalidateSessionTasks();
+    runtime_->uploadedImages.clear();
     runtime_->detailAccount = accountId;
     runtime_->detailAccountGeneration = generation;
     invalidateToolDetailRequests(true);
@@ -1825,6 +1833,8 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         runtime_->messageRows.clear();
     runtime_->toolRunExpanded.clear();
         runtime_->optimisticMessages.clear();
+        runtime_->localImages.clear();
+        runtime_->uploadedImages.clear();
         runtime_->view->clear();
         runtime_->thinking = nullptr;
         runtime_->timedTurn.clear();
@@ -2197,25 +2207,13 @@ void RemoteAgentPanel::sendAction(const QJsonObject& requested, bool clearDraft,
         return;
     }
     if (isAnswer) runtime_->reserveQuestion(key + QLatin1Char('|') + action.value(QStringLiteral("id")).toString());
-    const QString optimisticId = QStringLiteral("msg_z_pending_%1").arg(requestId);
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    QString text = action.value(QStringLiteral("text")).toString();
-    if (text.isEmpty()) text = QStringLiteral("\u5df2\u53d1\u9001\u9644\u4ef6");
-    if (!isAnswer) {
-        runtime_->optimisticMessages.insert(optimisticId);
-        runtime_->messages.insert(
-            optimisticId,
-            {{QStringLiteral("id"), optimisticId},
-             {QStringLiteral("role"), QStringLiteral("user")},
-             {QStringLiteral("created"), double(now)},
-             {QStringLiteral("parts"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
-                                                              {QStringLiteral("text"), text}}}}});
-    }
+    // renderMessages reconstructs the same row from the saved outbox after a restart.
     runtime_->editor->clear();
     if (!isAnswer) clearReply();
     if (!isAnswer) runtime_->attachments.clear();
     refreshAttachments();
     renderMessages();
+    runtime_->view->scrollToBottom();
     dispatchQueued();
     updateControls();
 }
@@ -2282,7 +2280,8 @@ void RemoteAgentPanel::dispatchQueued(const QString& requestedOwner) {
                 break;
             }
             if (sessionKey(current) == sessionKey(guard->runtime_->session)) {
-                guard->showStatus(QStringLiteral("已发出，等待所属设备接收"));
+                if (!guard->runtime_->localImages.contains("msg_z_pending_" + requestId))
+                    guard->showStatus(QStringLiteral("已发出，等待所属设备接收"));
                 guard->updateControls();
             }
             guard->dispatchQueued(sessionKey(current));
@@ -2373,8 +2372,10 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                 const QString canonical = result.value(QStringLiteral("user_message_id")).toString();
                 QJsonObject message = runtime_->messages.value(optimisticId);
                 if (!isAnswer && !canonical.isEmpty()) {
+                    const auto local = runtime_->localImages.take(optimisticId);
                     removeOptimisticMessage(optimisticId);
                     if (!runtime_->messages.contains(canonical)) {
+                        if (!local.isEmpty()) runtime_->localImages.insert(canonical, local);
                         message.insert(QStringLiteral("id"), canonical);
                         runtime_->messages.insert(canonical, message);
                     }
@@ -2398,7 +2399,11 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                     runtime_->outbox[j] = tail;
                 }
             }
-            if (visible) {
+            if (visible && runtime_->localImages.contains(optimisticId)) {
+                // Preserve the original image and its retry identity. Never
+                // replace a newer draft when the upload completes late.
+                renderMessages();
+            } else if (visible) {
                 removeOptimisticMessage(optimisticId);
                 showStatus(result.value(QStringLiteral("error"))
                                .toString(unknown ? QStringLiteral("接收结果未确认，原请求和草稿已保留")
@@ -2409,7 +2414,8 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
         persistOutbox();
         if (visible) {
             runtime_->pendingCommand = false;
-            if (!isAnswer && !accepted && !unknown && runtime_->editor->toPlainText().isEmpty() &&
+            if (!isAnswer && !accepted && !unknown && !runtime_->localImages.contains(optimisticId) &&
+                runtime_->editor->toPlainText().isEmpty() &&
                 runtime_->attachments.isEmpty())
                 recoverQueuedDraft();
             updateThinking();
@@ -2421,7 +2427,7 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
     }
 }
 
-void RemoteAgentPanel::recoverQueuedDraft() {
+void RemoteAgentPanel::recoverQueuedDraft(const QString& targetRequest) {
     if (!runtime_->editor->toPlainText().isEmpty() || !runtime_->attachments.isEmpty()) {
         showStatus(QStringLiteral("\u8bf7\u5148\u4fdd\u5b58\u6216\u53d1\u9001\u5f53\u524d\u8349\u7a3f\uff0c\u518d\u53d6"
                                   "\u56de\u5f85\u53d1\u7a3f"),
@@ -2431,6 +2437,7 @@ void RemoteAgentPanel::recoverQueuedDraft() {
     const QString key = sessionKey(runtime_->session);
     for (int i = 0; i < runtime_->outbox.size(); ++i) {
         const QJsonObject entry = runtime_->outbox[i].toObject();
+        if (!targetRequest.isEmpty() && entry["requestId"].toString() != targetRequest) continue;
         if (sessionKey(entry.value(QStringLiteral("owner")).toObject()) != key) continue;
         if (entry.value(QStringLiteral("state")) == QStringLiteral("sending") ||
             entry.value(QStringLiteral("state")) == QStringLiteral("forwarded") ||
@@ -2448,8 +2455,9 @@ void RemoteAgentPanel::recoverQueuedDraft() {
         if (!question.isEmpty()) runtime_->recoveredQuestions.insert(key, question);
         runtime_->drafts.insert(key, entry.value(QStringLiteral("draft")).toString());
         QStringList paths;
-        for (const QJsonValue& path :
-             entry.value(QStringLiteral("action")).toObject().value(QStringLiteral("local_files")).toArray())
+        const auto files = entry.contains("draftFiles") ? entry["draftFiles"].toArray()
+                                                        : entry["action"].toObject()["local_files"].toArray();
+        for (const QJsonValue& path : files)
             paths.append(path.toString());
         runtime_->attachmentDrafts.insert(key, paths);
         // Unknown delivery retains its original request and blocks this owner's
@@ -2480,6 +2488,7 @@ void RemoteAgentPanel::recoverQueuedDraft() {
             showStatus(QStringLiteral("已取回回答；重发仍回答原问题。若问题已结束，请先清空文字再写新消息。"));
         removeOptimisticMessage(
             QStringLiteral("msg_z_pending_%1").arg(entry.value(QStringLiteral("requestId")).toString()));
+        renderMessages();
         updateControls();
         return;
     }
@@ -2487,6 +2496,7 @@ void RemoteAgentPanel::recoverQueuedDraft() {
 
 void RemoteAgentPanel::removeOptimisticMessage(const QString& id) {
     if (id.isEmpty()) return;
+    runtime_->localImages.remove(id);
     runtime_->optimisticMessages.remove(id);
     runtime_->messages.remove(id);
     runtime_->rendered.remove(id);
@@ -2557,9 +2567,14 @@ void RemoteAgentPanel::rememberPreparedPrompt(const QString& requestId, const QJ
     for (int i = 0; i < runtime_->outbox.size(); ++i) {
         QJsonObject entry = runtime_->outbox[i].toObject();
         if (entry.value(QStringLiteral("requestId")) != requestId) continue;
+        // Only replace wire data after a successful upload. Never send the
+        // local preview paths again alongside the authenticated references.
+        const auto local = entry["action"].toObject()["local_files"].toArray();
+        if (!local.isEmpty()) entry.insert("draftFiles", local);
         entry.insert(QStringLiteral("action"), payload);
         runtime_->outbox[i] = entry;
         persistOutbox();  // Retain uploaded references for a same-identity retry.
+        if (sessionKey(entry["owner"].toObject()) == sessionKey(runtime_->session)) renderMessages();
         return;
     }
 }
@@ -2750,6 +2765,7 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
             if (outsideWindow)
                 runtime_->retainWindowUpdate(id, message);
             else {
+                runtime_->localImages.remove(id);
                 runtime_->messages.insert(id, message);
                 runtime_->windowUpdates.remove(id);
                 runtime_->windowUpdateOrder.removeAll(id);
@@ -2808,6 +2824,8 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
 }
 
 void RemoteAgentPanel::renderMessages() {
+    QSet<QString> unconfirmedImages;
+    QHash<QString, QString> optimisticByAttachment;
     for (const QJsonValue& value : runtime_->outbox) {
         const QJsonObject entry = value.toObject();
         if (sessionKey(entry.value(QStringLiteral("owner")).toObject()) != sessionKey(runtime_->session)) continue;
@@ -2818,18 +2836,37 @@ void RemoteAgentPanel::renderMessages() {
         const QString state = entry.value(QStringLiteral("state")).toString();
         const QString request = entry.value(QStringLiteral("requestId")).toString();
         const QString optimistic = QStringLiteral("msg_z_pending_%1").arg(request);
-        QString content = entry.value(QStringLiteral("action")).toObject().value(QStringLiteral("text")).toString();
-        if (content.isEmpty()) content = QStringLiteral("已发送会话附件");
-        if (state == QStringLiteral("unknown") || state == QStringLiteral("held") ||
-            state == QStringLiteral("rejected"))
-            content += QStringLiteral("\n\n发送结果待确认，可取回草稿后重试。");
-        QJsonObject message = runtime_->messages.value(optimistic);
-        message.insert(QStringLiteral("id"), optimistic);
-        message.insert(QStringLiteral("role"), QStringLiteral("user"));
-        if (!message.contains(QStringLiteral("created")))
-            message.insert(QStringLiteral("created"), entry.value(QStringLiteral("created")));
-        message.insert(QStringLiteral("parts"), QJsonArray{QJsonObject{{QStringLiteral("kind"), QStringLiteral("text")},
-                                                                       {QStringLiteral("text"), content}}});
+        const auto action = entry["action"].toObject();
+        const auto files = entry.contains("draftFiles") ? entry["draftFiles"].toArray() : action["local_files"].toArray();
+        QStringList images;
+        const auto refs = action["attachments"].toArray();
+        for (qsizetype index = 0; index < files.size(); ++index) {
+            const auto path = files.at(index).toString();
+            MaiCloudDriveMediaInfo media{};
+            if (!mai_session_attachment_media_info(QFileInfo(path).fileName().toUtf8().constData(), &media)
+                || QByteArray(media.media_type_utf8) != "image") continue;
+            images.append(path);
+            if (refs.size() != files.size()) continue;
+            const auto attachment = refs.at(index).toObject()["attachment_id"].toString();
+            if (attachment.isEmpty()) continue;
+            optimisticByAttachment.insert(attachment, optimistic);
+            if (!runtime_->uploadedImages.contains(attachment))
+                runtime_->uploadedImages.insert(attachment, new QString(path));
+        }
+        const bool failed = state == "unknown" || state == "held" || state == "rejected";
+        QString content = action["text"].toString();
+        if (images.isEmpty()) {
+            if (content.isEmpty()) content = tr("已发送会话附件");
+            if (failed) content += tr("\n\n发送结果待确认，可取回草稿后重试。");
+        } else {
+            runtime_->localImages.insert(optimistic, images);
+            if (failed) unconfirmedImages.insert(optimistic);
+        }
+        QJsonArray parts;
+        if (!content.isEmpty()) parts.append(QJsonObject{{"kind", "text"}, {"text", content}});
+        for (int i = 0; i < images.size(); ++i)
+            parts.append(QJsonObject{{"kind", "image"}, {"id", QString::number(i)}});
+        QJsonObject message{{"id", optimistic}, {"role", "user"}, {"created", entry["created"]}, {"parts", parts}};
         runtime_->messages.insert(optimistic, message);
         runtime_->optimisticMessages.insert(optimistic);
     }
@@ -2924,6 +2961,19 @@ void RemoteAgentPanel::renderMessages() {
         const QJsonObject message = questionMessage(question);
         displayed.insert(message.value(QStringLiteral("id")).toString(), message);
         knownParts.insert(questionPartId(question));
+    }
+    // A published message can beat its command receipt. Hide its provisional
+    // twin without settling the outbox or changing the retry identity.
+    if (!optimisticByAttachment.isEmpty()) {
+        QSet<QString> superseded;
+        for (const auto& message : std::as_const(displayed)) {
+            if (message["role"] != "user") continue;
+            for (const auto& value : message["parts"].toArray()) {
+                const auto id = value.toObject()["attachment_id"].toString();
+                if (optimisticByAttachment.contains(id)) superseded.insert(optimisticByAttachment.value(id));
+            }
+        }
+        for (const auto& key : superseded) displayed.remove(key);
     }
     const QList<QJsonObject> ordered = questionDisplayTimeline(displayed);
     QVector<Segment> segments;
@@ -3047,7 +3097,9 @@ void RemoteAgentPanel::renderMessages() {
                     .contains(kind)) {
                 flushTools();
                 flush();
-                const auto id = sourceId + QStringLiteral(":image:") + partIdentity(part, index);
+                auto id = sourceId + QStringLiteral(":image:") + partIdentity(part, index);
+                // Only the last image carries the IM delivery indicator.
+                if (unconfirmedImages.contains(sourceId) && index == parts.size() - 1) id += ":failed";
                 segments.append(
                     {id,
                      QString::fromUtf8(QJsonDocument(part).toJson(QJsonDocument::Compact)),
@@ -3165,6 +3217,14 @@ void RemoteAgentPanel::renderMessages() {
                 owners.insert(tool["id"].toString(), tool["messageId"].toString());
             }
             auto binding = runtime_->messageRows.value(segment.id);
+            QString path;
+            if (segment.image["kind"] == "image" && segment.source["role"] == "user") {
+                const auto key = segment.image["attachment_id"].toString();
+                if (const auto* uploaded = runtime_->uploadedImages.object(key))
+                    path = *uploaded;
+                else if (runtime_->localImages.contains(segment.logicalId))
+                    path = runtime_->localImages.value(segment.logicalId).value(segment.image["id"].toString().toInt());
+            }
             if (!binding.row) {
                 ConversationMessageView::Presentation presentation;
                 presentation.logicalMessageId = segment.logicalId;
@@ -3191,8 +3251,9 @@ void RemoteAgentPanel::renderMessages() {
                         presentation.message.file.mimeType =
                             segment.image.value(QStringLiteral("mimeType")).toString();
                     }
-                    presentation.attachmentState =
-                        ConversationMessageView::AttachmentState::Pending;
+                    presentation.message.image.localPath = path;
+                    presentation.attachmentState = path.isEmpty() ? ConversationMessageView::AttachmentState::Pending
+                                                                  : ConversationMessageView::AttachmentState::Ready;
                 }
                 if (!segment.tools.isEmpty()) {
                     const auto tool = segment.tools.first().toObject();
@@ -3206,6 +3267,8 @@ void RemoteAgentPanel::renderMessages() {
                                                           : RemoteIMMessageDirection::Incoming;
                 presentation.message.status =
                     outgoing ? RemoteIMMessageStatus::Sent : RemoteIMMessageStatus::Received;
+                if (!path.isEmpty() && unconfirmedImages.contains(segment.logicalId) && segment.id.endsWith(":failed"))
+                    presentation.message.status = RemoteIMMessageStatus::Failed;
                 presentation.availableWidth =
                     qMax(1, runtime_->view->viewport()->width() - 2 * ConversationMessageView::timelineHorizontalInset());
                 for (const auto& value : segment.source.value(QStringLiteral("parts")).toArray()) {
@@ -3220,6 +3283,26 @@ void RemoteAgentPanel::renderMessages() {
                 }
                 const auto attachment = presentation.message;
                 auto* row = new ConversationMessageView(std::move(presentation), {});
+                if (attachment.status == RemoteIMMessageStatus::Failed) {
+                    if (auto* badge = row->findChild<QLabel*>("messageStatusLabel")) {
+                        // Activate only the failed request on this row. A later
+                        // session, draft or replacement row cannot adopt it.
+                        const auto request = segment.logicalId.mid(QStringLiteral("msg_z_pending_").size());
+                        badge->setTextFormat(Qt::RichText);
+                        badge->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+                        badge->setText(QStringLiteral("<a href='recover' style='text-decoration:none;color:white'>!</a>"));
+                        badge->setCursor(Qt::PointingHandCursor);
+                        connect(badge, &QLabel::linkActivated, this,
+                                [this, request, key = segment.id, ownerKey, row](const QString&) {
+                            if (sessionKey(runtime_->session) == ownerKey && runtime_->messageRows.value(key).row == row)
+                                recoverQueuedDraft(request);
+                        });
+                        badge->setToolTip(tr("发送失败或未确认，点击取回草稿或按原请求重试"));
+                        badge->setAccessibleName(badge->toolTip());
+                        UiZoom::setStyle(badge, QStringLiteral("QLabel#messageStatusLabel { color:white;"
+                                                              "background:#e53935; border-radius:8px; font-weight:bold; }"));
+                    }
+                }
                 row->setProperty("sourceItemId", segment.id);
                 row->setProperty("sourceMessageId", segment.logicalId);
                 row->setProperty("sourcePartId", segment.partIds.value(0));
@@ -3247,7 +3330,9 @@ void RemoteAgentPanel::renderMessages() {
             }
             else if (runtime_->rendered.value(segment.id) != segment.text)
                 binding.row->updateText(segment.text);
-            if (!segment.image.isEmpty())
+            if (!path.isEmpty())
+                runtime_->messageRows[segment.id].attachmentState = ConversationMessageView::AttachmentState::Ready;
+            else if (!segment.image.isEmpty())
                 prepareRemoteAttachment(runtime_->messageRows.value(segment.id).row,
                                         segment.logicalId, segment.image);
         }
@@ -3804,8 +3889,10 @@ void RemoteAgentPanel::updateControls() {
         if (sessionKey(entry.value(QStringLiteral("owner")).toObject()) != sessionKey(runtime_->session)) continue;
         const QString state = entry.value(QStringLiteral("state")).toString();
         runtime_->pendingCommand |= state == QStringLiteral("sending");
+        // A failed picture already has a per-message recovery action.
         recovery |= state != QStringLiteral("sending") && state != QStringLiteral("forwarded") &&
-                    state != QStringLiteral("queued");
+                    state != QStringLiteral("queued") &&
+                    !runtime_->localImages.contains("msg_z_pending_" + entry["requestId"].toString());
     }
     runtime_->recover->setVisible(recovery);
 }
