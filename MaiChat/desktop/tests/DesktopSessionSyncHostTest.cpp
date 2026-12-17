@@ -389,6 +389,9 @@ private slots:
     void remoteIdleConsecutiveInputsDoNotWaitForTurnAcknowledgement();
     void remoteQueueStorageFailureRetainsDraft();
     void remoteLateInputReceiptDoesNotReplaceNewerOwnerTurn();
+    void remoteConnectorStopsAfterFastCompletion_data();
+    void remoteConnectorStopsAfterFastCompletion();
+    void localReconnectDoesNotDeclareOtherDevicesOffline();
     void remoteImageDraftShowsRemovableThumbnails();
     void remotePanelRoutesAttachmentLinkToVerifiedDownload();
     void remotePanelDoesNotRepeatPendingHistory();
@@ -3801,6 +3804,108 @@ void DesktopSessionSyncHostTest::remoteQueueStorageFailureRetainsDraft() {
     QTest::keyClick(editor, Qt::Key_Return);
     QCOMPARE(editor->toPlainText(), QStringLiteral("No data loss on storage failure"));
     QCOMPARE(sent, 0);
+}
+
+void DesktopSessionSyncHostTest::remoteConnectorStopsAfterFastCompletion_data() {
+    QTest::addColumn<QString>("order");
+    for (const auto* key : {"receipt-first", "receipt-last", "stale-active", "catalog-idle", "offline"})
+        QTest::newRow(key) << QString::fromLatin1(key);
+}
+
+void DesktopSessionSyncHostTest::remoteConnectorStopsAfterFastCompletion() {
+    QFETCH(QString, order);
+    QTemporaryDir spool;
+    RemoteAgentPanel panel(nullptr, spool.filePath("outbox.json"));
+    QJsonObject owner{{"id", "hcx_owned"}, {"device_slot", "windows"}, {"login_session_id", "owned-login"},
+                      {"online", true}, {"busy", false}, {"turnId", ""}};
+    QJsonObject sent;
+    setBusinessCommandHandler(panel, [&](const auto&, const QJsonObject& action, auto done) {
+        sent = action;
+        done({});
+    });
+    panel.openSession(owner);
+    panel.show();
+    auto* view = panel.findChild<MarkdownView*>();
+    auto* editor = panel.findChild<QTextEdit*>("remoteAgentComposer");
+    QVERIFY(view && editor);
+    editor->setPlainText("hello");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY(!sent["requestId"].toString().isEmpty());
+    auto accept = [&] {
+        panel.receivePayload(owner, "event", {{"type", "command_result"}, {"request_id", sent["requestId"]},
+            {"result", QJsonObject{{"ok", true}, {"turnId", "t1"}, {"user_message_id", "cx_user"}}}});
+    };
+    if (order != "receipt-last") {
+        accept();
+        QVERIFY(view->contains("remote-thinking"));
+    }
+    QJsonObject answer{{"id", "cx_z_reply"}, {"role", "assistant"}, {"turnId", "t1"},
+                       {"created", QDateTime::currentMSecsSinceEpoch() - 5000},
+                       {"active", order == "stale-active"}, {"parts", QJsonArray{
+                         QJsonObject{{"id", "p"}, {"kind", "text"}, {"text", "reply"}}}}};
+    if (order == "offline") {
+        owner["online"] = false;
+        editor->setPlainText("draft");
+        panel.updateSession(owner);
+        QCOMPARE(editor->toPlainText(), QString("draft"));
+        QVERIFY(!panel.findChild<QPushButton*>("remoteAgentSendButton")->isEnabled());
+    } else if (order == "catalog-idle") {
+        panel.updateSession(owner);
+    } else {
+        if (order == "stale-active")
+            panel.receivePayload(owner, "event", {{"ok", true}, {"busy", true}, {"turnId", "t1"},
+                                                  {"messages", QJsonArray{answer}}});
+        panel.receivePayload(owner, "event", {{"ok", true}, {"busy", false}, {"turnId", ""},
+            {"messages", order == "stale-active" ? QJsonArray{} : QJsonArray{answer}}});
+        if (order == "receipt-last") accept();
+    }
+    QVERIFY(!view->contains("remote-thinking"));
+    QVERIFY(!panel.findChild<QPushButton*>("remoteAgentStopButton")->isVisible());
+    owner["online"] = true;
+    owner["busy"] = true;
+    owner["turnId"] = "t2";
+    panel.updateSession(owner);
+    QVERIFY(view->contains("remote-thinking"));
+    panel.receivePayload(owner, "event", {{"ok", true}, {"busy", false}, {"turnId", ""},
+                                           {"messages", QJsonArray{answer}}});
+    QCOMPARE(panel.session()["turnId"].toString(), QString("t2"));
+    QVERIFY(view->contains("remote-thinking"));
+}
+
+void DesktopSessionSyncHostTest::localReconnectDoesNotDeclareOtherDevicesOffline() {
+    AgentSessionList devices;
+    devices.resize(310, 320);
+    devices.show();
+    auto* list = devices.findChild<QListWidget*>();
+    QVERIFY(list);
+    DesktopSessionSyncCoordinator sync({}, {}, nullptr, "owned-device", "owned");
+    sync.setDeviceHandler([&](const QJsonArray& rows) { devices.setRemoteDevices(rows); });
+    sync.setCatalogHandler([&](const QJsonArray& rows) { devices.setRemoteSessions(rows); });
+    QJsonObject row{{"id", "hcx_owned"}, {"device_slot", "tablet"}, {"device_id", "remote"},
+                    {"login_session_id", "login"}, {"online", true}};
+    sync.acceptDevices({row});
+    sync.acceptCatalog({row});
+    QVERIFY(list->count() >= 2 && list->item(1)->toolTip().contains("在线"));
+    sync.connectionLost();
+    QVERIFY(list->item(1)->toolTip().contains("重连"));
+    QVERIFY(!list->item(1)->toolTip().contains("离线"));
+    QVERIFY(!list->item(1)->data(Qt::UserRole + 6).toBool());
+    if (const auto shot = qEnvironmentVariable("MAICHAT_RECONNECT_SHOT"); !shot.isEmpty())
+        QVERIFY(devices.grab().save(shot));
+    for (const auto& entries : {sync.remoteSessions(), sync.remoteDevices()}) {
+        QVERIFY(!entries.first().toObject()["online"].toBool());
+        QVERIFY(entries.first().toObject()["syncReconnecting"].toBool());
+    }
+    sync.connectionReady();
+    sync.acceptDevices({row});
+    sync.acceptCatalog({row});
+    QCOMPARE(sync.remoteDevices(), QJsonArray{row});
+    QCOMPARE(sync.remoteSessions(), QJsonArray{row});
+    QVERIFY(list->item(1)->toolTip().contains("在线"));
+    row["online"] = false;
+    sync.acceptDevices({row});
+    sync.acceptCatalog({row});
+    QVERIFY(list->item(1)->toolTip().contains("离线"));
 }
 
 void DesktopSessionSyncHostTest::remoteLateInputReceiptDoesNotReplaceNewerOwnerTurn() {

@@ -547,7 +547,14 @@ struct RemoteAgentPanel::Runtime {
     bool historyInFlight = false;
     quint64 historyGeneration = 0;
     bool awaitingResponse = false;
-    bool observedBusy = false;
+    // A receipt may arrive after the final room update. Keep a bounded
+    // record of finished turns in this login/session, independent of clocks.
+    QStringList finishedTurns;
+    void finishTurn(const QString& turn) {
+        if (turn.isEmpty() || finishedTurns.contains(turn)) return;
+        finishedTurns.append(turn);
+        if (finishedTurns.size() > 128) finishedTurns.removeFirst();
+    }
     qint64 commandSentAt = 0;
     CommandHandler command;
     ConversationMessageView::HostBinder hostBinder;
@@ -1844,7 +1851,7 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         ++runtime_->historyScrollRevision;
         runtime_->pendingCommand = false;
         runtime_->awaitingResponse = false;
-        runtime_->observedBusy = false;
+        runtime_->finishedTurns.clear();
     }
     runtime_->session = remote;
     const bool connector = remote["id"].toString().startsWith("hcx_");
@@ -1930,6 +1937,8 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
             updateContextUsage();
             invalidateToolDetailRequests(false);
             runtime_->session.insert(QStringLiteral("online"), false);
+            runtime_->awaitingResponse = false;
+            updateThinking();
             refreshToolDetailViews();
             runtime_->actionPanel->hide();
             updateControls();
@@ -1937,17 +1946,26 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
         }
         return;
     }
-    const bool wasOnline = runtime_->session.value(QStringLiteral("online")).toBool();
-    runtime_->session = remote;
-    runtime_->owners.insert(sessionKey(remote), remote);
+    const bool wasOnline = runtime_->session["online"].toBool();
+    const auto previousTurn = runtime_->session["turnId"].toString();
+    const auto nextTurn = remote["turnId"].toString();
+    auto current = remote;
+    // A lost connection conveys no terminal state. A fresh catalog on
+    // reconnect may resume the very same turn.
+    if (!remote["online"].toBool()) {
+        runtime_->awaitingResponse = false;
+    } else if (remote["busy"].toBool() && runtime_->finishedTurns.contains(nextTurn)) {
+        current["busy"] = runtime_->session["busy"];
+        current["turnId"] = previousTurn;
+    } else if (remote["busy"].isBool() && !remote["busy"].toBool()) {
+        runtime_->finishTurn(previousTurn);
+        runtime_->awaitingResponse = false;
+    }
+    runtime_->session = current;
+    runtime_->owners.insert(sessionKey(current), current);
     refreshToolDetailViews();
     updateControls();
-    observeOwnerBusy(remote.value(QStringLiteral("busy")).toBool());
-    if (remote.value(QStringLiteral("busy")).toBool() && runtime_->awaitingResponse) runtime_->observedBusy = true;
-    if (!remote.value(QStringLiteral("busy")).toBool() && runtime_->observedBusy) {
-        runtime_->awaitingResponse = false;
-        runtime_->observedBusy = false;
-    }
+    observeOwnerBusy(current["busy"].toBool());
     updateThinking();
     if (!remote.value(QStringLiteral("online")).toBool()) {
         runtime_->historyTrigger->reset();
@@ -2346,7 +2364,8 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                     runtime_->outbox[j] = tail;
                 }
             }
-            if (!acceptedTurn.isEmpty() &&
+            const bool alreadyFinished = runtime_->finishedTurns.contains(acceptedTurn);
+            if (!alreadyFinished && !acceptedTurn.isEmpty() &&
                 entry.value(QStringLiteral("action")).toObject().value(QStringLiteral("action")) ==
                     QStringLiteral("prompt") &&
                 runtime_->owners.value(key).value(QStringLiteral("turnId")).toString().isEmpty()) {
@@ -2381,8 +2400,10 @@ void RemoteAgentPanel::finishQueued(const QString& requestId, const QJsonObject&
                         runtime_->messages.insert(canonical, message);
                     }
                 }
-                runtime_->awaitingResponse = true;
-                runtime_->observedBusy = false;
+                // A receipt proves admission only. Do not resurrect an already
+                // completed turn or wait on top of another active turn.
+                runtime_->awaitingResponse = !alreadyFinished && runtime_->session["online"].toBool() &&
+                    !runtime_->session["busy"].toBool();
                 renderMessages();
             }
         } else {
@@ -2697,10 +2718,39 @@ void RemoteAgentPanel::receivePayload(const QJsonObject& remote, const QString& 
     // Selection, scope changes and an owner reply without usage clear it.
     if (payload.contains(QStringLiteral("contextUsage")))
         updateContextUsage(payload);
-    const auto busy = payload.value(QStringLiteral("busy"));
-    const bool ownerFinished = busy.isBool() && runtime_->contextOwnerBusy && !busy.toBool();
-    if (busy.isBool()) runtime_->contextOwnerBusy = busy.toBool();
     const QJsonArray received = payload.value(QStringLiteral("messages")).toArray();
+    // A live publication carries the owner state at commit. Do not let
+    // history pagination, or a delayed final row from an earlier turn,
+    // cancel a newer task. Empty state-only publications also end a turn.
+    const auto busy = payload["busy"];
+    const auto currentTurn = runtime_->session["turnId"].toString();
+    const auto reportedTurn = payload["turnId"].toString();
+    bool ownerFinished = false;
+    if (kind == "event" && busy.isBool() && runtime_->session["online"].toBool()) {
+        bool matches = received.isEmpty() || currentTurn.isEmpty();
+        bool hasTurn = false;
+        for (const auto& value : received) {
+            const auto row = value.toObject();
+            const auto turn = row["turnId"].toString();
+            if (turn.isEmpty()) continue;
+            hasTurn = true;
+            matches |= currentTurn == turn;
+            if (!busy.toBool() && !row["active"].toBool()) runtime_->finishTurn(turn);
+        }
+        if ((!busy.toBool() && (matches || !hasTurn)) ||
+            (busy.toBool() && !runtime_->finishedTurns.contains(reportedTurn) &&
+             (currentTurn.isEmpty() || currentTurn == reportedTurn))) {
+            ownerFinished = !busy.toBool() && runtime_->contextOwnerBusy;
+            if (!busy.toBool()) runtime_->finishTurn(currentTurn);
+            runtime_->awaitingResponse = false;
+            runtime_->contextOwnerBusy = busy.toBool();
+            const bool changed = runtime_->session["busy"] != busy;
+            runtime_->session["busy"] = busy;
+            runtime_->session["turnId"] = busy.toBool() ? reportedTurn : QString();
+            runtime_->owners.insert(sessionKey(runtime_->session), runtime_->session);
+            if (changed) updateControls();
+        }
+    }
     bool completedToolBatch = false;
     if (payload.contains(QStringLiteral("questions")))
         runtime_->questions = payload.value(QStringLiteral("questions")).toArray();
@@ -3723,9 +3773,10 @@ void RemoteAgentPanel::prepareRemoteAttachment(ConversationMessageView* row,
 void RemoteAgentPanel::updateThinking() {
     const QJsonObject last = runtime_->messages.isEmpty() ? QJsonObject{} : runtime_->messages.last();
     const bool assistantActive = last.value(QStringLiteral("role")).toString() == QStringLiteral("assistant") &&
-                                 last.value(QStringLiteral("active")).toBool();
-    const bool running = runtime_->awaitingResponse || runtime_->session.value(QStringLiteral("busy")).toBool() ||
-                         assistantActive;
+                                 last.value(QStringLiteral("active")).toBool() &&
+                                 !runtime_->finishedTurns.contains(last["turnId"].toString());
+    const bool running = runtime_->session["online"].toBool() &&
+                         (runtime_->awaitingResponse || runtime_->session["busy"].toBool() || assistantActive);
     const auto turn = runtime_->session.value(QStringLiteral("turnId")).toString();
     if (!running) {
         runtime_->taskStarted = 0;
@@ -3880,7 +3931,7 @@ void RemoteAgentPanel::updateControls() {
     runtime_->send->setEnabled(
         online && (!runtime_->editor->toPlainText().trimmed().isEmpty() || !runtime_->attachments.isEmpty()));
     runtime_->commands->setEnabled(online);
-    runtime_->stop->setVisible(busy);
+    runtime_->stop->setVisible(online && busy);
     runtime_->stop->setEnabled(online && busy);
     runtime_->editor->positionCornerAction();
     bool recovery = false;

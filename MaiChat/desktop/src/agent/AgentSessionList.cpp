@@ -107,8 +107,10 @@ public:
                 const QRect status(textRight - diameter, centerY - diameter / 2,
                                    diameter, diameter);
                 painter->setPen(Qt::NoPen);
+                const bool reconnecting = index.data(Qt::UserRole + 9).toJsonObject()["syncReconnecting"].toBool();
                 painter->setBrush(online ? QColor(QStringLiteral("#34c759")) :
-                    UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
+                    reconnecting ? QColor(QStringLiteral("#e59b24")) :
+                                   UiPalette::resolveColor(QColor(QStringLiteral("#a3a3a3"))));
                 painter->drawEllipse(status);
                 textRight = status.left() - UiZoom::s(8);
                 if (online) textRight = deviceCreateRect(option.rect).left() - UiZoom::s(5);
@@ -511,7 +513,8 @@ void AgentSessionList::refresh() {
         item->setData(Qt::UserRole + 7, remote);
         item->setData(Qt::UserRole + 8, collapsed);
         item->setData(Qt::UserRole + 9, device);
-        const QString presence = remote ? (online ? QStringLiteral("在线") : QStringLiteral("离线")) : QStringLiteral("本机");
+        const QString presence = !remote ? tr("本机") : online ? tr("在线") :
+            device["syncReconnecting"].toBool() ? tr("本机正在重连同步服务") : tr("离线");
         item->setData(Qt::AccessibleTextRole,
             QStringLiteral("%1，%2，%3 个对话").arg(label, presence).arg(count));
         item->setToolTip(!remote || online ? presence + QStringLiteral("；点 + 可在此设备新建对话") : presence);

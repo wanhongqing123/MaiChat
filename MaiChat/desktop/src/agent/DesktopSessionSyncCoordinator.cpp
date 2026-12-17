@@ -3,6 +3,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -144,10 +145,13 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     pendingLifecycle_.clear();
     for (const PendingLifecycle& command : pending)
         command.completion({}, QStringLiteral("设备连接中断，操作状态未知，请先查看会话列表"));
+    // Loss of our own transport blocks commands, but is not evidence that
+    // every other computer went offline. A new catalog replaces this marker.
     QJsonArray offline;
     for (const QJsonValue& value : remoteSessions_) {
         QJsonObject entry = value.toObject();
         entry.insert(QStringLiteral("online"), false);
+        entry.insert(QStringLiteral("syncReconnecting"), true);
         offline.append(entry);
     }
     if (offline != remoteSessions_) {
@@ -158,6 +162,7 @@ void DesktopSessionSyncCoordinator::connectionLost() {
     for (const QJsonValue& value : remoteDevices_) {
         QJsonObject entry = value.toObject();
         entry.insert(QStringLiteral("online"), false);
+        entry.insert(QStringLiteral("syncReconnecting"), true);
         offlineDevices.append(entry);
     }
     if (offlineDevices != remoteDevices_) {
@@ -231,6 +236,11 @@ void DesktopSessionSyncCoordinator::acceptDevices(const QJsonArray& devices) {
         remote.append(entry);
     }
     if (remote == remoteDevices_) return;
+    // Distinguish a catalog assertion from losing our own socket. Only
+    // aggregate presence is recorded, without device, login or account IDs.
+    int online = 0;
+    for (const auto& device : remote) online += device.toObject()["online"].toBool();
+    qInfo() << "[session-sync] catalog devices" << remote.size() << "online" << online;
     remoteDevices_ = remote;
     if (deviceHandler_) deviceHandler_(remote);
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <QFile>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QFutureWatcher>
@@ -125,6 +126,9 @@ void DesktopSessionSyncChannel::sendReauthorization(const QByteArray& token) {
 }
 
 void DesktopSessionSyncChannel::resetConnection(const QString& error) {
+    // Only locally generated categories are logged. Never print transport
+    // frames, authorization data or host-provided close reasons.
+    if (connected_) qInfo() << "[session-sync] connection ended" << error;
     ++generation_;
     proxyLookupPending_ = false;
     if (socket_) {
@@ -258,6 +262,7 @@ void DesktopSessionSyncChannel::request(const QString& path, const QByteArray& m
 void DesktopSessionSyncChannel::consume(MaiSessionSyncSocket::Event event, const QByteArray& bytes) {
     if (event == MaiSessionSyncSocket::Event::Connected) {
         connected_ = true;
+        qInfo() << "[session-sync] connection established";
         authorizedBearer_ = connectingBearer_;
         connectingBearer_.clear();
         if (connectedHandler_) connectedHandler_();
