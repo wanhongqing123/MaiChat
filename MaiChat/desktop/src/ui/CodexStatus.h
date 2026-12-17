@@ -2,14 +2,19 @@
 
 #include "MaiConversationProtocol.h"
 #include <QStringList>
+#include <QRegularExpression>
 #include <optional>
 
 // The connector and embedded runtime report different snapshots. Keep the
-// IM Markdown vocabulary here, without consulting login files or account APIs.
+// IM Markdown vocabulary here. This formatter takes only scoped, displayable data.
 // Only include data from this thread. A missing measurement is not zero usage.
 struct CodexStatus {
     using Policy = MaiConversationPermissionPolicy;
     QString model, effort, provider, directory, threadName, session, mode, context;
+    // Optional display data. Only the local connector may supply subscription
+    // information. Never assume a MaiChat model route has a ChatGPT plan.
+    QString version, instructions, account, summaries;
+    QStringList limits;
     std::optional<Policy> policy;
     QString activity = QStringLiteral("Idle");
 
@@ -21,7 +26,11 @@ struct CodexStatus {
     }
 
     QString markdown() const {
-        QStringList rows{QStringLiteral("### OpenAI Codex")};
+        QString heading = QStringLiteral("## OpenAI Codex");
+        if (!version.isEmpty()) heading += " (v" + version + ")";
+        QStringList rows{heading, QString()};
+        if (!account.isEmpty())
+            rows << QStringLiteral("- **Usage:** https://chatgpt.com/settings/usage for up-to-date information on rate limits and credits");
         const auto add = [&](const QString& label, QString value) {
             // A thread title, provider or path must not inject another field
             // or a Markdown link into a status reply.
@@ -32,7 +41,18 @@ struct CodexStatus {
             rows << "- **" + label + ":** " + value;
         };
         QString description = model;
-        if (!model.isEmpty() && !effort.isEmpty()) description += " (reasoning " + effort + ")";
+        // Match the IM report's display spelling without changing routing IDs.
+        static const QRegularExpression gpt(QStringLiteral("^gpt-([0-9]+(?:\\.[0-9]+)?)(?:-([a-z]+))?$"));
+        const auto match = gpt.match(model);
+        if (match.hasMatch()) {
+            description = "GPT-" + match.captured(1);
+            const auto family = match.captured(2);
+            if (!family.isEmpty()) description += "-" + family.left(1).toUpper() + family.mid(1);
+        }
+        QStringList details;
+        if (!effort.isEmpty()) details << "reasoning " + effort;
+        if (!summaries.isEmpty()) details << "summaries " + summaries;
+        if (!model.isEmpty() && !details.isEmpty()) description += " (" + details.join(", ") + ")";
         add("Model", description);
         add("Model provider", provider);
         add("Directory", directory);
@@ -41,12 +61,18 @@ struct CodexStatus {
         else if (policy == Policy::Assisted) permission = "Assisted";
         else if (policy == Policy::Ask) permission = "Ask";
         add("Permissions", permission);
-        add("Thread name", threadName);
+        if (!instructions.isEmpty()) add("Agents.md", instructions);
+        if (!account.isEmpty()) add("Account", account);
+        if (!threadName.isEmpty()) add("Thread name", threadName);
         add("Collaboration mode", mode == "plan" ? "Plan" :
             (mode == "build" || mode == "default") ? "Default" : QString());
         add("Session", session);
         add("Context window", context.isEmpty() ? QStringLiteral("Waiting for usage") : context);
-        add("Status", activity);
+        if (!activity.isEmpty() && activity != "Idle") add("Status", activity);
+        if (!limits.isEmpty()) {
+            rows << QString() << "### Limits" << QString();
+            for (const auto& limit : limits) rows << "- " + limit;
+        }
         return rows.join('\n');
     }
 };

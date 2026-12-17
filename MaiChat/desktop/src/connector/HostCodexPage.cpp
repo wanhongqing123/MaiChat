@@ -633,6 +633,11 @@ HostCodexPage::HostCodexPage(const QString& account, QWidget* parent) : QWidget(
                 return active ? active->workspace() : QString();
             });
             view->enableConnectorCommands([this, id](QString name, QString argument, auto reply) {
+                if (name == "status") {
+                    auto source = connection_->source(id);
+                    if (!source) return reply({{"error", tr("会话已断开")}});
+                    return source->runCommand(name, argument, std::move(reply), HostCodexSource::Audience::Local);
+                }
                 runCommand(id, name, argument, std::move(reply));
             });
             connect(view, &ConversationSourceView::attachRequested, view, [view] {

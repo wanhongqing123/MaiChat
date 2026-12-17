@@ -47,7 +47,7 @@ class HostCodexConnection final : public QObject {
     friend class HostCodexSource;
     using Reply = std::function<void(const QJsonObject&, bool)>;
     HostCodexTransport transport_;
-    QString account_;
+    QString account_, cliVersion_;
     bool ready_ = false, selecting_ = false;
     quint64 serial_ = 0, generation_ = 0, catalog_ = 0;
     // Scope catalog admission to this connection. Never infer the creator
@@ -79,7 +79,10 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     QString statusText() const;
     // Shared by the local composer and authenticated same-account requests.
     using CommandReply = std::function<void(QJsonObject)>;
-    void runCommand(const QString& name, const QString& argument, CommandReply reply);
+    // Same-account remote commands use the default and cannot read plan details.
+    enum class Audience { Shared, Local };
+    void runCommand(const QString& name, const QString& argument, CommandReply reply,
+                    Audience audience = Audience::Shared);
     QString workspace() const { return workspace_; }
     QString noticeText() const { return notice_; }
 
@@ -88,7 +91,7 @@ class HostCodexSource final : public QObject, public MaiConversationSource {
     HostCodexSource(HostCodexConnection* connection, QString thread, const QJsonObject& settings, bool fresh);
     QPointer<HostCodexConnection> connection_;
     const QString thread_;
-    QString workspace_, collaborationMode_, provider_, threadName_;
+    QString workspace_, collaborationMode_, provider_, threadName_, instructions_, summaries_;
     QString turn_, pendingInput_, model_, effort_, notice_, outcome_;
     bool fresh_, needsTitle_;
     bool resumed_ = false, resuming_ = false, clearing_ = false;

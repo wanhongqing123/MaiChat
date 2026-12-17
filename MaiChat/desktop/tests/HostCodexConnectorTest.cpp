@@ -29,6 +29,7 @@ int fixture() {
     const QJsonObject legacy{{"id","unknown"},{"preview","MaiChat connection test"}};
     const QJsonObject similar{{"id","similar"},{"originator","maichat_connector_other"}};
     const QJsonObject turn{{"id", "real-turn"}, {"status", "inProgress"}, {"startedAt", 1700000000}};
+    const bool localReport = qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT");
     int catalogs = 0;
     QSet<QString> cleared;
     for (std::string line; std::getline(std::cin, line);) {
@@ -45,8 +46,15 @@ int fixture() {
             send({{"method", method}, {"params", args}});
         };
         if (method == "initialize")
-            reply({});
-        else if (method == "thread/list") {
+            reply({{"userAgent", "maichat_connector/0.177.4 (test; owned fixture)"}});
+        else if (method == "account/read" && p["refreshToken"] == false) {
+            reply({{"account", QJsonObject{{"type","chatgpt"},{"email","fixture@example.invalid"},{"planType","pro"}}}});
+        } else if (method == "account/rateLimits/read" &&
+                   (p["threadId"] == "second-thread" || (localReport && p["threadId"] == "host-thread"))) {
+            reply({{"rateLimits", QJsonObject{
+                {"primary", QJsonObject{{"windowDurationMins", 300}}},
+                {"secondary", QJsonObject{{"usedPercent",64},{"windowDurationMins",10080},{"resetsAt",1800000000}}}}}});
+        } else if (method == "thread/list") {
             if (!p.contains("cursor")) ++catalogs;
             // Fail the second page once after the user returns to the tab.
             if (qEnvironmentVariableIsSet("MAICHAT_TEST_EXTERNAL_PAGE") && catalogs == 2 && p.contains("cursor"))
@@ -65,7 +73,8 @@ int fixture() {
         }
         else if (method == "thread/resume" || method == "thread/start") {
             reply({{"thread", other ? second : thread}, {"model", "fixture"},
-                   {"modelProvider", "test-provider"}, {"cwd", "/work/project"},
+                   {"modelProvider", (other || localReport) ? "openai" : "test-provider"}, {"cwd", "/work/project"},
+                   {"instructionSources", QJsonArray{"/work/hidden/AGENTS.md", "/work/README.md"}},
                    {"collaborationMode", QJsonObject{{"mode", "default"}}},
                    {"approvalPolicy","untrusted"}, {"sandbox",QJsonObject{{"type","readOnly"}}}});
             notify("thread/tokenUsage/updated", {{"tokenUsage", QJsonObject{
@@ -231,7 +240,9 @@ class HostCodexConnectorTest final : public QObject {
         status.mode = "build";
         status.policy = CodexStatus::fromPolicyCode("full_access");
         const auto embedded = status.markdown();
-        QVERIFY(embedded.contains("**Model:** gpt-6.1-sol (reasoning high)"));
+        QVERIFY(embedded.contains("**Model:** GPT-6.1-Sol (reasoning high)"));
+        QVERIFY(embedded.startsWith("## OpenAI Codex\n"));
+        QVERIFY(!embedded.contains("**Status:** Idle"));
         QVERIFY(embedded.contains("**Permissions:** Full Access"));
         QVERIFY(embedded.contains("**Collaboration mode:** Default"));
         QVERIFY(embedded.contains("**Context window:** 84% left (132K used / 828K)"));
@@ -247,6 +258,31 @@ class HostCodexConnectorTest final : public QObject {
         QVERIFY(!unreported.contains("[bad](url)") && !unreported.contains("84%"));
         QVERIFY(unreported.contains("**Permissions:** Not reported"));
         QVERIFY(unreported.contains("**Context window:** Waiting for usage"));
+    }
+    void localStatusIncludesReportedLimitsButSharedStatusDoesNot() {
+        HostCodexConnection host("owner");
+        QSignalSpy catalog(&host, &HostCodexConnection::catalogPage), selected(&host, &HostCodexConnection::selected);
+        host.connectHost(QCoreApplication::applicationFilePath(), false);
+        QTRY_COMPARE(catalog.size(), 1);
+        host.selectThread("second-thread");
+        QTRY_COMPARE(selected.size(), 1);
+        auto source = host.source("second-thread");
+        QVERIFY(source);
+        auto client = host.session("second-thread")->port(MaiConversationSession::Access::Local);
+        client->open({{"host-codex","owner","second-thread"}, 1}, [](auto) {});
+        QString local, shared;
+        source->runCommand("status", {}, [&](QJsonObject r) { local = r["text"].toString(); },
+                           HostCodexSource::Audience::Local);
+        QTRY_VERIFY(!local.isEmpty());
+        QVERIFY(local.contains("**Account:** fixture@example.invalid (Pro)"));
+        QVERIFY(local.contains("**Usage:** https://chatgpt.com/settings/usage"));
+        QVERIFY(local.contains("### Limits") && local.contains("Weekly limit: 36% left (resets "));
+        QVERIFY(!local.contains("5h limit") && !local.contains("/work/hidden"));
+        source->runCommand("status", {}, [&](QJsonObject r) { shared = r["text"].toString(); });
+        QVERIFY(shared.contains("**Session:** second-thread"));
+        QVERIFY(!shared.contains("**Account:**") && !shared.contains("example.invalid") && !shared.contains("### Limits"));
+        QVERIFY(!shared.contains("chatgpt.com/settings/usage") && !shared.contains("Weekly limit"));
+        host.disconnectHost();
     }
     void connectorCommandsAreThreadScoped() {
         HostCodexConnection host("owner");
@@ -266,6 +302,8 @@ class HostCodexConnectorTest final : public QObject {
             QCOMPARE(result["ok"].toBool(), success);
             if (success) QVERIFY(result["text"].toString().contains(output));
         };
+        run("status", {}, true, "## OpenAI Codex (v0.177.4)");
+        run("status", {}, true, "**Agents.md:** AGENTS.md");
         run("status", {}, true, "**Model:** fixture");
         run("status", {}, true, "**Model provider:** test-provider");
         run("status", {}, true, "**Directory:** /work/project");

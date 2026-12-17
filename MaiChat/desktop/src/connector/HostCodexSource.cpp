@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QTimer>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QUuid>
 #include <algorithm>
@@ -80,9 +81,14 @@ HostCodexConnection::HostCodexConnection(QString account, QObject* parent)
     connect(&transport_, &HostCodexTransport::connected, this, [this] {
         rpc("initialize", {{"clientInfo", QJsonObject{{"name", kConnectorName}, {"version", "1.0.0"}}},
                            {"capabilities", QJsonObject{{"experimentalApi",true}}}},
-            [this](const QJsonObject&, bool ok) {
+            [this](const QJsonObject& hello, bool ok) {
                 if (!ok || !transport_.send({{"method", "initialized"}}))
                     return reset(tr("Codex 初始化失败，请检查版本"));
+                // The handshake reports the running CLI. thread.cliVersion
+                // only identifies the version that originally created a thread.
+                static const QRegularExpression version(
+                    QStringLiteral(R"(^maichat_connector/([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]{0,64})(?: |$))"));
+                cliVersion_ = version.match(hello["userAgent"].toString()).captured(1);
                 ready_ = true;
                 emit connectedChanged(true, tr("已连接"));
                 refresh();
@@ -130,6 +136,7 @@ void HostCodexConnection::reset(const QString& reason) {
     sources_.clear();
     requests_.clear();
     models_.clear();
+    cliVersion_.clear();
     selecting_ = ready_ = false;
     emit connectedChanged(false, reason);
 }
@@ -329,7 +336,10 @@ bool HostCodexSource::selectModel(const std::string& model, const std::string& e
         (!effort.empty() && std::find(found->efforts.begin(), found->efforts.end(), effort) == found->efforts.end()))
         return false;
     // Both the picker and slash command apply only to future turns here.
-    if (model_ != text(model)) usage_.reset();
+    if (model_ != text(model)) {
+        usage_.reset();
+        summaries_.clear();
+    }
     model_ = text(model);
     effort_ = text(effort);
     publishModels(request);
@@ -381,6 +391,17 @@ void HostCodexSource::settings(const QJsonObject& v) {
     const auto thread = v["thread"].toObject();
     // Only use the explicit name, never a first-message preview or a different thread.
     if (thread["id"] == thread_ && thread.contains("name")) threadName_ = value(thread, "name");
+    // Only display the names of instruction files the host actually loaded.
+    // Do not probe the filesystem or reveal parent directories.
+    if (v.contains("instructionSources") || thread["id"] == thread_) {
+        QStringList files;
+        for (const auto& source : v["instructionSources"].toArray()) {
+            const auto file = source.toString().replace('\\', '/').section('/', -1);
+            if ((file == "AGENTS.md" || file == "AGENTS.override.md") && !files.contains(file)) files << file;
+        }
+        instructions_ = files.join(", ");
+    }
+    if (v.contains("reasoningSummary") || v.contains("model")) summaries_ = v["reasoningSummary"].toString();
     provider_ = v["modelProvider"].toString(thread["modelProvider"].toString(provider_));
     const auto cwd = v["cwd"].toString(thread["cwd"].toString());
     if (!cwd.isEmpty()) workspace_ = cwd;

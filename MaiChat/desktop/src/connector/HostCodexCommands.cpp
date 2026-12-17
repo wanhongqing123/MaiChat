@@ -3,21 +3,43 @@
 #include "connector/HostCodexSource.h"
 #include "ui/CodexStatus.h"
 #include <QDir>
+#include <QDateTime>
+#include <QLocale>
 #include "ConversationDiff.h"
 #include <QTimer>
+#include <utility>
 
 namespace {
 QJsonObject success(const QString& text) { return {{"ok", true}, {"text", text}}; }
 QJsonObject failed(const QString& error) { return {{"ok", false}, {"error", error}}; }
 
+// Only scalar values from the connector protocol enter the Markdown report.
+// In particular a missing window must never look like 100% availability.
+QString limitLine(const QJsonObject& window) {
+    const int used = window["usedPercent"].toInt(-1);
+    const int minutes = window["windowDurationMins"].toInt();
+    if (used < 0 || used > 100 || minutes <= 0) return {};
+    const auto period = minutes == 7 * 24 * 60 ? QStringLiteral("Weekly")
+                      : minutes % 60 == 0 ? QString::number(minutes / 60) + "h"
+                                          : QString::number(minutes) + "m";
+    auto line = period + " limit: " + QString::number(100 - used) + "% left";
+    const auto reset = window["resetsAt"].toInteger();
+    if (reset > 0 && reset < 253402300800LL)
+        line += " (resets " + QLocale(QLocale::English).toString(
+            QDateTime::fromSecsSinceEpoch(reset).toLocalTime(), "HH:mm 'on' d MMM") + ")";
+    return line;
+}
 } // namespace
 
-void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply) {
+void HostCodexSource::runCommand(const QString& name, const QString& argument, CommandReply reply, Audience audience) {
     if (!connection_ || !connection_->ready() || !handler_) return reply(failed(tr("Codex 未连接")));
     const auto arg = argument.trimmed();
     if (arg.toUtf8().size() > 8192 || arg.contains(QChar::Null)) return reply(failed(tr("命令参数无效或过长")));
     if (name == "status") {
         CodexStatus status;
+        status.version = connection_->cliVersion_;
+        status.instructions = instructions_;
+        status.summaries = summaries_;
         status.model = model_;
         status.effort = effort_;
         status.provider = provider_;
@@ -30,7 +52,44 @@ void HostCodexSource::runCommand(const QString& name, const QString& argument, C
         else if (!approvals_.isEmpty()) status.activity = "Waiting for approval";
         else if (busy()) status.activity = "Running";
         if (usage_) status.context = QString::fromStdString(usage_->summary);
-        return reply(success(status.markdown()));
+        if (audience != Audience::Local || provider_ != "openai")
+            return reply(success(status.markdown()));
+
+        // Subscription details belong to an explicit local /status only.
+        // No auth refresh, credential access, background polling or sync cache.
+        // Bound the optional reads so an offline host can still show its thread.
+        auto report = std::make_shared<CodexStatus>(std::move(status));
+        auto done = std::make_shared<CommandReply>(std::move(reply));
+        const auto finish = [this, generation = generation_, report, done] {
+            if (!*done) return;
+            auto complete = std::exchange(*done, {});
+            if (generation_ == generation && connection_ && handler_)
+                complete(success(report->markdown()));
+        };
+        QTimer::singleShot(2000, this, finish);
+        return rpc("account/read", {{"refreshToken", false}}, [this, report, done, finish](const QJsonObject& r, bool ok) {
+            if (!*done) return;
+            const auto account = r["account"].toObject();
+            if (!ok || account["type"] != "chatgpt") return finish();
+            report->account = account["email"].toString().trimmed();
+            auto plan = account["planType"].toString().trimmed();
+            if (!plan.isEmpty() && plan != "unknown") {
+                plan[0] = plan[0].toUpper();
+                report->account = report->account.isEmpty() ? plan : report->account + " (" + plan + ")";
+            }
+            rpc("account/rateLimits/read", {{"threadId", thread_}, {"excludeResetCreditDetails", true}},
+                [report, done, finish](const QJsonObject& value, bool ok) {
+                    if (!*done) return;
+                    if (ok) {
+                        const auto limits = value["rateLimits"].toObject();
+                        for (const auto* key : {"primary", "secondary"}) {
+                            const auto line = limitLine(limits[key].toObject());
+                            if (!line.isEmpty()) report->limits << line;
+                        }
+                    }
+                    finish();
+                });
+        });
     }
     if (name == "diff") return readConversationDiff(this, workspace_, arg, std::move(reply));
     if (name == "models" || (name == "model" && arg.isEmpty())) {

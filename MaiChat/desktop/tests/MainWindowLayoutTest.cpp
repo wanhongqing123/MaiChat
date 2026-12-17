@@ -3202,17 +3202,25 @@ void MainWindowLayoutTest::connectorHasIndependentDesktopEntry() {
             QVERIFY(captured);
             editor->setPlainText("/status");
             send->click();
+            QTRY_VERIFY(view->findChild<QWidget*>("connectorCommandOutput"));
             auto* result = view->findChild<QWidget*>("connectorCommandOutput");
             QVERIFY(result && result->accessibleName().contains("37.8K") && editor->toPlainText().isEmpty());
             QVERIFY(result->window() == view->window() && !view->findChild<QDialog*>("connectorCommandResult"));
             const auto output = result->accessibleName();
-            QVERIFY(output.contains("### OpenAI Codex"));
+            QVERIFY(output.startsWith("## OpenAI Codex"));
             QVERIFY(output.contains("**Model:** fixture"));
             QVERIFY(output.contains("**Permissions:** Ask"));
             QVERIFY(output.contains("**Thread name:** Fixture"));
             QVERIFY(output.contains("**Session:** host-thread"));
             QVERIFY(output.contains("**Context window:**"));
-            QVERIFY(!output.contains("**Account:**"));
+            QVERIFY(output.contains("**Agents.md:** AGENTS.md"));
+            QVERIFY(output.contains("(v0.177.4)"));
+            if (qEnvironmentVariableIsSet("MAICHAT_TEST_STATUS_ACCOUNT")) {
+                QVERIFY(output.contains("**Account:** fixture@example.invalid (Pro)"));
+                QVERIFY(output.contains("Weekly limit: 36% left"));
+            } else {
+                QVERIFY(!output.contains("**Account:**"));
+            }
             QTest::qWait(120);
             if (!shot.isEmpty()) QVERIFY(window.grab().save(shot + ".inline.png"));
             bool canceled = false;
@@ -3601,8 +3609,8 @@ void MainWindowLayoutTest::desktopOnlyOpensNativeThreads() {
     const auto output = source->findChild<QWidget*>("connectorCommandOutput")->accessibleName();
     QTest::qWait(120);
     QVERIFY(window.grab().save(path + ".status.png"));
-    QVERIFY(output.contains("### OpenAI Codex"));
-    QVERIFY(output.contains("**Model:** gpt-6.1-sol"));
+    QVERIFY(output.startsWith("## OpenAI Codex"));
+    QVERIFY(output.contains("**Model:** GPT-6.1-Sol"));
     QVERIFY(output.contains("**Model provider:** openai"));
     QVERIFY(output.contains("**Permissions:** Full Access"));
     QVERIFY(output.contains("**Session:** " + QString::fromStdString(first.conversationId)));
