@@ -146,7 +146,7 @@ extension AIAssistantModel {
                     await loadRemoteToolDetails(owner: owner, messageID: message.id, part: part)
                     let details = remoteToolDetailState(owner: owner, messageID: message.id, partID: part.id)
                     let tool = AICreatorMessageProjection.tool(part, details: details)
-                    guard tool.commandPreview?.contains("git branch") == true,
+                    guard tool.name == "shell",
                           tool.fields[.input]?.text.contains("git branch") == true,
                           tool.fields[.workingDirectory]?.text == "/work/project",
                           tool.fields[.output]?.text == "/work/project\nmain\n" else { throw CancellationError() }

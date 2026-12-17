@@ -2484,8 +2484,11 @@ final class AIAssistantModel: ObservableObject {
     @Published private(set) var remoteSessionMutationInProgress = false
     @Published private(set) var selectedRemote: AIRemoteSession? {
         didSet {
-            if oldValue?.id != selectedRemote?.id || oldValue?.loginSessionID != selectedRemote?.loginSessionID ||
-                oldValue?.turnId != selectedRemote?.turnId { modelRetry = nil }
+            if oldValue?.id != selectedRemote?.id || oldValue?.loginSessionID != selectedRemote?.loginSessionID {
+                pendingConnectorCommands.removeAll()
+                if !connectorRows.isEmpty { connectorRows.removeAll() }
+                modelRetry = nil
+            } else if oldValue?.turnId != selectedRemote?.turnId { modelRetry = nil }
         }
     }
     @Published var messages: [AIMessage] = []
@@ -2599,6 +2602,9 @@ final class AIAssistantModel: ObservableObject {
     private var pendingRemoteSelectionStarted = Date.distantPast
     private var remoteTransfers: [String: AIRemoteTransfer] = [:]
     private var pendingRemoteCommands: [String: Date] = [:]
+    // 同步端不会把命令写入模型历史。只在当前会话呈现有界的命令及回执。
+    @Published private var connectorRows: [AIMessage] = []
+    private var pendingConnectorCommands: [String: AIConnectorCommand] = [:]
     private var ownerCommandQueues: [String: [AIRemoteSessionTransport.Envelope]] = [:]
     private var ownerCommandIDs: Set<String> = []
     private var ownerCommandTasks: [String: Task<Void, Never>] = [:]
@@ -2755,6 +2761,7 @@ final class AIAssistantModel: ObservableObject {
                 created: question.asked ?? result.last?.created ?? 0, completed: 0, active: true,
                 parts: [part], sessionId: question.sessionId, questionProjection: true))
         }
+        if !connectorRows.isEmpty { result.append(contentsOf: connectorRows) }
         return Self.questionDisplayTimeline(result)
     }
 
@@ -3721,7 +3728,23 @@ final class AIAssistantModel: ObservableObject {
 
     private func applyRemotePayload(_ data: Data,
                                     envelope: AIRemoteSessionTransport.Envelope) async {
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let object = decoded, object["type"] as? String == "connector_history_cleared" ||
+            (object["command_id"] as? String)?.hasPrefix("ios-command-") == true {
+            // 迟到、重复或其他设备的命令回执不能进入普通输入、历史或工具详情分支。
+            guard envelope.kind == "event", let owner = selectedRemote, owner.isConnector,
+                  owner.sessionID == envelope.sessionID, owner.deviceSlot == envelope.fromSlot,
+                  owner.loginSessionID == envelope.fromLoginSessionID else { return }
+            if object["type"] as? String == "connector_history_cleared" {
+                clearConnectorHistory()
+            } else if object["type"] as? String == "command_result",
+                      let id = object["command_id"] as? String, object["request_id"] as? String == id,
+                      let result = object["result"] as? [String: Any] {
+                finishConnectorCommand(id, result: result)
+            }
+            return
+        }
+        if let object = decoded,
            object["type"] as? String == "command_result", let id = object["command_id"] as? String,
            (id.hasPrefix("ios-task-") || pendingSessionTaskOperations[id] != nil) {
             if let raw = object["result"], let bytes = try? JSONSerialization.data(withJSONObject: raw),
@@ -3730,7 +3753,7 @@ final class AIAssistantModel: ObservableObject {
             }
             return
         }
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let object = decoded,
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String,
            let result = object["result"] as? [String: Any],
@@ -3745,7 +3768,7 @@ final class AIAssistantModel: ObservableObject {
         }
         // A receipt belongs to the captured room even when the user has switched
         // conversations. Only the caller decides whether its draft may be cleared.
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let object = decoded,
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String,
            let pending = remoteSteeringConfirmations[id],
@@ -3772,7 +3795,7 @@ final class AIAssistantModel: ObservableObject {
             return
         }
         // Drawer actions can target a different room than the one on screen.
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let object = decoded,
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String, let owner = pendingRenameOwners[id] {
             guard owner.sessionID == envelope.sessionID, owner.deviceSlot == envelope.fromSlot,
@@ -3787,7 +3810,7 @@ final class AIAssistantModel: ObservableObject {
             if !ok { showTransientError(result["error"] as? String ?? "所属电脑未能重命名对话") }
             return
         }
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let object = decoded,
            object["type"] as? String == "command_result",
            let id = object["command_id"] as? String, let pending = pendingModelOwners[id] {
             let owner = pending.owner
@@ -3850,7 +3873,7 @@ final class AIAssistantModel: ObservableObject {
         guard let source, source.sessionID == envelope.sessionID,
               source.deviceSlot == envelope.fromSlot,
               source.loginSessionID == envelope.fromLoginSessionID else { return }
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let object = decoded,
            object["type"] as? String == "command_result" {
             if let id = object["command_id"] as? String,
                pendingRemoteCommands.removeValue(forKey: id) != nil {
@@ -4186,7 +4209,7 @@ final class AIAssistantModel: ObservableObject {
 
     func isCurrentMessagePresentation(owner: String, messageID: String, part: AIPart?, media: Bool) -> Bool {
         guard pageActive, messagePresentationBindingID == owner,
-              let message = (updatedRootMessages + messages).first(where: { $0.id == messageID }) else { return false }
+              let message = (updatedRootMessages + messages + connectorRows).first(where: { $0.id == messageID }) else { return false }
         guard let part else { return true }
         guard let current = (message.sourceParts ?? message.parts).first(where: { $0.id == part.id }) else { return false }
         if media {
@@ -5678,6 +5701,79 @@ final class AIAssistantModel: ObservableObject {
             showTransientError(error.localizedDescription, duration: .seconds(8))
             return false
         }
+    }
+
+    // 连接器控制操作走已认证的桌面命令通道，无论成功或失败均不转成 prompt。
+    func submitConnectorCommand(_ command: AIConnectorCommand) -> Bool {
+        guard self === Self.shared, !outgoingPermanentlyInvalidated, pendingRemoteSelection == nil,
+              let owner = selectedRemote, owner.isConnector, selected == owner.sessionID,
+              questions.isEmpty, quotedMessage == nil, attachments(for: selected).isEmpty,
+              command.validationError == nil else { return false }
+        let id = "ios-command-" + UUID().uuidString.lowercased()
+        if command.name == "help" {
+            let help = remoteIMSlashCommands.map { "/" + $0.name + "　" + $0.label }.joined(separator: "\n\n")
+            displayConnectorCommand(id, command: command, output: help)
+            return true
+        }
+        guard remoteIsOnline(owner) else { showTransientError("所属电脑离线，命令未发送"); return false }
+        guard pendingConnectorCommands.count < 8 else { showTransientError("请等待已有命令完成"); return false }
+        let payload = ["action": "connector_command", "requestId": id,
+                       "name": command.name, "argument": command.argument]
+        pendingConnectorCommands[id] = command
+        Task { @MainActor [weak self] in
+            guard let self, self.pendingConnectorCommands[id] != nil, self === Self.shared else { return }
+            do {
+                let bytes = try JSONEncoder().encode(payload)
+                try await self.remoteTransport.sendCommand(to: owner, encodedPayload: bytes, messageID: id)
+            } catch {
+                self.finishConnectorCommand(id, result: ["error": error.localizedDescription])
+            }
+        }
+        // 传输层确认只代表入箱。切换房间后丢弃回执，失败与超时均不自动重放。
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(32))
+            self?.finishConnectorCommand(id, result: ["error": "所属电脑未确认命令，请先检查会话状态"])
+        }
+        return true
+    }
+
+    private func finishConnectorCommand(_ id: String, result: [String: Any]) {
+        guard let command = pendingConnectorCommands.removeValue(forKey: id), self === Self.shared else { return }
+        let ok = result["ok"] as? Bool == true
+        if ok && command.name == "clear" && result["cleared"] as? Bool == true { clearConnectorHistory() }
+        var output = result[ok ? "text" : "error"] as? String ?? "未收到有效的命令结果"
+        if ok && command.name == "diff" {
+            // 文件内容按代码展示，不把 diff 里的 Markdown 当作链接。
+            let longest = output.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
+            let fence = String(repeating: "`", count: max(3, longest + 1))
+            output = fence + "diff\n" + output + "\n" + fence
+        }
+        displayConnectorCommand(id, command: command, output: output)
+    }
+
+    private func displayConnectorCommand(_ id: String, command: AIConnectorCommand, output: String) {
+        let stamp = max(Int64(Date().timeIntervalSince1970 * 1000), (connectorRows.last?.created ?? 0) + 1)
+        func row(_ suffix: String, _ role: String, _ text: String) -> AIMessage {
+            let key = id + suffix
+            return AIMessage(id: key, role: role, created: stamp, completed: stamp, active: false,
+                parts: [AIPart(id: key, kind: "text", text: text)])
+        }
+        connectorRows = Array(connectorRows.suffix(22)) + [row("-0", "user", command.input), row("-1", "assistant", output)]
+        scrollRequest += 1
+    }
+
+    private func clearConnectorHistory() {
+        cancelAllToolDetailRequests()
+        messages = []
+        updatedRootMessages = []
+        questionMessages = []
+        permissions = []
+        questions = []
+        quotedMessage = nil
+        connectorRows = []
+        hasOlderMessages = false
+        pendingConnectorCommands = pendingConnectorCommands.filter { $0.value.name == "clear" }
+        scrollRequest += 1
     }
 
     private func enqueueRemoteCommand(to remote: AIRemoteSession,

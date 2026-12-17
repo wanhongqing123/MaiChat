@@ -1527,7 +1527,18 @@ public enum RemoteIMToolTimelineProjection {
 
     private static func summary(_ messages: [RemoteIMMessage]) -> String {
         let cards = messages.compactMap(\.toolCard)
-        let shell = cards.filter { $0.toolType == "commandExecution" }.count
+        let title = ConversationToolSummary.title(cards.map {
+            (shell: $0.toolType == "commandExecution", phase: $0.phase, running: $0.running, failed: $0.failed)
+        })
+        let deliveryFailed = messages.contains { $0.direction == .outgoing && $0.status == .failed }
+        return title + (deliveryFailed ? " · 发送失败" : "")
+    }
+}
+
+/// 两个会话入口使用相同的分类与状态优先级。分组边界仍由各自的原始消息决定。
+public enum ConversationToolSummary {
+    public static func title(_ cards: [(shell: Bool, phase: String, running: Bool, failed: Bool)]) -> String {
+        let shell = cards.filter { $0.shell }.count
         let builtin = cards.count - shell
         let rank = cards.map { card -> Int in
             let phase = card.phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1542,8 +1553,7 @@ public enum RemoteIMToolTimelineProjection {
         if shell == 0 { title = "内置工具调用 \(builtin) 次 · \(state)" }
         else if builtin == 0 { title = "Shell 执行 \(shell) 次 · \(state)" }
         else { title = "内置工具调用 \(builtin) 次 · Shell 执行 \(shell) 次 · \(state)" }
-        let deliveryFailed = messages.contains { $0.direction == .outgoing && $0.status == .failed }
-        return title + (deliveryFailed ? " · 发送失败" : "")
+        return title
     }
 }
 

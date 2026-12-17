@@ -160,7 +160,8 @@ enum AICreatorMessageProjection {
         }
         if !result.isEmpty {
             result[0].value.quote = quote
-            if message.isLastDisplayFragment && !message.isAtomicToolRun {
+            // 工具组展开后也不单独占用时间行。普通正文与媒体继续显示消息时间。
+            if message.isLastDisplayFragment && result.last?.group == nil {
                 result[result.count - 1].value.timestamp = RemoteIMTimestampTextPolicy.displayText(
                     for: Date(timeIntervalSince1970: Double(message.created) / 1000))
             }
@@ -181,27 +182,28 @@ enum AICreatorMessageProjection {
             let tools = run.compactMap { index -> ConversationMessagePresentation.Tool? in
                 if case .tool(let tool) = result[index].value.content { return tool }; return nil
             }
-            // One shell command already has a complete disclosure row.
-            if tools.count == 1, tools.first?.commandPreview != nil {
-                run.removeAll(keepingCapacity: true)
-                return
+            // 单次连接器命令也按 IM 的 Shell 组折叠。完整参数只在打开成员后读取。
+            let title: String
+            if atomicRun || run.contains(where: { result[$0].part?.tool == "commandExecution" }) {
+                title = ConversationToolSummary.title(tools.map { tool in
+                    let shell = ["exec_command", "write_stdin", "shell"].contains(tool.name)
+                    let phase = tool.completed ? "completed" : tool.pending ? "pending"
+                        : tool.status == "已取消" ? "canceled" : "unknown"
+                    return (shell: shell, phase: phase, running: tool.running, failed: tool.failed)
+                })
+            } else {
+                let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
+                    : tools.contains { $0.failed } ? "有失败"
+                    : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
+                    : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
+                var names: [(String, Int)] = []
+                for tool in tools {
+                    if let index = names.firstIndex(where: { $0.0 == tool.name }) { names[index].1 += 1 }
+                    else { names.append((tool.name, 1)) }
+                }
+                let summary = names.map { "\($0.0) ×\($0.1)" }.joined(separator: " · ")
+                title = "工具调用 \(tools.count) 次，" + state + " · " + summary
             }
-            let state = tools.contains { $0.running } ? "运行中" : tools.contains { $0.pending } ? "等待授权"
-                : tools.contains { $0.failed } ? "有失败"
-                : tools.allSatisfy { $0.status == "已取消" } ? "已取消"
-                : tools.contains { $0.status == "已取消" } ? "部分取消" : "已完成"
-            var names: [(String, Int)] = []
-            for tool in tools {
-                if let index = names.firstIndex(where: { $0.0 == tool.name }) { names[index].1 += 1 }
-                else { names.append((tool.name, 1)) }
-            }
-            let summary = names.map { "\($0.0) ×\($0.1)" }.joined(separator: " · ")
-            let shells = tools.filter { ["exec_command", "write_stdin", "commandExecution", "shell"].contains($0.name) }.count
-            var counts: [String] = []
-            if tools.count > shells { counts.append("内置工具调用 \(tools.count - shells) 次") }
-            if shells > 0 { counts.append("Shell 执行 \(shells) 次") }
-            let title = atomicRun ? (counts + [state]).joined(separator: " · ")
-                : "工具调用 \(tools.count) 次，" + state + " · " + summary
             let group = AICreatorDisplayFragment.Group(id: "agent-tool-group-" + result[first].id,
                 summary: title,
                 firstID: result[first].id)
@@ -248,15 +250,12 @@ enum AICreatorMessageProjection {
                     invalidUTF8: field.containsInvalidUtf8, rawBase64Pages: field.rawBase64Pages)
             }
         }
-        var result = ConversationMessagePresentation.Tool(partID: part.id, name: part.tool ?? "工具",
+        let name = part.tool == "commandExecution" ? "shell" : (part.tool ?? "工具")
+        return ConversationMessagePresentation.Tool(partID: part.id, name: name,
             status: failed ? "失败" : state == "completed" ? "已完成" : running ? "运行中"
                 : state == "pending" ? "等待授权" : ["canceled", "cancelled"].contains(state) ? "已取消" : state,
             running: running, failed: failed, pending: state == "pending", completed: state == "completed",
             directoryIsRequested: fields.directoryIsRequested, fields: prepared, sourceRevision: part.toolDetailIdentity)
-        if part.tool == "commandExecution", let command = part.text, !command.isEmpty {
-            result.commandPreview = command
-        }
-        return result
     }
 
     static func prepareMedia(path: String, type: String, name: String? = nil,

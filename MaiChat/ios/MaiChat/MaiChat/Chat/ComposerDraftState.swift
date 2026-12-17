@@ -5,6 +5,63 @@ import Combine
 import Foundation
 import MaiChatCore
 
+// IM 和创作中心共用提示列表。IM 原样发文字，连接器由会话所属电脑解释命令。
+struct RemoteIMSlashCommand: Identifiable {
+    let command: String
+    let label: String
+
+    var id: String { command }
+    var name: String { String(command.dropFirst()).trimmingCharacters(in: .whitespaces) }
+
+    static func suggestions(for text: String) -> [Self] {
+        let query = text.trimmingCharacters(in: .whitespaces).lowercased()
+        guard query.hasPrefix("/") else { return [] }
+        return remoteIMSlashCommands.filter { $0.command.hasPrefix(query) }
+    }
+}
+
+let remoteIMSlashCommands: [RemoteIMSlashCommand] = [
+    .init(command: "/status", label: "查看状态"),
+    .init(command: "/plan", label: "切换 Plan"),
+    .init(command: "/build", label: "切换 Build"),
+    .init(command: "/models", label: "模型列表"),
+    .init(command: "/model ", label: "模型/推理"),
+    .init(command: "/goal ", label: "管理 Goal"),
+    .init(command: "/btw ", label: "子任务"),
+    .init(command: "/diff ", label: "仓库 Diff"),
+    .init(command: "/interrupt", label: "中断任务"),
+    .init(command: "/compact", label: "压缩上下文"),
+    .init(command: "/clear", label: "清空上下文"),
+    .init(command: "/help", label: "命令帮助")
+]
+
+struct AIConnectorCommand {
+    let name: String
+    let argument: String
+    let input: String
+
+    // 只接受完整命令名。粘贴绝对路径或未知的斜杠文本仍按普通消息处理。
+    init?(_ text: String) {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.hasPrefix("/") else { return nil }
+        let token = input.prefix { !$0.isWhitespace }
+        let name = token.dropFirst().lowercased()
+        guard remoteIMSlashCommands.contains(where: { $0.name == name }) else { return nil }
+        self.input = input
+        self.name = name
+        argument = String(input.dropFirst(token.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var requiresConfirmation: Bool { name == "clear" || (name == "goal" && argument == "clear") }
+
+    var validationError: String? {
+        if !argument.isEmpty && !["model", "goal", "btw", "diff"].contains(name) { return "此命令不接受参数" }
+        if argument.utf8.count > 8192 || argument.contains("\0") { return "命令参数无效或过长" }
+        if name == "btw" && argument.isEmpty { return "请在 /btw 后输入子问题" }
+        return nil
+    }
+}
+
 enum AIComposerSubmissionPolicy {
     static func submittedText(
         currentText: String,

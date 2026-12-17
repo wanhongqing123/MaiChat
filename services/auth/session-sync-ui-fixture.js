@@ -58,6 +58,7 @@ let macSessions = [{ id: sessionID, title: 'Mac 本地测试任务',
   updated_at: Date.now(), busy: false }];
 const workspaceSwitches = [];
 const connectorWorkspaces = [];
+const connectorCommands = [];
 let macPermissions = [];
 const macPermissionDecisions = [];
 const modelCalls = [];
@@ -87,7 +88,7 @@ async function sendPayload(to, kind, value) {
     const sent = await call(macToken, 'POST', '/v1/session-sync/send', {
       to_slot: to.from_slot, to_login_session_id: to.from_login_session_id,
       client_message_id: randomUUID().replaceAll('-', ''),
-      session_id: sessionID, kind, payload
+      session_id: to.session_id ?? sessionID, kind, payload
     });
     if (sent.statusCode !== 200) throw new Error(`Fixture send failed: ${sent.statusCode}`);
   }
@@ -146,6 +147,22 @@ async function fakeMacLoop() {
         });
         await call(macToken, 'POST', '/v1/session-sync/ack', { ids: [envelope.id] });
         continue;
+      }
+      // Exercise the real chunked event path, including an unrelated receipt
+      // that must not consume the pending command or become a model message.
+      if (envelope.kind === 'command' && envelope.payload.action === 'connector_command') {
+        const { name, argument, requestId } = envelope.payload;
+        if (!envelope.session_id.startsWith('hcx_') || requestId !== envelope.client_message_id ||
+            typeof argument !== 'string') throw new Error('Invalid connector command binding');
+        connectorCommands.push([name, argument].filter(Boolean).join(' '));
+        const receipt = { type: 'command_result', command_id: requestId, request_id: requestId };
+        await sendPayload(envelope, 'event', { ...receipt, request_id: 'other',
+          result: { ok: true, text: 'wrong-request' } });
+        const result = name === 'status' ? { ok: true, text: '### OpenAI Codex\n\n- **Model:** owned-connector-status' }
+          : name === 'diff' ? { ok: true, text: 'owned-diff' }
+          : name === 'clear' ? { ok: true, text: 'owned-cleared', cleared: true }
+          : { ok: false, error: 'Unsupported test command' };
+        await sendPayload(envelope, 'event', { ...receipt, result });
       }
       if (envelope.kind === 'command' && envelope.payload.action === 'prompt') {
         const text = envelope.payload.text;
@@ -314,7 +331,7 @@ async function start() {
           WHERE slot='ios_phone'`).get()?.last_seen || 0,
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,
         phoneEvents: decodedPhoneEvents(), modelCalls, modelRequests, receivedInputs,
-        macSessions: macSessions.map(session => session.id), workspaceSwitches, connectorWorkspaces,
+        macSessions: macSessions.map(session => session.id), workspaceSwitches, connectorWorkspaces, connectorCommands,
         macPermissionDecisions,
         phoneLifecycleResults: phoneLifecycleResults(),
         phoneSessions: syncDb.prepare(`SELECT session_id FROM sync_sessions

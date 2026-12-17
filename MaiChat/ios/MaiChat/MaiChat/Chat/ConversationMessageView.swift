@@ -273,31 +273,19 @@ struct ConversationMessageView: View {
                 if actions.isCurrent() { toolState.showsDetails.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    if let command = tool.commandPreview {
-                        Image(systemName: "command").font(AppTypography.metadata)
-                        // Keep the header compact across rotation. Full input is
-                        // selectable in the disclosure, regardless of its length.
-                        Text(verbatim: (tool.completed ? "已运行" : tool.status) + " " + command)
-                            .font(AppTypography.detail).lineLimit(1).truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        ToolRecordHeading(title: tool.name, status: tool.status,
-                            statusColor: tool.failed || tool.pending ? AppAppearance.danger : tool.running ? AppAppearance.link : tool.completed ? AppAppearance.success : AppAppearance.secondary)
-                    }
+                    ToolRecordHeading(title: tool.name, status: tool.status,
+                        statusColor: tool.failed || tool.pending ? AppAppearance.danger : tool.running ? AppAppearance.link : tool.completed ? AppAppearance.success : AppAppearance.secondary)
                     ToolDisclosureIndicator(expanded: toolState.showsDetails, identifier: "conversation-tool-chevron-" + value.id)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("conversation-tool-" + value.id)
-                .accessibilityLabel((tool.commandPreview ?? tool.name) + "，" + tool.status)
+                .accessibilityLabel(tool.name + "，" + tool.status)
                 .accessibilityValue(toolState.showsDetails ? "expanded" : "collapsed")
             if tool.incomplete { Text("记录不完整，部分事件可能尚未送达").font(AppTypography.metadata) }
             if tool.truncated { Text("输出已截断，仅显示已保留内容").font(AppTypography.metadata) }
             if toolState.showsDetails {
                 if !tool.metadata.isEmpty { Text(tool.metadata).font(AppTypography.metadata).foregroundStyle(AppAppearance.secondary) }
                 ForEach(ConversationMessagePresentation.Tool.FieldKind.allCases, id: \.self) { kind in
-                    if tool.commandPreview == nil || kind != .error || tool.failed ||
-                        tool.fields[kind]?.text.isEmpty == false || tool.fields[kind]?.error != nil {
-                        toolField(kind, tool: tool)
-                    }
+                    toolField(kind, tool: tool)
                 }
                 if let restart = actions.restartTool {
                     Button("从头读取") { if actions.isCurrent() { restart() } }.font(AppTypography.detail)

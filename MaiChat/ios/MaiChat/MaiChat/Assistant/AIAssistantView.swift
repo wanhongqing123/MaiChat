@@ -237,7 +237,6 @@ struct AIAssistantView: View {
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     AIHeader(
-                        remote: model.selectedRemote,
                         openSessions: {
                             composerFocusController.dismiss()
                             isAttachmentPanelPresented = false
@@ -285,6 +284,9 @@ struct AIAssistantView: View {
                             uploadStatus: model.remoteUploadStatus,
                             isCreatingConversation: model.isCreatingConversation,
                             selected: model.selected,
+                            viewportHeight: viewportSize.height,
+                            connectorLogin: model.selectedRemote.flatMap { $0.isConnector ? $0.loginSessionID : nil },
+                            answeringQuestion: !model.questions.isEmpty,
                             quotedMessage: model.quotedMessage,
                             attachmentPanelPresented: isAttachmentPanelPresented,
                             attachments: model.attachments(for: model.selected),
@@ -1675,7 +1677,6 @@ private struct AIAssistantMessageList: View {
 }
 
 private struct AIHeader: View {
-    let remote: AIRemoteSession?
     let openSessions: () -> Void
     let openTasks: (() -> Void)?
     let openActions: () -> Void
@@ -1697,23 +1698,6 @@ private struct AIHeader: View {
             AIHeaderButton(systemImage: "ellipsis", label: "更多", action: openActions)
         }
         .padding(.horizontal, 16).frame(height: RemoteIMBarMetrics.headerHeight)
-        // Keep the execution device visible after the drawer closes without
-        // changing the placement or tap targets of the surrounding actions.
-        .overlay {
-            if let remote, remote.isConnector {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal").font(AppTypography.symbol(size: 14, weight: .medium))
-                    AppText(remote.deviceName).font(AppTypography.detail.weight(.medium))
-                        .lineLimit(1).truncationMode(.middle)
-                }
-                .foregroundStyle(AppAppearance.secondary)
-                .padding(.horizontal, 114)
-                .allowsHitTesting(false)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Codex，\(remote.deviceName)")
-                .accessibilityIdentifier("ai-connector-owner")
-            }
-        }
         .remoteIMBarGeometryProbe("ai-conversation-header-frame")
         .foregroundStyle(AppAppearance.text)
         .remoteIMBarBackground(edges: .top, opacity: RemoteIMStyle.conversationBarOpacity)
@@ -2203,7 +2187,7 @@ struct AIMessageRow: View, Equatable {
         var actions = ConversationMessageActions(bindingID: owner + "|" + fragment.id, isCurrent: current)
         actions.mediaOwnerID = sourceModel.messagePresentationMediaOwnerID
         actions.notice = cloudNoticeFragment == fragment.id ? cloudUploadNotice : nil
-        if message.questionProjection != true && !message.isAtomicToolRun {
+        if message.questionProjection != true && !message.isAtomicToolRun && !message.id.hasPrefix("ios-command-") {
             actions.reply = { if current() { quote() } }
         }
         actions.select = { if current() { selectingFragment = fragment.id } }
@@ -2750,6 +2734,9 @@ private struct AIComposerSnapshot: Equatable {
     let uploadStatus: String
     let isCreatingConversation: Bool
     let selected: String
+    let viewportHeight: CGFloat
+    let connectorLogin: String?
+    let answeringQuestion: Bool
     let quotedMessage: AIMessage?
     let attachmentPanelPresented: Bool
     let attachments: [AIImportedFile]
@@ -2828,6 +2815,8 @@ private struct AIComposer: View, Equatable {
     @State private var cameraFixtureInstalled = false
     #endif
     @State private var draftSession = ""
+    @State private var confirmCommand = false
+    @State private var destructiveCommand: (text: String, binding: String, name: String)?
     @State private var draftImportTarget: AIAttachmentImportTarget?
     @State private var isVoiceMode = false
     @State private var isPressingVoice = false
@@ -2844,6 +2833,12 @@ private struct AIComposer: View, Equatable {
     // 输入栏上方只显示当前会话的待发媒体；横向托盘不挤压消息区和键盘上方输入区域。
     var body: some View {
         VStack(spacing: 0) {
+            if !commandSuggestions.isEmpty {
+                RemoteIMSlashCommandBar(commands: commandSuggestions, visibleHeight: snapshot.viewportHeight) { command in
+                    draft = command.command
+                }
+                .padding(.horizontal, 16)
+            }
             if !snapshot.uploadStatus.isEmpty {
                 Label(snapshot.uploadStatus, systemImage: "icloud.and.arrow.up")
                     .font(AppTypography.detail)
@@ -3293,6 +3288,17 @@ private struct AIComposer: View, Equatable {
                     localMediaRequests.failMusic(.canceled)
                     model.showTransientError(error.localizedDescription)
                 }
+            }
+            .alert(destructiveCommand?.name == "clear" ? "清空当前会话的历史和上下文？" : "清除当前会话目标？",
+                   isPresented: $confirmCommand) {
+                Button("确认", role: .destructive) {
+                    defer { destructiveCommand = nil }
+                    guard let pending = destructiveCommand, draft == pending.text,
+                          model.messagePresentationBindingID == pending.binding,
+                          let command = AIConnectorCommand(draft) else { return }
+                    submitConnectorCommand(command, confirmed: true)
+                }
+                Button("取消", role: .cancel) { destructiveCommand = nil }
             }
             .confirmationDialog("选择音乐来源", isPresented: $showingMusicSource) {
                 Button("系统音乐库") {
@@ -4115,9 +4121,33 @@ private struct AIComposer: View, Equatable {
         )
     }
 
+    private var commandSuggestions: [RemoteIMSlashCommand] {
+        guard snapshot.connectorLogin != nil, !isVoiceMode, !snapshot.answeringQuestion,
+              snapshot.quotedMessage == nil, snapshot.attachments.isEmpty else { return [] }
+        return RemoteIMSlashCommand.suggestions(for: draft)
+    }
+
+    private func submitConnectorCommand(_ command: AIConnectorCommand, confirmed: Bool) {
+        guard draftSession == model.selected, snapshot.screenFrameOwnerID == model.selectedRemote?.id,
+              snapshot.connectorLogin == model.selectedRemote?.loginSessionID else { return }
+        if let error = command.validationError { model.showTransientError(error); return }
+        if command.requiresConfirmation && !confirmed {
+            destructiveCommand = (draft, model.messagePresentationBindingID, command.name)
+            confirmCommand = true
+            return
+        }
+        if model.submitConnectorCommand(command) { draft = "" }
+    }
+
     private func submitDraft(_ submittedText: String? = nil) {
         guard canSubmitDraft else { return }
         let sent = submittedText ?? draft
+        // 对问题的回答、带附件或引用的正文均不能意外成为控制命令。
+        if snapshot.connectorLogin != nil, !snapshot.answeringQuestion, snapshot.attachments.isEmpty,
+           snapshot.quotedMessage == nil, let command = AIConnectorCommand(sent) {
+            submitConnectorCommand(command, confirmed: false)
+            return
+        }
         let sourceSession = draftSession
         let sourceTarget = draftImportTarget
         let restorationGeneration = model.remoteRestoreGeneration

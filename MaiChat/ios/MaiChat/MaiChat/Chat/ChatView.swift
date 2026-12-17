@@ -5648,29 +5648,7 @@ private enum VoiceRecorderError: LocalizedError {
     }
 }
 
-private struct RemoteIMSlashCommand: Identifiable {
-    let command: String
-    let label: String
-
-    var id: String { command }
-}
-
-private let remoteIMSlashCommands: [RemoteIMSlashCommand] = [
-    .init(command: "/status", label: "查看状态"),
-    .init(command: "/plan", label: "切换 Plan"),
-    .init(command: "/build", label: "切换 Build"),
-    .init(command: "/models", label: "模型列表"),
-    .init(command: "/model ", label: "模型/推理"),
-    .init(command: "/goal ", label: "管理 Goal"),
-    .init(command: "/btw ", label: "子任务"),
-    .init(command: "/diff ", label: "仓库 Diff"),
-    .init(command: "/interrupt", label: "中断任务"),
-    .init(command: "/compact", label: "压缩上下文"),
-    .init(command: "/clear", label: "清空上下文"),
-    .init(command: "/help", label: "命令帮助")
-]
-
-private struct RemoteIMSlashCommandBar: View {
+struct RemoteIMSlashCommandBar: View {
     let commands: [RemoteIMSlashCommand]
     let visibleHeight: CGFloat
     let onSelect: (RemoteIMSlashCommand) -> Void
@@ -5705,6 +5683,7 @@ private struct RemoteIMSlashCommandBar: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("slash-command-" + command.name)
                 }
             }
             .padding(.horizontal, 2)
@@ -6244,9 +6223,7 @@ private struct ComposerView: View {
     }
 
     private var commandSuggestions: [RemoteIMSlashCommand] {
-        let query = draft.text.trimmingCharacters(in: .whitespaces)
-        guard query.hasPrefix("/") else { return [] }
-        return remoteIMSlashCommands.filter { $0.command.hasPrefix(query) }
+        RemoteIMSlashCommand.suggestions(for: draft.text)
     }
 
     private var canOpenAttachmentPanel: Bool {

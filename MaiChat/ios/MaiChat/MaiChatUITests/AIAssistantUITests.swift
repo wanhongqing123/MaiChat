@@ -1191,7 +1191,11 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(policy.waitForExistence(timeout: 15))
         if policy.label == "缺少桌面样本" { throw XCTSkip("请先放入 connector-command.json") }
         continueAfterFailure = false
-        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch --show-current")).firstMatch
+        let group = app.buttons.matching(NSPredicate(format: "label == %@", "Shell 执行 1 次 · 已完成")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch")).firstMatch.exists)
+        group.tap()
+        let command = app.buttons["shell，已完成"]
         XCTAssertTrue(command.waitForExistence(timeout: 10), policy.label)
         XCTAssertEqual(app.staticTexts["tool-detail-request-count"].label, "只读请求 0")
         command.tap()
@@ -1235,9 +1239,14 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(app.buttons["对话列表"].waitForExistence(timeout: 15))
         if app.staticTexts["tool-detail-policy"].exists { throw XCTSkip("请先放入 connector-command.json") }
         let owner = app.descendants(matching: .any)["ai-connector-owner"]
-        XCTAssertTrue(owner.waitForExistence(timeout: 5))
-        XCTAssertTrue(owner.label.contains("MacBook Pro"))
-        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch --show-current")).firstMatch
+        XCTAssertFalse(owner.exists)
+        XCTAssertTrue(app.buttons["ai-session-tasks-entry"].isHittable)
+        XCTAssertTrue(app.buttons["更多"].isHittable)
+        let group = app.buttons.matching(NSPredicate(format: "label == %@", "Shell 执行 1 次 · 已完成")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "git branch")).firstMatch.exists)
+        group.tap()
+        let command = app.buttons["shell，已完成"]
         command.tap()
         XCTAssertTrue(app.staticTexts["/work/project"].waitForExistence(timeout: 6))
         let chat = XCTAttachment(screenshot: app.screenshot())
@@ -1303,8 +1312,8 @@ final class AIAssistantUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(current.isSelected)
         app.buttons["ai-session-return"].tap()
-        XCTAssertTrue(owner.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["/work/project"].waitForExistence(timeout: 5))
+        XCTAssertFalse(owner.exists)
     }
 
     @MainActor func testRemoteToolDetailsReadStoredFieldsWhenExpanded() throws {
@@ -4139,6 +4148,50 @@ final class AIAssistantUITests: XCTestCase {
         return app
     }
 
+    @MainActor func testConnectorSlashCommandsOnFakeMac() async throws {
+        continueAfterFailure = false
+        let app = try await launchFakeMacDrawer()
+        defer { app.terminate() }
+        let plus = app.buttons["ai-remote-connector-create-mac:localmacfixture"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        app.buttons["ai-connector-submit"].tap()
+        let editor = app.textViews["ai-composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        editor.tap()
+        editor.typeText("/sta")
+        let status = app.buttons["slash-command-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 4))
+        status.tap()
+        XCTAssertEqual(editor.value as? String, "/status")
+        editor.typeText("\n")
+        let report = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "owned-connector-status")).firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "wrong-request")).firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "connector-status"; shot.lifetime = .keepAlways; add(shot)
+        editor.tap()
+        editor.typeText("/diff --cached\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "owned-diff")).firstMatch.waitForExistence(timeout: 10))
+        editor.tap()
+        editor.typeText("/clear\n")
+        XCTAssertTrue(app.buttons["取消"].waitForExistence(timeout: 4))
+        app.buttons["取消"].tap()
+        XCTAssertEqual(editor.value as? String, "/clear")
+        editor.tap()
+        editor.typeText("\n")
+        app.alerts.buttons["确认"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "owned-cleared")).firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(report.exists)
+        editor.tap()
+        editor.typeText("/help\n")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "命令帮助")).firstMatch.waitForExistence(timeout: 6))
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:18190/test/status")!)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(state["connectorCommands"] as? [String], ["status", "diff --cached", "clear"])
+        XCTAssertEqual((state["receivedInputs"] as? [Any])?.count, 0)
+    }
+
     @MainActor func testConnectorWorkspaceOnFakeMac() async throws {
         continueAfterFailure = false
         let app = try await launchFakeMacDrawer()
@@ -4167,7 +4220,7 @@ final class AIAssistantUITests: XCTestCase {
         let open = app.buttons["对话列表"]
         waitForButton(open)
         XCTAssertFalse(app.staticTexts["请选择所属电脑上已有的工作目录"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["ai-connector-owner"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["ai-connector-owner"].exists)
         open.tap()
         waitForButton(plus)
         plus.tap()
