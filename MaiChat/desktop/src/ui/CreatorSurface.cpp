@@ -75,7 +75,8 @@ QPushButton* more(QWidget* parent) {
     return moreButton;
 }
 void editor(ComposerTextEdit* editor) {
-    editor->setPlaceholderText(QStringLiteral("交给它做点什么…"));
+    // Keep the empty composer visually blank while labelling it for screen readers.
+    editor->setAccessibleName(QStringLiteral("消息输入框"));
     editor->setMinimumHeight(UiZoom::s(96));
     editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     UiZoom::setStyle(editor, QStringLiteral(R"(

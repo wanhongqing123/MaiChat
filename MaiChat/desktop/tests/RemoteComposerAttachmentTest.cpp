@@ -72,6 +72,7 @@ void setup(RemoteAgentPanel &panel, QJsonObject &sent) {
 class RemoteComposerAttachmentTest : public QObject {
   Q_OBJECT
 private slots:
+  void emptyComposerAndOfflineDraftStayQuiet();
   void receivesImageMimeAndSendsWithoutText();
   void outgoingImageUsesLocalPreviewUntilReceipt();
   void imageRetryAndEarlyPushKeepOneMessage();
@@ -178,6 +179,42 @@ void RemoteComposerAttachmentTest::imageRetryAndEarlyPushKeepOneMessage() {
   QCOMPARE(downloads, 0);
   QTRY_COMPARE(panel.findChildren<QLabel *>("messageImageLabel").size(), 1);
   QTRY_VERIFY(!panel.findChild<QLabel *>("messageImageLabel")->pixmap().isNull());
+}
+
+void RemoteComposerAttachmentTest::emptyComposerAndOfflineDraftStayQuiet() {
+  QTemporaryDir data;
+  QVERIFY(data.isValid());
+  QJsonObject sent;
+  RemoteAgentPanel panel(nullptr, data.filePath("outbox.json"));
+  setup(panel, sent);
+  auto *editor = panel.findChild<QTextEdit *>("remoteAgentComposer");
+  auto *send = panel.findChild<QPushButton *>("remoteAgentSendButton");
+  auto *status = panel.findChild<QLabel *>("remoteAgentStatus");
+  QVERIFY(editor && send && status);
+  auto offline = owner();
+  offline["online"] = false;
+  panel.updateSession(offline);
+  editor->setFocus();
+  QCoreApplication::processEvents();
+  if (const auto prefix = qEnvironmentVariable("MAICHAT_COMPOSER_CHECK"); !prefix.isEmpty())
+    QVERIFY(panel.grab().save(prefix + "offline.png"));
+  QVERIFY(status->isHidden());
+  QVERIFY(editor->placeholderText().isEmpty());
+  editor->setPlainText("Offline draft");
+  QVERIFY(!send->isEnabled());
+  auto other = owner();
+  other["id"] = "hcx_other";
+  panel.openSession(other);
+  QVERIFY(editor->toPlainText().isEmpty());
+  QVERIFY(editor->placeholderText().isEmpty());
+  panel.openSession(offline);
+  QVERIFY(status->isHidden());
+  QCOMPARE(editor->toPlainText(), QString("Offline draft"));
+  QVERIFY(!send->isEnabled());
+  panel.updateSession(owner());
+  QVERIFY(send->isEnabled());
+  QCOMPARE(editor->toPlainText(), QString("Offline draft"));
+  QVERIFY(sent.isEmpty());
 }
 
 void RemoteComposerAttachmentTest::receivesImageMimeAndSendsWithoutText() {

@@ -101,6 +101,7 @@ private slots:
     void historyContinuationRejectsCyclesAndOldSources();
     void permissionSelectionIsDirectAndScoped();
     void modelSelectionWaitsForOriginalStateAndKeepsTheDraftAndBody();
+    void localComposerHasNoDefaultHint();
     void retainedPageKeepsBodyAndScrollButExpiresOldActionLeases();
     void retainedPageMergesMissingTailAfterToolsBeforeLiveReply();
     void toolDetailsReadOnlyOnRequestAndRejectLateOrWrongTargets();
@@ -659,6 +660,22 @@ void ConversationSourceViewTest::retainedPageMergesMissingTailAfterToolsBeforeLi
         QVERIFY(view.grab().save(shot));
 }
 
+void ConversationSourceViewTest::localComposerHasNoDefaultHint() {
+    ConversationSourceView view;
+    view.resize(900, 650);
+    view.show();
+    auto* editor = view.findChild<ComposerTextEdit*>("conversationSourceComposer");
+    QVERIFY(editor);
+    for (const auto* backend : {"codex", "host-codex"}) {
+        view.setSource(std::make_shared<OwnedSource>(), {backend, "owned", "thread"});
+        editor->setFocus();
+        QCoreApplication::processEvents();
+        if (const auto prefix = qEnvironmentVariable("MAICHAT_COMPOSER_CHECK"); !prefix.isEmpty())
+            QVERIFY(view.grab().save(prefix + backend + ".png"));
+        QVERIFY(editor->placeholderText().isEmpty());
+    }
+}
+
 void ConversationSourceViewTest::retainedPageKeepsBodyAndScrollButExpiresOldActionLeases() {
     auto a = std::make_shared<OwnedSource>(), b = std::make_shared<OwnedSource>();
     ConversationSourceView view;
@@ -853,6 +870,7 @@ void ConversationSourceViewTest::questionKeepsItsOriginalChoiceAndCanRetryAfterF
     send->click();
     source->emitEvent(MaiConversationQuestionRemoved{question.questionId});
     QTRY_COMPARE(editor->toPlainText(),QString("草稿"));
+    QVERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(source->commands.size(), std::size_t(2));
 }
 void ConversationSourceViewTest::backgroundFailureDoesNotInterruptLiveAnswer() {

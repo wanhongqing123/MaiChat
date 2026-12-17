@@ -3148,7 +3148,7 @@ void AgentChatPanel::reloadFromStore() {
     runtime_->view->clear();
     static_cast<ConversationState&>(*runtime_) = ConversationState();
     runtime_->pendingQuestionId.clear();
-    runtime_->editor->setPlaceholderText(QStringLiteral("交给它做点什么…"));
+    runtime_->editor->setPlaceholderText({});
     requestHistoryRead(40, {}, {}, [this] {
         const auto& read = *runtime_->historyRead;
         if (!read.exists) {
@@ -5666,7 +5666,7 @@ void AgentChatPanel::updateComposerPlaceholder() {
     runtime_->editor->setPlaceholderText(composerFilePaths().isEmpty() && composerImagePaths().isEmpty() &&
                                                  composerVideoPaths().isEmpty() &&
                                                  runtime_->pendingMediaImports.value(runtime_->sessionId) == 0
-                                             ? QStringLiteral("交给它做点什么…")
+                                             ? QString()
                                              : QStringLiteral("添加说明（可选）"));
 }
 

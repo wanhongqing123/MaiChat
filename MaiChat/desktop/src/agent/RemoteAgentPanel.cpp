@@ -842,7 +842,6 @@ RemoteAgentPanel::RemoteAgentPanel(QWidget* parent, const QString& outboxFile)
     runtime_->editor->setObjectName(QStringLiteral("remoteAgentComposer"));
     runtime_->editor->setAcceptRichText(false);
     CreatorSurface::editor(runtime_->editor);
-    runtime_->editor->setPlaceholderText(QStringLiteral("向所属设备发送消息…"));
     composer->setMinimumHeight(UiZoom::s(112));
     runtime_->editor->setMimeHandler([this](const QMimeData* mime) { return insertComposerMimeData(mime); });
     runtime_->editor->submit = [this] { sendOrStop(); };
@@ -1911,8 +1910,9 @@ void RemoteAgentPanel::bindSession(const QJsonObject& remote, bool cleared) {
         requestSessionModel();
         return;
     }
+    // The device indicator and disabled Send button already show availability.
     showStatus(remote.value(QStringLiteral("online")).toBool() ? QStringLiteral("正在读取所属设备的会话…")
-                                                               : QStringLiteral("所属设备离线；输入保留为草稿"));
+                                                               : QString());
     requestHistory({}, kRemoteHistoryPageSize);
     requestSessionModel();
 }
@@ -1956,7 +1956,8 @@ void RemoteAgentPanel::updateSession(const QJsonObject& remote) {
         invalidateToolDetailRequests(false);
         runtime_->historyInFlight = false;
         runtime_->historyTimeout.stop();
-        showStatus(QStringLiteral("所属设备离线；输入保留为草稿"));
+        // Clear an interrupted load once, without hiding subsequent draft errors.
+        if (wasOnline) showStatus({});
     } else if (!wasOnline) {
         // WebSocket 断线期间的消息可能没收到；重新上线后补最近一页。
         refreshHistory();

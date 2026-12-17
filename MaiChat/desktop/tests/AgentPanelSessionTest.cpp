@@ -3879,7 +3879,7 @@ void AgentPanelSessionTest::questionUsesNormalTranscriptAndSurvivesColdReplay() 
     const QString questionItem = QString::fromStdString(question.partId) + QStringLiteral("-question");
     const QString answerItem = QString::fromStdString(question.partId) + QStringLiteral("-answer");
     QTRY_VERIFY(view->contains(questionItem));
-    QCOMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
+    QVERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
     QCOMPARE(view->itemRect(questionItem).left(), qreal(UiZoom::s(28)));
     QVERIFY(panel.findChildren<QWidget*>(QStringLiteral("agentToolGroup")).empty());
@@ -4214,22 +4214,28 @@ void AgentPanelSessionTest::pendingQuestionIsRestoredOnlyInItsSession() {
     QTRY_COMPARE(controller.pendingQuestions().size(), std::size_t(1));
     QTRY_VERIFY(panel.findChild<MarkdownView*>()->contains(
         QString::fromStdString(controller.pendingQuestions().front().partId) + QStringLiteral("-question")));
-    QTRY_COMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
+    QTRY_VERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(send->text(), QString());
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
     QVERIFY(!send->icon().isNull());
 
-    panel.openSession(controller.createSession(QDir::currentPath()));
-    QCOMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
+    // An empty hint is no longer a signal that asynchronous restoration has finished.
+    QSignalSpy ready(&panel, &AgentChatPanel::historyPageReady);
+    const auto other = controller.createSession(QDir::currentPath());
+    panel.openSession(other);
+    QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == other);
+    QVERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
+    ready.clear();
     panel.openSession(session);
-    QCOMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
+    QTRY_VERIFY(!ready.empty() && ready.last().at(0).toString() == session);
+    QVERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(send->text(), QString());
     QCOMPARE(send->toolTip(), QStringLiteral("发送消息"));
     editor->setPlainText(QStringLiteral("A"));
     send->click();
-    controller.agent().waitIdle();
     QTRY_VERIFY(controller.pendingQuestions().empty());
+    controller.agent().waitIdle();
 }
 
 // A resolved question must release the ordinary composer. Keep a draft written
@@ -4260,7 +4266,7 @@ void AgentPanelSessionTest::stoppedQuestionReleasesComposerWithoutLosingDraft() 
     // the actual terminal UI event, not that now-identical label, before resend.
     QTRY_VERIFY(!stop->isVisible());
     QTRY_COMPARE(send->toolTip(), QStringLiteral("发送消息"));
-    QCOMPARE(editor->placeholderText(), QStringLiteral("交给它做点什么…"));
+    QVERIFY(editor->placeholderText().isEmpty());
     QCOMPARE(editor->toPlainText(), QStringLiteral("Which workspace is active now?"));
     QVERIFY(captureAgentFixture(panel, QStringLiteral("question-stopped-draft-preserved")));
     send->click();
