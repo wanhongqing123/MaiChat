@@ -38,11 +38,14 @@ final class AndroidSessionSyncCoordinator {
     private static final String LIFECYCLE_SESSION = "session_lifecycle";
     // 所属设备回传与本机队列消费同一明确收据；保留原 id，但不能把它冒充 user_message_id。
     static JSONObject commandReceipt(JSONObject action, JSONObject accepted) throws Exception {
-        return AIAssistantSubmission.receipt(accepted, action.optString("action"), action.optString("turnId"));
+        String name = action.optString("action");
+        return AIAssistantSubmission.receipt(accepted, name,
+            action.optString(name.equals("answer") ? "id" : "turnId"));
     }
     private static final class PendingLifecycle {
         final String slot;
         final String login;
+        boolean recoverable;
         final BiConsumer<JSONObject, String> completion;
         PendingLifecycle(String slot, String login, BiConsumer<JSONObject, String> completion) {
             this.slot = slot;
@@ -59,7 +62,18 @@ final class AndroidSessionSyncCoordinator {
     private final ExecutorService outbound = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService lifecycleTimeouts =
         Executors.newSingleThreadScheduledExecutor();
+    // Host replies and acknowledgements cannot wait behind background history.
+    private final ExecutorService feedback = Executors.newSingleThreadExecutor();
+    private final Map<String, AndroidMaiIM.Pending> waiting = new ConcurrentHashMap<>();
+    private final Map<String, BiConsumer<String,String>> controlCallbacks = new ConcurrentHashMap<>();
+    private final Map<Long, JSONObject> commits = new ConcurrentHashMap<>();
+    private volatile String receiptLogin = "";
+    private volatile boolean recovering;
+    private String presenceOrder = "";
+    private long presenceStamp;
     private final SessionSyncPayloadAssembler incoming = new SessionSyncPayloadAssembler();
+    // Local wakeups are compared by identity and never put on the wire.
+    private final JSONObject wake = new JSONObject();
     private final BlockingQueue<JSONObject> mailbox = new LinkedBlockingQueue<>(1000);
     private final Map<String, CompletableFuture<JSONObject>> responses = new ConcurrentHashMap<>();
     private final Map<String, PendingLifecycle> pendingLifecycle = new ConcurrentHashMap<>();
@@ -84,6 +98,7 @@ final class AndroidSessionSyncCoordinator {
     private long lastBackfill;
 
     private native long nativeCreate();
+    private native void nativeSetCache(long handle, String path);
     private native boolean nativeStart(long handle, String url, String bearer,
                                        String caPem, String proxyUrl);
     private native boolean nativeSend(long handle, byte[] frame);
@@ -120,6 +135,10 @@ final class AndroidSessionSyncCoordinator {
         presenceReady.completeExceptionally(new IOException("设备同步连接已关闭"));
         if (listener != null) listener.interrupt();
         outbound.shutdownNow();
+        feedback.shutdownNow();
+        waiting.clear();
+        commits.clear();
+        controlCallbacks.clear();
         lifecycleTimeouts.shutdownNow();
         long handle;
         synchronized (socketLock) {
@@ -145,13 +164,13 @@ final class AndroidSessionSyncCoordinator {
         responses.clear();
     }
 
-    private void finishLifecycle(String id, JSONObject result, String error) {
-        PendingLifecycle pending = pendingLifecycle.remove(id);
-        if (pending != null) pending.completion.accept(result, error);
+    private void finishLifecycle(String id, PendingLifecycle pending, JSONObject result, String error) {
+        // A timed-out attempt may have been retried with the same id.
+        if (pendingLifecycle.remove(id, pending)) pending.completion.accept(result, error);
     }
 
     private void failLifecycle(String error) {
-        for (String id : pendingLifecycle.keySet()) finishLifecycle(id, null, error);
+        pendingLifecycle.forEach((id, pending) -> finishLifecycle(id, pending, null, error));
     }
 
     private void onNativeSocketEvent(int event, byte[] bytes) {
@@ -165,6 +184,7 @@ final class AndroidSessionSyncCoordinator {
         }
         if (event == 2 || event == 4) {
             connected = false;
+            recovering = true;
             lastPresence = 0;
             localLoginSessionId = "";
             presenceReady.completeExceptionally(new IOException("设备同步连接中断"));
@@ -174,8 +194,10 @@ final class AndroidSessionSyncCoordinator {
             backfillSessions.clear();
             backfillBefore.clear();
             failResponses("设备同步连接中断");
-            failLifecycle("设备同步连接中断，请检查所属设备的会话列表");
-            controller.markRemoteCatalogOffline();
+            // Negotiated lifecycle requests survive until lookup or timeout.
+            for (Map.Entry<String,PendingLifecycle> item : pendingLifecycle.entrySet())
+                if (!item.getValue().recoverable) finishLifecycle(item.getKey(), item.getValue(), null, "同步中断，请核对会话列表");
+            if (controller != null) controller.markRemoteCatalogOffline();
             return;
         }
         if (event != 3 || bytes == null) return;
@@ -186,8 +208,14 @@ final class AndroidSessionSyncCoordinator {
                 CompletableFuture<JSONObject> response = responses.remove(frame.optString("id"));
                 if (response != null) response.complete(frame);
             } else if (kind.equals("catalog")) {
-                controller.acceptRemoteCatalog(frame.optJSONArray("sessions"),
+                if (controller != null) controller.acceptRemoteCatalog(frame.optJSONArray("sessions"),
                     frame.optJSONArray("devices"), slot);
+            } else if (kind.equals("room.update")) {
+                JSONObject owner = frame.getJSONObject("owner");
+                if (controller != null) controller.acceptRemotePayload(new JSONObject()
+                    .put("session_id", owner.getString("id")).put("from_slot", owner.getString("device_slot"))
+                    .put("from_login_session_id", owner.getString("login_session_id"))
+                    .put("session_epoch", owner.getString("session_epoch")), frame.getJSONObject("body"));
             } else if (kind.equals("inbox")) {
                 JSONArray messages = frame.optJSONArray("messages");
                 if (messages != null) for (int i = 0; i < messages.length(); i++) {
@@ -196,11 +224,21 @@ final class AndroidSessionSyncCoordinator {
                         message.optString("session_id")) &&
                         message.optString("kind").equals("event"))
                         acceptLifecycleResult(message);
+                    if (message != null && message.optString("kind").equals("session.receipt")) {
+                        receiveReceipt(message, message.getJSONObject("payload"));
+                        acknowledge(message.optLong("id"));
+                        continue;
+                    }
                     if (message != null && !mailbox.offer(message))
                         Log.w(TAG, "Device sync inbox is full");
                 }
             }
         } catch (Exception failure) { Log.w(TAG, "Invalid device sync frame"); }
+    }
+
+    private static final class RequestFailure extends IOException {
+        final int status;
+        RequestFailure(int status, String message) { super(message); this.status = status; }
     }
 
     private JSONObject request(String operation, JSONObject body, int timeoutMs) throws Exception {
@@ -233,7 +271,7 @@ final class AndroidSessionSyncCoordinator {
             JSONObject response = future.get(timeoutMs, TimeUnit.MILLISECONDS);
             if (response.optInt("status") != 200) {
                 JSONObject result = response.optJSONObject("body");
-                throw new IOException(result == null ? "设备同步请求失败" :
+                throw new RequestFailure(response.optInt("status"), result == null ? "设备同步请求失败" :
                     result.optString("error", "设备同步请求失败"));
             }
             JSONObject result = response.optJSONObject("body");
@@ -271,6 +309,7 @@ final class AndroidSessionSyncCoordinator {
                         if (closed) return;
                         long handle = nativeCreate();
                         if (handle == 0) throw new IOException("设备同步连接初始化失败");
+                        nativeSetCache(handle, new java.io.File(context.getCacheDir(), "session-recent.sqlite").getPath());
                         if (!nativeStart(handle, auth.sessionSyncWebSocketUrl(),
                             token, certificate, proxy)) {
                             nativeDestroy(handle);
@@ -290,6 +329,15 @@ final class AndroidSessionSyncCoordinator {
                 }
                 if (System.currentTimeMillis() - lastPresence >= 15000) {
                     JSONArray sessions = controller.localSessionsForSync();
+                    // Preserve the synthetic rank when nothing changed so the
+                    // shared worker can renew a lease with a small heartbeat.
+                    JSONArray order = new JSONArray();
+                    for (int i=0; i<Math.min(200, sessions.length()); i++)
+                        if (sessions.optJSONObject(i) != null) order.put(sessions.optJSONObject(i).optString("id"));
+                    if (!presenceOrder.equals(order.toString())) {
+                        presenceOrder = order.toString();
+                        presenceStamp = System.currentTimeMillis();
+                    }
                     JSONArray entries = new JSONArray();
                     for (int i = 0; i < Math.min(200, sessions.length()); i++) {
                         JSONObject session = sessions.optJSONObject(i);
@@ -298,18 +346,19 @@ final class AndroidSessionSyncCoordinator {
                             .put("title", session.optString("title").replaceAll("[\\p{Cntrl}]", ""))
                             .put("busy", session.optBoolean("busy"))
                             .put("turnId", session.optString("turnId"))
-                            .put("updated_at", System.currentTimeMillis() - i));
+                            .put("updated_at", presenceStamp - i));
                     }
                     String refreshed = auth.sessionSyncAccessToken();
                     synchronized (socketLock) {
                         if (socketHandle != 0)
                             nativeUpdateBearer(socketHandle, refreshed);
                     }
-                    JSONObject presence = request("presence", new JSONObject().put("device_id", deviceId)
+                    CompletableFuture<Void> current = presenceReady;
+                    JSONObject presence = request("presence", AndroidMaiIM.advertise(new JSONObject().put("device_id", deviceId)
                         .put("name", deviceName.isEmpty() ? "Android" : deviceName)
-                        .put("sessions", entries), 15000);
-                    localLoginSessionId = presence.optString("login_session_id");
-                    presenceReady.complete(null);
+                        .put("sessions", entries)), 15000);
+                    if (!connected || current != presenceReady) continue;
+                    registered(presence, current);
                     Set<String> currentIds = new java.util.HashSet<>();
                     for (int i = 0; i < entries.length(); i++) {
                         String id = entries.getJSONObject(i).optString("id");
@@ -340,8 +389,8 @@ final class AndroidSessionSyncCoordinator {
                     }
                     lastPresence = System.currentTimeMillis();
                 }
-                JSONObject envelope = mailbox.poll(1000, TimeUnit.MILLISECONDS);
-                if (envelope != null) handle(envelope);
+                JSONObject envelope = dirtySessions.isEmpty() ? mailbox.poll(1000, TimeUnit.MILLISECONDS) : mailbox.poll();
+                if (envelope != null && envelope != wake) handle(envelope);
                 for (String session : new java.util.HashSet<>(dirtySessions)) {
                     // 先移除再发布，发布中产生的 callback/hasMore 才能留下下一批，不能被末尾 remove 吞掉。
                     dirtySessions.remove(session);
@@ -385,26 +434,124 @@ final class AndroidSessionSyncCoordinator {
         }
     }
 
+    private void registered(JSONObject presence, CompletableFuture<Void> current) {
+        String login = presence.optString("login_session_id");
+        if (!receiptLogin.equals(login) || presence.optInt("maiim_version") != 1) {
+            waiting.clear();
+            controlCallbacks.forEach((id, callback) -> {
+                if (controlCallbacks.remove(id, callback)) callback.accept(id, "设备登录或同步能力已更换");
+            });
+            commits.clear();
+            if (!receiptLogin.isEmpty() && !receiptLogin.equals(login)) failLifecycle("设备登录已更换");
+        }
+        localLoginSessionId = login;
+        receiptLogin = presence.optInt("maiim_version") == 1 ? login : "";
+        current.complete(null);
+        for (Long id : commits.keySet()) feedback.execute(() -> flushCommit(id));
+        if (recovering) {
+            recovering = false;
+            for (AndroidMaiIM.Pending pending : waiting.values()) feedback.execute(() -> lookup(pending));
+        }
+    }
+
+    private void acknowledge(long id) {
+        if (id <= 0 || closed) return;
+        feedback.execute(() -> {
+            try { request("ack", new JSONObject().put("ids", new JSONArray().put(id)), 15000); }
+            catch (Exception lost) { /* An unacknowledged notification can be delivered again. */ }
+        });
+    }
+
+    private void flushCommit(long id) {
+        JSONObject body = commits.get(id);
+        if (body == null || closed || !connected || receiptLogin.isEmpty() ||
+            !receiptLogin.equals(localLoginSessionId)) return;
+        try {
+            request("session.commit", body, 15000);
+            commits.remove(id, body);
+        } catch (RequestFailure failure) {
+            if (failure.status == 409 || failure.status == 400) commits.remove(id, body);
+        } catch (Exception offline) { /* Next registration retries only the result. */ }
+    }
+
+    private void lookup(AndroidMaiIM.Pending pending) {
+        if (closed || !connected || waiting.get(pending.id) != pending ||
+            !pending.senderLogin.equals(localLoginSessionId)) return;
+        try {
+            JSONObject reply = request("session.query", pending.query(), 15000);
+            receiveReceipt(null, reply.getJSONArray("receipts").getJSONObject(0));
+        } catch (Exception missing) { /* Never redispatch the original operation here. */ }
+    }
+
+    private void receiveReceipt(JSONObject envelope, JSONObject packet) throws Exception {
+        AndroidMaiIM.Pending pending = waiting.get(packet.optString("request_id"));
+        if (pending == null) return;
+        JSONObject value = pending.verified(envelope, packet, localLoginSessionId);
+        if (value == null || !waiting.remove(pending.id, pending)) return;
+        deliver(pending.source(), value);
+        BiConsumer<String,String> callback = controlCallbacks.remove(pending.callback);
+        if (callback != null) callback.accept(pending.callback, "");
+    }
+
+    private void deliver(JSONObject envelope, JSONObject completed) {
+        if (completed.optString("type").equals("command_result")) {
+            String id = completed.optString("command_id");
+            forget(id);
+        }
+        controller.acceptRemotePayload(envelope, completed);
+    }
+
+    void watch(JSONObject room, boolean visible) {
+        if (room == null || room.optString("session_epoch").isEmpty() || closed || !connected) return;
+        outbound.execute(() -> {
+            try { request("local.watch", new JSONObject(room.toString()).put("visible", visible), 3000); }
+            catch (Exception disconnected) { /* The next history selection binds the active room. */ }
+        });
+    }
+
     private void handle(JSONObject envelope) throws Exception {
         String kind = envelope.optString("kind");
-        if (kind.equals("command")) {
+        boolean nativeInput = kind.equals("session.input") || kind.equals("session.control");
+        boolean invoked = !envelope.optString("invoke_epoch").isEmpty();
+        if (kind.equals("command") || nativeInput) {
+            final String login = localLoginSessionId;
+            if ((nativeInput || invoked) && (login.isEmpty() ||
+                !login.equals(envelope.optString("to_login_session_id")))) return;
             final long envelopeId = envelope.optLong("id");
-            if (!receivingCommands.add(envelopeId)) return;
             final boolean lifecycle = LIFECYCLE_SESSION.equals(envelope.optString("session_id"));
-            JSONObject action = envelope.optJSONObject("payload");
+            JSONObject action = nativeInput ? AndroidMaiIM.ownerAction(envelope, login) : envelope.optJSONObject("payload");
             if (action != null) {
                 action = new JSONObject(action.toString());
                 if (action.optString("action").equals("prompt") && action.optString("requestId").isEmpty())
                     action.put("requestId", envelope.optString("client_message_id"));
             }
+            if (!receivingCommands.add(envelopeId)) return;
             // 所属端按 Handler 顺序导入和接收，socket 信箱不等待模型、附件或界面操作。
             // 原命令仅在落库接收/明确拒绝后 ACK；重送中的同一 envelope 不重复排入 Handler。
             final boolean detailRead = action != null && action.optString("action").equals("get_tool_detail");
             final boolean taskRead = action != null && (action.optString("action").equals("session_task_list")
                 || action.optString("action").equals("session_task_get"));
-            Consumer<JSONObject> complete = result -> outbound.execute(() -> {
+            final JSONObject received = action;
+            Consumer<JSONObject> complete = result -> feedback.execute(() -> {
                 try {
                     if (closed) return;
+                    if (nativeInput || invoked) {
+                        if (!login.equals(receiptLogin)) return;
+                        if (lifecycle) requestPresenceRefresh();
+                        else if (!detailRead && !taskRead) schedulePublish(envelope.optString("session_id"));
+                        if (nativeInput) {
+                            JSONObject body = AndroidMaiIM.commit(envelope, received, result);
+                            commits.put(envelopeId, body);
+                            lifecycleTimeouts.schedule(() -> commits.remove(envelopeId, body), 10, TimeUnit.MINUTES);
+                            flushCommit(envelopeId);
+                        } else {
+                            request("session.resolve", new JSONObject().put("input_id", envelopeId)
+                                .put("invoke_epoch", envelope.getString("invoke_epoch"))
+                                .put("request_id", envelope.getString("client_message_id"))
+                                .put("result", result), 15000);
+                        }
+                        return;
+                    }
                     JSONObject response = new JSONObject().put("type", "command_result")
                         .put("command_id", envelope.optString("client_message_id")).put("result", result);
                     if (lifecycle) {
@@ -426,10 +573,10 @@ final class AndroidSessionSyncCoordinator {
         } else if (kind.equals("event") && LIFECYCLE_SESSION.equals(envelope.optString("session_id"))) {
             acceptLifecycleResult(envelope);
         } else if (kind.equals("event")) {
-            acceptChunk(envelope);
+            if (invoked) deliver(envelope, envelope.getJSONObject("payload"));
+            else acceptChunk(envelope);
         }
-        request("ack", new JSONObject().put("ids",
-            new JSONArray().put(envelope.optLong("id"))), 15000);
+        acknowledge(envelope.optLong("id"));
     }
 
     private void sendPayload(JSONObject envelope, String kind, JSONObject value) throws Exception {
@@ -453,19 +600,20 @@ final class AndroidSessionSyncCoordinator {
     private void acceptChunk(JSONObject envelope) throws Exception {
         JSONObject completed = incoming.accept(envelope);
         if (completed == null) return;
-        if (completed.optString("type").equals("command_result")) {
-            String id = completed.optString("command_id");
-            String fingerprint = fingerprintByCommandId.remove(id);
-            if (fingerprint != null) retryIdByFingerprint.remove(fingerprint);
-        }
-        controller.acceptRemotePayload(envelope, completed);
+        deliver(envelope, completed);
     }
 
     void schedulePublish(String sessionId) {
-        if (sessionId != null && !sessionId.isEmpty()) dirtySessions.add(sessionId);
+        // Wake the idle publisher as soon as the controller coalesces a change.
+        // A full mailbox already guarantees work on the next iteration.
+        if (!closed && sessionId != null && !sessionId.isEmpty() && dirtySessions.add(sessionId))
+            mailbox.offer(wake);
     }
 
-    void requestPresenceRefresh() { lastPresence = 0; }
+    void requestPresenceRefresh() {
+        lastPresence = 0;
+        mailbox.offer(wake);
+    }
 
     private void acceptLifecycleResult(JSONObject envelope) {
         JSONObject completed = envelope.optJSONObject("payload");
@@ -475,7 +623,10 @@ final class AndroidSessionSyncCoordinator {
         if (pending == null || !pending.slot.equals(envelope.optString("from_slot")) ||
             !pending.login.equals(envelope.optString("from_login_session_id"))) return;
         JSONObject result = completed.optJSONObject("result");
-        finishLifecycle(id, result, result == null ? "所属设备未返回执行结果" : "");
+        if (pending.recoverable && envelope.optString("invoke_epoch").isEmpty()) return;
+        if (result != null && !result.optBoolean("delivery_unknown") && !result.optBoolean("unknown"))
+            forget(id);
+        finishLifecycle(id, pending, result, result == null ? "所属设备未返回执行结果" : "");
     }
 
     void sendLifecycle(JSONObject device, JSONObject action,
@@ -486,21 +637,33 @@ final class AndroidSessionSyncCoordinator {
             completion.accept(null, "所属设备离线或同步服务不可用");
             return;
         }
-        String id = newId();
-        pendingLifecycle.put(id, new PendingLifecycle(toSlot, toLogin, completion));
+        boolean typed = !device.optString("invoke_epoch").isEmpty();
+        String key = new JSONArray().put(toSlot).put(toLogin).put(device.optString("invoke_epoch"))
+            .put(action.optString("action")).put(action.optString("target_session_id"))
+            .put(action.optString("workspace_path")).put(action.optString("backend")).toString();
+        String id = typed ? retryIdByFingerprint.computeIfAbsent(key, ignored -> newId()) : newId();
+        if (typed) fingerprintByCommandId.put(id, key);
+        PendingLifecycle pending = new PendingLifecycle(toSlot, toLogin, completion);
+        pending.recoverable = typed;
+        if (pendingLifecycle.putIfAbsent(id, pending) != null) {
+            completion.accept(null, "正在等待所属设备确认该操作");
+            return;
+        }
         try {
-            lifecycleTimeouts.schedule(() -> finishLifecycle(id, null,
+            lifecycleTimeouts.schedule(() -> finishLifecycle(id, pending, null,
                 "所属设备执行状态未知，请先查看会话列表，避免重复操作"), 30, TimeUnit.SECONDS);
             outbound.execute(() -> {
                 try {
-                    send(toSlot, toLogin, LIFECYCLE_SESSION, "command", action, id);
+                    if (pendingLifecycle.get(id) != pending) return;
+                    AndroidMaiIM.Request command = new AndroidMaiIM.Request(device, LIFECYCLE_SESSION, action, id);
+                    request(command.op, command.body, 15000);
                 } catch (Exception failure) {
-                    finishLifecycle(id, null, failure.getMessage() == null
+                    finishLifecycle(id, pending, null, failure.getMessage() == null
                         ? "设备同步请求失败" : failure.getMessage());
                 }
             });
         } catch (RejectedExecutionException stopped) {
-            finishLifecycle(id, null, "设备同步服务已停止");
+            finishLifecycle(id, pending, null, "设备同步服务已停止");
         }
     }
 
@@ -639,7 +802,10 @@ final class AndroidSessionSyncCoordinator {
         StringBuilder canonical = new StringBuilder();
         for (String value : new String[] {remote.optString("device_slot"),
             remote.optString("login_session_id"), remote.optString("id"),
+            remote.optString("session_epoch"), remote.optString("invoke_epoch"),
             action.optString("action"), action.optString("text"),
+            action.optString("model"), action.optString("reasoningEffort"),
+            action.optString("name"), action.optString("argument"),
             action.optString("id"), action.optString("decision"), action.optString("title"),
             // 同文的连续点击和不同轮次必须分开；仅网络重试复用同一 requestId。
             action.optString("turnId"), action.optString("requestId"), action.optString("quoteMessageId"),
@@ -657,31 +823,75 @@ final class AndroidSessionSyncCoordinator {
             canonical.toString().getBytes(StandardCharsets.UTF_8)));
     }
 
+    private void forget(String id) {
+        String key = fingerprintByCommandId.remove(id);
+        if (key != null) retryIdByFingerprint.remove(key, id);
+    }
+
     String sendToRemote(JSONObject remote, String kind, JSONObject payload,
                         BiConsumer<String, String> completion) throws Exception {
-        String id = newId();
-        if (kind.equals("command") && !payload.optString("action").equals("get_tool_detail")
-            && !(payload.optString("action").equals("prompt") &&
-                !payload.optString("requestId").isEmpty())) {
+        if (!"command".equals(kind)) throw new IOException("无效的会话操作");
+        String name = payload.optString("action");
+        String callback = newId();
+        if (!name.equals("get_tool_detail") && !name.equals("get_session") &&
+            !(name.equals("prompt") && !payload.optString("requestId").isEmpty())) {
             String key = fingerprint(remote, payload);
-            id = retryIdByFingerprint.computeIfAbsent(key, ignored -> newId());
-            fingerprintByCommandId.put(id, key);
+            callback = retryIdByFingerprint.computeIfAbsent(key, ignored -> newId());
+            fingerprintByCommandId.put(callback, key);
         }
-        final String messageId = id;
+        final String messageId = callback;
+        final AndroidMaiIM.Request command = new AndroidMaiIM.Request(remote, remote.getString("id"),
+            new JSONObject(payload.toString()), messageId);
         if (closed) { completion.accept(messageId, "同步服务已停止"); return messageId; }
         try {
-            outbound.execute(() -> {
-                String error = "";
+            // Control decisions bypass queued uploads and history requests.
+            (command.op.equals("session.control") ? feedback : outbound).execute(() -> {
                 try {
-                    if (closed) throw new IllegalStateException("同步服务已停止");
-                    send(remote.optString("device_slot"), remote.optString("login_session_id"),
-                        remote.optString("id"), kind, payload, messageId);
-                } catch (Exception failure) { error = failure.getMessage(); }
-                completion.accept(messageId, error == null ? "设备同步失败" : error);
+                    if (closed) throw new IOException("同步服务已停止");
+                    if (!command.expectsReceipt()) {
+                        request(command.op, command.body, 15000);
+                        completion.accept(messageId, "");
+                    } else submit(command, completion);
+                } catch (Exception failure) {
+                    completion.accept(messageId, failure.getMessage() == null ? "设备同步失败" : failure.getMessage());
+                }
             });
         } catch (RejectedExecutionException stopped) {
             completion.accept(messageId, "同步服务已停止");
         }
         return messageId;
+    }
+
+    private void submit(AndroidMaiIM.Request command, BiConsumer<String,String> completion) throws Exception {
+        String login = localLoginSessionId;
+        if (login.isEmpty() || !login.equals(receiptLogin)) throw new IOException("同步连接正在恢复");
+        AndroidMaiIM.Pending p = new AndroidMaiIM.Pending(command, login);
+        boolean decision = p.action.equals("stop") || p.action.equals("permission");
+        if (waiting.putIfAbsent(p.id, p) != null) throw new IOException("原操作仍在等待确认");
+        if (decision) controlCallbacks.put(p.callback, completion);
+        // Install correlation before sending: a host receipt may precede admission.
+        try {
+            for (int delay : new int[]{3,15}) lifecycleTimeouts.schedule(() -> {
+                if (!closed && waiting.get(p.id) == p) feedback.execute(() -> lookup(p));
+            }, delay, TimeUnit.SECONDS);
+            lifecycleTimeouts.schedule(() -> {
+                if (!waiting.remove(p.id,p)) return;
+                BiConsumer<String,String> expired = controlCallbacks.remove(p.callback);
+                if (expired != null) expired.accept(p.callback, "操作结果未知，请核对原会话");
+            }, decision ? 30 : (command.body.has("attachments") ? 7200 : 30), TimeUnit.SECONDS);
+            JSONObject accepted = request(command.op, command.body, 15000);
+            if (!decision) completion.accept(p.callback, "");
+            receiveReceipt(null, accepted);
+        } catch (RequestFailure refused) {
+            if (refused.status >= 500) return;
+            if (!waiting.remove(p.id,p)) return;
+            controlCallbacks.remove(p.callback);
+            forget(p.callback);
+            throw refused;
+        } catch (Exception uncertain) {
+            // The relay may have committed the request. The queue's timeout
+            // retains the draft; a later lookup can still prove acceptance.
+            if (waiting.get(p.id) == p && connected) lookup(p);
+        }
     }
 }

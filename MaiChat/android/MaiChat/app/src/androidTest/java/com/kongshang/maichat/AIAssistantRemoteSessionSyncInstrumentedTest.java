@@ -32,7 +32,7 @@ public final class AIAssistantRemoteSessionSyncInstrumentedTest {
 
     @Test public void completedPanelSurvivesDelayedHistoryLiveAndCatalog() throws Exception {
         org.junit.Assume.assumeTrue("Use an independent test application, never the user's installed App",
-            BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".remotecheck20261115"));
+            BuildConfig.DEBUG && (BuildConfig.APPLICATION_ID.endsWith(".remotecheck20261115") || BuildConfig.APPLICATION_ID.endsWith(".isolated")));
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Reads reads = new Reads();
         try (ActivityScenario<AIAssistantTestActivity> screen = ActivityScenario.launch(

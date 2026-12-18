@@ -83,6 +83,14 @@ Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeCreate(JNIEnv* en
     return reinterpret_cast<jlong>(socket);
 }
 
+// Keep the shared replica in Android's private cache directory.
+extern "C" JNIEXPORT void JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeSetCache(
+    JNIEnv* environment, jobject, jlong handle, jstring path) {
+    auto* socket = socketFrom(handle);
+    if (socket && !socket->closing.load(std::memory_order_acquire))
+        maiSessionSyncSetCache(socket->transport, copyString(environment,path).c_str());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionSyncCoordinator_nativeStart(
     JNIEnv* environment, jobject, jlong handle, jstring url, jstring bearer, jstring caPem, jstring proxy) {
     auto* socket = socketFrom(handle);
@@ -102,7 +110,9 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_kongshang_maichat_AndroidSessionS
     auto* socket = socketFrom(handle);
     if (socket == nullptr || frame == nullptr || socket->closing.load(std::memory_order_acquire)) return JNI_FALSE;
     const jsize length = environment->GetArrayLength(frame);
-    if (length <= 0 || length > 96 * 1024) return JNI_FALSE;
+    // MaiSessionSyncSocket allows larger local resolve frames only, then
+    // splits them within the original 96 KiB network limit.
+    if (length <= 0 || length > 800 * 1024) return JNI_FALSE;
     std::string bytes(static_cast<size_t>(length), '\0');
     environment->GetByteArrayRegion(frame, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
     if (environment->ExceptionCheck()) {

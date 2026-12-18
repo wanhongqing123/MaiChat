@@ -356,7 +356,7 @@ WebSocket 历史响应（含响应信封）最多 1 MiB，超出时保留原请�
 
 ### MaiIM Session 短文本协议 v1
 
-iOS 和 Qt 桌面端均可发送和接收原生会话的普通短文本。复用账号鉴权、WSS 和目录。每个操作使用独立的
+Android、iOS 和 Qt 桌面端均可发送和接收原生会话的普通短文本。复用账号鉴权、WSS 和目录。每个操作使用独立的
 WebSocket 请求 `id`，一次用户输入始终使用同一 `request_id`。普通聊天和好友仍由腾讯 IM 负责。
 所属设备通过 `presence.maiim_version=1` 登记接收能力，服务为原生会话分配 `session_epoch`。
 同一安装和登录重连保持代次。换登录、换安装、撤销能力、目录移除或删除后重建都会终止旧绑定。
@@ -395,7 +395,7 @@ iOS 收件时，服务从已鉴权的收件人登录填写 `to_login_session_id`
 
 ### MaiIM 原生会话控制
 
-Qt 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录同名标志开启控制。
+Qt、Android 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录同名标志开启控制。
 升级顺序为服务、接收端、查看端，建议在同一发布窗口完成。新版查看端对未声明能力的原生会话提示更新。
 已启用的宿主拒绝通过旧 `send` 提交这三类控制。外部连接器走下节的操作通道，好友授权通道独立。
 服务启动为 `sync_sessions` 增加 `controls`，为收据表增加 `operation`、`target_id` 和查询索引，旧输入收据继续有效。
@@ -419,7 +419,7 @@ Qt 和 iOS 同账号原生 Session 通过 `presence.maiim_controls=1` 和目录�
 ### MaiIM 设备和会话操作
 
 服务启动为 `sync_devices` 和 `sync_sessions` 增加 `invoke_epoch` 列。部署顺序为服务、所属端、查看端。
-Qt 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明能力。已升级设备在目录的设备项和会话项分别提供操作代次。
+Qt、Android 和 iOS 以 `presence.maiim_version=1` 和 `maiim_actions=1` 声明能力。已升级设备在目录的设备项和会话项分别提供操作代次。
 两端启用后，通过 `session.invoke` 提交以下操作，同类操作不能改用 `send` 重发。没有协商能力的旧目标仍使用原路径。
 原生普通输入、停止、审批和回答继续走各自的 MaiIM 专用通道。好友授权和腾讯 IM 的消息路径保持独立。
 

@@ -121,13 +121,25 @@ final class AIAssistantMessagePages {
     }
     boolean acceptSnapshot(Ticket ticket, JSONObject snapshot) throws JSONException {
         if (!matches(ticket)) return false;
+        // A snapshot reset invalidates the remote projection only. The
+        // outgoing queue and local drafts have their own lifecycle.
+        if (isolateOldUpdates && "reset".equals(snapshot.optString("mode"))) reset();
+        if (isolateOldUpdates && snapshot.optJSONArray("deleted") != null) {
+            JSONArray deleted = snapshot.getJSONArray("deleted");
+            for (int i=0;i<deleted.length();i++) {
+                String id = deleted.getString(i);
+                loaded.remove(id); encoded.remove(id);
+                displayUpdates.remove(id); displayEncoded.remove(id);
+            }
+        }
         // 初始 history 请求可能晚于直播更新返回。它仍负责补齐连续历史窗口，
         // 但同 ID 的较新正文/工具终态必须保留，不能被请求开始时的旧 running 覆盖。
         boolean delayedInitialRead = initialized && snapshot.optBoolean("initialHistoryPage");
         JSONArray messages = snapshot.optJSONArray("messages");
         if (!initialized || (snapshot.optBoolean("initialHistoryPage") && !olderVisited)) {
             int count = messages == null ? 0 : messages.length();
-            hasOlder = snapshot.optBoolean("hasOlderMessages", count >= LATEST_LIMIT);
+            hasOlder = snapshot.has("next_before") ? !snapshot.optString("next_before").isEmpty()
+                : snapshot.optBoolean("hasOlderMessages", count >= LATEST_LIMIT);
             oldestPageCursor = oldestPageId(messages);
             if (isolateOldUpdates && snapshot.optBoolean("initialHistoryPage") && !oldestPageCursor.isEmpty()) {
                 // 首次 history 到达前可能先收到旧 assistant 广播；它不能永久占据连续根窗口。
@@ -239,11 +251,15 @@ final class AIAssistantMessagePages {
             : state.equals("completed") || state.equals("error") ? 2 : -1;
     }
     boolean acceptOlder(Ticket ticket, JSONArray messages) throws JSONException {
+        return acceptOlder(ticket,messages,null);
+    }
+    boolean acceptOlder(Ticket ticket, JSONArray messages, JSONObject page) throws JSONException {
         if (!matches(ticket) || pending != ticket) return false;
         merge(messages, true);
         String oldest = oldestPageId(messages);
         if (!oldest.isEmpty()) oldestPageCursor = oldest;
-        hasOlder = messages != null && messages.length() >= olderLimit();
+        hasOlder = page != null && page.has("next_before") ? !page.optString("next_before").isEmpty()
+            : messages != null && messages.length() >= olderLimit();
         loading = false; pending = null;
         return true;
     }

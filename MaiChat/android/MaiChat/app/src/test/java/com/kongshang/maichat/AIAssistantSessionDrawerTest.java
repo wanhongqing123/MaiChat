@@ -13,6 +13,9 @@ import android.widget.TextView;
 import android.widget.ListView;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -302,9 +305,20 @@ public final class AIAssistantSessionDrawerTest {
                 .put("id", "user-text").put("kind", "text").put("text", answer)));
         JSONObject data = new JSONObject().put("sessions", new JSONArray().put(owner))
             .put("messages", new JSONArray().put(assistant).put(user));
-        panel.onState(new AIAssistantController.State(data, owner, "remote-one", "", "deepseek-flash",
-            "on-request", "", "", "", 0, false, true));
-        layout();
+        // Publish through the real owner fence before binding the shared renderer.
+        data.put("remoteImageAccountGeneration", MaiChatAuthClient.shared(activity).accountSessionGeneration());
+        controller.state = new AIAssistantController.State(data, owner, "remote-one", "", "deepseek-flash",
+            "on-request", "", "", "", 0, false, true);
+        panel.onState(controller.state);
+        settle(); layout(); settle(); layout();
+        // Robolectric advances the main clock independently of Markdown's worker.
+        CountDownLatch ready = new CountDownLatch(1);
+        MarkdownRenderer.preparePresentations(Collections.emptyList(), () -> true, ready::countDown);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!ready.await(2, TimeUnit.MILLISECONDS) && System.nanoTime() < deadline)
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("Markdown rows prepared", 0, ready.getCount());
+        settle(); layout();
         assertEquals("The actual visible list must not repeat the answer", 1, visibleTextCount(list(panel), answer));
         assertEquals("The canonical user message keeps its original parts", answer,
             user.getJSONArray("parts").getJSONObject(0).getString("text"));
@@ -312,7 +326,9 @@ public final class AIAssistantSessionDrawerTest {
 
     private static int visibleTextCount(View view, String value) {
         if (view.getVisibility() != View.VISIBLE) return 0;
-        int count = view instanceof TextView && value.contentEquals(((TextView) view).getText()) ? 1 : 0;
+        // Shared Markdown rows can append the message time to the body.
+        String body = view instanceof TextView ? ((TextView) view).getText().toString() : "";
+        int count = body.equals(value) || body.startsWith(value + "  · ") ? 1 : 0;
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
             count += visibleTextCount(((ViewGroup) view).getChildAt(i), value);
         return count;
@@ -471,9 +487,12 @@ public final class AIAssistantSessionDrawerTest {
             .put("parts", new JSONArray().put(image));
         JSONObject data = new JSONObject().put("sessions", new JSONArray().put(owner))
             .put("messages", new JSONArray().put(message)).put("remoteSelectionGeneration", generation);
-        panel.onState(new AIAssistantController.State(data, owner, "remote-one", "", "deepseek-flash",
-            "on-request", "", "", "", 0, false, true));
-        layout();
+        // Publish through the real owner fence before binding the shared renderer.
+        data.put("remoteImageAccountGeneration", MaiChatAuthClient.shared(activity).accountSessionGeneration());
+        controller.state = new AIAssistantController.State(data, owner, "remote-one", "", "deepseek-flash",
+            "on-request", "", "", "", 0, false, true);
+        panel.onState(controller.state);
+        settle(); layout(); settle(); layout();
         ListView messages = list(panel);
         View row = messages.getChildAt(messages.getHeaderViewsCount() - messages.getFirstVisiblePosition());
         assertNotNull("The image fixture must be an actually visible message row", row);

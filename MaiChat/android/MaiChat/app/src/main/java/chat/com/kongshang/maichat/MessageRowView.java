@@ -383,9 +383,13 @@ final class MessageRowView extends LinearLayout {
                 controls.addView(button, new LayoutParams(-1, -2));
             }
             MessagePresentation.Binding stateBinding = binding;
-            state.setOnClickListener(block.actions.contains(MessagePresentation.MediaAction.PUBLISH_REMOTE_IMAGE) ? ignored -> {
+            // The whole remote placeholder owns the recovery action, including
+            // its accessible image label. Remove it when offline, busy or ready.
+            boolean retry = !ready && block.actions.contains(MessagePresentation.MediaAction.PUBLISH_REMOTE_IMAGE);
+            container.setOnClickListener(retry ? ignored -> {
                 if (same(stateBinding, block)) actions.mediaAction(stateBinding, block, MessagePresentation.MediaAction.PUBLISH_REMOTE_IMAGE);
             } : null);
+            container.setClickable(retry);
             String observation = block.key + "\0" + block.revision + "\0" + block.receiptGeneration;
             if (!applyingObserved) {
                 observed = observation; MessagePresentation.Binding clicked = binding;

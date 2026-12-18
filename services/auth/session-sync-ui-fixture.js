@@ -23,6 +23,9 @@ const accountID = 'sync-ui-test';
 const viewerAccountID = 'sync-ui-viewer';
 const password = 'local sync UI test passphrase';
 const sessionID = 'ses_mock_mac';
+// The same isolated WSS peer exercises both mobile adapters. Only these
+// fixture slots can be selected, never an arbitrary external destination.
+const phoneSlot = process.env.MAIIM_ANDROID_FIXTURE === '1' ? 'android_phone' : 'ios_phone';
 const authDb = openStore(':memory:');
 const syncDb = openSessionSyncStore(':memory:');
 let fixtureTime = Date.now();
@@ -304,7 +307,7 @@ async function fakeMacLoop() {
 
 async function targetPhone(kind, payload) {
   const catalog = await call(macToken, 'GET', '/v1/session-sync/sessions');
-  const phone = catalog.body.sessions.find(entry => entry.device_slot === 'ios_phone' &&
+  const phone = catalog.body.sessions.find(entry => entry.device_slot === phoneSlot &&
     entry.online && entry.id !== sessionID);
   if (!phone) return { statusCode: 404, body: { error: 'Phone Session unavailable' } };
   phoneSession = phone;
@@ -318,7 +321,7 @@ async function targetPhone(kind, payload) {
     return call(macToken,'POST','/v1/session-sync/session.submit',phoneInput);
   }
   if (kind === 'history') return call(macToken, 'GET',
-    `/v1/session-sync/history?owner_slot=ios_phone&session_id=${phone.id}&limit=10`);
+    `/v1/session-sync/history?owner_slot=${phoneSlot}&session_id=${phone.id}&limit=10`);
   return call(macToken, 'POST', '/v1/session-sync/send', {
     to_slot: phone.device_slot, to_login_session_id: phone.login_session_id,
     client_message_id: randomUUID().replaceAll('-', ''),
@@ -328,7 +331,7 @@ async function targetPhone(kind, payload) {
 
 async function targetPhoneLifecycle(action, targetSessionID = '') {
   const catalog = await call(macToken, 'GET', '/v1/session-sync/sessions');
-  const phone = catalog.body.devices.find(entry => entry.device_slot === 'ios_phone' &&
+  const phone = catalog.body.devices.find(entry => entry.device_slot === phoneSlot &&
     entry.online);
   if (!phone) return { statusCode: 404, body: { error: 'Phone device unavailable' } };
   const commandID = randomUUID().replaceAll('-', '');
@@ -346,7 +349,7 @@ async function targetPhoneLifecycle(action, targetSessionID = '') {
 
 function phoneLifecycleResults() {
   return syncDb.prepare(`SELECT payload FROM sync_envelopes
-    WHERE from_slot='ios_phone' AND to_slot='mac' AND kind='session.result'
+    WHERE from_slot='${phoneSlot}' AND to_slot='mac' AND kind='session.result'
       AND session_id='session_lifecycle' ORDER BY id`).all()
     .map(row => JSON.parse(row.payload))
     .map(payload=>({command_id:payload.request_id,result:payload.result}));
@@ -354,7 +357,7 @@ function phoneLifecycleResults() {
 
 function decodedPhoneEvents() {
   const rows = syncDb.prepare(`SELECT kind,from_slot,payload FROM sync_envelopes
-    WHERE from_slot='ios_phone' AND to_slot='mac' ORDER BY id`).all();
+    WHERE from_slot='${phoneSlot}' AND to_slot='mac' ORDER BY id`).all();
   const transfers = new Map();
   for (const row of rows) {
     if (row.kind !== 'event') continue;
@@ -438,14 +441,14 @@ async function start() {
       response.end(JSON.stringify({ slots: devices.map(device => device.slot),
         phoneSocketGeneration, pages, deltas, invocations,
         phonePresenceMs: syncDb.prepare(`SELECT last_seen FROM sync_devices
-          WHERE slot='ios_phone'`).get()?.last_seen || 0,
+          WHERE slot='${phoneSlot}'`).get()?.last_seen || 0,
         messages: messages.length, envelopes, phoneSession: phoneSession?.id,
         phoneEvents: decodedPhoneEvents(), modelCalls, modelRequests, receivedInputs,
         macSessions: macSessions.map(session => session.id), workspaceSwitches, connectorWorkspaces, connectorCommands,
         macPermissionDecisions,controlReceipts,
         phoneLifecycleResults: phoneLifecycleResults(),
         phoneSessions: syncDb.prepare(`SELECT session_id FROM sync_sessions
-          WHERE slot='ios_phone'`).all().map(row => row.session_id) }));
+          WHERE slot='${phoneSlot}'`).all().map(row => row.session_id) }));
       return;
     }
     if (request.url === '/test/disconnect-phone-socket') {
@@ -491,7 +494,7 @@ async function start() {
       });
       macPermissions = [{ id: 'permission_delete_remote_session',
         tool: 'maichat_remote_session_delete',
-        input: JSON.stringify({ device_slot: 'ios_phone', session_id: 'ses_test_delete' }),
+        input: JSON.stringify({ device_slot: phoneSlot, session_id: 'ses_test_delete' }),
         allowForSession: false, rememberOnApproval: false, fileCount: 0 }];
       const published = await call(macToken, 'POST', '/v1/session-sync/publish', {
         session_id: sessionID, messages: [], permissions: macPermissions, questions: []
@@ -525,9 +528,11 @@ async function start() {
       } else {
         const catalog = await call(macToken,'GET','/v1/session-sync/sessions');
         for (const row of catalog.body.sessions) {
-          if (row.device_slot!=='ios_phone' || !row.online || !row.maiim_controls || !row.busy || !row.turnId) continue;
+          if (row.device_slot!==phoneSlot || !row.online || !row.maiim_controls || !row.busy || !row.turnId) continue;
+          // Wait for the new turn to reach the viewer before issuing a control.
+          if (params.has('turn') && params.get('turn') !== row.turnId) continue;
           const history = await call(macToken,'GET',
-            `/v1/session-sync/history?owner_slot=ios_phone&session_id=${row.id}&limit=1`);
+            `/v1/session-sync/history?owner_slot=${phoneSlot}&session_id=${row.id}&limit=1`);
           const approval = history.body.permissions?.find(p=>p.tool==='apply_patch');
           if (!approval) continue;
           const route = {to_slot:row.device_slot,to_login_session_id:row.login_session_id,
@@ -560,11 +565,11 @@ async function start() {
         const retry = await call(macToken,'POST','/v1/session-sync/session.submit',phoneInput);
         duplicate = retry.body.duplicate === true && retry.body.result?.user_message_id === receipt.result.user_message_id;
       }
-      const prompts = syncDb.prepare(`SELECT message_id FROM sync_room_messages WHERE owner_slot='ios_phone'
+      const prompts = syncDb.prepare(`SELECT message_id FROM sync_room_messages WHERE owner_slot='${phoneSlot}'
         AND session_id=? AND json_extract(payload,'$.role')='user' AND instr(payload,?)>0`)
         .all(target.session_id,text);
       const deliveries = syncDb.prepare(`SELECT COUNT(*) n FROM sync_envelopes WHERE kind='session.input'
-        AND to_slot='ios_phone' AND json_extract(payload,'$.request_id')=?`).get(request_id).n;
+        AND to_slot='${phoneSlot}' AND json_extract(payload,'$.request_id')=?`).get(request_id).n;
       response.writeHead(200, {'Content-Type':'application/json'});
       response.end(JSON.stringify({receipt,duplicate,commitAttempts,prompts,deliveries,genericInputAcks,
         reconnected:phoneSocketGeneration > inputGeneration,

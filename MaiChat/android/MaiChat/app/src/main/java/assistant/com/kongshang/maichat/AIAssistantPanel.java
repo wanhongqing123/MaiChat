@@ -630,6 +630,7 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
         super.onDetachedFromWindow();
     }
     void setForeground(boolean value) {
+        if (visibleToUser != value) controller.watchRemote(value);
         visibleToUser = value;
         if (!value) resetHistoryDemand();
         if (!value) dismissTaskDialog();
@@ -3211,7 +3212,10 @@ final class AIAssistantPanel extends LinearLayout implements AIAssistantControll
             MessagePresentation.Media observed = remoteMedia(media.source, media.key, part);
             if (observed.state != media.state || !observed.note.equals(media.note)
                 || !Objects.equals(observed.local == null ? null : observed.local.resolvedPath, media.local == null ? null : media.local.resolvedPath)) updated.accept(observed);
-            if (observed.state == MessagePresentation.MediaState.READY && observed.local != null) return;
+            // Explicit publication owns its following download. A room delta
+            // must not launch a second load while that transfer is in flight.
+            if (remoteImagePublications.contains(remoteImagePublicationKey(owner, media.source.messageId, part))
+                || (observed.state == MessagePresentation.MediaState.READY && observed.local != null)) return;
             JSONObject receipt = part.optJSONObject("remoteImage"); String phase = receipt == null ? "" : receipt.optString("state");
             if ((phase.equals("ready") || phase.equals("expired") || phase.equals("pending") || phase.equals("failed")) && requestedRemoteImages.add(signature)) {
                 AIAssistantController.State clicked = state;

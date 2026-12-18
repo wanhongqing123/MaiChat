@@ -8,6 +8,13 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class AIAssistantReceiptTest {
+    @Test public void remoteAnswerUsesQuestionIdentityNotTheCurrentTurn() throws Exception {
+        JSONObject answer = new JSONObject().put("action","answer").put("id","question").put("turnId","next");
+        JSONObject accepted = new JSONObject().put("ok",true).put("question_id","question");
+        assertTrue(AndroidSessionSyncCoordinator.commandReceipt(answer,accepted).getBoolean("ok"));
+        accepted.put("question_id","next");
+        assertFalse(AndroidSessionSyncCoordinator.commandReceipt(answer,accepted).getBoolean("ok"));
+    }
     private JSONObject accepted(String user, String turn) throws Exception {
         return new JSONObject().put("ok", true).put("id", "assistant-compatible-id")
             .put("user_message_id", user).put("turnId", turn);

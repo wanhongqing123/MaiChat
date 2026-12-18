@@ -170,6 +170,9 @@ public final class AIAssistantController {
                 + String.valueOf(data.optJSONArray("questionMessages")) + String.valueOf(data.optJSONArray("questions"))
                 + String.valueOf(data.optJSONArray("questionAnswerEchoes")) + String.valueOf(data.optJSONArray("messageDisplayUpdates"))
                 + String.valueOf(data.optJSONObject("toolDetails"));
+            // Rebind unchanged image rows when retry availability or the selection fence changes.
+            if (remoteSession != null)
+                encoded += "\0" + data.optLong("remoteSelectionGeneration") + ":" + remoteSession.optBoolean("online");
             StringBuilder fileIdentity = new StringBuilder(encoded);
             for (Map.Entry<String, DisplayFile> entry : this.displayFiles.entrySet()) {
                 DisplayFile file = entry.getValue();
@@ -1257,7 +1260,7 @@ public final class AIAssistantController {
                                 if (!failure.isEmpty() || page == null || !page.optBoolean("ok"))
                                     throw new IOException(failure.isEmpty() ? "读取历史消息失败" : failure);
                                 sanitizeRemoteMedia(page.optJSONArray("messages"));
-                                accepted = pages.acceptOlder(ticket, page.optJSONArray("messages"));
+                                accepted = pages.acceptOlder(ticket, page.optJSONArray("messages"), page);
                                 error = "";
                             } catch (Exception problem) { pages.failOlder(ticket); error = safeMessage(problem); }
                             try { applyMessagePages(remoteData, pages); } catch (Exception ignored) { }
@@ -1515,11 +1518,19 @@ public final class AIAssistantController {
         return first != null && second != null &&
             first.optString("device_slot").equals(second.optString("device_slot")) &&
             first.optString("login_session_id").equals(second.optString("login_session_id")) &&
-            first.optString("id").equals(second.optString("id"));
+            first.optString("id").equals(second.optString("id")) &&
+            first.optString("session_epoch").equals(second.optString("session_epoch")) &&
+            first.optString("invoke_epoch").equals(second.optString("invoke_epoch"));
     }
     private static String remoteRuntimeStamp(JSONObject owner) {
         return owner == null ? "" : new JSONArray().put(pageOwner(owner)).put(owner.optBoolean("online"))
             .put(owner.optBoolean("busy")).put(owner.optString("turnId")).toString();
+    }
+
+    void watchRemote(boolean visible) {
+        worker.post(() -> {
+            if (sessionSync != null && !closed) sessionSync.watch(selectedRemote, visible);
+        });
     }
 
     void acceptRemoteCatalog(JSONArray entries, JSONArray devices, String ownSlot) {
@@ -1616,6 +1627,7 @@ public final class AIAssistantController {
                         }
                     }
                     if (ownerOnline) {
+                        if (sessionSync != null) sessionSync.watch(selectedRemote, false);
                         selectedRemote = null;
                         pendingRemoteSelection = null;
                         remoteData = new JSONObject();
@@ -2162,6 +2174,8 @@ public final class AIAssistantController {
                 !operation.equals("answer") && !operation.equals("rename")) {
                 throw new IOException("不支持的远端操作");
             }
+            // Native checks a remote grant against this session's live approval set.
+            if (operation.equals("permission")) request.put("remoteControl", "1");
             if (operation.equals("stop") && !action.optString("turnId").isEmpty()) {
                 JSONObject runtime = outgoingRuntime(sessionId, null);
                 if (!runtime.optBoolean("busy") || !action.optString("turnId").equals(runtime.optString("turnId")))
@@ -2388,6 +2402,7 @@ public final class AIAssistantController {
                 remoteSessions = kept;
                 remoteCreatePendingUntil.remove(id);
                 if (sameRemote(selectedRemote, target)) {
+                    if (sessionSync != null) sessionSync.watch(selectedRemote, false);
                     selectedRemote = null;
                     pendingRemoteSelection = null;
                     remoteData = new JSONObject();
@@ -2474,6 +2489,10 @@ public final class AIAssistantController {
                 }
             }
             if (found == null) throw new IOException("所属设备的会话不存在");
+            // An existing session uses the room's incarnation, not the create grant.
+            if (!found.optString("login_session_id").equals(owner.optString("login_session_id")))
+                throw new IOException("所属设备登录已变化");
+            owner = found;
             if (found.optBoolean("busy")) throw new IOException("对话仍在执行，请先停止");
             if (changingWorkspace) {
                 if (!slot.equals("mac") && !slot.equals("windows"))
@@ -2568,6 +2587,8 @@ public final class AIAssistantController {
                 publishState();
                 return;
             }
+            if (envelope.has("session_epoch") &&
+                !envelope.optString("session_epoch").equals(owner.optString("session_epoch"))) return;
             // Unchanged snapshots carry no replacement metadata. In particular,
             // absence/null here cannot clear an already displayed retry value.
             if (payload.has("changed") && !payload.optBoolean("changed")) return;
@@ -2577,7 +2598,9 @@ public final class AIAssistantController {
             if (payload.optBoolean("busy") && olderInitialTurn(payload.optString("turnId"), owner.optString("turnId")))
                 for (String name : new String[] {"busy", "turnId", "modelRetry", "permissions", "questions", "questionMessages"})
                     payload.remove(name); // A later initial turn is already known, even if the intervening idle was missed.
-            final boolean mailboxSnapshot = expectedSelection < 0 && !payload.optBoolean("initialHistoryPage");
+            // Revision-bound updates already passed the shared worker's ordering checks.
+            final boolean mailboxSnapshot = !envelope.has("session_epoch") &&
+                expectedSelection < 0 && !payload.optBoolean("initialHistoryPage");
             if (mailboxSnapshot && (!remotePages.admitMailboxEnvelope(envelope.optLong("id")) ||
                 payload.optBoolean("busy") && remotePages.isConfirmedEndedTurn(payload.optString("turnId"))))
                 return; // A persisted old live receipt cannot revive a turn already confirmed idle by this owner.
@@ -2788,6 +2811,7 @@ public final class AIAssistantController {
             toolDetails.clearPending();
             boolean success = false;
             try {
+                if (sessionSync != null) sessionSync.watch(selectedRemote, false);
                 selectedRemote = null;
                 pendingRemoteSelection = null;
                 remoteSelectionGeneration++;
@@ -3125,7 +3149,7 @@ public final class AIAssistantController {
                 questionEchoes.acknowledge(owner, payload);
             } else if (receipt.optBoolean("ok") && !receipt.optString("user_message_id").isEmpty())
                 outgoingQueue.accept(id, receipt.getString("user_message_id"), receipt.optString("turnId"));
-            else outgoingQueue.transition(id, receipt.optBoolean("unknown") || receipt.optBoolean("ok")
+            else outgoingQueue.transition(id, receipt.optBoolean("unknown") || receipt.optBoolean("delivery_unknown") || receipt.optBoolean("ok")
                 ? "unknown" : "failed", null);
         } catch (Exception failure) { error = safeMessage(failure); }
         if (id.equals(outgoingActiveInputs.get(owner))) {
@@ -3401,7 +3425,10 @@ public final class AIAssistantController {
                 }
                 return;
             }
-            if (operation.equals("create")) selectedRemote = null;
+            if (operation.equals("create")) {
+                if (sessionSync != null) sessionSync.watch(selectedRemote, false);
+                selectedRemote = null;
+            }
             boolean success = false;
             try {
                 JSONObject request =
