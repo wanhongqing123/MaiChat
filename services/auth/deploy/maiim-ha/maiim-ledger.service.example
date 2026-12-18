@@ -1,0 +1,22 @@
+[Unit]
+Description=MaiIM Session lease and commit authority
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=maiimledger
+Group=maiimledger
+WorkingDirectory=/opt/maichat/auth
+EnvironmentFile=/etc/maiim/ledger.env
+ExecStart=/usr/bin/node-22 maiim-coordination.js
+StateDirectory=maiim-ledger
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

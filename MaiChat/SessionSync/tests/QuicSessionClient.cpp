@@ -31,7 +31,7 @@ int main(int argc,char** argv) {
         // The TLS identity cannot resolve. The first numeric endpoint is
         // intentionally silent so both fallback and SNI are exercised.
         host="session-test.invalid";
-        socket.setNodes("[{\"ip\":\"127.0.0.2\",\"quic\":"+port+",\"tls\":0,\"wss\":0},"
+        socket.setNodes("[{\"ip\":\"127.0.0.2\",\"quic\":"+port+",\"tls\":0,\"wss\":443},"
                         "{\"ip\":\"127.0.0.1\",\"quic\":"+port+",\"tls\":"+tls+",\"wss\":443}]");
     }
 #endif

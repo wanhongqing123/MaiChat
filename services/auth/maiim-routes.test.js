@@ -31,3 +31,16 @@ test('login and renewal supply stable ordered routes for a device slot without c
   for(const path of ['/v1/auth/deny','/v1/im/credential'])
     assert.equal((await call(path)).maiim_nodes,undefined);
 });
+
+test('a larger ingress pool rotates first choice but bounds the dial list and retains both WSS peers',()=>{
+  const pool=Array.from({length:24},(_,i)=>({...edge,ip:'192.0.2.'+(i+1),wss:i<2?443:0}));
+  const routes=sessionRoutes(JSON.stringify(pool));
+  const seen=new Set();
+  for(let i=0;i<400;i++) {
+    const ordered=routes('test-'+i,'mac');
+    assert.equal(ordered.length,8);
+    assert.equal(ordered.filter(n=>n.wss).length,2);
+    seen.add(ordered[0].ip);
+  }
+  assert.equal(seen.size,pool.length);
+});

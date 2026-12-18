@@ -489,6 +489,15 @@ function start(env = process.env) {
   return server;
 }
 
-if (require.main === module) start();
-
 module.exports = { createServer, attachWebSocket, createAccountAuthorizer, createFriendAccess, start };
+
+if (require.main === module) {
+  // Never silently open an independent writer when cluster configuration
+  // is incomplete. Leave existing single-node deployments opt-in.
+  if (['MAIIM_NODE_ID','MAIIM_LEDGER_URL','MAIIM_MEMBERS','MAIIM_WORKERS'].some(k=>Object.hasOwn(process.env,k))) {
+    require('./maiim-cluster').start(process.env).catch(()=>{
+      console.error('Session cluster configuration or startup failed');
+      process.exit(1);
+    });
+  } else start();
+}

@@ -36,7 +36,9 @@ class SessionStream extends EventEmitter {
               !/^[\x21-\x7e]+$/.test(bytes.toString('latin1'))) return this.terminate();
           this.authenticating=true;
           const headers={authorization:'Bearer '+bytes.toString('ascii')};
-          Promise.resolve().then(()=>authorize(headers)).then(principal=>{
+          // The cluster bridge also watches the stream during upstream
+          // authentication, so an abandoned handshake cannot leak a route.
+          Promise.resolve().then(()=>authorize(headers,stream)).then(principal=>{
             if (stream.destroyed || !principal?.accountId || !principal.slot || !principal.loginSessionId)
               return this.terminate();
             stream.setTimeout(0);
@@ -45,6 +47,7 @@ class SessionStream extends EventEmitter {
             connect(this,{headers},principal);
           }).catch(()=>this.terminate());
         } else if (this.readyState!==1) return;
+        else if (kind===PING && !length) this.write(PONG);
         else if (kind===PONG && !length) this.emit('pong');
         else if (kind===TEXT || kind===BINARY) this.emit('message',bytes,kind===BINARY);
         else return this.terminate();

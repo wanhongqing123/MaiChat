@@ -5,10 +5,13 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { installSessionReceipts } = require('./maiim-session');
 
-function openSessionSyncStore(filename) {
+function openSessionSyncStore(filename, {exclusive=false}={}) {
   if (filename !== ':memory:')
     fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const db = new Database(filename, { timeout: 5000 });
+  // A cluster ledger has one storage authority. Refuse live adoption of
+  // another process's file; old standalone writers must be stopped first.
+  if (exclusive) db.pragma('locking_mode = EXCLUSIVE');
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
@@ -127,12 +130,16 @@ function openSessionSyncStore(filename) {
     db.exec("ALTER TABLE sync_room_state ADD COLUMN question_messages TEXT NOT NULL DEFAULT '[]'");
   installSessionReceipts(db);
   require('./maiim-history').installRoomHistory(db);
+  resetSessionConnections(db);
+  return db;
+}
+
+function resetSessionConnections(db) {
   // 进程重启后，旧心跳不能证明设备仍连着新进程；等待它重新上报。
   db.prepare('UPDATE sync_devices SET last_seen=0').run();
   // 未确认的事件可在新连接上立即重发；命令仍保持首次投递语义。
   db.prepare(`UPDATE sync_envelopes SET delivered_at=NULL
     WHERE kind IN ('event','session.receipt','session.result') AND acked_at IS NULL`).run();
-  return db;
 }
 
-module.exports = { openSessionSyncStore };
+module.exports = { openSessionSyncStore, resetSessionConnections };

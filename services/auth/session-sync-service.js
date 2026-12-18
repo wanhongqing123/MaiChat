@@ -126,7 +126,7 @@ function validQuestionMessages(value) {
       (part.error === undefined || typeof part.error === 'string')));
 }
 
-function createSessionSyncService({ db, authorize, friendAccess, now = Date.now }) {
+function createSessionSyncService({ db, authorize, friendAccess, now = Date.now, shortPoll=false }) {
   if (!db || typeof authorize !== 'function') throw new Error('Sync service needs a store and auth');
   const waiters = new Map();
   const mailboxes = new Map();
@@ -738,7 +738,9 @@ function createSessionSyncService({ db, authorize, friendAccess, now = Date.now 
       const waitMs = Number(url.searchParams.get('wait_ms') || 0);
       if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 20_000)
         return reply(400, { error: 'Invalid wait time' });
-      return poll(principal, waitMs);
+      // A replicated transaction must not hold up other accounts while a
+      // legacy HTTP client waits. WebSocket wake-ups remain immediate.
+      return poll(principal, shortPoll ? 0 : waitMs);
     }
     if (method === 'POST' && ['/v1/session-sync/session.invoke','/v1/session-sync/session.resolve',
         '/v1/session-sync/session.lookup','/v1/session-sync/session.submit','/v1/session-sync/session.control','/v1/session-sync/session.commit',

@@ -41,7 +41,9 @@ struct Peer {
             if (kind != Auth || payload.empty() || payload.size() > 8192) return false;
             identified = true;
         } else if (admitted && kind==Ping && payload.empty()) {
-            return live.push(record(Pong,{}));
+            // The TLS helper can outlive a stalled parent. A locally fabricated
+            // Pong would hide that outage and pin clients to a dead endpoint.
+            return upstream.push(record(Ping,{}));
         } else if (!admitted || (kind!=Text && kind!=Binary && kind!=Pong)) return false;
         return upstream.push(record(kind,payload));
     }

@@ -273,6 +273,9 @@ struct MaiSessionSyncSocket::Runtime {
         std::pair<std::string,std::string> selection;
         auto actions=std::make_shared<MaiSessionActions>();
         unsigned fallback = 0;
+        // A failed WSS endpoint (including a proxy CONNECT failure) must
+        // not pin the retry loop to the first node of a signed-in device.
+        std::size_t wssAttempt = 0;
         std::string dialAddress;
         while (true) {
             Configuration settings;
@@ -294,7 +297,8 @@ struct MaiSessionSyncSocket::Runtime {
                 if (!port && origin.get_host()=="ichat.life" && origin.get_port()==443) port=8443;
                 routes={{"",origin.get_port(),port,origin.get_port()}};
             }
-            if (session && settings.proxyUrl.empty() && dialAddress.empty()) {
+            if (!addressed) wssAttempt = 0;
+            if (session && settings.proxyUrl.empty() && dialAddress.empty() && !wssAttempt) {
 #ifdef MAI_SESSION_QUIC
                 for (const auto& route:routes) {
                     auto key=settings.url+"#"+route.ip;
@@ -315,8 +319,11 @@ struct MaiSessionSyncSocket::Runtime {
                 }
             }
             std::string wssAddress=dialAddress;
+            std::vector<std::string> wssCandidates;
             if (addressed) {
-                for (const auto& row:routes) if (row.wss) { wssAddress=row.ip; break; }
+                for (const auto& row:routes) if (row.wss) wssCandidates.push_back(row.ip);
+                if (wssAttempt >= wssCandidates.size()) wssAttempt = 0;
+                wssAddress = wssCandidates.at(wssAttempt);
             }
             auto endpoint = std::make_shared<Client>();
             endpoint->setDialAddress(wssAddress);
@@ -341,10 +348,15 @@ struct MaiSessionSyncSocket::Runtime {
                         throw std::runtime_error("TLS host setup failed");
                     stream.set_verify_callback(asio::ssl::host_name_verification(host));
                 });
+            // A blackholed IP must not consume the full connection deadline
+            // while other authenticated WSS candidates are still available.
+            asio::steady_timer routeTimer(endpoint->get_io_service());
             bool opened = false;
             std::string failure;
             bool httpRejected = false;
-            endpoint->set_open_handler([this, &opened, &selection, actions](websocketpp::connection_hdl handle) {
+            bool retryableStatus = false;
+            endpoint->set_open_handler([this, &opened, &selection, &routeTimer, actions](websocketpp::connection_hdl handle) {
+                routeTimer.cancel();
                 opened = true;
                 {
                     std::lock_guard<std::mutex> guard(mutex);
@@ -383,12 +395,15 @@ struct MaiSessionSyncSocket::Runtime {
                 notify(Event::Disconnected);
             });
             endpoint->set_fail_handler(
-                [&failure, &httpRejected, weak = std::weak_ptr<Client>(endpoint)](websocketpp::connection_hdl handle) {
+                [&failure, &httpRejected, &retryableStatus, &routeTimer, weak = std::weak_ptr<Client>(endpoint)](websocketpp::connection_hdl handle) {
+                    routeTimer.cancel();
                     const auto active = weak.lock();
                     if (!active) return;
                     const auto failed = active->get_con_from_hdl(handle);
                     failure = failed->get_ec().message();
-                    httpRejected = failed->get_response_code() >= 400;
+                    const auto status = failed->get_response_code();
+                    httpRejected = status >= 400;
+                    retryableStatus = status == 502 || status == 503 || status == 504;
                 });
             websocketpp::lib::error_code error;
             auto dial = endpoint->get_connection(settings.url, error);
@@ -413,6 +428,14 @@ struct MaiSessionSyncSocket::Runtime {
                     if (stopped) return;
                     client = endpoint;
                 }
+                if (addressed && wssAttempt+1 < wssCandidates.size()) {
+                    routeTimer.expires_after(std::chrono::milliseconds(1500));
+                    routeTimer.async_wait([&opened,weak=std::weak_ptr<Client>(endpoint)](asio::error_code ec) {
+                        if (!ec && !opened) {
+                            if (auto current=weak.lock()) current->stop();
+                        }
+                    });
+                }
                 endpoint->connect(dial);
                 try {
                     endpoint->run();
@@ -420,6 +443,14 @@ struct MaiSessionSyncSocket::Runtime {
                     failure = "WebSocket transport failed";
                 }
             }
+            if (addressed && !opened && (!httpRejected || retryableStatus) &&
+                wssAttempt+1 < wssCandidates.size()) {
+                // No Session request was admitted on this connection. Try
+                // the next address before notifying the UI or backing off.
+                ++wssAttempt;
+                continue;
+            }
+            wssAttempt = 0;
             if (opened) {
                 fallback = 0;
                 dialAddress.clear();
